@@ -450,8 +450,10 @@ fn a_shell_that_turned_its_seam_keeps_the_input_seam() {
 /// #23690 (solidcraft#22787): a boss r 2.4, 4.8 high (seam at [`SEAM`]) on a 60 x 40 x 25
 /// block, its axis at x = 27.6 + `over`, overhanging the +X side by `over`, shelled closed
 /// with walls of 0.5 and 1: the block and boss less the block's inset and the boss's cavity
-/// of radius 2.4 - t, 4.8 high (the side trims it by a lens under 1e-7 mm^3). Fails are
-/// collected per overhang and wall.
+/// of radius 2.4 - t, 4.8 high. The side's inset plane, run on (`Join::Extend`) up to the
+/// inset of the boss's overhanging bottom at 25 + t, trims the cavity by the lens of the
+/// cavity's circle past it over the 2t between 25 - t and 25 + t: `2 t lens(2.4 - t, over)`,
+/// under 1e-8 mm^3 below the resolution. Fails are collected per overhang and wall.
 fn boss_overhang_fails(overs: &[f64]) -> Vec<String> {
     let body = 60.0 * 40.0 * 25.0 + PI * 2.4 * 2.4 * 4.8;
     let mut fails = Vec::new();
@@ -470,8 +472,11 @@ fn boss_overhang_fails(overs: &[f64]) -> Vec<String> {
         };
         for t in [0.5, 1.0] {
             let r = 2.4 - t;
+            let lens =
+                r * r * acos((r - over) / r) - (r - over) * (2.0 * r * over - over * over).sqrt();
             let want =
-                body - (60.0 - 2.0 * t) * (40.0 - 2.0 * t) * (25.0 - 2.0 * t) - PI * r * r * 4.8;
+                body - (60.0 - 2.0 * t) * (40.0 - 2.0 * t) * (25.0 - 2.0 * t) - PI * r * r * 4.8
+                    + 2.0 * t * lens;
             match shelled(&b, &[], -t) {
                 Ok(got) if (got - want).abs() <= 1e-6 => {}
                 other => fails.push(format!("over {over}, wall {t}: {other:?} vs {want}")),
@@ -497,5 +502,16 @@ fn a_boss_overhanging_the_outer_edge_below_the_resolution_shells() {
             reads it as a touch within its contact tolerance"]
 fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
     let fails = boss_overhang_fails(&[1e-5]);
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// PF1187: past the resolution (1e-4, 1e-3, 1e-2) the boss's overhanging bottom stays a face
+/// of the union, and the shell keeps the lens of wall beside it. Over by 1e-4 and 1e-3 at a
+/// wall of 0.5, the cavity's lens face under the boss is 1e-3 wide and its plane's frame
+/// (from the shell's half-space block) lies 400 away; the volume refused `StepControl` until
+/// a plane face's rounding was read over its narrower width (`scx_mass`).
+#[test]
+fn a_boss_overhanging_the_outer_edge_past_the_resolution_shells() {
+    let fails = boss_overhang_fails(&[1e-4, 1e-3, 1e-2]);
     assert!(fails.is_empty(), "{fails:#?}");
 }

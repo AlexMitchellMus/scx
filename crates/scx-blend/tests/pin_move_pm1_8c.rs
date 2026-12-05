@@ -279,6 +279,8 @@ fn a_plate_s_twelve_edges_at_half_its_thickness_are_a_full_round() {
             let made = round(&b, edges, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
             assert_eq!(made.faces().len(), 18, "{case}");
+            // built by the pin's two turns after the blend's refusal: it owes that retry
+            assert!(retried(&made), "{case}");
             let [a, c] = match thin {
                 0 => [size[1], size[2]],
                 1 => [size[0], size[2]],
@@ -298,7 +300,19 @@ fn a_plate_s_twelve_edges_at_half_its_thickness_are_a_full_round() {
     }
     let size = [40.0, 30.0, 6.0];
     let b = block([0.0; 3], size);
-    sound("r 2.99", &round(&b, box_edges(&b, size), 2.99).unwrap());
+    let under = round(&b, box_edges(&b, size), 2.99).unwrap();
+    sound("r 2.99", &under);
+    assert!(!retried(&under), "r 2.99 builds at once");
+}
+
+/// Whether `b` records the pin's retry (`Owed::PinRetry`) on some entity.
+fn retried(b: &Brep) -> bool {
+    let kind = scx_brep::op::WarningKind::Sampled {
+        owed: scx_num::cert::Owed::PinRetry,
+    };
+    scx_brep::op::sampled_warnings(b)
+        .iter()
+        .any(|w| w.kind == kind)
 }
 
 /// The two turns are for a plate's full round only: past it, on a cube or bar whose faces

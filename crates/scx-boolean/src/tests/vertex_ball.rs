@@ -16,8 +16,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 
 use super::{loosened, pt, unit};
-use crate::faceface::{RunProof, runs_along};
-use crate::geom::{Operands, Side};
+use crate::error::BooleanError;
+use crate::faceface::{RunProof, curve_failed, runs_along};
+use crate::geom::{Operands, Side, nurbs_at};
 
 const R: f64 = 1.0;
 
@@ -109,4 +110,31 @@ fn a_loose_corner_at_the_edges_far_end_does_not_widen_the_proof() {
     let b = unit(doc);
     let loose = loosened(&unit(doc), [1.0, 0.0, 1.0], 1e-3, doc);
     assert_eq!(along(&loose, &b, 0.03), RunProof::Unproved);
+}
+
+/// A failed foot, inversion or certificate in `runs_along` passes on, as the pin's
+/// `curve_piece_runs_along_edge` passes its curve errors on (PF1223): the budget's and the
+/// stop's errors as themselves, any other as the edge's NURBS refusal, never as "does not run
+/// along".
+#[test]
+fn a_failed_curve_query_refuses_rather_than_reading_as_not_along() {
+    let doc = Document::default();
+    let e = top_front(&unit(doc));
+    let spent = Budget::new(0).charge(1).unwrap_err();
+    assert_eq!(
+        curve_failed(scx_curve::CurveError::Exhausted(spent), e, Side::A),
+        BooleanError::of_budget(spent)
+    );
+    assert_eq!(
+        curve_failed(scx_curve::CurveError::Stopped, e, Side::A),
+        BooleanError::Cancelled
+    );
+    assert_eq!(
+        curve_failed(
+            scx_curve::CurveError::NotFinite(scx_curve::Part::Radius),
+            e,
+            Side::B
+        ),
+        nurbs_at(e, Side::B)
+    );
 }

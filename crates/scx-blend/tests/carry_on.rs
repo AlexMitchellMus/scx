@@ -278,3 +278,40 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
         assert!(v > mass(&part), "{case}");
     }
 }
+
+/// A blend built by the run-out, the pin's retry after the blend's refusal (RD47), is recorded
+/// owing `Owed::PinRetry`: the made faces' edges carry it, and the report warns of it.
+#[test]
+fn a_run_out_records_the_pin_retry_that_built_it() {
+    use scx_brep::op::WarningKind;
+    use scx_num::cert::Owed;
+    let grooved = groove(Kind::Chamfer, 0.5);
+    let ends = [p(-20.0, 0.0, 40.0), p(20.0, 0.0, 40.0)];
+    let ask = BlendAsk {
+        edges: ends.map(|q| edge_near(&grooved, q)).to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(0.5))),
+        section: Section::Chord,
+    };
+    let done = with_cx(|cx| blend(&grooved, &[ask], cx).unwrap().done);
+    let retried = |k: &WarningKind| {
+        *k == WarningKind::Sampled {
+            owed: Owed::PinRetry,
+        }
+    };
+    assert!(
+        done.report.warnings.iter().any(|w| retried(&w.kind)),
+        "{:?}",
+        done.report.warnings
+    );
+    assert!(
+        done.body
+            .edges()
+            .any(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::PinRetry))
+    );
+    // the input carries nothing
+    assert!(
+        grooved
+            .edges()
+            .all(|e| e.accuracy().and_then(|r| r.basis.owed()).is_none())
+    );
+}
