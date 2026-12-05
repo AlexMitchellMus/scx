@@ -754,7 +754,7 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
         assert!(
             matches!(
                 err,
-                InsertError::ViaSetback { vertex, why: SetbackWhy::SizeNotRadius, .. }
+                InsertError::ViaSetback { vertex, why: SetbackWhy::RailsNotApart, .. }
                     if vertex == v0
             ),
             "{err:?}"
