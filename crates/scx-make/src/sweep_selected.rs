@@ -620,10 +620,18 @@ fn turned_surface(
                     Torus::new(frame(hc)?, mm(rc.abs()), c.radius(), Sense::Forward)
                         .map_err(MakeError::from)?,
                 )
+            } else if a.0 > zone && b.0 > zone {
+                // A spindle torus's arc: its circle crosses the axis outside the arc (inside
+                // it, the arc's nearest point is refused above). The Revolution of the arc's
+                // exact NURBS form at the form's own parameter, so the arc's pcurve on it is
+                // its angle line (row PF1180). An end on the axis (a pole) is not built.
+                let form = curve.nurbs_form(interval).map_err(MakeError::from)?;
+                let domain = form.curve.domain();
+                return revolution_surface(
+                    Revolution::new(&Curve::Nurbs(form.curve), domain, origin, axis),
+                    e,
+                );
             } else {
-                // A spindle torus's arc. Its exact revolution needs the arc's own pcurve on
-                // the Revolution of its NURBS form (the rational parameter against the
-                // angle), which the pcurve rules do not give yet.
                 return Err(off);
             }
         }
