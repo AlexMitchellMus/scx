@@ -33780,3 +33780,24 @@ sampled: none. solidcore bugs: none.
 | reference: `thicken_spline::a_saddle_thickens_between_ruled_walls` (unchanged route) | 23081.0M |
 
 The exact route costs more downstream than the fit: its images are degree 6 in packed Bezier pieces, so the ruled walls are heavier for the check and the volume. It is kept because it is exact (no gap recorded); a docs/13 note can weigh it after parity.
+
+## boolean-finish port slice 1 as built (12-05): coincident_strip boundary hulls and slack
+
+**What the pin does.** `coincident_strip::crossing_inside_coincident_pair` (#15718) bounds each planar face by the hull points of every boundary edge (`boundary_hulls`: a line's ends, a B-spline's control points) and widens each point by its slack (`boundary_slack`: the point's coordinate error, its offset from the face's own plane, and the edge's zone tolerance times the planes' sine). A face crosses the other plane when an edge end lies past that slack on each side (`crosses_plane`, `beside`).
+
+**What scx does now.** `scx_boolean::strip_crossing` reads a planar face as `Boundary`: its plane and, per edge, its curve, interval, ends and recorded accuracy. A collapsed edge is skipped (it is a point at its neighbours' ends).
+- `Boundary::crosses` judges at the edges' curve ends with `beside` (the pin's slack and rounding), no longer at the vertices.
+- `Boundary::within` takes each edge's hull points from `Curve::hull_points` (new public wrapper in scx-curve over the existing certified `proximity::hull_points`), only after both faces cross the other's plane, short-circuiting at the first point outside the band. Any curve with a hull qualifies: lines, conics and NURBS. A curve without a hull leaves the face unqualified, as in the pin.
+- `slack` is the pin's `boundary_slack`. The edge's zone is its recorded accuracy. An edge with none is the face's boundary as built (zone 0), as scx read lines before; the pin's own default edge zone is far below its tolerance. A vertex's accuracy no longer disqualifies a face: the boundary is the edges.
+
+**Departure.** Hull points' per-coordinate rounding from `hull_points` is turned into a Euclidean bound by sqrt 3 (as `plane_of` does).
+
+**Tests.**
+- Pin unit tests ported in `src/strip_crossing/tests.rs`: `a_bowed_boundary_is_no_bound`, `a_straight_spline_or_line_bounds_the_strip`, `a_nan_hull_point_is_no_bound`, `an_edge_end_within_its_accuracy_of_the_other_plane_is_on_neither_side` (pin: `..._tolerance_...`), `an_edge_off_its_plane_or_with_a_grown_accuracy_widens_the_bound` (pin: `..._tolerance_...`).
+- Pin integration test `wr_614_imported_tolerances_union_and_intersection_at_5e6` ported as `strip_cubes::imported_accuracies_union_to_one_solid_and_intersect_empty` (edges 1e-5, vertices 1.5e-5, d 4.95e-6, 5e-6, 1e-5). It already passed on main (the accuracies widen the merge itself); kept as the pin test's port.
+- New `strip_cubes::strip_cubes_with_nurbs_straight_edges_union_to_one_solid`: the narrow strip cubes with every edge a degree-1 NURBS curve, as recorded bodies carry straight edges. On main the union refused `Unsupported(NonManifold)` and the intersection gave 2 faces, at 9e-6, 5e-6 and 2e-6 (15 s). Now one solid of the closed-form volume, empty intersection.
+- None removed.
+
+**Ledger.** `boundary_hulls`, `boundary_slack` partial -> ported. Notes refreshed on `crossing_inside_coincident_pair`, `hull_within_band_on_side`, `crosses_plane`, `beside`, `plane_pos` (targets renamed to the `Boundary` items). `PlanePos::distance_bound` stays partial: its caller is `edge_on_plane` of the strip-ends part (`strip_contacts`), not ported here.
+
+sampled: none. solidcore bugs: none.
