@@ -24365,6 +24365,19 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 
 **Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
 
+
+## PF1059 as built (12-05): a horn's cusp drafted outward (record-small slice 13)
+
+**Cause.** The horn of #24053: two circles touching at the tip (a cusp, the tangent reverses). `scx_planar::offset` read a cusp's turn as the cross product of its two tangents, 0, so the joint was never a gap and was a `Meet` of the continued carriers. Outward the first circle grows and the second shrinks, their chord is `800 d (5 - d)` in the draft `d` (the probe's circles), so they part at once, but the root is at 0, which the search drops (a condition already holding at the start). The taper then built a conic seam on a plane section that is not there: `Defect(SeamMissing)` at -1 degree and for `Tangent` and `Round`; `CornerParts` at the wrong corner at -15.
+
+**Fix** (`scx_planar::offset`). (1) A cusp's turn is a half turn, to the left where the region between the pieces is the wedge of angle 0 (a horn) and to the right where it is all but that wedge: from the signed curvatures at the tip, `k_a + k_b < 0` a horn (`cusp_turn`). So a horn drafted outward is a gap corner and `Round` fills it with the arc about the tip, as any convex corner. (2) `Tangent` at a cusp has two parallel straight pieces, which never meet: its carriers are read as `Extend`'s. (3) `parts_at_once`: a `Meet` joint whose chord has its root at 0 with the sign proved negative just past it (in intervals) has an `Apart` event at height 0.
+
+**Result.** The probe horn (arc of radius 10 about the origin, a line, the arc of radius 5 about (5, 0)) drafted -1 and -15 degrees over 4 mm: `Round` builds, a closed solid of the closed-form volume `A0 h + L0 t h^2/2 + pi t^2 h^3/3` (`A0 = 18.75 pi - 37.5`, `L0 = 7.5 pi + 5 sqrt 2`) within 1e-8; `Extend` and `Tangent` are `CornerParts` at the tip at height 0 (typed refusals); inward still builds, all three corners. The pin refuses the continued carriers' parting the same way (`Sections::refuse_apart`); the pin's own #24053 input was not available here (the tip case is built on this stand-in, not on its coordinates).
+
+**Tests.** scx-planar `a_horn_tip_drafted_outward_parts_at_once` (events); scx-taper `a_horn_drafted_outward_is_rounded_at_its_tip_or_refused_there` (volume, refusals) and `a_horn_drafted_inward_still_builds`. None removed.
+
+**Cost.** One interval evaluation of the chord per `Meet` joint before the search; no corpus case has a cusp.
+**Sampled.** None. **Solidcore bugs:** none found.
 ## surface port slice 13 as built (12-05)
 
 This slice ports two pieces. The first is the pin's `nurbs::srf_deviation`, a certified distance between two NURBS surfaces at the same parameters. The second is the swept arms of `surface/surface/fold_certificate.rs` (PT66 Open): the fold certificate of a continued revolution or extrusion.
