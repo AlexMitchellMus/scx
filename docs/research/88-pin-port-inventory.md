@@ -30218,6 +30218,33 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
   - `a_sharp_pole_is_not_offset` (the pin's `sharp_cone_pole_is_not_falsely_certified`): a cone's apex is refused `NoNormal` both ways. The pin says not certified outward and folds inward; neither builds.
 - No tests removed.
 
-**Cost.** The four shells were refused before (`NoNormal`), so there is no main figure to compare. Against the pin, whole test (both parts built, four shells, their checks; instructions:u, one pinned core): the pin's `tight_corner_filleted_parts_shell_in_both_directions` 310.6e9; scx's `tight_corner_parts_shell_in_both_directions` 1.06e12 (opt 2 test profile against the pin's release), about 3.4x, over the 1.5x guard. The op alone (scx, part built and not shelled taken off): concave in 167.9e9, out 181.3e9; convex in 361.5e9, out 336.0e9. Where it goes: about 48% is the certified fit of the patches' offsets (`approximate::decide` over `procedural::offset::Source`, the pole factor's `Pole::reduced` in box jets about 10%); about 20% is reading the rounds (`seam_angle`'s cones, slice 5); `Offset::new` about 9%. The fix is a follow-up row (asked of the coordinator). Other cases: `case-cost.sh` on fillets, blend_replay and booleans (below).
+**Cost.** The four shells were refused before (`NoNormal`), so there is no main figure to compare. Against the pin, whole test (both parts built, four shells, their checks; instructions:u, one pinned core): the pin's `tight_corner_filleted_parts_shell_in_both_directions` 310.6e9; scx's `tight_corner_parts_shell_in_both_directions` 1.06e12 (opt 2 test profile against the pin's release), about 3.4x, over the 1.5x guard. The op alone (scx, part built and not shelled taken off): concave in 167.9e9, out 181.3e9; convex in 361.5e9, out 336.0e9. Where it goes: about 48% is the certified fit of the patches' offsets (`approximate::decide` over `procedural::offset::Source`, the pole factor's `Pole::reduced` in box jets about 10%); about 20% is reading the rounds (`seam_angle`'s cones, slice 5); `Offset::new` about 9%. The fix is a follow-up row (asked of the coordinator). Other cases: `case-cost.sh` on fillets, blend_replay and booleans: 980 cases, none over the threshold, total ratio 1.001.
 
 **Sampled.** None: the factor is exact algebra on the net, and the fold check's forms are enclosed as before. **Solidcore bugs.** None.
+
+## offset-gaps port slice 7 as built (2026-12-05): the pole factor in scx-nurbs-surface, and regularity up to a smooth pole (PF1106)
+
+**Scope.** Slice 6 built the pole factor inside the offset (`scx-surface` `procedural/offset/pole.rs`). The pin uses the same factor at distance 0 too: `certify_regular`, which a loft whose ends turn or stretch must pass (`leave_regular`). scx's `certify_regular` (`scx-nurbs-surface` `fold/regular.rs`) had no pole factor, so a patch closing to a point was never certified there (row PF1106). The factor is pure NURBS math, so it now lives in `scx-nurbs-surface`, and both callers read one implementation (coordinator's ruling, 12-05).
+
+**Built.**
+- `scx-nurbs-surface/src/pole_factor.rs` (new, moved from `scx-surface`): `PoleFactor`, `NurbsSurface::pole_factors`. The detection, the division by `λ`, the fan-plane test, the frame and `m~` (`PoleFactor::reduced`, `normal_at`) are as in slice 6. New: `PoleFactor::residual`, a bound on what the side coefficients set to zero move the factor's numerators. The apex fit's largest miss and the zeroed `n` components are carried through each division by `λ` (which grows a carried error by at most the degree across, as `Bounded::div_v1`), plus `gamma(16)` of the quotients' size. This is the pin's `pole_residual` and `z_res`. `normal_at` reads the factor's own jet, so `scx-nurbs-surface` needs no dual numbers.
+- `fold/regular.rs`: a patch on a pole's band is read from the factor, as `Forms::new_pole`. With `H = (P_x, P_y, λ Z)` (`R = H / W`), `W^3 m~ = λ N'_H + W (λ_v H_u x H + λ_u H x H_v)`, and `X'^2 = M . M`. `λ` is exact in the patch's own parameter (`[0, 1]` or `[1, 0]` across). The factor's numerators carry `residual` in their bounds. A collapsed side that is not smooth has no factor, and its patch is not certified, as before.
+- `scx-surface` `procedural/offset/pole.rs` keeps only the offset's fold forms on the band (`shape`, the pin's `ErrorForms::new_pole`); `offset.rs` reads `scx_nurbs_surface::PoleFactor`.
+- Changed against the pin: poles are found once on the net (its first and last spans across), not on each Bezier patch. A collapsed side inside the net (a patch side on an interior knot line) is not factored; the pin would factor it. None is known.
+
+**Behaviour change.** `certify_regular` now answers `Regular` for a surface with a smooth pole whose normal is otherwise nowhere zero, where it answered `NotCertified`. Its one caller is the loft's leave check (`scx-make` `loft/leave.rs`): a loft that closes to a smooth point and turns or stretches its ends is now built where it was refused `LeaveFolds`. That is the pin's answer.
+
+**Tests.**
+- `scx-nurbs-surface` `pole_factor/tests.rs` (new):
+  - `a_smooth_pole_is_factored_and_the_factor_gives_the_surface_and_its_normal`: the pin's polar cap. `A + λ R` is the surface within 1e-12 on the band; `m~` lies along `S_u x S_v` inside it; on the side it is the limit, `z`.
+  - `a_sharp_pole_has_no_factor`: the cone.
+  - `a_pole_at_the_high_end_of_u_is_factored`: the cap transposed and reversed.
+- `fold/regular.rs` `a_smooth_pole_is_regular_and_a_sharp_one_is_not`: the cap and its transpose are `Regular`, the cone `NotCertified` (the pin's `sharp_cone_pole_is_not_falsely_certified` at distance 0).
+- Slice 6's offset tests and the tight-corner shells pass unchanged.
+- No tests removed.
+
+**Ledger.** The 15 rows pointing at `scx_surface::procedural::offset::pole::Pole` now point at `scx_nurbs_surface::pole_factor::PoleFactor` (`ErrorForms::new_pole` at `procedural::offset::pole::shape`). `RegularityForms::new_pole` is ported with distance 0 at `fold::regular::Forms::new_pole`.
+
+**Cost.** The tight-corner shells, whole test (instructions:u, one pinned core): 1.0615e12 on slice 6, 1.0633e12 here (+0.2%: the factor's jet in place of a dual-number read). `certify_regular` builds the factors once per call, on the net's first and last spans; a surface with no collapsed side leaves at the first side's apex check. Lofts closing to a smooth point were refused before and are now built.
+
+**Sampled.** None. **Solidcore bugs.** None.
