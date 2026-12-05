@@ -14,7 +14,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Orientation, PathFrame, Rail, Rails, Shape};
+use scx_make::{Orientation, PathFrame, Rail, RailFit, Rails, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -342,27 +342,207 @@ fn what_a_free_form_path_refuses_is_named() {
     )
     .unwrap_err();
     assert_eq!(e.name(), "placement", "{e:?}");
-    // Rails.
+    // Rails along a path with a corner.
+    let corner = PointPath {
+        pieces: vec![
+            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
+            PathPiece::Polyline(vec![p3(4.0, 0.0, 9.0), p3(4.0, 5.0, 9.0)]),
+        ],
+    };
     let rail = Rail::Line {
         from: p3(1.0, 0.0, 0.0),
         to: p3(1.0, 0.0, 9.0),
     };
-    let e = run(|cx| {
+    let e = railed(
+        &circle(0.5),
+        &flat,
+        &corner,
+        &Rails::One(rail),
+        RailFit::Scale,
+    )
+    .unwrap_err();
+    assert_eq!(e.name(), "rails_at_corner", "{e:?}");
+}
+
+fn railed(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    rails: &Rails,
+    fit: RailFit,
+) -> Result<(Brep, Option<Basis>, usize), PathSweepCause> {
+    run(|cx| {
         sweep_point_path(
-            &circle(0.5),
-            &flat,
-            &segs(vec![span]),
+            region,
+            plane,
+            path,
             &PathFrame::Railed {
-                rails: Rails::One(rail.clone()),
-                fit: scx_make::RailFit::Scale,
+                rails: rails.clone(),
+                fit,
             },
             cx,
             &mut Budget::unlimited(),
         )
-        .map(|_| ())
+        .map(|m| (m.body, m.faces.basis, m.faces.stations))
     })
+}
+
+/// The pin's `sweep_controlled` with guide rails (`controlled_stations`): along a straight
+/// path, a rail from the profile's rim at radius 1 out to radius 2 sizes each section by its
+/// distance from the path. Sized evenly it is the frustum `pi h (r^2 + r R + R^2) / 3`;
+/// stretched only across, each section an ellipse of area `pi r^2 k`, `k` running from 1 to
+/// 2, so `pi r^2 h 3 / 2`. Two rails, the first along the rim and the second out to the
+/// far side's 1.5 times the diameter, give the frustum to radius 1.5 (equal sections in
+/// parallel planes, Cavalieri). The same along a free-form span lying on the line.
+#[test]
+fn rails_size_the_profile_along_a_straight_path() {
+    let flat = plane(Point3::ORIGIN, Vec3::Z);
+    let line = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 10.0),
+        ])],
+    };
+    let span = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 3.0),
+            p3(0.0, 0.0, 6.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let out = Rail::Line {
+        from: p3(1.0, 0.0, 0.0),
+        to: p3(2.0, 0.0, 10.0),
+    };
+    for path in [&line, &span] {
+        let (b, basis, _) = railed(
+            &circle(1.0),
+            &flat,
+            path,
+            &Rails::One(out.clone()),
+            RailFit::Scale,
+        )
+        .unwrap();
+        assert_eq!(basis, SAMPLED);
+        solid(&b);
+        near(volume(&b), PI * 10.0 * 7.0 / 3.0, 1e-6, "frustum");
+        let (b, ..) = railed(
+            &circle(1.0),
+            &flat,
+            path,
+            &Rails::One(out.clone()),
+            RailFit::Stretch,
+        )
+        .unwrap();
+        solid(&b);
+        near(volume(&b), PI * 15.0, 1e-6, "stretched");
+    }
+    // A ring stretched: the hole's ellipse cap in two halves.
+    let ring = Region::new(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 2.0, Sense::Forward)],
+        vec![vec![Segment::circle(
+            Point2::new(0.0, 0.0),
+            1.0,
+            Sense::Reversed,
+        )]],
+        doc().resolution(),
+    )
+    .unwrap();
+    let wide = Rail::Line {
+        from: p3(2.0, 0.0, 0.0),
+        to: p3(4.0, 0.0, 10.0),
+    };
+    let (b, ..) = railed(&ring, &flat, &line, &Rails::One(wide), RailFit::Stretch).unwrap();
+    solid(&b);
+    near(volume(&b), PI * 3.0 * 15.0, 1e-6, "stretched ring");
+    let two = Rails::Two(
+        Rail::Line {
+            from: p3(-1.0, 0.0, 0.0),
+            to: p3(-1.0, 0.0, 10.0),
+        },
+        Rail::Line {
+            from: p3(1.0, 0.0, 0.0),
+            to: p3(2.0, 0.0, 10.0),
+        },
+    );
+    let (b, ..) = railed(&circle(1.0), &flat, &span, &two, RailFit::Scale).unwrap();
+    solid(&b);
+    near(
+        volume(&b),
+        PI * 10.0 * (1.0 + 1.5 + 2.25) / 3.0,
+        1e-6,
+        "two rails",
+    );
+}
+
+/// A rail concentric with an arc path, through the profile's rim: the profile is carried
+/// round unsized and turned with the path, a quarter torus of volume `pi r^2 R pi / 2`
+/// (Pappus).
+#[test]
+fn a_concentric_rail_carries_the_profile_round_an_arc() {
+    let s = FRAC_1_SQRT_2;
+    let arc = arc_through(
+        p3(0.0, 0.0, 0.0),
+        p3(10.0 - 10.0 * s, 0.0, 10.0 * s),
+        p3(10.0, 0.0, 10.0),
+    );
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(vec![arc])],
+    };
+    let rail = Rail::Arc {
+        centre: p3(10.0, 0.0, 0.0),
+        axis: scx_num::vector3d::UnitVec3::Y,
+        start: p3(-1.0, 0.0, 0.0),
+        angle: PI / 2.0,
+    };
+    let (b, basis, _) = railed(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &path,
+        &Rails::One(rail),
+        RailFit::Scale,
+    )
+    .unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&b);
+    near(volume(&b), PI * 10.0 * PI / 2.0, 1e-6, "quarter torus");
+    // Round a whole circle, closed, the rail a whole circle too: it meets the start's plane at
+    // both its ends, which the crossing reads as twice (the pin's walks each rail on from its
+    // last crossing and builds it; a gap left open).
+    let ring = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            arc_through(p3(0.0, 0.0, 0.0), p3(10.0, 0.0, 10.0), p3(20.0, 0.0, 0.0)),
+            arc_through(p3(20.0, 0.0, 0.0), p3(10.0, 0.0, -10.0), p3(0.0, 0.0, 0.0)),
+        ])],
+    };
+    let whole = Rail::Arc {
+        centre: p3(10.0, 0.0, 0.0),
+        axis: scx_num::vector3d::UnitVec3::Y,
+        start: p3(-1.0, 0.0, 0.0),
+        angle: 2.0 * PI,
+    };
+    let e = railed(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &ring,
+        &Rails::One(whole),
+        RailFit::Scale,
+    )
     .unwrap_err();
-    assert_eq!(e, PathSweepCause::Rails);
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(scx_make::MakeError::Refused(scx_make::Refusal::Law(
+                scx_make::LawFault::Rail {
+                    fault: scx_make::RailFault::Twice,
+                    ..
+                }
+            )))
+        ),
+        "{e:?}"
+    );
 }
 
 /// A closed drawn spline (its last fit point its first) and the profile square to it there.

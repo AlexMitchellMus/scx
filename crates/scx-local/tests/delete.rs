@@ -950,6 +950,55 @@ fn a_rim_round_bitten_by_a_hole_deleted_gives_the_sharp_rim_and_the_whole_mouth(
 }
 
 #[test]
+fn a_bitten_rim_round_s_faces_grow_within_their_reach() {
+    // The rim round bitten by a hole: the side grows 2 up to the sharp rim, the top 2 out to
+    // it, and the hole's wall up to its new mouth there.
+    let part = rim_rounded(2.0);
+    let f = Frame::new(
+        Point3::new(17.0, 0.0, 50.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = scx_make::cylinder(&f, mm(2.0), mm(11.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body = combine(&part, &hole, BooleanOp::Subtract);
+    let round = tori(&body);
+    let find = |want: &dyn Fn(&scx_brep::Face<'_>, Extent3d) -> bool| {
+        body.faces()
+            .find(|f| want(f, f.bounding_box().unwrap()))
+            .unwrap()
+            .id()
+    };
+    let side = find(&|f, b| matches!(f.surface(), Surface::Cylinder(_)) && b.min().z < 1.0);
+    let top = find(&|f, b| matches!(f.surface(), Surface::Plane(_)) && b.min().z > 59.9);
+    let within = |reach: &[(FaceId, f64)]| {
+        let reach: std::collections::BTreeMap<FaceId, scx_num::units::Length> =
+            reach.iter().map(|&(f, l)| (f, mm(l))).collect();
+        with_cx(|cx| delete_faces_within(&body, &round, &reach, cx))
+    };
+    let done = within(&[(side, 2.5), (top, 2.5)]).unwrap();
+    close(vol(&done.body), SHARP - std::f64::consts::PI * 40.0);
+    for face in [side, top] {
+        let err = within(&[(face, 1.5)]).unwrap_err();
+        let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+            supports,
+            ..
+        })) = err
+        else {
+            panic!("{err:?}");
+        };
+        let [s] = supports.as_slice() else {
+            panic!("{supports:?}")
+        };
+        assert_eq!((s.face, s.available), (face, Some(mm(1.5))));
+        let got = s.sufficient.mm();
+        assert!((2.0..=2.0 + 1e-4).contains(&got), "{got}");
+    }
+}
+
+#[test]
 fn a_rim_round_bitten_by_a_notch_deleted_gives_the_sharp_notched_rim() {
     // #23106: the back wall of the notch lies in the round's box (the whole rim's) and meets
     // the top in an edge of its own, off the gap.

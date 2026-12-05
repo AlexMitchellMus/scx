@@ -349,6 +349,9 @@ fn pair(
     }
     let closed = if analytic(a.surface()) && analytic(b.surface()) {
         match analytic::intersect(a.surface(), &ea, b.surface(), &eb, accs, res) {
+            // Partly one surface (an extrusion partly in a plane): the traced answer reads
+            // its crossings and its coincidence together.
+            Closed::Solved(Intersection::Mixed { .. }) => None,
             Closed::Solved(x) => Some(x),
             _ => None,
         }

@@ -11,6 +11,8 @@
 //! - solidcore#3329: a drafted boss shelled open at its top (a region under no opening).
 //! - solidcore#1442: walls that touch without crossing are refused; apart or crossing build.
 //! - solidcraft#16983: a rib thinner than two walls, its top turned inside out, stays solid.
+//! - A side moved past a triangular hole's corner crosses its loop there (the pin's
+//!   `AtLoopVertex`), and past a diamond's touches it.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,7 +33,7 @@ use scx_num::fmath::{acos, cos, powi, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_offset::{Join, OffsetError, WallContact, offset_faces, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, WallContact, offset_faces, shell};
 use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
@@ -618,4 +620,132 @@ fn a_stadium_pocket_grown_past_the_moved_side_opens_through_it() {
     let done = with_cx(|cx| offset_faces(&b, &stadium_asks(&b, top), Join::Extend, cx)).unwrap();
     assert_eq!(class(&done.body), Class::Solid);
     near("stadium wall 2", vol(&done.body), want, 1e-9).unwrap();
+}
+
+/// The area of the polygon `pts` on the side `x >= d`, by the shoelace formula over the
+/// polygon clipped there.
+fn area_past(pts: &[(f64, f64)], d: f64) -> f64 {
+    let mut kept = Vec::new();
+    for (i, &a) in pts.iter().enumerate() {
+        let b = pts[(i + 1) % pts.len()];
+        if a.0 >= d {
+            kept.push(a);
+        }
+        if (a.0 - d) * (b.0 - d) < 0.0 {
+            let t = (d - a.0) / (b.0 - a.0);
+            kept.push((d, a.1 + t * (b.1 - a.1)));
+        }
+    }
+    let n = kept.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (kept[i], kept[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+/// A 20 x 20 x 10 block with a hole through it, or a pocket 5 deep, of the polygon `pts`
+/// (z up), and with `far` a hole r 1 through it about (15, 15) as well.
+fn holed(pts: &[(f64, f64)], depth: f64, far: bool) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let n = pts.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(10.0 - depth), mm(11.0));
+    let tool = scx_make::prism(&[region], &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = op(
+        &block([0.0; 3], [20.0, 20.0, 10.0]),
+        &tool,
+        BooleanOp::Subtract,
+    );
+    if far {
+        op(
+            &b,
+            &cylinder([15.0, 15.0, -1.0], 1.0, 12.0),
+            BooleanOp::Subtract,
+        )
+    } else {
+        b
+    }
+}
+
+/// The block's side x = 0 moved in by 2.9, 3 and 3.1 past a triangular hole or pocket,
+/// (3, 10), (6, 7), (1, 14), whose corner (3, 10) the side reaches at 3: on the top (and
+/// the floor) the side's loop crosses the triangle's through two of its walls, at 3 through
+/// its corner, and the triangle opens through the side. The pin refuses each (`LoopsCross`:
+/// `Unmerged`, at 3 `AtLoopVertex`). scx builds them on an all-plane body by the
+/// winding-number offset, the block less the triangle's part past the side,
+/// `(20 - d) 200 - depth area_past(d)` (3382 and 3391 at 3). With a curved face as well (a
+/// round hole far off), it refuses them as the pin does, as loops that cross
+/// (`TopologyChanges`) and at 3 not as a touch: the triangle arrives on one side of the moved
+/// side and leaves on the other. A diamond, (3, 10), (6, 7), (9, 10), (6, 13), whose corner
+/// the side reaches at 3 and leaves on one side, touches it there: refused so with the curved
+/// face (`WallsTouch`, as the pin refuses it with or without), and built by the winding-number
+/// offset on the all-plane body, the block less the diamond's 18 over its depth.
+#[test]
+fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
+    let tri = [(3.0, 10.0), (6.0, 7.0), (1.0, 14.0)];
+    let diamond = [(3.0, 10.0), (6.0, 7.0), (9.0, 10.0), (6.0, 13.0)];
+    let mut fails = Vec::new();
+    for depth in [10.0, 5.0] {
+        for far in [false, true] {
+            let b = holed(&tri, depth, far);
+            let side = plane_face(&b, [0.0, 10.0, 5.0], [1.0, 0.0, 0.0]);
+            for d in [2.9, 3.0, 3.1] {
+                let case = format!("triangle depth {depth} far {far} d {d}");
+                let got = with_cx(|cx| offset_faces(&b, &[(side, mm(-d))], Join::Extend, cx));
+                match (far, got) {
+                    (false, Ok(o)) => {
+                        let want = (20.0 - d) * 200.0 - depth * area_past(&tri, d);
+                        if class(&o.body) != Class::Solid {
+                            fails.push(format!("{case}: not solid"));
+                        }
+                        if let Err(e) = near(&case, vol(&o.body), want, 1e-9) {
+                            fails.push(e);
+                        }
+                    }
+                    (
+                        true,
+                        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                            ..
+                        })),
+                    ) => {}
+                    (_, got) => fails.push(format!("{case}: {got:?}")),
+                }
+            }
+            let b = holed(&diamond, depth, far);
+            let side = plane_face(&b, [0.0, 10.0, 5.0], [1.0, 0.0, 0.0]);
+            let got = with_cx(|cx| offset_faces(&b, &[(side, mm(-3.0))], Join::Extend, cx));
+            let case = format!("diamond depth {depth} far {far}");
+            match (far, got) {
+                (false, Ok(o)) => {
+                    // the diamond's area is 18
+                    if let Err(e) = near(&case, vol(&o.body), 3400.0 - 18.0 * depth, 1e-9) {
+                        fails.push(e);
+                    }
+                }
+                (
+                    true,
+                    Err(OffsetError::WallsTouch {
+                        contact: WallContact::Touch,
+                        ..
+                    }),
+                ) => {}
+                (_, got) => fails.push(format!("{case}: {got:?}")),
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
 }

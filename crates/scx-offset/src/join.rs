@@ -60,7 +60,7 @@ use scx_local::{
 };
 use scx_num::frame::Sense;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_surface::Surface;
@@ -673,11 +673,92 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     let Ok(pairs) = touching_pairs(outer.clone(), loops.clone(), res) else {
         return Loops::Fail;
     };
+    let tol = res.zone().mm();
+    let next = |r: SegmentRef, by: isize| {
+        let l = match r.in_loop {
+            LoopId::Outer => &outer,
+            LoopId::Hole(i) => loops.get(i)?,
+        };
+        let n = isize::try_from(l.len()).ok()?;
+        let i = isize::try_from(r.segment).ok()?;
+        l.get(usize::try_from((i + by).rem_euclid(n)).ok()?)
+    };
+    // A loop through the other at one of its own vertices crosses it there, as the pin's
+    // loop directions read it (`loop_touches_at`): the pair is a crossing at a loop vertex,
+    // refused as crossing loops are (the pin's `LoopCrossing::AtLoopVertex`), not a touch.
+    let at_vertex = |a: SegmentRef, b: SegmentRef| -> Option<bool> {
+        let (sa, sb) = (seg(a)?, seg(b)?);
+        Some(
+            crosses_at_joint(sa, next(a, -1)?, next(a, 1)?, sb, tol)
+                || crosses_at_joint(sb, next(b, -1)?, next(b, 1)?, sa, tol),
+        )
+    };
     pairs
         .into_iter()
-        .find(|(a, b)| one || a.in_loop != b.in_loop)
-        .and_then(|(a, b)| Some(Loops::Touch(contact_of(seg(a)?, seg(b)?, res.zone().mm()))))
+        .find(|&(a, b)| (one || a.in_loop != b.in_loop) && at_vertex(a, b) != Some(true))
+        .and_then(|(a, b)| Some(Loops::Touch(contact_of(seg(a)?, seg(b)?, tol))))
         .unwrap_or(Loops::Fail)
+}
+
+/// Whether segment `x` (`before` and `after` its neighbours in its loop) passes through
+/// segment `y` at one of its ends: that end lies within `tol` of `y`, away from `y`'s own
+/// ends, and the loop arrives on one side of `y` and leaves on the other (each by more than
+/// the rounding of its turn). `false` where `y` is not a line, an arc or a circle.
+fn crosses_at_joint(x: &Segment, before: &Segment, after: &Segment, y: &Segment, tol: f64) -> bool {
+    let ends = [
+        (x.start(), before.derivative_at(1.0), x.derivative_at(0.0)),
+        (x.end(), x.derivative_at(1.0), after.derivative_at(0.0)),
+    ];
+    ends.into_iter().any(|(p, into, out)| {
+        if (p - y.start()).length() <= tol || (p - y.end()).length() <= tol {
+            return false;
+        }
+        let Some(along) = tangent_on(y, p, tol) else {
+            return false;
+        };
+        let turn = |d: Vec2| {
+            let t = along.x * d.y - along.y * d.x;
+            let floor = 64.0 * f64::EPSILON * along.length() * d.length();
+            if t > floor {
+                1
+            } else if t < -floor {
+                -1
+            } else {
+                0
+            }
+        };
+        // arriving from the side of `-into`, leaving to the side of `out`
+        let (from, to) = (-turn(into), turn(out));
+        from != 0 && to != 0 && from != to
+    })
+}
+
+/// The direction `y` runs at `p`, where `p` lies within `tol` of it: a line's, or an arc's or
+/// a circle's tangent the way it turns. `None` for another kind, or where `p` is off it.
+fn tangent_on(y: &Segment, p: Point2, tol: f64) -> Option<Vec2> {
+    match *y {
+        Segment::Line { start, end } => {
+            let d = end - start;
+            let len = d.length();
+            let v = p - start;
+            let along = d.dot(v) / len;
+            let off = (d.x * v.y - d.y * v.x).abs() / len;
+            (len > tol && off <= tol && along > -tol && along < len + tol).then_some(d)
+        }
+        Segment::Arc { centre, sense, .. } | Segment::Circle { centre, sense, .. } => {
+            let (_, r, a0, sweep) = arc_span(y)?;
+            let v = p - centre;
+            let on = (v.length() - r).abs() <= tol
+                && (scx_num::fmath::atan2(v.y, v.x) - a0).rem_euclid(2.0 * core::f64::consts::PI)
+                    <= sweep + tol / r;
+            let ccw = Vec2::new(-v.y, v.x);
+            on.then_some(match sense {
+                Sense::Forward => ccw,
+                Sense::Reversed => -ccw,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// How two segments that touch without crossing meet: [`WallContact::RunAlong`] where they

@@ -299,3 +299,41 @@ fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
         assert_eq!(found, Ok(vec![]), "{share}");
     }
 }
+
+/// The round of [the tee][tee] with a sharp tip, shaped to 0.2 rad (PF910, PF919). In its `uv`
+/// a triangle's circumcentre near the tip is clear of every point and in space almost on one, so
+/// each point added made the next sliver, and the mesh ran out of any budget. With the
+/// triangles made Delaunay in space by flips and the pin's `Crowded` rule, it ends within a
+/// tenth of the units it ran out of, closed and without a fold, and the face left sharper than
+/// asked is named. solidcore's sharpest triangle there is 0.117 rad; scx's, 0.1175 rad, is one
+/// shaping leaves by rule (sharpest at a boundary corner, or within the zone).
+///
+/// [tee]: cov-junction-tee-equal-round
+#[test]
+fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
+    let calls = super::calls_of(|name| name == "cov-junction-tee-equal-round");
+    let call = calls.iter().find(|c| c.index == 3).unwrap();
+    super::scx_built(call, |b, _, _, _| {
+        let x = b.bounding_box().unwrap();
+        let d = (x.max() - x.min()).length();
+        // Each face left, its sharpest angle to 1e-4 rad.
+        let left: [(f64, &[(_, f64)]); 2] = [(0.005, &[(5, 0.1573)]), (0.02, &[])];
+        for (share, left) in left {
+            let spec = scx_tess::TessSpec::new(super::mm(share * d), b.resolution())
+                .unwrap()
+                .with_min_angle(0.2)
+                .unwrap();
+            let mut budget = Budget::new(1_000_000);
+            let (m, stats) = scx_tess::plan(&b, &spec, &mut budget, &Stop::new()).unwrap();
+            assert!(stats.unmeshed.is_empty(), "{stats:?}");
+            assert_eq!(violations(&m), vec![]);
+            let found: Vec<_> = stats
+                .unshaped
+                .iter()
+                .map(|u| (u.face.index(), (u.angle * 1e4).round() / 1e4))
+                .collect();
+            assert_eq!(found, left, "{share}");
+        }
+    })
+    .unwrap_or_else(|l| panic!("{}", l.why()));
+}

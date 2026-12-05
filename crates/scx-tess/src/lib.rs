@@ -25,6 +25,7 @@
 //! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
 
 mod boundary;
+mod cap;
 pub mod cdt;
 mod curved;
 mod edge;
