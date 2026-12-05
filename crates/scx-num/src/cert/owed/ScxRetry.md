@@ -1,0 +1,11 @@
+A retry scx added that the pin does not have (Brett 12-05; coord honesty rule, retry audit
+PF1205): after one method fails or refuses, scx tries again another way (another method, a
+wider search, a second reading), or reads the refusal as an answer and carries on, where the
+pin chooses one route or refuses. New code may not add one; an existing one that cannot be
+removed yet (removing it would make a built case refuse) carries this kind at the site, with a
+doc comment saying what falls back to what on which refusal, and its PF row. When the retry
+path is taken the result is recorded owing this kind, so it shows in results, count files and
+the ledger. The pin method is `none`: there is no pin twin, and each site names its own
+fallback. Owed: a geometric decider that chooses the route up front, or the refusal kept as
+the pin keeps it, so that no second try is needed.
+Unused: no site records it yet; the retry audit (PF1218-PF1227) tags the kept sites next.

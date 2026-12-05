@@ -884,14 +884,19 @@ fn triangle(c: &Chord) -> Option<[Point3; 3]> {
 
 /// A plane cut: a point on it and its normal toward the side kept.
 #[derive(Debug, Clone, Copy)]
-struct Cut {
-    at: Point3,
-    normal: Vec3,
+pub(crate) struct Cut {
+    pub(crate) at: Point3,
+    pub(crate) normal: Vec3,
 }
 
 /// The plane of the one face at `v` that is not among `chain_faces`, its normal turned
 /// toward `keep`; `None` where there is no such face or it is not a plane.
-fn end_plane(body: &Brep, v: VertexId, chain_faces: &[FaceId], keep: Point3) -> Option<Cut> {
+pub(crate) fn end_plane(
+    body: &Brep,
+    v: VertexId,
+    chain_faces: &[FaceId],
+    keep: Point3,
+) -> Option<Cut> {
     let vx = body.vertex(v)?;
     let mut ends: Vec<FaceId> = Vec::new();
     for e in vx.edges() {
@@ -919,7 +924,7 @@ fn end_plane(body: &Brep, v: VertexId, chain_faces: &[FaceId], keep: Point3) -> 
 
 /// The slab kept by both cuts about the points `all`: a hexahedron whose four sides run
 /// along the line between the cuts' sides, padded past the points.
-fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
+pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
     let n = all.len().max(1) as f64;
     let centre = Point3::ORIGIN
         + all.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, p| {

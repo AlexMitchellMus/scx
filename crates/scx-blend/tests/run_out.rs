@@ -1257,3 +1257,142 @@ fn a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing
     };
     assert!(vol(&twice(&b, &[ask])) > before);
 }
+
+/// The pin's `end_passing_over_end_face` names the least fit over every End of the session,
+/// not only of the chain that failed (#19454): on two tiles the front line of the wall's foot
+/// alone is refused naming a radius under 2/3 (the test above); asked in one blend with the
+/// back corner arc at the far end, a chain of its own (it does not touch the front line),
+/// whose End limits it to 1/2, the refusal names the radius under 1/2, whichever chain fails.
+#[test]
+fn a_refusal_passing_over_an_end_face_names_the_least_fit_over_every_chain() {
+    let b = wall_on_rounded_tiles(2);
+    let foot = 5.0 + 21.0_f64.sqrt();
+    let line = nearest_edge(&b, p(29.5, 3.0, foot));
+    let (s, c) = (fmath::sin(PI / 8.0), fmath::cos(PI / 8.0));
+    let on_arc = 5.0 + (25.0 - (1.0 + c) * (1.0 + c)).sqrt();
+    let back = nearest_edge(&b, p(36.0 + s, 16.0 + c, on_arc));
+    passes_over_its_end_face(rounded(&b, &[line, back], 1.0), 0.5);
+}
+
+/// A smooth End beside a NURBS wall (the pin's `calc_end_cap_edges` on a NURBS side face):
+/// the block's right wall is the cubic from `(20, 0)` to `(10, 10)` that leaves square to the
+/// front and runs into the back line tangentially, extruded 10 high. Its top edge rounded 3
+/// ends on the front face at `(20, 0, 10)` and at the smooth vertex `(10, 10, 10)`, where it
+/// runs on into the back top line. There the cap's plane `x = 10` holds the wall's own
+/// upright edge, so the spoke on the NURBS wall is that edge's piece (the pin's
+/// `side_edge_in_cap`). The pin builds the same body (1757.308209476742, from 1785.618083164127).
+#[test]
+fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
+    let k = 0.552_284_749_830_793_6 * 10.0;
+    let segs = vec![
+        Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+        Segment::cubic(q(20.0, 0.0), q(20.0, k), q(10.0 + k, 10.0), q(10.0, 10.0)),
+        Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+        Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(10.0));
+    let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let top = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                (m.z - 10.0).abs() < 1e-9 && m.x > 12.0 && m.y > 1.0
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let asks = [BlendAsk {
+        edges: vec![top],
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    }];
+    let pl = plan(
+        &body,
+        &asks,
+        doc.resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let smooth = pl
+        .corners()
+        .iter()
+        .filter(|k| {
+            matches!(
+                classify(&body, &pl, &asks, k, &scx_blend::BlendOptions::default()),
+                CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. }))
+            )
+        })
+        .count();
+    assert_eq!(smooth, 1);
+    let out = run(&body, &asks).unwrap().done.body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    let pin = 1757.308209476742;
+    let got = vol(&out);
+    assert!((got - pin).abs() <= 1e-9 * pin, "{got} vs {pin}");
+}
+
+/// Two such bars under the one wall, asked together: the bar of
+/// [`a_rail_passing_over_its_end_face_is_refused_with_the_radius_that_ends_on_it`] (fit 0.49)
+/// and a mirrored one whose end cylinder is radius 10.3 about `(-75, 0)` (fit 0.29). Whichever
+/// chain fails first, the refusal names the least fit over every End of the blend (the pin's
+/// `end_passing_over_end_face`, its least over every End of the session): a size under one
+/// End's limit and over another's builds neither.
+#[test]
+fn passing_over_end_faces_names_the_least_fit_over_every_chain() {
+    let wall = [(-100.0, 0.0), (100.0, 0.0), (100.0, 20.0), (-100.0, 20.0)];
+    let wall = extrude(poly(&wall), 8.0, 16.0);
+    let (c1, r1) = (q(40.0, 0.0), 10.5);
+    let top1 = q(40.0 + (r1 * r1 - 100.0_f64).sqrt(), 10.0);
+    let one = extrude(
+        vec![
+            Segment::line(q(-60.0, 0.0), q(40.0 + r1, 0.0)),
+            Segment::arc(c1, q(40.0 + r1, 0.0), top1, Sense::Forward),
+            Segment::line(top1, q(-60.0, 10.0)),
+            Segment::line(q(-60.0, 10.0), q(-60.0, 0.0)),
+        ],
+        0.0,
+        8.0,
+    );
+    let (c2, r2) = (q(-75.0, 0.0), 10.3);
+    let top2 = q(-75.0 - (r2 * r2 - 100.0_f64).sqrt(), 10.0);
+    let two = extrude(
+        vec![
+            Segment::line(q(-62.0, 0.0), q(-62.0, 10.0)),
+            Segment::line(q(-62.0, 10.0), top2),
+            Segment::arc(c2, top2, q(-75.0 - r2, 0.0), Sense::Forward),
+            Segment::line(q(-75.0 - r2, 0.0), q(-62.0, 0.0)),
+        ],
+        0.0,
+        8.0,
+    );
+    let body = unite(&unite(&wall, &one), &two);
+    let e1 = edge_at(&body, p(0.5 * (top1.x - 60.0), 10.0, 8.0));
+    let e2 = edge_at(&body, p(0.5 * (top2.x - 62.0), 10.0, 8.0));
+    for edges in [vec![e2], vec![e1, e2], vec![e2, e1]] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let got = run(&body, &[ask]);
+        let Err(InsertError::Geom {
+            cause: GeomError::PassesOverEndFace { fits, edge, .. },
+            ..
+        }) = got
+        else {
+            panic!("{edges:?}: {:?}", got.err());
+        };
+        assert!((fits - 0.29).abs() <= 1e-6, "{edges:?}: fits {fits}");
+        assert_eq!(edge, e2, "{edges:?}");
+    }
+}

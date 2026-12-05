@@ -24,6 +24,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::Recorded;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -68,21 +69,61 @@ pub(crate) struct RegionFace {
 /// pcurve and its record.
 type Placed = (EdgeId, Extent1d, Sense, Curve2, Option<Arc<Recorded>>);
 
-/// Why a [`closed_region`] is not written.
+/// Why a [`closed_region`] is not written: a region valid input can fail to make (a
+/// crease's curved-law region, [`crate::CreaseError::Region`]).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RegionError {
+#[non_exhaustive]
+pub enum RegionError {
     /// A use names no edge, or an edge no vertex.
     Index,
     /// The exact writer has no closed form for edge `edge` on face `face` (indices), or the
     /// curve leaves the surface.
-    Pcurve { face: usize, edge: usize },
+    Pcurve {
+        /// The face's index.
+        face: usize,
+        /// The edge's index.
+        edge: usize,
+    },
     /// The loop of face `face` has no turn in uv (its samples enclose no area), or no normal
     /// where its front is read.
-    Turn { face: usize },
+    Turn {
+        /// The face's index.
+        face: usize,
+    },
     /// The draft does not finish.
     Finish(FinishCause),
     /// A table is full.
     Full(TableFull),
+}
+
+impl RegionError {
+    /// [`ErrorKind::Refused`] for a curve or a loop the faces' geometry gives no exact form,
+    /// and a draft whose structure or geometry does not finish; [`ErrorKind::Defect`] for a
+    /// use naming no edge (the writer's own indices) and a draft's missing curve;
+    /// [`ErrorKind::Exhausted`] for a full table.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Index => ErrorKind::Defect,
+            Self::Pcurve { .. } | Self::Turn { .. } => ErrorKind::Refused,
+            Self::Finish(c) => c.kind(),
+            Self::Full(e) => e.kind(),
+        }
+    }
+}
+
+impl core::fmt::Display for RegionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Index => write!(f, "a use names no edge, or an edge no vertex"),
+            Self::Pcurve { face, edge } => {
+                write!(f, "edge {edge} has no exact curve on face {face}")
+            }
+            Self::Turn { face } => write!(f, "the loop of face {face} has no turn"),
+            Self::Finish(c) => write!(f, "the draft does not finish: {}", c.name()),
+            Self::Full(e) => write!(f, "a table is full: {}", e.name()),
+        }
+    }
 }
 
 impl From<TableFull> for RegionError {

@@ -323,8 +323,8 @@ fn a_rounded_square_lofts_to_a_point() {
 
 #[test]
 fn a_loop_that_is_not_convex_goes_to_the_loft() {
-    // An L has a reflex corner: not a hull. The loft to a point takes one smooth piece only, and
-    // says so.
+    // An L has a reflex corner: not a hull. The loft to a point builds it, as the pin does
+    // (PF1047): six triangles over the base, the area 300 times a third of the height.
     let c = [
         (0.0, 0.0),
         (20.0, 0.0),
@@ -341,16 +341,9 @@ fn a_loop_that_is_not_convex_goes_to_the_loft() {
             )
         })
         .collect();
-    let e = lofted(&l, (5.0, 5.0, 12.0)).unwrap_err();
-    assert!(
-        matches!(
-            &e,
-            HelixCause::Make(scx_make::MakeError::Loft(
-                scx_make::loft::LoftError::Refused(scx_make::loft::LoftRefusal::ApexUndecided)
-            ))
-        ),
-        "{e:?}"
-    );
+    let b = lofted(&l, (5.0, 5.0, 12.0)).unwrap();
+    near(volume(&b).abs(), 300.0 * 12.0 / 3.0, 1e-9, "L pyramid");
+    assert_eq!(b.faces().len(), 7, "base and six triangles");
 }
 
 #[test]
