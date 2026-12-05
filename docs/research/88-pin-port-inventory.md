@@ -25914,3 +25914,32 @@ The certified branches are deleted from the body before the offset (`scx_local::
 **Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
+
+## blend-solver port slice 7 as built
+
+**Scope.** Row `PF967` (below) and row `PF40`, the tangent-end rib rows of #24070 and #3694: `tangent_end_rib::transverse_start`, `second_derivs`, `certificate::Face::evaluated` and `certificate::Rib::sigma_unclipped`.
+
+**Built.** `scx_blend::rib_march::from_tangent_end` follows a round that leaves its tangent end across the end surface at a small angle. Before, the end had to touch the end surface. Now it may cross it at less than a thousandth of a radian, the march's tangent test.
+- **The knee.** Near such an end the round's height over the end surface is `c s^2 + h_a da + h_aa da^2 / 2`. Where `h_a` is not zero and `h_a` and `h_aa` both bend against `c`, the rib turns at a knee, `s0 = |h_a| / sqrt(-2 h_aa c)` into the section, a few thousandths in for a shallow crossing. `transverse_knee` reads this from the two surfaces' second partials (`jet::<2>`), as the pin's `transverse_start` does for contact order 2.
+- **The refinement.** At a knee only the spans that are off the rib are halved (`halve`), from the same 8 even spans, up to the same 1024. Everywhere else every span is halved, as before. The stations and their guesses are unchanged on even spans, so those ribs are the same bit for bit.
+- **The chamfer arm** (contact order 1, the pin's quadratic section map `s = lin t + (1 - lin) t^2`) has no counterpart. A chamfer's surface leaves its support at its own angle, so its end is never tangent to the end surface here, and its rib is marched between its ends (`rib_march::between`). The pin's chamfer cases build so.
+- **#3694** certifies a chamfer rib that ends on a clamping plane's domain end. scx planes have no domain end, and the tangent-end rib is sampled, owing `Owed::RibTangentEnd`, so `Face::evaluated` and `Rib::sigma_unclipped` are not needed.
+
+**Tests.** New in `scx-blend` `rib_march.rs`:
+- `a_tangent_end_rib_follows_a_round_that_crosses_its_end_at_a_shallow_angle`: the analytic round of `a_tangent_end_rib_follows_an_analytic_round`, its axis turned by 1e-4. The rib is within the tolerance of the exact cut at every section angle, with 60 control points. Even spans decline it, which the test fails on without the knee.
+- `a_touching_round_has_no_knee`.
+- `ribs_at_a_shallow_transverse_crossing_are_built`: the pin's `a_chamfer_rib_at_a_shallow_transverse_crossing_certifies_cleanly` and `a_round_rib_at_a_shallow_transverse_crossing_certifies_cleanly` (#24070), the same nets at the same angles. Each rib is checked as `geom` asks for it (from the tangent end, else between) against both surfaces at its pcurves. The rounds under 0.06 degrees are marched from their tangent end, the rest between. On these nets even spans already suffice; the test above is the one that needs the knee.
+
+The pin's #3694 test (`a_planar_chamfer_rib_ending_on_the_planes_domain_end_is_built`) is not ported: there is no plane domain end here.
+
+No test removed.
+
+**Ledger.** `second_derivs` and `transverse_start` are ported; the chamfer arm is replaced by `between`. `Face::evaluated` and `Rib::sigma_unclipped` are not needed.
+
+**Cost.** Each tangent-end rib adds one second-order jet on each surface. A rib with no knee does the same work as before. A rib with a knee solves its stations again at each refinement, as the even path does, and was declined before, then marched between its ends.
+
+**Sampled.** No new site: the knee's rib is the same `Owed::RibTangentEnd`.
+
+**Solidcore bugs.** None.
+
+**PF967** (the pin's #15767 `cylinder_rollover_supports`, with the face beyond on another surface). Probed first, and it was already built, so nothing was written for it. Where the ball's contact lies past a narrow strip whose far edge runs on tangent into a cylinder parallel to the edge, the tangent roll (`tangent_roll`, row `PF80`) rolls the round onto that cylinder along the whole edge. It does so whether the cylinder turns away from the material or into it. The rails lie at the ball's contacts, and the volume taken off is the closed form's to 1e-13. The partway roll onto another surface, a boss's cylinder, is built by the trace's `roll_on`: the replay's `a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss` builds r 26, 28 and 30 at truth, and refuses r 38 and 40 as the pin does. New test: `roll_over_narrow.rs` `a_straight_round_rolls_over_a_narrow_strip_onto_a_cylinder_beyond`. Ledger: `find_rollover_side_edge`, `Recovery::side_edge_across_rolled_edge` and `Recovery::segments` are now ported. `fillet_tangent_rollover::cylinder_rollover_supports` is another area's row and is left for it.
