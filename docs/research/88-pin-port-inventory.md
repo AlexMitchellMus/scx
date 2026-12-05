@@ -24350,3 +24350,47 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 **Tests.** `defeature_replay` `the_extrusion_defeatures_to_the_same_solid_at_any_reach` now passes: volume to the pin's enclosure, 5 faces, contract. Its expected volume and face count are corrected as above. Removed: none.
 
 **Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
+
+## brep port slice 16 as built (2026-12-05): lamina slivers removed before the stitch
+
+The pin's public `stitch_faces` (and its `_with_*` forms) sets `remove_laminar_slivers`. Before sewing, the stitch deletes every face that is lamina (`face::p3::is_lamina`: every edge open) and degenerate (`face::p3::is_degenerate`: every edge degenerate, or coincident all along it with other edges of the face). scx's stitch did not. A sliver lying along the line where two sheets meet gave the other sheet's edge three partners, so the edge was left open as `Left::Ambiguous`. Slice 15 found this when it corrected `is_degenerate`'s ledger row, which had pointed at `Extent1d::is_degenerate`.
+
+**Built** (`scx_stitch::sliver`; `stitch`, `sew` and `sew_within` all go through it).
+
+- **Which faces.** Each sheet face whose sides are one shell, and whose curve edges each have one fin.
+- **The sliver test.** A face is a sliver when each of its curve edges is proved within coincidence of the face's other edges all along it:
+  - the edge is cut at each corner of the face that is within coincidence of its inside (`point_curve_gap`, then the foot);
+  - each piece must lie within coincidence of one other edge (`curve_curve_gap`, one-sided; for two lines, the two end gaps).
+  - The coincidence is the pair's wider reach, as the stitch's joins take it.
+  - A gap search left open, or a foot not found, keeps the face. This is the pin's "least harm" answer, and nothing is guessed.
+- **The removal.** The face goes, with its edges and the vertices no other edge uses. A shell left with no face is removed. A shell whose remaining faces fall apart gets a new shell for each extra piece.
+- **What is skipped.** A face whose shell has wires or lone vertices is kept. So is a face with no curve edge, which stands in for the pin's closed-surface-with-vertex-loops rule.
+- **Lineage and report.**
+  - Sheet 0's removal is composed into the result's changes (`Changes::then`), so its face and edges are listed as removed.
+  - Other sheets' slivers are never copied.
+  - `StitchReport::removed` names each removed face as (sheet, id).
+- **Cost.**
+  - A face is looked at only if all its curve edges are open.
+  - A corner is tested only inside the edge's box grown by the corner's reach.
+  - A partner is tested only when both ends of the piece lie in its box grown by the piece's reach.
+  - Each face gets a share of the budget.
+
+**Differences from the pin.**
+- The pin's quick check is not ported. That check steps a point `2 tol` into the face and calls the face a face if the point classifies inside. Here the certified coverage test decides alone.
+- The pin's coincidence test is `GlobalCoincidenceChecker`, with its solutions inserted into each edge's curve classification. Here coverage is proved by gaps over pieces cut at the face's corners.
+
+**Ledger (6 keys).** These were corrected to `partial` in slice 15.
+- `face::p3::is_degenerate` and `is_lamina` are now ported at `scx_stitch::sliver::slivers`.
+- `is_closed_surface_with_vertex_loops` is replaced by the same function.
+- `coincidence_check`, `point_3d_classify` and `curve_classification` are replaced by `scx_boolean::faceface::face_face`. They are helpers of the pin's cached face intersection, where scx face pairs decide coincidence and classify in uv.
+- The `brep::p4::stitch_faces*` rows stay `partial`. The pin's other stitch settings (`fast_edge_compare`, `squeeze_small_edges`, `making_manifold_solid`) are not checked here.
+
+**Tests added**, all in `scx-stitch` `tests/stitch.rs`:
+- `a_lamina_sliver_is_removed_before_the_stitch`: a square plus a D sliver within its accuracy, sharing the square's right corners, against a second square. The sliver is removed and listed in the changes, and the squares join with nothing left open.
+- `a_bow_beyond_its_accuracy_is_kept`: the control. The sliver is kept, and the edge is left ambiguous.
+- `a_sliver_covered_by_two_edges_is_cut_at_their_corner_and_removed`: a three-edge sliver of operand 1, whose arc is cut at the two lines' corner. It is removed whole.
+- `faces_with_area_are_not_slivers`.
+
+No tests removed.
+
+Sampled: none. Solidcore bugs: none.
