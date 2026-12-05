@@ -111,6 +111,10 @@ pub(crate) struct Imprint {
     /// by its samples alone ([`FaceFace::runs`]), ascending: the result records them
     /// [`Basis::Sampled`] owing [`Owed::RunAlongSampled`].
     pub(crate) runs: Vec<EdgeId>,
+    /// The draft edges that are pieces of a boundary edge a piece was proved along only by
+    /// the pin's retry ([`FaceFace::retried`]), ascending: the result records them
+    /// [`Basis::Sampled`] owing [`Owed::PinRetry`] (RD1), where they owe nothing else.
+    pub(crate) retried: Vec<EdgeId>,
     /// For each face pair of [`FaceFace::sampled`], the proof it owes and the draft edges to
     /// record it on, the nearest to the answer first: the pair's sections, then the pieces of
     /// the two faces' boundary edges.
@@ -149,6 +153,18 @@ impl Imprint {
         }
         for (owed, edges) in &self.pairs {
             record_pair(&mut self.draft, *owed, edges);
+        }
+        // An edge keeps one owed proof: one already owing (an unproved run along, a sampled
+        // foot) owes more than the retry that proved it.
+        for &id in &self.retried {
+            if let Some(e) = self.draft.edge_mut(id)
+                && e.accuracy.as_ref().is_none_or(|r| r.basis.owed().is_none())
+            {
+                let retry = Basis::Sampled {
+                    owed: Owed::PinRetry,
+                };
+                e.accuracy = Some(owing(retry, e.accuracy.as_deref()));
+            }
         }
     }
 }
@@ -288,9 +304,19 @@ pub(crate) fn imprint(
         .collect();
     runs.sort_unstable();
     runs.dedup();
+    let mut retried: Vec<EdgeId> = ff
+        .retried
+        .iter()
+        .filter_map(|k| b.edges.get(k))
+        .flatten()
+        .map(|p| p.edge)
+        .collect();
+    retried.sort_unstable();
+    retried.dedup();
     Ok(Imprint {
         sampled,
         runs,
+        retried,
         pairs,
         draft: b.draft,
         pieces: b.pieces,

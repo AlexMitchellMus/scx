@@ -461,12 +461,6 @@ pub fn extend_by_distance_at(
     if !(distance.is_finite() && distance > 0.0) {
         return Err(SurfaceError::NotReached { distance });
     }
-    let Surface::Nurbs(n) = surface else {
-        return Err(SurfaceError::NotExtendable {
-            axis: across,
-            kind: "surface other than a NURBS one, by a distance",
-        });
-    };
     // `at`'s side is `dom`'s, and `at` runs within `dom` along it.
     let (fixed, inside) = match side {
         Boundary::UMin => (
@@ -489,6 +483,18 @@ pub fn extend_by_distance_at(
     if !(fixed && inside) {
         return Err(SurfaceError::NotReached { distance });
     }
+    let n = match surface {
+        Surface::Nurbs(n) => n,
+        Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
+            return mirror::blend_by_distance(surface, dom, at, side, distance);
+        }
+        _ => {
+            return Err(SurfaceError::NotExtendable {
+                axis: across,
+                kind: "surface other than a NURBS one, by a distance",
+            });
+        }
+    };
     if how != ContinueAs::Natural {
         return mirror::by_distance(n, dom, at, side, distance, how);
     }

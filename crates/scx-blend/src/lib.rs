@@ -84,6 +84,7 @@ mod cliff;
 mod closed;
 mod corner;
 mod crease;
+mod crease_net;
 mod crease_trim;
 mod crossing_ends;
 mod end_fits;
@@ -112,8 +113,6 @@ mod plan;
 mod planar_bands;
 mod planar_fill;
 mod query;
-// the cone wall's region and the curved-law region at a cliff are written by it next
-#[cfg_attr(not(test), allow(dead_code))]
 mod region_writer;
 mod rib_march;
 mod rollover;
@@ -166,6 +165,7 @@ pub use plan::{
 };
 pub use planar_fill::PlanarFillRefusal;
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
+pub use region_writer::RegionError;
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,

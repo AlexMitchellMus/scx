@@ -35,7 +35,7 @@ use crate::faceface::{FaceFace, Section};
 use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
 use crate::imprint::imprint as stage5;
 use crate::imprint_op::finish_target;
-use crate::planar::{dist, face_region, local};
+use crate::planar::{Reads, dist, face_region_reading, local};
 use crate::points::Point;
 
 mod uv;
@@ -216,7 +216,17 @@ pub fn imprint_curves(
     let frame = *plane.frame();
     let mut budget = cx.budget();
     let stop = cx.stop;
-    let region = face_region(view, Side::A, &frame, res)?;
+    // The boundary read once, cubics too: a plane face with a free-form stretch goes to the
+    // uv route, as the pin's `merge_curves_on_surface` classifies every face in its uv (the
+    // plane's meets below have no cubic atoms, PF1181).
+    let region = face_region_reading(view, Side::A, &frame, res, Reads::WithCubics)?;
+    if core::iter::once(region.outer())
+        .chain(region.holes())
+        .any(|lp| lp.segments().iter().any(Segment::is_general))
+    {
+        let clipped = clipped_lines(view, curves);
+        return uv::imprint_uv(body, view, &clipped, cx);
+    }
     let mut boundary: Vec<Atom> = Vec::new();
     for lp in core::iter::once(region.outer()).chain(region.holes()) {
         for s in lp.segments() {
@@ -267,6 +277,40 @@ pub fn imprint_curves(
     // Merged points for stage 5: each with what of the face passes through it.
     let points = merged(body, view, &pts, &frame, &mut budget, stop)?;
     imprint_kept(body, face, points, &kept, cx, budget)
+}
+
+/// `curves` with each whole line bounded to the plane face's uv box (widened by its own
+/// size), which the uv route needs: a whole line has no ends of its own, and the stretches
+/// outside the face are dropped there as the plane route drops them.
+fn clipped_lines(view: scx_brep::Face<'_>, curves: &[Cut]) -> Vec<Cut> {
+    let corners: Vec<Point3> = view.uv_box().map_or_else(Vec::new, |b| {
+        let (u, v) = (b.x_interval(), b.y_interval());
+        let (du, dv) = (u.length(), v.length());
+        [
+            (u.min() - du, v.min() - dv),
+            (u.max() + du, v.min() - dv),
+            (u.min() - du, v.max() + dv),
+            (u.max() + du, v.max() + dv),
+        ]
+        .map(|(x, y)| view.surface().point(Point2::new(x, y)))
+        .to_vec()
+    });
+    curves
+        .iter()
+        .map(|c| match (&c.curve, c.interval) {
+            (Curve::Line(l), None) => {
+                let d = l.direction();
+                let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
+                let (lo, hi) = corners
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &p| {
+                        (lo.min(at(p)), hi.max(at(p)))
+                    });
+                Extent1d::new(lo, hi).map_or_else(|| c.clone(), |t| Cut::over(c.curve.clone(), t))
+            }
+            _ => c.clone(),
+        })
+        .collect()
 }
 
 /// The kept pieces imprinted on `face` of `body` over the merged `points` they end at, and

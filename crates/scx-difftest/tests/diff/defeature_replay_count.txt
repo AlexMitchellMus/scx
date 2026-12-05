@@ -36,12 +36,12 @@ feature_executive/generated::empty_edges_defillet refused-on-purpose pin-every-f
 feature_executive/generated::empty_faces_defillet unsupported not-replayed-the_pin_makes_no_feature_of_an_add
 feature_executive/generated::empty_loops_defillet unsupported not-replayed-a_feature_of_no_loops
 feature_executive/generated::ext_dist_-1.0_box_with_large_fillet match-pin pin_volume
-feature_executive/generated::ext_dist_0.001_box_with_large_fillet refused-by-name Refused:Delete:InsufficientReach
-feature_executive/generated::ext_dist_0.0_box_with_large_fillet refused-by-name Refused:Delete:InsufficientReach
-feature_executive/generated::ext_dist_0.5_box_with_large_fillet refused-on-purpose pin-extension-from-stored-extent_Refused:Delete:InsufficientReach
+feature_executive/generated::ext_dist_0.001_box_with_large_fillet match-truth truth_volume
+feature_executive/generated::ext_dist_0.0_box_with_large_fillet match-truth truth_volume
+feature_executive/generated::ext_dist_0.5_box_with_large_fillet match-pin pin_volume
 feature_executive/generated::ext_dist_10.0_box_with_large_fillet match-pin pin_volume
 feature_executive/generated::ext_dist_1000000.0_box_with_large_fillet match-pin pin_volume
-feature_executive/generated::ext_dist_1e-09_box_with_large_fillet refused-on-purpose pin-extension-from-stored-extent_Refused:Delete:InsufficientReach
+feature_executive/generated::ext_dist_1e-09_box_with_large_fillet match-pin pin_volume
 feature_executive/generated::fillet_each_cyl_on_box_w_fillet match-pin pin_volume
 feature_executive/generated::fillet_each_fillet1019 unsupported not-replayed-the_pin_makes_no_feature_of_an_add
 feature_executive/generated::fillet_each_filleted_box match-pin pin_volume

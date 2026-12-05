@@ -43,9 +43,8 @@
 
 use scx_brep::op::Cx;
 use scx_brep::op::Raise;
-use scx_brep::{Brep, Document, EdgeId, FaceId, FinishCause, OrientationCause};
+use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
@@ -53,11 +52,10 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_surface::certificate::{Node, SpanBound};
-use scx_surface::{Plane, Surface};
 
 use super::connect::SectionPoint;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cells, Grid, Points};
+use super::grid::{Cap, Cells, Grid, Points, cap_face, finish_solid};
 use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
@@ -65,7 +63,7 @@ use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
-use crate::error::{Defect, MakeError};
+use crate::error::MakeError;
 use crate::sweep::rail::Rail;
 
 /// The highest degree of a skin across its sections.
@@ -489,28 +487,17 @@ impl Plan {
             flat: None,
         }
         .write(&mut asm)?;
-        let cap = |p: &Placed, z: Vec3| {
-            Frame::new(p.origin, z, p.a)
-                .map(|f| Surface::Plane(Plane::new(f)))
-                .ok_or(MakeError::Defect(Defect::PlaneFrame))
+        let cap = |p: &Placed, out: Vec3| Cap {
+            origin: p.origin,
+            out,
+            x: p.a,
         };
-        let start_loop: Vec<(EdgeId, Sense)> = rows[0]
-            .iter()
-            .rev()
-            .map(|&e| (e, Sense::Reversed))
-            .collect();
-        let end_loop: Vec<(EdgeId, Sense)> = rows[1].iter().map(|&e| (e, Sense::Forward)).collect();
-        let start = asm.face(cap(first, -first.n)?, &[start_loop])?;
+        let start = cap_face(&mut asm, cap(first, -first.n), false, &[&rows[0]])?;
         let end = match self.apex {
             Some(_) => None,
-            None => Some(asm.face(cap(last, last.n)?, &[end_loop])?),
+            None => Some(cap_face(&mut asm, cap(last, last.n), true, &[&rows[1]])?),
         };
-        let body = asm.finish().map_err(|e| match e {
-            MakeError::Defect(Defect::Finish(FinishCause::Orientation(
-                OrientationCause::Inward { .. },
-            ))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
-            e => e,
-        })?;
+        let body = finish_solid(asm)?;
         Ok((
             body,
             Written {

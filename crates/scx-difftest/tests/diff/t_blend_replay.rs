@@ -3245,8 +3245,11 @@ fn run_on_past_vertex(bulge: f64, r: f64) -> (f64, bool) {
                     lo = c1;
                 }
             }
+            // the last step may have passed the dip (rho is flat there): the piece back to it
+            // is taken off, not added, so it keeps the run's sense of turn
             let dip = at(0.5 * (lo + hi));
-            volume += 0.5 * (moment(prev.0) + moment(dip.0)) * (dip.1 - prev.1).abs();
+            let sense = (prev.1 - at(1.0).1).signum();
+            volume += 0.5 * (moment(prev.0) + moment(dip.0)) * (dip.1 - prev.1) * sense;
             return (volume, false);
         }
         volume += 0.5 * (moment(prev.0) + moment(rho)) * (phi - prev.1).abs();
@@ -3359,7 +3362,11 @@ fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along
     let r = 0.5;
     let theta_mid = 15.0_f64.to_radians();
     let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
-    for bulge in [49.55, 49.75, 49.9] {
+    for (bulge, pin) in [
+        (49.55, 0.770_698_814_362),
+        (49.75, 0.779_279_412_964),
+        (49.9, 0.786_933_856_783),
+    ] {
         let b = lobed_disc(10.0, bulge).ok().unwrap();
         let e = edge_at(&b, at).ok().unwrap();
         let (run_on, crosses) = run_on_past_vertex(bulge, r);
@@ -3369,6 +3376,12 @@ fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along
         assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
         let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
         let want = capped_round(r) + 2.0 * run_on;
+        // the closed form agrees with the pin's measure and with an independent quadrature
+        // (adaptive Gauss-Legendre over the spline's parameter to the dip) within 1.4e-9
+        assert!(
+            (want - pin).abs() <= 2e-9,
+            "bulge {bulge}: want {want} pin {pin}"
+        );
         // the pin is within 1e-9 of the integral; scx within 1.3e-6, as at 49.5 and 49.525,
         // which built before
         assert!(

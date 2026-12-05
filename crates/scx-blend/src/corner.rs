@@ -967,7 +967,8 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// two analytic faces' (row `PF901`). An analytic face and a net that share no support, two of
 /// their supports lying on one surface, end on the seam they share and a cut each
 /// ([`crate::turn::stepped`], row `PF528`); on one curved support with their side rails
-/// apart, the analytic one is cut by the net's side plane (row `PF962`). The rest (a turn on
+/// apart, the analytic one is cut by the net's side face, a plane (row `PF962`) or curved (row
+/// `PF1192`). The rest (a turn on
 /// curved supports whose rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
@@ -3731,6 +3732,13 @@ pub enum CornerError {
     /// A Mixed corner's Coons patch, or a pcurve fitted on it, is not made within the
     /// resolution (row `BL65`).
     Patch,
+    /// A stepped turn's analytic chamfer is cut by the net's curved side face, whose own
+    /// surface must hold the cut's two ends, and an end lies off that face (the pin's
+    /// `SplitEndSupportNotPlanar`, `curved_split_end_support`): decided before the cut.
+    SplitEndOffSupport {
+        /// The side face.
+        face: FaceId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -3773,6 +3781,9 @@ impl fmt::Display for CornerError {
             ),
             Self::Mixed(c) => write!(f, "the Mixed corner has no closed-form edges: {c}"),
             Self::Patch => write!(f, "the Mixed corner's patch or a pcurve on it is not made"),
+            Self::SplitEndOffSupport { .. } => {
+                f.write_str("an end of the chamfer's cut lies off its curved side face")
+            }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }
@@ -4049,6 +4060,21 @@ fn curved_shared(
         .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_))))
 }
 
+/// Whether faces `[a, b]` have a rail on one support face, and it is a plane.
+fn plane_shared(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let on_b: Vec<FaceId> = face_at(all, b)?.rails.iter().map(|r| r.face).collect();
+    Ok(face_at(all, a)?
+        .rails
+        .iter()
+        .find(|r| on_b.contains(&r.face))
+        .and_then(|r| body.face(r.face))
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_))))
+}
+
 /// Whether faces `[a, b]` have a rail on one support face.
 fn shares_support(all: &mut [Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, CornerError> {
     let on_a: Vec<FaceId> = face_at(all, a)?.rails.iter().map(|r| r.face).collect();
@@ -4091,6 +4117,11 @@ pub(crate) fn mitre(
             && (xa - xb).length() <= reach
         {
             return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
+        // a cylinder or torus round and a net round on one plane support, their side rails
+        // leaving apart: the pin's side-face turn (row `PF1144`)
+        if crate::turn::round_and_net(all, [a, b])? && plane_shared(body, all, [a, b])? {
+            return crate::turn::net_side_turn(body, all, v, [a, b], reach, res, budget, stop);
         }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
