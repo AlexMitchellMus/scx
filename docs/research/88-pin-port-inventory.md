@@ -35955,6 +35955,11 @@ Row `PF1169`, the pin's #17605 chamfer test (`issue_418_fillet_edge_on_tangent_s
 - **Corpora.** fillets, blend_replay, defeature, cadir, offset_replay and booleans re-blessed: no row moved (no corpus call has a chamfer End refused this way).
 - sampled: none. solidcore bugs: none.
 
+## blend reach 3 slice 1 as built (12-05): closed iso cuts already imprint; a patch's side planes are replaced
+- **Closed iso lines.** No imprint change was needed. `scx_boolean::imprint_curves`'s uv route reads a closed curve that is not a circle (its ends within coincidence, no interval) and cuts it at its start (PF105), and `scx_local::subdivide_face` hands each iso line over all of it (`Cut::whole`, area-surf4 slice 1). The pin's `subdivide_face_at_knots` and `subdivide_face_body` rows were already ported by area-surf4. The tests in `scx-local/tests/subdivide.rs` (`given_knots_on_a_cylinder`, `given_knots_on_a_torus_cut_both_closed_directions`) pass on main.
+- **Mapping.** `solidcore::surface::surface_cache::p2::PatchBoundaryBoundingPlanes::nth_bounding_plane -> scx_ssi::general` (replaced). Its one reader is the pin's `do_boundary_plane_test`, a quick test of two patches across their planar sides' planes. scx answers its Disjoint by the survey's certified boxes and its Graze by `rim_curves` (a side along or touching the other patch, `Owed::BoundaryCurve`, PF693). No side planes are cached, as with `compute_bounding_planes` and the other `PatchBoundaryBoundingPlanes` rows, which are already replaced. scx-ssi's own `do_boundary_plane_test` row stays with the ssi area.
+- **Tests.** Pin `plane_boundary_test_of_perpendicular_planes_is_unknown`: already covered, since two perpendicular planes go to the general intersection in scx, with no quick test. Pin `nth_bounding_plane_rejects_large_index`: not portable, because scx has no side index.
+- sampled: none. solidcore bugs: none.
 ## ops-blend2 port slice 2 as built (2026-12-05, area-ops-blend2-2): chain_alone, overflow_first and blend_on_body mapped
 
 Ledger only. The queue asked for each of the three pin rows: port the pin's other arms where a pin test or difftest case has the pin building and scx refusing; with none, map the row. None was found:
