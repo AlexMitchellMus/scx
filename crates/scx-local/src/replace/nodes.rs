@@ -14,7 +14,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::analytic::IntersectionCurve;
-use scx_ssi::general::{End, Ends, Node, NodeKind};
+use scx_ssi::general::{End, Ends, Node};
 
 /// The cosine two directions out of a node are opposite at: they are the two ways along one
 /// null direction of the node's form, equal to rounding.
@@ -27,11 +27,7 @@ pub(super) fn through(
     nodes: &[Node],
 ) -> (Vec<IntersectionCurve>, Vec<Arc<NurbsCurve<3>>>) {
     let mut joined: Vec<Arc<NurbsCurve<3>>> = Vec::new();
-    for (n, _) in nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.kind == NodeKind::Crossing)
-    {
+    for (n, _) in nodes.iter().enumerate().filter(|(_, n)| n.kind.meets()) {
         while let Some((i, j, one)) = pair(&arcs, End::Node(n)) {
             // `j > i`, so `i` stays in place.
             let (b, _) = arcs.remove(j);
@@ -129,7 +125,7 @@ mod tests {
     use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_ssi::analytic::Contact;
-    use scx_ssi::general::Rim;
+    use scx_ssi::general::{NodeKind, Rim};
 
     use super::*;
 

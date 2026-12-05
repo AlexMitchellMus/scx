@@ -513,8 +513,9 @@ fn a_line_and_its_tangent_arc_are_two_faces() {
     assert_eq!(traced(&m, 2), [[0, 2], [1, 3]]);
 }
 
-/// The walls through closed sections are the solid loft's: its area less its ends'. These would
-/// cross their own ends at the chord lengths, so both are made at the planes' heights.
+/// The walls through closed sections are the solid loft's: its area less its ends'. Squares
+/// that would cross their own ends at the chord lengths, and swing past their box at the planes'
+/// heights, are refused as the solid is.
 #[test]
 fn a_closed_sheet_is_the_solid_loft_s_walls() {
     let at = |z: f64| {
@@ -554,19 +555,10 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let body: Vec<_> = body.collect();
         let (mut plain, document) = (PlainCx::new(), Document::default());
         let cx = &mut plain.cx(&document);
-        let sheet = loft_sheet(&sheet, 3, [scx_make::loft::Leave::default(); 2], cx)
-            .unwrap()
-            .body;
-        let whole = loft(&body, &Loft::new(), cx).unwrap().body;
-        near(area_of(&sheet), area_of(&whole) - 200.0, 1e-9);
-        // Four squares step so far sideways that both bodies' walls are read as folded.
-        let of = |b| scx_check::check(b, cx, BENT).unwrap();
-        let [sheet, whole] = [&sheet, &whole].map(of);
-        assert_eq!(
-            (&sheet.list, &sheet.undecided),
-            (&whole.list, &whole.undecided)
-        );
-        assert_eq!(sheet.list.len(), if count == 3 { 0 } else { 4 });
+        let back = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
+        let sheet = loft_sheet(&sheet, 3, [scx_make::loft::Leave::default(); 2], cx);
+        assert_eq!(sheet.unwrap_err(), back);
+        assert_eq!(loft(&body, &Loft::new(), cx).unwrap_err(), back);
     }
     let rings = [(5.0, 0.0), (3.0, 10.0), (6.0, 20.0)];
     let body = rings.map(|(r, z)| {

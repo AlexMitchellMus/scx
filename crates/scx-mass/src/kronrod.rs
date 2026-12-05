@@ -7,7 +7,8 @@
 //!   13), their nodes and weights the pin's literals (72 §9's Gauss-Kronrod row), not
 //!   re-derived. And two of ours for short pieces: the 3-point Gauss rule with its midpoint
 //!   ([`K3`], 5 and 1) and the 5-point Kronrod rule with its 2-point Gauss rule ([`K5`], 7
-//!   and 3).
+//!   and 3). And the pin's fixed piece for an integrand shown polynomial of degree 5 at most
+//!   ([`G3`], pin #23863): the 3-point Gauss rule alone, one piece, no estimate to judge.
 //! - A caller names the rules from the cheapest: each but the last is tried once, on the whole
 //!   range, and where its estimate is not accepted the next starts over. The last is the one
 //!   that halves.
@@ -68,6 +69,17 @@ pub(crate) const K3: Rule = Rule {
     nodes: &[0.0, 0.774_596_669_241_483_377_035_853_079_956_480],
     kronrod: &[8.0 / 9.0, 5.0 / 9.0],
     gauss: &[2.0, 0.0],
+    sparse: false,
+};
+
+/// The 3-point Gauss rule alone, its own estimate (pin #23863, `gauss3_integrate`): exact
+/// to degree 5, and its estimate zero by construction, so one piece is accepted whole and
+/// never halved. Only for an integrand shown polynomial of degree 5 at most on the range; its
+/// rounding is counted as every rule's is.
+pub(crate) const G3: Rule = Rule {
+    nodes: &[0.0, 0.774_596_669_241_483_377_035_853_079_956_480],
+    kronrod: &[8.0 / 9.0, 5.0 / 9.0],
+    gauss: &[8.0 / 9.0, 5.0 / 9.0],
     sparse: false,
 };
 
@@ -526,7 +538,7 @@ mod tests {
     /// `kronrod_rules_are_exact_to_their_degrees`).
     #[test]
     fn rules_are_exact_to_their_degrees() {
-        for (rule, degree) in [(&K3, 5_i32), (&K5, 7), (&K7, 10), (&K15, 22)] {
+        for (rule, degree) in [(&K3, 5_i32), (&G3, 5), (&K5, 7), (&K7, 10), (&K15, 22)] {
             for p in 0..=degree {
                 let exact = 2.0 / f64::from(p + 1) * f64::from(i32::from(p % 2 == 0));
                 let (v, _, work) = run(rule, (-1.0, 1.0), 1.0, |x| fmath::powi(x, p));
@@ -544,10 +556,37 @@ mod tests {
     /// difference cannot see (research 72 §14.31): no longer zero, on purpose.
     #[test]
     fn a_constant_is_exact() {
-        for rule in [&K3, &K5, &K7, &K15] {
+        for rule in [&K3, &G3, &K5, &K7, &K15] {
             let (v, e, _) = run(rule, (0.0, 100.0), 1e-12, |_| 200.0);
             assert_eq!(v, 20000.0);
             assert!(e > 0.0 && e <= 8.0 * f64::EPSILON * v, "{e}");
+        }
+    }
+
+    /// [`G3`]'s one piece integrates `x^n` exactly to degree 5, to rounding (three terms of
+    /// at most `(b - a) M^n` in size, `M` the larger end's size, through fewer than 16
+    /// roundings each), with no halving at any accuracy, and misses degree 6 by its error
+    /// term `(b - a)^7 f^(6) / 2016000` (about 0.22 here): it is kept to integrands shown of
+    /// degree 5 at most (the pin's `the_fixed_gauss_piece_is_exact_to_degree_five`).
+    #[test]
+    fn the_fixed_gauss_piece_is_exact_to_degree_five() {
+        let (a, b) = (-0.5_f64, 2.0_f64);
+        for n in 0..=6 {
+            let (v, e, work) = run(&G3, (a, b), 1e-15, |x| fmath::powi(x, n));
+            let exact = (fmath::powi(b, n + 1) - fmath::powi(a, n + 1)) / f64::from(n + 1);
+            let err = (v - exact).abs();
+            assert_eq!(work, G3.evaluations(), "degree {n}: one piece");
+            if n <= 5 {
+                let bound = gamma(32) * (b - a) * fmath::powi(b.abs().max(a.abs()), n);
+                assert!(err <= bound, "degree {n}: {v} against {exact}");
+                assert!(e <= bound, "degree {n}: error {e}");
+            } else {
+                assert!(err > 0.1, "degree {n}: {v} against {exact}");
+            }
+        }
+        for c in [1.0, 100.0, 20_000.0, -50.0, 1.0 / 3.0] {
+            let (v, _, _) = run(&G3, (a, b), 1e-15, |_| c);
+            assert_eq!(v, (b - a) * c, "{c}");
         }
     }
 

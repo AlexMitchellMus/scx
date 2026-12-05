@@ -3,7 +3,9 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod arc_conversion;
+mod boolean_chorded;
 mod bounds;
+mod bridge;
 mod cell_grid;
 mod circles;
 mod control_spline;
@@ -23,6 +25,7 @@ mod pin_ports;
 mod placement;
 mod point_identity;
 mod polyline;
+mod profile_extent;
 mod profiles;
 mod recognition;
 mod region_boolean;

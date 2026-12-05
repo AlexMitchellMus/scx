@@ -14,6 +14,7 @@ mod offset_executive;
 mod offset_faces;
 mod offset_half_cone;
 mod offset_nurbs;
+mod offset_passes;
 mod offset_reshaped;
 mod offset_revolved;
 mod offset_round;

@@ -1998,7 +1998,7 @@ fn tee_section(
 /// The box in face `f`'s `uv` its rails' ends span, widened by half its size each way: the
 /// period of a closed round's parameters the face is in, which the march keeps to, so its
 /// pcurves are on the face's own `uv`.
-fn face_box(f: &BlendFace) -> Option<Extent2d> {
+pub(crate) fn face_box(f: &BlendFace) -> Option<Extent2d> {
     let ends = f
         .rails
         .iter()

@@ -64,7 +64,7 @@ use scx_surface::Surface;
 
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::trace::{
-    Crossing, Kept, Toward, roll_on_chained, roll_on_next, trace_kept, trace_tried, traced_past,
+    Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
 };
 use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError, sides};
 
@@ -933,6 +933,12 @@ pub struct Plan {
     neighbours: bool,
     /// Row `PF102`: the arcs bridged, each out of the chains.
     bridges: Vec<crate::tight::Bridge>,
+    /// Row `PF80`: the asked edges' sides that roll over onto the face beyond, traced there
+    /// ([`crate::tangent_roll`]).
+    rolled_over: Vec<crate::tangent_roll::RolledOver>,
+    /// Row `PF80`: the sides whose ball is off its face past a smooth far edge onto a face
+    /// beyond that does not carry it ([`crate::tangent_roll::Decided::folded`]).
+    folded: Vec<crate::tangent_roll::RolledOver>,
 }
 
 impl Plan {
@@ -946,6 +952,20 @@ impl Plan {
     /// Row `PF102`: the arcs bridged.
     pub(crate) fn bridges(&self) -> &[crate::tight::Bridge] {
         &self.bridges
+    }
+
+    /// Row `PF80`: the sides rolled over onto the face beyond.
+    pub(crate) fn rolled_over(&self) -> &[crate::tangent_roll::RolledOver] {
+        &self.rolled_over
+    }
+
+    /// Row `PF80`: the face beyond a smooth far edge of `off` that does not carry the ball of
+    /// asked edge `edge` (its offset by the ball folds), where the ball is off `off` there.
+    pub(crate) fn folded_onto(&self, edge: EdgeId, off: FaceId) -> Option<FaceId> {
+        self.folded
+            .iter()
+            .find(|r| r.edge == edge && r.off == off)
+            .map(|r| r.onto)
     }
 
     /// The chains, in the order of their first asked edge.
@@ -1020,22 +1040,7 @@ pub fn plan(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, None, false, None,
-    )
-    .0
-}
-
-/// [`plan`], each run traced as `kept` says ([`Kept`], row `BB1b`).
-pub(crate) fn plan_kept(
-    body: &Brep,
-    asks: &[BlendAsk],
-    tolerance: Length,
-    kept: Kept<'_>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Plan, PlanError> {
-    plan_ends(
-        body, asks, tolerance, budget, stop, false, false, kept, false, None,
+        body, asks, tolerance, budget, stop, false, false, false, None,
     )
     .0
 }
@@ -1051,7 +1056,7 @@ pub(crate) fn plan_past(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, None, true, None,
+        body, asks, tolerance, budget, stop, false, false, true, None,
     )
     .0
 }
@@ -1090,20 +1095,18 @@ pub fn plan_across_seams(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, true, None, false, None,
+        body, asks, tolerance, budget, stop, false, true, false, None,
     )
     .0
 }
 
-/// [`plan_across_seams`], each run traced as `kept` says ([`Kept`], row `BB1b`), after
-/// `before`, [`plan_kept`]'s plan of the same asks traced as `kept` says: a chain whose
+/// [`plan_across_seams`] after `before`, [`plan`]'s plan of the same asks: a chain whose
 /// trace there is the trace across seams ([`crate::Trace::across_seams`], row `PF22-e`) is
 /// not traced again.
 pub(crate) fn plan_across_seams_after(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,
-    kept: Kept<'_>,
     before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
@@ -1116,7 +1119,6 @@ pub(crate) fn plan_across_seams_after(
         stop,
         false,
         true,
-        kept,
         false,
         Some(before),
     )
@@ -1126,13 +1128,12 @@ pub(crate) fn plan_across_seams_after(
 /// Row `BL23`: [`plan`] with each leave past its planar end face ([`Plan::beyond`]) run out
 /// at the end face (row `BL35`'s end) instead of an overflow. Asked only where the overflow's
 /// roll or crease refused, so a blend the roll builds keeps its route and its work. `before`
-/// is that plan, of the same asks traced as `kept` says: a chain it traced on its own faces,
+/// is that plan, of the same asks: a chain it traced on its own faces,
 /// each link from its middle, is not traced again (row `PF840`).
 pub(crate) fn plan_run_out(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,
-    kept: Kept<'_>,
     before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
@@ -1145,7 +1146,6 @@ pub(crate) fn plan_run_out(
         stop,
         true,
         false,
-        kept,
         false,
         Some(before),
     )
@@ -1161,13 +1161,12 @@ fn plan_ends(
     stop: &Stop,
     run_out: bool,
     neighbours: bool,
-    kept: Kept<'_>,
     past: bool,
     before: Option<&Plan>,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, kept, past, before, &mut tried,
+        body, asks, tolerance, budget, stop, run_out, neighbours, past, before, &mut tried,
     );
     (plan, tried)
 }
@@ -1183,7 +1182,6 @@ fn plan_body(
     stop: &Stop,
     run_out: bool,
     neighbours: bool,
-    kept: Kept<'_>,
     past: bool,
     before: Option<&Plan>,
     tried: &mut bool,
@@ -1292,7 +1290,21 @@ fn plan_body(
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
     // every face's edges, listed once for all the chains (`closed` module docs)
-    let rims = crate::closed::Rims::new(body).asked(&order);
+    // Row PF80: the sides of the asked edges that roll over a smooth far edge onto the face
+    // beyond (the `tangent_roll` module docs); the trace puts their supports there.
+    let (mut rolled_over, mut folded) = (Vec::new(), Vec::new());
+    for &e in &order {
+        let Some(a) = ask_of.get(&e).and_then(|&i| asks.get(i)) else {
+            continue;
+        };
+        let decided =
+            crate::tangent_roll::decide(body, e, &a.size, a.section, tolerance, budget, stop)?;
+        rolled_over.extend(decided.rolled);
+        folded.extend(decided.folded);
+    }
+    let rims = crate::closed::Rims::new(body)
+        .asked(&order)
+        .rolled(rolled_over.clone());
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -1360,7 +1372,6 @@ fn plan_body(
                 &a.size,
                 a.section,
                 tolerance,
-                kept,
                 traced_before,
                 &rims,
                 budget,
@@ -1369,8 +1380,8 @@ fn plan_body(
             *tried |= off;
             t
         } else {
-            trace_kept(
-                body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+            trace_on_rims(
+                body, &chain, &a.size, a.section, tolerance, &rims, budget, stop,
             )
         };
         // row PF830: a trace stops at the first link whose foot starts off its face, so an open
@@ -1392,8 +1403,7 @@ fn plan_body(
                 let other =
                     Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
                 match crate::trace::first_link_off(
-                    body, &other, &a.size, a.section, tolerance, neighbours, kept, &rims, budget,
-                    stop,
+                    body, &other, &a.size, a.section, tolerance, neighbours, &rims, budget, stop,
                 ) {
                     Ok(Some((edge, f))) if crate::insert::along_every_link(body, &other, f) => {
                         chain = other;
@@ -1412,7 +1422,7 @@ fn plan_body(
             Err(TraceError::StartsOutside { edge, face })
                 if !past && !neighbours && same.is_none() && bend == Bend::Concave =>
             {
-                match beyond_the_end(body, &chain, edge, a, tolerance, kept, &rims, budget, stop)? {
+                match beyond_the_end(body, &chain, edge, a, tolerance, &rims, budget, stop)? {
                     Some((t, at)) => {
                         past_end = Some(at);
                         Ok(t)
@@ -1684,6 +1694,8 @@ fn plan_body(
         beyond,
         neighbours: *tried,
         bridges,
+        rolled_over,
+        folded,
     })
 }
 
@@ -2687,7 +2699,6 @@ fn beyond_the_end(
     link: EdgeId,
     ask: &BlendAsk,
     tolerance: Length,
-    kept: Kept<'_>,
     rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -2722,7 +2733,6 @@ fn beyond_the_end(
         ask.section,
         tolerance,
         link,
-        kept,
         rims,
         budget,
         stop,
