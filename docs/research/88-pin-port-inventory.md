@@ -35283,6 +35283,36 @@ sampled: none. solidcore bugs: none.
 **Tests** (`tests/nurbs_revolution_route.rs`): a NURBS ball band clear of its poles takes the definition, onto the ball of `r + d`; the ball over a pole takes the revolution route, onto the ball of `r + d`; a net that is no revolution (one control point moved off its circle) is refused at its pole. None removed.
 
 sampled: none. solidcore bugs: none.
+## PF fixes 9 slice 1 as built (12-05): PF826, knot lines on every copy of a closed net; prism::read rows
+
+**Was.** Four readers listed a NURBS direction's knots as those inside the range as given, so a box on another copy of a closed net (a face whose pcurves sit a period below the net's own) found none, and a box across the cut found only its own copy's:
+- the general intersector's pieces (`scx-ssi` `general/pieces.rs` `cells`) took the net's image over the box first, which is refused past its knots, so the box was one piece, halved at its middles from there;
+- the offset fit's breaks and joints (`scx-surface` `procedural/base.rs` `breaks`, `procedural/offset.rs` `joints`): the fit's cells were not cut at the copy's knots, nor at the place one copy meets the next;
+- `Surface::piece_breaks` (scx-blend's `tangent_roll` reads it);
+- the mass's break lines had their own loop for the other copies (PF4-5).
+
+**Now.** One rule, `NurbsSurface::knot_lines(axis, lo, hi)` (scx-nurbs-surface): the distinct knots strictly inside the range with their multiplicity and the knot each is a copy of on the net's own knots (`KnotLine { at, own, times }`). Without a period, the knot vector's own breakpoints. With one, every copy's inner knots, a whole number of periods over, and each place one copy meets the next (the domain's end, which a closed net need not cross smoothly); the net's own two ends are given bit for bit. Three readers use it:
+- `cells` reads a NURBS surface's knot lines directly (no restriction made: the same breaks on the net's own copy, one split fewer);
+- `breaks` lists them, the cut included; `joints` reads each copy's step test on its own knot (`steps` at `own`), and the cut is no joint, as on the net's own copy (its cells are cut there by `breaks`, so the bound holds across it);
+- `piece_breaks` uses them for a direction with a period (without one, unchanged);
+- the mass's `rough` keeps its own loop: since PF1163 it serves a procedural net too, whose period is the surface's (`patch::copies`) and is not recorded on the net, which `knot_lines` reads.
+A fifth read, `NurbsSurface::partials_over` (the enclosure the offset fit and the intersector read a net through), refused a box on another copy (`BoxOutside`), so the offset fell back to its general jet there: the copy a period below took 6 to 10 s to fit against 20 ms on the net's own. A range on one other copy is now moved by whole periods onto the domain (rounded outward, `ParamDomain::wrapped`) and read there; a range across the cut is refused as before (a mean-value form over it would need the net to cross it smoothly). With it the copy below fits in 18 ms to the own copy's bound, and the box across the cut in 37 ms against 5.6 s on main.
+The intersector's `algebraic::Fitter::new` and `coincide::lies_on` still take the image first and decline a box past the knots (no implicit form, not proved coincident): conservative, unchanged.
+
+The pin keeps its faces' pcurves on the net's own copy, so it has no such read; this is scx's design (a face may sit on any copy), and a cost and soundness row, not a parity one. No corpus case was seen to reach a box past the knots.
+
+**prism::read rows rechecked.** `line_span`, `circle_span`, `arc` and `read_pieces` pointed at `Segment::exact_form` (profiles, PF1126). The pin's read is of one edge of a planar face, which brepmake3 slice 2 built as `scx_planar::sketch_projection::edge_segment`: `line_span`, `circle_span` and `arc` are replaced by it (the hull test for the line, `on_circle` and `arc_sweep` for the arc in place of the Bernstein residual), and `read_pieces` is partial (left: the pin's `each_span` reading of several free-form spans, and a rational span that is no circle, for which scx's `Segment` has no kind). `arc_before_line` and `free_form` are replaced by it too (line before arc at the zone; one polynomial span as its cubic), `through_three` by `sketch_projection::through` and `parallel_curves` by `has_parallel_projection`.
+
+**Tests.**
+- `surface::tests::knot_lines_are_read_on_every_copy` (scx-nurbs-surface): own copy with and without the period, nothing past the knots without one, a copy below, across the start, across the end, two copies on, the multiplicities, a NaN range.
+- `general::tests::apart::a_closed_net_on_another_copy_is_cut_at_its_knots` (scx-ssi): a closed cylinder net against a plane through it, on its own copy, a period below, two above and across the cut: the pieces are the copy's quarter spans. Fails on main (one piece).
+- `procedural::offset::tests::a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints` (scx-surface): the closed ring of cubic pieces a period below and two above has its joint and break at the copy's knot and offsets certified within the aim; across the cut the breaks hold the cut and the joints do not. Fails on main (no joint).
+- `enclose::tests::a_box_on_another_copy_is_read_on_the_domain` (scx-nurbs-surface): the partials over a box two and one periods below and one and three above are the own copy's; across the cut, and without a period, `BoxOutside`. Fails on main.
+- The mass's `a_box_on_another_copy_of_a_closed_net_is_read_on_its_own` unchanged. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**PF932** (record files of versions 1 and 2 hold no blend net): not built. The only such files are five scratch bodies written 12-03 by scx in development, which build again and read back; no file of those versions was ever given out. Proposed closed as not needed.
 
 ## ops port slice 19 as built (2026-12-05, area-ops3-1): the pieces of one surface, and coplanar faces
 
@@ -35357,3 +35387,20 @@ Ledger only; no code changes.
 - Left partial, with notes unchanged: `blend_on_body` (its overflow-first and chain-alone routes), `overflow_first` (no scx route for the general case: blends that overflow alone built first on the input, the rest handed their faces in a second pass; no corpus or pin test case shows it building where scx refuses, the scx crease/ran_out/meet routes cover the #12342 family), `chain_alone` (scx `rollover::concave` covers a plane and a square cylinder only), `turned_over_in_turns` (PF889: a refused turn is refused).
 
 sampled: none. solidcore bugs: none.
+
+## PF fixes 9 slice 2 as built (12-05): the lofts held to the structure check, rechecked at `Scope::Full` after PF945's bands
+
+Every check in `loft_runs`, `loft_connectors` and `loft_capped` was run at `Scope::Full` on main with PF945's bands (each test alone, two minutes each).
+
+**Moved to `Scope::Full`.** Each answers clean within 4 s:
+- `loft_capped`: every capped loft (`built`, `built_loops`), including the square rings that narrow both walls together and the rings that keep their passage (under 2 s).
+- `loft_runs`: `rails_meet_sections_on_their_runs`, `open_sections_are_matched_by_their_runs`, `a_spline_circle_to_a_spline_ellipse_is_one_smooth_wall_from_any_start`, `a_spline_an_ellipse_and_a_spline_are_one_smooth_wall` (4 s) and `a_sheet_through_one_spline_a_section_is_one_smooth_face`.
+
+**Kept at `Scope::Import`.** Two kinds, neither the crease PF945's bands take:
+- Pairs left undecided as `SsiRefused Unresolved` at a box of about 1e-5 on a section's plane, where walls of a cornered loft meet at the section: `smooth_sections_are_cut_at_the_corners_of_the_others` (four pairs, 2 s), and in `loft_connectors` the open sections paired strip by strip (1e-5 boxes at the section's end points), the circles a connector turns, the open sections' connectors and the drawn section's points (31 s). These are the walls' corners at a section, not a whole side shared along a crease.
+- Not finished in two minutes: `the_walls_of_rounded_rectangles_meet_tangentially`, `a_rectangle_and_a_spline_are_matched_at_the_rectangles_corners`, `smooth_sections_beside_a_cornered_one_are_matched_at_its_corners`, `a_smooth_section_against_a_square_has_edges_at_its_corners_only`, `a_loft_through_joined_spans_is_the_body_its_spans_alone_give`, and eight of `loft_connectors` (the rail across a circle's breaks, the connectors from a side's middle, through three sections, on a smooth run's vertex, the circle at a right angle, two connectors drawn the other way, one connector, no connectors). `runs_of_other_weights_are_the_same_wherever_they_stand` is clean but takes 99 s.
+`loft_connectors` reads one scope for all its tests (`clean`), so it stays at `Scope::Import` throughout.
+
+The pin runs no face-crossing check, so this is beyond the pin: a cost row, not parity. The halved zigzag and the three-ring cones (pf8's Left) are not built in this slice.
+
+**Tests.** Seven checks moved from `Scope::Import` to `Scope::Full` (two capped helpers, five `loft_runs` tests). None removed. **Sampled.** None. **Solidcore bugs.** None.
