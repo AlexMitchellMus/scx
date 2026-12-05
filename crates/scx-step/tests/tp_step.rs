@@ -3083,9 +3083,25 @@ fn slit_face(
     z: V,
     x: V,
     r: f64,
+    ts: [f64; 2],
+    surface: &dyn Fn(&mut W) -> u64,
+    same_sense: bool,
+) -> Result<Built, BuildError> {
+    slit_face_as(c, z, x, r, ts, surface, same_sense, false)
+}
+
+/// [`slit_face`], the arc written as a rational quadratic B-spline of one span with
+/// `spline` (an arc of less than a half turn).
+#[allow(clippy::too_many_arguments)]
+fn slit_face_as(
+    c: V,
+    z: V,
+    x: V,
+    r: f64,
     [t0, t1]: [f64; 2],
     surface: &dyn Fn(&mut W) -> u64,
     same_sense: bool,
+    spline: bool,
 ) -> Result<Built, BuildError> {
     let mut w = W::default();
     let y = [
@@ -3107,7 +3123,31 @@ fn slit_face(
     } else {
         w.vertex(p(t1))
     };
-    let k = w.circle(c, z, x, r);
+    let k = if spline {
+        // The arc's control points: its ends and where their tangents meet, the middle
+        // weighted by the cosine of half the arc.
+        let h = 0.5 * (t1 - t0);
+        let m = p(t0 + h);
+        let apex = [
+            c[0] + (m[0] - c[0]) / fmath::cos(h),
+            c[1] + (m[1] - c[1]) / fmath::cos(h),
+            c[2] + (m[2] - c[2]) / fmath::cos(h),
+        ];
+        let pts: Vec<String> = [p(t0), apex, p(t1)]
+            .iter()
+            .map(|q| format!("#{}", w.pt(*q)))
+            .collect();
+        w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.CIRCULAR_ARC.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{},1.))\
+             REPRESENTATION_ITEM(''))",
+            pts.join(","),
+            real(fmath::cos(h))
+        ))
+    } else {
+        w.circle(c, z, x, r)
+    };
     let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
     let (o1, o2) = (w.oe(e, true), w.oe(e, false));
     let bound = w.bound(&[o1, o2], true, true);
@@ -3222,6 +3262,70 @@ fn a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface() {
     for (label, c, n, x, r, ts, surface, want) in cases {
         for same_sense in [true, false] {
             let s = slit_face(c, n, x, r, ts, surface, same_sense)
+                .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
+            assert!(
+                s.findings.list.is_empty(),
+                "{label} {same_sense}: {:?}",
+                s.findings.list
+            );
+            assert!(
+                (vol(&s) - want).abs() <= 1e-9 * want,
+                "{label} {same_sense}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// The pin's `meridian_slit` and `torus_slit` read any curve kind (16 samples): a slit of
+/// [`a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface`] whose arc is written as a
+/// rational quadratic B-spline (part of a sphere's meridian, an arc round a ring torus's
+/// tube and round its top) is the whole surface too.
+#[test]
+fn a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface() {
+    let u: f64 = 0.3;
+    let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+    let tangent = [-fmath::sin(u), fmath::cos(u), 0.0];
+    let on_ring = [10.0 * radial[0], 10.0 * radial[1], 0.0];
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = 2.0 * PI * PI * 10.0 * 4.0;
+    let ball = 4.0 / 3.0 * PI * 125.0;
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, V, V, V, f64, [f64; 2], &dyn Fn(&mut W) -> u64, f64); 3] = [
+        (
+            "tube arc",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 1.4],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the top",
+            [0.0, 0.0, 2.0],
+            z,
+            x,
+            10.0,
+            [0.4, 2.0],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "part of a meridian",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 1.0],
+            &sphere_5,
+            ball,
+        ),
+    ];
+    for (label, c, n, x, r, ts, surface, want) in cases {
+        for same_sense in [true, false] {
+            let s = slit_face_as(c, n, x, r, ts, surface, same_sense, true)
                 .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
             assert!(
                 s.findings.list.is_empty(),
