@@ -44,6 +44,6 @@ pub use guided::{DisplayGuide, DisplayGuidePoint, GuidedMesh, mesh_with_guides};
 pub use mesh::{EdgePolyline, Mesh};
 pub use preview::PreviewBudget;
 pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, SizeField, TessSpec};
-pub use stats::{PlanStats, RefusedEdge, RefusedFace, Unshaped};
+pub use stats::{AveragedPole, PlanStats, RefusedEdge, RefusedFace, Unshaped};
 pub use tolerance::{DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MIN_DISPLAY_ANGLE, MeshTolerance, extent};
 pub use wire::wireframe;

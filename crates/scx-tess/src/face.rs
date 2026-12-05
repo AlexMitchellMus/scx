@@ -32,7 +32,7 @@ use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::{Ask, TessSpec};
-use crate::stats::{PlanStats, RefusedFace, Unshaped};
+use crate::stats::{AveragedPole, PlanStats, RefusedFace, Unshaped};
 use crate::wire::{wire, wire_for};
 
 /// The mesh of every face of `body` under `spec`: [`wireframe`](crate::wireframe)'s points
@@ -57,7 +57,9 @@ pub fn tessellate(
 /// Each triangle is counter-clockwise seen from outside the solid (from the face's front
 /// when neither or both sides are solid). A plane's normals are the plane's on that side; a
 /// curved face's are the surface's at each corner: on a pole or apex its limit along the
-/// triangle's way in, on a NURBS face's C0 knot line its triangle's side's. One unit of `budget` per point inserted and per flip, on top of the
+/// triangle's way in (on a net to order three; past it the mean of its triangles' normals
+/// there, named in [`PlanStats::averaged_poles`]), on a NURBS face's C0 knot line its
+/// triangle's side's. One unit of `budget` per point inserted and per flip, on top of the
 /// wireframe's; a curved face pays again for each refinement round's triangulation.
 ///
 /// # Errors
@@ -317,6 +319,7 @@ pub(crate) fn plan_with(
     stats.grid = round.grid;
     stats.unmeshed.extend(round.unmeshed);
     stats.unshaped = round.unshaped;
+    stats.averaged_poles = round.averaged_poles;
     stats.unmeshed.sort_unstable_by_key(|r| r.face);
     Ok((mesh, stats))
 }
@@ -370,6 +373,14 @@ fn plan_all(
                             angle,
                         });
                     }
+                    round
+                        .averaged_poles
+                        .extend(points.averaged.drain(..).map(|a| AveragedPole {
+                            face: face.id(),
+                            point: a.point,
+                            uv: a.uv,
+                            reason: a.reason,
+                        }));
                 }
                 Err(e) if e.ends_run() => return Err(e),
                 Err(reason) => {
@@ -399,6 +410,7 @@ fn plan_all(
         run.mesh.chord_bound.retain(|c| c.0 != face);
         ids.retain(|f| *f != face);
         round.unshaped.retain(|u| u.face != face);
+        round.averaged_poles.retain(|a| a.face != face);
         round.planar -= 1;
         round.unmeshed.push(RefusedFace {
             face,
@@ -1158,17 +1170,14 @@ fn grid_face(
         if grid.ask().is_set() { &sized } else { &plain };
     // Display guides: placed as constraints after the crease lines, so a crossing of one
     // splits both, then read back off the triangles.
-    let placed = guides
-        .map(|g| g.place(mesh, lines, face, s, grid, budget))
-        .transpose()?;
+    if let Some(g) = guides {
+        g.place(mesh, lines, face, s, grid, budget)?;
+    }
     let from = mesh.triangles.len();
     refine(
         mesh, face, s, grid.scale, chord, bound, grid.zone, None, budget, stop,
     )?;
-    match (guides, placed) {
-        (Some(g), Some(placed)) => g.collect(&placed, mesh, from, face.id(), s),
-        _ => Ok(()),
-    }
+    guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
 
 /// Buffers reused from face to face.

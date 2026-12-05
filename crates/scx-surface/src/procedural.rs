@@ -93,6 +93,7 @@ pub(crate) mod base;
 mod blend;
 mod draft;
 pub(crate) mod dual;
+mod fold;
 mod in_volume;
 mod offset;
 mod path;

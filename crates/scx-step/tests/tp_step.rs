@@ -1534,10 +1534,10 @@ fn ids_in(text: &str) -> Vec<u64> {
 /// A wedge of a cylinder 10 mm in radius and 5 mm high, from -120 to 180 degrees, whose one top
 /// corner is written 8 um off the cylinder and 0.1 um low, under an uncertainty of 0.02 mm. The
 /// gap is inside the uncertainty, but the edge from that corner is a line 8 um skew to every
-/// ruling of the cylinder, so it has no closed-form pcurve there: the build waits by name for
-/// the step-5 pcurve fitter (`PcurveFit`, SP5) and builds nothing, never a pcurve by guess.
+/// ruling of the cylinder, so it has no closed-form pcurve there: its pcurve is fitted, its
+/// certified bound within the uncertainty, as the pin fits it.
 #[test]
-fn a_line_a_hair_skew_to_its_cylinders_ruling_waits_for_the_pcurve_fit() {
+fn a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted() {
     let (r, h): (f64, f64) = (10.0, 5.0);
     let (from, to) = (-2.0 * PI / 3.0, PI);
     let (off, below, past) = (0.008, 1e-4, 1e-4);
@@ -1616,22 +1616,24 @@ fn a_line_a_hair_skew_to_its_cylinders_ruling_waits_for_the_pcurve_fit() {
     ];
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('wedge',#{shell})"));
-    let e = try_built(&w.file_in(&[solid], 2e-2, false)).unwrap_err();
+    let s = try_built(&w.file_in(&[solid], 2e-2, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Solid);
     assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::PcurveFit,
-                ..
-            }
-        ),
-        "{e:?}"
+        s.notes.iter().any(|n| matches!(
+            n,
+            Note::Fitted { edge, bound, .. } if *edge == e_q && *bound <= 2e-2
+        )),
+        "{:?}",
+        s.notes
     );
 }
 
 /// A corner written 5 mm off the lines through it, under an uncertainty of 0.1 um, is not
 /// refused for its size: the build raises the vertex's accuracy to the certified gap, which
 /// encloses the 5 mm, records the raise, and notes that it is past the accuracy ratio.
+/// The pin refuses it (`raise_vertex`, 1.5 times the gap past its 1 mm largest tolerance,
+/// an SMLib limit): scx keeps the body, true to its record (more correct).
 #[test]
 fn a_vertex_far_off_its_edges_is_raised_and_noted_not_refused() {
     let off = 5.0;
@@ -1773,30 +1775,104 @@ fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
     }
 }
 
-/// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; scx
-/// refuses that surface as self-intersecting by design (`geom_truth`'s horn-or-spindle test)
-/// and reads the horn only from `DEGENERATE_TOROIDAL_SURFACE`, outer part.
-#[test]
-fn a_full_horn_torus_written_as_a_plain_toroidal_surface_is_refused() {
+/// A spike on a disk (the pin's `torus_spike`): the part of a horn torus (both radii `r`, its
+/// centre `c`) from the circle a tube radius below `c` up to the pole at `c`, where the tube
+/// touches the axis, its face bounded by that circle and a `VERTEX_LOOP` at the pole, closed
+/// by the disk in the circle. The torus is written as a plain `TOROIDAL_SURFACE` of equal
+/// radii, as the pin reads it, or with `degenerate` as the `DEGENERATE_TOROIDAL_SURFACE` (outer
+/// part) scx writes. Built, with no findings.
+fn horn_torus_spike(c: V, r: f64, degenerate: bool) -> Built {
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let below = [c[0], c[1], c[2] - r];
     let mut w = W::default();
-    let f = horn_torus_face(
-        &mut w,
+    let v = w.vertex([c[0] + r, c[1], c[2] - r]);
+    let k = w.circle(below, z, x, r);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+    let apex = w.vertex(c);
+    let point = w.add(format!("VERTEX_LOOP('',#{apex})"));
+    let point = w.add(format!("FACE_BOUND('',#{point},.T.)"));
+    let a = w.axis(c, z, x);
+    let torus = if degenerate {
+        w.add(format!(
+            "DEGENERATE_TOROIDAL_SURFACE('',#{a},{},{},.T.)",
+            real(r),
+            real(r)
+        ))
+    } else {
+        w.add(format!("TOROIDAL_SURFACE('',#{a},{},{})", real(r), real(r)))
+    };
+    // The torus's normal points out of its tube, into the spike: the face is its other side.
+    let o = w.oe(rim, true);
+    let bound = w.bound(&[o], false, true);
+    let side = w.face(&[point, bound], torus, false);
+    let plane = w.plane(below, z, x);
+    let o = w.oe(rim, false);
+    let bound = w.bound(&[o], false, true);
+    let disk = w.face(&[bound], plane, false);
+    let shell = closed_shell(&mut w, &[side, disk]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('spike',#{shell})"));
+    built(&w.file(&[solid]))
+}
+
+/// Pin `a_horn_torus_face_to_its_pole_has_a_form_that_ends_on_the_pole`: a horn torus face
+/// that reaches its pole, the torus off the origin as far as 1e6, is read as the horn (its
+/// radii equal), its face ending on the pole. The solid has the volume under the tube's
+/// quarter arc, `pi r^3 (5/3 - pi/2)` (truth: the disk's cylinder less the tube's quarter
+/// revolved, Pappus). Both STEP forms of the horn read the same.
+#[test]
+fn a_horn_torus_face_to_its_pole_is_the_spike_under_its_quarter_arc() {
+    let r: f64 = 1.3;
+    let want = PI * r * r * r * (5.0 / 3.0 - 0.5 * PI);
+    for c in [
         [0.0; 3],
-        [0.0, 0.0, 1.0],
-        [1.0, 0.0, 0.0],
-        5.0,
-        0.0,
-        Some(0.0),
-        0.0,
-        false,
-        true,
-    );
-    let shell = closed_shell(&mut w, &[f]);
-    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
-    let e = try_built(&w.file_in(&[solid], 1e-7, false))
-        .map(|_| ())
-        .unwrap_err();
-    assert_eq!(e.name(), "step_bad_geometry", "{e}");
+        [137.3, 23.7, 17.9],
+        [44.58, -23.18, 17.91],
+        [3.3, 3.3, 3.3],
+        [1e3, 1e3, 1e3],
+        [0.0, 0.0, 1e6],
+    ] {
+        for degenerate in [false, true] {
+            let s = horn_torus_spike(c, r, degenerate);
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{c:?} {degenerate}");
+            assert!(
+                (vol(&s) - want).abs() <= 1e-5 * want,
+                "{c:?} {degenerate}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; the pin
+/// reads it, its radii equal, as the horn ([`horn_torus_spike`]), and so does scx. Bounded by
+/// its meridian and a parallel, the full horn reads as the degenerate form does (both wait on
+/// the pole split, the ignored full-horn tests): the same surface, not a refusal of its
+/// geometry.
+#[test]
+fn a_full_horn_torus_written_as_a_plain_toroidal_surface_reads_as_the_horn() {
+    let outcome = |degenerate: bool| {
+        let mut w = W::default();
+        let f = horn_torus_face(
+            &mut w,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            5.0,
+            0.0,
+            Some(0.0),
+            0.0,
+            degenerate,
+            true,
+        );
+        let shell = closed_shell(&mut w, &[f]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+        try_built(&w.file_in(&[solid], 1e-7, false))
+            .map(|s| vol(&s))
+            .map_err(|e| e.name())
+    };
+    let plain = outcome(false);
+    assert_ne!(plain, Err("step_bad_geometry"));
+    assert_eq!(plain, outcome(true));
 }
 
 /// Pin #23153: a full horn torus bounded by its meridian slit alone, starting at the outer
@@ -2161,7 +2237,6 @@ fn two_bound_coil_wire(pitch: f64, spans: usize, scale: f64, z_cut: f64) -> Exch
 /// iso line; where the surface lies off the loops' vertices by more than the uncertainty the
 /// seam still starts at each vertex's foot on the surface.
 #[test]
-#[ignore = "Open #23038: the closed spline surface's trims wait for the pcurve fit (step_waits_pcurve_fit)"]
 fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
     let mut failed = Vec::new();
     for (pitch, spans, scale, z_cut) in [
@@ -2534,4 +2609,290 @@ fn a_ring_rest_with_no_patch_is_left_as_read() {
     let s = built(&ring_patch(0.0, 0.0, false));
     assert_eq!(s.kind, SolidOrSheet::Sheet);
     near(sheet_area(&s), PI * (5.0 * PI + 2.0));
+}
+
+/// A corner of the square sheet [`touching_holes`] writes, or a point of its own.
+#[derive(Clone, Copy)]
+enum Pt {
+    Corner(usize),
+    At(V),
+}
+
+/// A square sheet, 10 on a side in z = 0, with triangular holes, each written as a bound of
+/// its own, clockwise about +z, through the corners it names: such a hole touches the outer
+/// loop there.
+fn touching_holes(holes: &[[Pt; 3]]) -> Exchange {
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let v: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
+    let outer: Vec<u64> = (0..4)
+        .map(|k| {
+            let e = w.line_edge(v[k], v[(k + 1) % 4], true);
+            w.oe(e, true)
+        })
+        .collect();
+    let mut bounds = vec![w.bound(&outer, true, true)];
+    for hole in holes {
+        let at: Vec<(u64, V)> = hole
+            .iter()
+            .map(|pt| match *pt {
+                Pt::Corner(k) => v[k],
+                Pt::At(q) => (w.vertex(q), q),
+            })
+            .collect();
+        let oes: Vec<u64> = (0..3)
+            .map(|k| {
+                let e = w.line_edge(at[k], at[(k + 1) % 3], true);
+                w.oe(e, true)
+            })
+            .collect();
+        bounds.push(w.bound(&oes, false, true));
+    }
+    let plane = w.plane([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&bounds, plane, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    w.file(&[model])
+}
+
+/// Holes written as bounds of their own that touch the outer loop at one corner each (one,
+/// then two at two corners) are one loop through each corner twice, as ISO 10303-42 and the
+/// kernel have such a face: the sheet is the square less the holes (21/2 and 9), and says so.
+#[test]
+fn holes_that_touch_the_outer_loop_at_a_vertex_are_one_loop_with_it() {
+    let first = [
+        Pt::Corner(0),
+        Pt::At([2.0, 5.0, 0.0]),
+        Pt::At([5.0, 2.0, 0.0]),
+    ];
+    let second = [
+        Pt::Corner(1),
+        Pt::At([6.0, 2.0, 0.0]),
+        Pt::At([9.0, 5.0, 0.0]),
+    ];
+    for holes in [vec![first], vec![first, second]] {
+        let s = try_built(&touching_holes(&holes)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+        assert_eq!(s.kind, SolidOrSheet::Sheet);
+        let n = holes.len();
+        assert_eq!(counts(&s), [1, 1, 1, 4 + 3 * n, 4 + 2 * n]);
+        let face = s.body.faces().next().unwrap();
+        assert_eq!(face.loops().count(), 1);
+        let want = 100.0 - [10.5, 9.0].iter().take(n).sum::<f64>();
+        let got = sheet_area(&s);
+        assert!((got - want).abs() < 1e-9 * want, "{got} against {want}");
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::LoopsJoined { .. }))
+        );
+    }
+}
+
+/// A hole that touches the outer loop at two corners cuts the face in two, which is two faces
+/// and not one loop: it is left as written, and the face is refused as before.
+#[test]
+fn a_hole_touching_the_outer_loop_twice_is_left_as_written() {
+    let hole = [Pt::Corner(0), Pt::At([5.0, 3.0, 0.0]), Pt::Corner(1)];
+    let got = try_built(&touching_holes(&[hole])).map(|b| b.notes);
+    assert!(
+        matches!(&got, Err(e) if e.name() == "vertex_on_two_loops"),
+        "{got:?}"
+    );
+}
+
+/// One face of `surface` bounded by a slit alone: an arc of the circle about `c` (normal `z`,
+/// `x` its start direction, radius `r`) from angle `t0` to `t1` (one vertex when they are a
+/// turn apart), out and back, closed as a solid with `same_sense`.
+#[allow(clippy::too_many_arguments)]
+fn slit_face(
+    c: V,
+    z: V,
+    x: V,
+    r: f64,
+    [t0, t1]: [f64; 2],
+    surface: &dyn Fn(&mut W) -> u64,
+    same_sense: bool,
+) -> Result<Built, BuildError> {
+    let mut w = W::default();
+    let y = [
+        z[1] * x[2] - z[2] * x[1],
+        z[2] * x[0] - z[0] * x[2],
+        z[0] * x[1] - z[1] * x[0],
+    ];
+    let p = |t: f64| {
+        let (ct, st) = (fmath::cos(t), fmath::sin(t));
+        [
+            c[0] + r * (ct * x[0] + st * y[0]),
+            c[1] + r * (ct * x[1] + st * y[1]),
+            c[2] + r * (ct * x[2] + st * y[2]),
+        ]
+    };
+    let va = w.vertex(p(t0));
+    let vb = if (t1 - t0 - 2.0 * PI).abs() < 1e-12 {
+        va
+    } else {
+        w.vertex(p(t1))
+    };
+    let k = w.circle(c, z, x, r);
+    let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
+    let (o1, o2) = (w.oe(e, true), w.oe(e, false));
+    let bound = w.bound(&[o1, o2], true, true);
+    let s = surface(&mut w);
+    let face = w.face(&[bound], s, same_sense);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('slit',#{shell})"));
+    try_built(&w.file(&[solid]))
+}
+
+fn torus_10_2(w: &mut W) -> u64 {
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    w.add(format!("TOROIDAL_SURFACE('',#{a},10.,2.)"))
+}
+
+fn sphere_5(w: &mut W) -> u64 {
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"))
+}
+
+/// The pin's `complete_slits` (#21218): a face bounded by a slit alone, out along an arc and
+/// straight back, is the whole of its closed surface. On a ring torus (R 10, r 2) the slit
+/// lies on a circle round the tube (part of it, or all of it on one vertex) or round the axis
+/// (on the top, or the outer equator): the circle is closed and the other circle through the
+/// slit's start is the second seam. On a sphere (r 5) the slit lies on part of a meridian, run
+/// on to both poles, or on a great circle off every meridian, the sphere seated on it. Truth:
+/// `2 pi^2 R r^2` and `4/3 pi r^3`, both face senses, no findings. Before, the sphere's built
+/// with no volume and the torus's sign was undecided.
+#[test]
+fn a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface() {
+    let u: f64 = 0.3;
+    let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+    let tangent = [-fmath::sin(u), fmath::cos(u), 0.0];
+    let on_ring = [10.0 * radial[0], 10.0 * radial[1], 0.0];
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let half = 0.5f64.sqrt();
+    let torus = 2.0 * PI * PI * 10.0 * 4.0;
+    let ball = 4.0 / 3.0 * PI * 125.0;
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, V, V, V, f64, [f64; 2], &dyn Fn(&mut W) -> u64, f64); 7] = [
+        (
+            "tube arc",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 1.4],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "whole tube circle",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 0.2 + 2.0 * PI],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the top",
+            [0.0, 0.0, 2.0],
+            z,
+            x,
+            10.0,
+            [0.4, 2.0],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the outer equator",
+            [0.0; 3],
+            z,
+            x,
+            12.0,
+            [0.4, 2.0],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "part of a meridian",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 1.0],
+            &sphere_5,
+            ball,
+        ),
+        (
+            "a meridian to its pole",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 0.5 * PI],
+            &sphere_5,
+            ball,
+        ),
+        (
+            "a great circle off the meridians",
+            [0.0; 3],
+            [0.0, -half, half],
+            x,
+            5.0,
+            [0.2, 1.1],
+            &sphere_5,
+            ball,
+        ),
+    ];
+    for (label, c, n, x, r, ts, surface, want) in cases {
+        for same_sense in [true, false] {
+            let s = slit_face(c, n, x, r, ts, surface, same_sense)
+                .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
+            assert!(
+                s.findings.list.is_empty(),
+                "{label} {same_sense}: {:?}",
+                s.findings.list
+            );
+            assert!(
+                (vol(&s) - want).abs() <= 1e-9 * want,
+                "{label} {same_sense}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// A slit off its surface's seam lines (on a sphere, an arc of a small circle, no great
+/// circle) bounds no whole surface the build can close: it waits for a seam
+/// (`step_waits_seamless`), as the pin refuses it ("a face bounded by a slit off its
+/// surface's seam lines"), never a body of no volume.
+#[test]
+fn a_slit_off_its_surfaces_seam_lines_waits_for_a_seam() {
+    let e = slit_face(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        4.0,
+        [0.2, 1.4],
+        &sphere_5,
+        true,
+    )
+    .map(|_| ())
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Seamless,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }

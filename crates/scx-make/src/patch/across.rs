@@ -55,12 +55,12 @@
 //! | `network::EndCondition::derivatives_framed` | `Held::targets`, `crossing` whole |
 //! | `network::EndCondition::scale` | `Held::scale` whole |
 //! | `network::end_frame`, `boundary_network::EdgeFaces::frame` | `FaceAlong::frame` partial: the foot by [`Surface::invert`], `II` by [`Surface::normal_curvature`] |
-//! | `network::fit_direction` | `fit_across` partial: no end derivatives (the fits here take none; the G2 end floor and the lean rules belong to fitted curves) |
-//! | `network::Mesh` (`parts`, `interval`, `at`, `breaks`, `width`, `split`, `grade`) | `Mesh` whole (`grade` without the G2 end floor, as above) |
+//! | `network::fit_direction` | `fit_across`, replaced: the fits here are of fields, free at the ends as the pin's; its end derivatives, G2 end floor and lean rules act only on refitted curves, and every curve stays exact here |
+//! | `network::Mesh` (`parts`, `interval`, `at`, `breaks`, `width`, `split`, `grade`) | `Mesh` whole (`grade`'s G2 end floor guards refitted curves only, as above) |
 //! | `network::breaks_at`, `network::breaks_at_joint` | `breaks_at`, `breaks_at_joint` whole for fields (the curve-tangent branch: curves are exact here) |
 //! | `network::not_fitted`, `network::named` | replaced by [`PatchUnsupported::AcrossFit`] (no fitted curve to name a joint or a lean of) |
 //! | `network::network_surface` (u-curves only, conditioned) | [`loft_curves_across`] whole |
-//! | `network::network_surface` (both families, conditioned) | `network_holds` and [`gordon_across`](super::gordon_across) partial: the curves kept exact, not refitted; held both ways G1 (#23840) with the creased-corner check `creased_corner` and the weighted residuals (`weighted`); tangent strength and the fold check not yet |
+//! | `network::network_surface` (both families, conditioned) | `network_holds` and [`gordon_across`](super::gordon_across) partial: the curves kept exact, not refitted; held both ways G1 (#23840) with the creased-corner check `creased_corner` and the weighted residuals (`weighted`); tangent strength (`AcrossFace::strength`, the placements' end factors `super::monotone`) and the fold check (`super::folds`) |
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
@@ -71,12 +71,15 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End, interpolate_on};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate_rows};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
 
-use super::gordon::{CROSS_DEGREE, loft_curves_within, loft_face, loft_strands};
+use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+use super::gordon::{
+    CROSS_DEGREE, Strand, loft_curves_within, loft_face_of, loft_strands, skin_surface,
+};
 use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect};
 use crate::Made;
 use crate::blend::EndOrder;
@@ -91,6 +94,33 @@ pub struct AcrossFace<'a> {
     pub edges: &'a [EdgeId],
     /// The continuity: [`EndOrder::G1`] or [`EndOrder::G2`] ([`EndOrder::G0`] holds nothing).
     pub order: EndOrder,
+    /// The tangent strength (G1 and G2, the pin's `Condition::strength`, #24168): a factor on
+    /// the length of the surface's tangent across the curve, 1 for the natural one, from
+    /// [`MIN_STRENGTH`] to [`MAX_STRENGTH`]. The direction it leaves the face is the same at
+    /// any strength; above 1 the surface is checked not to fold (`folds`).
+    pub strength: f64,
+}
+
+/// The smallest tangent strength (the pin's `MIN_STRENGTH`): across two curves the section's
+/// curvature at the edge grows as `1 / strength^2`, so at 0.1 it turns 100 times as sharply
+/// as at strength 1, a crease to the eye.
+pub const MIN_STRENGTH: f64 = 0.1;
+/// The largest tangent strength (the pin's `MAX_STRENGTH`): the largest factor on a crossing
+/// curve's end speed that keeps its placement rising for any network (Fritsch and Carlson's
+/// square, `super::monotone`).
+pub const MAX_STRENGTH: f64 = super::monotone::MAX_END_FACTOR;
+
+/// `Some` refusal where a held face's strength is out of range (the pin's
+/// `StrengthOutOfRange`); `curve` numbers the held curve.
+pub(super) fn strength_out_of_range(a: &AcrossFace<'_>, curve: usize) -> Result<(), PatchError> {
+    if (MIN_STRENGTH..=MAX_STRENGTH).contains(&a.strength) {
+        Ok(())
+    } else {
+        Err(PatchError::Refused(PatchRefusal::StrengthOutOfRange {
+            curve,
+            strength: a.strength,
+        }))
+    }
 }
 
 /// A loft held against its end curves' faces: the face, each curve's proved bound and what
@@ -167,6 +197,63 @@ fn loft_curves_across_within(
     }
     let (strands, v_at) = loft_strands(sides, *doc)?;
     let m = strands.len();
+    for (e, a) in across.iter().enumerate() {
+        if let Some(a) = a {
+            strength_out_of_range(a, if e == 0 { 0 } else { m - 1 })?;
+        }
+    }
+    let (skin, tols) = held_skin(&strands, &v_at, &across, budget, stop)?;
+    let surface = skin_surface(&skin)?;
+    let mut checks = Vec::new();
+    for (e, (a, tol)) in across.iter().zip(tols).enumerate() {
+        let (Some(a), Some(tol)) = (a, tol) else {
+            continue;
+        };
+        if a.strength > 1.0 {
+            checks.push(FoldCheck {
+                curve: if e == 0 { 0 } else { m - 1 },
+                strength: a.strength,
+                along_u: true,
+                end: e,
+                tol,
+            });
+        }
+    }
+    if !checks.is_empty() {
+        let one = across.map(|a| {
+            a.map(|mut a| {
+                a.strength = 1.0;
+                a
+            })
+        });
+        let mut at_one =
+            || held_skin(&strands, &v_at, &one, budget, stop).and_then(|(s, _)| skin_surface(&s));
+        check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
+    }
+    let made = loft_face_of(surface, &strands, &v_at, cx, budget, stop)?;
+    Ok(Made {
+        body: made.body,
+        faces: HeldLoftFaces {
+            face: made.faces.face,
+            curves: made.faces.curves,
+            basis: Some(Basis::Sampled {
+                owed: Owed::BoundaryContinuity,
+            }),
+        },
+    })
+}
+
+/// The skin of a loft's `strands` at `v_at`, held against `across`, and the tolerance each
+/// held end's derivatives were fitted to.
+fn held_skin(
+    strands: &[Strand],
+    v_at: &[f64],
+    across: &[Option<AcrossFace<'_>>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(NurbsSurface<4>, [Option<f64>; 2]), PatchError> {
+    let m = strands.len();
+    let mut tols = [None; 2];
     let mut curves: Vec<NurbsCurve<4>> = strands.iter().map(|s| s.work.clone()).collect();
     // For each held end: its order and the index of its first derivative curve in `curves`.
     let mut held: [Option<(usize, usize)>; 2] = [None, None];
@@ -188,9 +275,11 @@ fn loft_curves_across_within(
             gap,
             face,
             second: a.order == EndOrder::G2,
+            strength: a.strength,
             fix: None,
         };
-        let (fits, _) = fit_across(&h, &[0.0, 1.0], k, budget, stop)?;
+        let (fits, tol) = fit_across(&h, &[0.0, 1.0], k, budget, stop)?;
+        *tols.get_mut(end).ok_or(defect("a held end"))? = Some(tol);
         *slot = Some((fits.len(), curves.len()));
         curves.extend(fits);
     }
@@ -202,18 +291,8 @@ fn loft_curves_across_within(
     let (edges, extra) = held_edges(&points, n, held)?;
     let q = CROSS_DEGREE.min(m - 1 + extra);
     let [start, end] = &edges;
-    let skin = interpolate_rows(&rows, &v_at, q, start, end).map_err(PatchError::Fit)?;
-    let made = loft_face(&skin, &strands, &v_at, cx, budget, stop)?;
-    Ok(Made {
-        body: made.body,
-        faces: HeldLoftFaces {
-            face: made.faces.face,
-            curves: made.faces.curves,
-            basis: Some(Basis::Sampled {
-                owed: Owed::BoundaryContinuity,
-            }),
-        },
-    })
+    let skin = interpolate_rows(&rows, v_at, q, start, end).map_err(PatchError::Fit)?;
+    Ok((skin, tols))
 }
 
 fn line_span(points: &[[f64; 4]], from: usize, to: usize) -> Result<Vec<[f64; 4]>, PatchError> {
@@ -364,6 +443,8 @@ struct Held<'a, 'c> {
     face: FaceAlong<'a>,
     /// G2: the second derivative too.
     second: bool,
+    /// The tangent strength: a factor on the natural tangent.
+    strength: f64,
     /// On a network, the corrections through the cross curves (the pin's
     /// `EndCondition::corr`): `(da, dc, kb, kt, w', w'')` on `[0, 1]`, the interpolant across
     /// `u` of the cross curves' values less the natural ones, and of their weights' first and
@@ -382,7 +463,8 @@ struct Natural<'a> {
 }
 
 impl<'a> Held<'a, '_> {
-    /// The pin's `natural`: `a = |step| / gap` (negated at the last curve), `c = step . t / gap`.
+    /// The pin's `natural`: `a = |step| / gap` (negated at the last curve), `c = step . t / gap`,
+    /// both times the strength.
     fn natural(
         &self,
         x: f64,
@@ -412,8 +494,13 @@ impl<'a> Held<'a, '_> {
         } else {
             (p - q, -1.0)
         };
-        let a = step.length() / self.gap * sign;
-        let c = step.dot(f.t) / self.gap;
+        let mut a = step.length() / self.gap * sign;
+        let mut c = step.dot(f.t) / self.gap;
+        // the whole tangent scaled, so it keeps its direction (strength 1 left as it was)
+        if self.strength != 1.0 {
+            a *= self.strength;
+            c *= self.strength;
+        }
         Ok(Natural { f, p, w, a, c })
     }
 
@@ -1002,6 +1089,7 @@ pub(super) fn network_holds(
     u_at: &[f64],
     v_at: &[f64],
     across: &[Option<AcrossFace<'_>>; 2],
+    places: &[Vec<Option<Place>>; 2],
     first: [usize; 2],
     size: f64,
     budget: &mut Budget,
@@ -1027,6 +1115,7 @@ pub(super) fn network_holds(
             gap: (vk - vn).abs().max(1e-12),
             face: FaceAlong::new(a, own + k)?,
             second: a.order == EndOrder::G2,
+            strength: a.strength,
             fix: None,
         };
         let side = if end == 0 {
@@ -1036,9 +1125,10 @@ pub(super) fn network_holds(
         };
         let mut near = None;
         let mut rows: Vec<[f64; 6]> = Vec::with_capacity(vs.len());
+        let place = |l: usize| places.get(end).and_then(|p| p.get(l)).copied().flatten();
         for (l, (cross, &x)) in vs.iter().zip(u_at).enumerate() {
             let nat = h.natural(x, &mut near, budget, stop)?;
-            let row = crossing(&h, &nat, cross, vk, side, cross_first + l, size)?;
+            let row = crossing(&h, &nat, cross, place(l), vk, side, cross_first + l, size)?;
             rows.push(row);
         }
         let fix = fit::interpolate(&rows, u_at, p, &End::Point, &End::Point)
@@ -1127,6 +1217,12 @@ fn inner_knots(kv: &KnotVector) -> impl Iterator<Item = f64> + '_ {
         .filter(move |&t| t > lo && t < hi)
 }
 
+/// A cross curve's placement at its end on a held curve whose strength is not 1: the
+/// derivatives `[phi', phi'']` of its placement at that strength and at strength 1
+/// (`super::monotone`). The G2 check reads the cross curve on its strength-1 placement (the
+/// pin's `Placement::ders_at_one`), so what it accepts does not depend on the strength.
+pub(super) type Place = [[f64; 2]; 2];
+
 /// The corrections' data at one crossing (the pin's checks of a cross curve against the face):
 /// the cross curve `cross` at its end `v` (`side`) leaves the face tangent, out of it, and for
 /// G2 with the face's normal curvature; its `a`, `c` less the natural ones, its `kb`, `kt`, and
@@ -1135,6 +1231,7 @@ fn crossing(
     h: &Held<'_, '_>,
     nat: &Natural<'_>,
     cross: &NurbsCurve<4>,
+    place: Option<Place>,
     v: f64,
     side: Approach,
     curve: usize,
@@ -1173,7 +1270,18 @@ fn crossing(
                 })
             })?
             .along;
-        let got = d2.dot(f.n) / (len * len);
+        // On its strength-1 placement: with `D_s` and `D_ss` the cross curve's own derivatives,
+        // `d1 = D_s phi'`, `d2 = D_ss phi'^2 + D_s phi''` at either strength.
+        let (c1, c2) = match place {
+            Some([[s1, s2], [o1, o2]]) => {
+                let ds = d1 * (1.0 / s1);
+                let dss = (d2 - ds * s2) * (1.0 / (s1 * s1));
+                (ds * o1, dss * (o1 * o1) + ds * o2)
+            }
+            None => (d1, d2),
+        };
+        let len1 = c1.length();
+        let got = c2.dot(f.n) / (len1 * len1);
         let scale = want.abs().max(1.0 / size.max(1e-9));
         let off = (got - want).abs();
         if off.is_nan() || off > CURVATURE_TOL * scale {

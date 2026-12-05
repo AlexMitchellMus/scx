@@ -39,6 +39,7 @@ mod rim_touch_hole;
 mod ring_union;
 mod same_body;
 mod seam_slits;
+mod seam_start;
 mod section;
 mod section_regions;
 mod sliver;

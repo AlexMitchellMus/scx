@@ -62,10 +62,12 @@ use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_surface::Surface;
 
-use crate::error::{JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported};
+use crate::error::{
+    JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
+};
 use crate::faces::offsets_by;
 use crate::meets::{Meet, meet_surface};
 use crate::moved_round;
@@ -117,6 +119,7 @@ pub fn offset_faces(
         // face the move closes or the side a plane passes (row `PT16`, `crate::closes`).
         Err(
             e @ (OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+            | OffsetError::WallsTouch { .. }
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. },
             )))),
@@ -197,10 +200,36 @@ fn joined(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(body, asks, cx)? {
+        Some(done) => Ok(done),
+        None => extend_resolved(body, asks, &[], cx),
+    };
+    // A branch that the inward offset erodes away whole is taken off first, and the rest
+    // offset (the pin's `extinct_branches`, `crate::extinct`).
+    if join == Join::Extend
+        && let Some(cut) = crate::extinct::without_branches(body, asks, cx)?
+    {
+        let rest: Vec<(FaceId, Length)> = asks
+            .iter()
+            .copied()
+            .filter(|&(f, _)| cut.body.face(f).is_some())
+            .collect();
+        let done = joined(&cut.body, &rest, join, cx)?;
+        let work = cut.report.work.saturating_add(done.report.work);
+        let changes = cut.changes.then(done.changes, &done.body, |o| o);
+        return Ok(Done::new(done.body, changes, Report::empty(work)));
+    }
     match join {
-        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
-            Some(done) => Ok(done),
-            None => extend_resolved(body, asks, &[], cx),
+        // A feature standing on a moved plane over a round on it comes off, the plane moves
+        // with its round following, and the feature goes back on, its underside moved with
+        // the plane (the pin's #22810, `crate::standing`).
+        Join::Extend => match crate::standing::over_moved_round(body, asks, cx)? {
+            Some((round, on, d)) => {
+                let refuse = || crate::standing::refused(round);
+                crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
+                    .ok_or_else(refuse)
+            }
+            None => extend(body, cx),
         },
         Join::Round => crate::round::round(body, asks, cx),
     }
@@ -263,6 +292,7 @@ const fn sectioned(e: &OffsetError) -> bool {
         OffsetError::Collapses { .. }
         | OffsetError::NoSolid
         | OffsetError::Unsupported(_)
+        | OffsetError::WallsTouch { .. }
         | OffsetError::Round(_) => true,
         OffsetError::Local(l) => matches!(l, LocalError::Refused(_) | LocalError::Unsupported(_)),
         _ => false,
@@ -281,6 +311,38 @@ pub(crate) fn extend_resolved(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, rounds)?;
+    // A face beside a moved plane that closes on the way is taken out first, and the move made
+    // on the body without it (row `PF875`, `crate::passes`).
+    // Where every moved plane lands on a face that stays, the move is made there, the faces
+    // joined (`crate::passes::landing`).
+    match crate::passes::squeezed(body, asks, cx)? {
+        Some(crate::passes::Squeezed::Landed(done)) => {
+            gate(&done.body, cx)?;
+            Ok(done)
+        }
+        Some(crate::passes::Squeezed::Closed(pre)) => {
+            // The planes that landed are gone; the rest move on.
+            let rest: Vec<(FaceId, Length)> = asks
+                .iter()
+                .copied()
+                .filter(|&(f, _)| pre.body.face(f).is_some())
+                .collect();
+            let done = gated(&pre.body, &rest, cx)?;
+            let work = pre.report.work.saturating_add(done.report.work);
+            let changes = pre.changes.then(done.changes, &done.body, |o| o);
+            Ok(Done::new(done.body, changes, Report::empty(work)))
+        }
+        None => gated(body, asks, cx),
+    }
+}
+
+/// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
+/// number where refused.
+fn gated(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let mut budget = cx.budget();
     let done = match extended(body, asks, &mut budget, cx) {
         Ok(done) => done,
@@ -418,12 +480,7 @@ fn resolve(
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let changes = |e: &OffsetError| {
-        matches!(
-            e,
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-        )
-    };
+    let changes = OffsetError::changes_topology;
     let resolvable = changes(&refused)
         || matches!(
             refused,
@@ -516,8 +573,15 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let changes =
         |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
-        if !plane_loops_hold(body, face.id()) {
-            return Err(changes(vec![face.id()]));
+        match plane_loops_hold(body, face.id()) {
+            Loops::Hold => {}
+            Loops::Touch(contact) => {
+                return Err(OffsetError::WallsTouch {
+                    face: face.id(),
+                    contact,
+                });
+            }
+            Loops::Fail => return Err(changes(vec![face.id()])),
         }
     }
     let found = scx_check::faces_cross(body, cx).map_err(|e| match e {
@@ -539,28 +603,147 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     Ok(())
 }
 
+/// What the planar read makes of a face's loops ([`plane_loops_hold`]).
+enum Loops {
+    /// They make a region, or the face is left to the full check.
+    Hold,
+    /// Two loops (or the one loop of a face of one) touch without crossing, away from the
+    /// vertices they share, or run along one another: the pin's `walls_touch`
+    /// (`cut_at_crossings_refusing_touch`, solidcore#1442).
+    Touch(WallContact),
+    /// They cross, or the read cannot decide.
+    Fail,
+}
+
 /// Whether the loops of face `f`, if it lies on a plane, make a region in the plane's own
 /// coordinates (lines, arcs and circles; a face with another edge is left to the full
 /// check). A region the planar read cannot decide is not taken as one. Loops that touch at a
 /// vertex, as below two pins that touch along an edge (#25285), are judged there as the
-/// replacement judges them ([`touching_loops_hold`]).
-fn plane_loops_hold(body: &Brep, f: FaceId) -> bool {
+/// replacement judges them ([`touching_loops_hold`]). Loops that touch anywhere else bound
+/// no face there, as the pin refuses them, by how they meet ([`contact_of`]).
+fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     let Some(face) = body.face(f) else {
-        return true;
+        return Loops::Hold;
     };
     let Surface::Plane(pl) = face.surface() else {
-        return true;
+        return Loops::Hold;
     };
     let fr = pl.frame();
-    let Some(mut loops) = plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()) else {
-        return true;
+    let Some(loops) = plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()) else {
+        return Loops::Hold;
     };
     if loops.is_empty() {
-        return true;
+        return Loops::Hold;
     }
-    let outer = loops.remove(0);
-    Region::new(outer, loops, body.resolution()).is_ok()
-        || touching_loops_hold(body, f) == Some(true)
+    let one = loops.len() == 1;
+    let segs = |mut loops: Vec<Vec<Segment>>| (loops.remove(0), loops);
+    let (outer, holes) = segs(loops);
+    let res = body.resolution();
+    if Region::new(outer, holes, res).is_ok() || touching_loops_hold(body, f) == Some(true) {
+        return Loops::Hold;
+    }
+    // Read again (the region took them): only a face refused comes here.
+    let Some((outer, loops)) =
+        plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()).map(segs)
+    else {
+        return Loops::Fail;
+    };
+    // A touch is named before any crossing, as the pin refuses it before cutting at them.
+    let seg = |r: SegmentRef| match r.in_loop {
+        LoopId::Outer => outer.get(r.segment),
+        LoopId::Hole(i) => loops.get(i).and_then(|l| l.get(r.segment)),
+    };
+    let Ok(pairs) = touching_pairs(outer.clone(), loops.clone(), res) else {
+        return Loops::Fail;
+    };
+    pairs
+        .into_iter()
+        .find(|(a, b)| one || a.in_loop != b.in_loop)
+        .and_then(|(a, b)| Some(Loops::Touch(contact_of(seg(a)?, seg(b)?, res.zone().mm()))))
+        .unwrap_or(Loops::Fail)
+}
+
+/// How two segments that touch without crossing meet: [`WallContact::RunAlong`] where they
+/// lie on one line or one circle (within `tol`) and share more than `tol` of it, the pin's
+/// overlap solution; [`WallContact::Touch`] otherwise.
+fn contact_of(a: &Segment, b: &Segment, tol: f64) -> WallContact {
+    let along = match (a, b) {
+        (
+            Segment::Line {
+                start: a0, end: a1, ..
+            },
+            Segment::Line {
+                start: b0, end: b1, ..
+            },
+        ) => {
+            let d = *b1 - *b0;
+            let len = d.length();
+            len > tol && {
+                let u = d / len;
+                let off = |p: Point2| {
+                    let v = p - *b0;
+                    (u.x * v.y - u.y * v.x).abs()
+                };
+                let at = |p: Point2| u.dot(p - *b0);
+                let (s0, s1) = (at(*a0), at(*a1));
+                off(*a0) <= tol
+                    && off(*a1) <= tol
+                    && s0.max(s1).min(len) - s0.min(s1).max(0.0) > tol
+            }
+        }
+        _ => match (arc_span(a), arc_span(b)) {
+            (Some((ca, ra, a0, sa)), Some((cb, rb, b0, sb))) => {
+                (ca - cb).length() <= tol
+                    && (ra - rb).abs() <= tol
+                    && shared_turn(a0, sa, b0, sb) * ra.max(rb) > tol
+            }
+            _ => false,
+        },
+    };
+    if along {
+        WallContact::RunAlong
+    } else {
+        WallContact::Touch
+    }
+}
+
+/// An arc's or circle's centre, radius, start angle and counter-clockwise sweep; `None` for
+/// another kind.
+fn arc_span(s: &Segment) -> Option<(Point2, f64, f64, f64)> {
+    let tau = 2.0 * core::f64::consts::PI;
+    match *s {
+        Segment::Circle { centre, radius, .. } => Some((centre, radius, 0.0, tau)),
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let angle = |p: Point2| {
+                let v = p - centre;
+                scx_num::fmath::atan2(v.y, v.x)
+            };
+            let (from, to) = match sense {
+                Sense::Forward => (start, end),
+                Sense::Reversed => (end, start),
+            };
+            let a0 = angle(from);
+            let sweep = (angle(to) - a0).rem_euclid(tau);
+            Some((centre, (start - centre).length(), a0, sweep))
+        }
+        _ => None,
+    }
+}
+
+/// The angle two counter-clockwise spans of one circle share (`a0` and `b0` their starts,
+/// `sa` and `sb` their sweeps, each at most a turn): the larger of the two overlaps, one
+/// span taken from where the other starts each way round.
+fn shared_turn(a0: f64, sa: f64, b0: f64, sb: f64) -> f64 {
+    let tau = 2.0 * core::f64::consts::PI;
+    // `b`'s start from `a`'s, and `a`'s from `b`'s, counter-clockwise in [0, tau).
+    let ab = (b0 - a0).rem_euclid(tau);
+    let ba = (a0 - b0).rem_euclid(tau);
+    (sa - ab).min(sb).max(0.0).max((sb - ba).min(sa).max(0.0))
 }
 
 /// The loops of a plane face as segments in the coordinates `((p - o).x, (p - o).y)` of
@@ -608,4 +791,60 @@ pub(crate) fn plane_loops(
         loops.push(segs);
     }
     Some(loops)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    #[test]
+    fn walls_that_share_a_stretch_run_along_and_others_touch() {
+        let tol = 1e-6;
+        let line = |a: Point2, b: Point2| Segment::line(a, b);
+        // Collinear lines sharing 2 of their length; end to end, and tangent to a circle.
+        let along = contact_of(
+            &line(p(0.0, 0.0), p(5.0, 0.0)),
+            &line(p(7.0, 0.0), p(3.0, 0.0)),
+            tol,
+        );
+        assert_eq!(along, WallContact::RunAlong);
+        let ends = contact_of(
+            &line(p(0.0, 0.0), p(5.0, 0.0)),
+            &line(p(5.0, 0.0), p(9.0, 0.0)),
+            tol,
+        );
+        assert_eq!(ends, WallContact::Touch);
+        let tangent = contact_of(
+            &line(p(0.0, 0.0), p(5.0, 0.0)),
+            &Segment::circle(p(2.0, 1.0), 1.0, Sense::Forward),
+            tol,
+        );
+        assert_eq!(tangent, WallContact::Touch);
+        // Arcs of one circle: a quarter and a half overlapping by a quarter turn, either way
+        // round; and two quarters meeting end to end.
+        let arc = |a: Point2, b: Point2, s| Segment::arc(p(0.0, 0.0), a, b, s);
+        let shared = contact_of(
+            &arc(p(1.0, 0.0), p(0.0, 1.0), Sense::Forward),
+            &arc(p(-1.0, 0.0), p(1.0, 0.0), Sense::Reversed),
+            tol,
+        );
+        assert_eq!(shared, WallContact::RunAlong);
+        let met = contact_of(
+            &arc(p(1.0, 0.0), p(0.0, 1.0), Sense::Forward),
+            &arc(p(0.0, 1.0), p(-1.0, 0.0), Sense::Forward),
+            tol,
+        );
+        assert_eq!(met, WallContact::Touch);
+        // A circle and an arc of it.
+        let whole = contact_of(
+            &Segment::circle(p(0.0, 0.0), 1.0, Sense::Reversed),
+            &arc(p(0.0, -1.0), p(1.0, 0.0), Sense::Forward),
+            tol,
+        );
+        assert_eq!(whole, WallContact::RunAlong);
+    }
 }

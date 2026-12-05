@@ -19,8 +19,10 @@
 mod blends;
 mod bridge;
 mod closes;
+mod consumed;
 mod draft;
 mod error;
+mod extinct;
 mod faces;
 mod join;
 mod margin;
@@ -28,6 +30,7 @@ mod meets;
 mod moved_round;
 mod net;
 mod outline;
+mod passes;
 mod planar;
 mod reach;
 mod regions;
@@ -49,7 +52,7 @@ mod thin;
 pub use draft::draft_faces;
 pub use error::{
     BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
-    OffsetUnsupported, Part, SheetWhy, ShellWhy,
+    OffsetUnsupported, Part, SheetWhy, ShellWhy, WallContact,
 };
 pub use faces::{FaceOffset, offset_surfaces};
 pub use join::{Join, Offset, offset_faces};
