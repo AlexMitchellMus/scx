@@ -61,7 +61,9 @@ use scx_nurbs::Approach;
 use scx_curve::Curve;
 
 use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
+use crate::invert::Closest;
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_num::invert::Foot;
 
 /// How close to zero, relative to the problem's scale (lengths) or to one (directions), a
 /// difference is taken as rounding: `1e-12`, some four thousand roundings of a unit.
@@ -583,6 +585,37 @@ enum Axial {
     Torus { major: f64, minor: f64, away: f64 },
 }
 
+impl Kind {
+    /// The same surface with its normal the other way (a plane's `n` is its frame's axis,
+    /// read without its sense, so it stays).
+    fn turned(self) -> Self {
+        match self {
+            Self::Plane { n } => Self::Plane { n },
+            Self::Axial { o, a, shape } => Self::Axial {
+                o,
+                a,
+                shape: match shape {
+                    Axial::Cylinder { radius, away } => Axial::Cylinder {
+                        radius,
+                        away: -away,
+                    },
+                    Axial::Cone => Axial::Cone,
+                    Axial::Torus { major, minor, away } => Axial::Torus {
+                        major,
+                        minor,
+                        away: -away,
+                    },
+                },
+            },
+            Self::Sphere { c, radius, away } => Self::Sphere {
+                c,
+                radius,
+                away: -away,
+            },
+        }
+    }
+}
+
 /// A support read at its rail's point: the kind, the point, the normal there and the side.
 #[derive(Debug, Clone, Copy)]
 struct Read {
@@ -663,18 +696,58 @@ fn spine_seed(spine: &Curve) -> f64 {
     }
 }
 
+/// The support at spine parameter `t`, read on its surface; or, for one standing for an
+/// analytic surface ([`Support::standing_for`]), read on that surface at the foot of its
+/// surface's point, the analytic surface turned where its normal is against the surface's
+/// there (the pin's `quadric_of_surface` orients its quadric by the surface's normal).
 fn read(support: &Support, t: f64) -> Option<Read> {
-    let (kind, size) = kind(support.surface())?;
+    let s = support.surface();
     let uv = support.rail().point(t);
-    let p = support.surface().point(uv);
-    let n = Vec3::from(support.surface().normal(uv, ABOVE)?);
+    let p = s.point(uv);
+    let n = Vec3::from(s.normal(uv, ABOVE)?);
+    let side = support.side().sign();
+    let Some(a) = support.analytic() else {
+        let (kind, size) = kind(s)?;
+        return Some(Read {
+            kind,
+            p,
+            n,
+            side,
+            size,
+        });
+    };
+    let (kind, size) = kind(a)?;
+    let foot = analytic_foot(a, p)?;
+    let m = Vec3::from(a.normal(foot.at, ABOVE)?);
+    let (kind, m) = if m.dot(n) < 0.0 {
+        (kind.turned(), -m)
+    } else {
+        (kind, m)
+    };
     Some(Read {
         kind,
-        p,
-        n,
-        side: support.side().sign(),
+        p: foot.point,
+        n: m,
+        side,
         size,
     })
+}
+
+/// The one nearest point of `p` on an analytic surface, in closed form; `None` for a NURBS or
+/// procedural surface, or where the nearest point is not one (on an axis, at a centre).
+fn analytic_foot(s: &Surface, p: Point3) -> Option<Foot<Point2>> {
+    let closest = match s {
+        Surface::Plane(k) => k.closest(p),
+        Surface::Cylinder(k) => k.closest(p),
+        Surface::Cone(k) => k.closest(p),
+        Surface::Sphere(k) => k.closest(p),
+        Surface::Torus(k) => k.closest(p),
+        Surface::Nurbs(_) | Surface::Procedural(_) => return None,
+    };
+    match closest {
+        Closest::One(f) => Some(f),
+        _ => None,
+    }
 }
 
 fn parallel(a: Vec3, b: Vec3) -> bool {

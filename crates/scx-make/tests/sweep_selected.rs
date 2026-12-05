@@ -388,8 +388,8 @@ fn a_vertex_on_the_axis_is_refused() {
     ));
 }
 
-/// Not built yet, by name: a face turned about an axis off its plane, a turned edge, and a
-/// screw.
+/// Not built yet, by name: a face turned about an axis off its plane, a curve turned about
+/// an axis no plane through which holds it, and a screw.
 #[test]
 fn what_is_not_swept_yet_is_named() {
     let b = cube(10.0);
@@ -403,14 +403,17 @@ fn what_is_not_swept_yet_is_named() {
         unsupported(run(&b, &faces(&bottom), &off)),
         SweepSolidUnsupported::OffMeridian { .. }
     ));
-    // The edge along y is skew to the axis along x: no plane through the axis holds it.
-    let e = [edge_at(&b, Point3::new(10.0, 5.0, 10.0))];
-    let sel = Selection {
-        edges: &e,
-        ..Selection::default()
+    // A half ellipse turned about an upright line beside it: no plane through the axis
+    // holds it (its revolution is not built).
+    let p = half_ellipse_prism();
+    let e = [top_arc(&p)];
+    let upright = Motion::Turn {
+        origin: Point3::new(0.0, -5.0, 0.0),
+        axis: Vec3::Z,
+        angle: 1.0,
     };
     assert!(matches!(
-        unsupported(run(&b, &sel, &off)),
+        unsupported(run(&p, &edges(&e), &upright)),
         SweepSolidUnsupported::TurnedEdge { .. }
     ));
     let screw = Motion::Screw {
@@ -668,4 +671,131 @@ fn an_edge_turned_over_its_own_face_is_refused() {
         ),
         "{r:?}"
     );
+}
+
+/// A prism 4 high on half an ellipse of semi-axes 3 (along x) and 2 (along y) above the
+/// x axis, closed by the diameter: its top rim's arc lies in the plane z = 4.
+fn half_ellipse_prism() -> Brep {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::ellipse(
+                p(0.0, 0.0),
+                scx_num::vector2d::Vec2::new(3.0, 0.0),
+                2.0 / 3.0,
+                [p(3.0, 0.0), p(-3.0, 0.0)],
+                scx_num::frame::Sense::Forward,
+            ),
+            scx_planar::Segment::line(p(-3.0, 0.0), p(3.0, 0.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+    scx_make::prism(&[region], &frame, span, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The top rim's half ellipse of [`half_ellipse_prism`]: an exact ellipse, or its rational
+/// NURBS form (a prism's ellipse is written as NURBS), every control point at the top.
+fn top_arc(b: &Brep) -> EdgeId {
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Ellipse(c),
+                ..
+            } => (c.frame().origin().z - 4.0).abs() < 1e-9,
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => c.points().iter().all(|q| (q[2] - 4.0).abs() < 1e-9),
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// `f` integrated over `[a, b]` by Simpson's rule on `n` (even) steps.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    (f(a) + f(b) + inner) * h / 3.0
+}
+
+/// The pin's `edge_sweep_higher` for a curve other than a line or a circle: the top rim's
+/// half ellipse turned a quarter turn about the line y = -1 of its plane, upward away from
+/// the prism, sweeps its surface of revolution. Its area is the angle times the integral of
+/// the distance from the axis along the arc, `(1 + 2 sin t) |c'(t)|` (Pappus, by
+/// quadrature to well past the check).
+#[test]
+fn an_ellipse_turned_about_a_line_in_its_plane_sweeps_its_revolution() {
+    let b = half_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -1.0, 4.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    // One face more of a kind other than the analytic ones: the revolution (the prism's
+    // elliptic wall is NURBS already).
+    let others = |x: &Brep| kinds(x).iter().filter(|k| **k == "other").count();
+    assert_eq!(others(&out), others(&b) + 1);
+    let speed = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        (9.0 * s * s + 4.0 * c * c).sqrt()
+    };
+    let swept = FRAC_PI_2
+        * simpson(
+            |t| (1.0 + 2.0 * scx_num::fmath::sin_cos(t).0) * speed(t),
+            0.0,
+            PI,
+            20_000,
+        );
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
+}
+
+/// A line skew to the axis sweeps a patch of a hyperboloid: the box's upright edge at
+/// `(10, 0)` turned a quarter turn about the line through `(0, -20, 0)` along `(0, 1, 1)`,
+/// away from the box. Its point at height `s` lies `rho = sqrt(100 + 2 (10 - s/2)^2)` from
+/// the axis. The line is not in a plane through the axis, so Pappus does not hold: the area
+/// element is `rho |D_perp| ds dphi`, `D_perp` the line's direction less its part along the
+/// turn (`(D . Z x r)^2 = 50`), which is `sqrt(rho^2 - 50) = sqrt(50 + 2 w^2)` for
+/// `w = 10 - s/2`, so the patch is `pi/2 * 2 * int_5^10 sqrt(50 + 2 w^2) dw` (closed form;
+/// a midpoint quadrature of `|S_u x S_v|` agrees to 2e-8).
+#[test]
+fn an_edge_skew_to_the_axis_sweeps_a_hyperboloid_patch() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(10.0, 0.0, 5.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -20.0, 0.0),
+        axis: Vec3::new(0.0, 1.0, 1.0),
+        angle: -FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), 7);
+    assert_eq!(kinds(&out).iter().filter(|k| **k == "other").count(), 1);
+    // int sqrt(50 + 2 w^2) dw = sqrt 2 [w/2 sqrt(w^2 + 25) + 25/2 asinh(w / 5)],
+    // asinh x = ln(x + sqrt(x^2 + 1))
+    let prim = |w: f64| {
+        SQRT_2
+            * (0.5 * w * (w * w + 25.0).sqrt()
+                + 12.5 * scx_num::fmath::ln(w / 5.0 + (w * w / 25.0 + 1.0).sqrt()))
+    };
+    close(
+        face_areas(&out),
+        600.0 + FRAC_PI_2 * 2.0 * (prim(10.0) - prim(5.0)),
+    );
+    close(volume(&out), 1000.0);
 }

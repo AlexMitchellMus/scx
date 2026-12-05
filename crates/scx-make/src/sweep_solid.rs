@@ -356,9 +356,10 @@ pub enum SweepSolidUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A selected edge under a turn other than a line or a circular arc in a plane through
-    /// the axis, or an arc whose circle turns to a spindle torus: its surface of revolution
-    /// is not built yet.
+    /// A selected edge under a turn whose surface of revolution is not built yet: a curve
+    /// other than a line that no plane through the axis holds, a curve other than a line or
+    /// a circular arc with an end on the axis (a pole) or whose NURBS form's hull reaches
+    /// the axis, or an arc whose circle turns to a spindle torus.
     TurnedEdge {
         /// The edge.
         edge: EdgeId,

@@ -340,11 +340,12 @@ fn a_rim_round_on_a_closed_nurbs_side_runs_on_across_its_seam() {
     }
 }
 
-/// The same round where the side records its period: the rail runs on past the cut as on a
-/// cylinder, with no unrolling, and the trace stays the pin's sampled one (`Owed::TraceAtSeam`,
-/// research 88 `PF717`: the certified one takes tens of times the pin's work there).
+/// The same round where the side records its period: the side is proved the cylinder it
+/// is (research 88 `quadric_face`, the pin's `BlendQuadric::from_surface`), so the round is
+/// that cylinder's exact torus, made with no sampled trace. It was the pin's sampled one
+/// (`Owed::TraceAtSeam`, research 88 `PF717`) before the side stood for its cylinder.
 #[test]
-fn a_rim_round_on_a_side_with_its_period_is_the_sampled_one_still() {
+fn a_rim_round_on_a_side_with_its_period_is_the_exact_torus() {
     let (rr, h) = (5.0, 4.0);
     let (body, rim, side) = nurbs_drum(h);
     let Surface::Nurbs(n) = body.face(side).unwrap().surface().clone() else {
@@ -369,11 +370,15 @@ fn a_rim_round_on_a_side_with_its_period_is_the_sampled_one_still() {
     assert_eq!(out.faces().len(), body.faces().len() + 1);
     let kinds: Vec<_> = sampled_warnings(out).into_iter().map(|w| w.kind).collect();
     assert!(
-        kinds.contains(&WarningKind::Sampled {
+        !kinds.contains(&WarningKind::Sampled {
             owed: Owed::TraceAtSeam
         }),
         "{kinds:?}"
     );
+    assert!(got.made.iter().any(|m| matches!(
+        out.face(m.face()).map(|f| f.surface().clone()),
+        Some(Surface::Torus(_))
+    )));
 }
 
 /// A side that does not close exactly (its last control row moved by one ulp) is not

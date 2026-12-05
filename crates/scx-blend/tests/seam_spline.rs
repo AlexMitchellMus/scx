@@ -19,13 +19,14 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_local::delete_faces;
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
@@ -180,6 +181,43 @@ fn exact_spline(b: &Brep) -> Brep {
     respelled(b, e, Curve::Nurbs(form.curve), ivl)
 }
 
+/// `b` with its seam a cubic through `n` points of the meridian (the seam's own ends among
+/// them), as an exporter fits it: not on the sphere between the points.
+fn fitted_spline(b: &Brep, n: usize) -> Brep {
+    bent_spline(b, n, 0.0)
+}
+
+/// As [`fitted_spline`], each inner point moved `bend` (alternately either way) across the
+/// meridian's plane, along the sphere (a sideways step `bend` leaves it by about
+/// `bend^2 / 10`).
+fn bent_spline(b: &Brep, n: usize, bend: f64) -> Brep {
+    let (e, _) = seam(b);
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!()
+    };
+    let data: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = interval.min() + interval.length() * i as f64 / (n - 1) as f64;
+            let q = curve.point(t);
+            let side = Vec3::new(0.0, 0.0, 1.0).cross(q - Point3::new(0.0, 0.0, 3.0));
+            let inner = i > 0 && i + 1 < n;
+            let step = match side.normalized() {
+                Some(u) if inner => u.as_vec() * if i % 2 == 0 { bend } else { -bend },
+                _ => Vec3::new(0.0, 0.0, 0.0),
+            };
+            let q = q + step;
+            [q.x, q.y, q.z]
+        })
+        .collect();
+    let t = parameters(&data, Param::Centripetal).unwrap();
+    let fit = interpolate(&data, &t, 3, &End::Point, &End::Point)
+        .unwrap()
+        .into_curve()
+        .unwrap();
+    let ivl = fit.domain();
+    respelled(b, e, Curve::Nurbs(fit.into()), ivl)
+}
+
 fn tori(b: &Brep) -> Vec<FaceId> {
     b.faces()
         .filter(|f| matches!(f.surface(), Surface::Torus(_)))
@@ -210,4 +248,41 @@ fn a_ring_round_beside_an_exact_spline_seam_comes_off() {
             "turn {turn}: {v}"
         );
     }
+}
+
+/// The fitted seam's control points lie in the meridian's half-plane (the data do), so it runs
+/// on as the meridian and the round comes off as for the exact spline.
+#[test]
+fn a_ring_round_beside_a_fitted_spline_seam_comes_off() {
+    for turn in [0.0, 1.5] {
+        let b = fitted_spline(&domed_post(turn), 33);
+        let done = with_cx(|cx| delete_faces(&b, &tori(&b), cx))
+            .unwrap_or_else(|err| panic!("turn {turn}: {err:?}"));
+        solid(&done.body);
+        let v = vol(&done.body);
+        assert!(
+            (v - DOMED_POST).abs() <= 1e-9 * DOMED_POST,
+            "turn {turn}: {v}"
+        );
+    }
+}
+
+/// A spline seam bent off the meridian's half-plane by more than the tolerance (though on
+/// the sphere within its zone) is not taken for the meridian: it keeps its own curve, as
+/// before the closed-form seam lines (blend-removal slice 18): its own continuation finds no
+/// meet, refused as the exact spline was before them.
+#[test]
+fn a_spline_seam_off_the_half_plane_keeps_its_own_curve() {
+    let b = bent_spline(&domed_post(0.0), 33, 1e-3);
+    let err = with_cx(|cx| delete_faces(&b, &tori(&b), cx)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+                why: NoClosure::NoMeet,
+                ..
+            }))
+        ),
+        "{err:?}"
+    );
 }

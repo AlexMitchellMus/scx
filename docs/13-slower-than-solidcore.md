@@ -1066,7 +1066,25 @@ rim's joins (blend_replay `a_window_rim_of_two_cubics_rounds_through_its_near_ta
 (d 0.02 to 0.2: 4.4G to 33.9G) and 2.3x (d 0: 88.8G to 206.9G). They would still build within the case's 1e-6 volume.
 Nearly all of the extra cost is the net-series certification (`scx_surface::blend::net::ser`, `system_series`,
 `de_boor`) of the two long nets. So `Auto` still mitres a turn of two net rounds, and only an asked `Swept` sweeps
-it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. No row yet.
+it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. PF1139.
+
+### The mitre of a cylinder and a spline net (blend-corners5 slice 2, 2026-12-05)
+
+Found on 2026-12-05 (blend-corners5 port slice 2), **deferred, measured.** A cubic D boss's base mitre (a cylinder
+round beside a spline extrusion's net round, `TurnChoice::Mitre`) now builds at the pin's volume, at 1.75x the
+pin's op cost (scx 9.23 G, pin 5.28 G). The elliptic one is at 1.36x (11.94 G vs 8.80 G). Both ribs are marched
+(`Owed::RibTangentEnd`) after the intersector declines, the same as for two nets. Both were refused before, so no
+built case got slower. Post-parity; no row yet.
+
+### A sheared cylinder read from STEP: the certified gaps on its rational net (io4 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (io4 port slice 1), **deferred, measured.** A `SURFACE_OF_LINEAR_EXTRUSION` of a circle along a
+vector askew to its plane (the analytic test `a_circle_extruded_askew_builds_its_sheared_cylinder`) now builds as the
+exact rational NURBS net of its extrusion, at 1,883M instructions against the pin's 664M (read, build and record
+checks, one solid; about 2.8x). Nearly all of scx's cost is the generic certified edge-to-face gap and inversion on
+the rational periodic net (`Bernstein2::mul_within`, `nurbs_invert`, rational tensor evaluation); the read adds
+nothing of its own. The same body waited before, so no built case got slower. A spline-profile prism costs 15.8M
+against the pin's 40.5M. Post-parity: PF1142.
 
 ## Known, not accepted
 
@@ -1205,3 +1223,19 @@ pin's `mesh_seeds` spaces a curved face's seed rows across (v) by the field and 
 from the spec and lets the refinement rounds (up to 32 a face) meet a field that asks for much less. No caller of
 `scx_tess::SizeField` exists outside scx-tess's own tests, in scx or in the pin's users, so no case is slower today.
 Post-parity: PF565.
+
+Found on 2026-12-05 (blend-removal port slice 19). **A refused case that now builds, far slower than solidcore.** The
+op alone (the replay case with it, less without it), user instructions, one core, solidcore at the current pin. The
+ring round on the B-spline extrusion (`wr605_ring_fillet_fixtures.rs` `nurb_fillet`, face 18) was refused
+`PatchIntersectsFace` by the plan's box gate; with the ring's reach in pieces it builds and matches the pin. Follow-up:
+row owed.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `wr605_ring_fillet_fixtures.rs::nurb_fillet_ring_fillet_removal_takes_material_away` | 0.067G | 2.206G | 33 | owed |
+
+- Where the time goes: the build's certification of the extended B-spline geometry. `scx_surface::gap::compose`
+  (`Node::judge`, `blossom`, `Scaled::times`), interval products, `Bernstein::mul_within`,
+  `scx_nurbs_surface::enclose::piece_in` and `nurbs_invert::Piece::new` lead the profile. The reach pieces themselves
+  are a small share (one patch box and four feet per patch). Before the change the refusal cost 0.194G.
+- Tried: nothing beyond the measurement.

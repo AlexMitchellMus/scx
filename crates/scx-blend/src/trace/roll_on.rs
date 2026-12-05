@@ -336,10 +336,7 @@ fn march_piece(
         <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
     let [p0, p1] = tracer.blend.supports();
     let blend = Blend::new(
-        [
-            Support::new(p0.shared().clone(), p0.side(), c0),
-            Support::new(p1.shared().clone(), p1.side(), c1),
-        ],
+        [p0.with_rail(c0), p1.with_rail(c1)],
         own.spine().clone(),
         size,
         own.section(),

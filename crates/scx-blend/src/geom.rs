@@ -2442,9 +2442,12 @@ impl Ctx<'_> {
         }
         let reach = self.run.bound() + self.tol;
         // across a span break of the round's iso (row PF1021): the run's own pcurve, traced
-        // from the ball's sections ([`crate::closed`]), with its gap certified as a projection's
-        if self.run.closed().is_some_and(|c| c.pole.is_some())
-            && matches!(s.surface(), Surface::Nurbs(_))
+        // from the ball's sections ([`crate::closed`]), with its gap certified as a
+        // projection's; likewise on a net support that stands for a quadric (research 88
+        // `quadric_face`), where the round is the quadric's exact one and the net has no
+        // projection
+        if (self.run.closed().is_some_and(|c| c.pole.is_some()) || s.analytic().is_some())
+            && matches!(s.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
             && let Ok((pc, gap)) = within(
                 s.surface(),
                 s.rail(),

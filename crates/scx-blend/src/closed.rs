@@ -145,6 +145,9 @@ pub(crate) struct Rims<'a> {
     /// The ends of asked edges the plan settles by its roll-on to an End (row `PF1002`): an
     /// End at a smooth vertex, each edge with the vertex ([`Rims::to_ends`]).
     to_ends: Vec<(EdgeId, VertexId)>,
+    /// The analytic surfaces the plan's NURBS and offset faces stand for
+    /// ([`crate::stand_in`]).
+    analytic: BTreeMap<FaceId, Arc<Surface>>,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -192,7 +195,21 @@ impl<'a> Rims<'a> {
             asked: Vec::new(),
             rolled: Vec::new(),
             to_ends: Vec::new(),
+            analytic: BTreeMap::new(),
         }
+    }
+
+    /// These rims with the analytic surfaces the plan's faces stand for
+    /// ([`crate::stand_in`]).
+    pub(crate) fn standing(mut self, analytic: BTreeMap<FaceId, Arc<Surface>>) -> Self {
+        self.analytic = analytic;
+        self
+    }
+
+    /// The analytic surface `face` stands for, where it is a NURBS or offset face the plan
+    /// read as one ([`crate::stand_in`]).
+    pub(crate) fn analytic(&self, face: FaceId) -> Option<&Arc<Surface>> {
+        self.analytic.get(&face)
     }
 
     /// These rims with the sides that roll over (row `PF80`).
@@ -733,7 +750,7 @@ pub(crate) fn run(
                 pc
             }
         };
-        made.push(Support::new(s.shared().clone(), s.side(), pc));
+        made.push(s.with_rail(pc));
     }
     let Ok(pair) = <[Support; 2]>::try_from(made) else {
         return Ok(None);
