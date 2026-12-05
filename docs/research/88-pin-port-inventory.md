@@ -31800,6 +31800,46 @@ The spline circles become circles, so their pcurves and checks are closed forms.
 
 sampled: none. solidcore bugs: none.
 
+## io3 port slice 3 as built (12-05)
+
+This slice reads replicas: `CURVE_REPLICA` and `SURFACE_REPLICA`. That overrides the "replicas, not kinds here" ruling in 58 §6 and 81 (D). The coordinator ruled 12-05 that the most correct reading is the moved parent. The ledger rows `read::replicate_surface`, `topology::replicate`, `read::Reader::transform` and `geom::Transform::*` said ported, but no replica was read before this slice.
+
+**Built.**
+- **Reading** (`scx_p21::part42`).
+  - `Curve::Replica` and `Surface::Replica` hold the parent and its `Operator`.
+  - `scx_p21::product::operator` reads the operator as the product walk does: the name and description are optional, and the `NON_UNIFORM` scales are kept.
+  - The writer writes both replica kinds back with their operator. The header note "`CURVE_REPLICA` is not written" is gone.
+- **Building** (`scx_step::geom`).
+  - Both kinds build the parent first. The parent is then moved by the operator's map (`products::operator`, ISO 10303-42 `base_axis`), using the kernel's exact `Curve::transformed` or `Surface::transformed`. No new kernel kind is needed.
+  - A curve the map runs backwards (`ParamShift::stretch() < 0`) is reversed. An edge is bounded by its vertices, so only its direction must be kept.
+  - A surface image's sense is the map's composed with the parent's, decided by the sign of the map's determinant (`Frame::transformed`). So under a mirror, the normal turns with the replica's own `S_u x S_v`.
+  - A face's vertices are taken back into the parent's space for the parent's own reading. A recognized parent's deviation is scaled by the map's largest stretch.
+- **Departures from the pin, each more correct.**
+  - A mirror is taken, for both curves and surfaces. The pin refuses it.
+  - A scaled plane, cylinder or cone is taken. The pin refuses it because its pcurves would no longer fit, and scx reads no pcurves.
+  - What is still refused is structural, with the kernel's cause: a map that is not a similarity for a non-planar kind (`NotSimilar`), and a singular map (`MapFlattens`, or an operator with an axis of no length or a scale of zero).
+
+**Cost** (instructions:u, best of 3, one pinned P-core, release; slice 2 against this slice): assembly_extract x200 3.6430 G -> 3.6416 G, closed-spline-cylinder x100 11.5176 G -> 11.5176 G, stepped_tapered_hole x40 1.05707 G -> 1.05707 G, tetra_disk x200 0.55839 G -> 0.55828 G (all within 0.04%). No fixture holds a replica. The step and cadir replay count files are unchanged.
+
+**Mapping.**
+- `read::replicate_surface` -> `scx_step::geom::replica_surface` (ported)
+- `topology::replicate` -> `scx_step::geom::replica_curve` (ported)
+- `read::Reader::transform` -> `scx_p21::product::operator` + `scx_step::products::operator` (ported)
+- `geom::Transform::{point, vector, direction}` -> `scx_num::math::Affine` (replaced)
+
+**Tests.**
+- `scx-p21`:
+  - New: `part42_read::replicas_are_their_parent_and_operator`.
+  - Changed: the round trip lists in `part42_round_trip` now include `Curve::Replica` (a uniform and a non-uniform operator) and `Surface::Replica`.
+- `scx-step/tests/analytic.rs`, each asserting the counts, the volume, and that no face, edge or shell was turned:
+  - `a_face_on_a_surface_replica_is_the_moved_surface`, ported from the pin. It covers three operator forms.
+  - `an_edge_on_a_curve_replica_is_the_moved_curve`, ported from the pin, plus a mirrored rim.
+  - `a_surface_replica_that_mirrors_or_scales_is_its_image`, new.
+  - I checked the turned-note assertion by hand: writing the wrong sense on the mirrored face or edge makes these tests fail.
+- `scx-step/tests/tp_step.rs`: the pin's `a_strip_whose_end_is_one_vertex_within_its_tolerance_reads`, ported. It is the only pin topology test in this slice that needed no new code.
+- None removed.
+
+sampled: none. solidcore bugs: none.
 ## boolean port slice 3 as built (12-05): PF1075, a sheet lying on a face up to a crease
 
 The mixed-split pocket case (`scx-make/tests/mixed_split.rs`) is a ruled sheet over the polyline `(0, -3), (0, 4), (5, 7), ...` swept along z. Its first stretch lies on the block's face `x = 0` and its last crosses that face. The test was refused, and now splits against its closed form (the pocket `775/7`). Three gaps stood between them, each a place where a run along a surface ends at a C0 crease inside the extent:

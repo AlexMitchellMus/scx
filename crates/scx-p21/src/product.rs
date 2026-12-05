@@ -613,6 +613,21 @@ fn frame_units(ctx: &Context, assume: Option<Units>) -> std::result::Result<Unit
     Ok(Units { len, ang: f64::NAN })
 }
 
+/// The `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (or `_NON_UNIFORM`) `#id`, in `units`: what a
+/// `CURVE_REPLICA` or a `SURFACE_REPLICA` moves its parent by (the pin's `Reader::transform`).
+pub(crate) fn operator(ex: &Exchange, id: u64, units: Units) -> Result<Operator> {
+    match frame(ex, id, Ok(units))? {
+        Frame::Operator(o) => Ok(o),
+        Frame::Placement(_) => refuse(
+            id,
+            EntityCause::WrongType {
+                expected: "a cartesian transformation operator",
+                found: entity(ex, id)?.name().to_owned(),
+            },
+        ),
+    }
+}
+
 /// A placement or a transformation operator, in `units`.
 fn frame(ex: &Exchange, id: u64, units: std::result::Result<Units, EntityCause>) -> Result<Frame> {
     read_frame(ex, id, units).map_err(|e| e.within(id))
