@@ -61,6 +61,7 @@ use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, Uv
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -75,7 +76,10 @@ use crate::reads::outward_normal;
 
 mod cylinder;
 mod planar;
+mod probe;
 mod profile;
+
+pub use probe::{CurveGap, CurveWitness, curve_contact};
 
 /// Projections each way from a cell centre in a witness search.
 const PROJECTIONS: usize = 3;
@@ -164,14 +168,15 @@ impl Contact {
     }
 }
 
-/// Why a contact query gave no answer that meets its aim.
+/// Why a contact query gave no answer that meets its aim; `R` is what the query reaches
+/// ([`BoundaryGap`] between two bodies, [`CurveGap`] from a curve).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ContactError {
+pub enum ContactError<R = BoundaryGap> {
     /// The search ended first (the budget ran out, the caller stopped it, or the parts
     /// that hold the bracket open cannot be cut finer): what it reached.
     Short {
         /// The bracket and witness reached.
-        reached: BoundaryGap,
+        reached: R,
         /// Why it ended.
         why: Short,
     },
@@ -179,27 +184,52 @@ pub enum ContactError {
     Query(BodyqError),
 }
 
-impl From<BodyqError> for ContactError {
+impl<R> From<BodyqError> for ContactError<R> {
     fn from(e: BodyqError) -> Self {
         Self::Query(e)
     }
 }
 
-impl core::fmt::Display for ContactError {
+impl<R> ContactError<R> {
+    /// The same error with what was reached mapped by `f`.
+    fn map<S>(self, f: impl FnOnce(R) -> S) -> ContactError<S> {
+        match self {
+            Self::Short { reached, why } => ContactError::Short {
+                reached: f(reached),
+                why,
+            },
+            Self::Query(e) => ContactError::Query(e),
+        }
+    }
+}
+
+/// What a contact query reaches: a bracket on the gap.
+pub trait Reached {
+    /// The gap's bracket.
+    fn gap(&self) -> Bracket;
+}
+
+impl Reached for BoundaryGap {
+    fn gap(&self) -> Bracket {
+        self.gap
+    }
+}
+
+impl<R: Reached> core::fmt::Display for ContactError<R> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Short { reached, why } => write!(
                 f,
                 "contact search ended at [{}, {}] mm: {why}",
-                reached.gap.lower(),
-                reached.gap.upper()
+                reached.gap().lower(),
+                reached.gap().upper()
             ),
             Self::Query(e) => write!(f, "{e}"),
         }
     }
 }
 
-impl core::error::Error for ContactError {}
+impl<R: Reached + core::fmt::Debug> core::error::Error for ContactError<R> {}
 
 /// How bodies `a` and `b` meet: the gap between their boundaries, bracketed until `aim`
 /// holds, with two points that witness its upper end, and whether their interiors
@@ -224,7 +254,19 @@ pub fn contact(
     let tops_a = tops(a, None)?;
     let tops_b = tops(b, None)?;
     let (rims_a, rims_b) = (rims(a, None), rims(b, None));
-    let closest = search(a, b, &tops_a, &tops_b, &rims_a, &rims_b, aim, budget, stop)?;
+    let closest = search(
+        Some(a),
+        b,
+        &tops_a,
+        &tops_b,
+        &rims_a,
+        &rims_b,
+        aim,
+        budget,
+        stop,
+    )
+    .map(Found::boundary)
+    .map_err(|e| e.map(Found::boundary))?;
     match interiors(a, b, &closest, budget, stop) {
         Ok(interiors) => Ok(Contact { closest, interiors }),
         Err(e) => Err(cut(e, closest)),
@@ -253,7 +295,19 @@ pub fn faces_contact(
     let tops_a = tops(a, Some(faces_a))?;
     let tops_b = tops(b, Some(faces_b))?;
     let (rims_a, rims_b) = (rims(a, Some(faces_a)), rims(b, Some(faces_b)));
-    search(a, b, &tops_a, &tops_b, &rims_a, &rims_b, aim, budget, stop)
+    search(
+        Some(a),
+        b,
+        &tops_a,
+        &tops_b,
+        &rims_a,
+        &rims_b,
+        aim,
+        budget,
+        stop,
+    )
+    .map(Found::boundary)
+    .map_err(|e| e.map(Found::boundary))
 }
 
 /// The pairs of faces of `a` and `b` whose certified boxes come within `within` of each
@@ -293,7 +347,7 @@ pub(crate) fn faces_within(
             _ => continue,
         };
         let (part, body) = if split_a { (&pa, a) } else { (&pb, b) };
-        for kid in split(part, body, budget)?.unwrap_or_default() {
+        for kid in split(part, Some(body), budget)?.unwrap_or_default() {
             todo.push(if split_a { (kid, pb) } else { (pa, kid) });
         }
     }
@@ -335,7 +389,7 @@ fn met(aim: Aim, br: &Bracket) -> bool {
 
 /// An error met inside the search or the interiors test, with what was reached: the
 /// budget's and the stop's as [`ContactError::Short`], the rest as they are.
-fn cut(e: BodyqError, reached: BoundaryGap) -> ContactError {
+fn cut<R>(e: BodyqError, reached: R) -> ContactError<R> {
     match e {
         BodyqError::Exhausted { limit } => ContactError::Short {
             reached,
@@ -360,13 +414,81 @@ enum Part<'a> {
     Piece(Piece<'a>),
 }
 
-/// A stretch `t0..t1` of an edge's curve, or a collapsed edge's point (`span` `None`),
-/// with a certified box of it.
+/// A stretch `t0..t1` of an edge's curve or of a probe curve, or a collapsed edge's point
+/// (`span` `None`), with a certified box of it.
 #[derive(Clone, Copy)]
 struct Piece<'a> {
-    edge: Edge<'a>,
+    of: Of<'a>,
     span: Option<(&'a Curve, f64, f64)>,
     bx: Extent3d,
+}
+
+/// What a piece is a stretch of.
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    /// An edge of a body.
+    Edge(Edge<'a>),
+    /// A probe curve over its whole range, which is no body's ([`curve_contact`]).
+    Probe(&'a Curve, Extent1d),
+}
+
+/// Where a point of a search lies: on a body's face, edge or vertex, or on a probe curve
+/// at its parameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum On {
+    Body(Entity),
+    Probe(f64),
+}
+
+/// A point of a search and where it lies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    on: On,
+    point: Point3,
+}
+
+impl Spot {
+    /// A point of a body's face, edge or vertex.
+    fn body(entity: Entity, point: Point3) -> Self {
+        Self {
+            on: On::Body(entity),
+            point,
+        }
+    }
+
+    /// The body's foot, `None` for a probe's point.
+    fn foot(self) -> Option<Foot> {
+        match self.on {
+            On::Body(entity) => Some(Foot {
+                entity,
+                point: self.point,
+            }),
+            On::Probe(_) => None,
+        }
+    }
+}
+
+/// What a search reached: the gap's bracket and the pair of points, the first side's then
+/// the second's, that witness its upper end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Found {
+    gap: Bracket,
+    witness: Option<[Spot; 2]>,
+}
+
+impl Found {
+    /// As two bodies' gap: a search between two bodies only finds bodies' points.
+    fn boundary(self) -> BoundaryGap {
+        BoundaryGap {
+            gap: self.gap,
+            witness: self.witness.and_then(|[a, b]| {
+                Some(Witness {
+                    a: a.foot()?,
+                    b: b.foot()?,
+                })
+            }),
+        }
+    }
 }
 
 /// A uv cell of a face, with a certified box of the face's points in it.
@@ -495,25 +617,27 @@ fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Vec<Part<'a>> {
                 }
                 EdgeShape::Collapsed => None,
             };
-            piece(edge, span).map(Part::Piece)
+            piece(Of::Edge(edge), span).map(Part::Piece)
         })
         .collect()
 }
 
-/// The piece of `edge` over `span`, its box enclosed by the curve's interval form; `None`
-/// when it is not finite.
-fn piece<'a>(edge: Edge<'a>, span: Option<(&'a Curve, f64, f64)>) -> Option<Piece<'a>> {
-    let p = if let Some((c, t0, t1)) = span {
-        c.point_over(Ivl::new(t0, t1))
-    } else {
-        let q = edge.start().point();
-        Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z))
+/// The piece of `of` over `span`, its box enclosed by the curve's interval form; `None`
+/// when it is not finite, or for a probe with no span.
+fn piece<'a>(of: Of<'a>, span: Option<(&'a Curve, f64, f64)>) -> Option<Piece<'a>> {
+    let p = match (span, of) {
+        (Some((c, t0, t1)), _) => c.point_over(Ivl::new(t0, t1)),
+        (None, Of::Edge(edge)) => {
+            let q = edge.start().point();
+            Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z))
+        }
+        (None, Of::Probe(..)) => return None,
     };
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         return None;
     }
     let bx = Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)?;
-    Some(Piece { edge, span, bx })
+    Some(Piece { of, span, bx })
 }
 
 /// The cell of `face`'s whole uv box, its box cut to `hint` (the face's own box); `None`
@@ -830,15 +954,12 @@ fn onto(
     p: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Foot>, BodyqError> {
+) -> Result<Option<Spot>, BodyqError> {
     let f = face_foot(face, p, budget, stop)?;
     if f.side == Some(UvSide::Inside) {
-        return Ok(Some(Foot {
-            entity: Entity::Face(face.id()),
-            point: f.point,
-        }));
+        return Ok(Some(Spot::body(Entity::Face(face.id()), f.point)));
     }
-    let mut best: Option<(f64, Foot)> = None;
+    let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
         let foot = onto_edge(u.edge(), p, budget)?;
         let d = foot.point.distance(p);
@@ -851,52 +972,42 @@ fn onto(
 
 /// The nearest point of `edge` to `p` this method finds: its curve's foot inside its
 /// interval, else the nearer end vertex.
-fn onto_edge(edge: Edge<'_>, p: Point3, budget: &mut Budget) -> Result<Foot, BodyqError> {
-    let mut best = edge_foot(edge, p, budget, &Stop::new())?.map(|(_, q, d)| {
-        (
-            d,
-            Foot {
-                entity: Entity::Edge(edge.id()),
-                point: q,
-            },
-        )
-    });
+fn onto_edge(edge: Edge<'_>, p: Point3, budget: &mut Budget) -> Result<Spot, BodyqError> {
+    let mut best = edge_foot(edge, p, budget, &Stop::new())?
+        .map(|(_, q, d)| (d, Spot::body(Entity::Edge(edge.id()), q)));
     for v in [edge.start(), edge.end()] {
         let d = v.point().distance(p);
         if best.is_none_or(|(e, _)| d < e) {
-            best = Some((
-                d,
-                Foot {
-                    entity: Entity::Vertex(v.id()),
-                    point: v.point(),
-                },
-            ));
+            best = Some((d, Spot::body(Entity::Vertex(v.id()), v.point())));
         }
     }
     let (_, foot) = best.unwrap_or_else(|| {
         (
             0.0,
-            Foot {
-                entity: Entity::Vertex(edge.start().id()),
-                point: edge.start().point(),
-            },
+            Spot::body(Entity::Vertex(edge.start().id()), edge.start().point()),
         )
     });
     Ok(foot)
 }
 
-/// The nearest point of the face or edge a cell or piece is of, as [`onto`] and
-/// [`onto_edge`] find it.
+/// The nearest point of the face, edge or probe curve a cell or piece is of, as [`onto`],
+/// [`onto_edge`] and [`probe::onto_probe`] find it.
 fn onto_part(
     part: &Part<'_>,
     p: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Foot>, BodyqError> {
+) -> Result<Option<Spot>, BodyqError> {
     match part {
         Part::Node(_) => Ok(None),
         Part::Cell(c) => onto(c.face, p, budget, stop),
-        Part::Piece(e) => onto_edge(e.edge, p, budget).map(Some),
+        Part::Piece(Piece {
+            of: Of::Edge(edge), ..
+        }) => onto_edge(*edge, p, budget).map(Some),
+        Part::Piece(Piece {
+            of: Of::Probe(curve, over),
+            ..
+        }) => probe::onto_probe(curve, *over, p, budget, stop).map(Some),
     }
 }
 
@@ -904,7 +1015,7 @@ fn onto_part(
 #[derive(Clone, Copy)]
 struct Best {
     upper: f64,
-    witness: Option<Witness>,
+    witness: Option<[Spot; 2]>,
 }
 
 /// Projects from a start in `pa` or `pb` (a cell's centre inside its face, else a piece's
@@ -923,23 +1034,27 @@ fn witness(
     let start = |p: &Part<'_>| match p {
         Part::Cell(c) => {
             let m = c.uv.mid();
-            (c.side == UvSide::Inside || c.face.contains_uv(m) == Some(UvSide::Inside)).then(|| {
-                Foot {
-                    entity: Entity::Face(c.face.id()),
-                    point: c.face.surface().point(m),
-                }
-            })
+            (c.side == UvSide::Inside || c.face.contains_uv(m) == Some(UvSide::Inside))
+                .then(|| Spot::body(Entity::Face(c.face.id()), c.face.surface().point(m)))
         }
-        Part::Piece(e) => Some(match e.span {
-            Some((c, t0, t1)) => Foot {
-                entity: Entity::Edge(e.edge.id()),
-                point: c.point(0.5 * (t0 + t1)),
-            },
-            None => Foot {
-                entity: Entity::Vertex(e.edge.start().id()),
-                point: e.edge.start().point(),
-            },
-        }),
+        Part::Piece(e) => match (e.span, e.of) {
+            (Some((c, t0, t1)), Of::Edge(edge)) => Some(Spot::body(
+                Entity::Edge(edge.id()),
+                c.point(0.5 * (t0 + t1)),
+            )),
+            (Some((c, t0, t1)), Of::Probe(..)) => {
+                let t = 0.5 * (t0 + t1);
+                Some(Spot {
+                    on: On::Probe(t),
+                    point: c.point(t),
+                })
+            }
+            (None, Of::Edge(edge)) => Some(Spot::body(
+                Entity::Vertex(edge.start().id()),
+                edge.start().point(),
+            )),
+            (None, Of::Probe(..)) => None,
+        },
         Part::Node(_) => None,
     };
     let (here, from_a) = match (start(pa), start(pb)) {
@@ -949,12 +1064,12 @@ fn witness(
     };
     // (the part projected onto from the start's side, the start's own part)
     let (other, own) = if from_a { (pb, pa) } else { (pa, pb) };
-    let keep = |s: Foot, t: Foot, best: &mut Best| keep_pair(from_a, s, t, best);
+    let keep = |s: Spot, t: Spot, best: &mut Best| keep_pair(from_a, s, t, best);
     // one round from a start-side point: its foot on the other part and the distance
-    let round = |s: Foot,
+    let round = |s: Spot,
                  best: &mut Best,
                  budget: &mut Budget|
-     -> Result<Option<(Foot, f64)>, BodyqError> {
+     -> Result<Option<(Spot, f64)>, BodyqError> {
         let Some(t) = onto_part(other, s.point, budget, stop)? else {
             return Ok(None);
         };
@@ -1020,7 +1135,7 @@ fn witness(
 
 /// Keeps the pair of a start-side point `s` and its foot `t` when nearer than `best` (the
 /// start on the first body when `from_a`), and returns their distance rounded up.
-fn keep_pair(from_a: bool, s: Foot, t: Foot, best: &mut Best) -> f64 {
+fn keep_pair(from_a: bool, s: Spot, t: Spot, best: &mut Best) -> f64 {
     let (pa, pb) = if from_a { (s, t) } else { (t, s) };
     let (p, q) = (pa.point, pb.point);
     let up = p.distance(q) * (1.0 + ROUND)
@@ -1028,7 +1143,7 @@ fn keep_pair(from_a: bool, s: Foot, t: Foot, best: &mut Best) -> f64 {
     if up < best.upper {
         *best = Best {
             upper: up,
-            witness: Some(Witness { a: pa, b: pb }),
+            witness: Some([pa, pb]),
         };
     }
     up
@@ -1036,7 +1151,7 @@ fn keep_pair(from_a: bool, s: Foot, t: Foot, best: &mut Best) -> f64 {
 
 /// The best-first search from `tops_a` and `tops_b` until `aim` holds.
 fn search<'a>(
-    a: &'a Brep,
+    a: Option<&'a Brep>,
     b: &'a Brep,
     tops_a: &[Part<'a>],
     tops_b: &[Part<'a>],
@@ -1045,7 +1160,7 @@ fn search<'a>(
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BoundaryGap, ContactError> {
+) -> Result<Found, ContactError<Found>> {
     let mut heap: BinaryHeap<Pair<'a>> = BinaryHeap::new();
     let mut seq = 0_u64;
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
@@ -1131,7 +1246,7 @@ fn search<'a>(
             .map_or(f64::INFINITY, |p| p.lower)
             .min(stuck)
             .min(best.upper);
-        Bracket::new(floor, best.upper).map(|gap| BoundaryGap {
+        Bracket::new(floor, best.upper).map(|gap| Found {
             gap,
             witness: best.witness,
         })
@@ -1184,7 +1299,11 @@ fn search<'a>(
                 [false, true]
             };
             for split_a in order {
-                let (part, body) = if split_a { (&top.a, a) } else { (&top.b, b) };
+                let (part, body) = if split_a {
+                    (&top.a, a)
+                } else {
+                    (&top.b, Some(b))
+                };
                 let Some(kids) = split(part, body, budget)? else {
                     continue;
                 };
@@ -1213,11 +1332,15 @@ fn search<'a>(
 /// cannot be cut.
 fn split<'a>(
     part: &Part<'a>,
-    body: &'a Brep,
+    body: Option<&'a Brep>,
     budget: &mut Budget,
 ) -> Result<Option<Vec<Part<'a>>>, BodyqError> {
     match part {
         Part::Node(n) => {
+            // a node is only ever of a body's face tree
+            let Some(body) = body else {
+                return Ok(None);
+            };
             if let Some(kids) = n.children() {
                 return Ok(Some(kids.into_iter().map(Part::Node).collect()));
             }
@@ -1244,7 +1367,7 @@ fn split<'a>(
             let mut out = Vec::with_capacity(2);
             for (lo, hi) in [(t0, m), (m, t1)] {
                 budget.charge(1)?;
-                if let Some(k) = piece(e.edge, Some((c, lo, hi))) {
+                if let Some(k) = piece(e.of, Some((c, lo, hi))) {
                     out.push(Part::Piece(k));
                 }
             }

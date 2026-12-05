@@ -85,6 +85,23 @@ pub(crate) fn edge_foot(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
+    let unread = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+        at: Entity::Edge(edge.id()),
+    });
+    curve_foot(curve, interval, p, unread, budget, stop)
+}
+
+/// The foot of `p` on `curve` over `interval`, as [`edge_foot`] finds it: `None` when the
+/// nearest point is an end of the interval. `unread` is the error for a curve the search
+/// does not take.
+pub(crate) fn curve_foot(
+    curve: &Curve,
+    interval: &Extent1d,
+    p: Point3,
+    unread: BodyqError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Point3, f64)>, BodyqError> {
     // A NURBS edge's foot is a certified search charged to `budget` (RY4) for each piece it
     // takes, after it has enclosed every span the interval meets: those are charged here,
     // one unit each. An analytic edge's foot is a closed form and takes neither.
@@ -98,9 +115,7 @@ pub(crate) fn edge_foot(
         .map_err(|e| match e {
             CurveError::Exhausted(x) => BodyqError::of_budget(x),
             CurveError::Stopped => BodyqError::Cancelled,
-            _ => BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                at: Entity::Edge(edge.id()),
-            }),
+            _ => unread,
         })?;
     Ok(inv.is_inside().then(|| {
         let f = inv.foot();
