@@ -1578,6 +1578,16 @@ Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 
 
 Evidence: a run of the pin's `blend` on that sheet (every upstream fix) and research 88, "bc-ends3 slice 1 as built". Current pin.
 
+### `corner-split-keeps-a-tangential-hit`
+
+**At a curved corner split, the pin keeps the candidate nearest the old vertex even when it is a tangential hit, whose place along the curve is not held to the tolerance.** The pin's `triple_point` (in `curved_corner_split`, #24317) keeps the nearest of the points held on all three surfaces within the tolerance. Where one section meets a face tangentially, every point of a run about `1 / sin(2 deg)` (about 29) times the tolerance long is held on all three, so the nearest the old vertex is not the corner.
+- Input: #21215's offset tube and flare, shelled 2 (`crates/scx-offset/tests/offset_tube_flare.rs`), the corner of faces 4, 5 and 15. Edge 16's section rises to face 15's plane (z = 98) tangent to it; edge 17's section crosses that plane square to it.
+- Truth: edge 17's section meets the plane in closed form at the corner, held on all three faces to rounding. The tangential hit nearest the old vertex stood 3.2e-5 from it, past the tolerance.
+- The pin's rule, ported as written, took the tangential hit. Not checked on a pin run: the pin solves its candidates from a fitted section of the two costliest surfaces, so its own candidate set at this corner may differ.
+- scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) when a crossing is held too, and keeps the pin's nearest rule otherwise (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`).
+
+Evidence: research 88, "ssi10 port slice 1 as built"; ruling 12-06 (ssi10 PF1170 c). Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
