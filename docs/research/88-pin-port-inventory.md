@@ -30463,6 +30463,52 @@ Tests:
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
 
+## offset-collapse port slice 2 as built (12-05): a deletion whose every cycle is a plane's outer loop (PF1090, part 2)
+
+**Before.** When every edge and corner of a block is rounded, deleting the rounds leaves no plane with an edge of its own. Each gap cycle is then a plane neighbour's whole outer loop. `scx_local::delete_faces` refused this as `GapDoesNotClose { why: OuterBoundary }`, because dropping an outer loop leaves its face unbounded. So the slice 1 drop refused the all-round box 30 x 20 x 10 r2 shelled at -2 and -3. The pin builds both through its executive drop, which mates the neighbours across the collapsed faces (`mate_edges_across_with_marked`): 3308.696 and 4460.696.
+
+**Built.** A new module, `scx-local` `delete/rebuild.rs`, is tried from `close` where the first cycle is an outer loop. Every other route is unchanged.
+- It applies when every cycle is the whole outer loop of a different plane. Otherwise it returns `None`, and the `OuterBoundary` refusal stands. This covers a non-plane neighbour, a deleted face that carries runs of one or of three or more neighbours, and a neighbour with fewer than three sides.
+- Each neighbour's cycle is read the way out as runs, one run per neighbour across. Consecutive uses whose deleted faces lead to the same neighbour are one run, so an edge round and its corner balls are one side.
+- Each pair of neighbours across a deleted face meets on one new line edge, `n ∩ m`. Its ends are the points of the three planes at each junction, solved in closed form (Cramer). A near-singular triple is refused as `GapDoesNotClose { why: NoMeet }`.
+- These conditions are checked before anything is planned:
+  - the two neighbours of each edge name the same plane triples at its ends;
+  - they use the edge in opposite senses;
+  - each new edge runs the way of the old run it stands for, and is not a point.
+
+  A round wider than its face, where the meets cross over, therefore refuses (`NoMeet`) and does not build a turned loop. A failed pairing is `Unsupported(Interacting)`.
+- The plan drops each neighbour's outer loop and puts in a new first loop of the new edges. Each such face is listed in `apart` with no named face, so a new loop that does not bound a region after the build is refused `MixedLoops`, as for every other new loop. The reach is the hull of the new vertices.
+
+**Mapping.** `OffsetExecutive::mate_edges_across_with_marked`, `edgeuse_across_collapsed_face` (p1 and offset_geometry_creation), `collapsed_face_radius` and `radial_collapsed_face` keep their slice 1 targets. Their notes now name the rebuild. They stay partial: non-plane neighbours with outer-loop cycles, and mixed loops (the all-round L block, `MixedLoops`), are still open.
+
+**Tests.** `scx-offset` `offset_drop.rs`:
+- `every_round_of_a_block_deleted_gives_the_block_back`: the 20 rounds of the all-round box are deleted, giving the 30 x 20 x 10 block. Volume is 6000 to 1e-9. Counts are 6 / 12 / 8. Result is Solid.
+- `a_block_rounded_all_round_shelled_past_its_rounds_drops_them`, closed at -2 and -3: `V(body) - 26·16·6` and `V(body) - 24·14·4`, where `V(body)` is Steiner's formula for the core 26 x 16 x 6 grown by 2. These are the pin's 3308.696 and 4460.696.
+- The same test, open at the top at -2: `V(body) - 26·16·8`. Result is Solid.
+- No tests removed. The scx-offset and scx-local suites pass. The `--ignored` outcomes match the slice 1 base.
+
+**Which cases now take the rebuild** (found with a side-channel print in a single-threaded run of the scx-local and scx-offset suites): the two new `offset_drop` tests, four calls in all. No other test reaches it. The puck (cylinder neighbours) still returns `None`.
+
+**Cost** (`perf stat -e instructions:u`, a probe test that builds the box and runs one op; the op cost is the mode's count less the build-only count):
+
+| Op on the all-round box 30 x 20 x 10 r2 | Before (slice 1 tip) | After | Pin |
+|---|---|---|---|
+| `delete_faces` of the 20 rounds | 0.22M, refused `OuterBoundary` | 1.96M, the block | - |
+| `shell` closed at -2 | 405.4M, refused | 436.0M, 3308.696 | 9597.9M, 3308.696 |
+| `shell` closed at -3 | 405.4M, refused | 416.7M, 4460.696 | 9284.1M, 4460.696 |
+| `shell` open at the top at -2 | 405.4M, refused | 460.6M, 2476.696 | 9747.1M, 2476.696 |
+
+- The rebuild itself costs about 1.7M. It runs only where `close` refused before, so no case that built before pays anything.
+- The before count (about 405M) is the slice 1 drop's work up to the refusal, including its tangency proofs on the rounds' edges. After the rebuild, the offset and the Boolean add 11M to 55M.
+- The pin's op counts are the probe's mode counts less its build-only count (36.9M). Its volumes match scx's to the printed digits.
+
+Slice 1's puck shells, against the pin, op alone at -1.5 (follow-up to the slice 1 cost table):
+- both rims rounded, closed: scx 146.0M, pin 7346.1M;
+- bottom rim rounded, open top: scx 75.4M, pin 7662.5M.
+
+The volumes match: 373.1939 and 331.5029.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-solver port slice 17 as built
 
 Branch `area-blend-solver-17`. Scope: the line or conic seam left on `calc_edge_on_tangent_seam` (PT11h built the NURBS seam: the drafted peg's cone seam continued as itself by `Insert::continued`).
