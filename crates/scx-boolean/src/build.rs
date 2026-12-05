@@ -966,9 +966,9 @@ fn spliced(
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
         };
-        // A pole is no edge inside: the pieces meet there at a point, and the face goes on
-        // passing it (each pass its own collapsed edge, [`pole_use`]).
-        if p.0 == q.0 || is_collapsed(m, e) || slits.contains(&e) {
+        // Uses on two faces of the group are twins; a collapsed edge's are the pole's
+        // (below).
+        if p.0 == q.0 || slits.contains(&e) {
             continue;
         }
         let fins_inside = m
@@ -1057,6 +1057,35 @@ fn spliced(
             }
             cycles.push(cycle);
         }
+    }
+    // Two passes of one pole in a row (each piece's own collapsed edge, the pieces met at
+    // the pole): the merged face's loop runs on along the pole's line in uv, one pass over
+    // both on the first's edge, as a loop of one face passes a pole once there; the loops
+    // are made again from the edges (the other edge, bounding no face, goes).
+    let pole_at = |at: At| {
+        record(at)
+            .filter(|u| is_collapsed(m, u.edge))
+            .and_then(|u| Some(m.draft.edge(u.edge)?.geometry().ends[0]))
+    };
+    for c in &mut cycles {
+        let at: Vec<Option<VertexId>> = c.iter().map(|&a| pole_at(a)).collect();
+        let n = at.len();
+        let again = |i: usize| {
+            let prev = at.get((i + n - 1) % n).copied().flatten();
+            at.get(i)
+                .copied()
+                .flatten()
+                .is_some_and(|v| Some(v) == prev)
+        };
+        if n < 2 || !(0..n).any(again) || (0..n).all(again) {
+            continue;
+        }
+        let mut i = 0;
+        c.retain(|_| {
+            i += 1;
+            !again(i - 1)
+        });
+        shifted = true;
     }
     if (one_face || seam_kept) && !shifted && slits.is_empty() {
         let mut loops = cycles
