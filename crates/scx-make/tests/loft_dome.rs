@@ -129,11 +129,12 @@ fn a_disk_to_a_point_its_radius_above_is_the_hemisphere() {
 }
 
 /// A half disk and a square, which the pin domes (half the hemisphere; 2/3 x 100 x 6 = 400 over
-/// the square's centre, off it, beside it and below it), are refused: their walls meet at the
-/// apex all tangent to one plane, where the face-crossing check cannot decide them, as the
-/// pointed loft refuses a section of more than one piece.
+/// the square's centre, off it, beside it and below it; PF1047): built, one wall a piece. Their
+/// walls meet tangent at the apex, where the crossing check leaves them undecided after minutes
+/// of work, and they are proved apart by construction (`loft_to_point_tangent`'s module doc), so
+/// these are checked for validity and the exact volume.
 #[test]
-fn a_section_of_more_than_one_piece_is_refused_as_undecided_at_the_apex() {
+fn a_section_of_more_than_one_piece_is_domed() {
     let (a, b) = (Point2::new(5.0, 0.0), Point2::new(-5.0, 0.0));
     let half = vec![
         Segment::arc(Point2::new(0.0, 0.0), a, b, Sense::Forward),
@@ -141,16 +142,28 @@ fn a_section_of_more_than_one_piece_is_refused_as_undecided_at_the_apex() {
     ];
     let square = || polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
     let cases = [
-        (half, [0.0, 0.0, 5.0]),
-        (square(), [5.0, 5.0, 6.0]),
-        (square(), [8.0, 3.0, 6.0]),
-        (square(), [14.0, 5.0, -6.0]),
+        (half, [0.0, 0.0, 5.0], 2, PI * 125.0 / 3.0),
+        (square(), [5.0, 5.0, 6.0], 4, 400.0),
+        (square(), [8.0, 3.0, 6.0], 4, 400.0),
+        (square(), [14.0, 5.0, -6.0], 4, 400.0),
     ];
-    for (section, apex) in cases {
-        match dome(section, apex) {
-            Err(MakeError::Loft(LoftError::Refused(LoftRefusal::ApexUndecided))) => {}
-            other => panic!("to {apex:?}: {:?}", other.map(|m| m.faces)),
-        }
+    for (section, apex, walls, volume) in cases {
+        let m = loft_to_point_tangent(
+            &Section::new(level(0.0), section),
+            Point3::new(apex[0], apex[1], apex[2]),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "to {apex:?}: {bad:?}");
+        assert!(m.faces.start.is_some());
+        assert_eq!(m.faces.end, None);
+        assert_eq!(m.faces.walls.len(), walls, "to {apex:?}");
+        let v = measure(&m.body).volume;
+        assert!(
+            (v - volume).abs() <= 1e-9 * volume,
+            "to {apex:?}: {v} against {volume}"
+        );
     }
 }
 

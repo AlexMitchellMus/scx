@@ -53,6 +53,7 @@ mod pin_move_pm1_8c;
 mod pin_move_pm1_8c_d;
 mod relations;
 mod shell_cut_ball;
+mod shell_drilled_tip;
 mod shell_open_smooth;
 mod shell_periodic_seam;
 mod shell_round_to_hole;

@@ -293,6 +293,7 @@ dependencies = [
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
@@ -451,6 +452,7 @@ dependencies = [
  "scx-curve",
  "scx-num",
  "scx-nurbs",
+ "scx-surface",
 ]
 
 [[package]]

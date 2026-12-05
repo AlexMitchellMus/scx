@@ -3,7 +3,10 @@
 //! ([`loft_to_point`]) and the hull ([`loft_hull_to_point`]). A cone or pyramid on a base of
 //! area `A` to an apex `h` above its plane has volume `A h / 3` wherever the apex is
 //! (Cavalieri); its flat walls are triangles and a right circular cone's side is
-//! `pi r sqrt(r^2 + h^2)`. Every body is checked for validity and for faces that cross.
+//! `pi r sqrt(r^2 + h^2)`. Every body is checked for validity and for faces that cross, but a
+//! section of more than one piece: its walls meet tangent at the apex, where the crossing check
+//! leaves them undecided after minutes of work, and they are proved apart by construction
+//! (`loft_to_point`'s doc, PF1047), so those are checked for validity and volume.
 
 #![allow(
     clippy::disallowed_methods,
@@ -112,6 +115,66 @@ fn hull_refused(section: Vec<Segment>, apex: [f64; 3]) -> LoftError {
         Err(MakeError::Loft(e)) => e,
         other => panic!("not a loft error: {other:?}"),
     }
+}
+
+/// The loft of `sections` to `apex`, valid, with its start cap and no end cap; the crossing
+/// check is not asked (the module doc).
+fn to_point_valid(sections: &[Section], apex: [f64; 3]) -> Made<LoftFaces> {
+    let m = loft_to_point(
+        sections,
+        Point3::new(apex[0], apex[1], apex[2]),
+        LoftEnd::Free,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(m.faces.start.is_some());
+    assert_eq!(m.faces.end, None);
+    m
+}
+
+/// Sections of more than one piece, which the pin lofts to a point (its
+/// `a_curved_section_lofts_to_a_point_as_a_cone`, and a square's pyramid; PF1047): a circle in
+/// two halves above its centre is the cone, `pi r^2 h / 3`, one wall a half; a half disk in two
+/// quarters and its diameter is half that, three walls; a square of side 20 to a point 30 up is
+/// 4000, four triangles, wherever the apex lies over the plane. Through a station the square's
+/// pyramid stays valid, four walls.
+#[test]
+fn a_section_of_more_than_one_piece_lofts_to_a_point() {
+    let o = Point2::new(0.0, 0.0);
+    let (e, n, w) = (
+        Point2::new(5.0, 0.0),
+        Point2::new(0.0, 5.0),
+        Point2::new(-5.0, 0.0),
+    );
+    let halves = vec![
+        Segment::arc(o, e, w, Sense::Forward),
+        Segment::arc(o, w, e, Sense::Forward),
+    ];
+    let quarters = vec![
+        Segment::arc(o, e, n, Sense::Forward),
+        Segment::arc(o, n, w, Sense::Forward),
+        Segment::line(w, e),
+    ];
+    let cases = [
+        (halves, [0.0, 0.0, 10.0], 2, 250.0 * PI / 3.0),
+        (quarters, [0.0, 0.0, 10.0], 3, 125.0 * PI / 3.0),
+        (square(10.0), [0.0, 0.0, 30.0], 4, 4000.0),
+        (square(10.0), [17.0, -4.0, 30.0], 4, 4000.0),
+    ];
+    for (section, apex, walls, volume) in cases {
+        let m = to_point_valid(&[Section::new(level(0.0), section)], apex);
+        assert_eq!(m.faces.walls.len(), walls, "to {apex:?}");
+        assert_near(measure(&m.body).volume, volume, 1e-9, "volume");
+    }
+    let stations = [
+        Section::new(level(0.0), square(10.0)),
+        Section::new(level(10.0), square(5.0)),
+    ];
+    let m = to_point_valid(&stations, [0.0, 0.0, 20.0]);
+    assert_eq!(m.faces.walls.len(), 4);
+    assert!(measure(&m.body).volume > 0.0);
 }
 
 /// Valid, and no two faces cross.
@@ -226,10 +289,6 @@ fn a_loft_to_a_point_is_refused_by_name() {
     }
     let e = refused(&[base()], [f64::NAN, 0.0, 1.0]);
     assert_eq!(e, LoftError::Refused(LoftRefusal::NotFinite { section: 1 }));
-    // More than one wall: they meet at the apex where `faces_cross` cannot decide them.
-    let e = refused(&[base()], [0.0, 0.0, 30.0]);
-    assert_eq!(e, LoftError::Refused(LoftRefusal::ApexUndecided));
-    assert_eq!(e.name(), "loft_apex_undecided");
     let e = refused(&[], [0.0, 0.0, 1.0]);
     assert_eq!(
         e,
