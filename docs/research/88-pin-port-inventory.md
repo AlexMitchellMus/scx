@@ -26290,3 +26290,36 @@ No test removed.
 **Cost.** None added to the read: `landing` makes the same `closes_at` calls. A partial landing costs one deletion before the move, where before the move was refused.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## offset port slice 12 as built (2026-12-05): protrusions an inward wall consumes
+
+**Scope.** This ports the pin's `offset_executive/consumed.rs` (`regularize`) and `clip.rs`. An inward shell's source loses each protrusion that is thinner than twice the wall and stands beyond a planar shoulder. The shell is then the body less the offset of that source. Before this slice, scx built the planar cases by winding number. It refused the cases where a protrusion face collapses in the wall's offset, such as a flange whose end is a half-round of radius 1 at a wall of 1.5 (`WallTooThin`).
+
+**Built.** The new module `scx_offset::consumed` has three parts.
+- **`protrusion` (the pin's `candidates`, `in_slab`, `beyond_shoulder`).** It takes a seed plane and a persistent plane with opposite outward normals, at most twice the wall apart. The group is the set of faces reached from the seed that lie in the slab between those planes. The shoulder is a plane beside the seed, not parallel to it, with the whole group on its outer side. The persistent wall must be touched and have one loop, every face bordering the group must be a plane and not open, and no pillar is taken.
+- **`clear_beyond` (the pin's `clip` certificate, with `normal_seam`).** Every face outside the group is a plane, either square to the shoulder or wholly inside it. Every edge outside the group is either inside the shoulder or a seam along its normal that ends on the group.
+- **`shell_without_consumed` (the pin's `regularize`).** It deletes the group with `scx_local::delete_faces`, which replaces the pin's Boolean with a box: the shoulder runs on to the persistent wall. It repeats this up to the body's face count of passes, offsets the source, and builds the shell as the body less that offset (`shell::by_boolean`).
+
+**Extents.** The faces are read by their extent along a direction, with no homogeneous control points.
+- Planes, cylinders and cones are read by their edges (lines by their ends, circles and ellipses by the whole curve). A ruled face's extent is its boundary's.
+- A sphere is read by its ball.
+- A NURBS face with positive weights is read by its net over its uv box, through `thin::net_hull`.
+
+**Where it runs.** `shell::hollow` tries this route only where the whole body's offset collapses or changes topology and the thin-feature route (`thin`) has declined. In the change-of-topology case, the terms route follows it. Shells that build today keep their route.
+
+**Not needed** (ledger):
+- `same_plane`, `match_plane`: the local delete keeps the ids of the faces it does not remove, so no face has to be found again by its plane.
+- `boundary_stays_on`, `freed_vertices`: there is no Boolean cut whose new boundary or vertices need checking.
+- `clip::point`: there are no homogeneous control points.
+
+**Not built, as in the pin.** Protrusions that border a curved or open face are not built. Neither is a shoulder with other geometry beyond it. Both keep the caller's refusal.
+
+**Tests**, new in `offset_consumed.rs`. Each is checked against its closed-form volume and is Solid. The flange is 20 x 30 x 2, has a half-round end, and stands on the foot of a block 40 x 30 x 10 that is open at the top.
+- `a_flange_with_a_rounded_end_the_wall_consumes_is_left_solid` (wall 1.5) and `a_flange_just_thinner_than_twice_the_wall_is_left_solid` (wall 1.2). Both were refused `WallTooThin` before. The cavity is the block's alone, `(40 - 2t)(30 - 2t)(10 - t)`.
+- `a_flange_thicker_than_twice_the_wall_is_hollowed` (wall 0.8) guards the route it took before. Its cavity runs through the flange to `1 - t` of the round.
+
+No test removed.
+
+**Cost.** Nothing is added to a shell that builds. A shell that was refused now reads the plane pairs once per pass, deletes the faces and makes one offset.
+
+**Sampled.** None. **Solidcore bugs.** None.
