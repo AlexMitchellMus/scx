@@ -43,6 +43,10 @@ use crate::error::SsiError;
 /// The highest degree tried (the pin's).
 pub(crate) const MAX_DEGREE: usize = 10;
 
+/// The highest degree tried where the certified path did not refuse at a tangency (the
+/// pin's up-front quadric fit).
+const QUADRIC: usize = 2;
+
 /// The least singular value of the composition matrix, over its largest, at which a degree
 /// has an exact form: rounding, with the matrix's conditioning (the pin's).
 const EXACT: f64 = 1e-13;
@@ -182,6 +186,12 @@ fn ipow(v: Ivl, e: usize) -> Ivl {
 /// of the operands fits alike), until one has a form; that side is the field side. Sampled
 /// (`Owed::FittedForm`), for [`intersect_sampled`](super::intersect_sampled) alone.
 ///
+/// Degrees 1 and 2 (planes and quadrics) are tried for every such pair; the higher ones
+/// only where `tangent` (the certified path refused at a tangency: a valley, a stall, a
+/// singular or undecided point), as the pin fits quadrics up front and the rest after its
+/// tangent refusal. A bicubic pair with no form tried every degree to 10 (+24% on a boolean
+/// of lofted bands).
+///
 /// # Errors
 ///
 /// [`SsiError::Budget`] and [`SsiError::Stopped`]: the survey's and the trace's.
@@ -191,6 +201,7 @@ pub(super) fn trace(
     acc: [Accuracy; 2],
     res: Resolution,
     within: Length,
+    tangent: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -214,7 +225,8 @@ pub(super) fn trace(
         })
         .collect();
     let mut found: Option<(usize, Fitted)> = None;
-    'rounds: for _ in 0..MAX_DEGREE {
+    let rounds = if tangent { MAX_DEGREE } else { QUADRIC };
+    'rounds: for _ in 0..rounds {
         for (k, fitter) in &mut fitters {
             stop.check()?;
             if fitter.open()
