@@ -24750,3 +24750,28 @@ In `crates/scx-surface/src/procedural/fold/tests.rs`:
 - a conic generator not proved.
 
 No tests were removed.
+
+## blend-solver port slice 5 as built
+
+**Scope.** Row `BL36d`, the concave crease, and row `PF1058`. The concave crease is the pin's WR-631 finite wall: `create_cliff_roll_over_side_fg`, `Recovery::segments` and `rails_fit_their_faces_with_crossings_with_ops` were each left partial for it at slice 1.
+
+**Built.** The crease trim (`scx_blend::crease`) takes a plan whose chains are all concave. The regions are the same: the section (the wedge corner, the two feet and the arc or chord) swept along the edge and cut by its end planes and mitres. A concave round adds its region, so the body is `B u W_1 u W_2 ...` by one Boolean union per round. What of `W` lies in the material already adds nothing, so the round runs on to the creases with the faces it meets. The finite wall bar's round of 3 builds the pin's body: volume `1550 + 10A + 10B` to 1e-8, and the pin's 14 faces, 36 edges and 24 vertices. The made face is the exact cylinder of 3 about (4, 8), its eight edges on it.
+
+**Refused, as before** (`RollWhy::Concave`):
+- a mix of convex and concave chains (the pin's `OverflowWithConcaveBlend`);
+- a concave chain entered by `meet`;
+- a turned concave round;
+- a concave cut with a run-on past its end face, an end gap or a cliff end;
+- a union that leaves a face of the region's alone other than its round (`lip`): a side of the region the body does not cover, past a face's rim or over a pocket. This is the pin's "adds material" refusal (`ConcaveOverflow`). It keeps `a_concave_rail_leaving_partway_is_refused_as_concave` and `a_concave_edge_over_a_pocket_is_refused` as they were.
+
+**PF1058: carried faces on NURBS planes.** The pin's `plane_normal` reads a face as planar within the body's tolerance (its box's diagonal times 1e-9, at least 1e-9). Slice 4 took exact planes only. `scx_blend::carried` now reads each face, the edge's own and those that end the round, through `flat::proved_plane`: a plane as it is, or a NURBS surface that `scx_surface::recognize` certifies within that tolerance over the face's uv box. `proved_plane` is the reading `Flats::plane` did for the crease trim, now shared. `fill::plane_normal` is private again.
+
+**Tests.** `rails_off_faces::a_concave_round_crossing_a_finite_wall_is_trimmed_at_its_creases` is un-ignored. It now checks the pin's topology counts and the made cylinder's axis, radius and edges, besides the volume. New `carried::a_flat_face_written_as_nurbs_carries_on_as_its_plane` (PF1058): the L's face y = 20 and its top written as NURBS give the analytic L's two slabs. No test removed.
+
+**Ledger.** `create_cliff_roll_over_side_fg` is now replaced (crease, both bends). `carried_face::plane_normal` now maps to `carried::planar` and `flat::proved_plane`. `Recovery::segments` stays partial, for PF967 only. `rails_fit_their_faces_with_crossings_with_ops` stays partial, for the RoundIntoMaterial/ConcaveOverflow ruling only.
+
+**Cost.** Convex plans do the same work, plus one pass over the chains' bends. A concave plan that was refused now makes its regions and one union per round, then scans the union's created faces once. `carried_faces` on exact planes does the same work. A NURBS face costs one `recognize` call, where before it carried nothing.
+
+**Sampled.** None: the planes, the cylinder and the certified Boolean.
+
+**Solidcore bugs.** None.
