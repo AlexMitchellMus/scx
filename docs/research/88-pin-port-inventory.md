@@ -24696,6 +24696,41 @@ replaced: the slender wall it waited on builds since slice 12.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
 
+## boolean port slice 16 as built (12-05): two plane pieces bounded by the same lines, within coincidence, are one strip
+
+**Mapping.** `solidcore::boolean::topology_intersector::coincident_strip` (the pin's "One edge
+or two" for the wedge between the crossing and the strip's bounding edge, read by
+`in_coincident_strip`) -> `scx_boolean::classify::strips` with `flat_gap`.
+
+**Pin route.** The pin's wider strip cube overlaps in a wedge 1e-4 across, its two large faces
+(A's y = 20 and B's F1 between the crossing and B's corner edge) within d of each other. The
+wedge's two edges in each end plane run between the same vertices within their tolerances,
+so they are one edge and no solid lies between them: the intersection is empty, and A less B
+is box A with 6 faces.
+
+**As built.** `classify::strips` already read a cylinder's piece and a plane's or cylinder's
+piece, bounded by the same edges, as one place when every point of one lies within
+coincidence of the other's surface (slice 13). Two plane pieces are now read too
+(`flat_gap`). The piece's edges are lines, so it is a polygon of its plane, and the distance
+to the other plane is affine along it: the largest is at a corner, with the pin's rounding
+bound. Normals agreeing or not decide which operation keeps the strip, as for the walls. A pair stage 4 already found coincident (one plane) is left to the coincidence read: only planes crossing within coincidence are read as strips (a faceted case's coplanar pair read again as a strip cost half again its work, `3368-two-faceted-prisms-cut-then-joined`). The
+wider box's intersection is now empty and A less B is [6, 12, 8], at the pin's offsets 9e-6 to
+2.5e-6 and at 1.5e-6.
+
+**Tests.** `scx-boolean strip_cubes::a_wider_box_union_keeps_the_exit_crossing_across_offsets`
+now runs all three operations at each offset (union [11, 27, 18], one solid, closed-form
+volume; empty intersection; A less B [6, 12, 8], one solid, closed-form volume). None removed.
+
+**Not yet.** The pin's wider box with a hole or a notch in A's face beside the crossing
+(`wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`) is refused with
+`Defect(Trace)`. Widening slice 15's cut rule to any point of the edge where the section is a
+line clears the trace, and then the intersection and A less B are right, but the union fails
+at the radial order of an edge with more than two fins (`Defect(Build)`). It is held back.
+
+**Ledger.** The strip rows stay partial with the measured state.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
@@ -26668,6 +26703,38 @@ Tests:
 
 Cost: on a NURBS band only, one more crossing search per loop (the samples the lift already
 made), before the vertex search it replaces where it succeeds.
+
+## io port slice 21 as built (a spline closed in v with its pole at a u end)
+
+The pin's `spline_axis` gives a B-spline surface closed in one parameter its seam line and
+its poles in either direction (`Kind::Iso { dir }`). scx's `nurbs_poles` names poles only at
+the ends in `v` of a surface closed round `u`, because a `Pole` is a `v`. A spline closed
+round `v` whose first `u` row collapses to an apex therefore waited `step_waits_seamless`.
+
+`Assembler::seam_face` now handles a NURBS surface closed round `v` alone that has a `u` side
+`collapsed_side` proves one point. It takes the surface with `u` and `v` exchanged
+(`NurbsSurface::swapped`, exact, carrying its periods). That turns its normal, so the face's
+`natural` is turned with it, and the face is then seamed as a surface closed round `u`. Its
+pole is now at a `v` end, where `nurbs_poles` reads it. A surface closed round `v` without
+such a pole keeps its parameters: its band seam already took the `v` direction.
+
+Departure: the face's surface is the written one with its parameters exchanged, the same
+points. The pin keeps the parameters and seams along the row instead. This is equal truth,
+through the `u`-closed path the seams already prove.
+
+Tests (`tp_step`):
+- Added `a_spline_closed_in_v_without_a_seam_is_the_prism` (pin
+  `a_spline_closed_in_v_without_a_seam_gets_one`). It already built before this slice; it
+  checks no findings, 3 faces, 3 edges and 2 vertices, and the volume within 1e-9 of 4 times
+  the closed curve's area (Green's theorem, Gauss-Legendre exact on the cubic spans).
+- Added `a_spline_cone_closed_in_v_is_the_cone_to_its_apex` (pin
+  `a_spline_cone_closed_in_v_gets_a_seam_to_its_apex`). It waited `Seamless` before this
+  slice. It checks no findings and the volume within 1e-9 of a third of base area times
+  height. It also checks 3 edges: the base, the seam, and the apex's collapsed edge, which
+  scx records and the pin does not.
+
+Cost: one `collapsed_side` check (control points) per face on a NURBS surface closed round
+`v` alone.
 ## ssi PF1062 as built (2026-12-05): a turn run past by its ends' rounding is the turn
 
 A cone drafted 3 degrees and a boss cylinder r 2.4 on a parallel axis (offset's PF737, about 1.7 mm apart) were refused: `Unresolved` over the boss's whole box. The boss's `u` range, a face's, is `[-5.3e-15, 15.07964473723103]`, 2.84e-14 (8.5 ulps of the turn) longer than `2 pi r`. `Arcs::fits` let a range past a turn by `4 eps (max |end| + turn)` only (2.68e-14 here), so `Cylinder::to_nurbs` refused it (`OutsideDomain`); the survey kept the whole cylinder as one cell, and the field path refused it at `Net::of`.
@@ -26975,6 +27042,64 @@ No test removed.
 **Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
 
 **Solidcore bugs.** None.
+## offset-gaps port slice 1 as built (2026-12-05): an edge between planes whose new ends meet or cross (#1126)
+
+**Scope.** The pin's #1126 `edge_flip` and its closed edge (`squeeze_closed_edge`), from `step_gaps.rs`. A short wall drafted or offset past where its two plane sides converge: the wall's foot edge shortens to a point (squeezed out), and past it the edge turns over into one between the two sides. scx refused both `GapDoesNotClose` in `scx_local::replace`, for drafts and offsets, all-plane or not.
+
+**Built.** `scx_local::replace::flip`, read in `Work::plan` and built in `replace_core` after the caps, so every caller of `replace_faces` (offset, draft, move) gets it.
+- **Squeeze.** A changed edge between two planes whose new ends are within tolerance, and that was longer than tolerance before: its far end merges into the near one and the edge is dropped. A face its squeezes would leave with fewer than three edges keeps them (that face closes to nothing, the pin's `remove_closed_faces`, not built; the hollow plate of `ec3_matrix::past_an_edges_end_shell_offset_sweep` depends on this).
+- **Flip.** A changed edge between planes `w` and `a` whose new ends run backwards along it (by more than tolerance). Each end must have exactly one other edge on `w` and one on `a`, both shared with one third face, and the two third faces must be distinct planes. The new edge runs along the line of the two third faces (`scx_bodyq::planes_meeting`), from its meet with `w`'s plane to its meet with `a`'s plane: the edge at end 1 on `w` is rewired to end 0, the edge at end 0 on `a` to end 1, and the new straight edge is inserted into both third faces between the rewired pair. All closed form, as the pin's `three_planes`.
+- An end touched by two flips, or by a flip and a squeeze, keeps its edges (and refuses as before).
+
+**Route.** The pin does this in its offset executive's step-gap pass after the faces are moved; scx's replace already moves geometry only, so the same topology edit goes where scx's other small edits (`plan.dropped`, the PT16c caps) live. One implementation for draft and offset.
+
+**Tests**, new `scx-offset/tests/draft_edge_flip.rs`, ported from the pin's #1126 tests (drafts): the trapezoid prism's short wall drafted by `atan t` about the top, volume `12625/3` (t = 1/8) and `4500 - 125/(3t)` (t = 1/4, 1/2, 1), with the pin's face/edge/vertex counts and vertices, Solid. t = 1/4, 1/2 and 1 were refused `GapDoesNotClose` before. The curved-side case is still refused: scx refuses it `MissesWall` (the pin: `LoopGapUncertified`). Probed also with a blind hole drilled in the bottom (not all-plane, so through replace): exact.
+
+**Not built here.** `close_loop_gap`'s squeeze on curved straight edges, `remove_closed_faces`, `split_corner_vertices`' corner split (WR-657), step walls (WR-530, next slice), curved caps (#21215), curved corner splits (PF87).
+
+**Ledger.** `edge_flip` whole; `three_planes` and `common_vertex` replaced; `squeeze_closed_edge` partial.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## ssi port slice 6 as built (2026-12-05): a curve that grazes a corner, and the trace's ledger rows
+
+The pin's `do_boundary_plane_test` answers two B-spline faces that lie on opposite sides of a
+plane holding a side of each: apart when the planes are, else the two sides intersected, each
+point a touching curve and each overlap a trimmed copy of the first side. Probed against scx
+with two quadratic patches, `(u, v, v^2)` on `y >= 0` against four on `y <= 0` (tolerance
+`5e-6`):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| sides crossing at one point | a touching curve at `(1/2, 0, 0)` | certified **empty** (both paths) | one touch at `(1/2, 0, 0)` (both paths) |
+| sides overlapping, faces crossing | the overlap, Crossing, unowed | certified refuses `Unresolved`; sampled answers it, `Owed::BoundaryCurve` | the same |
+| sides overlapping, faces tangent | the overlap, labelled Coincident | certified refuses `DegenerateForm`; sampled answers it as Tangent, `Owed::BoundaryCurve` | the same |
+| planes `0.1` apart | nothing | nothing (the survey proves the pieces apart) | the same |
+
+The empty answer was false: `Traced` documents an empty answer as a proof that the surfaces do
+not meet. The survey found the seed at the corner, and the march's `inward` saw a curve
+entering one extent and leaving the other within the coincidence (a grazed corner) and
+dropped it. Now such a seed is a touch of the answer (`Marched::grazed`, merged into the
+touches by `settled` unless a touch within the coincidence is already there). This is row
+PF1073. Two other cases still drop a rim seed as before: no edge the seed is on decides a
+way, or both ways run on past the coincidence.
+
+Ledger: `collapse_end_runs` and `run_span_keeps_accuracy` (#24082) are replaced by the march's
+approach to a node: it leaves a crossing node along the relative form's null directions, and
+reaches one with a step halfway and then one span, so no run of points within the tolerance
+of a singular end is made. `trace_step` and `trace_curve_with` are replaced by the march's
+walk, piece by piece in the ledger notes. `find_interior_curves_from_node_pairs` is ported
+(PF1053 step 2's `interior`). `do_boundary_plane_test` stays partial: a proved graze, with the
+sides' overlap as the whole intersection, is open.
+
+Tests: `march.rs` `a_curve_that_only_grazes_a_corner_is_a_touch` (walls across a floor's
+corner by 0, 4e-6 and 9e-6 at coincidence 1e-5, and the two quadratic patches whose sides
+cross; both orders, one touch, on both surfaces). None removed.
+
+Cost: none on a pair without a grazed corner; one touch, and a test against the touches
+found, per grazed corner.
+
+Sampled. None new. Solidcore bugs. None.
 
 ## local-make port slice 21 as built (2026-12-05): turned edges in the in-place sweep
 
@@ -27097,3 +27222,67 @@ The pin's `precise_area_holds_its_accuracy` turns box 5's bottom-face edges a qu
 **Mapping, rows, cost.** None changed.
 
 **Sampled.** None. **Solidcore bugs.** New: `edge-sweep-overlaps-its-own-face`.
+## surface port slice 17 as built (12-05)
+
+**PF1069: no false crease at a far-off pole.** Surface health test 4 (`scx_surface::health::base::crease`, the
+pin's `sm_AssertTestSurface4`) read the iso lines at the pin's samples but did not skip a degenerate one, as the
+pin's `Surface::calculate_continuities` does (`iso.is_degenerate(EFF_ZERO)`). At the apex of a spindle torus's
+apple 1e4 from the origin (the NURBS form of `scx_surface::SpindlePart`), the u line is a point up to the
+rounding of its place; its one-sided tangents are noise (1.3 against 2.0) and the test reported a crease at the
+u quarter knot.
+
+- `scx_nurbs_surface::closure::join_lines` (new, public): the samples `knot_joins` reads, a degenerate line
+  skipped and, while no line has been read, the one halfway back tried in its place. It is the loop that was
+  inside `knot_joins`, which now calls it. `crease` reads the same lines, so the sampling has one
+  implementation, and health's own copy of the samples (`crease_samples`) is gone.
+- The degenerate test is now the pin's own (`BSplineCurve::is_degenerate` -> `sm_IsNCrvDegenerate`): the box
+  of the line's control points no wider than `EFF_ZERO (1 + m)`, `m` its largest absolute coordinate. Before,
+  `knot_joins` used every point within an absolute `EFF_ZERO` of the first. That misses a pole 1e4 from the
+  origin, whose rounding there is about 2e-12. This changes `knot_joins` only for such far-off pole rows
+  (also used by `scx_local::subdivide`).
+- Ledger: `assert_test_surface4` and `calculate_continuities_reached` notes. Not in my area but wrong:
+  `BSplineCurve::is_degenerate` (target `Extent1d::is_degenerate`) and `nurbs_crv::is_ncrv_degenerate` (target
+  `KnotVector::new`) name the wrong scx function. The test now lives in `closure.rs`'s private `degenerate`
+  (sent to the coordinator).
+- Tests: `scx_surface` `spindle::tests::an_apple_far_off_has_no_crease_at_its_apex` (apples and lemons at
+  1e4, three radius pairs; fails before the change, passes after). `scx-step`
+  `a_spindle_torus_spike_is_its_apple_up_to_the_apex` now runs every pin centre (the 1e4 centre was skipped
+  for this finding). The pin has no unit test of the degenerate skip in `calculate_continuities`. Gap line
+  added.
+- sampled: none. solidcore bugs: none (the pin skips the line, as scx now does).
+## blend-removal port slice 11 as built (2026-12-05): the round ends and the band measure their growth
+
+`grown_reach` now covers two more closures:
+- **Round ends** (`round_ends`, the pin's `remove_round_junction` for a strip with its ball corners). Each run's face grows over its rails' added parts and to the new edges it takes: A and B to their meet line, each Xi and Yi to their section.
+- **Band** (`band`, LO14, closed or open). Each run's face grows over its spokes' added parts and to its own new edge. The cap grows to every side's new edge.
+
+Both take the rails' and spokes' parts from the shared `growth` rule, so the round ends' patch box now drops a growth within the tolerance, as the collapse's and the band's already did. A band found but grown beyond the reach is `InsufficientReach`. `banded` passes that refusal through rather than keeping the gap's earlier cause, since the band did close the gap.
+
+The mouths and the cap rim still refuse a given reach (`DeleteUnsupported::Reach`). Slice 12 ports their measure, following the pin's `ext_surface_rebuild`.
+
+**Mapping.**
+- `extension_distance`: still ported. Its note names the round ends and the band.
+
+**Tests.**
+- `scx-local` `delete`, `a_step_s_band_grows_within_its_reach`: the closed band of the stepped prism.
+  - Reach 1.5 on the top and 2.5 on a wall builds the prism.
+  - Top reach 0.5 is `InsufficientReach`, needing 1 (the step's rim to the prism's).
+  - Wall reach 1.5 needs 2 (the step's floor to the top).
+- Round ends: no unit test with a reach. The strip is built only in the difftest replay (test-gaps row).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 26 as built (2026-12-05): a split region's shells, mapped (`p3::regroup_split_region`)
+
+The pin regroups the parts of a bounded region's split shell into regions by nesting (`regroup_split_region`). It does so only in `split_disconnected_shells`, after `RemoveSlitLoopsWhereSolidsTouch` removes the slit loops that a Boolean leaves where solids touch along a curve. In scx, the Boolean's build nests the shells itself (`pinch::nest`, PF940), so lumps touching along a curve come out as regions of their own. The row is **replaced**, with target `scx_boolean::boolean`. No code changes in this slice.
+
+**Why `remove_faces` needs no regroup.** The pin's `DeleteFace` keeps a split shell's new part in its region, and so does scx's `remove_faces`. That is correct there, because a removal cannot split a lump:
+- `remove_faces` only merges the regions on the two sides of each removed face, and two solid cells merged this way join through that face's area. The merged region is one connected volume.
+- A face with the same solid region on both sides (a web) has solid all round it. Removing it can split the shell's graph of faces, but not the volume. The one split it can make is an outer wall from a cavity's wall, and an outer shell with its cavity in one solid region is that region's correct form.
+- Pieces touching only at an edge or a vertex stay one shell, by the edge and vertex keys of `reshell`.
+
+So `Brep::lumps` stays true after a removal, and the pin's one-region form is not observable as a bug here. The coordinator ruled this ledger and docs only.
+
+**Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
+
+**Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.

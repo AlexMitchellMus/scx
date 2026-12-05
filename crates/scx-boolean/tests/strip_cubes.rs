@@ -177,31 +177,23 @@ fn below_the_collapse_offsets_the_union_is_two_touching_solids() {
 
 /// The wider A (12 along x): its face y = 20 goes on past the crossing, which is an exit and
 /// stays. At each end of it, the crossing's end and the end of B's corner edge on A's edge
-/// are one place, and the crossing ends where it meets A's edge. The union is one valid
-/// solid of 11 faces, 27 edges and 18 vertices, of `192 + 64 - overlap` to 1e-6, at the
-/// pin's offsets from 9e-6 down to 2.5e-6 and at 1.5e-6 (the pin's
-/// `wr_614_wider_protruding_box_keeps_exit_crossing` and
-/// `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`, their
-/// unions). Not yet here: the intersection is a two-faced wedge thinner than the reach (the
-/// pin's "one edge or two" makes it empty), A less B keeps the wedge's faces (8 faces where
-/// the pin has 6), and the offset 1e-5 is refused.
+/// are one place, and the crossing ends where it meets A's edge. Between the crossing and B's
+/// corner edge, A's and B's faces are one strip, each corner within the reach of the other's
+/// plane. So the union is one valid solid of 11 faces, 27 edges and 18 vertices, the
+/// intersection is empty and A less B is box A, at the pin's offsets from 9e-6 down to 2.5e-6
+/// and at 1.5e-6 (the pin's `wr_614_wider_protruding_box_keeps_exit_crossing` and
+/// `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`). Not yet
+/// here: the offset 1e-5, refused.
 #[test]
 fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
     let mut failed = Vec::new();
     for d in [9e-6, 7.45e-6, 7.4e-6, 5e-6, 3e-6, 2.5e-6, 1.5e-6] {
-        let want = 12.0 * SIDE * SIDE + SIDE * SIDE * SIDE - overlap(d);
+        failed.extend(strip_cases(12.0, d, 1));
         match run(&a_box(12.0), &b_box(d), BooleanOp::Union) {
-            Err(e) => failed.push(format!("d {d}: {e}")),
-            Ok(u) => {
-                let v = volume(&u);
-                if counts(&u) != [11, 27, 18] || solids(&u) != 1 || (v - want).abs() > 1e-6 * want {
-                    failed.push(format!(
-                        "d {d}: union {:?}, {} solids, volume {v} (want {want})",
-                        counts(&u),
-                        solids(&u)
-                    ));
-                }
+            Ok(u) if counts(&u) != [11, 27, 18] => {
+                failed.push(format!("d {d}: union {:?}", counts(&u)));
             }
+            _ => {}
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
