@@ -71,6 +71,11 @@ pub(crate) struct TurnedBack {
     pub(crate) t: f64,
     /// `R`, the rail's end.
     pub(crate) point: Point3,
+    /// For a rail rolled onto the face beyond its support ([`rolled_turned_back`]): `N`, the
+    /// edge between that face and `P` that turns back at `W`, whose curve continued back past
+    /// `W` the end runs along to `R` (the roll re-ends `N` there). `None` for a rail that did
+    /// not roll, whose cap edge runs along `E`'s line.
+    pub(crate) along: Option<EdgeId>,
 }
 
 /// The rail of `run` that ends past its side edge's far end at corner `v`, whose end face
@@ -240,15 +245,158 @@ fn at_rail(
         end_face: p_face,
         t,
         point: r,
+        along: None,
     })
+}
+
+/// A rolled rail's end inside the face it rolled onto (the pin's `rolled_rail_turns_back`,
+/// `fillet_corner/topology/nx1_end.rs`, solidcraft#15767 case 1): the side edge `E` at the
+/// corner `v` between the face `S` the rail rolled off and the end face `P`, its far vertex
+/// `W` on the smooth edge `T` it rolled over, and `N`, the edge at `W` between the face `X`
+/// it rolled onto and `P`, which turns back along `E` there ([`turns_back`]): a boss standing
+/// taller than the end face, whose foot runs round the boss away from the rail. `P`'s surface
+/// meets `X` along `N`'s curve continued back past `W`, and the rail ends where it crosses
+/// `P`'s surface, inside `X`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RolledBack {
+    /// `E`, which goes with the face rolled off.
+    pub(crate) side: EdgeId,
+    /// `W`, `E`'s far vertex, an end of `T`.
+    pub(crate) far: VertexId,
+    /// `N`, which turns back at `W`.
+    pub(crate) along: EdgeId,
+    /// `X`, the face rolled onto.
+    pub(crate) onto: FaceId,
+    /// `P`, the end face.
+    pub(crate) end_face: FaceId,
+}
+
+/// [`RolledBack`] for the rail of the asked edge `edge` rolled onto `onto` at the edge's end
+/// `v` (`rolled`, the plan's [`crate::tangent_roll::RolledOver`]); `None` where no side of
+/// `edge` rolled onto `onto`, or the topology at `v` and `W` is not the turned-back one. The
+/// pin's order: `E` the open edge at `v` between the face rolled off and another face `P`
+/// (not the face rolled onto), `T` (smooth, the plan's roll-over) ending at `E`'s far vertex
+/// `W`, and the first open edge `N` at `W` between the face rolled onto and `P` whose tangent
+/// leaving `W` turns back along `E`'s arriving there.
+pub(crate) fn rolled_turns_back(
+    body: &Brep,
+    rolled: &[crate::tangent_roll::RolledOver],
+    edge: EdgeId,
+    onto: FaceId,
+    v: VertexId,
+) -> Option<RolledBack> {
+    let r = rolled.iter().find(|r| r.edge == edge && r.onto == onto)?;
+    let faces_of = |x: EdgeId| -> Vec<FaceId> {
+        let mut fs: Vec<FaceId> = body
+            .edge(x)
+            .map_or_default(|e| e.fins().map(|f| f.face).collect());
+        fs.sort_unstable();
+        fs.dedup();
+        fs
+    };
+    let far_edge = body.edge(r.far)?;
+    let t_ends = [far_edge.start().id(), far_edge.end().id()];
+    body.vertex(v)?.edges().find_map(|e| {
+        let (a, b) = (e.start().id(), e.end().id());
+        let far = match (a, b) {
+            (a, b) if a == v && b != v => b,
+            (a, b) if b == v && a != v => a,
+            _ => return None,
+        };
+        let fs = faces_of(e.id());
+        let [f0, f1] = fs[..] else {
+            return None;
+        };
+        let p = match (f0 == r.off, f1 == r.off) {
+            (true, false) => f1,
+            (false, true) => f0,
+            _ => return None,
+        };
+        if p == onto || !t_ends.contains(&far) {
+            return None;
+        }
+        // E's tangent arriving at W
+        let te = -crate::runout::leaving(body, e.id(), far)?;
+        body.vertex(far)?.edges().find_map(|n| {
+            if n.id() == e.id() || n.start().id() == n.end().id() {
+                return None;
+            }
+            let nf = faces_of(n.id());
+            if !(nf.contains(&onto) && nf.contains(&p)) {
+                return None;
+            }
+            let tn = crate::runout::leaving(body, n.id(), far)?;
+            turns_back(te, tn).then_some(RolledBack {
+                side: e.id(),
+                far,
+                along: n.id(),
+                onto,
+                end_face: p,
+            })
+        })
+    })
+}
+
+/// [`rolled_turns_back`] with the rail's end: where rail `k` of `run` first crosses the end
+/// face's surface (continued past the face) between `from` and `to` of its run, the rail's
+/// crossing with `P`'s extended surface (the pin's `RailXExtendedEdgeuse` end); `None` where
+/// the topology is not the turned-back one or the rail does not cross it there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rolled_turned_back(
+    body: &Brep,
+    rolled: &[crate::tangent_roll::RolledOver],
+    run: &Run,
+    k: usize,
+    v: VertexId,
+    [from, to]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TurnedBack>, crate::runout::Missed> {
+    let Some(onto) = run.faces().get(k).copied() else {
+        return Ok(None);
+    };
+    let Some(rb) = rolled_turns_back(body, rolled, run.edge(), onto, v) else {
+        return Ok(None);
+    };
+    let Some(t) =
+        crate::runout::end_surface_crossing(run, k, body, rb.end_face, [from, to], budget, stop)?
+    else {
+        return Ok(None);
+    };
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(None);
+    };
+    let point = s.surface().point(s.rail().point(t));
+    Ok(Some(TurnedBack {
+        rail: k,
+        side: rb.side,
+        far: rb.far,
+        support: rb.onto,
+        end_face: rb.end_face,
+        t,
+        point,
+        along: Some(rb.along),
+    }))
 }
 
 /// The sine squared below which the rail and the side edge count as parallel (no crossing),
 /// as the pin's.
 const DIR_TOL: f64 = 1.0e-9;
 
+/// Whether `N`'s tangent `tn` leaving `W` turns back along `E`'s tangent `te` arriving there:
+/// within 45 degrees of antiparallel, `te . tn <= -cos 45° |te| |tn|` and negative (the pin's
+/// `turns_back`, #16354). 45 degrees lies midway between antiparallel and square: every
+/// tangent `T` counted smooth to the pin's tangency keeps `N` within it where
+/// `sin phi >= tan delta sqrt(1 + cos^2 phi)` (`phi` the angle between `S` and `P`, `delta`
+/// `T`'s crease). A zero vector, and NaN, do not turn back: the comparisons fail.
+pub(crate) fn turns_back(te: Vec3, tn: Vec3) -> bool {
+    let d = te.dot(tn);
+    d < 0.0 && d <= -(OFF_E_COS * te.length() * tn.length())
+}
+
 /// The cosine of 45 degrees, the margin between an `N` that runs on along `E` and one that
-/// does not ([`leaves_off_e`]).
+/// does not ([`leaves_off_e`]), and between one that turns back and one that does not
+/// ([`turns_back`]).
 const OFF_E_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
 
 /// Whether `N`'s tangent `tn` leaving `W` does not run on along `E`'s tangent `te` arriving
@@ -482,6 +630,103 @@ mod tests {
         assert!(leaves_off_e(te, at(180.0)));
         assert!(!leaves_off_e(te, Vec3::new(0.0, 0.0, 0.0)));
         assert!(!leaves_off_e(te, Vec3::new(f64::NAN, 0.0, 0.0)));
+    }
+
+    /// The pin's `turning_back_needs_to_be_nearer_antiparallel_than_square` (#16354): within
+    /// 45 degrees of `E`'s tangent reversed, and nothing short of it; a tangent merely past
+    /// square (the old test's negative dot product) is not turned back, nor zero or NaN.
+    #[test]
+    fn turning_back_needs_to_be_nearer_antiparallel_than_square() {
+        let te = Vec3::new(2.0, 0.0, 0.0);
+        let at = |deg: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+            Vec3::new(-3.0 * c, 3.0 * s, 0.0)
+        };
+        assert!(turns_back(te, at(0.0)));
+        assert!(turns_back(te, at(44.9)));
+        assert!(!turns_back(te, at(45.1)));
+        assert!(te.dot(at(80.0)) < 0.0);
+        assert!(!turns_back(te, at(80.0)));
+        assert!(!turns_back(te, -at(0.0)));
+        assert!(!turns_back(te, at(90.0)));
+        assert!(!turns_back(te, Vec3::new(0.0, 0.0, 0.0)));
+        assert!(!turns_back(Vec3::new(0.0, 0.0, 0.0), at(0.0)));
+        let nan = Vec3::new(f64::NAN, f64::NAN, f64::NAN);
+        assert!(!turns_back(te, nan));
+        assert!(!turns_back(nan, at(0.0)));
+    }
+
+    /// `E` and `N` at a `T` tangent only within a tolerance (the pin's `tolerance_tangent`):
+    /// `P` is z = 0, `S`'s normal at `phi` from `P`'s, `X`'s normal `delta` off `S`'s in the
+    /// direction at `theta` from the one square to the `nP, nS` plane.
+    fn tolerance_tangent(phi: f64, delta: f64, theta: f64) -> (Vec3, Vec3) {
+        use scx_num::fmath::sin_cos;
+        let ((sp, cp), (sd, cd), (st, ct)) = (sin_cos(phi), sin_cos(delta), sin_cos(theta));
+        let n_p = Vec3::new(0.0, 0.0, 1.0);
+        let n_s = Vec3::new(sp, 0.0, cp);
+        let square = Vec3::new(0.0, 1.0, 0.0);
+        let in_plane = Vec3::new(cp, 0.0, -sp);
+        let off = square * ct + in_plane * st;
+        let n_x = n_s * cd + off * sd;
+        (n_p.cross(n_s), -n_p.cross(n_x))
+    }
+
+    /// `sin phi / (tan delta sqrt(1 + cos^2 phi))`: at least 1 where every offset direction
+    /// keeps `N` within 45 degrees of antiparallel.
+    fn margin(phi: f64, delta: f64) -> f64 {
+        let (s, c) = scx_num::fmath::sin_cos(phi);
+        s / (scx_num::fmath::tan(delta) * (1.0 + c * c).sqrt())
+    }
+
+    /// The pin's `a_t_tangent_only_within_tolerance_still_turns_back`: every tolerance-tangent
+    /// `T` on the safe side of `sin phi >= tan delta sqrt(1 + cos^2 phi)` turns back in every
+    /// offset direction, and the same geometry continuing (`N` reversed) does not; just inside
+    /// the bound some direction does not.
+    #[test]
+    fn a_t_tangent_only_within_tolerance_still_turns_back() {
+        let thetas = || (0..720).map(|i| f64::from(i) * core::f64::consts::TAU / 720.0);
+        let (te, tn) = tolerance_tangent(20.0_f64.to_radians(), 0.02, 0.0);
+        let off = scx_num::fmath::acos(-te.dot(tn) / (te.length() * tn.length()));
+        assert!(off > 0.03 && (off - 0.0585).abs() < 1e-3, "{off}");
+        assert!(turns_back(te, tn));
+        assert!(!turns_back(te, -tn));
+        for delta in [0.0, 1e-6, 0.01, 0.03, 0.1] {
+            for phi_deg in [1.0_f64, 2.5, 5.0, 9.0, 20.0, 45.0, 90.0, 135.0, 175.0] {
+                let phi = phi_deg.to_radians();
+                if margin(phi, delta) < 1.001 {
+                    continue;
+                }
+                for theta in thetas() {
+                    let (te, tn) = tolerance_tangent(phi, delta, theta);
+                    assert!(
+                        turns_back(te, tn),
+                        "delta {delta}, phi {phi_deg}, theta {theta}"
+                    );
+                    assert!(
+                        !turns_back(te, -tn),
+                        "delta {delta}, phi {phi_deg}, theta {theta}"
+                    );
+                }
+            }
+        }
+        for delta in [0.03_f64, 0.1] {
+            let bound = |m: f64| {
+                let t = m * scx_num::fmath::tan(delta);
+                let t2 = t * t;
+                scx_num::fmath::asin((t2 * 2.0 / (1.0 + t2)).sqrt())
+            };
+            let outside = bound(1.001);
+            assert!((margin(outside, delta) - 1.001).abs() < 1e-9);
+            assert!(thetas().all(|theta| {
+                let (te, tn) = tolerance_tangent(outside, delta, theta);
+                turns_back(te, tn)
+            }));
+            let inside = bound(0.99);
+            assert!(thetas().any(|theta| {
+                let (te, tn) = tolerance_tangent(inside, delta, theta);
+                !turns_back(te, tn)
+            }));
+        }
     }
 
     /// The pin's `a_cylinder_holds_a_segment_only_within_the_tolerance_all_along_it`: a
