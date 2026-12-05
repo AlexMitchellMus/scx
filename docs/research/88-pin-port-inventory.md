@@ -28704,3 +28704,46 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+
+## offset-loops port slice 1 as built (2026-12-05): the pin's crossing-loop, reach and spur cases, read by what the pin builds
+
+**Scope.** The partial ledger rows of the pin's `offset_executive/crossing_loops.rs`, `reach.rs` and `spurs.rs`, checked case by case against what the pin builds (probes of the pin source with print lines, kept out of the tree).
+
+**S8075 builds.** A cylinder r 600, z 0 to 2400, less three blind holes r 60 from z 1920 up at x = -480, its side drafted 3 degrees. The pin builds it (counts [12, 30, 20], volume 2179581419.176456, the closed form's to 4e-16), and no crossing-loop code runs: `local_operation_simple` takes `contract_complete_cone` first, the radial sweep cut by the Boolean. That is brep slice 25's route, now on main, and with it scx builds the case: `crossing_loops::a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls` is no longer ignored and passes to its closed form. `cut_passing_walls` no longer lists S8075 as left.
+
+**PF1083, a stadium pocket opening through a moved side (beyond the pin, post-parity).** A block 40 x 30 x 10 less a stadium pocket 5 deep from its top, its flat sides at x = 36 - w and 40 - w, its round ends of radius 2 about (38 - w, 12) and (38 - w, 18); every face but the top moved in 1.5 (`offset_faces`). The grown pocket is r 3.5 with flat sides 6 long; the side moves to x = 38.5.
+- w = 4: it stays inside. Both build the moved block less the grown stadium over the depth 6.5, `37 * 27 * 8.5 - (2 * 3.5 * 6 + pi 3.5^2) * 6.5`; the pin gives 7968.350684957913. New test `crossing_loops::a_stadium_pocket_grown_short_of_or_onto_the_moved_side`.
+- w = 3: the grown flat side lies on the moved side. Both refuse `WallsTouch` (same test).
+- w = 2 and 2.5: the pocket passes the side and should open through it. The truth is the moved block less the grown stadium clipped at 38.5, over 6.5: `37 * 27 * 8.5 - 6.5 (2 r L + pi r^2 - ((r - d) L + r^2 acos(d / r) - d sqrt(r^2 - d^2)))` with r 3.5, L 6 and d = 2.5 at w = 2. The pin refuses it, `OffsetRefused { face: Some(4), why: LoopsCross { crossing: Unmerged } }`: its trace shows `cut_passing_walls` on the moved side with 12 stretches and one lens run over three walls (floors [3, 8, 9, 10]), and its cut takes one wall a run. scx refuses it `Unsupported(TopologyChanges)`. Test `crossing_loops::a_stadium_pocket_grown_past_the_moved_side_opens_through_it`, ignored as PF1083. Probe: a crate building the case against a copy of the pin with prints in `resolve_crossing_loops_of_face`, `walls_part_at_crossings`, `cut_passing_walls` and `cut_wall`.
+
+**Spurs are not needed.** `spurs::repair` runs from `coincident_opposites` and rebuilds a plane face's one loop after cancelling one reversed straight overlap that the pin's own sheet pipeline leaves. Its commit added the #2350 consumed-rib tests. A probe printing in `spurs::plan` and `repair` shows the plan firing on none of them:
+- the chamfered rib open at the bottom (0.4, 0.5, 1, 2 and 0.9), at x = 0 or at x = 1;
+- the rounded rib at 0.5, 1 and 2;
+- the square boss.
+
+Those of 0.5 and over take `consumed::regularize`. scx never builds such a loop: `replace_faces` keeps topology, the winding route fills by winding number, and the consumed route deletes the protrusion. The eight spurs rows move to not-needed.
+
+**The rounded rib builds (a slice 12 fix).** The #2350 rib with a radius 2 round: a 20 mm cube with its edge at x = 0, z = 20 rounded 2, cut down to z = 14 beyond x = 2, shelled open at the bottom by 1 and 2. The pin builds `input - (20 - 2t)^2 (14 - t)`, input `5760 + 20 pi`: 1610.8318530717956 and 2750.831853071795. scx refused (`TopologyChanges` at 1, `WallTooThin` at 2), because the consumed route did not find the protrusion. `consumed::extent` bounded a face's circle edge by its whole circle, so the round's quarter arc reached x = 4, outside the 2 wide slab. It now reads each circle or ellipse arc over its own angles (`conic_reach`): both ends, and each turning angle `atan2(b, a)` (and a half turn on) that lies inside. A rounding of each value is the slack, so the bound still holds. The whole conic is still used for a full turn or more. With that the protrusion is the seed side and the round, and both walls build to the pin's volumes. `lens.rs` reads the same `extent`; it gets the same or tighter bounds, and every scx-offset test passes.
+
+**Tests.** New:
+- `crossing_loops::a_stadium_pocket_grown_short_of_or_onto_the_moved_side`.
+- `crossing_loops::a_stadium_pocket_grown_past_the_moved_side_opens_through_it` (ignored, PF1083).
+- `shell_spurs`, the pin's #2350 shells not yet in scx:
+  - `a_square_boss_inset_by_half_its_width_stays_solid` (walls 1, 1 - 5e-8 and 0.9);
+  - `a_turned_square_boss_inset_by_half_its_width_stays_solid_wherever_it_stands` (14 placements);
+  - `a_rounded_rib_shelled_past_half_its_width_loses_its_cavity`.
+- `offset_reach`, the pin's reach tests that build a body:
+  - `a_plate_top_moved_beside_a_small_hole_far_from_the_origin_keeps_its_shape` (S0475 at x = -200, -300 and -490; topology kept);
+  - `a_half_toruss_flat_face_moves_out_and_in_to_the_cut_volume` (S1499, #22804, d = 0.2, 3.2, 7.5 and -2, Pappus);
+  - `a_half_toruss_flat_face_moved_past_the_tube_names_its_room` (`PastSide`, largest 8).
+
+Un-ignored: `crossing_loops::a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls`. No test removed. Every test but the rounded rib already passed on main; the chamfered rib and the stepped boss and cube on a cylinder were already ported (`pin_move_pm1_3b`, `pin_move_pm1_8c`).
+
+**Reach.** The pin's reach scenarios all build in scx. The partial reach rows (`extended_by_margin`, `shortest_across`, `local_extension_reach`, `corner`, `side_misses_face`) stay partial: scx sizes the extension by stations, and a short margin is the gap refusal, not a wrong body. The pin's certified interval bounds are the part left.
+
+**Ledger.**
+- `spurs::{required, coincident, span, segments_touch, spans_touch, plan, parameters_agree, repair}`: not-needed.
+- `crossing_loops::OffsetExecutive::cut_passing_walls`: ported (`scx_local::crossing::resolve_face`), with PF1083 named as beyond the pin.
+- `reach::local_extension_reach`: note extended with the scenarios.
+
+**Sampled.** None. **Solidcore bugs.** None new. The pin refuses PF1083 (filed beyond the pin), and the chamfered rib open at a side at wall 1 fails in the pin's Boolean (`RelateConflict`); no pin test covers that case.
