@@ -661,6 +661,13 @@ fn strips(
                         Read::Wall(c, pa, s)
                     }
                     (s @ Surface::Plane(_), Surface::Cylinder(c)) => Read::Wall(c, pb, s),
+                    // A pair stage 4 found coincident (one plane) is read as coincident
+                    // pieces, above: only planes crossing within coincidence are strips.
+                    (Surface::Plane(_), Surface::Plane(_))
+                        if ff.coincident.iter().any(|c| c.faces == [ga, gb]) =>
+                    {
+                        continue;
+                    }
                     (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
                     _ => continue,
                 };
