@@ -37198,6 +37198,26 @@ blend-exec9's BE9-2 ported `session::end_passing_over_end_face` (geom::passes_ov
 **Cost.** One edge lookup for each pair of segments, in offset and draft faces whose loops cross. The fillets, blend_replay and booleans corpora never reach `resolve_crossing_loops`, so case-cost was not run.
 
 sampled: none. retries: none (diff checked: the new `let ... else { return Ok(None) }` is the old "kind not built" answer for an edge with no curve, decided up front, not a retry). slow-downs: not measured: one edge lookup per segment pair in offset/draft faces with crossing loops; no corpus case-cost run reaches it. solidcore bugs: none.
+
+## PF fixes 14 slice 2 as built (12-05): PF631, a round's spans cut by the turn their section needs
+
+**Cause.** `every-hole-top-rim-r1-curvature#3` face 7 (the curvature-continuous hole-rim round, a procedural face) has a net that is cubic in `u` with 640 short C0 spans around the rim. In `v` it is one degree-7 rational span across the whole section, with weights down to 0.15. The merged net fails its tilt, so the grid reads the raw net. Each span's box runs across the whole section. There the enclosure of the first partials' cross product falls to near zero, and the box's turning rate comes out at about 1800, against 8.5 from the same formula at a point. The span was then cut at that rate to `MAX_PARTS` (64) each way: 23236 x 64 cells, past `MAX_CELLS`, so the face was refused `FaceKind`. The cap was not raised.
+
+**Now.** `Grid::tight_turn` is `Grid::tight` for the turning rate. It runs only where the angle bound binds and the rate would cut the span past `MAX_PARTS` cells. It halves the part with the largest rate, up to `SPLITS` (48) times, and stops once that rate is within `TIGHT` of the rate at the part's middle, which no box holding the middle can go below. This is adaptive refinement to a stated bound, not a retry. Face 7 now gets 1600 x 62 cells and meshes whole: 716,090 triangles in the body, every one checked against the proved bounds. This goes beyond the pin, which samples its display mesh, so there is no pin route to follow.
+
+**Tests.** Added `grid::tests::a_rounds_many_spans_are_cut_by_the_turn_their_section_needs`: face 7's own degree-7 section (its control points and weights), turned about `z` in 640 exact arcs. Main refuses it (no grid). The branch builds it in 1600 x 64 cells. All 173 scx-tess tests pass. None removed. The body itself (570 KB) is not a fixture.
+
+**Cost** (`instructions:u`, one pinned core, the whole display tessellation of the 12-03 body, read included). Main is the same tree with the `tight_turn` call removed:
+
+| | main | branch |
+|---|---|---|
+| every-hole-top-rim-r1-curvature#3, display spec | 80.29G, face 7 refused | 212.09G, all faces meshed (2.64x) |
+
+Almost all of the added cost is face 7's grid: about 99k cell bounds, each an interval jet of the degree-7 rational net, plus the halvings. Only spans whose cells would pass `MAX_PARTS` pay anything beyond one comparison, and on the exact torus band (rate tight enough) nothing changes. The pin's op was not measured: the pin samples its display mesh, and running the pin's fillets case plus its mesher on this body did not fit in this slice. scx-tess's other test programs were not measured before and after, because no test in them reaches the new halving (all 173 results are unchanged). The corpora's case-cost was not run, because the fillets, blend_replay and booleans cases do not tessellate.
+
+**Left.** 716k triangles is a lot for one display round. Each cell's bound is still loose (rate 2.4 to 20 against about 8.5 at a point), because the box rate's `tr^(3/2) / det` form is pessimistic for a degree-7 rational section. A sharper rate bound is perf work, after parity. The row named 10 faces (12-03 bodies), but pf7's probe and this one find only this face refused at `MAX_CELLS` on those bodies.
+
+sampled: none. retries: none (diff checked: `tight_turn` refines to a stated bound; a box with no bound ends the halving and the bounded parts stand, as in `tight`). slow-downs: every-hole-top-rim-r1-curvature#3 display tessellation 80.29G -> 212.09G (2.64x; face 7 refused before, meshed now); work added: up to 48 halvings per span where the cap would bind (`// perf:` at `tight_turn`); pin not measured; scx-tess suite and case-cost not measured (reasons above). solidcore bugs: none.
 ## blend-exec9 port slice 3 as built (12-05): an irregular ball on a non-quadric face where no station is found (refuse_irregular_balls, PF117 #25646)
 
 **refuse_irregular_balls: stays partial.** The pin traces every solver, then judges each ball by `BallIsRegular` (the
