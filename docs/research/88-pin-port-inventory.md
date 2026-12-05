@@ -36797,3 +36797,26 @@ So both arms are not needed, and the row is `ported`. One place where scx differ
 **make_end_at_smooth_vertex: stays partial, note corrected.** The pin's function has no multi-neighbour arm; the "PT15b" words in its note came from finish_nx1_end. Its parts: P is `end_cap_surface` (`corner::smooth_cap`, `held`), the rails' ends on P are `cap_by`'s `station_on`, the rib and `push_end_cap_loop` are `Insert::add_crest`, and `calc_end_cap_edges` is `corner::spoke_curve` (line; cylinder arc and slant ellipse, PF973; sphere, PF974; any other support, `section_spoke`). Left: `cap_by` asks for one edge of each support at the vertex besides the round's (`Next::One`). A support that passes through the vertex twice gives no cap, where the pin cuts the side faces by P whatever their edges.
 
 retries: none (no library code). slow-downs: not measured: test/ledger only, no corpus code changed. sampled: none. solidcore bugs: none recorded (the cusped side edge is a code-reading difference, the pin not probed).
+
+## area-blend-roll4 slice 2 as built (12-05): partial rolls between prismatic faces decided without the sections
+
+- Queue item: retire `Owed::RollSections` (the pin's sampled `sides_wholly_off`) where the closed form covers it.
+- Survey, before: blend tests matching roll, tangent or chamfer reached the sampled `off_all_along` 9 times.
+  - 6 were prismatic pairs with line edges (two planes, or a plane and a cylinder on an axis it holds), all in partial rolls (row PF1157), and the sections answered "not off all along". `prismatic_off` had returned `None` because the uv boxes beside the face's side edges (at the edge's ends, or where a partial roll's contact crosses the boundary) stayed `Near` at the pin's section spacing.
+  - 3 were a plane square to a cylinder's axis with a circular edge (a revolved pair, `roll_over_narrow`), where the sections answered "off all along". No prismatic closed form covers these; they stay sampled.
+- Built: at the pin's section spacing, a `Near` piece now tests the box about its middle point. If that box is proved inside the face's region, one contact lies on the face, so the side is not off all along: `Some(false)`, exactly. Otherwise the piece stays undecided. `Some(true)` still needs every box proved outside, and an undecided piece with no inside one still gives `None`, so the sections decide as before. No answer can change: an inside box is a contact on the face, which is what the sections' "not off all along" reads.
+- Survey, after: the same tests reach the sections 3 times, all the revolved pairs; the 6 prismatic ones are decided by `prismatic_off`.
+- Cost (op instructions:u, best of 3, one pinned core; op = full - round skipped), the PF1171 slanted steps:
+
+  | case | main | branch |
+  |---|---|---|
+  | planes 2->4, r 2 | 789.7 M | 786.7 M |
+  | planes 2.5->3.5, r 2 | 724.0 M | 720.8 M |
+  | arc 2->4, r 1 | 2343.0 M | 2337.9 M |
+  | arc 2.5->3.5, r 1 | 1810.3 M | 1805.3 M |
+
+  Volumes unchanged. case-cost (fillets, blend_replay, booleans), 0af636a26 vs 7ee7579e3: total ratio 1.000, no case over threshold.
+- Tests: `tangent_roll::tests::a_partial_roll_between_two_planes_is_decided_without_the_sections` (three slants, including the reversed one, each `Some(false)` from `prismatic_off`). Removed: none.
+- Ledger: no pin function moves (`sides_wholly_off` stays the sampled route for the revolved pairs).
+- sampled: `tangent_roll::decide`'s `None` arm still falls back to the pin's sections (`off_all_along`, `Owed::RollSections`, `ROLL_BASIS`) where `prismatic_off` cannot decide: the revolved pairs and any piece left undecided. This is a route fallback on "undecided", not on a refusal; it is taken less often after this slice. retries: none in this diff (checked for the retry shapes). slow-downs: none measured (all four ops cheaper, 0.2-0.4%); added work: one extra box proof per undecided piece at the shortest spacing. solidcore bugs: none.
+- BRL4-1 correction (the 12-05 honesty rule): BRL4-1's line "retries: none new" should read: retries: `insert.rs` `passes()`, the BL23 run-out re-plan (pre-existing, untagged), now also reached by #18411's rolled rims (first pass refused `Unrolled { Leaves, Cap }`, second pass built). The rims' costs above include its second plan and pass. It is row PF1204 (RD2), being checked against the pin.
