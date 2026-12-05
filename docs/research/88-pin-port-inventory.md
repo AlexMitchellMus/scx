@@ -33668,6 +33668,24 @@ sampled: none. solidcore bugs: none.
 
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
 
+
+## boolean port slice 4 as built (12-05): PF1074, a small-angle crossing within reach on both sides
+
+The pin's WR-614 hole/notch case (`wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, #15718): a wider box A with a hole or a notch in its face y = 20, and a box B turned 0.1 rad whose face crosses y = 20 5e-5 before the hole's edge. On main, all three operations were `Defect(Trace)`.
+
+- **Part 1, `faceface::on_edge_of`** (in `sections`, the obliquely cut points dropped beside a cut on the curve). Kept from main: `end_on_one_edge`, where p is a vertex of one side on an edge of the other that q lies on too. Added: p ends the edge q lies on (same side), or, on a line, lies on that edge. This applies only where q crosses a face of the other side inside it, and p is a contact of that face (`touches`: the face, one of its edges, or one of its vertices). The edge's stretch between the two then lies on that face and is imprinted (part 2), so p stands beside q's cut.
+  - The previous attempt (area-boolean3-3) dropped p wherever it ended q's edge. That broke booleans/21687-insert-intersect-chamfered-block-corner#7, which went from built to undecided_span. There, q is where the section meets both sides' edges (A edge 5 x B edge 29), and p is an A corner 1.5e-4 along edge 5 on B's face. Distance does not separate the cases: both are past reach. Where q stands does: on an edge of the other side (21687, keep p) or inside its face (pocket, drop p).
+- **Part 2, `faceface::crossing_runs`**: lying pieces on both sides of a small-angle crossing. A merged point where an edge of one face crosses the other face inside it gets a span for each neighbouring window on the edge, up to the next point, when three things hold:
+  - the crossing is at a small angle: the sine of the edge's angle to the surface is at most `2 / OBLIQUE`, about 7 degrees, the angle an oblique cut reads. At a steeper crossing, a window within reach is a speck by the crossing, and the touch rules read it. Without this test, scx-offset `ec1_probe::cone_seam_touched_by_a_round_tool_within_the_zone` went NonManifold: a cone's seam line crosses a tool's side at 31 degrees, 1.9e-5 from the tool's foot circle;
+  - that point is a contact of the face (`touches`);
+  - the window's middle is within reach of the surface (one foot, which turns away edges that leave the surface);
+  - the edge's whole stretch is proved within reach plus the larger gap of the surface (`curve_surface_gap`, certified, not sampled).
+  `lying` then judges each piece. Before, only the wedge side got its stretch, from a dropped section piece (`stretch`). The gap side, from the crossing to the hole's edge, got nothing, and the union failed `Defect(Build)`.
+- Tests: `strip_cubes::a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing` (intersect empty, subtract one solid, closed-form volumes) and `a_wider_box_with_a_hole_or_notch_unions_to_one_solid` (un-ignored). Both run at 5e-6, as the pin's runs at its 1e-5. The wider-box sweep (`a_wider_box_union_keeps_the_exit_crossing_across_offsets`) needs `end_on_one_edge` kept: there q is edge-edge and p a B vertex on A's edge.
+- Work: `split_faces::one_pass_matches_one_tool_at_a_time` cylinder pass goes from 115 to 131 units, one foot per window beside each crossing. It stays under the one-tool-at-a-time sum.
+- PF1124 (WR-580) will use `crossing_runs` once its section's end on the seat circle is a point of its own (the coordinator ruled option b, 12-05). Option (a), a spread at the merged crossing, is kept on area-boolean4-1, not for merge.
+
+Sampled: none. Solidcore bugs: none.
 ## PF1086 as built (12-05): the procedural surface of revolution's record
 
 - **Cause.** `scx_record::encode` refused the washer outset past its ridge's radius (scx-offset `offset_round::a_washer_outset_past_its_ridges_radius_closes_its_hole`, d 0.75 to 1.3) with `NoRecord { record: "surface" }`. Past that radius the outset's outer tube is a spindle torus's outer arc, which scx-make's revolve builds as the exact procedural `Revolution` of the arc (a rational quadratic generator). scx-record had records for blends, screw sweeps and offsets, but none for a revolution.
