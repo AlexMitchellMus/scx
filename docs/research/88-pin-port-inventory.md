@@ -36259,6 +36259,67 @@ Branch `area-step-asm4-1` (step-asm4).
 None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
 
 Sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 13 as built (12-05): a slit along a closed spline's column (Kind::Iso)
+
+Branch `area-step-asm4-2` (step-asm4).
+
+**The gap.** The pin's `closed_at_poles` takes three kinds of surface: spheres, placed revolutions, and splines closed in `u` alone with both ends of `v` one point (`spline_axis`, `Kind::Iso`). For the spline kind, the slit must lie on the column at the first `u` knot (`on_meridian_at` with `u = start`, 16 samples an edge). `meridian_slit` then runs the slit on along that column to both poles, out and back. scx's `complete_slit` took spheres, tori and procedural revolutions only. A slit-alone face on such a NURBS surface went to the seam pass instead. There it waited `Seamless` (on the column) or ended `SignUndecided` (off it), after 150-170 G instructions.
+
+**Built (`scx_step::assemble::seam::slit`).**
+- `complete_slit` takes a NURBS surface whose `seam::poles` are two: closed round `u` alone, both `v` ends collapsed (`nurbs_poles`). It keeps the same "both poles one point and the slit a loop" exception as revolutions.
+- `column_slit`: the meridian is the iso line at the `u` of the first edge's middle (its foot on the surface, brought into the knots). Every edge must lie within the allowance of it (`NurbsSurface::iso(U, u)`). This is checked by the certified one-sided distance `lies_along` (`curve_curve_gap`), which is now shared with `lies_on`.
+- **Departure from the pin.** The pin takes only the column at the first `u` knot. Any meridian serves as the seam line once the iso curve is cut there (`nurbs_seam` inserts the knot), so a slit on another meridian builds. The case is `write::a_spindle_torus_part_is_written_as_its_degenerate_torus` (lemon): scx writes the lemon in closed form (DEGENERATE_TOROIDAL_SURFACE), and the reader takes it back as its NURBS form, with the seam slit at the far meridian from the column. On main the seam pass built it. A column-only port waited `Seamless` (found by CI on the first tip, 87c34b0e3). The pin writes the NURBS form, so it never meets this. Truth: the face is the whole closed surface either way. The slit's end heights are the column's `v` at each end's certified foot (`Curve::invert_within`, charged to the build's budget, within the allowance), as the pin projects them.
+- `run_to_poles`: the run-on from `revolution_slit`, now shared by both arms. Each end not at its pole gets the meridian to the pole (`seam_curve`, which is the spline's own iso curve here) through a new pole vertex, out and back.
+- Certified, not sampled: no Owed tag.
+
+**Spindle.** The second-pole `sign_undecided` on the spline spindle slit was fixed on main before this slice. Its test (`a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole`) runs and is unchanged here.
+
+**Mapping.**
+- `seams::Assembly::closed_at_poles` -> `slit::Assembler::complete_slit` (whole: sphere, revolution, Iso).
+- `on_meridian` / `on_meridian_at` (Iso arm) -> `slit::Assembler::column_slit` (whole).
+- `complete_slits` -> whole.
+- `meridian_slit`: the run-on is now `run_to_poles`.
+
+**Tests (`scx-step/tests/analytic.rs`).**
+- New: `a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`. A whole ellipsoid is written as the exact rational B-spline of a stretched sphere. Its slit is an ellipse arc on the column, three ways: between two inside points, from one to a pole, and pole to pole. Both senses build to `4/3 pi a b c` within 1e-6, nothing recognised, no findings. On main it waited `Seamless`.
+- New: `a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_meridian_waits`. On the meridian a quarter turn off the column, the face is whole (on main: `SignUndecided` after 172 G). An equator arc waits `Seamless`, as the pin refuses it.
+- Removed: none.
+
+**Cost** (analytic test binary, instructions:u, one pinned core, best of 3, same host; main = this branch's tests with main's `slit.rs`):
+
+| test | main | branch |
+|---|---|---|
+| ellipsoid column slit (6 builds) | 151.2G, Seamless at the first | 7.28G, all built |
+| ellipsoid slit a quarter turn off the column | 172.4G, SignUndecided | see the second tip's row below |
+| spline spindle slit | 1.180G | 1.180G |
+
+No case-cost corpus reaches the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness.
+
+Second tip (the meridian taken at the first edge's middle; instructions:u, best of 3, main = the branch's tests with main's slit.rs):
+
+| test | main | branch |
+|---|---|---|
+| ellipsoid column slit | 121.7G | 6.94G |
+| ellipsoid slit on another meridian, then off every meridian | 122.0G (SignUndecided) | 1.45G (built, then Seamless) |
+| write lemon (spindle torus read back as NURBS) | 6.31G (seam pass) | 7.77G (slit) |
+
+The lemon is 1.23x: the slit's certified `curve_curve_gap` against the iso line costs more than the seam pass it replaces. It is an SD row (slow-downs no longer hold a merge).
+
+retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 14 as built (12-05): revolution_of and revolved close (ledger and test only)
+
+Branch `area-step-asm4-3` (step-asm4).
+
+**What was left.** The ledger left `solidcore_step::topology::swept::revolution_of` and `revolved` partial, with one item open: the radial-order normal enclosure on a procedural revolution. surf3 slice 3 built that (`Surface::normal_over` from the revolution's definition, "surf3 port slice 3 as built"), but the rows were not moved. A probe of the rim-only revolutions (spline and skew line, with and without a seam edge) finds nothing undecided.
+
+**Change.**
+- Ledger: both rows move to ported.
+- Test: `analytic::a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam` still excused `Undecided::RadialOrder`. It now asserts that nothing is undecided.
+- No code change, so no CI and no case-cost. `cargo clippy -p scx-step --all-targets -D warnings` and fmt pass.
+
+**Tests.** Tightened: the one above. Removed: none.
+
+retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.
 
 ## blend reach 3 slice 2 as built (12-05): the tight corner reads faces as the quadrics they stand for (#17346)
 - **What.** `scx_blend::tight::bridge_at` used to take only an analytic plane base and cylinder corner. It now reads each face through `crate::stand_in`: a NURBS or offset face proved a plane or a cylinder is taken as one, as the pin's `classify_base_quadric` takes `BlendQuadric::from_surface`. The stand-in map is built once in the plan, before the bridges, instead of after them. On a NURBS cylinder the arc's contact pcurve has no closed form, so `tight::solve` fits it, certified within the approximation tolerance (`fit_pcurve`; a closed form is still taken where one exists).
