@@ -79,10 +79,10 @@ const BISECTIONS: usize = 60;
 
 /// An extension made: its surface (none where its net overflowed) and the construction's
 /// rounding bound (infinite: none).
-type Made = (Option<SideExtension>, f64);
+type Made<S = SideExtension> = (Option<S>, f64);
 
 /// An ask made: the ask, its extension and its length (none: not measured).
-type Asked = (f64, Made, Option<Across>);
+type Asked<S = SideExtension> = (f64, Made<S>, Option<Across>);
 
 /// An ask and its length's middle less the distance.
 type Try = Option<(f64, f64)>;
@@ -152,9 +152,9 @@ fn reaches(b: Option<&Across>, extension: f64, d: f64) -> bool {
 
 /// The side's least step made and measured is proved past `d` (the pin's `below_least_step`
 /// with `below_resolution`).
-fn below_least_step(
-    made: &dyn Fn(f64) -> Result<Option<Made>>,
-    across: &dyn Fn(&Made) -> Result<Option<Across>>,
+fn below_least_step<S>(
+    made: &dyn Fn(f64) -> Result<Option<Made<S>>>,
+    across: &dyn Fn(&Made<S>) -> Result<Option<Across>>,
     least: f64,
     d: f64,
 ) -> Result<bool> {
@@ -172,17 +172,17 @@ fn below_least_step(
 /// [`SurfaceError::NotExact`] and [`SurfaceError::NotReached`] (module docs); those of the
 /// construction and the measure.
 #[allow(clippy::too_many_lines)]
-fn solve(
-    made: &dyn Fn(f64) -> Result<Option<Made>>,
-    across: &dyn Fn(&Made) -> Result<Option<Across>>,
+fn solve<S>(
+    made: &dyn Fn(f64) -> Result<Option<Made<S>>>,
+    across: &dyn Fn(&Made<S>) -> Result<Option<Across>>,
     least: f64,
     range: f64,
     d: f64,
-) -> Result<(Made, Across)> {
+) -> Result<(Made<S>, Across)> {
     if below_least_step(made, across, least, d)? {
         return Err(SurfaceError::BelowLeastStep { distance: d });
     }
-    let finish = |s: Made, b: Option<Across>| -> Result<(Made, Across)> {
+    let finish = |s: Made<S>, b: Option<Across>| -> Result<(Made<S>, Across)> {
         let b = b.ok_or(SurfaceError::Defect {
             reason: "a length met is a length measured",
         })?;
@@ -232,7 +232,7 @@ fn solve(
     // the longest ask known to give positive weights, and the shortest known not to
     let (mut good, mut bad) = (0.0_f64, f64::INFINITY);
     // an ask, or the longest positive one below it where its weights are not
-    let mut try_ask = |e: f64| -> Result<Asked> {
+    let mut try_ask = |e: f64| -> Result<Asked<S>> {
         let e = if e >= bad { 0.5 * (good + bad) } else { e }.max(least);
         if let Some(s) = made(e)? {
             good = good.max(e);
@@ -266,7 +266,7 @@ fn solve(
         // measured; one measured to the stop that reaches d bounds the solve from above, else
         // the refusal names the longest workable one
         let mut longest = workable(b.as_ref(), s.1);
-        let mut reaching: Option<Asked> = None;
+        let mut reaching: Option<Asked<S>> = None;
         let mut back = 0.5;
         for _ in 0..BACK_OFFS {
             let ask = (lo * (1.0 - back)).max(least);
@@ -545,6 +545,135 @@ pub(super) fn by_distance(
         bound: (length.upper - distance).max(distance - length.lower),
         extension: Some(extension),
         source: grown.source,
+    })
+}
+
+/// A procedural blend continued along its spine past side `side` of its face box `dom` by
+/// `distance`, measured across the side at the middle of `measured`'s side (the pin's
+/// `surface::extend::blend::along`, the blend arm of `Surface::extended_by_distance_at`): each
+/// ask is the blend [`extend`](super::extend)ed by its definition (the spans added solved and
+/// certified, [`crate::BlendSurface`]'s edit), and the length is the extended net's, cut at
+/// the ask ([`NurbsSurface::restrict`], so a side inside the spine is measured to the ask, not
+/// to the net's end), solved by the same bracket and Illinois steps as a mirror's ([`solve`]).
+/// An ask whose net cannot be built (a station that does not solve, a span not proved) works
+/// as one whose weights are not positive: the refusal names the longest that does. The
+/// construction's rounding is the pin's `gamma(16)` of the net's size.
+///
+/// Against the pin: the pin runs this on its blend's whole section only, as here; across the
+/// section (past the feet) the pin continues the section and bounds the net by Chebyshev's
+/// growth, which scx's blend net does not hold (PF1203): refused
+/// [`SurfaceError::NotExtendable`].
+///
+/// # Errors
+///
+/// [`SurfaceError::NotExtendable`] for a surface that is not a blend, for a side across the
+/// section, and for a box short of the whole section; those of [`solve`], of the edit and of
+/// the measure.
+pub(super) fn blend_by_distance(
+    surface: &Surface,
+    dom: Extent2d,
+    measured: Extent2d,
+    side: Boundary,
+    distance: f64,
+) -> Result<ByDistance> {
+    let axis = across_axis(side);
+    let net_of = |s: &Surface| match s {
+        Surface::Procedural(p) => match p.definition() {
+            crate::Definition::Blend(b) => Some(b.net().clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(net) = net_of(surface) else {
+        return Err(SurfaceError::NotExtendable {
+            axis,
+            kind: "surface other than a blend, by a blend's spine",
+        });
+    };
+    if axis == ParamAxis::V {
+        return Err(SurfaceError::NotExtendable {
+            axis,
+            kind: "blend section, by a distance (PF1203)",
+        });
+    }
+    let section = net.domain().y_interval();
+    if dom.y_interval() != section {
+        return Err(SurfaceError::NotExtendable {
+            axis,
+            kind: "blend spine, on part of its section",
+        });
+    }
+    let high = is_high(side);
+    let span = dom.x_interval();
+    let box_at = |e: f64| -> Result<Extent2d> {
+        let u = if high {
+            Extent1d::new(span.min(), span.max() + e)
+        } else {
+            Extent1d::new(span.min() - e, span.max())
+        }
+        .ok_or(SurfaceError::NotReached { distance })?;
+        Ok(Extent2d::from_intervals(u, section))
+    };
+    let made = |e: f64| -> Result<Option<Made<(Extended, NurbsSurface<3>)>>> {
+        let to = box_at(e)?;
+        // perf: every probe re-solves and re-certifies each added span from the side; the pin
+        // caches marched spans across probes (`MarchCache`); SD6, PF1209. Not measured: no corpus case.
+        let grown = match super::extend(surface, to) {
+            Ok(x) => x,
+            // Retry, declared (RD4, PF1208; Owed::PinRetry once it is in the tree): an ask whose
+            // net is refused (a station or section not solved at the new end) is taken as
+            // one that does not work, and `solve` backs off to a shorter ask, as the pin's
+            // `surface::extend::blend::along` does (`span_of_ask`, `feet_on` answering None).
+            Err(SurfaceError::Procedural(crate::ProceduralError::BlendNet(_))) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let Some(n) = net_of(&grown.surface) else {
+            return Err(SurfaceError::Defect {
+                reason: "a blend extended is a blend",
+            });
+        };
+        let cut = n.restrict(&to)?;
+        let w = cut.weights().map_or(1.0, |w| {
+            w.points().iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+        });
+        let size = cut
+            .points()
+            .points()
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, x| m.max(x.abs()))
+            * w;
+        let rounding = scx_num::certified::gamma(16) * size;
+        Ok(Some((Some((grown, cut)), rounding)))
+    };
+    let across = |m: &Made<(Extended, NurbsSurface<3>)>| -> Result<Option<Across>> {
+        let Some((_, cut)) = &m.0 else {
+            return Ok(None);
+        };
+        match cut.length_across_side(&measured, side, REL) {
+            Ok(b) => Ok(Some(b)),
+            Err(AcrossError::Leaves) => Ok(None),
+            Err(e) => Err(SurfaceError::AcrossSide(e)),
+        }
+    };
+    let rows = SideRows::of(&net, side)?;
+    let least = rows.least_step()?;
+    let range = span.length();
+    let ((grown, extension), length) = solve(&made, &across, least, range, distance)?;
+    let (grown, cut) = grown.ok_or(SurfaceError::Defect {
+        reason: "a length met is a surface made",
+    })?;
+    if !extension.is_finite() {
+        return Err(SurfaceError::NotExact { workable: None });
+    }
+    let reached = cut.domain().x_interval();
+    let to = Extent2d::from_intervals(reached, section);
+    Ok(ByDistance {
+        extended: grown,
+        to,
+        bound: (length.upper - distance).max(distance - length.lower),
+        extension: Some(extension),
+        source: 0.0,
     })
 }
 

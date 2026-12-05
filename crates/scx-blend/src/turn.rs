@@ -324,11 +324,13 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
 }
 
 /// Whether the turn at `corner` is a mitre of an analytic round and a circle-section net
-/// round on one plane support whose side rails leave at one point (blend-corners5 slice 2):
-/// a D boss's base where the line's round is a cylinder and the far wall's (an ellipse's or
-/// a spline's extrusion) a net. The pin's `calc_nx2_vert_fillet_x_fillet` meets the two
-/// faces whatever they are; [`net_mitre`] meets them here, the net first and the analytic
-/// round on its own surface, as it meets a net and an analytic chamfer (#19691).
+/// round on one plane support (blend-corners5 slice 2): a D boss's base where the line's
+/// round is a cylinder and the far wall's (an ellipse's or a spline's extrusion) a net. The
+/// pin's `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever they are; where their
+/// side rails leave at one point [`net_mitre`] meets them, the net first and the analytic
+/// round on its own surface, as it meets a net and an analytic chamfer (#19691); where they
+/// leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box in a torus, an
+/// upright round beside a torus round, row `PF1144`).
 pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -339,8 +341,7 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         [None, Some(e)] if round(&e) => corner.blended().first(),
         _ => return false,
     };
-    s.close
-        && s.shared[0] == s.shared[1]
+    s.shared[0] == s.shared[1]
         && body
             .face(s.shared[0])
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
@@ -755,6 +756,224 @@ pub(crate) fn side_ends(
             .point(if k == 0 { r.over.min() } else { r.over.max() })
     };
     Ok([end(a1, a.2), end(b1, b.2)])
+}
+
+/// Whether one of the faces at `a` and `b` is a cylinder or torus round and the other a
+/// circle-section net round ([`mixed_round_turn`]'s pair).
+pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, CornerError> {
+    let round = |f: &BlendFace| {
+        matches!(
+            f.exact,
+            Some(ExactRound::Cylinder(_) | ExactRound::Torus(_))
+        )
+    };
+    let net = |f: &BlendFace| {
+        f.exact.is_none()
+            && matches!(&f.surface, Surface::Procedural(p) if matches!(
+                p.definition(),
+                Definition::Blend(b) if b.base().blend().section() == Section::Circle
+            ))
+    };
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    Ok((round(fa) && net(fb)) || (net(fa) && round(fb)))
+}
+
+/// Solves the turn at `v` of a cylinder or torus round and a circle-section net round on
+/// one plane support whose side rails reach the sharp edge apart (row `PF1144`; the pin's
+/// `FilletXSideFace`, `blend/fillet_corner/p2.rs`, its cut
+/// `fillet_geom::calc_fillet_int_side_face`), as [`crate::corner`]'s `side_turn` solves
+/// two cylinders'. The pin's order: of the two side rails' ends on the sharp edge, the
+/// farther from the vertex is the large round's, the nearer the small one's.
+///
+/// - The small round's side rail ends where it meets the large round (the pin's
+///   `FilletXFillet` vertex, on both rounds and the small one's side face), proved
+///   ([`scx_surface::intersect_curve`]).
+/// - The two rounds meet in the mitre from their shared rails' crossing to that point, as
+///   [`net_mitre`] meets them: the intersector, certified, else the march, sampled.
+/// - The large round's side rail keeps its end on the sharp edge, and the large round is
+///   cut by the small one's side face from the mitre's end to it: the pin's march of the
+///   two surfaces ([`crate::corner::side_march`]), sampled and owed its certificate
+///   ([`Owed::SideFaceTurn`]).
+///
+/// The small round ends on the mitre alone; the large one on the mitre and the cut
+/// ([`FaceEnd::SideCut`]).
+///
+/// # Errors
+///
+/// [`CornerError::Apart`] where the small round's side rail does not meet the large round
+/// or the march finds no cut; [`CornerError::Trace`] where neither the intersector nor the
+/// march finds the mitre; [`CornerError::Faces`], [`CornerError::NotNet`],
+/// [`CornerError::Shape`], [`CornerError::Trim`], [`CornerError::Pcurve`],
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn net_side_turn(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    // the net first, as [`net_mitre`] reads them
+    let [a, b] = if face(all, a)?.exact.is_some() {
+        [b, a]
+    } else {
+        [a, b]
+    };
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let [xa, xb] = side_ends(all, [a, b])?;
+    let gap = (xa - xb).length();
+    // the large round: its side rail's end on the sharp edge the farther from the vertex
+    // (the pin's `pnt_l`)
+    let a_large = (xa - vertex).length() >= (xb - vertex).length();
+    let (large, small) = if a_large { (a, b) } else { (b, a) };
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
+        return Err(CornerError::Faces);
+    };
+    let (sa, da) = net_of(fa)?;
+    let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
+    let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
+    let db = face_box(fb)
+        .and_then(|d| beyond(&d, 0.375))
+        .ok_or(CornerError::Shape)?;
+    let sb = fb.surface.clone();
+    // the small round's side rail, from its end at the turn, meets the large round
+    let (small_side, large_on) = if a_large {
+        (b1, (&sa, da))
+    } else {
+        (a1, (&sb, db))
+    };
+    let end = |r: &FaceRail, k: usize| if k == 0 { r.over.min() } else { r.over.max() };
+    let from = end(small_side, small.2);
+    let apart = CornerError::Apart { gap };
+    let (_, x, _) = first_meeting(
+        &small_side.curve,
+        small_side.over,
+        from,
+        large_on,
+        res,
+        budget,
+        stop,
+    )?
+    .ok_or(apart)?;
+    let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
+    let nets = Nets {
+        s: [&sa, &sb],
+        d: [da, db],
+        rails: [[a0, a1], [b0, b1]],
+        row_a,
+        x,
+    };
+    let Mitre {
+        curve,
+        over,
+        on: [on_a, on_b],
+        ts: [ts_a, ts_b],
+        sampled,
+    } = traced_or_marched(&nets, reach, res, budget, stop)?;
+    // the large round's cut by the small one's side face, from the mitre's end to the large
+    // side rail's end on the sharp edge
+    let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
+    let low = large_side.curve.point(end(large_side, large.2));
+    let large_surface = if large_face.exact.is_some() {
+        large_face.surface.clone()
+    } else {
+        net_of(large_face)?.0
+    };
+    let side_face = small_side.face;
+    let side = body
+        .face(side_face)
+        .ok_or(CornerError::Faces)?
+        .surface()
+        .clone();
+    let m = crate::corner::side_march(&large_surface, &side, [x, low], reach, res, budget, stop)?
+        .ok_or(apart)?;
+    let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+    let [cut_blend, cut_face] = m.on;
+    let cut = Rib {
+        grown: None,
+        curve: m.curve,
+        over: m.over,
+        on_blend: cut_blend,
+        on_face: Some(cut_face),
+        sampled: Some(Arc::new(Recorded {
+            acc,
+            basis: Basis::Sampled {
+                owed: Owed::SideFaceTurn,
+            },
+        })),
+    };
+    let first = |f: &BlendFace, g: &BlendFace| {
+        let [r0, _] = &f.rails;
+        g.rails.iter().any(|q| q.face == r0.face)
+    };
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (sh_a, sh_b) = (first(fa, fb), first(fb, fa));
+    let mut cut = Some(cut);
+    for (at, shared_first, ts, on_blend) in [(a, sh_a, ts_a, on_a), (b, sh_b, ts_b, on_b)] {
+        let is_large = at == large;
+        let f = all
+            .get_mut(at.0)
+            .and_then(|f| f.get_mut(at.1))
+            .ok_or(CornerError::Faces)?;
+        let edge = f.edge;
+        // an analytic face's rails: their pcurves on it rebuilt over the shorter run
+        let exact = f.exact.is_some().then(|| f.surface.clone());
+        let [r0, r1] = &mut f.rails;
+        let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
+        // the large round's side rail keeps its end on the sharp edge
+        let trims = if is_large {
+            vec![(shared, ts[0])]
+        } else {
+            vec![(shared, ts[0]), (side, ts[1])]
+        };
+        for (rail, t) in trims {
+            match &exact {
+                Some(surface) => {
+                    trim(body, rail, at.2, in_run(rail, t), res, edge)?;
+                    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res)
+                        .map_err(CornerError::Pcurve)?;
+                }
+                None => trim(body, rail, at.2, t, res, edge)?,
+            }
+        }
+        let mitre = Rib {
+            grown: None,
+            curve: curve.clone(),
+            over,
+            on_blend,
+            on_face: None,
+            sampled: sampled.clone(),
+        };
+        let new_end = match (is_large, cut.take()) {
+            (true, Some(cut)) => FaceEnd::SideCut {
+                vertex: v,
+                slot: 0,
+                face: side_face,
+                ribs: Box::new([mitre, cut]),
+                // the chain runs from rail 0's end: the cut first where rail 0 is the side
+                // rail
+                cut_first: !shared_first,
+                off: [None; 2],
+            },
+            (true, None) => return Err(CornerError::Faces),
+            (false, rest) => {
+                cut = rest;
+                FaceEnd::Rounded {
+                    vertex: v,
+                    slot: 0,
+                    rib: mitre,
+                }
+            }
+        };
+        if let Some(e) = f.ends.get_mut(at.2) {
+            *e = new_end;
+        }
+    }
+    Ok(())
 }
 
 /// [`traced_mitre`], or where the intersector declines, [`marched_mitre`].

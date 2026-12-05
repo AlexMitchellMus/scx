@@ -4060,6 +4060,21 @@ fn curved_shared(
         .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_))))
 }
 
+/// Whether faces `[a, b]` have a rail on one support face, and it is a plane.
+fn plane_shared(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let on_b: Vec<FaceId> = face_at(all, b)?.rails.iter().map(|r| r.face).collect();
+    Ok(face_at(all, a)?
+        .rails
+        .iter()
+        .find(|r| on_b.contains(&r.face))
+        .and_then(|r| body.face(r.face))
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_))))
+}
+
 /// Whether faces `[a, b]` have a rail on one support face.
 fn shares_support(all: &mut [Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, CornerError> {
     let on_a: Vec<FaceId> = face_at(all, a)?.rails.iter().map(|r| r.face).collect();
@@ -4102,6 +4117,11 @@ pub(crate) fn mitre(
             && (xa - xb).length() <= reach
         {
             return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
+        // a cylinder or torus round and a net round on one plane support, their side rails
+        // leaving apart: the pin's side-face turn (row `PF1144`)
+        if crate::turn::round_and_net(all, [a, b])? && plane_shared(body, all, [a, b])? {
+            return crate::turn::net_side_turn(body, all, v, [a, b], reach, res, budget, stop);
         }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }

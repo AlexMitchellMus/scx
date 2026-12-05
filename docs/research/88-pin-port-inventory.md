@@ -36831,3 +36831,48 @@ Area ops-misc1 took over the curve_class rows left open by area classify.
 - slow-downs: not measured. No corpus case reaches the new branch (probed: the three `RunAlongSampled` cases have no vertex accuracy whose ball holds a piece end), and its added work is one more paired path where the first failed.
 - tests: `scx-boolean` `src/tests/vertex_ball.rs`, constructed with closed-form sag `R - sqrt(R^2 - x_t^2)`: an arc inside the corner's 1e-3 ball is `Retried` (and `Unproved` without the loose corner); an arc ending outside the ball, or a loose corner at the edge's far end, stays `Unproved`. The pin has no unit test of this branch (only `issue_1057`, which counts curved runs, already covered by `run_along.rs`).
 - sampled: none (`PinRetry` is a retry record, not a sampled bound). solidcore bugs: none.
+
+## blend-setback7 slice 1 as built (12-05): the side-face turn of a cylinder or torus round and a net round (PF1144)
+
+- **Case.** The box ∩ torus (#20314/#20359): a torus round (x|torus or y|torus, a circle-section net) and the upright round x|y (an analytic cylinder) at the corner beside the torus, sharing the x (or y) plane. Their side rails reach the sharp edge (the other plane's edge on the torus) apart: at r 0.09, XY's on the y plane at (0.91, 1, 0.0142), XT's on the torus at (0.9491, 1, 0.0346), a gap of 0.044 against a reach of 3.9e-4. Before, `ViaSetback Turn NotPlanar`: `mixed_round_turn` took only side rails that close.
+- **Pin route.** `FilletCorner::adjust_concave_corner_topology_with` (`fillet_corner/p2.rs`): of the two rails' hits on the side edge, the one farther from the vertex is the large round's, the nearer the small one's. The large round gets a `FilletXSideFace` edge, its cut by the small one's side face, from the `FilletXFillet` vertex to its rail's hit. That vertex is where the small round's rail meets the large round. The cut is `calc_fillet_int_side_face` (a surface/surface march of the round and the side face's surface).
+- **scx.** `turn::mixed_round_turn` now takes the pair whatever the side rails do (it still needs one plane support shared, a cylinder or torus round and a circle-section net). `corner::mitre`'s analytic-and-net branch sends side rails apart on a plane support to the new `turn::net_side_turn` (before `stepped_mitre`, which keeps the chamfer cases PF528/PF962); the route is decided by `turn::round_and_net` and `corner::plane_shared` up front. `net_side_turn`: large/small by the pin's distance rule; the small side rail's first meeting with the large round (`first_meeting`, `scx_surface::intersect_curve`, proved) is the mitre's side point; the mitre is `net_mitre`'s (`traced_or_marched`: the intersector, certified, and where it declines the march, sampled, as `net_mitre` already does); the large round's side rail keeps its end on the sharp edge and the large round is cut by the small one's side face by `corner::side_march` (sampled, `Owed::SideFaceTurn`, the same proof owed as `side_turn`'s cylinder arm). The small round ends `Rounded` on the mitre; the large one `SideCut` [mitre, cut].
+- **Result.** XT+XY and YT+XY at 0.09 and 0.095, both corners: built, solid, within 2e-8 of the pin's volumes (0.812926361486223, 0.812731930941731; pin probe). At 0.1 the torus round alone still refuses (blend-setback handoff item 2).
+- **Cost (op only, instructions:u, one pinned core, best of 3).** XT+XY 0.09 low: scx 4.718 G, pin 7.626 G (0.62x). YT+XY 0.095 high: scx 4.927 G, pin 7.032 G (0.70x). scx and the pin on two different build hosts (instruction counts, not times).
+- Tests: `torus_corner::a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart` added (8 builds against the pin's volumes). The ignored `the_corner_and_the_turn_beside_the_torus_build` is renamed `one_round_at_a_tenth_builds` and now lists only the single round at 0.1: the turn is the new test, and the three-edge corner is `torus_ball_corner`'s (fcorner7). Removed: none.
+- Ledger: no state change. The pin keys (`calc_fillet_int_side_face_with_*`, `adjust_concave_corner_topology_with`) are not this area's and already read replaced / not-needed.
+- sampled: the cut, `turn.rs` `net_side_turn` (Owed::SideFaceTurn); the mitre where the intersector declines (Owed::RibTangentEnd / RibTrace, `net_mitre`'s march). The box ∩ torus turn's mitre is traced (certified).
+- retries: none new. `net_side_turn` calls `net_mitre`'s existing `traced_or_marched` (the intersector, then the march on `Trace` refusal), a fallback already on main; and `Accuracy::new(gap).unwrap_or(ZERO)` for the cut's record, as `side_turn` writes it.
+- solidcore bugs: none.
+## sweep-surf1 port slice 3 as built (12-05)
+
+**Built.** The blend arm of the pin's `Surface::extended_by_distance_at` (`surface/extend/blend.rs`, `along`): `extend_by_distance_at` on a procedural blend continues it along its spine by its own definition (`extend()`, the blend net edited, only the added spans solved and certified) and solves the ask with the mirror solve (`mirror::solve`, made generic over what an ask builds). The length is measured on the extended net cut at the ask, so a side inside the spine is measured to the ask. An ask whose net cannot be built works as a weight not positive. The construction's rounding is the pin's `gamma(16)` of the net's size.
+
+**Left.** Across the section the pin continues the section and bounds the net by Chebyshev growth. scx's blend net does not hold that, so it is refused by name, owed by PF1203. A box on part of the section is refused, as in the pin.
+
+**Tests.** `a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder` (scx-surface tests/extend.rs): the round between two planes grown at both ends and measured at a piece of the side, on its cylinder and the run grown by the distance in closed form; across the section and part of the section refused.
+
+sampled: none. retries: RD4 (PF1208), the pin's back-off on an ask whose net is refused. slow-downs: SD6 (PF1209), each probe re-solves the added spans (the pin caches them); not measured: no corpus case. solidcore bugs: none.
+
+## area-blend-roll4 slice 2 as built (12-05): partial rolls between prismatic faces decided without the sections
+
+- Queue item: retire `Owed::RollSections` (the pin's sampled `sides_wholly_off`) where the closed form covers it.
+- Survey, before: blend tests matching roll, tangent or chamfer reached the sampled `off_all_along` 9 times.
+  - 6 were prismatic pairs with line edges (two planes, or a plane and a cylinder on an axis it holds), all in partial rolls (row PF1157), and the sections answered "not off all along". `prismatic_off` had returned `None` because the uv boxes beside the face's side edges (at the edge's ends, or where a partial roll's contact crosses the boundary) stayed `Near` at the pin's section spacing.
+  - 3 were a plane square to a cylinder's axis with a circular edge (a revolved pair, `roll_over_narrow`), where the sections answered "off all along". No prismatic closed form covers these; they stay sampled.
+- Built: at the pin's section spacing, a `Near` piece now tests the box about its middle point. If that box is proved inside the face's region, one contact lies on the face, so the side is not off all along: `Some(false)`, exactly. Otherwise the piece stays undecided. `Some(true)` still needs every box proved outside, and an undecided piece with no inside one still gives `None`, so the sections decide as before. No answer can change: an inside box is a contact on the face, which is what the sections' "not off all along" reads.
+- Survey, after: the same tests reach the sections 3 times, all the revolved pairs; the 6 prismatic ones are decided by `prismatic_off`.
+- Cost (op instructions:u, best of 3, one pinned core; op = full - round skipped), the PF1171 slanted steps:
+
+  | case | main | branch |
+  |---|---|---|
+  | planes 2->4, r 2 | 789.7 M | 786.7 M |
+  | planes 2.5->3.5, r 2 | 724.0 M | 720.8 M |
+  | arc 2->4, r 1 | 2343.0 M | 2337.9 M |
+  | arc 2.5->3.5, r 1 | 1810.3 M | 1805.3 M |
+
+  Volumes unchanged. case-cost (fillets, blend_replay, booleans), 0af636a26 vs 7ee7579e3: total ratio 1.000, no case over threshold.
+- Tests: `tangent_roll::tests::a_partial_roll_between_two_planes_is_decided_without_the_sections` (three slants, including the reversed one, each `Some(false)` from `prismatic_off`). Removed: none.
+- Ledger: no pin function moves (`sides_wholly_off` stays the sampled route for the revolved pairs).
+- sampled: `tangent_roll::decide`'s `None` arm still falls back to the pin's sections (`off_all_along`, `Owed::RollSections`, `ROLL_BASIS`) where `prismatic_off` cannot decide: the revolved pairs and any piece left undecided. This is a route fallback on "undecided", not on a refusal; it is taken less often after this slice. retries: none in this diff (checked for the retry shapes). slow-downs: none measured (all four ops cheaper, 0.2-0.4%); added work: one extra box proof per undecided piece at the shortest spacing. solidcore bugs: none.
+- BRL4-1 correction (the 12-05 honesty rule): BRL4-1's line "retries: none new" should read: retries: `insert.rs` `passes()`, the BL23 run-out re-plan (pre-existing, untagged), now also reached by #18411's rolled rims (first pass refused `Unrolled { Leaves, Cap }`, second pass built). The rims' costs above include its second plan and pass. It is row PF1204 (RD2), being checked against the pin.
