@@ -34414,3 +34414,33 @@ The pin is wrong at r1.5: it builds 1.2, 1.8, 2 and 2.5 around it, and a ball of
 **Route for PF1157 (not started).** The roll's extent is decided from geometry before the trace: the side rolls where the flat's contact is off the flat (`w - 1 < r` here, in general the section's foot past the smooth far edge), over the parameter run where that holds, found from the contact read along the edge. The rail is cut into pieces at those parameters, on the flat and on the face beyond. Check first whether PF1087's roll-on pieces (`trace::rolls_across`, `end_on_faces`, support swapped where a rail crosses a smooth seam) already carry the swap mid-link. If they do, `tangent_roll::decide` only has to stop refusing a partial proposal and hand the run to them, with no second route.
 
 sampled: none. solidcore bugs: `partial-roll-over-refused-between-built-sizes` (new).
+### small leftovers port slice 1 as built (12-05): ledger leftovers and PF502
+
+**Scope.** The small-leftovers area's open ledger rows (brep `topology/brep/p2.rs`, `p5.rs`, `p10.rs`, `topology/edge.rs`; tess `mesher/`, `simplify.rs`, `spec.rs`; core `surface_cache/p2.rs`; curve `ellipse/p2.rs`), read against the pin and scx main, and PF502. No library code changed.
+
+**Rows decided.**
+- `curve::ellipse::p2::same_point_angles`: not needed. Its two readers are the polar conversion table set-up (`set_up_polar_conversion`, `SurfOfRevolution`'s sweep iso, #18461), both replaced: scx's conic parameter is the angle in radians and nothing measures an angle back from a NURBS point (63 D13).
+- `topology::brep::p2::cover_widest_tolerance`: not needed. It raises the body tolerance so that SmBrep checks #5, #59 and #82 (an item's tolerance against `LARGE_SMALL_SIZE_RATIO` times the body's) pass after a wide-gap stitch (#24219). scx has no body tolerance and no such check; scx-stitch records each edge's gap as its bound (74 §40).
+- `topology::brep::p5::remove_splits_of_one_sweep`: ported by PF999 as `scx_blend::rollover::cusp::splits_out` (#23441), for the roll-over's cusp only, as in the pin.
+- `topology::edge::whole_turn_seam`: ported by PF999 inside `scx_brep::Draft::merge_faces_across`: where the merged pair also meets across a seam, the twins in step with the removed edge go and the others stay as the merged face's seam. scx's uv is periodic, so no surface window is moved.
+- `simplify::Collapser::collapse`, `collapse_with`: replaced by `scx_mesh::reduce::reduce`. The pin's is a display level-of-detail collapse to the quadric's best point with a fold limit of about 80 degrees. scx collapses an endpoint into a neighbour, so every position is an input one and the deviation is proved, under stricter guards (18 degrees, creases and boundaries kept, an exact crossing test). The target is a lower limit.
+
+**Rows left, with why.**
+- `topology::brep::p10::subdivide_face_at_knots`, `subdivide_face_body` (partial): a closed iso line refuses `ClosedIso` because `scx_boolean::imprint_curves` gives such a line no pcurve in one piece. That is scx-boolean's, not this area's. No scx caller reaches it yet (the pin's caller is the blend law corner).
+- `surface::surface_cache::p2::PatchBoundaryBoundingPlanes::nth_bounding_plane` (not ported): its one reader is scx-ssi's `do_boundary_plane_test` port.
+- `mesher::shape::narrower_than` (not ported, PF919): PF919 was closed by TS5 without it. The pin's sliver tests use pin fixtures (`rig_join_cap_touching_lips_base`, `rig_tapered_text_cut_over_block_edge`) that scx doesn't have; the gap is in coord/test-gaps.md.
+- `mesher::snap_touches` (partial): the extruded-touch pinch refused as `Crack`, and curved faces not pinched. Not taken this slice.
+- `spec::mesh` (partial): the only difference left is that scx names an unmeshable face in `PlanStats::unmeshed` where the pin errors on the first one. This goes to the coordinator for a ruling (replaced, or a typed refusal in the mesh purpose).
+
+**PF502.** The knurled cap's area on main is 4019.1804928829206 against the closed form 4019.1804970049643: 1.03e-9 relative, not the 2.5e-8 scx-bench found on 12-03. The integration has converged: the face sums agree to 1e-13 at accuracies 1e-9 and 1e-13, and every face's error estimate is under 3e-8. The gap is the body's geometry, not scx-mass:
+- The thread's two end faces (`z = 2`, `z = 8.8`) are bounded by the plane's sections of the screw flanks. These are Archimedean spirals, carried as NURBS fits certified to about 4e-7 (Krawczyk, `CurveToIntersection`).
+- Their areas are 41.974539695 and 41.974539321, against the closed form `2 pi / p int r w(r) dr` over `12.8 <= r <= 13.85`, 41.974542098: -2.4e-6 and -2.8e-6. Each is well inside its boundary's bound of about `2 * 19 * 4e-7`.
+- The two end faces account for -5.2e-6. The other +1.1e-6 is not split by face here: it lies in the other faces, among them the flanks that share the fitted spirals.
+
+Closing the rest needs the section fits tighter (scx-ssi) or an exact spiral curve (a new curve kind, post-parity). The pin was not run: this case is brep-bench's scx recipe only (`scx_make::screw` with `Walls::Pieces`), the bbench runner has no pin recipe for it, and the pin has no screw maker of this form.
+
+**Tests.** `screw_boolean::a_knurled_cap_unites_with_its_inner_thread` (scx-make) now holds the area to 1e-8 relative (was 1e-6), and each end face to its closed form within its certified boundary bound. None removed.
+
+**Cost.** Test and ledger only; no op or corpus cost.
+
+Sampled: none. Solidcore bugs: none.
