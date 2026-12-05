@@ -26328,6 +26328,31 @@ The certified branches are deleted from the body before the offset (`scx_local::
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
 
+## local-make port slice 20 as built (2026-12-05): the pin's in-place sweeps of a selection (PF881)
+
+The pin's `sweep/api_brep.rs` (#21673, #22068) sweeps a selection of a B-rep's faces, edges and vertices in place: `non_manifold_sweep` slides it, `non_manifold_rotational_sweep` turns it. Each face makes a solid, each edge a face, each vertex an edge, and all of them stay joined to the body. Only tests call it; it is the pin's public API, so it is ported for parity (ruled 12-05).
+
+**Built.** `scx_make::sweep_selected(body, &Selection { faces, edges, vertices }, &Motion, cx) -> Done<NoItems>`:
+- **Faces.** Each face's region is slid (`sweep_solid::prism`) or turned (`revolve` in a frame whose plane is the face's and whose y is the axis). The pieces and the body go through `scx_boolean::merge`, and every cell inside any operand is kept with all its faces. A face slid out of its box makes a block beside it, sharing the face: 2 solid regions.
+- **Edges.** A slid line makes a plane face and a slid circle (moved along its axis) makes a cylinder face. The face is written on the body with the slid copy and the two side segments, as a sheet in the void shell at the edge. Its fin goes between the body's two by angle (`scx_boolean::order_fins`, now public: one radial order for both).
+- **Vertices.** A slid vertex makes a segment from it; a turned one makes an arc about its foot on the axis (a whole circle for a whole turn or more). It is written as a wire in the void shell at the vertex.
+- **Refused** (`SweepSolidRefusal`): `NothingSelected`, `NotInBody`, `IntoBody` (the pin's FaceSweptIntoBody: a solid's planar face slid into its body), `InItsPlane` (the pin's FaceTurnedInItsPlane, and a slide along the face), `OntoBody` (the pin's EdgeSweptOntoBody: an edge of two planar solid faces slid onto them) and `OnAxis` (a vertex on the turn's axis).
+- **Not built** (`SweepSolidUnsupported`): a face turned about an axis off its plane (`OffMeridian`), a turned edge (`TurnedEdge`), an edge other than a line or an axial-slid circle (`SlidEdge`), and a screw or composed motion (`SelectionMotion`).
+
+**Differences from the pin.** Nothing selected is refused: the whole body's sweep is `sweep_solid`. The pin's region B-rep, stitch and merge flags have no counterpart; scx makes one cellular result. `InItsPlane` bounds the drift by the face's own box, not the B-rep's (tighter).
+
+**Mapping.** `api_brep::non_manifold_sweep_with`, `non_manifold_sweep`, `non_manifold_rotational_sweep -> scx_make::sweep_selected::sweep_selected` (partial: the unsupported cases above). `face_swept_into_body`, `face_turned_in_its_plane -> sweep_selected::check_face` (whole). `edge_swept_onto_body -> sweep_selected::check_edge` (whole). `outward_plane_normal -> sweep_selected::normals` (whole).
+
+**Tests.** New `scx-make/tests/sweep_selected.rs`, 13 tests:
+- issue_1462's counts: a face slid out of a 10 box by 5 gives 11 faces, 20 edges and volume 1500; the 5 box's face turned a quarter about a line in its plane gives 11 faces, 20 edges and 125 + 35·5·π/4.
+- An oblique slide (volume 1400); an edge slid out of its box (7 faces, 15 edges, volume 1000, face area 650: the box's 600 and a 50 sheet); a slid vertex (wire length 7, 9 vertices); a turned vertex (arc √200·π/3).
+- Each refusal by name, and each unsupported case by name.
+
+Removed: none.
+
+**Cost.** New code only; no existing operation does more work. `order_fins` only changed visibility.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## bodyq port slice 11 as built (2026-12-05): coaxial overlap (PF97) and touching edges on planar faces (snap_touches)
 
 - **Coaxial overlap.** `scx_bodyq::measure::coaxial_overlap` takes two stretches of axis (`AxisSpan`: origin, direction, parameter span). It gives the length they share when they lie on one line, whichever way each runs. It gives 0 when the directions turn past `turn_tol`, when an origin is off the other axis by more than `dist_tol`, or when the stretches do not meet (the pin's `edge_turn::coaxial_overlap` and the ops forwarder, #24278).
