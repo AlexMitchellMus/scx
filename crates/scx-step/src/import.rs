@@ -297,6 +297,12 @@ pub enum Note {
         /// The shell.
         shell: u64,
     },
+    /// Loops of the face that touch at one vertex, written as bounds of their own, are one
+    /// loop through the vertex twice (ISO 10303-42's form of such a face, and the kernel's).
+    LoopsJoined {
+        /// The face.
+        face: u64,
+    },
     /// The face's spline patch ended a little short of its edges: it is continued past its
     /// knot range by its end pieces' own polynomials (the same surface on the old range) to
     /// put them on it.
