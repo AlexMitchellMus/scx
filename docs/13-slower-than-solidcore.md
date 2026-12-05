@@ -619,6 +619,24 @@ scx `pf1008` against solidcore 08ddd4cd09 and main 9f0b69e2, user-mode instructi
 
 **Follow-up:** PF1026.
 
+### Shells across a smooth pole (PF1116, 2026-12-05)
+
+scx `area-offset-gaps-6` against solidcore 08ddd4cd09, user-mode instructions on one pinned core, the whole test on each side (both parts built, four shells, their checks): solidcore's `tight_corner_filleted_parts_shell_in_both_directions` (release), scx's `tight_corner_parts_shell_in_both_directions` (test profile, opt 2). These shells were refused (`NoNormal`) before, so main has no figure.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| tight-corner box and #17346 pocket, shelled 1 in and 1 out | 310.6G | 1061.5G | 3.4 |
+
+scx's shells alone: concave in 167.9G, out 181.3G; convex in 361.5G, out 336.0G.
+
+**Where the time goes.** About 48% is the certified fit of the corner patches' offsets (`scx_surface::approximate::decide` over `procedural::offset::Source`); the pole factor's `m~` in box jets is about 10% of the whole. About 20% is reading the rounds (`scx_surface::gap::seam_angle`'s cones, offset-gaps slice 5), and `Offset::new` about 9%.
+
+**Tried.** Nothing beyond the measurement (research 88, "offset-gaps port slice 6 as built").
+
+**Ideas left** (estimates). A coarser first grid for the fit on the pole's band, where the factored surface is smooth; the seam cones' proof once per edge rather than once per reading.
+
+**Follow-up:** PF1116, deferred until after parity.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
