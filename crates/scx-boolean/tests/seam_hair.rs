@@ -16,7 +16,7 @@
 //!   seam, over offsets of 0 to 30 micrometres and two seam angles of the cutter. The pin's
 //!   closed form (each axial interval through the radial wall, clipped where the cutter starts
 //!   inside the wall, integrated over the cutter's disk) is 2932.707733 mm^3 throughout. The
-//!   offset of exactly the reach is PF1109 (ignored below).
+//!   offset of exactly the reach builds since PF1109 (below).
 //! - **#24637** (pin test `a_thin_face_beside_a_spheres_seam_reports_a_near_miss`): a ball less a
 //!   box whose face leaves the ball's seam by 15 nm, against an independent closed form.
 

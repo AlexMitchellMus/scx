@@ -6,7 +6,9 @@
 //! `a_curve_near_a_circle_is_not_an_arc_ending_off_it` and `discontinuous_splines_are_not_read`.
 //! `edge_segments` (area-sweep-surf1 slice 2) reads a polynomial curve of several spans span by
 //! span, the pin's `read_pieces` with `each_span`: the two-span half of the pin's
-//! `a_short_piece_of_a_large_polynomial_spline_stays_free_form`.
+//! `a_short_piece_of_a_large_polynomial_spline_stays_free_form`. A rational quadratic span that
+//! is no circle reads as its ellipse arc (area-sweep-surf2 slice 1, the pin's `free_form`
+//! conic); a hyperbola's arc and a rational cubic stay unread.
 
 #![allow(
     missing_docs,
@@ -224,14 +226,23 @@ fn what_is_not_one_segment_is_not_read() {
         None,
     );
     assert_eq!(read(&c, whole(&c)), None);
-    // a rational quadratic that is no circle (an ellipse's quarter)
-    let e = nurbs(
+    // a rational quadratic that is no circle and no ellipse (a hyperbola's arc, middle weight
+    // past 1): the pin reads it as its conic, which scx's `Segment` does not carry
+    let h = nurbs(
         2,
         vec![0., 0., 0., 1., 1., 1.],
         vec![[3., 0., 3.], [3., 1., 3.], [0., 1., 3.]],
-        Some(vec![1., FRAC_1_SQRT_2, 1.]),
+        Some(vec![1., 2.0, 1.]),
     );
-    assert_eq!(read(&e, whole(&e)), None);
+    assert_eq!(read(&h, whole(&h)), None);
+    // a rational cubic that is no circle
+    let rc = nurbs(
+        3,
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        vec![[0., 0., 3.], [1., 2., 3.], [3., 2., 3.], [4., 0., 3.]],
+        Some(vec![1., 0.5, 2.0, 1.]),
+    );
+    assert_eq!(read(&rc, whole(&rc)), None);
     // out of the plane by more than the zone
     let tilted = nurbs(
         1,
@@ -396,6 +407,7 @@ fn several_spans_read_one_by_one() {
 /// ends meet round a loop, and a curve out of the plane.
 #[test]
 fn what_spans_do_not_read_is_not_read() {
+    // two rational quadratic spans, the second a hyperbola's arc (middle weight past 1)
     let e = nurbs(
         2,
         vec![0., 0., 0., 1., 1., 2., 2., 2.],
@@ -406,7 +418,7 @@ fn what_spans_do_not_read_is_not_read() {
             [-3., 1., 3.],
             [-3., 0., 3.],
         ],
-        Some(vec![1., FRAC_1_SQRT_2, 1., FRAC_1_SQRT_2, 1.]),
+        Some(vec![1., FRAC_1_SQRT_2, 1., 2.0, 1.]),
     );
     assert_eq!(read_spans(&e, whole(&e)), None);
     let looped = nurbs(
@@ -431,4 +443,166 @@ fn what_spans_do_not_read_is_not_read() {
         None,
     );
     assert_eq!(read_spans(&tilted, whole(&tilted)), None);
+}
+
+/// The ellipse `x^2 / 9 + y^2 = 1` at a point: zero on it.
+fn on_ellipse(q: Point2) -> f64 {
+    q.x * q.x / 9.0 + q.y * q.y - 1.0
+}
+
+/// The pin's `free_form` reads one rational quadratic span as its `Seg2::Conic`; scx reads one
+/// with a middle weight under 1 as the arc of the ellipse it is (`Segment::Ellipse`), either
+/// way along: the quarter of `x^2 / 9 + y^2 = 1` from (3, 0) to (0, 1).
+#[test]
+fn a_rational_quadratic_that_is_no_circle_reads_as_its_ellipse_arc() {
+    let e = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![[3., 0., 3.], [3., 1., 3.], [0., 1., 3.]],
+        Some(vec![1., FRAC_1_SQRT_2, 1.]),
+    );
+    let s = read(&e, whole(&e)).expect("an ellipse arc");
+    let Segment::Ellipse {
+        centre,
+        ratio,
+        start,
+        end,
+        sense,
+        ..
+    } = s
+    else {
+        panic!("{s:?}")
+    };
+    assert!(centre.distance(p(0., 0.)) < 1e-12, "{s:?}");
+    assert!(
+        (ratio - 3.0).abs() < 1e-12 || (ratio - 1.0 / 3.0).abs() < 1e-12,
+        "{s:?}"
+    );
+    assert_eq!((start, end), (p(3., 0.), p(0., 1.)));
+    assert_eq!(sense, Sense::Forward);
+    for t in [0.1, 0.25, 0.5, 0.75, 0.9] {
+        let q = s.point_at(t);
+        assert!(on_ellipse(q).abs() < 1e-12, "{t}: {q:?}");
+        assert!(q.x > 0.0 && q.y > 0.0, "{t}: {q:?}");
+    }
+    // the same span with its weights scaled (unnormalised ends) is the same arc
+    let scaled = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![[3., 0., 3.], [3., 1., 3.], [0., 1., 3.]],
+        Some(vec![2., 2.0 * FRAC_1_SQRT_2, 2.]),
+    );
+    assert_eq!(read(&scaled, whole(&scaled)), Some(s));
+    // read from its other end the arc runs clockwise
+    let back = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![[0., 1., 3.], [3., 1., 3.], [3., 0., 3.]],
+        Some(vec![1., FRAC_1_SQRT_2, 1.]),
+    );
+    let b = read(&back, whole(&back)).expect("an ellipse arc");
+    assert!(
+        matches!(
+            b,
+            Segment::Ellipse {
+                sense: Sense::Reversed,
+                ..
+            }
+        ),
+        "{b:?}"
+    );
+    assert_eq!((b.start(), b.end()), (p(0., 1.), p(3., 0.)));
+    assert_eq!(read_spans(&e, whole(&e)), Some(vec![s]));
+}
+
+/// The pin's `span_by_span` reads each rational span by `free_form`: two quarters of
+/// `x^2 / 9 + y^2 = 1` (its upper half) read as two ellipse arcs meeting at (0, 1).
+#[test]
+fn rational_quadratic_spans_read_as_ellipse_arcs() {
+    let e = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 2., 2., 2.],
+        vec![
+            [3., 0., 3.],
+            [3., 1., 3.],
+            [0., 1., 3.],
+            [-3., 1., 3.],
+            [-3., 0., 3.],
+        ],
+        Some(vec![1., FRAC_1_SQRT_2, 1., FRAC_1_SQRT_2, 1.]),
+    );
+    assert_eq!(read(&e, whole(&e)), None, "no one segment");
+    let two = read_spans(&e, whole(&e)).expect("two ellipse arcs");
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert_eq!(two[0].start(), p(3., 0.));
+    assert_eq!(two[0].end(), p(0., 1.));
+    assert_eq!(two[1].start(), p(0., 1.));
+    assert_eq!(two[1].end(), p(-3., 0.));
+    for (k, s) in two.iter().enumerate() {
+        assert!(
+            matches!(
+                s,
+                Segment::Ellipse {
+                    sense: Sense::Forward,
+                    ..
+                }
+            ),
+            "{s:?}"
+        );
+        for t in [0.25, 0.5, 0.75] {
+            let q = s.point_at(t);
+            assert!(on_ellipse(q).abs() < 1e-12, "span {k} at {t}: {q:?}");
+            assert!(
+                q.y > 0.0 && (q.x > 0.0) == (k == 0),
+                "span {k} at {t}: {q:?}"
+            );
+        }
+    }
+}
+
+/// The conic of the pin's `a_piece_made_a_curve_reads_back_as_itself` (from (0, 0) to (3, 0.5),
+/// apex (1, 2), weight 0.4) made a curve reads back as the ellipse arc it is: its ends the
+/// curve's, and every point of the curve on the arc's ellipse.
+#[test]
+fn the_pin_s_conic_made_a_curve_reads_back_as_its_ellipse_arc() {
+    let w = 0.4;
+    let c = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![[0., 0., 3.], [1., 2., 3.], [3., 0.5, 3.]],
+        Some(vec![1., w, 1.]),
+    );
+    let s = read(&c, whole(&c)).expect("an ellipse arc");
+    let Segment::Ellipse {
+        centre,
+        major,
+        ratio,
+        start,
+        end,
+        ..
+    } = s
+    else {
+        panic!("{s:?}")
+    };
+    assert_eq!((start, end), (p(0., 0.), p(3., 0.5)));
+    let m2 = major.x * major.x + major.y * major.y;
+    let on = |q: Point2| {
+        let d = q - centre;
+        let x = (d.x * major.x + d.y * major.y) / m2;
+        let y = (d.y * major.x - d.x * major.y) / (ratio * m2);
+        x * x + y * y - 1.0
+    };
+    for t in [0.0, 0.2, 0.5, 0.8, 1.0] {
+        let q = c.point(t);
+        assert!(on(p(q.x, q.y)).abs() < 1e-12, "{t}");
+    }
+    // the arc is the curve's side of the ellipse: its middle among the curve's points
+    let mid = s.point_at(0.5);
+    let near_mid = (0..=100)
+        .map(|i| {
+            let q = c.point(f64::from(i) / 100.0);
+            p(q.x, q.y).distance(mid)
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(near_mid < 0.05, "{s:?}");
 }

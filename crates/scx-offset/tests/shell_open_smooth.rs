@@ -427,3 +427,37 @@ fn a_round_whose_seam_is_off_its_start_shells_with_its_seam_in_place() {
         shelled(&b, &[], 1.0, want, &format!("seam {seam}"));
     }
 }
+
+/// PF771: #25032's capsule with its dome made of two half balls, each its own sphere (the
+/// cylinder r 5 joined to the ball cut by `x < 0` and then to the ball cut by `x > 0`),
+/// shelled open at the dome. The union joins the halves into one face on one sphere, which
+/// passed the pole once per half; the pole is passed once, and the dome opens as it does in
+/// one face: 124 pi at 1 mm and 662 pi / 3 at 2 mm, as the pin gives (an ops probe of the
+/// same body).
+#[test]
+fn a_dome_of_two_half_balls_opens_as_one_does() {
+    for seam in SEAMS {
+        let half = |x0: f64| {
+            let ball = with_cx(|cx| scx_make::sphere(&about([0.0, 0.0, 10.0], seam), mm(5.0), cx))
+                .unwrap()
+                .body;
+            op(
+                &ball,
+                &block([x0, -6.0, 10.0], [6.0, 12.0, 6.0]),
+                BooleanOp::Intersect,
+            )
+        };
+        let side = cylinder([0.0; 3], 5.0, 10.0, seam);
+        let b = op(
+            &op(&side, &half(-6.0), BooleanOp::Union),
+            &half(0.0),
+            BooleanOp::Union,
+        );
+        near(vol(&b), 1000.0 * PI / 3.0, "the two half balls' capsule");
+        assert_eq!(domes(&b).len(), 1, "seam {seam}");
+        for t in [1.0, 2.0] {
+            let case = format!("two half balls, wall {t} seam {seam}");
+            shelled(&b, &domes(&b), t, capsule_shell(t).0, &case);
+        }
+    }
+}
