@@ -48,8 +48,8 @@
 use core::f64::consts::{FRAC_PI_4, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, Blended, EdgeLaw, GeomError, InsertError, PlanError, SetbackWhy, Size, SizeError,
-    TraceError, blend,
+    BlendAsk, Blended, EdgeLaw, InsertError, PlanError, SetbackWhy, Size, SizeError, TraceError,
+    blend,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -1990,21 +1990,25 @@ fn a_curved_rolling_ball_law_that_dips_is_its_nets_and_the_corner_balls_zone() {
 }
 
 #[test]
-fn a_curved_rolling_ball_law_that_peaks_is_refused_by_name() {
-    // where a curved law peaks the nets would run on past the corner to their crossing (the
-    // pin's general intersection of its two skins; it removes 5.415362854 and 5.185586396):
-    // not built yet, refused before any net is made
-    for r in [[1.0, 1.5, 2.2, 1.5, 1.0], [1.0, 1.0, 2.0, 1.6, 1.6]] {
-        let err = quadratic_corner(r, false).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                InsertError::Geom {
-                    cause: GeomError::RollingBallLaw { .. },
-                    ..
-                }
-            ),
-            "{r:?}: {err:?}"
-        );
+fn a_curved_rolling_ball_law_that_peaks_is_its_nets_ended_on_their_crossing() {
+    // row `PF1177`: the pin builds a curved law's peak (its two skins intersected); each net
+    // is read past the vertex and both end on their crossing, marched (sampled, as the pin's
+    // `curve_between`). The pin's volumes and faces (8: the cube's 6, the two nets); its
+    // round is a skin through the balls' circles, within 2e-8 of the nets
+    for (r, removed) in [
+        ([1.0, 1.5, 2.2, 1.5, 1.0], 5.415_362_854),
+        ([1.0, 1.0, 2.0, 1.6, 1.6], 5.185_586_396),
+    ] {
+        for reverse in [false, true] {
+            let out = quadratic_corner(r, reverse).unwrap_or_else(|e| panic!("{r:?}: {e}"));
+            let out = solid(out);
+            let (v, err) = body_volume(&out);
+            let got = 1000.0 - v;
+            assert_eq!(out.faces().count(), 8, "{r:?} reverse {reverse}");
+            assert!(
+                (got - removed).abs() <= 1e-6 + err,
+                "{r:?} reverse {reverse}: removed {got}, want {removed}"
+            );
+        }
     }
 }

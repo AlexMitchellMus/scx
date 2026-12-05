@@ -2046,16 +2046,14 @@ fn ready(
         // ([`crate::law_corner`]); a net's at a smooth break (its slope the same either side)
         // share their touch circle, a join (row PF1092). Nets at a corner of the law are
         // classified first: a dip (or circles within the tolerance) ends on the circles, a
-        // peak would need the pieces run on past the vertex to their crossing, refused
+        // peak on their crossing (row `PF1177`); a corner that does not classify is refused
         if plain && law_varies(blend) && run.exact().is_some() {
             return Ok(EndAt::Corner(v));
         }
         if plain && law_varies(blend) && law_corner_at(body, plan, v) {
             return match crate::law_corner::net_kind(body, plan, v, res) {
-                Some(crate::law_corner::Kind::Dip | crate::law_corner::Kind::Matching) => {
-                    Ok(EndAt::Corner(v))
-                }
-                _ => Err(GeomError::RollingBallLaw { edge: e }),
+                Some(_) => Ok(EndAt::Corner(v)),
+                None => Err(GeomError::RollingBallLaw { edge: e }),
             };
         }
         match (a, b) {

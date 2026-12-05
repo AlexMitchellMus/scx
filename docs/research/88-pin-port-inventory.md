@@ -36566,3 +36566,36 @@ retries: none. sampled: none. solidcore bugs: none.
 ## blend reach 3 slice 4 as built (12-05): PF1192 noted on the tangent-seam row
 - Ledger only: the line or conic seam that `calc_edge_on_tangent_seam` still leaves (`Insert::continued` reads only a NURBS seam) is filed under PF1192, beside the stepped-pair rows. The plan is in the coordinator's blend-reach handoff.
 - sampled: none. solidcore bugs: none. retries: none. slow-downs: none.
+## blend-exec8 port slice 1 as built (12-05): a curved rolling-ball law that peaks (PF1177)
+
+**What the pin does.** At a law corner that peaks, `build_law_corners` runs each piece on past the corner and ends both on their crossing: `global_surface_intersect` of the two skins, then `curve_between` keeps the crossing between the two feet. It does this for skins (curved laws) as for cones.
+
+**What scx did before.** A peak on nets was classified (`law_corner::net_kind`, blend-exec6) and refused as `GeomError::RollingBallLaw` in `geom`, before any net was made.
+
+**What scx does now.**
+- `geom` ends both nets at the corner (`EndAt::Corner`) for any kind `net_kind` classifies. A corner it cannot classify is still refused.
+- `law_corner::solve`, peak arm, on nets: `net_crossing` reads each net past the vertex (`turn::net_of`, `widen`, `beyond`). It finds a middle point of the crossing by Newton steps between the two feet's tangent planes (quadratic, a few steps). From there it marches the crossing out to each foot (`rib_march::between`, two halves joined C0 at the middle).
+- Why from the middle: both nets touch their supports at the feet, and each touches the other there. The certified general intersection refuses the tangent region at the feet ("neither proved apart nor loop-free", 9e-6 across), and `between` closes on one tangent end but declines two.
+- Each face ends `FaceEnd::Rounded` on the crossing rib, as for cones. The rib is sampled (`Owed::RibTangentEnd`), as the pin's march is.
+- `turn::net_of`, `widen` and `beyond` become `pub(crate)`.
+
+**Mapping.** `FilletSession::build_law_corners` partial -> ported. `law_corners::curve_between`: note added (net peaks are marched between the feet). Both are ledger notes.
+
+**Tests** (`scx-blend` `law`):
+- `a_curved_rolling_ball_law_that_peaks_is_its_nets_ended_on_their_crossing` replaces `a_curved_rolling_ball_law_that_peaks_is_refused_by_name`. The removal is on purpose: the refusal it proved is gone.
+- Both laws are run from either end. Each gives a solid of 8 faces, as in the pin.
+  - 1, 1.5, 2.2, 1.5, 1 removes 5.415362852 (pin 5.415362854).
+  - 1, 1, 2, 1.6, 1.6 removes 5.185586377 (pin 5.185586396).
+  - The bound is 1e-6 plus the volume's own error. The gap is the pin's skin against the certified nets.
+- `law::` and `corner` filters: 192 pass.
+
+**Cost** (`instructions:u`, best of 3, one pinned core; the op alone, with the block's 2.3M taken off; the pin is a release probe without its volume, scx the test-profile binary):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| peak 1, 1.5, 2.2, 1.5, 1 | refused, 149.78M (blend-exec6) | builds, 961.5M | 2.433G (scx 0.40x) |
+| peak 1, 1, 2, 1.6, 1.6 | refused | builds, 947.7M | 2.011G (scx 0.47x) |
+
+No corpus case reaches a net peak: it was refused before any face was made.
+
+sampled: `law_corner::net_crossing`, the marched crossing of two nets, `Owed::RibTangentEnd`. Proof owed: a certified trace of a crossing with two tangent ends. Pin method: `global_surface_intersect` + `curve_between`. retries: none. slow-downs: none. solidcore bugs: none.
