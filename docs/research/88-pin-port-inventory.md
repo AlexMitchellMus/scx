@@ -37863,3 +37863,12 @@ retries: none (the thin route's existing `kept` fold is not extended: a cap refu
 - Tests added (scx-make `sweep_selected`): `an_ellipse_whose_control_polygon_reaches_the_axis_turns_where_the_curve_keeps_clear` (area by Pappus quadrature) and `an_ellipse_the_axis_crosses_inside_is_refused` (MeetsAxis; it was TurnedEdge on main). No test removed. The pin has no test of its own for a hull reaching the axis.
 - Cost: no corpus case reaches `sweep_selected` (the difftest does not call it), so case-cost was not run. `clear_of_axis` runs only when the whole-hull test fails, so every edge built before costs the same. A refusal costs 3.6M instr:u, the same as the existing named refusal; the built clear case costs 104M, nearly all of it the solid build.
 - sampled: none. retries: none (the halving is a search by a stated rule). solidcore bugs: none.
+
+## boolean-finish5 slice 1 as built (12-05): PF1242, scx_check follows a knot-dense curve without recursion
+
+- `scx_check::cross::unbounded` bounds a traced curve's distance from the edge it follows piece by piece (`Follow`). A piece was cut at each knot of the followed curve by a recursive call that did not count towards the halving depth, so the depth grew by one per knot crossed, with no bound. The grooved target unioned with a wedge (94 faces, BF4-1) overflowed the test harness's default thread stack there, and its difftest ran on a 256 MiB thread.
+- `Follow::pieces` now keeps the pieces on an explicit stack, the left one on top, so the runs are met and joined in the same order as before and the result is unchanged. The first knot inside a piece is found by binary search (`first_knot_in`) instead of collecting every knot inside it.
+- Not a pin port: scx-only checker code (no ledger key). PF1242 is a fix row.
+- Tests: scx-check `cross::tests::a_knot_dense_curve_is_followed_on_a_small_stack` (a line followed along a 50,000-span degree-1 NURBS line on a 256 KiB thread: no run); the difftest `a_grooved_target_with_a_wedge_unions_and_intersects_either_way_round` now runs on the harness's own thread (it overflowed there before). No test removed.
+- Cost: that difftest, instructions:u on one pinned core, 3,473,936,889,758 on main -> 3,466,792,219,977 (-0.21%; the knot collection gone).
+- retries: none. slow-downs: none (one Vec per followed node pair, replacing the recursion's frames).
