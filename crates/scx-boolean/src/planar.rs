@@ -363,7 +363,7 @@ fn face_region_edges(
     let Some(outer) = it.next() else {
         return Err(off(id));
     };
-    let region = Region::new(outer, it.collect(), res).map_err(|_| {
+    let region = Region::new_collapsing(outer, it.collect(), res).map_err(|_| {
         BooleanError::Refused(BooleanRefusal::BadProfile {
             operand: side.operand(),
             face: id,
