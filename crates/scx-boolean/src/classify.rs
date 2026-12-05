@@ -468,7 +468,8 @@ fn across(
 
 /// [`Class::On`] for the draft face `f`, a piece of `side`'s face `mine`, when the whole
 /// piece is one place with the other side's face `g`: the certified box of `f`'s surface
-/// over its uv box lies within coincidence of `g`'s surface ([`far_from`]); its materials
+/// over its uv box lies within coincidence of `g`'s surface ([`far_from`]), widened by the
+/// gap its boundary's merged points record; its materials
 /// on one side or not as for a coincident piece, by the normals at `f`'s inside point and
 /// its foot on `g`. `None` otherwise (and for a kind [`far_from`] does not bound).
 ///
@@ -495,7 +496,10 @@ fn lies_on(
     ) else {
         return Ok(None);
     };
-    let reach = ops.coincidence(fa.accuracy(), gb.accuracy());
+    // Within the coincidence and the gap its boundary's merged points record, as stage 4
+    // read the piece's edges onto `g` (`imprint::ends_gap`).
+    let ends = crate::imprint::ends_gap(&m.draft, view.uses().map(|u| u.record().edge));
+    let reach = ops.coincidence(fa.accuracy(), gb.accuracy()) + ends;
     let Some(corners) = view
         .uv_box()
         .and_then(|uv| view.surface().box_over(uv))

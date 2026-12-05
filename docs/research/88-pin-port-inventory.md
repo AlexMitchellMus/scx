@@ -36260,3 +36260,24 @@ All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pa
 **Tests.** Moved to `Scope::Full` (were `Scope::Import`): every check in `loft_runs` (seven, including the corner cuts, the weights, the rectangle against a spline, the rounded rectangles, the square against a smooth section, the joined spans), every check in `loft_connectors` (its `clean` helper; `clean_in` folded into it), and in `loft_sheet` the halved zigzag and the three rings (the `UNBANDED` scope, `held_in` and `opened_in` folded into `held` and `opened`). `loft_runs`' `made` and `clean` lose their scope argument. Added `cross::band::tests::the_bands_sides_bound_a_smooth_joint_and_not_a_fold` (a smooth joint with zero determinant bounded to `e`, a right crease to `sqrt 2 e`, a fold refused, a turning tangent still first order). None removed.
 
 **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
+## boolean7 port slice 1 as built (12-05): PF1156, a piece between merged points held to their gap
+
+**Case.** `screw_boolean::a_block_touching_the_inner_wall_unites_in_either_order`: the square thread (pitch 2, 0.5 and 0.75 turns) united with a unit block at `(4, 0, -0.01)`. The block's face `x = 5` touches the thread's inner wall (radius 5) along a ruling, and its bottom lies 0.01 under the thread's start. The pin builds both orders: 18.27875956143 and 26.91813935880. On main, block first built these volumes. Thread first was refused `Unsupported(Nurbs { operand 1, Face 3 })`.
+
+**Cause.** The wall's piece between the touch and the block's bottom runs out to `5 (1 - cos asin 0.002) = 1.0000005e-5` from the face, just past the coincidence of 1e-5. The screw edge's end there merged with the block's corner 1.000001e-5 away, so the vertex records a 5e-6 gap. Stage 4 read the edge piece as lying on the face, since its ends are merged points on it. Two later readers held the piece to the bare coincidence:
+- `imprint`'s loop writer (`Build::met`): the edge's certified gap was `[1.0000009962e-5, 1.0083e-5]`, so `Defect(Loops)`, which `on_rim` reports as `Nurbs` at the face;
+- once past that, `classify::lies_on`: `turned_far` bounds the wall's sliver at 1.002e-5 thread first and 9.99997e-6 block first. The vertex sits 5e-6 in from either place, so the hull differs with the order. Thread first was refused `ThinWall`.
+
+**Fix.** One rule, `imprint::ends_gap`: a piece between merged points lies on a face within the coincidence plus the largest gap its end vertices record. That is the reach stage 4's window spans read (`reach + gap`). `Build::met` (the writer's reach for an edge) and `lies_on` (for the piece's boundary edges) both add it. The writer then records the edge's certified gap as its accuracy (PF606), as before.
+
+**A pair of slivers.** Thread first, each operand leaves a lone sliver lying on the other: the wall's piece on the block's face, and the block's piece on the wall. They are copies of each other, a coincident pair. Since boolean-finish3's kept-patch rule (d45b87b1e), `b`'s lone piece is kept by its partner's selection. Here that kept the block's copy as well as the faces around it, which left three faces on the screw edge. `build::selected` now leaves a `b` piece out of that rule when `a` has a lone piece of the face the `b` piece lies on, lying on the `b` piece's own face. That pair goes by the pair's rule, as before d45b87b1e. The kept-patch case (the `b` sliver with no copy) is unchanged.
+
+**Results.** t0.5 and t0.75 x4 build in both orders, at the pin's volumes within 1e-9 (block first unchanged). x5 is unchanged. boolean6's wip `across` over every face of a component (eb4fdeabf) is not needed: the piece is a lone face.
+
+**Tests changed.** In `scx-boolean` `zone_apart::two_pins_a_zone_apart_join_a_plate`, the six open rows (PF605, PF1022: the loop writer refused an edge off a face by a certified gap straddling the zone) now build within the test's volume bound. `assert_eq!(open, 6)` and its `Unsupported(Pcurve)` skip are removed on purpose. Every row is now checked.
+
+**Not done here.** PF801 (UvGap on every build, and the 3.3e-8 order spread on x5). The order dependence comes from where the merged vertex sits.
+
+**Ledger.** No pin function: a reach shared by two scx readers. The pin reads the piece against its own merged tolerances.
+
+sampled: none. solidcore bugs: none.

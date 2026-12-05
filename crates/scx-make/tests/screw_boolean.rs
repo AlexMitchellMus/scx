@@ -1022,3 +1022,42 @@ fn a_step_inside_the_resolution_is_recorded_and_closed() {
         }
     }
 }
+
+/// PF1156: a unit block whose face `x = 5` touches the thread's inner wall along its ruling
+/// at `y = 0`, its bottom `0.01` under the thread's start, unites with it in either order,
+/// as the pin builds it. The screw edge from the touch dips under the block's bottom within
+/// a hair of that face: its end merges with the block's corner `1.000001e-5` off, the vertex
+/// `5e-6` from each, and the piece between lies on the face within that gap, as stage 4 read
+/// it (thread first it was refused as `Nurbs` at the block's face). Each result checks as a
+/// solid and has the pin's volume to `1e-9`, in both orders.
+#[test]
+fn a_block_touching_the_inner_wall_unites_in_either_order() {
+    for (turns, pin) in [(0.5, 18.278_759_561_43), (0.75, 26.918_139_358_80)] {
+        let t = thread(Walls::Pieces, turns);
+        let f = frame([4.0, 0.0, -0.01], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let b = block(
+            &f,
+            [1.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        for (what, x, y) in [("thread first", &t, &b), ("block first", &b, &t)] {
+            let got = run(x, y, BooleanOp::Union);
+            let doc = Document::default();
+            let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&got, &mut cx, scx_check::Scope::Import).unwrap();
+            assert_eq!(
+                report.class,
+                scx_check::Class::Solid,
+                "{turns} {what}: {report:?}"
+            );
+            let v = volume(&got);
+            assert!(
+                (v - pin).abs() <= 1e-9 * pin,
+                "{turns} {what}: {v} vs {pin}"
+            );
+        }
+    }
+}
