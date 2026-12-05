@@ -239,7 +239,14 @@ fn resolve_face(
                     ) else {
                         return Ok(None);
                     };
-                    let Some(meets) = carrier_meets(a, b, zone) else {
+                    let curve_of = |e: EdgeId| match body.edge(e)?.shape() {
+                        EdgeShape::Curve { curve, .. } => Some(curve),
+                        EdgeShape::Collapsed => None,
+                    };
+                    let (Some(ca), Some(cb)) = (curve_of(ea), curve_of(eb)) else {
+                        return Ok(None);
+                    };
+                    let Some(meets) = carrier_meets((a, ca), (b, cb), zone) else {
                         return Ok(None);
                     };
                     for p in meets {
@@ -757,18 +764,25 @@ fn on_edge(
 }
 
 /// Where the carriers of two plane segments (lines and circles) meet, transversally: `None`
-/// for a pair that touches, runs along each other within `zone`, or is of another kind.
-fn carrier_meets(a: &Segment, b: &Segment, zone: f64) -> Option<Vec<Point2>> {
+/// for a pair that touches, runs along each other within `zone`, or is of another kind. Each
+/// segment comes with its edge's curve: an arc's circle has the curve's own radius, not the
+/// distance of the arc's (vertex) end from the centre, which may stand off the circle by the
+/// vertex's gap (PF1194; the pin's `crossings_of` evaluates the edge's own curve).
+fn carrier_meets(
+    (a, ca): (&Segment, &Curve),
+    (b, cb): (&Segment, &Curve),
+    zone: f64,
+) -> Option<Vec<Point2>> {
     enum Carrier {
         Line(Point2, Vec2),
         Circle(Point2, f64),
     }
-    let carrier = |s: &Segment| match *s {
-        Segment::Line { start, end } => Some(Carrier::Line(start, end - start)),
-        Segment::Arc { centre, start, .. } => {
-            Some(Carrier::Circle(centre, (start - centre).length()))
+    let carrier = |s: &Segment, curve: &Curve| match (*s, curve) {
+        (Segment::Line { start, end }, _) => Some(Carrier::Line(start, end - start)),
+        (Segment::Arc { centre, .. }, Curve::Circle(c)) => {
+            Some(Carrier::Circle(centre, c.radius().mm()))
         }
-        Segment::Circle { centre, radius, .. } => Some(Carrier::Circle(centre, radius)),
+        (Segment::Circle { centre, radius, .. }, _) => Some(Carrier::Circle(centre, radius)),
         _ => None,
     };
     let line_circle = |p: Point2, d: Vec2, c: Point2, r: f64| {
@@ -784,7 +798,7 @@ fn carrier_meets(a: &Segment, b: &Segment, zone: f64) -> Option<Vec<Point2>> {
         let s = (r * r - h * h).sqrt();
         Some(vec![foot - u * s, foot + u * s])
     };
-    match (carrier(a)?, carrier(b)?) {
+    match (carrier(a, ca)?, carrier(b, cb)?) {
         (Carrier::Line(p, d), Carrier::Line(q, e)) => {
             let cross = d.x * e.y - d.y * e.x;
             if cross == 0.0 {
@@ -1277,4 +1291,56 @@ fn rerouted(
         out.push(LoopRecord::new(uses));
     }
     (used == along.len()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_curve::Circle;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+
+    use super::*;
+
+    /// PF1194: an arc's carrier is its edge's circle. The arc's ends stand off the circle of
+    /// radius 10 by 1e-4 (a vertex gap far above the zone), and a line through the centre
+    /// meets the carrier on the circle itself, not at the ends' radius.
+    #[test]
+    fn an_arc_meets_on_its_own_circle_not_at_its_ends_radius() {
+        let gap = 1e-4;
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let circle =
+            Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+        let r = 10.0 + gap;
+        let arc = Segment::arc(
+            Point2::new(0.0, 0.0),
+            Point2::new(r, 0.0),
+            Point2::new(0.0, r),
+            Sense::Forward,
+        );
+        let line_curve = Curve::Line(
+            scx_curve::Line::new(Point3::new(-20.0, -20.0, 0.0), Vec3::new(1.0, 1.0, 0.0)).unwrap(),
+        );
+        let line = Segment::line(Point2::new(-20.0, -20.0), Point2::new(20.0, 20.0));
+        let meets = carrier_meets((&arc, &circle), (&line, &line_curve), 1e-6).unwrap();
+        assert_eq!(meets.len(), 2);
+        for p in meets {
+            let off = (p.distance(Point2::new(0.0, 0.0)) - 10.0).abs();
+            assert!(off < 1e-12, "meet {p:?} stands {off} off the circle");
+        }
+        // Two arcs of one gapped circle against an exact one of radius 10 about (10, 0).
+        let far = Curve::Circle(
+            Circle::new(
+                Frame::new(Point3::new(10.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+                Length::from_mm(10.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let other = Segment::circle(Point2::new(10.0, 0.0), 10.0, Sense::Forward);
+        let meets = carrier_meets((&arc, &circle), (&other, &far), 1e-6).unwrap();
+        assert_eq!(meets.len(), 2);
+        for p in meets {
+            assert!((p.x - 5.0).abs() < 1e-12, "meet {p:?} is not on x = 5");
+        }
+    }
 }

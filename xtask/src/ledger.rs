@@ -51,6 +51,9 @@ const DOCS: &str = "crates/scx-num/src/cert/owed";
 /// Files that name every kind without giving one: the definition and the wire mappings.
 const NOT_SITES: &[&str] = &["scx-num/src/cert.rs", "scx-record/src/body.rs"];
 const PIN_FNS: &str = "docs/research/88-data/pin_fn_ledger.tsv";
+/// The pin method of a kind the pin has no twin for (`ScxRetry`: a retry scx added itself);
+/// its sites name what they fall back to instead.
+const NO_PIN: &str = "none";
 
 /// One kind as the table declares it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -463,10 +466,10 @@ impl Ledger {
             if k.proof.is_empty() {
                 out.push(format!("{n}: its doc has no `Owed: ` sentence"));
             }
-            if !self.pin_fns.contains_key(&k.pin) && !app_fn(&k.pin) {
+            if k.pin != NO_PIN && !self.pin_fns.contains_key(&k.pin) && !app_fn(&k.pin) {
                 out.push(format!(
-                    "{n}: pin_method `{}` is neither a key of {PIN_FNS} nor \
-                     `crates/<crate>/src/<file>.rs::<fn>`",
+                    "{n}: pin_method `{}` is neither a key of {PIN_FNS}, \
+                     `crates/<crate>/src/<file>.rs::<fn>` nor `{NO_PIN}`",
                     k.pin
                 ));
             }
@@ -520,6 +523,7 @@ impl Ledger {
             let _ = write!(b, "\n### `{}`\n\n- Proof owed: {}\n", k.name, k.proof);
             let _ = match self.pin_fns.get(&k.pin) {
                 Some(at) => writeln!(b, "- Pin method: `{}` (`{at}`)", k.pin),
+                None if k.pin == NO_PIN => writeln!(b, "- Pin method: none (no pin twin)"),
                 None => writeln!(b, "- Pin method: `{}` (application code)", k.pin),
             };
             if !k.unused.is_empty() {
@@ -695,6 +699,22 @@ mod tests {
         l.sites.extend([at("B")]);
         l.cases.extend([at("Z")]);
         assert_eq!(l.faults().len(), 2);
+    }
+
+    #[test]
+    fn a_kind_with_no_pin_twin_names_none_as_its_method() {
+        let text = r#"owed_kinds! { R = 9, "r", "none"; V = 8, "v", "nothing"; }"#;
+        let doc = |_: &str| Ok("A retry. Owed: a decider. Unused: no site yet.\n".to_string());
+        let l = Ledger {
+            kinds: kinds(text, doc).expect("parses"),
+            sites: BTreeMap::new(),
+            cases: BTreeMap::new(),
+            pin_fns: BTreeMap::new(),
+        };
+        let faults = l.faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].starts_with("V: pin_method"));
+        assert!(l.render().contains("- Pin method: none (no pin twin)"));
     }
 
     #[test]

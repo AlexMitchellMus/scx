@@ -431,6 +431,10 @@ pub(crate) fn hollow(
         }
         Err(e) => return Err(wall(e, thickness)),
     };
+    // A cone's apex the wall moves away from its axis is capped by the ball about it (the
+    // pin's extended offset's vertex caps, WR-531, `crate::apex`).
+    let other =
+        crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness))?;
     let work = other.report.work;
     // A rounded wall adds faces the direct writer does not copy: the Boolean takes it.
     if join == Join::Round {
@@ -1248,12 +1252,14 @@ pub fn offset_sheet(
             None => {
                 let asks: Vec<(FaceId, Length)> =
                     body.faces().map(|f| (f.id(), distance)).collect();
-                offset_faces_by(body, &asks, join, cx)
+                let done = offset_faces_by(body, &asks, join, cx)?;
+                crate::apex::capped(body, &asks, join, done, cx)
             }
             Some(cleared) => {
                 let asks: Vec<(FaceId, Length)> =
                     cleared.body.faces().map(|f| (f.id(), distance)).collect();
                 let done = offset_faces_by(&cleared.body, &asks, join, cx)?;
+                let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
                 Ok(crate::seams::back(cleared, done, cx))
             }
         },

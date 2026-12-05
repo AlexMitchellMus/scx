@@ -265,9 +265,19 @@ fn loft_within(
 /// an apex not finite ([`LoftRefusal::NotFinite`] naming section `sections.len()`), within
 /// the resolution of the first section's plane when it is the only one
 /// ([`LoftRefusal::StepInPlane`]), or not past the last section's plane along the loft
-/// ([`LoftRefusal::ApexNotAhead`]). Sections of more than one piece are refused
-/// ([`LoftRefusal::ApexUndecided`]): the walls meet at the apex where the face-crossing check
-/// cannot yet decide them, so the body would not be certified.
+/// ([`LoftRefusal::ApexNotAhead`]).
+///
+/// Sections of more than one piece are built, one wall a piece, as the pin builds them
+/// (PF1047). With one section the walls meet only where they are built to: write
+/// `Phi(q, t) = (1 - t) q + t apex` for a point `q` of the section's plane and `t` in `[0, 1)`.
+/// Its height above the plane is `t h`, `h > 0`, so `p = Phi(q, t)` gives `t` and then
+/// `q = (p - t apex) / (1 - t)`: `Phi` is one-to-one. Each wall is `Phi` of its piece's curve
+/// times `[0, 1]` (the skin's last row is the curve collapsed onto the apex, linear across), and
+/// the pieces of a simple closed loop meet only at their shared ends, so two walls meet only on
+/// the rulings up from shared corners and at the apex (`t = 1`). The face-crossing check
+/// (`scx_check::faces_cross`) leaves those pairs undecided at the apex, so this is not left to
+/// it. Through stations the walls are a skin like [`loft`]'s, and as there (and in the pin) no
+/// crossing check is made. A loop that crosses itself is not looked for, as in the pin.
 pub fn loft_to_point(
     sections: &[Section],
     apex: Point3,
@@ -289,10 +299,9 @@ fn loft_to_point_within(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    // Several walls are not refused: they meet only where they are built to (the doc above,
+    // PF1047).
     let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
-    if plan.walls() > 1 {
-        return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
-    }
     made(&plan, *cx.doc)
 }
 
