@@ -1132,6 +1132,16 @@ impl Curve {
         hull_breaks(self, a, b)
     }
 
+    /// Points whose convex hull holds this curve over `[a, b]`, break by break ([`Self::hull_breaks`]):
+    /// a NURBS curve's enclosed control points, a conic piece's ends and its tangent corner.
+    /// The second value bounds, per coordinate, how far each returned point may lie from the
+    /// exact hull point. Returns `None` where the interval is not finite or ordered, or a
+    /// piece has no hull.
+    #[must_use]
+    pub fn hull_points(&self, a: f64, b: f64) -> Option<(Vec<Point3>, f64)> {
+        hull_points(self, a, b)
+    }
+
     /// A ball that holds the piece of this curve over `[a, b]`. Its centre is the middle of
     /// the piece's chord. Its radius is half the chord plus the piece's tube radius, with
     /// the rounding of the middle and of the length. Returns `None` where the piece has no
