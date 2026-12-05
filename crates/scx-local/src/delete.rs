@@ -108,8 +108,10 @@ use crate::reach::SupportReach;
 use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic, uses_within,
 };
+pub(crate) use held::Held;
 
 mod flat;
+mod held;
 mod lens;
 mod mouths;
 mod rebuild;
@@ -403,6 +405,7 @@ pub(crate) fn delete_by(
         feet: crate::feet::Feet::default(),
         sampled: None,
         noded: Vec::new(),
+        held: Held::WORLD,
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
@@ -722,6 +725,9 @@ fn plan(
             .filter(|(_, q)| *q == p)
             .map(|(f, _)| *f)
             .collect();
+        // The frame every box of this piece is held in, decided before its closure (PF808).
+        work.held = Held::of(body, &faces);
+        let held = work.held;
         let caps = plan.caps.len();
         let added = if rebuild == Rebuild::PlanarCap {
             capped(work, &faces, cycles, (reach, strict), &mut plan)?
@@ -736,7 +742,7 @@ fn plan(
         let mut gap: Option<Extent3d> = None;
         let mut boxes = Vec::with_capacity(faces.len());
         for &g in &faces {
-            let b = gap_box(body, g)?;
+            let b = gap_box(body, held, g)?;
             hull = hull.union(b);
             gap = Some(gap.map_or(b, |x| x.union(b)));
             boxes.push(b);
@@ -774,11 +780,11 @@ fn plan(
         // A plane face is also held in its own plane ([`flat::Flat`], read only for a face
         // whose box meets): a box that meets the zone along the axes may still keep apart from
         // it across them (a body turned in space, PF808).
-        let meets_box = |b: &Extent3d, held: Option<&flat::Flat>, z: &Extent3d, by: f64| {
-            !b.are_disjoint(z, by) && !held.is_some_and(|x| x.misses(z, by))
+        let meets_box = |b: &Extent3d, flat: Option<&flat::Flat>, z: &Extent3d, by: f64| {
+            !b.are_disjoint(z, by) && !flat.is_some_and(|x| x.misses(z, by))
         };
-        let meets_zone = |b: &Extent3d, held: Option<&flat::Flat>, by: f64| {
-            !split || zones.iter().any(|z| meets_box(b, held, z, by))
+        let meets_zone = |b: &Extent3d, flat: Option<&flat::Flat>, by: f64| {
+            !split || zones.iter().any(|z| meets_box(b, flat, z, by))
         };
         // Face boxes are grown by the zone, so two that only touch (an outer wall ending on
         // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
@@ -798,14 +804,14 @@ fn plan(
         let mut meets = Vec::new();
         let zone = work.res.zone().mm();
         for f in others() {
-            let b = f.bounding_box();
-            let held = std::cell::OnceCell::new();
+            let b = held.face(f, zone);
+            let flat = std::cell::OnceCell::new();
             let within = |by: f64| {
                 b.as_ref().is_none_or(|b| {
                     meets_box(b, None, &hull, by)
                         && meets_zone(b, None, by)
-                        && held
-                            .get_or_init(|| flat::Flat::of(f, zone))
+                        && flat
+                            .get_or_init(|| flat::Flat::of(f, zone).map(|x| x.held(held)))
                             .as_ref()
                             .is_none_or(|h| {
                                 meets_box(b, Some(h), &hull, by) && meets_zone(b, Some(h), by)
@@ -813,7 +819,7 @@ fn plan(
                 })
             };
             let core = || added.core.as_ref().zip(b.as_ref());
-            if within(0.0) && !core().is_some_and(|(c, b)| c.holds(b, work.tol)) {
+            if within(0.0) && !core().is_some_and(|(c, b)| c.holds(&held.corners(b), work.tol)) {
                 near.push(f.id());
                 if within(touch) {
                     meets.push(f.id());
@@ -844,7 +850,7 @@ fn plan(
                 added.fine.then_some(reached.as_slice()),
             )? {
                 let f = *nth(rest, at)?;
-                let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? else {
+                let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? else {
                     return Err(r.into());
                 };
                 clear.insert(f);
@@ -859,9 +865,9 @@ fn plan(
                 continue;
             }
             let surface = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
-            if misses_boxes(surface, &reached, work.tol) {
+            if misses_boxes(surface, held, &reached, work.tol) {
                 clear.insert(f);
-            } else if let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? {
+            } else if let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? {
                 clear.insert(f);
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
             } else if net_apart(work, f, &reached, touch)? {
@@ -895,14 +901,14 @@ fn clears(
     f: FaceId,
     cycles: &[Vec<Bound>],
     gone: &BTreeSet<FaceId>,
-    hull: &Extent3d,
+    (held, hull): (Held, &Extent3d),
     tol: f64,
 ) -> Result<Option<Vec<FaceId>>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     // The cheapest test first: most faces a heal meets lie in its hull.
     if face
         .uses()
-        .all(|u| hull.contains_point(u.start().point(), tol))
+        .all(|u| held.contains(hull, u.start().point(), tol))
     {
         return Ok(None);
     }
@@ -1006,7 +1012,8 @@ fn net_apart(
         },
         other => crate::blend::one_turn(other, over),
     };
-    let Ok(image) = s.to_nurbs(&over) else {
+    let held = work.held;
+    let Some(image) = s.to_nurbs(&over).ok().and_then(|n| held.net(n)) else {
         return Ok(false);
     };
     let zone = work.res.zone().mm();
@@ -1048,7 +1055,7 @@ fn net_apart(
                 return Ok(false);
             };
             let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
-            if inside(s.point(Point2::new(um, vm))) {
+            if inside(held.point(s.point(Point2::new(um, vm)))) {
                 return Ok(false);
             }
             if pb.max_length() <= zone {
@@ -1166,24 +1173,25 @@ fn patch_meets(
 ) -> Result<Option<(usize, DeleteRefusal)>, LocalError> {
     let body = work.body;
     let tol = work.tol;
+    let held = work.held;
+    let zone = work.res.zone().mm();
     for (at, &f) in near.iter().enumerate() {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let pts = face_points(body, f)?;
-        let b = face.bounding_box().ok_or(LocalDefect::NoBox)?;
+        let b = held.face(face, zone).ok_or(LocalDefect::NoBox)?;
         let wide = meets.binary_search(&f).is_ok();
         for c in carriers {
             let d: Vec<f64> = pts.iter().filter_map(|p| c.dist(*p)).collect();
-            let on_in_hull = pts.iter().zip(&d).any(|(p, d)| {
-                d.abs() <= tol
-                    && Extent3d::hull([*p, *p])
-                        .is_some_and(|e| gaps.iter().any(|g| !e.are_disjoint(g, 0.0)))
-            });
+            let on_in_hull = pts
+                .iter()
+                .zip(&d)
+                .any(|(p, d)| d.abs() <= tol && gaps.iter().any(|g| held.contains(g, *p, 0.0)));
             let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);
             // A face whose surface keeps out of every box the heal adds to cannot meet the
             // patch, however its vertices fall about a carrier (PF1129: a ball crossing the
             // floor's plane far outside the round between the floor and a boss on it).
-            if (on_in_hull || (wide && both) || ball_meets(body, f, c, gaps, tol)?)
-                && !pieces.is_some_and(|p| misses_boxes(face.surface(), p, tol))
+            if (on_in_hull || (wide && both) || ball_meets(body, f, c, (held, gaps), tol)?)
+                && !pieces.is_some_and(|p| misses_boxes(face.surface(), held, p, tol))
             {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
@@ -1192,7 +1200,7 @@ fn patch_meets(
             // patch's reach (a bore under a rim band is on the side wall's material side but
             // nowhere near the material the band adds).
             let side = c.inside;
-            let corners = box_corners(&b);
+            let corners = held.corners(&b);
             let inner = !d.is_empty()
                 && d.iter().all(|&x| x * side > tol)
                 && corners
@@ -1201,7 +1209,7 @@ fn patch_meets(
                 && zones
                     .iter()
                     .chain(gaps)
-                    .any(|z| corners.iter().all(|p| z.contains_point(*p, 0.0)));
+                    .any(|z| box_corners(&b).iter().all(|p| z.contains_point(*p, 0.0)));
             if inner && c.inside < 0.0 {
                 return Ok(Some((at, DeleteRefusal::PatchEnclosesFace { face: f })));
             }
@@ -1211,8 +1219,9 @@ fn patch_meets(
         // faces' boxes, lies in the material taken off and would be left floating (the pin's
         // defeature refuses a cavity in a removed bevel, `issue_3218_defeature_limits.rs`).
         let removal = every && !carriers.is_empty() && carriers.iter().all(|c| c.inside > 0.0);
-        let corners = box_corners(&b);
-        let within = |g: &Extent3d| corners.iter().all(|p| g.contains_point(*p, 0.0));
+        let corners = held.corners(&b);
+        let own = box_corners(&b);
+        let within = |g: &Extent3d| own.iter().all(|p| g.contains_point(*p, 0.0));
         if removal && gaps.iter().any(within) {
             let outside = carriers.iter().all(|c| {
                 pts.iter()
@@ -1231,7 +1240,7 @@ fn patch_meets(
 /// corners strictly on one side of it, a sphere or cylinder with them strictly inside (the
 /// inside is convex, so the box lies in it and the surface misses the box). Certificates
 /// only; any other surface, or a corner within `tol`, is not cleared.
-fn misses_boxes(surface: &Surface, boxes: &[Extent3d], tol: f64) -> bool {
+fn misses_boxes(surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> bool {
     if !matches!(
         surface,
         Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
@@ -1245,7 +1254,11 @@ fn misses_boxes(surface: &Surface, boxes: &[Extent3d], tol: f64) -> bool {
     let plane = matches!(surface, Surface::Plane(_));
     !boxes.is_empty()
         && boxes.iter().all(|g| {
-            let d: Vec<f64> = box_corners(g).iter().filter_map(|p| own.dist(*p)).collect();
+            let d: Vec<f64> = held
+                .corners(g)
+                .iter()
+                .filter_map(|p| own.dist(*p))
+                .collect();
             d.len() == 8 && (d.iter().all(|&x| x < -tol) || (plane && d.iter().all(|&x| x > tol)))
         })
 }
@@ -1262,7 +1275,7 @@ fn ball_meets(
     body: &Brep,
     f: FaceId,
     c: &Carrier,
-    gaps: &[Extent3d],
+    (held, gaps): (Held, &[Extent3d]),
     tol: f64,
 ) -> Result<bool, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
@@ -1305,7 +1318,7 @@ fn ball_meets(
         return Ok(false);
     };
     let foot = if d > 0.0 { o - up * r } else { o + up * r };
-    Ok(gaps.iter().any(|g| g.contains_point(foot, tol)))
+    Ok(gaps.iter().any(|g| held.contains(g, foot, tol)))
 }
 
 /// A box holding deleted face `g`: its stored box, met, on a NURBS surface, with the box of
@@ -1316,9 +1329,10 @@ fn ball_meets(
 /// the face along a rolling ball's rails (a top round ending on a corner round, the pin's
 /// `issue_3218_defeature_limits.rs`), so a
 /// wall beside the round that the heal never reaches would be named.
-fn gap_box(body: &Brep, g: FaceId) -> Result<Extent3d, LocalError> {
+fn gap_box(body: &Brep, held: Held, g: FaceId) -> Result<Extent3d, LocalError> {
     let face = body.face(g).ok_or_else(|| absent(g.into()))?;
-    let stored = face.bounding_box().ok_or(LocalDefect::NoBox)?;
+    let zone = body.resolution().zone().mm();
+    let stored = held.face(face, zone).ok_or(LocalDefect::NoBox)?;
     let (Surface::Nurbs(n), Some(uv)) = (face.surface(), face.uv_box()) else {
         return Ok(stored);
     };
@@ -1339,7 +1353,8 @@ fn gap_box(body: &Brep, g: FaceId) -> Result<Extent3d, LocalError> {
     }
     let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + body.resolution().zone().mm();
     let points = net.points().points().iter();
-    let tight = Extent3d::hull(points.map(|p| Point3::new(p[0], p[1], p[2])))
+    let tight = held
+        .hull(points.map(|p| Point3::new(p[0], p[1], p[2])))
         .and_then(|b| b.expanded(grow))
         .and_then(|b| b.intersect(stored));
     Ok(tight.unwrap_or(stored))
@@ -1594,7 +1609,7 @@ fn capped(
         }
         uses.reverse();
         for (curve, interval) in &pieces {
-            let b = enclose(curve, interval.min(), interval.max())?;
+            let b = work.held.curve(curve, interval.min(), interval.max())?;
             cover = Some(cover.map_or(b, |x| x.union(b)));
         }
         let of = gap_face(body, &gone, first)?;
@@ -1682,7 +1697,7 @@ fn close(
                 }
                 .into());
             }
-            let cover = loop_cover(&rec.surface, lp)?;
+            let cover = loop_cover(work.held, &rec.surface, lp)?;
             patch = Some(patch.map_or(cover, |p| p.union(cover)));
         }
         return patch
@@ -1799,6 +1814,7 @@ fn cap_rim(
         return Ok(None);
     }
     let cover = loop_cover(
+        work.held,
         &rec.surface,
         alone.loops.first().ok_or(LocalDefect::Boundary)?,
     )?;
@@ -2106,7 +2122,7 @@ fn ring(
     }
     let mut grown = Vec::new();
     for (e, (c, i)) in extended {
-        grown.extend(spoke_growth(body, e, &c, i)?);
+        grown.extend(spoke_growth(body, work.held, e, &c, i)?);
         plan.spokes.insert(e, (c, i));
     }
     let added = ring_added(work, faces, (&curve, ivl), grown)?;
@@ -2152,7 +2168,7 @@ fn ring_added(
             core: None,
         });
     }
-    let mut patch = enclose(curve, ivl.min(), ivl.max())?;
+    let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;
     for g in grown {
         patch = patch.union(g);
     }
@@ -2219,7 +2235,8 @@ fn surface_pieces(
 ) -> Result<Option<Vec<Extent3d>>, LocalError> {
     let period = ivl.length();
     let mut out = Vec::new();
-    let Ok(net) = s.to_nurbs(&over) else {
+    let held = work.held;
+    let Some(net) = s.to_nurbs(&over).ok().and_then(|n| held.net(n)) else {
         return Ok(None);
     };
     let (ku, kv) = (net.knots(ParamAxis::U), net.knots(ParamAxis::V));
@@ -2268,14 +2285,20 @@ fn surface_pieces(
         if hi - lo >= half {
             return Ok(None);
         }
-        out.push(piece.union(enclose_arc(curve, ivl, lo, hi)?));
+        out.push(piece.union(enclose_arc(held, curve, ivl, lo, hi)?));
     }
     Ok(Some(out))
 }
 
 /// The box of the closed curve `c` over `[a, b]`, a range within one turn of its domain
 /// `ivl` that may run past either end: the part past it is taken a turn back.
-fn enclose_arc(c: &Curve, ivl: Extent1d, a: f64, b: f64) -> Result<Extent3d, LocalError> {
+fn enclose_arc(
+    held: Held,
+    c: &Curve,
+    ivl: Extent1d,
+    a: f64,
+    b: f64,
+) -> Result<Extent3d, LocalError> {
     let (lo, hi, period) = (ivl.min(), ivl.max(), ivl.length());
     let (a, b) = if a < lo && b <= lo {
         (a + period, b + period)
@@ -2285,14 +2308,16 @@ fn enclose_arc(c: &Curve, ivl: Extent1d, a: f64, b: f64) -> Result<Extent3d, Loc
         (a, b)
     };
     if a < lo {
-        Ok(enclose(c, a + period, hi)?.union(enclose(c, lo, b.max(lo))?))
+        Ok(held
+            .curve(c, a + period, hi)?
+            .union(held.curve(c, lo, b.max(lo))?))
     } else if b > hi {
-        Ok(enclose(c, a, hi)?.union(enclose(c, lo, b - period)?))
+        Ok(held.curve(c, a, hi)?.union(held.curve(c, lo, b - period)?))
     } else if b > a {
-        enclose(c, a, b)
+        held.curve(c, a, b)
     } else {
         let p = c.point(a);
-        Extent3d::hull([p, p]).ok_or_else(|| LocalDefect::NoBox.into())
+        held.hull([p]).ok_or_else(|| LocalDefect::NoBox.into())
     }
 }
 /// The piece within its reach of every point of `on`, each given with that reach.
@@ -2420,6 +2445,7 @@ fn rail_sense(body: &Brep, u: &EdgeUse, at: f64, curve: &Curve) -> Result<Sense,
 /// reaches. `None` when it gains nothing.
 fn spoke_growth(
     body: &Brep,
+    held: Held,
     e: EdgeId,
     c: &Curve,
     i: Extent1d,
@@ -2435,10 +2461,10 @@ fn spoke_growth(
     let (lo, hi) = (i.min() + shift, i.max() + shift);
     let mut out: Option<Extent3d> = None;
     if lo < was.min() {
-        out = Some(enclose(c, lo, was.min())?);
+        out = Some(held.curve(c, lo, was.min())?);
     }
     if hi > was.max() {
-        let b = enclose(c, was.max(), hi)?;
+        let b = held.curve(c, was.max(), hi)?;
         out = Some(out.map_or(b, |o| o.union(b)));
     }
     Ok(out)
@@ -2766,7 +2792,7 @@ fn ring_chain(
     }
     let mut grown = Vec::new();
     for (e, (c, i)) in extended {
-        grown.extend(spoke_growth(body, e, &c, i)?);
+        grown.extend(spoke_growth(body, work.held, e, &c, i)?);
         plan.spokes.insert(e, (c, i));
     }
     let added = ring_added(work, faces, (&curve, whole), grown)?;
@@ -2875,7 +2901,7 @@ fn ring_fuse(
         let mut grown = Vec::new();
         if let Some((sk, x)) = extended {
             for (e, (c, i)) in x {
-                grown.push(enclose(&c, i.min(), i.max())?);
+                grown.push(work.held.curve(&c, i.min(), i.max())?);
                 plan.spokes.insert(e, (c, i));
             }
             plan.merges.insert(bo.from, bk.from);
@@ -3030,7 +3056,7 @@ pub(crate) fn on_axis(f: &Frame, g: &Frame) -> Option<bool> {
 }
 
 /// A box over the part of `s` inside the loop: the surface over the uv box of its pcurves.
-fn loop_cover(s: &Surface, lp: &LoopRecord) -> Result<Extent3d, LocalError> {
+fn loop_cover(held: Held, s: &Surface, lp: &LoopRecord) -> Result<Extent3d, LocalError> {
     let mut uv: Option<Extent2d> = None;
     for u in &lp.uses {
         let b = match &u.geom {
@@ -3043,7 +3069,7 @@ fn loop_cover(s: &Surface, lp: &LoopRecord) -> Result<Extent3d, LocalError> {
         uv = Some(uv.map_or(b, |a| a.union(b)));
     }
     let uv = uv.ok_or(LocalDefect::NoBox)?;
-    s.box_over(uv).ok_or_else(|| LocalDefect::NoBox.into())
+    held.surface(s, uv).ok_or_else(|| LocalDefect::NoBox.into())
 }
 
 fn span(i: Ivl) -> Result<Extent1d, LocalError> {
@@ -3311,7 +3337,10 @@ fn collapse(
     };
 
     // Into the plan.
-    let mut patch = Extent3d::hull(cand.places.values().copied()).ok_or(LocalDefect::NoBox)?;
+    let mut patch = work
+        .held
+        .hull(cand.places.values().copied())
+        .ok_or(LocalDefect::NoBox)?;
     for (j, s) in &cand.survivor {
         if j != s {
             plan.merges.insert(*j, *s);
@@ -3382,7 +3411,7 @@ fn collapse(
         }
     }
     if let Some(new) = &cand.edge {
-        patch = patch.union(new.write(&runs, plan)?);
+        patch = patch.union(new.write(work.held, &runs, plan)?);
     }
     Ok(patch)
 }
@@ -3811,7 +3840,7 @@ fn round_ends(
     }
 
     // Into the plan.
-    let mut patch = Extent3d::hull([p1, p2]).ok_or(LocalDefect::NoBox)?;
+    let mut patch = work.held.hull([p1, p2]).ok_or(LocalDefect::NoBox)?;
     for (p, s, vs, vc) in &ends {
         for v in vs {
             if v != s {
@@ -3844,7 +3873,7 @@ fn round_ends(
         }
     }
     for (curve, ivl, ends, fwd, rev) in made {
-        patch = patch.union(enclose(&curve, ivl.min(), ivl.max())?);
+        patch = patch.union(work.held.curve(&curve, ivl.min(), ivl.max())?);
         let idx = plan.edges.len();
         plan.edges.push((curve, ivl, ends));
         for (run, sense) in [(fwd, Sense::Forward), (rev, Sense::Reversed)] {
@@ -4027,7 +4056,7 @@ fn corner(
         }
     }
     // Each junction's new edge to T.
-    let mut patch = Extent3d::hull([t, t]).ok_or(LocalDefect::NoBox)?;
+    let mut patch = work.held.hull([t]).ok_or(LocalDefect::NoBox)?;
     let mut made = Vec::with_capacity(3);
     for i in 0..3 {
         let j = *nth(&js, i)?;
@@ -4048,7 +4077,7 @@ fn corner(
         let Some((curve, ivl)) = found else {
             return Err(refuse());
         };
-        patch = patch.union(enclose(&curve, ivl.min(), ivl.max())?);
+        patch = patch.union(work.held.curve(&curve, ivl.min(), ivl.max())?);
         let idx = plan.edges.len();
         let v = nth(runs, i)?.junction;
         plan.edges.push((curve, ivl, [v, v]));
@@ -4217,7 +4246,7 @@ fn band(
     // Into the plan.
     let mut parts = Vec::new();
     for (v, p) in &found.places {
-        parts.extend(Extent3d::hull([*p, *p]));
+        parts.extend(work.held.hull([*p]));
         plan.points.insert(*v, *p);
     }
     plan.merges
@@ -4239,7 +4268,7 @@ fn band(
     }
     let mut made = Vec::with_capacity(found.sides.len());
     for (b0, curve, ivl, ends) in found.sides {
-        parts.push(enclose(&curve, ivl.min(), ivl.max())?);
+        parts.push(work.held.curve(&curve, ivl.min(), ivl.max())?);
         let idx = plan.edges.len();
         plan.edges.push((curve, ivl, ends));
         plan.edits
@@ -4703,8 +4732,12 @@ fn fuse_pair(
         (d.face, bound_curves(body, &d.bounds)?, vec![pd]),
     ];
     grown_reach(work, faces, &each, reach)?;
-    let patch =
-        enclose(&eb.0, eb.1.min(), eb.1.max())?.union(enclose(&ed.0, ed.1.min(), ed.1.max())?);
+    let held = work.held;
+    let patch = held.curve(&eb.0, eb.1.min(), eb.1.max())?.union(held.curve(
+        &ed.0,
+        ed.1.min(),
+        ed.1.max(),
+    )?);
     let (ib, id) = (plan.edges.len(), plan.edges.len() + 1);
     let (sb, sd) = (eb.3, ed.3);
     plan.edges.push((eb.0, eb.1, eb.2));
@@ -5150,7 +5183,7 @@ impl NewEdge {
     /// Puts the edge's pieces into `plan`, in place of its two runs' bounds (whose edits are
     /// there already); the box they add. The forward run takes the pieces in order, the
     /// reversed one backwards, each where its bound stood.
-    fn write(&self, runs: &[Run], plan: &mut Plan) -> Result<Extent3d, LocalError> {
+    fn write(&self, held: Held, runs: &[Run], plan: &mut Plan) -> Result<Extent3d, LocalError> {
         let base = plan.edges.len();
         for cut in &self.cuts {
             plan.edges.push((self.curve.clone(), cut.ivl, cut.ends));
@@ -5175,7 +5208,7 @@ impl NewEdge {
         }
         let mut patch: Option<Extent3d> = None;
         for cut in &self.cuts {
-            let b = enclose(&self.curve, cut.ivl.min(), cut.ivl.max())?;
+            let b = held.curve(&self.curve, cut.ivl.min(), cut.ivl.max())?;
             patch = Some(patch.map_or(b, |p| p.union(b)));
         }
         patch.ok_or_else(|| LocalDefect::Boundary.into())
@@ -5402,7 +5435,7 @@ fn growth(
         if lo < hi {
             let part = enclose(curve, lo, hi)?;
             if part.max_length() > work.tol {
-                out.push((lo, hi, part));
+                out.push((lo, hi, work.held.curve_from(part, curve, lo, hi)?));
             }
         }
     }

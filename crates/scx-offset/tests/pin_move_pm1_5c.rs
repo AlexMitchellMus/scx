@@ -393,7 +393,8 @@ fn rounds(mut b: Brep, at: &[(f64, [Point3; 2])]) -> Brep {
 }
 
 /// The top of `b`, at `z`, moved by `d`: the volume, or the refusal. Turned in space it is the
-/// same volume, or refused (the heal's box tests follow the axes, PF808).
+/// same volume, or refused as well (PF808: the heal's reach is held in the frame of the
+/// piece's first deleted face, so its boxes are as tight turned as along the axes).
 fn both_ways(b: &Brep, z: f64, d: f64) -> Result<f64, OffsetError> {
     let top = flat_at(b, z);
     let [flat, askew] = [b.clone(), turned(b)].map(|b| {
@@ -402,8 +403,10 @@ fn both_ways(b: &Brep, z: f64, d: f64) -> Result<f64, OffsetError> {
             vol(&d.body)
         })
     });
-    if let Ok(w) = askew {
-        close("turned", w, *flat.as_ref().unwrap(), 1e-9);
+    match (&flat, askew) {
+        (Ok(f), Ok(w)) => close("turned", w, *f, 1e-9),
+        (Err(_), Err(_)) => {}
+        (f, w) => panic!("turned in space: {w:?}, along the axes: {f:?}"),
     }
     flat
 }

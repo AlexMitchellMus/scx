@@ -1002,6 +1002,7 @@ fn break_through(
         feet: crate::feet::Feet::default(),
         sampled: None,
         noded: Vec::new(),
+        held: crate::delete::Held::WORLD,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {

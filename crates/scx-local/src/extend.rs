@@ -424,6 +424,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 feet: crate::feet::Feet::default(),
                 sampled: None,
                 noded: Vec::new(),
+                held: crate::delete::Held::WORLD,
             },
             d,
             corners: [Point3::ORIGIN; 8],
