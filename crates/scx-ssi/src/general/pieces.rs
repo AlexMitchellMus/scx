@@ -856,7 +856,12 @@ fn parts(
 
 /// The distinct knots of a direction within `[lo, hi]`, with `lo` and `hi` themselves as the
 /// ends (the form is over the extent, so its domain is that).
-fn breaks(n: &scx_nurbs_surface::NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
+pub(super) fn breaks(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    axis: ParamAxis,
+    lo: f64,
+    hi: f64,
+) -> Vec<f64> {
     let mut out = vec![lo];
     for (k, _) in n.knot_vector(axis).breakpoints() {
         if k > lo && k < hi && out.last().is_some_and(|&l| k > l) {

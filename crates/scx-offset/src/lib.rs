@@ -21,6 +21,7 @@ mod bridge;
 mod closes;
 mod consumed;
 mod draft;
+mod drop;
 mod error;
 mod extinct;
 mod faces;

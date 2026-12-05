@@ -14,6 +14,7 @@ mod offset_blends;
 mod offset_chamfer_corners;
 mod offset_closes;
 mod offset_consumed;
+mod offset_drop;
 mod offset_executive;
 mod offset_extinct;
 mod offset_faces;

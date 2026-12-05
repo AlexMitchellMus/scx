@@ -5451,6 +5451,7 @@ impl Insert<'_> {
         for c in self.plan.corners() {
             for s in c.short_seams() {
                 let gone: Vec<EdgeId> = core::iter::once(s.seam)
+                    .chain(s.more.iter().copied())
                     .chain(s.collapsed.iter().copied())
                     .collect();
                 self.draft
@@ -5464,6 +5465,28 @@ impl Insert<'_> {
                     self.draft.remove_edge(x);
                 }
                 self.draft.remove_vertex(s.pole);
+                // over the top (row PF1100): each touch stays, a loop of the other face's
+                // collapsed edge there
+                let mut lone = Vec::with_capacity(s.touches.len());
+                for &(w, touch) in &s.touches {
+                    let (Some(at), Some(Surface::Sphere(sphere))) = (
+                        self.draft.vertex(w),
+                        self.draft.face(s.face).map(scx_brep::Face::surface),
+                    ) else {
+                        return Err(InsertError::Loop { face: s.face });
+                    };
+                    let uv = sphere.invert(at.point(), None).foot().at;
+                    lone.push(LoopRecord::new(vec![EdgeUse::new(
+                        touch,
+                        Sense::Reversed,
+                        UseGeom::Point(uv),
+                    )]));
+                }
+                if !lone.is_empty() {
+                    self.draft
+                        .edit_face(s.face, |rec| rec.loops.extend(lone))
+                        .ok_or(InsertError::Loop { face: s.face })?;
+                }
             }
         }
         Ok(())
