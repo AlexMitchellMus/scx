@@ -25164,3 +25164,21 @@ A Boolean that does not finish is the new `LocalError::Boolean(BooleanError)`, i
 A feature given no reach now takes the pin's automatic distance (`extension_distance`, coordinator 12-05): twice the largest side of its loop edges' box. Each neighbour takes it as its reach, but not strictly. It bounds the closures that measure their growth (rings, through `ring_reach`). The others (collapse, corner, band, mouths) do not measure growth yet; they take no reach, as before, rather than being refused `DeleteUnsupported::Reach` as a reach the caller gives would be. Slice 9 makes them measure it (coordinator ruling (b)). `delete_by` takes a `strict` flag: `delete_faces_within` and a feature's own reach are strict.
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
+
+## blend-removal port slice 9 as built (2026-12-05): a collapse measures its growth against the reach
+
+The pin hands each face's extension distance to its surface extension as the most it may grow (`extension_distance`, `max_extension`). Before this slice, scx measured that only where the closure grows its neighbours to a meet it computes from the reach (`reach.rs`). Every other closure refused a measured reach with `DeleteUnsupported::Reach` (coordinator ruling 12-05 (b): measure the growth). Now the collapse measures it:
+- The parts a collapse adds to its neighbours are the spokes' runs beyond their old ends and the new edge's cuts.
+- For each run face with a reach, `collapse_reach` finds how far those parts lie from the face's old boundary edges (`farthest`). This is branch and bound on the parts' parameters, and each distance is a certified foot (`Curve::invert_within`). A straight part beside a straight old edge is bounded by its ends, since distance to a convex set is convex along a line. A part that keeps its distance, like the new edge beside the old one, is decided at once.
+- A face whose growth is beyond its reach is `InsufficientReach`. It names every run face that has a reach, with what it would need. `InsufficientReach.supports` is now a list.
+- The check runs before the collapse's corner and fused-pair forms are tried, and before the banded and ring closures, which do not measure yet. A reach still refuses those (`DeleteUnsupported::Reach`).
+
+**Mapping.**
+- `extension_distance`: still ported. Its note names the collapse's measure.
+
+**Tests.** `scx-local` `delete_reach`:
+- `a_collapse_s_neighbours_grow_within_their_reach`: removing a chamfer with reach 5 or 2 on its wall builds (1000). Reach 1.5 is `InsufficientReach`, wall available 1.5 and needing 2. A reach on a face the closure does not touch changes nothing.
+- Difftest: the replay case `an_extension_by_nothing_is_refused_as_the_extension_s` moves from `Unsupported:Delete:Reach` to refused by name, `Refused:Delete:InsufficientReach`, which is the pin's answer.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
