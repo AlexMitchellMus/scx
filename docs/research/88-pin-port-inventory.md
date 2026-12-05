@@ -28891,3 +28891,26 @@ The first half of the staged taper (coordinator ruling 12-05): `scx_planar::Offs
 - Departure from the pin: the pin answers a wall collision with ruled surfaces of the untrimmed offsets, merged and united (`surface_intersection_method`). scx continues from the exact section above the event. It is recorded here and in the slice 3 row.
 
 Tests: 7 new in scx-planar tests/offset.rs, all closed forms: a chamfer vanishing, a V notch's tip splitting the base, the dumbbell neck dropped with joined sides, an arc reaching 0, four arcs at once, a hole opening into the outer loop, and refusals (closes, no event, apart, pinch). The pin has no test of this path to port. Sampled: none. Solidcore bugs: none. Cost: a new entry point only; `offset_within` keeps the region's resolution (one copy), and no existing path calls `past`.
+
+## surface port slice 21 as built (12-05)
+
+Row PF1085: `scx_surface` `intersect::nurbs_curve::isolate` (through `intersect_curve` and
+`intersect_curve_ranged`) dropped a grazing crossing.
+
+- **The case.** 17118 wedge 0: rim edge 113 (NURBS, degree 3) against the groove cylinder
+  (face 3). The edge starts 1.3e-5 off the face, crosses it about 3.5e-3 on (t ≈ 0.0039) and
+  leaves reach (4e-5) near t = 0.010. That whole run of near events held the extent's end,
+  one root and no turn. `classify` placed the run's one hit at the end (its arc rule: an arc
+  that starts a hair inside a circle meets it at its start), so the crossing was lost and the
+  section's piece had no end there.
+- **The rule, from the run's own events.** A run holding an end, exactly one root and no
+  turning point changes sign once: the curve passes through the surface at the root. When
+  that root's point is farther than `tol` from the end's point, `isolate` now returns a
+  `Crossing` there as well as the end's hit (`passed_crossing`). When the root lies within
+  `tol` of the end, the end alone stands, as before.
+- **Scope.** Only the NURBS-curve arm. The analytic arms share `classify`, but their end
+  rule was set by case 20390-edge-notches, and no case is known where they lose a crossing,
+  so they are unchanged.
+- **Test.** `intersect_nurbs::a_curve_starting_within_reach_keeps_its_grazing_crossing`: a
+  straight cubic with the case's slope against a plane gives the start and the crossing at
+  the closed-form root. The same curve, steep, gives the start alone.
