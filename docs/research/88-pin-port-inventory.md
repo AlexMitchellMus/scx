@@ -37939,6 +37939,71 @@ retries: none (the thin route's existing `kept` fold is not extended: a cap refu
 The horn split costs about 60 times the quadric ring-torus split, from the boolean's NURBS face pairs (as SD13 / PF1243). The pin's op was not measured: the pin has no horn-torus split case. None of the case-cost corpora reach `iso_tool`, so case-cost was not run.
 
 Sampled: none. Retries: none (the route is chosen from the surface's kind; the diff adds no fallback). Slow-downs: the newly built horn torus split, 44.5G for two splits, about 60x the quadric ring torus; the pin was not measured. Solidcore bugs: none.
+
+
+## brepmake8 port slice 2 as built (12-05): curved faces slid (sweep_selected)
+
+- What: `sweep_selected` refused every face not planar (`SweepSolidUnsupported::Surface`).
+  A face on a cylinder, a cone or a sphere now slides where the slide carries it across
+  itself one way: the piece is the face, its slid copy and its edges' slid surfaces
+  (`slid_surface`: planes, cylinders along a circle's axis, the exact NURBS extrusion
+  where proved), joined along the vertices' paths. A seam adds no wall (its sweep lies
+  inside the piece). `turn_piece` became `moved_piece`, one builder for both motions.
+- Proof (`slid_across`): `Surface::normal_angle_over` bounds the angle between the slide
+  and the face's normal over the face's own pieces; `|v| cos` of both ends must clear the
+  resolution on one side. On a quadric a line meets the surface at the roots of a
+  quadratic, where `grad f . v` has opposite signs, so a line along `v` meets the face once
+  while `v . n` keeps its sign: the sweep map is one to one and regular. A torus (a line
+  meets it four times), a NURBS or procedural face stays `Surface`; a face with a pole or
+  not proved one way is the new `SweepSolidUnsupported::CurvedSlide`.
+- Fix in scx-surface: `normal_angle_over` on a cylinder or a cone read the normal box over
+  the whole piece, which mixes the normal's lengths along `v` (a cone's radius): a frustum
+  wall whose normal makes a constant 1.107 rad with z was bounded to `[0.56, 1.65]`. The
+  box is now read on an end's iso line (the direction is constant along `v`; a cone's
+  domain stops at its apex, where the other end is used): the bound is tight. scx-surface
+  and scx-bodyq tests unchanged and passing.
+- Pin route: the pin's `non_manifold_sweep` sweeps the face with its topology sweep, with no
+  check that the slide crosses it one way (its planar-face refusal is #21673's). Its
+  frustum wall slid 5 up: 7 faces, 8 edges, volume `3010.6929...`; scx gives the same
+  volume and edges with 6 faces: the pin also keeps its seam's slid plane, a face inside
+  the piece with the piece on both sides, which scx does not build.
+- Ledger: `non_manifold_sweep` and `non_manifold_sweep_with` stay partial (curved faces under
+  a turn, poles, faces not crossed one way); notes extended.
+- Tests: scx-make `sweep_selected::a_cone_wall_slid_up_its_axis_fills_the_sweep_beside_it`
+  (valid, 6 faces, 8 edges, 2 solids, volume to 1e-8 against the closed form) and
+  `a_curved_face_slid_not_one_way_is_named` (a cone wall slid across its axis and a
+  cylinder wall slid along it: `CurvedSlide`; a torus: `Surface`). Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, op less skip): the frustum wall slid 5
+  up, pin 343.0M, scx 381.8M (1.11x; refused before). The one-way proof reads the face's
+  trim per piece; it runs once (the check hands its sense to the build).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's inner
+  seam face is noted above as a difference, not filed).
+
+## brepmake8: faces straddling the turn and whole turns, truth (12-05)
+
+- Asked: the pin's `non_manifold_rotational_sweep` builds a planar face turned about an
+  axis off its plane where the turn carries part of it across the plane one way and part
+  the other, and a whole turn, with no check; scx refuses both (`OffMeridian`). Is the
+  pin's result valid?
+- Probe (the pin at the pin commit, a 10-cube, the face turned about x): through
+  `(0, 5, -3)` by -1 rad, and through `(0, -1, -3)` by a whole turn; the truth is the
+  area each face's section sweeps in the yz plane (a dense grid over the rotated segment,
+  closed form per radius) times 10. Without the pin's merge (the API's `do_merge` false):
+  - straddling the turn (the cube's z faces): one refused (`MergeOfTwoSweptEntities`),
+    one built with loop-orientation failures in the pin's own check and volume
+    `-3e-13` (truth: union `1125` or `1170`).
+  - whole turns: every face builds 10 faces, 16 edges, volume `0.0` (truth: the ring
+    `3770` to `5025` plus the cube, less their overlap): the ring passes through the cube
+    with no merge, so two cells overlap; one also fails the pin's check (a bad sector).
+  - with `do_merge` true the pin refuses the straddling faces (`RelateConflict`,
+    `NotOneFoot`) or reports the cube's volume alone (1000) for every face, including the
+    leaning case slice 1 builds (truth 1702.48): its volume does not read a merged body.
+- Verdict: the pin's results there are not valid bodies (overlapping cells, failed checks,
+  wrong volumes); scx keeps refusing by name. The valid solids are known: a whole turn is
+  the full revolve of the face's meridian image `(a . (p - o), |p - o| off the axis)`, and a
+  straddling face's sweep is bounded also by the envelope where the turn runs along the
+  face (a cylinder about the axis through the foot line, for a plane parallel to it).
+  Building them goes past the pin; it is left for a row.
 ## boolean-finish5 slice 2 as built (12-05): the pin's #18065 circle band tests
 
 - The pin's three `curve_class::p3` tests of `curve_runs_along` over the half-torus seam's circles (a boss's top circle of radius 0.07 about `(2.33002, 0, 0)` overhanging a closed circular edge of radius 2.4 by the band 2e-5) are ported in `crates/scx-curve/tests/circle_band.rs` against `Curve::proved_along`. That is the paired path `scx_boolean::faceface::runs_along` takes for these circles: their centres are 2.33 apart, so the closed form `circles_run_along` (two circles near each other) is not the route, and a test against it would test nothing of #18065.

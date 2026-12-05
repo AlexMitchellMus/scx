@@ -155,7 +155,21 @@ impl Surface {
     /// The narrowest cone proved to hold the normal of every point over `r`: `(axis, half
     /// angle)`, the half angle below a quarter turn with its rounding (module docs).
     fn piece_cone(&self, r: Extent2d) -> Option<(Vec3, f64)> {
-        let boxed = self.normal_over(r).and_then(box_cone);
+        let boxed = match self {
+            // The direction of a cylinder's or a cone's normal does not change along `v` (a
+            // cone's domain stops at its apex, where it vanishes), so the box on either end's
+            // iso line holds every normal of the piece; the box over the whole piece mixes the
+            // normal's lengths along `v` (a cone's radius) and widens its cone for nothing.
+            Self::Cylinder(_) | Self::Cone(_) => {
+                let (lo, hi) = (r.min(), r.max());
+                [lo.y, hi.y]
+                    .into_iter()
+                    .filter_map(|v| Extent2d::from_bounds(lo.x, v, hi.x, v))
+                    .filter_map(|q| self.normal_over(q).and_then(box_cone))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            }
+            _ => self.normal_over(r).and_then(box_cone),
+        };
         let radial = match self {
             Self::Sphere(s) => {
                 let b = self.box_over(r)?;
