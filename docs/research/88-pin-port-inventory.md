@@ -35917,3 +35917,14 @@ Row `PF1169`, the pin's #17605 chamfer test (`issue_418_fillet_edge_on_tangent_s
 - **Tests** (`scx-blend/tests/nx1_side_edges.rs`). Ported: `a_slot_edge_chamfer_beside_a_notch_chamfer_on_the_round_end` (the pin's test, closed form to 1e-6 relative as the round's twin). New: `a_slot_edge_chamfer_alone_ends_flush_with_the_slot_walls` (sizes 1 and 2, both bodies, to 1e-9). Removed on purpose: `a_slot_edge_chamfer_beside_a_notch_chamfer_is_refused_today`, which held the refusal this row removes.
 - **Corpora.** fillets, blend_replay, defeature, cadir, offset_replay and booleans re-blessed: no row moved (no corpus call has a chamfer End refused this way).
 - sampled: none. solidcore bugs: none.
+
+## ops-blend2 port slice 2 as built (2026-12-05, area-ops-blend2-2): chain_alone, overflow_first and blend_on_body mapped
+
+Ledger only. The queue asked for each of the three pin rows: port the pin's other arms where a pin test or difftest case has the pin building and scx refusing; with none, map the row. None was found:
+
+- **The count files.** `fillets_count.txt` and `blend_replay_count.txt` hold no row with `pin=built` that scx does not build.
+- **`chain_alone`** (the concave chain asked on its own, #10876, #19476, #19505). Its pin tests are the fin tops on a tube (`tangent_rollover`'s #19476/#19505 rows, built at truth in scx by `rollover::concave`) and the stair and ledge second pass (fillets 10876 built at truth; scx-blend `pin_move_pm1_8c` `a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round`, `a_ledge_twin_of_four_edges_rolls_over_in_one_call`, `ledge.rs`, `over_ledge.rs`, by `rollover::cusp::roll`). The pin's `chain_off_seams`/`seams_back` are already replaced (scx reads the chain across the seam). No pin test or case has a cliff other than a plane with a cylinder, so no other arm is built. Row: `replaced` -> `scx_blend::rollover::cusp::roll`.
+- **`overflow_first`** (the rounds that overflow go first, the rest meet them in a second pass). Its pin tests (`blend_overflow_first.rs`: the plate's and the notched block's second rounds meeting the first) are the fillets corpus 5158 (two rows) and 1080 r7/r8, all built at truth by scx's one insert, which plans the overflowing rounds with the rest so they meet as one blend. Where its plan does not settle, scx refuses (`InsertError::Overflow`); no two-pass retry is built without a case. Row: `replaced` -> `scx_blend::overflow::plan_overflow`.
+- **`blend_on_body`**: every route is now mapped. Row: `replaced` -> `scx_blend::insert::blend_with`.
+
+**Tests.** None added or removed (ledger only; the cited tests and corpus rows already run). **Sampled.** None. **Solidcore bugs.** None.
