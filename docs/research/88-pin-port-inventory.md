@@ -27328,4 +27328,33 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 
 **Ledger.** `iso::isoparms`, `copies`, `Crossing::nodes`, `Triangles::line`, `to_pole` ported.
 
+
+## blend-setback port slice 2 as built (12-05): setbacks, sections and springs beside curved faces
+
+**Scope.** The coordinator's ruling on #2343, second step: the corner's least setbacks on curved faces (the pin's `corner_quadrics`, `curved_least`), the springs on a cylinder, cone or sphere (`spring.rs` `spring_curve`, `face_plane.rs` `FacePlane`), and the hole wired into the one G1 fill, `n_sided_tangent`. The blend pass does not build these fills yet: it waits for the certificates (slice 3).
+
+**Built** (`scx-blend`):
+- `corner/curved.rs` (new). A three-round corner where a face is a cylinder, cone or sphere, every face a quadric about the vertex, the corner a `Meet` with a bend. Each face's signed distance (plane `(x - o) . n`; round `sign(rho - (r + k h)) / hypot(1, k)`; sphere `|x - o| - r`), outward by the shell. The least setback of each round is the pin's `curved_least`: the ball of the round's radius tangent to the round's two faces and touching the third, by Newton (at most 60 steps, to 1e-13 of the corner's size), its distance along the edge (`along_edge`: Newton, then the midpoint of the edge's length bracket). The default setback is the pin's `max(1.5 r, least + r / 4)`, held to the room less `r / 4`. The room is measured along the edge (arc length, not chord), less the far end's claim and the planar setbacks' margin (`ROOM_MARGIN` of the edge's tolerances). An asked setback below the least is `TooShort`, above the room `TooLong`. Each round's ball at its setback is found in the plane square to the edge there, with its feet and the rails' tangents `(I + s r H_k) g` at them. Where the corner is not in these terms (a round's path does not run along its edge, crossings or centres are not found), `Ok(None)`: the planar setbacks answer as before, so no old error changes.
+- `setback/spring_on.rs` (new). The spring curve on a curved face from one rail's end to the next, exactly on the face and tangent to both rails, built in the face's rational parameter plane (cylinder and cone `(tan(theta / 2), h)`, sphere stereographic) and mapped up: degree 4 on a cylinder and a sphere, 6 on a cone. Refusals typed, `SpringWhy`: no frame, an end on the axis or at the sphere's far pole, ends a half turn apart, rails parallel or crossing behind an end in the parameter plane, a weight not positive.
+- `setback.rs`: `hole()` takes the curved corner first. Its sections are arcs of the balls (each with neighbour `Cylinder`), the springs on planes the parabola between the rails' tangents, on a curved face `SpringForm::Curved { face }`. `HoleError::Spring { face, why }`.
+- `fill.rs`: a curved spring's neighbour is `Neighbour::Cone` (cylinder, slope 0) or `Neighbour::Sphere`, so `setback_fill` builds the G1 patch. `corner_fill` (the blend pass) refuses a curved corner with `Hole(Setback(NotPlanar { face }))` until the certificates are ported.
+
+Call sites in other builders' files: `corner.rs` (`pub(crate) mod curved;` and the hook at the top of `setbacks()`), `corner/quadric_ball.rs` (`pub(super)` on `Quadric`, `of`, `turned`, `normal`), `lib.rs` (exports `CurvedFace`, `SpringWhy`).
+
+**scx-make** (dd0e70afd, the three `defect()` sites slice 1 left): a side reaching a cone's apex is refused `PatchUnsupported::ConeApex(side)` (test `a_side_at_a_cones_apex_is_refused`); `cross_curvature` is only reached after `n_sided_curvature` refuses a curved neighbour (comment); a Bernstein operation cannot fail under `MAX_SIDE_DEGREE` (comment); a cone's or sphere's normal is nonzero off its apex (comment).
+
+**Tests** (`scx-blend` `curved_setback.rs`, the pin's `issue_2343_curved_setback.rs` D prism, against closed forms; `setback/spring_on/tests.rs`):
+- `d_prism_setbacks_are_one_and_a_half_radii_with_their_feet` (3, 3.75, 4.5, feet in closed form, the prism moved 1e3, -4e3 and 1e4 away);
+- `d_prism_room_is_measured_along_the_edges` (30 on the arc taken, 40 refused at the arc less the margin, the chord and the upright's rooms, 0.5 under the least);
+- `d_prism_hole_has_its_spring_on_the_cylinder` (on it to 1e-12, its end tangents to 1e-10 rad);
+- `d_prism_fill_is_g1_beside_the_cylinder`;
+- `d_prism_blend_pass_keeps_its_answer` (unequal rounds at a ball corner, BL14g, before any setback);
+- `spring_curves_lie_on_a_cylinder_a_cone_and_a_sphere`, `springs_with_no_corner_region_are_refused`.
+
+No test removed. The pin's D pocket, knife edge, sphere and cone frustum cases come with the certificates.
+
+**Ledger.** `spring::spring_curve`, `face_plane::FacePlane::new` and `to_plane` ported to `scx_blend::setback::spring_on`; `FacePlane::partials`, `net` and `point` replaced by `scx_make::patch::n_sided_tangent` (the tangent field; module docs). They were marked ported to the planar `setback::spring`, which does not take curved faces.
+
+**Cost.** At an all-planar corner: one pass over the blended edges' faces and a surface match each, then the planar route bit for bit. At a curved corner: the Newton solves (at most 60 steps each, three rounds) and three length brackets.
+
 **Sampled.** None. **Solidcore bugs.** None.

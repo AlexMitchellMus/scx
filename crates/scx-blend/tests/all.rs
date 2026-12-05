@@ -29,6 +29,7 @@ mod cone_chamfer;
 mod consumed;
 mod corner;
 mod crowded_ball;
+mod curved_setback;
 mod ellipse_rim;
 mod end;
 mod end_rail_rollover;

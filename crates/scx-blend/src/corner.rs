@@ -55,6 +55,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub(crate) mod curved;
 mod quadric_ball;
 mod support_ball;
 mod swept;
@@ -2963,6 +2964,10 @@ pub fn setbacks(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> Result<Vec<EdgeSetback>, SetbackError> {
+    // beside a curved face (#2343): its own setbacks, where the corner is in its terms
+    if let Some(c) = curved::curved_setbacks(body, plan, asks, corner, opts)? {
+        return Ok(c.ends.into_iter().map(|e| e.set).collect());
+    }
     let v = corner.vertex();
     let blended = corner.blended();
     let at = body
