@@ -27912,6 +27912,30 @@ isolated case.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-corners port slice 7 as built (2026-12-05)
+
+tangency-solidcore#2358 (the boss tilted 20 degrees, its root rounded just under the bound
+r* = 0.262524174) at r = 0.2625: refused `Corner { End(RunsOut) }` before, now built, 11
+faces, -0.635617760 removed against the pin's -0.635617720 (within 1e-7, as at 0.25). The
+wall's rail crosses the cap's rim at a shallow angle; it stays within the trace's tolerance
+and the rim's accuracy (5e-6 + 1e-5) of the rim over most of the overhang, dipping 1.7e-5
+under it at the middle. The trace proves the exit by the rim's curve on the wall, there;
+the exact crossing with the cap's plane is about 0.015 back along the spine. The leave's
+window (the bracket widened six doublings of its own width, 7e-7) never reached it and
+read no crossing. `scx_blend::leave::Leaver::shallow` now sizes the first widening from the
+geometry before the search: for a surface across whose value has one proved sign at both
+ends of the bracket, the rail's foot nearer it inside, and within the tolerance and the
+edge's accuracy of it, the window reaches back the inside value over the rail's approach
+(read between the two stations). The crossing is then certified as any other (unique root
+by the interval Newton step, on the edge by its inversion). Nothing is loosened: the
+crossing is the exact one, and a rail that stays on one side within the band still reads
+none.
+
+Not built yet: 0.262514174 with the seam at 0 (`RibNeedsGeneral` on the cap; the pin's test
+does not ask it) and with the seam turned 170 (`PastFace`; the pin builds it, 10 faces).
+
+Tests: `mixed_end_overflow::tilt_20_below_the_bound_builds` now also asks 0.2625. Removed:
+none.
 ## brep port slice 25 as built (2026-12-05): a draft contracting a whole round wall is the body less its radial sweep (`contract_complete_cone`)
 
 In the pin, a draft that contracts a complete cylinder or cone wall of a solid's pin (`local_operation::contract_complete_cone`, with `complete_cylinder_boundary`, `rims_by_end`, `fixed_rim_plane`, `coaxial_slab` and `radial_sweep`) does not move the face. It cuts the sweep between the old and new walls out of the body by a Boolean. Before this slice, scx's `draft_faces` moved the wall by `replace_faces`. That gave the same body where nothing lay inside the annulus, but it refused a cavity there (`NoClosedForm`, the cone against an off-axis sphere). The pin cuts the cavity away (5110.32). By the coordinator's ruling for slice 25, the pin's route is built as it chooses it: by geometry, with no retry.
