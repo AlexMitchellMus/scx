@@ -32855,3 +32855,43 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
 - **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
 - **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
 - Sampled: none. Solidcore bugs: none.
+
+## io3 port slice 4 as built (12-05): PF1132 winding check, pin topology test ports
+
+**Scope.** Ruled 12-05: PF1132, option (a), assigned to io3, with scx-brep's jump check cleared for editing. The pin's `a_cylinder_face_that_winds_150_turns_is_read` was refused in scx. scx built the face on the cylinder itself, but the body check (`scx_brep::check::geometry::use_check`) sampled each use at `SEGMENTS + 1 = 9` points and called two consecutive samples `JUMP = 0.9` of a period apart a jump (`period_jump`). So any edge winding more than about 7.2 turns was refused, even on an exact pcurve.
+
+**Built.**
+- `use_check`: a flagged step of the regular samples is now decided on the curve (`followed`).
+  - The step is halved until each piece's ends are closer than `JUMP` of a period. Every new sample is held to the edge exactly as a regular sample is: in the domain, and lifting onto the edge's curve, or onto the vertex for a collapsed edge.
+  - A pcurve turning with its edge passes, however many turns it makes. A line halves exactly, so it takes `ceil(log2(step / (JUMP period)))` halvings, in closed form.
+  - A pcurve turning faster than its edge between the regular samples is still refused, now as `pcurve_off_edge` at the first sample that shows it.
+  - A piece whose ends still stand that far apart after 48 halvings is a jump: the curve moves most of a period in no parameter, as at a break at a full knot. So is a step needing more than 2^14 samples.
+  - Steps that are not flagged cost nothing extra.
+- `turns_past_check` keeps its sampled rule and its meaning for joins. A joined curve more than about seven turns long is left in its pieces, so thread crests stay a turn each. Its doc now says this is the join rule, not what the check can follow. `a_curve_of_eight_turns_is_past_what_the_check_follows` and the boolean callers' tests are unchanged.
+- `scx_brep::boundary::SPLITS` goes from 6 to 10: up to 1024 pieces per part for a part whose box is not finite. A chart-inverse pcurve is enclosed only in pieces of less than a turn, and the 150-turn helix needs about 128 per part. A part enclosed at once does no more work.
+- R3 stays: the build splits no edge.
+
+**Cost.** COST4
+
+**Tests.**
+- `scx-step/tests/tp_step.rs` (pin topology ports):
+  - `a_cylinder_face_that_winds_150_turns_is_read`: one face of the strip's area, 600 quarter turns of radius 8 times the 1 mm gap.
+  - `a_cylinder_face_that_winds_is_its_cylinder`: the pin's `a_cylinder_face_that_winds_is_written_as_its_cylinder`, read half. Four start angles; each is one face on the cylinder of the file's radius (within 16 ulps), with the area as written. scx holds the cylinder throughout, so the write half (form back to cylinder) has nothing to undo.
+  - `a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced`: the pin's test of that name. It also covers `a_point_a_hair_before_a_closed_curves_seam_projects_before_the_seam` through sheets whose edges cross the closing point from 0.5 mm and from 0.2 µm. New helpers: `square_on_a_closed_polygon`, `rising_quarters` (the pin's), `wound_strip`.
+  - `cancelling_step_import_interrupts_the_shell_volume_check`: a build whose stop is set fails `Cancelled`, and the same file builds whole once the stop is clear.
+  - `a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder`: `scx_bodyq::tight_body_box` reaches y = 19.719 at the flat, not 30. The pin holds the box to 1e-7. scx's boxes are grown by the document's resolution, so the test allows 1e-5 + 1e-7. This adds scx-bodyq as a dev-dependency of scx-step.
+  - `a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance`: the 10 x 20 x 30 cube under stated uncertainties of 1 to 20 mm builds whole with its volume. The pin reads it at a quarter of its shortest edge past 5 mm (`feature_tolerance`). scx builds at the document's resolution whatever the file states, so there is no finer read to choose.
+- `scx-brep/tests/finish.rs::each_broken_geometry_is_refused_with_its_cause`, changed:
+  - The case of a circle's pcurve at nine times its speed was refused as `period_jump`; it is now `pcurve_off_edge`. The halved step's first new sample lifts half a turn from the circle.
+  - This is a more exact cause for the same refusal, changed on purpose.
+- None removed.
+
+**Ledger.** Three rows corrected: `topology::{feature_tolerance, fine_read_holds, shortest_edge}` said ported to `skeleton::body`, which has no finer read. They are now replaced, by the build at the document's resolution.
+
+**Pin topology tests with no scx test or record** (23 of 145 after this slice):
+- Seams (step-asm's): the band, horn and ring torus cases.
+- SMLib form and pcurve-kernel cases: `pcurves_*_past_the_height_*`, `a_joints_points_*`, `*_without_the_pcurve_kernel`, `a_whole_spline_patch_*`, `every_boundary_of_a_whole_patch_*`, `vertices_shared_by_raised_boundary_edges_*`, `a_boundary_gap_is_covered_only_*`, `a_patch_that_does_not_qualify_*`, `an_edge_tolerance_raised_over_its_pcurve_gap_*`, `an_edge_gap_the_full_margin_would_refuse_*`. These test the pin's own pcurve and form machinery, which scx does not have.
+- `a_finer_read_holds_only_*` and `a_vertex_gap_*_read_finer`: they test `fine_read_holds` and the finer read's tolerances, which scx does not have (above).
+- `writing_a_cone_as_its_form_keeps_the_nurbs_surface`.
+
+sampled: none. solidcore bugs: none.

@@ -5187,3 +5187,120 @@ fn a_cylinder_face_that_winds_is_its_cylinder() {
         near(sheet_area(&s), 0.5 * 10.0 * PI / 2.0 * 3.0);
     }
 }
+
+/// The pin's `cancelling_step_import_interrupts_the_shell_volume_check`: a build whose stop
+/// is set is cancelled (the shell volume sign, the last step, polls it too), not finished on
+/// a guess, and the same file builds whole once the stop is clear.
+#[test]
+fn cancelling_step_import_interrupts_the_shell_volume_check() {
+    use scx_num::error::ErrorKind;
+    let ex = cube(BoxStyle::default());
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let e = build(&ex, &r.bodies[0], &mut cx)
+        .map(|b| counts(&b))
+        .expect_err("a set stop cancels the build");
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e} ({})", e.name());
+    assert_eq!(counts(&built(&ex)), [2, 2, 6, 12, 8]);
+}
+
+/// The pin's `a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder`: a disc of
+/// radius 30 from z = -5 to 20 with a flat at y = 19.719, its wall the part of the cylinder
+/// from the flat round through -y. Its tight box reaches y = 19.719 at the flat, not the
+/// cylinder's 30. The pin holds it to the file's 1e-7 mm; scx's box is grown by the
+/// document's resolution (1e-5 mm), so it is held to that plus the file's uncertainty.
+#[test]
+fn a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder() {
+    let (r, c, z) = (30.0_f64, 19.719, [-5.0, 20.0]);
+    let x = (r * r - c * c).sqrt();
+    let mut w = W::default();
+    // a: the flat's corner at +x, b: at -x; 0 bottom, 1 top.
+    let (a0, b0, a1, b1) = ([x, c, z[0]], [-x, c, z[0]], [x, c, z[1]], [-x, c, z[1]]);
+    let (va0, vb0, va1, vb1) = (w.vertex(a0), w.vertex(b0), w.vertex(a1), w.vertex(b1));
+    // The arcs run counterclockwise about +z from b to a, through -y.
+    let arc = |w: &mut W, (vb, va): (u64, u64), h: f64| {
+        let k = w.circle([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{vb},#{va},#{k},.T.)"))
+    };
+    let arc0 = arc(&mut w, (vb0, va0), z[0]);
+    let arc1 = arc(&mut w, (vb1, va1), z[1]);
+    let flat0 = w.line_edge((va0, a0), (vb0, b0), true);
+    let flat1 = w.line_edge((va1, a1), (vb1, b1), true);
+    let up_a = w.line_edge((va0, a0), (va1, a1), true);
+    let up_b = w.line_edge((vb0, b0), (vb1, b1), true);
+    // Each loop runs counterclockwise about its face's outward normal.
+    let uses = [w.oe(flat0, false), w.oe(arc0, false)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, 0.0, z[0]], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bound], plane, true);
+    let uses = [w.oe(arc1, true), w.oe(flat1, true)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, 0.0, z[1]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[bound], plane, true);
+    let uses = [
+        w.oe(flat0, true),
+        w.oe(up_b, true),
+        w.oe(flat1, false),
+        w.oe(up_a, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, c, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let flat = w.face(&[bound], plane, true);
+    let uses = [
+        w.oe(arc0, true),
+        w.oe(up_a, true),
+        w.oe(arc1, false),
+        w.oe(up_b, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(r)));
+    let wall = w.face(&[bound], cyl, true);
+    let shell = closed_shell(&mut w, &[bottom, top, flat, wall]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('disc',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let bx = scx_bodyq::tight_body_box(&b.body, &mut cx).unwrap();
+    let (lo, hi) = (bx.min(), bx.max());
+    let got = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z];
+    let want = [-r, -r, z[0], r, c, z[1]];
+    assert!(
+        got.iter()
+            .zip(want)
+            .all(|(g, w)| (g - w).abs() <= 1e-5 + 1e-7),
+        "{got:?} against {want:?}"
+    );
+}
+
+/// The pin's `a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance`:
+/// a 10 x 20 x 30 cube whose file states an uncertainty of 1, 5, 5.1, 7 and 20 mm. The pin reads
+/// it at a quarter of its shortest edge once the stated tolerance's balls would overlap (#3212);
+/// scx builds at the document's resolution whatever the file states, so the cube is whole, with
+/// its volume, at every one of them.
+#[test]
+fn a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance() {
+    for uncertainty in [1.0, 5.0, 5.0 * (1.0 + 1e-12), 5.1, 7.0, 20.0] {
+        let mut w = W::default();
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0, 20.0, 30.0],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+        let ex = w.file_in(&[solid], uncertainty, false);
+        let s = try_built(&ex).unwrap_or_else(|e| panic!("{uncertainty}: {e} ({})", e.name()));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{uncertainty}");
+        near(vol(&s), 6000.0);
+    }
+}
