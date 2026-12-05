@@ -282,6 +282,35 @@ fn point_contacts_are_built() {
     }
 }
 
+#[test]
+fn point_contacts_held_by_a_vertex_are_not_shells_touching() {
+    // PF1120: each touch is built on a vertex of a point loop in both faces, so the full
+    // check's shells-touching test passes over it (a contact within its reach and the
+    // allowance of a vertex the faces share is the vertex's).
+    use scx_check::{Finding, Scope, Undecided};
+    let doc = Document::default();
+    for c in point_contacts(doc) {
+        let body = result(&c.a, &c.b, c.pin, doc);
+        let mut scratch = Scratch::new();
+        let (stop, settings) = (Stop::new(), Settings::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+        assert!(
+            !f.list
+                .iter()
+                .any(|x| matches!(x, Finding::ShellsTouch { .. }))
+                && !f
+                    .undecided
+                    .iter()
+                    .any(|x| matches!(x, Undecided::ShellsTouch { .. })),
+            "{}: {:?} {:?}",
+            c.name,
+            f.list,
+            f.undecided
+        );
+    }
+}
+
 /// The unit cube and the cube sharing its edge x = y = 1.
 fn edge_pair(doc: Document) -> (Brep, Brep) {
     (

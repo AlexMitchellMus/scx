@@ -111,7 +111,7 @@ const KNOWN: [(&str, &str); 0] = [];
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
 const DIFFERS: [(&str, &str); 4] = [
-    ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
+    ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     (
         "every-pocket-floor-and-rim-edges-r2#3",
         "bug:mitred-round-turn",

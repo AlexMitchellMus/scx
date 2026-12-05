@@ -9,8 +9,11 @@
 use scx_algo::bernstein::{Bernstein2, Nonneg};
 use scx_num::vector3d::Vec3;
 
-use super::{DEPTH, SLACK, bends_one_way, implicit, off_side, zero_side};
+use super::{DEPTH, implicit, off_side};
 use crate::corner::quadric_ball::Quadric;
+
+/// The slack a form may fall below zero, relative to its scale (the pin's `1e-12`).
+const SLACK: f64 = 1.0e-12;
 
 const QX: [f64; 3] = [1.0, 1.0, 0.0];
 const QY: [f64; 3] = [0.0, 1.0, 1.0];
@@ -36,9 +39,6 @@ fn swept(rows: &[[f64; 3]]) -> [Bernstein2; 4] {
     };
     [comp(0), comp(1), comp(2), comp(3)]
 }
-
-/// A side of the unit square as a map from `[0, 1]`.
-type Side = fn(f64) -> (f64, f64);
 
 const ZERO: Vec3 = Vec3::new(0.0, 0.0, 0.0);
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
@@ -117,41 +117,5 @@ fn a_column_on_a_sphere_is_divided_off() {
             (inside, on),
             "b {b}, c {c}"
         );
-    }
-}
-
-/// A quarter of a convex cylinder (radius 5, z 0 to 4) bends away from the axis into it, and
-/// not away from the axis out of it.
-#[test]
-fn a_convex_quarter_cylinder_bends_one_way() {
-    let h = swept(&[[5.0, 0.0, 1.0], [5.0, 4.0, 1.0]]);
-    let into = Vec3::new(-1.0, -1.0, 0.0) * 0.5_f64.sqrt();
-    assert_eq!(bends_one_way(&h, into, [false; 4]), Some(true));
-    assert_eq!(bends_one_way(&h, into * -1.0, [false; 4]), Some(false));
-}
-
-/// [`zero_side`] zeroes the polynomial on the side asked and keeps the opposite side.
-#[test]
-fn zero_side_zeroes_that_side() {
-    let f = Bernstein2::new(2, 3, (1..=12).map(f64::from).collect()).unwrap();
-    let sides: [(usize, Side); 4] = [
-        (0, |t| (t, 0.0)),
-        (1, |t| (t, 1.0)),
-        (2, |t| (0.0, t)),
-        (3, |t| (1.0, t)),
-    ];
-    for (side, at) in sides {
-        let g = zero_side(&f, side).unwrap();
-        assert_eq!(g.degrees(), f.degrees());
-        for k in 0..=4 {
-            let (u, v) = at(f64::from(k) / 4.0);
-            assert_eq!(g.eval(u, v), 0.0, "side {side}");
-        }
-        // the opposite side is untouched
-        let (_, opposite) = sides[side ^ 1];
-        for k in 0..=4 {
-            let (u, v) = opposite(f64::from(k) / 4.0);
-            assert_eq!(g.eval(u, v), f.eval(u, v), "side {side}");
-        }
     }
 }

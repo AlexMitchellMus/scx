@@ -116,6 +116,24 @@
 //! finer is [`Why::Precision`]; a share of the budget spent, or [`PIECES`] pieces held, is
 //! [`Why::Exhausted`].
 //!
+//! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
+//! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
+//! point loop's vertex, a vertex of two regions (BO25). A pair of faces with no shell in common
+//! (neither side of one is a shell of the other) and no shared edge, which the crossing finds
+//! clean, is asked once more: every item the crossing scored, its contact curves (tangent
+//! curves, and a traced branch bound only to the surfaces) and its isolated points (tangent
+//! points, short crossings, touches) are scored by `t(p) = min(sd_a(p), sd_b(p), |p - v| - r_v)`
+//! over the vertices `v` the two faces share, `r_v` the vertex's reach (at least the zone)
+//! plus twice the allowance. A lower bound past `-allowed` is [`Finding::ShellsTouch`]: a point
+//! of the intersection within the allowance of both faces and held by no vertex, a void
+//! touching its solid's skin inside a face at a point or along a curve, or crossing it within
+//! coincidence. An upper bound within it is clean, a bracket that holds it is undecided
+//! ([`Undecided::ShellsTouch`]). The search is the crossing's, every score lifted by twice the
+//! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
+//! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
+//! not asked (a skin that touches itself inside its faces is left), nor are points the rim
+//! strips keep from the general intersector.
+//!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
 
@@ -123,7 +141,7 @@ use core::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -170,10 +188,15 @@ pub(crate) const WITHIN: f64 = 1.0 / 16.0;
 /// [`NEAR`], the width the verdict already leaves to [`Why::AtAllowance`].
 pub(crate) const RIM: f64 = NEAR;
 
-/// Every crossing of two faces of `body` (see the module doc). Never a false finding, and
-/// never an error but the stop.
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
-    run_pairs(body, &pairs(body), budget, stop)
+/// Every crossing of two faces of `body`, and with `touch` every pair of shells that touch
+/// (see the module doc). Never a false finding, and never an error but the stop.
+pub(crate) fn run(
+    body: &Brep,
+    touch: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    run_pairs(body, &pairs(body), touch, budget, stop)
 }
 
 /// The crossings of the given pairs of faces of `body`, each asked as [`run`] asks it (the
@@ -181,6 +204,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
 pub(crate) fn run_pairs(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
+    touch: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -197,7 +221,7 @@ pub(crate) fn run_pairs(
         };
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        pair(body, fa, fb, &mut sub, stop, &mut out)?;
+        pair(body, fa, fb, touch, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -284,11 +308,12 @@ const fn analytic(s: &Surface) -> bool {
     !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
 }
 
-/// The pair `(a, b)`, `a` the lower id.
+/// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 fn pair(
     body: &Brep,
     a: Face<'_>,
     b: Face<'_>,
+    touch: bool,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -422,6 +447,30 @@ fn pair(
                 })
                 .collect()
         });
+    // Faces of shells that share neither and meet on no edge: their contacts too (module doc,
+    // shells touching).
+    let touch = (touch && shared.is_empty() && apart_shells(a, b)).then(|| {
+        let mut t = Touch {
+            curves: Vec::new(),
+            points: Vec::new(),
+        };
+        if let Some(Intersection::Pieces { curves, points }) = &closed {
+            for c in curves.iter().filter(|c| c.contact != Contact::Transversal) {
+                t.curves.push((c.curve.clone(), c.near, c.span));
+            }
+            t.points.extend(points.iter().map(|p| (p.point, 0.0)));
+        }
+        if let Some(tr) = &traced {
+            for br in &tr.branches {
+                if let CurveBound::ToSurfaces(d) = br.certificate.curve {
+                    t.curves
+                        .push((Curve::Nurbs(br.curve.clone()), d, br.curve.domain()));
+                }
+            }
+            t.points.extend(tr.touches.iter().map(|p| (p.point, 0.0)));
+        }
+        t
+    });
     // A closed form's curve stands off only where it answers a near pair.
     let off = match &closed {
         Some(Intersection::Pieces { curves, .. }) => {
@@ -438,6 +487,8 @@ fn pair(
         width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
         allowed,
         settles: settles(allowed, claims.fold(off, f64::max)),
+        offset: 0.0,
+        kept: Vec::new(),
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
         .iter()
@@ -521,42 +572,104 @@ fn pair(
             return Ok(());
         }
     }
-    if items.is_empty() {
+    let crossed = if items.is_empty() {
+        Outcome::Clean
+    } else {
+        pair.verdict(&items, budget, stop)?
+    };
+    match crossed {
+        Outcome::Clean => {}
+        Outcome::Over { witness, depth } => {
+            out.list.push(Finding::FacesCross {
+                a: ia,
+                b: ib,
+                witness,
+                depth,
+                allowed: Length::from_mm(allowed),
+            });
+            return Ok(());
+        }
+        Outcome::Open { depth, why } => {
+            out.undecided.push(Undecided::FacesCross {
+                a: ia,
+                b: ib,
+                depth,
+                allowed: Length::from_mm(allowed),
+                why,
+            });
+            return Ok(());
+        }
+    }
+    let Some(touch) = touch else {
+        return Ok(());
+    };
+    if items.is_empty() && touch.curves.is_empty() && touch.points.is_empty() {
         return Ok(());
     }
-    // The short-cut in uv first; the search in space where it does not settle every item.
-    stop.check().map_err(|_| CheckError::Cancelled)?;
-    match pair.outside(&items, budget) {
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
-        Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
-        Err(Halt::Exhausted) => {
-            out.undecided.push(open(Why::Exhausted));
-            return Ok(());
-        }
-        Err(Halt::Enclosure) => {
-            out.undecided.push(open(Why::Enclosure));
-            return Ok(());
-        }
+    // The faces do not cross: whether their shells touch (module doc). Every item scored for
+    // the crossing, and the contacts besides.
+    for c in &touch.curves {
+        items.push(Item {
+            claim: claim_of(c.1),
+            ..Item::on(&c.0, c.2.min(), c.2.max())
+        });
     }
-    match pair.search(&items, allowed, budget, stop)? {
+    let pair = Pair {
+        offset: 2.0 * allowed,
+        kept: kept(body, a, b, allowed),
+        ..pair
+    };
+    let touched = pair.touch(&items, &touch.points, budget, stop)?;
+    let allowed = Length::from_mm(allowed);
+    match touched {
         Outcome::Clean => {}
-        Outcome::Over { witness, depth } => out.list.push(Finding::FacesCross {
+        Outcome::Over { witness, .. } => out.list.push(Finding::ShellsTouch {
             a: ia,
             b: ib,
             witness,
-            depth,
-            allowed: Length::from_mm(allowed),
+            allowed,
         }),
-        Outcome::Open { depth, why } => out.undecided.push(Undecided::FacesCross {
+        Outcome::Open { why, .. } => out.undecided.push(Undecided::ShellsTouch {
             a: ia,
             b: ib,
-            depth,
-            allowed: Length::from_mm(allowed),
+            allowed,
             why,
         }),
     }
     Ok(())
+}
+
+/// What a pair of faces of shells apart adds to the crossing (module doc, shells touching):
+/// its contact curves (each with the bound its points stand off by and its span), its
+/// isolated points (each with its claim).
+struct Touch {
+    curves: Vec<(Curve, Length, Extent1d)>,
+    points: Vec<(Point3, f64)>,
+}
+
+/// Whether no shell of face `a` (on either side) is one of face `b`'s.
+fn apart_shells(a: Face<'_>, b: Face<'_>) -> bool {
+    let of = |f: Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).id());
+    let sb = of(b);
+    of(a).iter().all(|s| !sb.contains(s))
+}
+
+/// The vertices faces `a` and `b` both use (a point loop's, or a vertex of two regions,
+/// BO25), each with its reach (at least the resolution's zone) plus twice `allowed`: a
+/// contact within its reach and the allowance of one is the vertex's (module doc).
+fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64)> {
+    let ends =
+        |f: Face<'_>| -> BTreeSet<VertexId> { f.uses().flat_map(|u| u.edge().ends()).collect() };
+    let zone = body.resolution().zone().mm();
+    let of_b = ends(b);
+    ends(a)
+        .intersection(&of_b)
+        .filter_map(|&v| body.vertex(v))
+        .map(|v| {
+            let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+            (v.point(), reach + 2.0 * allowed)
+        })
+        .collect()
 }
 
 /// What the points of a branch within `c` of the intersection may be off by in their scores:
@@ -1106,6 +1219,12 @@ struct Pair<'a> {
     allowed: f64,
     /// [`settles`] at the pair's largest claim.
     settles: f64,
+    /// What every score is lifted by: zero for the crossing, twice the allowance for the
+    /// touch (module doc), whose threshold `-allowed` is then the allowance.
+    offset: f64,
+    /// The shared vertices a touch's score is held below (with their radii, [`kept`]); none
+    /// for the crossing.
+    kept: Vec<(Point3, f64)>,
 }
 
 impl Pair<'_> {
@@ -1313,6 +1432,9 @@ impl Pair<'_> {
             }
         }
         let signed = match foot.side {
+            // No boundary edge (every edge a seam or collapsed): the face is its whole
+            // surface, and a foot on a seam is as deep as any.
+            _ if bounds.is_empty() => Ivl::new(lo, hi),
             Some(UvSide::Inside) => Ivl::new(lo, hi),
             Some(UvSide::Outside) => Ivl::new(-hi, -lo),
             Some(UvSide::Near) | None => Ivl::new(-hi, hi),
@@ -1334,15 +1456,15 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Ivl, f64, [Option<usize>; 2]), Halt> {
-        match target {
+        let (v, slack, near) = match target {
             Target::Both => {
                 let (sa, ga, na) = self.sd(0, p, budget, stop)?;
                 let (sb, gb, nb) = self.sd(1, p, budget, stop)?;
-                Ok((
+                (
                     Ivl::new(sa.lo.min(sb.lo), sa.hi.min(sb.hi)),
                     2.0 * ga.max(gb),
                     [na, nb],
-                ))
+                )
             }
             Target::Against(k) => {
                 let (s, g, n) = self.sd(k, p, budget, stop)?;
@@ -1350,9 +1472,37 @@ impl Pair<'_> {
                 if let Some(x) = near.get_mut(k) {
                     *x = n;
                 }
-                Ok((s, 2.0 * g, near))
+                (s, 2.0 * g, near)
             }
+        };
+        Ok((self.lifted(p, v), slack, near))
+    }
+
+    /// `v`, the score at `p`, held below `p`'s distance from each [`Self::kept`] vertex less
+    /// its radius (1-Lipschitz, as the score is) and lifted by [`Self::offset`]: as it is for
+    /// the crossing.
+    #[inline]
+    fn lifted(&self, p: Point3, v: Ivl) -> Ivl {
+        if self.kept.is_empty() && self.offset == 0.0 {
+            v
+        } else {
+            self.lifted_touch(p, v)
         }
+    }
+
+    /// [`Self::lifted`] for the touch, out of the crossing's way.
+    #[cold]
+    #[inline(never)]
+    fn lifted_touch(&self, p: Point3, v: Ivl) -> Ivl {
+        let (mut lo, mut hi) = (v.lo, v.hi);
+        for &(q, r) in &self.kept {
+            let d = (p - q).length();
+            // Rounded both ways by a few ulps of the distance.
+            let e = 8.0 * f64::EPSILON * (d + r);
+            lo = lo.min(d - r - e);
+            hi = hi.min(d - r + e);
+        }
+        Ivl::new(lo, hi) + Ivl::from(self.offset)
     }
 
     /// An upper bound on the score over the piece `[s0, s1]` of `curve`: no point of it
@@ -1440,7 +1590,7 @@ impl Pair<'_> {
         let lower = v.lo - it.claim;
         let mut upper = v.hi + box_far(p, &bx) + slack + it.claim;
         // Only a piece that would be cut asks the finer bound, and only below a finding.
-        if upper > self.allowed && lower <= self.allowed {
+        if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
             let beside = self.beside(it.curve, (s0, s1), near, it.claim, budget, stop)?;
             upper = upper.min(beside + it.claim);
         }
@@ -1454,6 +1604,82 @@ impl Pair<'_> {
                 s1,
             },
         ))
+    }
+
+    /// The crossing's verdict over `items`: the short-cut in uv first, the search in space
+    /// where it does not settle every item. A halt outside the search leaves the pair open,
+    /// `[0, inf)`.
+    fn verdict(
+        &self,
+        items: &[Item<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Outcome, CheckError> {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let open = |why| {
+            Ok(Outcome::Open {
+                depth: whole(),
+                why,
+            })
+        };
+        match self.outside(items, budget) {
+            Ok(true) => return Ok(Outcome::Clean),
+            Ok(false) => {}
+            Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
+            Err(Halt::Exhausted) => return open(Why::Exhausted),
+            Err(Halt::Enclosure) => return open(Why::Enclosure),
+        }
+        self.search(items, self.allowed, budget, stop)
+    }
+
+    /// Whether the shells touch (module doc): each of `points` scored alone (one unit each),
+    /// then the search over `items`, every score lifted by [`Self::offset`]. A point whose
+    /// bracket holds the threshold leaves the pair open when nothing else touches.
+    fn touch(
+        &self,
+        items: &[Item<'_>],
+        points: &[(Point3, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Outcome, CheckError> {
+        let open = |why| Outcome::Open {
+            depth: whole(),
+            why,
+        };
+        let mut held = None;
+        for &(p, claim) in points {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            if budget.charge(1).is_err() {
+                return Ok(open(Why::Exhausted));
+            }
+            let v = match self.score(p, Target::Both, budget, stop) {
+                Ok((v, _, _)) => v,
+                Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
+                Err(Halt::Exhausted) => return Ok(open(Why::Exhausted)),
+                Err(Halt::Enclosure) => {
+                    held.get_or_insert(Why::Enclosure);
+                    continue;
+                }
+            };
+            if v.lo - claim > self.allowed {
+                return Ok(Outcome::Over {
+                    witness: p,
+                    depth: whole(),
+                });
+            }
+            if v.hi + claim > self.allowed {
+                held.get_or_insert(Why::AtAllowance);
+            }
+        }
+        let searched = if items.is_empty() {
+            Outcome::Clean
+        } else {
+            self.search(items, self.allowed, budget, stop)?
+        };
+        Ok(match (searched, held) {
+            (Outcome::Clean, Some(why)) => open(why),
+            (o, _) => o,
+        })
     }
 
     /// The largest score over `items`, against `allowed` (see the module doc).
@@ -1650,6 +1876,8 @@ mod tests {
             width: NEAR * allowed * 0.25,
             allowed,
             settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
         };
         let near = |v: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
