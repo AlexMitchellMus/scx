@@ -31943,3 +31943,20 @@ sampled: none. solidcore bugs: none.
   No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None recorded.
+
+## blend-removal port slice 17 as built (12-05): reach tests on every measured closure, and the wr605 fixtures converted
+
+**Reach tests** (the test-gaps row "a cap rim given a reach ...", now covered). New scx-blend `tests/removal_reach.rs`. In each test a face is given a reach that is too short, and the refusal must name that face alone. The sufficient reach it reports must be within 1e-4 above a closed form. The retry with that reach builds the closed-form body, and so does the call with no reach.
+- `an_edge_round_s_planes_grow_its_radius_and_its_ends_to_the_corner`: a box's edge round r 3, the four-run collapse (the pin's single fillet removal). The top and the front need `r`. An end face needs `r (sqrt 2 - 1)`, the distance from the round's end arc to the new corner. Result 6000.
+- `a_ball_corner_s_rounds_grow_to_where_they_meet` (`corner`): the box with every edge rounded 3, one ball deleted. Each round meets the others at the point `r (1 - 1/sqrt 2)` from the three planes, so it needs `r / sqrt 2` from its arc on the ball. The result is the rounded box with that corner bare (the tricylinder's eighth).
+- `a_round_off_with_its_ends_grows_its_planes_and_the_corners_rounds` (`round_ends`): the foot round along x deleted with its two balls. The bottom and the round up the corner both need `r`. At each end the two rounds left cross. The material in the corner's cube is the integral of `r^2 - u^2` over `[0, r]`, so the corner's gap is `r^3 / 3`.
+- `a_rim_round_s_post_and_dome_grow_to_the_sharp_rim` (`ring` at turn 0, `ring_chain` at turn 1.5, both through `ring_grown`): the post r 4 under the cap of the ball r 5 about (0, 0, 3), the rim rounded 1. These are not a coaxial cylinder and cone pair. The round's centre is `(3, 3 + sqrt 7)` in the meridian. The post needs `3 - sqrt 7` and the dome needs `hypot(1/4, 5 sqrt 7 / 4 - 3)`. The volume is `96 pi + 52 pi / 3`.
+- scx-local `delete.rs` `a_boss_touching_the_rim_deleted_gives_the_block_back`: the top given reach 0 still builds the block (cap rim: any reach is enough).
+
+**Fixtures.** `smb_to_record` now also converts `Defeature/defillet.smb` (9 faces) and `Solids/nurb_fillet.smb` (20 faces) with the pin, into `crates/scx-difftest/tests/data/defeature-inputs/` (NOTICE updated). The four files already there came out byte-identical. `t_defeature_replay` gains the two `wr605_ring_fillet_fixtures.rs` cases (`fixture_cases`):
+- `defillet_ring_fillet_removal_leaves_cube_and_boss`: face 8, asked for `8 + pi/4` and one face fewer.
+- `nurb_fillet_ring_fillet_removal_takes_material_away`: face 18. The pin's assertion is one face fewer, one solid, and a volume strictly below the input's; there is no closed form. scx refuses it `PatchIntersectsFace` (the apart check after the build finds a neighbour's loop no longer bounding a region), so the row is `differs`, tagged **PF1129** (coordinator 12-05: an honest differs line with its PF row). Class tally of the two: 1 match-truth, 1 differs.
+
+**Ledger.** No rows move: these are tests and data.
+
+**Cost.** None: tests and data only. **Sampled.** None. **Solidcore bugs.** None.
