@@ -32704,6 +32704,7 @@ The planar half of the pin's asked-setback refusal in `make_setback_topology`
   - The 4c-4 test now matches the new variant. No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None recorded.
+
 ## offset-loops port slice 7 as built (2026-12-05): reach R6 vertices, certified corners of the kept net
 
 Fourth slice of the reach plan, after slices 5 and 6. Ruling (a) holds: the kept face is always a NURBS net.
@@ -32929,3 +32930,199 @@ too (BL14g, below). The pin builds both.
 
 **Sampled.** None: the contacts are closed form, the rails' feet are checked within the
 reach, and the net rib's pcurve is certified. **Solidcore bugs.** None.
+
+## offset-loops port slice 8 as built (2026-12-05): the draft's round carrier on the reach's axial form
+
+Follow-up from the offset-loops brief: fold `scx_local::draft`'s `Round` and `scx_ssi::general::axial::Axial` into one form.
+
+**Built.** The two read the same data from a cylinder or cone (origin, axis by its sense, radius, the half angle's tangent) but hold different contracts. `Axial` is the stored form, its axis's small defect from unit carried exactly (`norm_defect`), a sphere included; the local reach's net meetings and `quadric_pair` read it. `Round` is an enclosure for the draft's proofs (`apart`, `clear`, `apart_on`), which take the axis as a unit interval vector and the slope as an interval. So `Round` stays as the enclosure, and `Round::of(&Axial)` builds it: the axis made unit in intervals, and the slope widened by two units either way, as before. `Carrier::of` reads a cylinder or cone through `Implicit::of(..).axial()`. That is one reading of the surface, with the same numbers as before: the same origin, the axis times its sense, the radius, and `fmath::tan` of the half angle. Folding the two further, so the draft's proofs run on `Axial` directly, would change the draft's enclosures (the unit axis is assumed there) for no gain. It was not done.
+
+**Tests.** Added: `draft::tests::a_rounds_carrier_is_its_axial_form_enclosed`. It checks a reversed cone's axis, radius, slope widening and radius at a height, a cylinder's zero slope, and that a sphere has no carrier. The draft's wall tests (`scx-local` all `draft`, `scx-offset` pf885) pass unchanged. Removed: none.
+
+**Ledger.** No row changes: `quadric::apart_near`, `plane_apart_near` and `gradient_at` stay ported to `scx_local::draft`.
+
+**Cost.** case-cost, slice 7 tip 8c03ffb45 against 3e67cc2c7: 980 cases, 4838.4 to 4838.5 Ginstr (ratio 1.000), none over the threshold, no status changed (largest 1.003, boolean cases that do not reach the draft).
+
+**Sampled.** None. **Solidcore bugs.** None.
+## blend-feet port slice 35 as built (12-05)
+
+**What.** The pin's face pair for a weld bead (`bead_pair`, `blend/foot_blend/bead_end.rs`). Before this, scx read an edge's two faces and refused any edge with more than two as `NotTwoFaces`. Now `Joint` takes the pair: `along` (the first leg's face, as before) and a new `across` (the second's).
+
+- `bead::pair_uses` collects the edge's faces on the void's side; a face inside a solid is no side of a bead. Then:
+  - both named: those two, in that order;
+  - one or neither named: the edge's two such faces, the named one in its place, otherwise in fin order;
+  - a face named that is not one of them, or the same face named twice: `AlongNotOnEdge`;
+  - a seam, fewer than two faces, or more than two with the pair not named: `NotTwoFaces`.
+- The inside-corner test now reads both faces, as the pin's does: each must rise on the other's air side. Before, only the first face was read. For two faces of one solid the two readings agree. Two parts meeting at an edge can disagree, and there the one-sided test passed a pair round material. This applies to the planar path and the toes alike.
+- After that test, any other face of the edge whose direction lies strictly inside the pair's corner (each sine above the angle zero) is refused as the new `BeadRefusal::FaceInCorner { edge, face }`. This is the pin's "another face of the edge stands in the corner", in the pin's order. In the toes it is read at the joint's middle and only on a corner found inside there.
+- The planar path (`bead.rs`), the toes (`foot.rs` `of_edge`) and the multi-joint reading (`beads.rs`) all take the pair from `pair_uses`. The direction into a face is `foot::use_into`, `n × t` times the use's sense.
+- Kept from scx, unlike the pin:
+  - a face that uses the edge twice (a seam) stays `NotTwoFaces`;
+  - the faces of an inner cavity count as void-side. The pin reads only the infinite region.
+
+**Test bodies.** scx's stitch does not build edges of more than two fins yet (`StitchPending::Radial`), so the pin's stitched sheet T and three-ray sheets cannot be made. Instead, unions of blocks touching only along the z axis:
+- a square block and a block turned 30 degrees: four faces, going in at 30, 120, 180 and 270 degrees;
+- the same with a third block turned 285 degrees: six faces.
+
+A pin probe (ops `beads` with `faces`) checked both bodies.
+
+**Tests** (scx-weld `bead.rs`):
+- `beads_on_an_edge_of_four_faces_take_a_named_pair`:
+  - the two air corners (270/30, 120/180) build in either order. Each flat bead of legs 2 is `2 sin(angle) · length`, 51.961524227066, as in the pin;
+  - unequal legs (an obtuse toe, built by the toes) build;
+  - pairs round material (270/120, 180/30 both ways, 270/180, 30/120) are `NotInsideCorner`, as in the pin;
+  - no pair, or `along` alone, is `NotTwoFaces`.
+- `a_bead_whose_corner_holds_another_face_is_refused`:
+  - 270/30 holds the third block and is `FaceInCorner` both ways, naming one of its faces. The pin refuses it the same way;
+  - 270/285 builds as `2 sin 15° · length`, 15.529142706151, as in the pin.
+- `the_second_face_may_be_named_instead_of_the_first`: `across` alone gives the same bead as `along` alone. A face named twice, or off the edge, is refused.
+- 18 struct literals in the scx-weld tests gained `across: None`.
+- None removed.
+
+**Mapping.** `bead_pair` is now ported: `bead::pair_uses` + `bead::in_corner` + `bead::sheet_side` + `foot::sheet_sides`. **Sampled.** None. **Solidcore bugs.** None.
+
+**Thin.** No test reaches the toes' `FaceInCorner` branch, because the planar path refuses first. It needs a curved joint between more than two faces, which no scx builder makes yet. Sheet bodies of more than two faces also wait on the stitch's radial order.
+
+## blend-feet port slice 36 as built (12-05): ledger only
+
+`FootBlend::whole_segment` is now `ported`. It checks the sagitta's bound over the whole interval (`sagitta_within`), then builds one segment over it. scx does both on every curved run:
+- `Joint::check` runs first in `bead_along` and `bead_between`. Its curved branch is `Joint::sagitta_within` over the plan's spans; a whole run is the one span `[lo, hi]`.
+- `Joint::segment` then builds the run's pieces.
+
+The pin's single segment is the surface `section_face` returns. scx builds it as the run's nets (that row maps to `Joint::build`). The tests that cover it are `rod_bead_sagitta_past_its_bound_names_the_fit` (a whole curved run) and `a_sagitta_too_high_for_the_span_names_the_fit` (a span), both in scx-weld `bead.rs`. No code change. **Sampled.** None. **Solidcore bugs.** None.
+## brepmake port slice 4 as built (12-05): PF1135, exact pcurves on a procedural revolution
+
+`edge_sweep_higher` (slice 5) turns a skew line or another curve to its exact procedural `Revolution`. Writing that face's loops needs exact pcurves for its generator and its rims, and `pcurve_standing` had none for a line or a circle on a procedural surface: the exact writer said `NeedsFit`, and the fitter refuses procedural faces.
+
+**Choice.** The handoff gave two options: (a) closed forms in `scx_surface::pcurve` for curves on a procedural revolution, or (b) building the revolved sheet's rims as NURBS arcs in the turn parameter, so the net's `iso_line` applies. (a) is taken:
+- Exact and in one implementation. A rim is the `parallel` that cylinders, cones, spheres and tori already use: an `AngleLine2` whose arc map is the turn parameter (`Arcs::turn(1)`, the revolution's `u`). It covers any part of the turn in one pcurve, so no quarter-arc pieces and no Möbius-mapped arc are needed. (b) would need per-quarter NURBS rim edges and would differ from the analytic neighbours, which share their vertices as circles.
+- Every caller gets it. It sits in `pcurve_standing`, so `Draft::exact_loops` (scx-brep), scx-step's imported surfaces of revolution, the offset's revolved surfaces and any later maker all see the same answer. (b) would help only the maker that wrote NURBS rims.
+- It changes nothing that built before. The arm runs only for a line or a circle on a procedural revolution, which had no closed form until now, and the lifting check decides as for every closed form.
+
+**Built** (`crates/scx-surface/src/pcurve.rs`):
+- `on_revolution`: for a circle about the axis, the generator parameters it may sit at (`rim_params`). These are the range's ends (a revolved sheet's rims) and, for a line generator, the exact roots (the height's root for a generator steeper than it is wide, else the radius's two roots). Each candidate is taken where the generator's point has the circle's height and radius within the tolerance. Then `parallel` runs with axes whose `x` is that point's radial direction (where `u` is 0: a skew generator's points start at different azimuths).
+- `turned_generator`: a line on a revolution of a line is the generator turned by one angle. The angle is the azimuth from the generator direction's radial part to the line's (two candidates, half a turn apart), or, for a steep generator, from the generator's point to the line's at one height. The line, turned back by the turn's own cosine and sine, gives `v0` and the rate. The candidate nearest the generator is kept, and the lifting check decides.
+- A conic's or NURBS generator's rims inside its range have no closed root here. They stay `NoClosedForm` as before; the revolved sheets `sweep_selected` makes have rims only at the range's ends.
+
+**Mapping.** None: PF1135 is scx's own row (no pin function; the pin writes degree-1 spline pcurves in a radian uv).
+
+**Tests** (unit, `pcurve::tests`):
+- `a_rim_of_a_revolution_is_an_angle_line_over_any_part_of_the_turn`: a skew line about a tilted axis; rims at both range ends and one inside, both senses, three start angles, intervals across the seam and past a turn;
+- `a_turned_generator_line_of_a_revolution_is_a_line_at_fixed_u`: four `u` values, either direction, three parameter speeds;
+- `a_steep_generator_turned_reads_its_angle_from_the_height`: a steep generator and one square to the axis (a flat ring), lines and rims;
+- `an_ellipse_generators_rims_are_angle_lines_at_its_ends`;
+- `curves_off_a_revolution_have_no_closed_form`: a circle off the surface, and a chord across two `u` values.
+Each checks the lift to 1e-12 of the size at 101 parameters.
+## io3 port slice 4 as built (12-05): PF1132 winding check, pin topology test ports
+
+**Scope.** Ruled 12-05: PF1132, option (a), assigned to io3, with scx-brep's jump check cleared for editing. The pin's `a_cylinder_face_that_winds_150_turns_is_read` was refused in scx. scx built the face on the cylinder itself, but the body check (`scx_brep::check::geometry::use_check`) sampled each use at `SEGMENTS + 1 = 9` points and called two consecutive samples `JUMP = 0.9` of a period apart a jump (`period_jump`). So any edge winding more than about 7.2 turns was refused, even on an exact pcurve.
+
+**Built.**
+- `use_check`: a flagged step of the regular samples is now decided on the curve (`followed`).
+  - The step is halved until each piece's ends are closer than `JUMP` of a period. Every new sample is held to the edge exactly as a regular sample is: in the domain, and lifting onto the edge's curve, or onto the vertex for a collapsed edge.
+  - A pcurve turning with its edge passes, however many turns it makes. A line halves exactly, so it takes `ceil(log2(step / (JUMP period)))` halvings, in closed form.
+  - A pcurve turning faster than its edge between the regular samples is still refused, now as `pcurve_off_edge` at the first sample that shows it.
+  - A piece whose ends still stand that far apart after 48 halvings is a jump: the curve moves most of a period in no parameter, as at a break at a full knot. So is a step needing more than 2^14 samples.
+  - Steps that are not flagged cost nothing extra.
+- `turns_past_check` keeps its sampled rule and its meaning for joins. A joined curve more than about seven turns long is left in its pieces, so thread crests stay a turn each. Its doc now says this is the join rule, not what the check can follow. `a_curve_of_eight_turns_is_past_what_the_check_follows` and the boolean callers' tests are unchanged.
+- `scx_brep::boundary::SPLITS` goes from 6 to 10: up to 1024 pieces per part for a part whose box is not finite. A chart-inverse pcurve is enclosed only in pieces of less than a turn, and the 150-turn helix needs about 128 per part. A part enclosed at once does no more work.
+- R3 stays: the build splits no edge.
+
+**Cost** (instructions:u, best of 3, one pinned P-core, release; main d91ddf73 against this slice, the brep change alone): assembly_extract x200 3.64168 G -> 3.64342 G (+0.05%), stepped_tapered_hole x40 1.05702 G -> 1.05731 G (+0.03%), tetra_disk x200 0.55830 G -> 0.55880 G (+0.09%), rod_doubled_edge x4 19.8167 G -> 19.8232 G (+0.03%). A first version allocated its halving stack on every step, which cost +0.3% to +0.6%; an unflagged step is now decided before anything is allocated. case-cost (fillets, blend_replay, booleans; 980 cases, main d91ddf73 against 00a53139): total 4844.0 G both sides, ratio 1.000, no case over threshold.
+
+**Tests.**
+- `scx-step/tests/tp_step.rs` (pin topology ports):
+  - `a_cylinder_face_that_winds_150_turns_is_read`: one face of the strip's area, 600 quarter turns of radius 8 times the 1 mm gap.
+  - `a_cylinder_face_that_winds_is_its_cylinder`: the pin's `a_cylinder_face_that_winds_is_written_as_its_cylinder`, read half. Four start angles; each is one face on the cylinder of the file's radius (within 16 ulps), with the area as written. scx holds the cylinder throughout, so the write half (form back to cylinder) has nothing to undo.
+  - `a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced`: the pin's test of that name. It also covers `a_point_a_hair_before_a_closed_curves_seam_projects_before_the_seam` through sheets whose edges cross the closing point from 0.5 mm and from 0.2 µm. New helpers: `square_on_a_closed_polygon`, `rising_quarters` (the pin's), `wound_strip`.
+  - `cancelling_step_import_interrupts_the_shell_volume_check`: a build whose stop is set fails `Cancelled`, and the same file builds whole once the stop is clear.
+  - `a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder`: `scx_bodyq::tight_body_box` reaches y = 19.719 at the flat, not 30. The pin holds the box to 1e-7. scx's boxes are grown by the document's resolution, so the test allows 1e-5 + 1e-7. This adds scx-bodyq as a dev-dependency of scx-step.
+  - `a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance`: the 10 x 20 x 30 cube under stated uncertainties of 1 to 20 mm builds whole with its volume. The pin reads it at a quarter of its shortest edge past 5 mm (`feature_tolerance`). scx builds at the document's resolution whatever the file states, so there is no finer read to choose.
+- `scx-brep/tests/finish.rs::each_broken_geometry_is_refused_with_its_cause`, changed:
+  - The case of a circle's pcurve at nine times its speed was refused as `period_jump`; it is now `pcurve_off_edge`. The halved step's first new sample lifts half a turn from the circle.
+  - This is a more exact cause for the same refusal, changed on purpose.
+- None removed.
+
+**Ledger.** Three rows corrected: `topology::{feature_tolerance, fine_read_holds, shortest_edge}` said ported to `skeleton::body`, which has no finer read. They are now replaced, by the build at the document's resolution.
+
+**Pin topology tests with no scx test or record** (23 of 145 after this slice):
+- Seams (step-asm's): the band, horn and ring torus cases.
+- SMLib form and pcurve-kernel cases: `pcurves_*_past_the_height_*`, `a_joints_points_*`, `*_without_the_pcurve_kernel`, `a_whole_spline_patch_*`, `every_boundary_of_a_whole_patch_*`, `vertices_shared_by_raised_boundary_edges_*`, `a_boundary_gap_is_covered_only_*`, `a_patch_that_does_not_qualify_*`, `an_edge_tolerance_raised_over_its_pcurve_gap_*`, `an_edge_gap_the_full_margin_would_refuse_*`. These test the pin's own pcurve and form machinery, which scx does not have.
+- `a_finer_read_holds_only_*` and `a_vertex_gap_*_read_finer`: they test `fine_read_holds` and the finer read's tolerances, which scx does not have (above).
+- `writing_a_cone_as_its_form_keeps_the_nurbs_surface`.
+
+sampled: none. solidcore bugs: none.
+
+## blend-setback port slice 4c-6 as built (12-05): a curved corner's round jets on any spine, and its feet on cones
+
+The pin's `round_jets`, ported in full.
+
+- **Any spine.** `fill::ball_jets` gives a round's jets at its end section, to order 2, for
+  any path of its ball. It replaces 4c-2b's closed forms, which covered only a line or a
+  circle that the faces are symmetric about. Those spines refused `SpineNotSymmetric`; that
+  refusal is gone.
+  - The section is the ball's arc between the faces' distance fields. Each face's distance
+    is constant along the path.
+  - The centre runs along `sigma g0 x g1`, using the distances' gradients `g`, Hessians and
+    third derivatives (`corner::curved::{gradient, hessian_times, hessian_turn}`).
+  - The feet, the arc's middle point and its weight are differentiated by the product and
+    quotient rules. They are then taken by the rails' mean arc length.
+  - It is exact and needs no sampling. The pin reads the round's NURBS here instead.
+  - On the line and circle spines the result is the old closed form: the earlier test,
+    renamed, still holds to 1e-12.
+- **The one refusal left.** `CurvedFillWhy::NoBallPath`: the faces' normals are parallel at
+  the centre, or the centre lies on an axis or a centre.
+- **Feet on cones.** `corner::curved` `end_at` now takes the feet, the path and the rails
+  from the gradient of the faces' distances. It used to take them from the implicit form's
+  normal.
+  - On a cone, off its surface, that normal is not the distance's gradient (the levels of
+    the implicit form are not its offsets). So the feet missed the cone by about
+    `r (1 - cos a)`, with `a ~ r k / (R sqrt(1 + k^2))`.
+  - The pin's `Face::distance` normal field was right. scx was wrong here and the pin was
+    not.
+  - The cause is scx's own bug, not the pin's (so it is recorded here, not in docs/12). It
+    came in with blend-setback slice 2's `end_at`, which took the implicit form's normal
+    to be the distance's gradient. On a cone the two agree only on the surface.
+  - Planes, cylinders and spheres are unchanged.
+- **Tests.**
+  - `corner::curved::tests::a_round_s_feet_on_a_cone_lie_on_it`: a plane over a cone
+    about z with radius `5 + z/2`, the round along their circle set back 1. The feet lie
+    on both faces to 1e-9. This test fails on main, where the cone foot misses by about
+    7e-4 (computed by hand for the old normal).
+  - The gradient, `H a` and its turn match central differences on every face kind.
+  - Beside a plane and a tilted cone, where the path is no line or circle, the ball's jets
+    are the arcs' derivatives along the path by a quadratic through neighbouring centres.
+    Toward the other way, the first derivatives turn and the second do not.
+  - The cylinder corner's jets still follow its rails.
+  - No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None. The cone feet were scx's own error.
+### blend-cliff port slice 3 as built (12-05): a ball as wide as a NURBS face by its curvature, and a sphere's point offset (pin #2652)
+
+**What the pin does.** `fillet_exact.rs` `ball_zone_open_at_an_end` reads two more collapsed offsets than scx did. (1) A sphere of the ball's radius on its concave side: the offset is the sphere's centre. (2) A B-spline face whose larger radius of curvature toward the ball is the ball's at all 17 stations along the edge (`edge_match`, `bending_toward_ball`). Its offset collapses onto its focal curve (`focal_offset`), and the round is the ball's piece where the ball's great circle lies on the face at 16 steps (`ball_on_face_along_arc`). A face that matches at some stations only is refused, naming its least radius there (`partial`, no past-an-end size).
+
+**What scx does now.**
+- `closed::still::read` reads a NURBS face that `recognize` does not prove a cylinder or torus by its curvature along the edge. The new module is `closed/still/focal.rs`.
+  - `focal::along` is the pin's `edge_match`, with `bending` and `focal_at`.
+  - Where every station matches, the face is read as the cylinder of the ball's radius about the focal line at the edge's middle. The still ball comes from `Blend::still`, as for any cylinder.
+  - `focal::still` then checks the ball's great circle between the edge's ends on the real face at the pin's 16 steps. The largest distance found, plus the face's radius gap, counts in the run's bound.
+  - `turned` builds the ball's piece unchanged.
+- `open_zone` returns `Open { face, fits, partial }`:
+  - partial: the least radius less the fit margin, with no past-an-end size (`closed::run`);
+  - a sphere of the ball's radius: its centre, ends judged by the plane square to the edge (`point`);
+  - a focal read: each end judged on the focal curve read again at the end's own foot (the pin's end test).
+- `Made` and `Run` carry `sampled: Some(Owed::FocalSampled)` for a run built on a focal read. This is one line in `trace.rs` (blend-exec4's file): `sampled: m.sampled`.
+
+**Differences from the pin.**
+- The pin's end test reads the other face's offset as a natural quadric (`other.distance`). scx takes the distance to the other face itself, from its foot, so a NURBS other face is judged too.
+- The focal read sits behind the existing `held_on` filter, as `recognize`'s read does, so a partial match is named only where the pole's face carries the chain on at both ends.
+
+**Tests** (`scx-blend` `tests/bspline_ball.rs`, a port of the pin's `issue_2652_ball_on_a_bspline_round.rs`). The scx part is the pin's 10 x 10 x 6 block with an R2 upright quarter round. The wall is made a NURBS image with knots inserted and one interior control point moved, so the edges are unchanged.
+- `the_round_over_a_nurbs_round_of_its_radius_is_the_ball_s_piece`: the wall is bulged 0.5 at z = -4, so the top span is the exact cylinder. The top outline is rounded 2, and the volume removed equals the exact block's within 1e-9. On main this refused with `Station Undecided`.
+- `a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_with_its_fit`: a control point just under the top edge, a sixteenth of a turn in, is pushed out 0.001 along its radius. The result is `OffsetCollapses`, naming just under 2. On main this refused with `Rail KnotLine`.
+- `a_ball_narrower_than_the_nurbs_round_rolls_as_on_the_cylinder`: R1.5 on the bulged wall gives the exact block's volume. It also passes on main.
+- Not ported: the twisted disc (#13774/#13773). Its side rounds' definitions are blend-exec's surface work, not this read.
+- Item `cut_fillet_at_open_end` (ledger only): it maps to `crease::end_cut`. The pin's split and deletion of the face is scx's region cut. A curved end face that must cap is refused, as the pin refuses it (`RollWhy::NotPlane`). The WR-706 section end is slice 2's `crease::section_cut`, so the row is now ported.
+- Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
+- Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
+- Solidcore bugs: none.

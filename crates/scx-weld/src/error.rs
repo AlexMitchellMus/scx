@@ -50,6 +50,14 @@ pub enum BeadRefusal {
         /// The face named.
         face: FaceId,
     },
+    /// Another face of the edge stands in the corner between the bead's two faces (the
+    /// pin's `bead_pair`).
+    FaceInCorner {
+        /// The edge.
+        edge: EdgeId,
+        /// The face in the corner.
+        face: FaceId,
+    },
     /// The edge is an outside or a tangent edge: a bead fills an inside corner only.
     NotInsideCorner {
         /// The edge.
@@ -358,6 +366,7 @@ impl BeadError {
                 BeadRefusal::NoEdge { .. } => "no_edge",
                 BeadRefusal::NotTwoFaces { .. } => "not_two_faces",
                 BeadRefusal::AlongNotOnEdge { .. } => "along_not_on_edge",
+                BeadRefusal::FaceInCorner { .. } => "face_in_corner",
                 BeadRefusal::NotInsideCorner { .. } => "not_inside_corner",
                 BeadRefusal::Size { .. } => "size",
                 BeadRefusal::BelowResolution { .. } => "below_resolution",
@@ -419,6 +428,10 @@ impl fmt::Display for BeadError {
                 BeadRefusal::AlongNotOnEdge { .. } => {
                     write!(f, "the along face is not one of the joint's two faces")
                 }
+                BeadRefusal::FaceInCorner { .. } => write!(
+                    f,
+                    "another face of the edge stands in the corner between the bead's two faces"
+                ),
                 BeadRefusal::NotInsideCorner { .. } => write!(
                     f,
                     "the edge is an outside or a tangent edge; a bead fills an inside corner"
