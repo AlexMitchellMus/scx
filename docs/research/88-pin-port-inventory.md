@@ -37743,6 +37743,13 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
 - retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
   slow-downs: none on paths that took no retry. A retry path copies the result's edge table
   once if it is shared, and a whole-body note collects the edge ids once.
+## ssi7 port slice 2 as built (12-05): PF1213 (part), a crossing piece at a shared vertex is capped by its distance from it
+
+- scx-check `cross.rs` (no pin twin: the pin's checker has no crossing verdict of this kind). Every boundary edge of a face that ends at a vertex passes within the vertex's reach (its accuracy, at least the resolution's zone), so no point lies further inside either face than its distance from a vertex both faces use plus that reach. The true crossing point lies within its curve's bound `c` (a third of the item's claim `3 c`) of the piece's box. `Pair::piece` now caps a piece's upper bound at `box_far(V) + reach + c` for each such vertex (crossing pass only; the touch pass keeps `kept`). `corners` is split out of `kept`.
+- Not enough for offset #23017 (of5): its 7 smooth-corner pairs have traced branches with `c` from 3e-5 to 4.3e-4 against an allowance of 1e-5, so the cap stays above the allowance. The ruling (b), proving the faces meet only at V inside a ball sized from a curvature bound, is the next step (handoff).
+- Test: `cross::tests::a_piece_at_a_shared_corner_is_bounded_by_its_distance_from_it` (a cylinder's side and cap at the seam vertex, a line into it with `c` ten allowances: capped within its length, the reach and `c`; without the corner, held at `3 c` or more). No test removed.
+- Cost: one `box_far` per shared vertex per piece in the crossing search; not measured (case-cost not run: scx-check is not on a corpus case's path).
+- retries: none. slow-downs: none expected. sampled: none. solidcore bugs: none.
 
 
 ## offset-exec3 (second run) port slice 1 as built (12-05): apex caps on the drop and thin shell routes
