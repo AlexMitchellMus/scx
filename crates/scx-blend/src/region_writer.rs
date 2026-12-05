@@ -11,9 +11,10 @@
 //!
 //! The caller need not orient anything: each loop is turned to run counter-clockwise in its
 //! surface's uv (the face's front on the side of the normal), read from the signed area of
-//! its pcurves, and each face's front is the outside where its normal points away from a
-//! point the caller gives inside the solid. The draft's finish checks the rest (every edge
-//! used twice, in opposite turns, every pcurve on its surface and at its vertices).
+//! its pcurves, and each face's front is the outside where its normal, at the loop's centroid
+//! in uv, points away from a point the caller gives inside the solid. The draft's finish
+//! checks the rest (every edge used twice, in opposite turns, every pcurve on its surface and
+//! at its vertices).
 
 use std::sync::Arc;
 
@@ -146,10 +147,11 @@ pub(crate) fn closed_region(
             uses.push((id, over, u.sense, pcurve, u.bound));
         }
         let turn = RegionError::Turn { face: i };
-        let uses = counter_clockwise(uses).ok_or_else(|| turn.clone())?;
-        // the front is the outside where the surface's normal points away from `inside`
-        let (_, over, _, first, _) = uses.first().ok_or_else(|| turn.clone())?;
-        let at = first.point(over.mid());
+        let (uses, at) = counter_clockwise(uses).ok_or_else(|| turn.clone())?;
+        // the front is the outside where the surface's normal points away from `inside`, read
+        // at the loop's middle in uv: on its boundary a face may touch its neighbour
+        // tangentially (a round meets its support along the rail), where the side of `inside`
+        // says nothing
         let n = Vec3::from(f.surface.normal(at, ABOVE).ok_or(turn)?);
         let sides = if n.dot(inside - f.surface.point(at)) < 0.0 {
             [outside, solid]
@@ -177,9 +179,10 @@ pub(crate) fn closed_region(
 }
 
 /// The loop `uses` turned to run counter-clockwise in uv: the signed area of the polygon
-/// through its pcurves' samples, the loop reversed where it is negative. `None` where the
-/// area is zero or not finite.
-fn counter_clockwise(uses: Vec<Placed>) -> Option<Vec<Placed>> {
+/// through its pcurves' samples, the loop reversed where it is negative; and the polygon's
+/// centroid, inside a loop of four or fewer sides that does not fold. `None` where the area
+/// is zero or not finite.
+fn counter_clockwise(uses: Vec<Placed>) -> Option<(Vec<Placed>, Point2)> {
     let mut ring: Vec<Point2> = Vec::with_capacity(uses.len() * TURN_SAMPLES);
     for (_, o, sense, curve, _) in &uses {
         for i in 0..TURN_SAMPLES {
@@ -188,23 +191,28 @@ fn counter_clockwise(uses: Vec<Placed>) -> Option<Vec<Placed>> {
             ring.push(curve.point(o.min() + (o.max() - o.min()) * s));
         }
     }
-    let area: f64 = ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(u, w)| u.x * w.y - w.x * u.y)
-        .sum();
+    // twice the signed area, and the first moments times six
+    let (mut area, mut mx, mut my) = (0.0, 0.0, 0.0);
+    for (u, w) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let c = u.x * w.y - w.x * u.y;
+        area += c;
+        mx += (u.x + w.x) * c;
+        my += (u.y + w.y) * c;
+    }
     if !area.is_finite() || area == 0.0 {
         return None;
     }
+    let centroid = Point2::new(mx / (3.0 * area), my / (3.0 * area));
     if area > 0.0 {
-        return Some(uses);
+        return Some((uses, centroid));
     }
-    Some(
+    Some((
         uses.into_iter()
             .rev()
             .map(|(e, o, s, c, b)| (e, o, s.reversed(), c, b))
             .collect(),
-    )
+        centroid,
+    ))
 }
 
 #[cfg(test)]
