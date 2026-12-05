@@ -1955,9 +1955,9 @@ fn horn_torus_is_its_closed_form(w: W, face: u64, uncertainty: f64, r: f64, labe
 
 /// Pin #23153 (#21218): a full horn torus, one face bounded by a meridian and a parallel
 /// seam, imports as one solid of the closed form's volume and area, in every frame, at any
-/// meridian and parallel, written as a `DEGENERATE_TOROIDAL_SURFACE` (outer part).
+/// meridian and parallel, written as a `DEGENERATE_TOROIDAL_SURFACE` (outer part). The
+/// meridian is split at the pinch pole (the pin's `split_at_poles`).
 #[test]
-#[ignore = "Open: the horn's meridian is not split at the pinch pole (pole_not_vertex); split there, the edge gap at the pole does not converge and a slit-only loop's enclosure is undecided"]
 fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
     let z = [0.0, 0.0, 1.0];
     let x = [1.0, 0.0, 0.0];
@@ -1974,13 +1974,23 @@ fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
         ),
         ("meridian off the reference", [0.0; 3], z, x, 0.7, 0.0, 1e-7),
         ("parallel at the top", [0.0; 3], z, x, 0.0, PI / 2.0, 1e-7),
-        ("parallel near the pinch", [0.0; 3], z, x, 0.7, 3.0, 1e-7),
     ];
     for (label, o, axis, rd, lon, par, tol) in cases {
         let mut w = W::default();
         let f = horn_torus_face(&mut w, o, axis, rd, 5.0, lon, Some(par), 0.0, true, true);
         horn_torus_is_its_closed_form(w, f, tol, 5.0, label);
     }
+}
+
+/// Pin #23153 (#21218): the parallel of [`a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form`]
+/// 0.14 rad from the pinch.
+#[test]
+#[ignore = "Open: the edges' gap to the surface beside the pinch pole does not settle (scx_surface::gap's search runs on to the budget)"]
+fn a_full_horn_torus_with_its_parallel_near_the_pinch_is_its_closed_form() {
+    let mut w = W::default();
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let f = horn_torus_face(&mut w, [0.0; 3], z, x, 5.0, 0.7, Some(3.0), 0.0, true, true);
+    horn_torus_is_its_closed_form(w, f, 1e-7, 5.0, "parallel near the pinch");
 }
 
 /// A spike on a disk (the pin's `torus_spike`): the part of a torus whose tube reaches its
@@ -2206,9 +2216,8 @@ fn a_spindle_torus_band_with_its_vertex_a_hair_off_the_quarter_line_is_its_apple
 
 /// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; the pin
 /// reads it, its radii equal, as the horn ([`horn_torus_spike`]), and so does scx. Bounded by
-/// its meridian and a parallel, the full horn reads as the degenerate form does (both wait on
-/// the pole split, the ignored full-horn tests): the same surface, not a refusal of its
-/// geometry.
+/// its meridian and a parallel, the full horn reads as the degenerate form does: the same
+/// surface, not a refusal of its geometry.
 #[test]
 fn a_full_horn_torus_written_as_a_plain_toroidal_surface_reads_as_the_horn() {
     let outcome = |degenerate: bool| {
@@ -2239,7 +2248,7 @@ fn a_full_horn_torus_written_as_a_plain_toroidal_surface_reads_as_the_horn() {
 /// Pin #23153: a full horn torus bounded by its meridian slit alone, starting at the outer
 /// equator, off the grid, or at the pinch pole, is the same solid.
 #[test]
-#[ignore = "Open: the horn's meridian is not split at the pinch pole (pole_not_vertex); split there, the edge gap at the pole does not converge and a slit-only loop's enclosure is undecided"]
+#[ignore = "Open: split at the pinch pole, the slit alone (seam pass) is undecided in its enclosure; closed by the circle round the axis (torus_slit), the edges' gap beside the pole does not settle"]
 fn a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form() {
     for (label, start) in [("equator", 0.0), ("off the grid", 0.3), ("pinch pole", PI)] {
         let mut w = W::default();
@@ -2261,7 +2270,6 @@ fn a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form() {
 
 /// Pin #23153: a full horn torus as a void in a 40 cube takes `2 pi^2 r^3` from it.
 #[test]
-#[ignore = "Open: the horn's meridian is not split at the pinch pole (pole_not_vertex); split there, the edge gap at the pole does not converge and a slit-only loop's enclosure is undecided"]
 fn a_full_horn_torus_void_in_a_cube_takes_its_closed_form() {
     let mut w = W::default();
     let none = &mut |_: &mut W, _: f64| Vec::new();
@@ -3075,9 +3083,25 @@ fn slit_face(
     z: V,
     x: V,
     r: f64,
+    ts: [f64; 2],
+    surface: &dyn Fn(&mut W) -> u64,
+    same_sense: bool,
+) -> Result<Built, BuildError> {
+    slit_face_as(c, z, x, r, ts, surface, same_sense, false)
+}
+
+/// [`slit_face`], the arc written as a rational quadratic B-spline of one span with
+/// `spline` (an arc of less than a half turn).
+#[allow(clippy::too_many_arguments)]
+fn slit_face_as(
+    c: V,
+    z: V,
+    x: V,
+    r: f64,
     [t0, t1]: [f64; 2],
     surface: &dyn Fn(&mut W) -> u64,
     same_sense: bool,
+    spline: bool,
 ) -> Result<Built, BuildError> {
     let mut w = W::default();
     let y = [
@@ -3099,7 +3123,31 @@ fn slit_face(
     } else {
         w.vertex(p(t1))
     };
-    let k = w.circle(c, z, x, r);
+    let k = if spline {
+        // The arc's control points: its ends and where their tangents meet, the middle
+        // weighted by the cosine of half the arc.
+        let h = 0.5 * (t1 - t0);
+        let m = p(t0 + h);
+        let apex = [
+            c[0] + (m[0] - c[0]) / fmath::cos(h),
+            c[1] + (m[1] - c[1]) / fmath::cos(h),
+            c[2] + (m[2] - c[2]) / fmath::cos(h),
+        ];
+        let pts: Vec<String> = [p(t0), apex, p(t1)]
+            .iter()
+            .map(|q| format!("#{}", w.pt(*q)))
+            .collect();
+        w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.CIRCULAR_ARC.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{},1.))\
+             REPRESENTATION_ITEM(''))",
+            pts.join(","),
+            real(fmath::cos(h))
+        ))
+    } else {
+        w.circle(c, z, x, r)
+    };
     let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
     let (o1, o2) = (w.oe(e, true), w.oe(e, false));
     let bound = w.bound(&[o1, o2], true, true);
@@ -3214,6 +3262,70 @@ fn a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface() {
     for (label, c, n, x, r, ts, surface, want) in cases {
         for same_sense in [true, false] {
             let s = slit_face(c, n, x, r, ts, surface, same_sense)
+                .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
+            assert!(
+                s.findings.list.is_empty(),
+                "{label} {same_sense}: {:?}",
+                s.findings.list
+            );
+            assert!(
+                (vol(&s) - want).abs() <= 1e-9 * want,
+                "{label} {same_sense}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// The pin's `meridian_slit` and `torus_slit` read any curve kind (16 samples): a slit of
+/// [`a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface`] whose arc is written as a
+/// rational quadratic B-spline (part of a sphere's meridian, an arc round a ring torus's
+/// tube and round its top) is the whole surface too.
+#[test]
+fn a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface() {
+    let u: f64 = 0.3;
+    let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+    let tangent = [-fmath::sin(u), fmath::cos(u), 0.0];
+    let on_ring = [10.0 * radial[0], 10.0 * radial[1], 0.0];
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = 2.0 * PI * PI * 10.0 * 4.0;
+    let ball = 4.0 / 3.0 * PI * 125.0;
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, V, V, V, f64, [f64; 2], &dyn Fn(&mut W) -> u64, f64); 3] = [
+        (
+            "tube arc",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 1.4],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the top",
+            [0.0, 0.0, 2.0],
+            z,
+            x,
+            10.0,
+            [0.4, 2.0],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "part of a meridian",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 1.0],
+            &sphere_5,
+            ball,
+        ),
+    ];
+    for (label, c, n, x, r, ts, surface, want) in cases {
+        for same_sense in [true, false] {
+            let s = slit_face_as(c, n, x, r, ts, surface, same_sense, true)
                 .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
             assert!(
                 s.findings.list.is_empty(),

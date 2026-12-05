@@ -18,6 +18,15 @@
 //!   and its loops chain without choice (the pin's rotation through the triangles, here
 //!   with nothing left to rotate through) and no vertex is on two loops of a face.
 //!
+//! **Folds.** A face of one triangle that lies exactly in the plane of a neighbour's face
+//! (exact `orient3d`) and overlaps it across their shared side, facing the other way, is
+//! the far side of a fold in that plane: where its far corner lies strictly inside the
+//! neighbour (exact `orient2d` on the mesh's own coordinates, one coordinate dropped), the
+//! two cancel and the neighbour's face bounds its triangle less the fold (the pin's #24237
+//! keeps both as faces that overlap). Any other fold, and any within the resolution of one
+//! plane but not exactly in it, is refused [`MeshCause::FoldedFace`]. The proof of fit
+//! reads the mesh with each cancelled pair replaced by the region left.
+//!
 //! **The body.** A vertex for each mesh vertex on a face's boundary, at its own position;
 //! a line for each mesh side between two faces; per use, the line between the two ends'
 //! `(u, v)`. Interior vertices and sides are dropped.
@@ -108,7 +117,7 @@ pub struct FaceSource {
     /// The face.
     pub face: FaceId,
     /// Its triangles, in mesh order. From [`faceted`] the first is the seed whose plane the
-    /// face takes; from [`crate::reconstruct`]'s other forms they are the triangles whose
+    /// face takes, the rest in mesh order, a fold cancelled into the face among them; from [`crate::reconstruct`]'s other forms they are the triangles whose
     /// nearest face, by normal and distance, this is.
     pub triangles: Vec<TriangleId>,
 }
@@ -155,10 +164,24 @@ pub(crate) fn faceted_on(
 ) -> Result<Faceted, MeshError> {
     let zone = cx.doc.resolution().zone().mm();
     let near = neighbours(mesh);
-    let faces = grow(mesh, &near, zone, budget, cx.stop)?;
+    let (faces, folds) =
+        cancel_folds(mesh, &near, zone, grow(mesh, &near, zone, budget, cx.stop)?)?;
     let shells = shells(mesh, &near, budget, cx.stop)?;
     let made = build(mesh, &near, &faces, &shells, zone, cx)?;
-    let proof = prove_fit(mesh, &made.body, fit, cx.doc, budget, cx.stop)?;
+    // A cancelled fold and the part of its host it covers are no part of the body: the
+    // proof reads the mesh with the host cut round the fold and the fold left out.
+    let proof = if folds.is_empty() {
+        prove_fit(mesh, &made.body, fit, cx.doc, budget, cx.stop)?
+    } else {
+        prove_fit(
+            &unfolded(mesh, &folds)?,
+            &made.body,
+            fit,
+            cx.doc,
+            budget,
+            cx.stop,
+        )?
+    };
     if let Proof::Exceeds { at_least } = proof {
         return Err(MeshError::Defect(MeshDefect::FitExceeded { at_least }));
     }
@@ -327,6 +350,217 @@ fn grow(
         planes,
         members,
     })
+}
+
+/// Cancels folds (see the module): a face of one triangle `t` whose neighbour `u` across
+/// a side lies in another face, exactly in one plane with it and on the same side of their
+/// shared side, so the two overlap facing opposite ways. `t` joins `u`'s face when `t`'s far
+/// corner lies strictly inside `u` and `u` holds no other fold; that face then bounds `u`
+/// less `t` (the shared side drops out of its loops). Or the same with `t` and `u` swapped.
+///
+/// # Errors
+///
+/// [`MeshCause::FoldedFace`] for any other pair of faces that overlap so across a side,
+/// and for a pair that does so within the resolution of one plane without being exactly in
+/// one (a fold is cancelled only when proved exact).
+fn cancel_folds(
+    mesh: &TriMesh,
+    near: &[[u32; 3]],
+    zone: f64,
+    faces: Faces,
+) -> Result<(Faces, Vec<Fold>), MeshError> {
+    let Faces {
+        mut of,
+        planes,
+        mut members,
+    } = faces;
+    let mut hosts = vec![false; of.len()];
+    let mut folds = Vec::new();
+    for (t, around) in (0_u32..).zip(near) {
+        for (k, &u) in around.iter().enumerate() {
+            if u == NONE || u < t || at(&of, t) == at(&of, u) {
+                continue;
+            }
+            let tri = triangle(mesh, t);
+            let (Some(&a), Some(&b), Some(&far_t)) =
+                (tri.get(k), tri.get((k + 1) % 3), tri.get((k + 2) % 3))
+            else {
+                continue;
+            };
+            let Some(&far_u) = triangle(mesh, u).iter().find(|&&v| v != a && v != b) else {
+                continue;
+            };
+            let [pa, pb, pt, pu] = [a, b, far_t, far_u].map(|v| point(mesh, v));
+            let exact = orient3d(pa, pb, pt, pu) == Ordering::Equal;
+            let ct = corners(mesh, t);
+            if !exact && !Facet::of(&ct).is_some_and(|f| f.distance(pu) <= zone) {
+                continue;
+            }
+            let flat = Flat::of(&ct);
+            let side = orient2d(flat.at(pa), flat.at(pb), flat.at(pt));
+            if side == Ordering::Equal || side != orient2d(flat.at(pa), flat.at(pb), flat.at(pu)) {
+                continue;
+            }
+            let folded = MeshError::Unsupported(MeshCause::FoldedFace {
+                triangle: TriangleId(t),
+            });
+            if !exact {
+                return Err(folded);
+            }
+            // A fold: `t` into `u`'s face, or `u` into `t`'s.
+            let lone = |x: u32| {
+                members
+                    .get(at(&of, x) as usize)
+                    .is_some_and(|m| m.len() == 1)
+            };
+            let free = |x: u32| !hosts.get(x as usize).copied().unwrap_or(true);
+            let (guest, host) = if lone(t) && free(u) && flat.strictly_in(&corners(mesh, u), pt) {
+                (t, u)
+            } else if lone(u) && free(t) && flat.strictly_in(&corners(mesh, t), pu) {
+                (u, t)
+            } else {
+                return Err(folded);
+            };
+            let (from, to) = (at(&of, guest) as usize, at(&of, host));
+            if let Some(m) = members.get_mut(from) {
+                m.clear();
+            }
+            if let Some(m) = members.get_mut(to as usize) {
+                m.push(guest);
+                if let Some(rest) = m.get_mut(1..) {
+                    rest.sort_unstable();
+                }
+            }
+            if let Some(x) = of.get_mut(guest as usize) {
+                *x = to;
+            }
+            if let Some(h) = hosts.get_mut(host as usize) {
+                *h = true;
+            }
+            folds.push(Fold::new(
+                mesh,
+                guest,
+                host,
+                if guest == t { far_t } else { far_u },
+            ));
+        }
+    }
+    // The faces left empty go; the others keep their order.
+    let mut renumber = vec![NONE; members.len()];
+    let (mut kept_planes, mut kept_members) = (Vec::new(), Vec::new());
+    for (g, (plane, list)) in planes.into_iter().zip(members).enumerate() {
+        if list.is_empty() {
+            continue;
+        }
+        if let Some(r) = renumber.get_mut(g) {
+            *r = kept_members.len() as u32;
+        }
+        kept_planes.push(plane);
+        kept_members.push(list);
+    }
+    for g in &mut of {
+        *g = at(&renumber, *g);
+    }
+    Ok((
+        Faces {
+            of,
+            planes: kept_planes,
+            members: kept_members,
+        },
+        folds,
+    ))
+}
+
+/// A fold cancelled into its host (see [`cancel_folds`]).
+struct Fold {
+    /// The fold's triangle.
+    guest: u32,
+    /// The triangle it lies in.
+    host: u32,
+    /// The host less the fold: two triangles turning as the host does, through the
+    /// fold's far corner.
+    rest: [[VertexId; 3]; 2],
+}
+
+impl Fold {
+    fn new(mesh: &TriMesh, guest: u32, host: u32, far: VertexId) -> Self {
+        let h = triangle(mesh, host);
+        let g = triangle(mesh, guest);
+        // The host as (x, y, c): its side x -> y is the one it shares with the fold.
+        let i = (0..3)
+            .find(|&i| h.get(i).is_some_and(|v| !g.contains(v)))
+            .unwrap_or(0);
+        let [x, y, c] = [(i + 1) % 3, (i + 2) % 3, i].map(|k| h.get(k).copied().unwrap_or(far));
+        Self {
+            guest,
+            host,
+            rest: [[y, c, far], [c, x, far]],
+        }
+    }
+}
+
+/// The mesh with each fold left out and its host cut round it.
+fn unfolded(mesh: &TriMesh, folds: &[Fold]) -> Result<TriMesh, MeshError> {
+    let mut triangles: Vec<[VertexId; 3]> = mesh.triangles().to_vec();
+    let mut gone = vec![false; triangles.len()];
+    for f in folds {
+        if let Some(g) = gone.get_mut(f.guest as usize) {
+            *g = true;
+        }
+        if let Some(h) = triangles.get_mut(f.host as usize) {
+            *h = f.rest[0];
+        }
+        triangles.push(f.rest[1]);
+    }
+    gone.resize(triangles.len(), false);
+    let kept = triangles
+        .into_iter()
+        .zip(gone)
+        .filter_map(|(t, g)| (!g).then_some(t))
+        .collect();
+    TriMesh::checked(mesh.positions().to_vec(), kept)
+}
+
+/// A plane's points with the coordinate along its largest normal axis dropped: an exact
+/// map, so `orient2d` on it is exact on the mesh's own coordinates.
+struct Flat {
+    drop: usize,
+}
+
+impl Flat {
+    /// The map for the plane of the triangle `c`. The axis is chosen in floating point; any
+    /// axis the plane is not parallel to keeps the predicates exact.
+    fn of(c: &[Point3; 3]) -> Self {
+        let n = (c[1] - c[0]).cross(c[2] - c[0]);
+        let (x, y, z) = (n.x.abs(), n.y.abs(), n.z.abs());
+        let drop = if x >= y && x >= z {
+            0
+        } else if y >= z {
+            1
+        } else {
+            2
+        };
+        Self { drop }
+    }
+
+    fn at(&self, p: Point3) -> Point2 {
+        match self.drop {
+            0 => Point2::new(p.y, p.z),
+            1 => Point2::new(p.z, p.x),
+            _ => Point2::new(p.x, p.y),
+        }
+    }
+
+    /// Whether `p` lies strictly inside the triangle `c`, in its plane.
+    fn strictly_in(&self, c: &[Point3; 3], p: Point3) -> bool {
+        let [a, b, k] = c.map(|q| self.at(q));
+        let q = self.at(p);
+        let s = orient2d(a, b, k);
+        s != Ordering::Equal
+            && orient2d(a, b, q) == s
+            && orient2d(b, k, q) == s
+            && orient2d(k, a, q) == s
+    }
 }
 
 fn join(mesh: &TriMesh, t: u32, g: u32, of: &mut [u32], touch: &mut [u32], list: &mut Vec<u32>) {

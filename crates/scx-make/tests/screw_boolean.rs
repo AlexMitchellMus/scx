@@ -418,8 +418,16 @@ fn coil_and_rod() -> (Brep, Brep) {
 /// The coil unites with the rod into a valid body that keeps its screw walls, and so does
 /// their common part: its shell placement reads the volume sign of a shell with a screw wall
 /// through the wall's certified net, the enclosure padded by the net's bound (io4 slice 3).
-/// The common part lies inside the tube, so its volume is above 0 and at most the tube's
-/// `7 pi^2`. The union's volume is checked by the ignored test below (its integrals are slow).
+/// The union's volume is checked by the ignored test below (its integrals are slow).
+///
+/// The common part's volume against two truths that share no code with `scx-mass`: the
+/// quadrature [`coil_in_rod`] (within [`COIL_IN_ROD_ERR`]) and the brep-bench oracle's,
+/// `7 pi^2 + 60 pi - 255.25976710721136 = 2.3230229158`, from the union two other kernels
+/// agree on to `1.7e-10` relative (`corpus/brep-bench.tsv`; `5e-8` of the common part). scx's
+/// volume is read at `1e-9`; the walls' nets stray from their definition by at most the read
+/// bound, `1e-5`, over the part's area of under `15` (14.75). The pin builds the same common
+/// part (5 faces), 2.3230249757 with walls at `1e-5` and 2.3230228831 at `1e-6` (io5 slice 1,
+/// research 88); scx's is 2.3230229247.
 #[test]
 fn the_coil_unites_with_a_leaning_rod() {
     let (coil, rod) = coil_and_rod();
@@ -450,14 +458,91 @@ fn the_coil_unites_with_a_leaning_rod() {
     );
     assert!(bad.is_empty(), "{bad:?}");
     assert!(procedural(&common) > 0, "no procedural wall kept");
-    let enc = scx_mass::enclose_volume(&common, 1e-2, &mut Budget::unlimited(), &stop)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let v = volume(&common);
+    let quadrature = coil_in_rod(4000, 1000);
+    let oracle = 7.0 * PI * PI + 60.0 * PI - 255.259_767_107_211_36;
     assert!(
-        enc.lo > 0.0 && enc.hi <= 7.0 * PI * PI + 1e-2,
-        "common part [{}, {}]",
-        enc.lo,
-        enc.hi
+        (quadrature - oracle).abs() <= COIL_IN_ROD_ERR,
+        "the two truths: {quadrature} vs {oracle}"
     );
+    let walls = 1e-5 * 15.0;
+    assert!(
+        (v - quadrature).abs() <= walls + COIL_IN_ROD_ERR,
+        "common part {v} vs quadrature {quadrature}"
+    );
+    assert!(
+        (v - oracle).abs() <= walls + 5e-8,
+        "common part {v} vs oracle {oracle}"
+    );
+}
+
+/// The bound on [`coil_in_rod`] at `(4000, 1000)`: thirty times its distance from the oracle
+/// and from the same sum at `(16000, 4000)` (both about `3.2e-6`). The sum is the midpoint
+/// rule over kinks (where a chord's end crosses the rod's wall or caps), whose error falls
+/// unevenly with the step (`1.1e-5`, `4.0e-5`, `3.4e-6` between successive doublings from
+/// `(1000, 250)`), so the bound is that wide.
+const COIL_IN_ROD_ERR: f64 = 1e-4;
+
+/// The coil of [`coil_and_rod`] inside its rod, by quadrature sharing no code with
+/// `scx-mass` (io5 slice 1). The coil is the disc of radius `0.5` about `(rho, h) = (7,
+/// 0.75)` in the meridian half-plane, turned right-handed about `z` through `theta` in `[0,
+/// 4 pi]` and raised `2.5 theta / (2 pi)`. The motion moves a point at radius `rho` across its
+/// meridian plane at `rho` per radian (the rise lies in the plane), so `dV = rho drho dh
+/// dtheta`. At fixed `theta, h` the points `rho e(theta) + (0, 0, h + 2.5 theta / (2 pi))`
+/// form a line, which meets the rod (radius `2` about the line from `(2.5, -6.5, 0.5)` along
+/// `(-1, 2.5, 1)`, `0 <= s <= 15`) in one interval: the quadratic's roots for the wall,
+/// clipped by the caps' slab and the disc's chord. `int rho drho` over it is exact. The
+/// rest, over `theta` and `h = 0.75 + 0.5 sin phi` (no square-root end at the disc's rim), is
+/// the midpoint rule on `n_theta x n_phi` cells.
+fn coil_in_rod(n_theta: u32, n_phi: u32) -> f64 {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let off =
+        |a: [f64; 3], k: f64, b: [f64; 3]| [a[0] - k * b[0], a[1] - k * b[1], a[2] - k * b[2]];
+    let l = 8.25_f64.sqrt();
+    let d = [-1.0 / l, 2.5 / l, 1.0 / l];
+    let (base, radius, length) = ([2.5, -6.5, 0.5], 2.0, 15.0);
+    let dt = 4.0 * PI / f64::from(n_theta);
+    let dp = PI / f64::from(n_phi);
+    let mut sum = 0.0;
+    for i in 0..n_theta {
+        let t = (f64::from(i) + 0.5) * dt;
+        let (s, c) = fmath::sin_cos(t);
+        let e = [c, s, 0.0];
+        let ed = dot(e, d);
+        let ep = off(e, ed, d);
+        let a = dot(ep, ep);
+        for j in 0..n_phi {
+            let p = -PI / 2.0 + (f64::from(j) + 0.5) * dp;
+            let (s, c) = fmath::sin_cos(p);
+            let (h, w) = (0.75 + 0.5 * s, 0.5 * c);
+            let q = off([0.0, 0.0, h + 2.5 * t / (2.0 * PI)], 1.0, base);
+            let qd = dot(q, d);
+            let qp = off(q, qd, d);
+            let b = dot(ep, qp);
+            let disc = b * b - a * (dot(qp, qp) - radius * radius);
+            if disc <= 0.0 {
+                continue;
+            }
+            let root = disc.sqrt();
+            let (mut lo, mut hi) = ((-b - root) / a, (-b + root) / a);
+            if ed == 0.0 {
+                if !(0.0..=length).contains(&qd) {
+                    continue;
+                }
+            } else {
+                let (s0, s1) = (-qd / ed, (length - qd) / ed);
+                lo = lo.max(s0.min(s1));
+                hi = hi.min(s0.max(s1));
+            }
+            lo = lo.max(7.0 - w);
+            hi = hi.min(7.0 + w);
+            if hi > lo {
+                // dh = w dphi
+                sum += (hi * hi - lo * lo) / 2.0 * w;
+            }
+        }
+    }
+    sum * dt * dp
 }
 
 /// The coil's union against truth: the tube is `7 pi^2` (Pappus: the disk's area times its

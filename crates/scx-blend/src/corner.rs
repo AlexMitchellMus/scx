@@ -2617,11 +2617,12 @@ pub(crate) fn spoke_curve(
             let centre = o + axis * ((point - o).dot(n) / across);
             // the ellipse turned so that its short arc runs from the rail's end to the vertex
             for n in [n, -n] {
-                let cut = plane_cut(centre, n, axis, c.radius().mm()).ok()?;
+                let cut =
+                    plane_cut(centre, n, axis, c.radius().mm(), c.frame().x().as_vec()).ok()?;
                 let over = cut.arc(at, point).ok()?;
                 let start = cut.curve.point(over.min());
                 if start.distance(at) < start.distance(point) {
-                    return Some((Curve::Ellipse(cut.curve), over));
+                    return Some((cut.curve, over));
                 }
             }
             return None;
@@ -4156,7 +4157,7 @@ pub(crate) fn mitre(
                 return Err(CornerError::Apart { gap });
             }
         }
-        let ellipse = plane_cut(m, n, ua, r)?;
+        let ellipse = plane_cut(m, n, ua, r, ca.frame().x().as_vec())?;
         return ends_rounded(all, v, [a, b], &ellipse, pairs[0].0, pairs[1].0, res);
     };
     let gap = (shared.0 - shared.1).length();
@@ -4164,7 +4165,7 @@ pub(crate) fn mitre(
         return Err(CornerError::Apart { gap });
     }
     // the ellipse: centre m, semi-axis r / |u.n| along u's part in the plane, r across
-    let ellipse = plane_cut(m, n, ua, r)?;
+    let ellipse = plane_cut(m, n, ua, r, ca.frame().x().as_vec())?;
     let side_gap = (side.0 - side.1).length();
     if !(side_gap <= reach) {
         return side_turn(
@@ -4199,7 +4200,7 @@ fn ends_rounded(
     res: Resolution,
 ) -> Result<(), CornerError> {
     let over = ellipse.arc(p, q)?;
-    let curve = Curve::Ellipse(ellipse.curve);
+    let curve = ellipse.curve.clone();
     for x in ends {
         let f = face_at(all, x)?;
         let rib = rib_on(f, &curve, over, res)?;
@@ -4216,9 +4217,10 @@ fn ends_rounded(
 
 /// The section of a cylinder of radius `r` and axis direction `u` (unit) by the plane
 /// through `m` (on the axis) normal to `n`: the ellipse centred at `m`, semi-axis
-/// `r / |u.n|` along `u`'s part in the plane and `r` across.
+/// `r / |u.n|` along `u`'s part in the plane and `r` across; the circle of radius `r`
+/// centred at `m` where the plane is square to the axis.
 struct PlaneCut {
-    curve: Ellipse,
+    curve: Curve,
     centre: Point3,
     j: Vec3,
     y: Vec3,
@@ -4226,11 +4228,16 @@ struct PlaneCut {
     r: f64,
 }
 
-fn plane_cut(m: Point3, n: Vec3, u: Vec3, r: f64) -> Result<PlaneCut, CornerError> {
-    let j = (u - n * u.dot(n))
-        .normalized()
-        .ok_or(CornerError::Shape)?
-        .as_vec();
+/// `x` is the circle's frame x (the cylinder's), where the plane is square to the axis:
+/// there `u` has no part in the plane to turn the frame by (a part too short to normalise,
+/// with the cosine within `1e-12` of one). A longer part, however short, keeps the ellipse
+/// along it.
+fn plane_cut(m: Point3, n: Vec3, u: Vec3, r: f64, x: Vec3) -> Result<PlaneCut, CornerError> {
+    let along = (u - n * u.dot(n)).normalized();
+    if along.is_none() && (u.dot(n).abs() - 1.0).abs() <= 1e-12 {
+        return square_cut(m, n, r, x).ok_or(CornerError::Shape);
+    }
+    let j = along.ok_or(CornerError::Shape)?.as_vec();
     let semi = r / u.dot(n).abs();
     let frame = Frame::new(m, n, j).ok_or(CornerError::Shape)?;
     let curve = Ellipse::new(
@@ -4241,11 +4248,25 @@ fn plane_cut(m: Point3, n: Vec3, u: Vec3, r: f64) -> Result<PlaneCut, CornerErro
     )
     .map_err(|_| CornerError::Shape)?;
     Ok(PlaneCut {
-        curve,
+        curve: Curve::Ellipse(curve),
         centre: m,
         j,
         y: frame.y().as_vec(),
         semi,
+        r,
+    })
+}
+
+/// The circle of radius `r` centred at `m` in the plane normal to `n`, its frame x along `x`.
+fn square_cut(m: Point3, n: Vec3, r: f64, x: Vec3) -> Option<PlaneCut> {
+    let frame = Frame::new(m, n, x)?;
+    let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).ok()?;
+    Some(PlaneCut {
+        curve: Curve::Circle(circle),
+        centre: m,
+        j: frame.x().as_vec(),
+        y: frame.y().as_vec(),
+        semi: r,
         r,
     })
 }
@@ -4274,7 +4295,9 @@ impl PlaneCut {
 /// ([`FaceEnd::SideCut`]), and the shallower one's side face takes the cut in the gap
 /// between its rail's end and the sharp edge's new end.
 ///
-/// A plane side face cuts the cylinder in an exact ellipse, certified as the mitre is; a
+/// A plane side face cuts the cylinder in an exact ellipse, certified as the mitre is (a
+/// circle where the face is square to the cylinder's axis, as the #2364 plate's top is to
+/// the upright tip round's: row `PF1141`); a
 /// cylinder side face's cut is the pin's march of the two surfaces
 /// ([`crate::rib_march`]), sampled and owed its certificate ([`Owed::SideFaceTurn`]).
 ///
@@ -4336,7 +4359,7 @@ fn side_turn(
             }
             let o = cyl.frame().origin();
             let centre = o + u * (ns.dot(q - o) / along_axis);
-            let cut = plane_cut(centre, ns, u, cyl.radius().mm())?;
+            let cut = plane_cut(centre, ns, u, cyl.radius().mm(), cyl.frame().x().as_vec())?;
             for p in [adjust, low] {
                 let on = (cut.curve.point(cut.param(p)) - p).length();
                 if !(on <= reach) {
@@ -4344,7 +4367,7 @@ fn side_turn(
                 }
             }
             let over = cut.arc(adjust, low)?;
-            let curve = Curve::Ellipse(cut.curve);
+            let curve = cut.curve;
             let on_blend = pcurve_of(&curve, &surface, over, res).map_err(CornerError::Pcurve)?;
             let on_face = pcurve_of(&curve, &side, over, res).map_err(CornerError::Pcurve)?;
             (curve, over, on_blend, on_face, None)
@@ -4365,7 +4388,7 @@ fn side_turn(
         _ => return Err(apart),
     };
     let mitre_over = ellipse.arc(crossing, adjust)?;
-    let mitre = Curve::Ellipse(ellipse.curve);
+    let mitre = ellipse.curve.clone();
     let f = face_at(all, shallow)?;
     let rib = rib_on(f, &mitre, mitre_over, res)?;
     if let Some(end) = f.ends.get_mut(shallow.2) {
@@ -4483,15 +4506,11 @@ pub(crate) fn cylinder_cut(cyl: &scx_surface::Cylinder, plane: &Plane) -> Option
         return None;
     }
     let centre = o + u * (n.dot(q - o) / along);
-    let r = cyl.radius().mm();
+    let (r, x) = (cyl.radius().mm(), cyl.frame().x().as_vec());
     if (along.abs() - 1.0).abs() <= 1e-12 {
-        let frame = Frame::new(centre, n, cyl.frame().x().as_vec())?;
-        let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).ok()?;
-        return Some(Curve::Circle(circle));
+        return square_cut(centre, n, r, x).map(|c| c.curve);
     }
-    plane_cut(centre, n, u, r)
-        .ok()
-        .map(|c| Curve::Ellipse(c.curve))
+    plane_cut(centre, n, u, r, x).ok().map(|c| c.curve)
 }
 
 /// The plane of a chord's or a chamfer's face, as a point on it and its unit normal.

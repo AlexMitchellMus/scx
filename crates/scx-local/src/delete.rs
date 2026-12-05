@@ -112,6 +112,8 @@ use crate::replace::{
 mod lens;
 mod mouths;
 mod rebuild;
+#[cfg(test)]
+mod tests;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1686,7 +1688,7 @@ fn close(
                 [*nth(&chain.rails[0], 0)?, *nth(&chain.rails[1], 0)?],
                 reach,
             )?;
-            return ring_chain(work, faces, &chain, measure, plan).map(Reach::whole);
+            return ring_chain(work, faces, &chain, measure, plan);
         }
         // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
         // round, its seam apart from the cylinder's): each rail closes as one edge.
@@ -1982,9 +1984,7 @@ fn ring(
     let pieces = match work.section(gap, b[0].face, b[1].face, &corners)? {
         NewCurve::Pieces(pieces, _) => pieces,
         NewCurve::Coincident if rest.iter().all(|r| r.is_empty()) => {
-            return ring_fuse(work, b, &rails, &spokes, plan)?
-                .map(Reach::whole)
-                .ok_or_else(refuse);
+            return ring_fuse(work, faces, b, &rails, &spokes, plan)?.ok_or_else(refuse);
         }
         _ => return Err(refuse()),
     };
@@ -2086,27 +2086,12 @@ fn ring(
         let [r0, r1] = &rails;
         ring_grown(work, faces, [r0, r1], (&curve, ivl), &extended, reach)?;
     }
-    let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
-    let mut grown_parts = Vec::new();
+    let mut grown = Vec::new();
     for (e, (c, i)) in extended {
-        if let Some(grown) = spoke_growth(body, e, &c, i)? {
-            patch = patch.union(grown);
-            grown_parts.push(grown);
-        }
+        grown.extend(spoke_growth(body, e, &c, i)?);
         plan.spokes.insert(e, (c, i));
     }
-    let added = match ring_pieces(work, faces, &curve, ivl)? {
-        Some(mut parts) => {
-            parts.extend(grown_parts);
-            Reach {
-                parts,
-                split: true,
-                fine: true,
-                core: None,
-            }
-        }
-        None => Reach::whole(patch),
-    };
+    let added = ring_added(work, faces, (&curve, ivl), grown)?;
     for x in b.iter().chain(rest.iter().copied().flatten()) {
         if x.from != keep {
             plan.merges.insert(x.from, keep);
@@ -2129,6 +2114,31 @@ fn ring(
             .push((Ins::New(idx), sense));
     }
     Ok(added)
+}
+
+/// What a ring adds (`ring`, [`ring_chain`], [`ring_fuse`]): the box of the closed edge
+/// `curve` over `ivl` and of what its spokes gain (`grown`), in pieces where
+/// [`ring_pieces`] cuts it, else as one box.
+fn ring_added(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    (curve, ivl): (&Curve, Extent1d),
+    grown: Vec<Extent3d>,
+) -> Result<Reach, LocalError> {
+    if let Some(mut parts) = ring_pieces(work, faces, curve, ivl)? {
+        parts.extend(grown);
+        return Ok(Reach {
+            parts,
+            split: true,
+            fine: true,
+            core: None,
+        });
+    }
+    let mut patch = enclose(curve, ivl.min(), ivl.max())?;
+    for g in grown {
+        patch = patch.union(g);
+    }
+    Ok(Reach::whole(patch))
 }
 
 /// The most pieces a ring's reach is cut into ([`ring_pieces`]): spans past it are taken
@@ -2170,58 +2180,77 @@ fn ring_pieces(
             },
             other => crate::blend::one_turn(other, over),
         };
-        let Ok(net) = s.to_nurbs(&over) else {
+        let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+        let Some(pieces) = surface_pieces(work, s, over, grow, (curve, ivl))? else {
             return Ok(None);
         };
-        let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
-        let (ku, kv) = (net.knots(ParamAxis::U), net.knots(ParamAxis::V));
-        let patches = net.patch_tree().patches();
-        let each = patches.len().div_ceil(RING_PIECES).max(1);
-        for group in patches.chunks(each) {
-            let mut piece: Option<Extent3d> = None;
-            let mut feet = Vec::with_capacity(4 * group.len());
-            for &[su, sv] in group {
-                if work.budget.charge(1).is_err() {
-                    return Ok(None);
-                }
-                let b = patch_box(&net, su, sv);
-                if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-                    return Ok(None);
-                }
-                let (lo, hi) = (b.bbox.lo, b.bbox.hi);
-                let Some(pb) = Extent3d::hull([
-                    Point3::new(lo[0], lo[1], lo[2]),
-                    Point3::new(hi[0], hi[1], hi[2]),
-                ])
-                .and_then(|x| x.expanded(grow)) else {
-                    return Ok(None);
-                };
-                piece = Some(piece.map_or(pb, |x| x.union(pb)));
-                let (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) =
-                    (ku.get(su), ku.get(su + 1), kv.get(sv), kv.get(sv + 1))
-                else {
-                    return Ok(None);
-                };
-                for (u, v) in [(u0, v0), (u0, v1), (u1, v0), (u1, v1)] {
-                    let p = s.point(Point2::new(u, v));
-                    feet.push(work.foot_on(curve, p)?.foot().at);
-                }
+        out.extend(pieces);
+    }
+    Ok(Some(out))
+}
+
+/// [`ring_pieces`] of one deleted face: its surface `s` over `over`, each piece's box grown
+/// by `grow`; `None` where it has no exact NURBS image or a piece's feet on the closed
+/// edge `curve` (over `ivl`) span half of it or more.
+fn surface_pieces(
+    work: &mut Work<'_, '_>,
+    s: &Surface,
+    over: Extent2d,
+    grow: f64,
+    (curve, ivl): (&Curve, Extent1d),
+) -> Result<Option<Vec<Extent3d>>, LocalError> {
+    let period = ivl.length();
+    let mut out = Vec::new();
+    let Ok(net) = s.to_nurbs(&over) else {
+        return Ok(None);
+    };
+    let (ku, kv) = (net.knots(ParamAxis::U), net.knots(ParamAxis::V));
+    let patches = net.patch_tree().patches();
+    let each = patches.len().div_ceil(RING_PIECES).max(1);
+    for group in patches.chunks(each) {
+        let mut piece: Option<Extent3d> = None;
+        let mut feet = Vec::with_capacity(4 * group.len());
+        for &[su, sv] in group {
+            if work.budget.charge(1).is_err() {
+                return Ok(None);
             }
-            let (Some(piece), Some(&t0)) = (piece, feet.first()) else {
+            let b = patch_box(&net, su, sv);
+            if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                return Ok(None);
+            }
+            let (lo, hi) = (b.bbox.lo, b.bbox.hi);
+            let Some(pb) = Extent3d::hull([
+                Point3::new(lo[0], lo[1], lo[2]),
+                Point3::new(hi[0], hi[1], hi[2]),
+            ])
+            .and_then(|x| x.expanded(grow)) else {
                 return Ok(None);
             };
-            // Each foot taken within half a turn of the first: the arc through them.
-            let half = 0.5 * period;
-            let (mut lo, mut hi) = (t0, t0);
-            for &t in &feet {
-                let t = t0 + (t - t0 + half).rem_euclid(period) - half;
-                (lo, hi) = (lo.min(t), hi.max(t));
-            }
-            if hi - lo >= half {
+            piece = Some(piece.map_or(pb, |x| x.union(pb)));
+            let (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) =
+                (ku.get(su), ku.get(su + 1), kv.get(sv), kv.get(sv + 1))
+            else {
                 return Ok(None);
+            };
+            for (u, v) in [(u0, v0), (u0, v1), (u1, v0), (u1, v1)] {
+                let p = s.point(Point2::new(u, v));
+                feet.push(work.foot_on(curve, p)?.foot().at);
             }
-            out.push(piece.union(enclose_arc(curve, ivl, lo, hi)?));
         }
+        let (Some(piece), Some(&t0)) = (piece, feet.first()) else {
+            return Ok(None);
+        };
+        // Each foot taken within half a turn of the first: the arc through them.
+        let half = 0.5 * period;
+        let (mut lo, mut hi) = (t0, t0);
+        for &t in &feet {
+            let t = t0 + (t - t0 + half).rem_euclid(period) - half;
+            (lo, hi) = (lo.min(t), hi.max(t));
+        }
+        if hi - lo >= half {
+            return Ok(None);
+        }
+        out.push(piece.union(enclose_arc(curve, ivl, lo, hi)?));
     }
     Ok(Some(out))
 }
@@ -2505,7 +2534,7 @@ fn ring_chain(
     chain: &Chain,
     reach: Option<&BTreeMap<FaceId, Length>>,
     plan: &mut Plan,
-) -> Result<Extent3d, LocalError> {
+) -> Result<Reach, LocalError> {
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let refuse = || -> LocalError {
@@ -2717,26 +2746,12 @@ fn ring_chain(
         let rails = [&chain.rails[0][..], &chain.rails[1][..]];
         ring_grown(work, faces, rails, (&curve, whole), &extended, reach)?;
     }
-    let mut patch = enclose(&curve, whole.min(), whole.max())?;
+    let mut grown = Vec::new();
     for (e, (c, i)) in extended {
-        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let EdgeShape::Curve { interval: was, .. } = &edge.geometry().shape else {
-            return Err(absent(e.into()));
-        };
-        // The part added to the spoke, read in the old interval's period (as [`ring`]).
-        let shift = c
-            .domain()
-            .period()
-            .map_or(0.0, |per| ((was.mid() - i.mid()) / per).round() * per);
-        let (lo, hi) = (i.min() + shift, i.max() + shift);
-        if lo < was.min() {
-            patch = patch.union(enclose(&c, lo, was.min())?);
-        }
-        if hi > was.max() {
-            patch = patch.union(enclose(&c, was.max(), hi)?);
-        }
+        grown.extend(spoke_growth(body, e, &c, i)?);
         plan.spokes.insert(e, (c, i));
     }
+    let added = ring_added(work, faces, (&curve, whole), grown)?;
     for (k, j) in chain.joins.iter().enumerate() {
         let kv = *nth(&keep, k)?;
         for &v in j {
@@ -2761,7 +2776,7 @@ fn ring_chain(
             .or_default()
             .push((Ins::New(base + s), sense));
     }
-    Ok(patch)
+    Ok(added)
 }
 
 /// A ring whose two neighbours lie on one surface (exactly, [`one_surface`]; LO12): the
@@ -2771,11 +2786,12 @@ fn ring_chain(
 /// `None` when the surfaces are not one or no side's seam runs on to the other's vertex.
 fn ring_fuse(
     work: &mut Work<'_, '_>,
+    faces: &[FaceId],
     b: [Bound; 2],
     rails: &[EdgeUse],
     spokes: &[(EdgeId, Curve, VertexId, usize)],
     plan: &mut Plan,
-) -> Result<Option<Extent3d>, LocalError> {
+) -> Result<Option<Reach>, LocalError> {
     let body = work.body;
     if !one_surface(work, b[0].face, b[1].face)? {
         return Ok(None);
@@ -2838,10 +2854,10 @@ fn ring_fuse(
             continue;
         }
         let (curve, ivl) = rail(rk)?;
-        let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
+        let mut grown = Vec::new();
         if let Some((sk, x)) = extended {
             for (e, (c, i)) in x {
-                patch = patch.union(enclose(&c, i.min(), i.max())?);
+                grown.push(enclose(&c, i.min(), i.max())?);
                 plan.spokes.insert(e, (c, i));
             }
             plan.merges.insert(bo.from, bk.from);
@@ -2856,7 +2872,7 @@ fn ring_fuse(
             .entry(bo.pos)
             .or_default()
             .push((Ins::Old(rk.edge), sense));
-        return Ok(Some(patch));
+        return ring_added(work, faces, (&curve, ivl), grown).map(Some);
     }
     Ok(None)
 }

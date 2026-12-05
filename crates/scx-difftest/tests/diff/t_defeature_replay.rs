@@ -36,7 +36,7 @@ use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
-use scx_local::{Feature, LocalError, Rebuild};
+use scx_local::{DeleteRefusal, Feature, LocalError, LocalRefusal, Rebuild};
 use scx_make::{Span, Turn, Wall};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -838,9 +838,10 @@ fn reach_retry(taper: bool, given: [f64; 2]) -> R<Out> {
         scx_local::delete_faces_within(&b, &gone, &reach, &mut cx).map(|d| d.body)
     };
     let supports = match within(given) {
-        Err(LocalError::Refused(scx_local::LocalRefusal::Delete(
-            scx_local::DeleteRefusal::InsufficientReach { supports, .. },
-        ))) => supports,
+        Err(LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+            supports,
+            ..
+        }))) => supports,
         r => return Ok(judge(r, &Want::refuses())),
     };
     let of = |f: FaceId| {
@@ -1757,23 +1758,37 @@ fn limits_cases(cs: &mut Vec<Case>) {
         (0.0, 20.0),
         (0.0, 0.0),
     ];
-    run(
+    // The pin names the lip's face the healed r = 5 wall cuts: in the lip's band, with
+    // points on either side of r = 5.
+    case(
         cs,
         id(
             T,
             "a_sleeve_blocks_one_groove_and_the_other_still_comes_off",
             "blocked_alone",
         ),
-        Want::refuses(),
         move || {
             let (b, _) = turned(poly(&sleeve))?;
-            let g = faces_where(&b, |lo, hi| {
-                lo[2] > 7.5 && hi[2] < 12.5 && lo[0] > -5.1 && hi[0] < 5.1 && hi[2] - lo[2] >= 0.0
-            })
-            .into_iter()
-            .filter(|f| extent(&b, *f).1[0] < 5.1)
-            .collect();
-            Ok((b, g))
+            let r = delete(&b, &sleeve_groove(&b));
+            if let Err(LocalError::Refused(LocalRefusal::Delete(
+                DeleteRefusal::PatchIntersectsFace { face },
+            ))) = &r
+            {
+                let pts: Vec<Point3> = b
+                    .face(*face)
+                    .unwrap()
+                    .uses()
+                    .map(|u| u.start().point())
+                    .collect();
+                let rho = |p: &Point3| p.x.hypot(p.y);
+                let lip = pts.iter().all(|p| (9.5..11.5).contains(&p.z))
+                    && pts.iter().any(|p| rho(p) < 5.0)
+                    && pts.iter().any(|p| rho(p) > 5.0);
+                if !lip {
+                    return Ok(Out::Differs("refused_naming_a_face_off_the_lip".to_owned()));
+                }
+            }
+            Ok(judge(r, &Want::refuses()))
         },
     );
     run(
@@ -1795,12 +1810,7 @@ fn limits_cases(cs: &mut Vec<Case>) {
         "a_sleeve_blocks_one_groove_and_the_other_still_comes_off",
         move || {
             let (b, _) = turned(poly(&sleeve))?;
-            let blocked = faces_where(&b, |lo, hi| {
-                lo[2] > 7.5 && hi[2] < 12.5 && lo[0] > -5.1 && hi[0] < 5.1
-            })
-            .into_iter()
-            .filter(|f| extent(&b, *f).1[0] < 5.1)
-            .collect();
+            let blocked = sleeve_groove(&b);
             let free = faces_where(&b, |lo, hi| lo[2] > 14.5 && hi[2] < 17.5);
             Ok((b, blocked, free))
         },
@@ -2002,6 +2012,22 @@ fn limits_cases(cs: &mut Vec<Case>) {
 
 /// A part's round faces of radius 1 near the plane `z`: the faces whose boxes span at most one
 /// diameter in z and end at or reach `z`.
+/// The sleeve's blocked groove as the pin picks it (`a_sleeve_blocks_one_groove_and_the_other_still_comes_off`):
+/// the faces in the band `7.5 < z < 12.5` with a vertex nearer the axis than 4.25, the floor at
+/// r = 4 and its two walls. The lip's r = 4.5 bore lies in the band too but is not picked: its
+/// planes stay faces apart from the groove, the faces the healed r = 5 wall cuts.
+fn sleeve_groove(b: &Brep) -> Vec<FaceId> {
+    faces_where(b, |lo, hi| lo[2] > 7.5 && hi[2] < 12.5)
+        .into_iter()
+        .filter(|&f| {
+            b.face(f)
+                .unwrap()
+                .uses()
+                .any(|u| u.start().point().x.hypot(u.start().point().y) < 4.25)
+        })
+        .collect()
+}
+
 fn round_faces(b: &Brep, z: f64) -> Vec<FaceId> {
     faces_where(b, |lo, hi| {
         hi[2] - lo[2] > 0.05 && hi[2] - lo[2] <= 2.0 && lo[2] >= z - 1.0 - SLACK && hi[2] <= z + 1.5
