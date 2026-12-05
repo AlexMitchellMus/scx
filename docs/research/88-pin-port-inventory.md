@@ -28849,3 +28849,29 @@ The first half of the staged taper (coordinator ruling 12-05): `scx_planar::Offs
 - Departure from the pin: the pin answers a wall collision with ruled surfaces of the untrimmed offsets, merged and united (`surface_intersection_method`). scx continues from the exact section above the event. It is recorded here and in the slice 3 row.
 
 Tests: 7 new in scx-planar tests/offset.rs, all closed forms: a chamfer vanishing, a V notch's tip splitting the base, the dumbbell neck dropped with joined sides, an arc reaching 0, four arcs at once, a hole opening into the outer loop, and refusals (closes, no event, apart, pinch). The pin has no test of this path to port. Sampled: none. Solidcore bugs: none. Cost: a new entry point only; `offset_within` keeps the region's resolution (one copy), and no existing path calls `past`.
+
+## io port slice 25 as built
+
+- **Before.** A B-spline side whose control points lie within the file's accuracy of one point, but are not one point, was read as a boundary only close to singular. A face reaching it at a vertex had an edge of the side's length to fit, and a pole the kernel did not take as one.
+- **Now.** `geom::poles_within` (the pin's `topology::poles_within`) makes each such side one point, after `closed_within` and before anything is measured on the surface.
+  - **Where the point goes.** It is the face's vertex, if one is within the accuracy of all the side's points, so the loop reaches the pole at its vertex exactly. Otherwise it is their centroid.
+  - **Weights.** Each point keeps its weight. The surface moves by at most the farthest any control point moved (its points are convex combinations of them), and that bound is recorded.
+  - **When.** A side is made a pole only where the surface narrows to it: some control line parallel to it spreads more than ten times the accuracy from its centroid (the pin's rule). A sliver no wider than that stays as it is. So does a side already a pole to rounding: `NurbsSurface::boundary_collapsed` at reach 0, scx's form of the pin's `pole_within(uv, 0)`.
+  - **Record.** The move is the face's `Note::Recognized` deviation and `Recognition`, added to any closing move and quadric recognition.
+  - **Vertices.** `build::Reading::face` now reads the face's loops before its surface, so the surface can be read with the loops' vertices (`geom::cornered`). `geom::surface` reads with none, so the centroid is used.
+  - **Departure.** As in slice 24, every written surface is clamped first, so a side of an unclamped surface is a side here, where the pin skips it.
+- **Tests.**
+  - Added: `geom::tests::a_spline_side_that_closes_to_a_point_within_the_accuracy_is_made_an_exact_pole` (pin `a_spline_side_that_closes_to_a_point_within_the_tolerance_is_made_an_exact_pole`).
+    - A fan whose apex column is up to 2e-4 off. The column becomes its centroid, the other side stays, and the side is collapsed to rounding.
+    - The surface moves by at most the farthest point's move, on a 21 x 21 grid.
+    - A vertex at the apex is the pole; one 1e-2 off is not.
+    - Left as they are: a side already one point, one an ulp apart, one spread 2e-3, and a sliver.
+    - A rational side keeps its weights.
+    - The pin's unclamped case is the departure and is not asserted.
+  - Changed: `tp_step::a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads` is renamed to the pin's `..._reads_with_an_exact_pole`.
+    - The tetrahedron's spline side is now made a pole at D.
+    - Its one `Recognized` note is that move, 2e-4 (it was the plane's rounding). Counts and volume are unchanged.
+- **Ledger.** `topology::poles_within` moves to ported.
+- **Cost.** One pass over each written B-spline surface's control lines, plus a side check (`boundary_collapsed`) per end of a direction wide enough. Where a side is made a pole, one net rebuild and the period proof again.
+- **Sampled.** None.
+- **Solidcore bugs.** None.
