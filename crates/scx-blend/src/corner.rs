@@ -89,7 +89,8 @@ use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
-    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
+    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Overflow,
+    Plan, Rib,
 };
 use crate::{Run, TraceEnd, TraceError};
 
@@ -506,6 +507,17 @@ pub fn classify(
             match blended {
                 [e] if smooth_cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
                     && join_read(body, plan, v, *e) =>
+                {
+                    CornerRoute::Built(event)
+                }
+                // a convex ball round wider than its face, or leaving it, that the crease trim
+                // takes: cut there by its section through the vertex (the pin's section end in a
+                // cliff overflow, `fillet_cliff_overflow::section_end`, a fillet's). A concave
+                // round or a chamfer stays with its other paths (`crate::rollover::concave`, the
+                // refusal)
+                [e] if ball_round(plan, asks, *e)
+                    && bend_of(plan, *e) == Some(Bend::Convex)
+                    && crease_takes(body, plan, *e) =>
                 {
                     CornerRoute::Built(event)
                 }
@@ -1629,6 +1641,25 @@ fn mitre_ends(
         (3, _, [_, ..]) => None,
         _ => apex_ends(at, strips, &cone_of(body, v, edges)?, reach),
     }
+}
+
+/// Whether the crease trim takes the round of `e` ([`crate::crease::leaves`]): every
+/// overflow of the plan is a rail leaving its face or a round wider than its face, the trim
+/// takes one, and one is on `e`'s chain. The trim then builds the round continued and cut at
+/// its creases, its ends included, before any corner is built here.
+fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
+    let Some(mine) = plan
+        .chains()
+        .iter()
+        .position(|c| c.chain().links().iter().any(|l| l.edge() == e))
+    else {
+        return false;
+    };
+    crate::crease::leaves(body, plan).is_some()
+        && plan.overflows().iter().any(|o| match o {
+            Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
+            Overflow::Unsettled { .. } | Overflow::End { .. } => false,
+        })
 }
 
 /// The planned chain holding `e`.

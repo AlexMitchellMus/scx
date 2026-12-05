@@ -108,6 +108,33 @@ pub enum CurvedFillWhy {
         /// The scale the growth reached.
         grown: f64,
     },
+    /// The piece the corner takes out of `face`, between its spring curve and the vertex,
+    /// holds another edge or loop of the face, or is not shown not to (the pin's
+    /// `pieces_hold`, #2343 (d) condition 2): the fill would be built over it.
+    PieceHolds {
+        /// The face.
+        face: FaceId,
+        /// The largest common scale of the setbacks, at or above their least, at which every
+        /// spring curve keeps clear and no piece holds an edge (to the corner's tolerance);
+        /// `None` where there is none.
+        clear: Option<f64>,
+    },
+    /// The setbacks grown until the fill certifies (`grown` times the rule's) take a piece
+    /// out of `face` that holds another edge or loop of it, as above: no setback builds.
+    GrownPieceHolds {
+        /// The face.
+        face: FaceId,
+        /// The scale the growth reached.
+        grown: f64,
+    },
+    /// The setbacks asked at the corner are too short for the fill to certify; grown, it
+    /// certifies from `builds` times them (the pin's `SetbackTooShort` with `ConcaveFill`).
+    SetbackTooShort {
+        /// The least scale of the asked setbacks on the thousandths grid up to 2 at which the
+        /// fill certifies, its neighbour below failing; `None` where the setbacks there do
+        /// not fit on their edges.
+        builds: Option<f64>,
+    },
 }
 
 impl CurvedFillWhy {
@@ -129,6 +156,9 @@ impl CurvedFillWhy {
             Self::SpineNotSymmetric { .. } => "curved_fill_spine_not_symmetric",
             Self::SpringLeaves { .. } => "curved_fill_spring_leaves",
             Self::GrownSpringLeaves { .. } => "curved_fill_grown_spring_leaves",
+            Self::PieceHolds { .. } => "curved_fill_piece_holds",
+            Self::GrownPieceHolds { .. } => "curved_fill_grown_piece_holds",
+            Self::SetbackTooShort { .. } => "curved_fill_setback_too_short",
         }
     }
 }
@@ -181,6 +211,35 @@ impl core::fmt::Display for CurvedFillWhy {
                 "the fill certifies only from {grown} times the setbacks, where a spring curve \
                  may leave its face"
             ),
+            Self::PieceHolds { clear, .. } => match clear {
+                Some(k) => write!(
+                    f,
+                    "the corner's piece of a face may hold another edge of it; setbacks up to \
+                     {k} times these take none"
+                ),
+                None => write!(
+                    f,
+                    "the corner's piece of a face may hold another edge of it at every setback \
+                     at or above the least"
+                ),
+            },
+            Self::GrownPieceHolds { grown, .. } => write!(
+                f,
+                "the fill certifies only from {grown} times the setbacks, where the corner's \
+                 piece of a face may hold another edge of it"
+            ),
+            Self::SetbackTooShort { builds } => match builds {
+                Some(k) => write!(
+                    f,
+                    "the asked setbacks are too short for the fill to stay no more concave than \
+                     its faces: {k} times them builds it"
+                ),
+                None => write!(
+                    f,
+                    "the asked setbacks are too short for the fill to stay no more concave than \
+                     its faces, and those that would be do not fit on their edges"
+                ),
+            },
             Self::SpineNotSymmetric { round } => {
                 write!(
                     f,

@@ -232,3 +232,51 @@ fn walls_apart_follows_the_lean() {
         Clearance::Undecided { .. }
     ));
 }
+
+/// The general segments `Region::new` keeps, or reads as a line or arc (PF1126).
+fn first(outer: Vec<Segment>) -> Option<Segment> {
+    let r = Region::new(outer, vec![], res(1e-6)).ok()?;
+    r.outer().segments().first().copied()
+}
+
+fn closed_by_lines(s: Segment) -> Vec<Segment> {
+    let (a, b) = (s.start(), s.end());
+    vec![
+        s,
+        Segment::line(b, p(b.x, 20.0)),
+        Segment::line(p(b.x, 20.0), p(a.x, 20.0)),
+        Segment::line(p(a.x, 20.0), a),
+    ]
+}
+
+/// A cubic on its chord, running forward, is the line; one bowing ten resolutions off it,
+/// or running back along it, stays the cubic.
+#[test]
+fn a_cubic_on_its_chord_is_read_as_the_line() {
+    let a = p(0.0, 0.0);
+    let b = p(30.0, 0.0);
+    let on = Segment::cubic(a, p(10.0, 0.0), p(20.0, 0.0), b);
+    assert_eq!(first(closed_by_lines(on)), Some(Segment::line(a, b)));
+    // Within the resolution of the chord: still the line.
+    let near = Segment::cubic(a, p(10.0, -4e-7), p(20.0, 4e-7), b);
+    assert_eq!(first(closed_by_lines(near)), Some(Segment::line(a, b)));
+    let bowed = Segment::cubic(a, p(10.0, -1e-5), p(20.0, -1e-5), b);
+    assert_eq!(first(closed_by_lines(bowed)), Some(bowed));
+    // Running back along its chord: no line (a region refuses it as folded on itself).
+    let back = Segment::cubic(a, p(20.0, 0.0), p(10.0, 0.0), b);
+    assert_eq!(back.exact_form(1e-6), back);
+}
+
+/// An ellipse arc of ratio one is the circular arc between its ends, the same way round;
+/// one whose semi-axes differ by more than the resolution stays the ellipse arc.
+#[test]
+fn a_circular_ellipse_arc_is_read_as_the_arc() {
+    let (c, a, b) = (p(5.0, 0.0), p(0.0, 0.0), p(10.0, 0.0));
+    let circle = Segment::ellipse(c, Vec2::new(-5.0, 0.0), 1.0, [a, b], Sense::Reversed);
+    assert_eq!(
+        first(closed_by_lines(circle)),
+        Some(Segment::arc(c, a, b, Sense::Reversed))
+    );
+    let oval = Segment::ellipse(c, Vec2::new(-5.0, 0.0), 0.999, [a, b], Sense::Reversed);
+    assert_eq!(first(closed_by_lines(oval)), Some(oval));
+}

@@ -27,10 +27,16 @@
 //! pin's `edge_interval_maximum` with `plane_distance` and `quadric_distance_piece`), and at
 //! a vertex by `point_distance`; any other new surface's move is read at the stations below.
 //!
-//! **Sampled sizing, not Sampled results.** The pin bounds each meeting over whole edge
-//! pieces in interval arithmetic (its `edge_interval_maximum`, the net pieces,
-//! `net::line_meets`, `quadric::meet`) because its executive trusts the extension; the
-//! meetings are read here at [`MARGIN_STATIONS`] stations per edge and at the vertices. The
+//! **Certified reach.** Beside such a new surface the meeting with the kept net is bounded
+//! over the whole edge in its normal sections (`bound::edge_reach`, the pin's net pieces),
+//! and at a vertex the kept net's meeting with two planes, a plane and such a quadric, two
+//! such quadrics, or a plane and another NURBS surface is proved there ([`Work::corner`],
+//! the pin's `corner` arms for a kept net).
+//!
+//! **Sampled sizing, not Sampled results.** The pin bounds each meeting in interval
+//! arithmetic because its executive trusts the extension, and refuses where it cannot; a
+//! meeting not proved above, beside any other new surface, or at any other corner is read
+//! here at [`MARGIN_STATIONS`] stations per edge and at the vertices. The
 //! kept face is always a NURBS surface (`Work::widen` continues no other kind), the pin's
 //! `Exact::Net`, so the pin's arms for a kept plane or quadric (`plane_pair`,
 //! `plane_quadric_piece`, `quadric_pair_piece`, `parallel_quadrics`, ...) have no case here. It sizes the continuation and nothing else: every section the replacement
@@ -47,6 +53,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::general::axial::quadric_pair;
 use scx_surface::{MARGIN_ANGLE, MARGIN_STATIONS, Surface};
 
 use super::{SIDES, Work, absent};
@@ -219,6 +226,57 @@ impl Work<'_, '_> {
         Ok(None)
     }
 
+    /// How the kept net `n` and the surfaces of `two` meet at the vertex `p` (the pin's
+    /// `corner` arms for a kept net): two planes ([`net::corner_with_net`]), a plane and a
+    /// cylinder, cone or sphere ([`net::plane_quadric_and_net_meet`]), two of those
+    /// ([`net::quadrics_and_net_meet`], or no one point where they are parallel surfaces,
+    /// [`quadric_pair`] either way round), or a plane and another NURBS surface
+    /// ([`net::plane_and_nets_meet`]), each from `foot`, the vertex's parameters on `n`.
+    /// `None` for any other three or where not proved: the meeting is then read by Newton's
+    /// method (module docs).
+    fn corner(
+        &mut self,
+        n: &net::Net<'_>,
+        foot: [f64; 2],
+        p: Point3,
+        two: [On<'_>; 2],
+    ) -> Result<Option<net::Corner>, LocalError> {
+        use bound::Class::{Plane, Quadric};
+        use net::Corner::{Nowhere, Within};
+        let x = p.to_vec();
+        let [c, d] = two.map(|o| bound::Class::of(o.surface));
+        let first_other = c.is_none();
+        Ok(match (c, d) {
+            (Some(Plane(a)), Some(Plane(b))) => {
+                let sine = scx_num::fmath::sin(MARGIN_ANGLE);
+                net::corner_with_net(x, a, b, n, sine, self.tol, foot)
+            }
+            (Some(Plane(a)), Some(Quadric(q, _))) | (Some(Quadric(q, _)), Some(Plane(a))) => {
+                net::plane_quadric_and_net_meet(n, &q, a, x, foot).map(Within)
+            }
+            (Some(Quadric(a, _)), Some(Quadric(b, _))) => {
+                if quadric_pair(&a, &b, self.tol).is_some()
+                    && quadric_pair(&b, &a, self.tol).is_some()
+                {
+                    Some(Nowhere)
+                } else {
+                    net::quadrics_and_net_meet(n, &a, &b, x, foot).map(Within)
+                }
+            }
+            (Some(Plane(a)), None) | (None, Some(Plane(a))) => {
+                let mut other = if first_other { two[0] } else { two[1] };
+                let Some(m) = net::Net::of(other.surface) else {
+                    return Ok(None);
+                };
+                self.foot_normal(&mut other, p)?;
+                other.near.and_then(|uv| {
+                    net::plane_and_nets_meet(n, &m, a, x, [foot, [uv.x, uv.y]]).map(Within)
+                })
+            }
+            _ => None,
+        })
+    }
+
     /// The reach and shift of the kept face `f` among the replaced faces (module docs);
     /// `None` for a face with no neighbour.
     pub(super) fn local_reach(&mut self, f: FaceId) -> Result<Option<LocalReach>, LocalError> {
@@ -351,10 +409,33 @@ impl Work<'_, '_> {
                 surface: &own,
                 near: None,
             };
+            // the vertex's parameters on the kept net, Newton's start for the corners
+            let own_net = net::Net::of(&own);
+            let foot = match own_net {
+                Some(_) => {
+                    self.foot_normal(&mut mine, p)?;
+                    mine.near.map(|uv| [uv.x, uv.y])
+                }
+                None => None,
+            };
             for (i, ((mi, _), oi)) in surfaces.iter().zip(&ons).enumerate() {
                 for ((mj, _), oj) in surfaces.iter().zip(&ons).skip(i + 1) {
                     if !(*mi || *mj) {
                         continue;
+                    }
+                    // the kept net and two planes or axial quadrics, or a plane and another
+                    // net, met at the corner, certified
+                    let certified = match (own_net, foot) {
+                        (Some(n), Some(foot)) => self.corner(&n, foot, p, [*oi, *oj])?,
+                        _ => None,
+                    };
+                    match certified {
+                        Some(net::Corner::Within(r)) => {
+                            found.reach = found.reach.max(r);
+                            continue;
+                        }
+                        Some(net::Corner::Nowhere) => continue,
+                        None => {}
                     }
                     let mut on = [mine, *oi, *oj];
                     if let Some(x) = self.meeting(&mut on, p, None)? {

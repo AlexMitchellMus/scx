@@ -75,7 +75,8 @@
 //! - **Point drops.** A drop is [`Curve::invert_within`] under the caller's [`Budget`] and
 //!   [`Stop`], where the pin used the kernel's point drop and its cancellation.
 //! - **Boxes.** [`Curve::proved_disjoint`]'s boxes are [`Curve::enclose_over`], where the
-//!   pin used `native_piece_box`.
+//!   pin used `native_piece_box`. Where they overlap, [`Curve::proved_apart`] also tries the
+//!   hulls along a direction (`hulls_apart`, from the pin's `blend_corner::on_face::apart`).
 
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
@@ -313,6 +314,59 @@ pub(crate) fn hull_points(curve: &Curve, a: f64, b: f64) -> Option<(Vec<Point3>,
         rounding = rounding.max(e);
     }
     Some((points, rounding))
+}
+
+/// A lower bound of the distance between `a` over `ia` and `b` over `ib`, from their hull
+/// points ([`hull_points`]; the pin's `blend_corner::on_face::apart`, solidcore#2343 (d)):
+/// the gap between the hulls along a direction `u`, `min u . q - max u . p` over `b`'s points
+/// `q` and `a`'s `p`, for `u` the line between their centroids and its parts square to each
+/// curve's chord. Those close on the hulls' distance as near-parallel pieces shrink, where an
+/// axis box's thickness does not. Each hull point is within `sqrt 3` of its rounding of its
+/// box's true point; each projection is rounded by `gamma(3) sqrt 3` of the largest
+/// coordinate, the quotient by the length by `gamma(4)`. `None` where a hull is not made or
+/// no direction has a length.
+fn hulls_apart(a: &Curve, ia: Extent1d, b: &Curve, ib: Extent1d) -> Option<f64> {
+    let (pa, ea) = hull_points(a, ia.min(), ia.max())?;
+    let (pb, eb) = hull_points(b, ib.min(), ib.max())?;
+    if pa.is_empty() || pb.is_empty() {
+        return None;
+    }
+    let size = pa.iter().chain(&pb).fold(0.0_f64, |m, p| {
+        m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
+    });
+    let centroid = |p: &[Point3]| {
+        let sum = p.iter().fold(Vec3::ZERO, |s, q| s + q.to_vec());
+        sum / p.len() as f64
+    };
+    let w = centroid(&pb) - centroid(&pa);
+    let square_to = |p: &[Point3]| match (p.first(), p.last()) {
+        (Some(&first), Some(&last)) => {
+            let t = last - first;
+            let tt = t.dot(t);
+            if tt > 0.0 { w - t * (w.dot(t) / tt) } else { w }
+        }
+        _ => w,
+    };
+    let root3 = 3.0_f64.sqrt();
+    let slack = ((ea + eb) * root3 + 2.0 * gamma(3) * root3 * size) * (1.0 + gamma(4));
+    let mut best = None::<f64>;
+    for u in [w, square_to(&pa), square_to(&pb)] {
+        let length = u.length();
+        if !(length > 0.0 && length.is_finite()) {
+            continue;
+        }
+        let reach_a = pa
+            .iter()
+            .fold(f64::NEG_INFINITY, |m, p| m.max(u.dot(p.to_vec())));
+        let reach_b = pb
+            .iter()
+            .fold(f64::INFINITY, |m, p| m.min(u.dot(p.to_vec())));
+        let along = (reach_b - reach_a) / length * (1.0 - gamma(4)) - slack;
+        if along.is_finite() {
+            best = Some(best.map_or(along, |d| d.max(along)));
+        }
+    }
+    best
 }
 
 /// How often [`Curve::stays_within`] halves a piece. A piece's hull overshoots its curve by
@@ -934,8 +988,9 @@ impl Curve {
 
     /// Whether the two curves are proved to share no point and to be at least `gap` apart
     /// everywhere: as [`Curve::proved_disjoint`], a pair of ranges set aside only when its
-    /// boxes are `gap` apart along a coordinate axis. `false` proves nothing, a NaN `gap`
-    /// included.
+    /// boxes are `gap` apart along a coordinate axis, or its hulls along the line between
+    /// their centroids or its parts square to their chords (`hulls_apart`, the pin's
+    /// `on_face::apart`). `false` proves nothing, a NaN `gap` included.
     ///
     /// # Errors
     ///
@@ -975,6 +1030,11 @@ impl Curve {
                 return Ok(false);
             }
             if axes.iter().any(|(p, q)| clear(p, q) || clear(q, p)) {
+                continue;
+            }
+            // the hulls apart along a direction the boxes do not see: near-parallel pieces
+            // side by side, whose boxes overlap however short they are
+            if hulls_apart(self, a, other, b).is_some_and(|d| d >= gap) {
                 continue;
             }
             // twice the one-parameter depth allows alternating splits of both curves
