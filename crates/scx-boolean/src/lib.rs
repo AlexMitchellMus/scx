@@ -70,6 +70,7 @@ mod reading;
 mod section;
 mod split;
 mod split_faces;
+mod strip_crossing;
 mod trim;
 mod trim_dropped;
 mod wires;
@@ -87,6 +88,7 @@ pub use interference::{
 pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
 pub use nary::boolean_all;
+pub use pinch::order_fins;
 pub use planar::{PlanarFaceOn, planar, planar_faces_on};
 pub use section::{
     SectionRefusal, SectionUnsupported, face_section, plane_section_regions, section,

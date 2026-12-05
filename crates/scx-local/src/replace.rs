@@ -2360,7 +2360,17 @@ impl Work<'_, '_> {
         c: &Curve,
         p: Point3,
     ) -> Result<scx_num::invert::Inversion, LocalError> {
-        Ok(self.feet.invert(c, p, None, self.budget, self.stop)?)
+        self.foot_within(c, p, None)
+    }
+
+    /// [`foot_on`](Self::foot_on), the foot kept within `ivl` when given.
+    pub(crate) fn foot_within(
+        &mut self,
+        c: &Curve,
+        p: Point3,
+        ivl: Option<&Extent1d>,
+    ) -> Result<scx_num::invert::Inversion, LocalError> {
+        Ok(self.feet.invert(c, p, ivl, self.budget, self.stop)?)
     }
 
     pub(crate) fn hit(
