@@ -766,16 +766,17 @@ fn turned_surface(
 /// circular arc in a plane through the axis: a line skew to the axis (a hyperboloid's
 /// patch), or any other curve in a plane through the axis, read as its NURBS form over the
 /// edge's interval (the pin's `CreateSurfOfRevolution` of the edge's B-spline, here exact),
-/// or a curve no plane through the axis holds where [`turns_once`] proves it. A skew line is refused where it passes within the zone of the axis. Another curve is
+/// or a curve no plane through the axis holds where [`turns_once`] proves it. A skew line is
+/// refused where it passes within the zone of the axis. Another curve is
 /// built where every control point of its form lies within the zone of the half-plane
 /// `radial`, `across` and farther than the zone from the axis (its weights positive, the
 /// curve lies in their hull, so in the half-plane and clear of the axis), or where an end
 /// lies within the zone of the axis and the inner control points farther than the zone (a
 /// pole, the curve crossing the axis there, held by [`poles_held`]), or, where the hull
-/// reaches nearer, where its Bezier pieces halved prove the curve so ([`clear_of_axis`]);
+/// reaches nearer, where its Bezier pieces halved prove the curve so ([`clear_of_axis`]; the
+/// control point next to a pole may lie on the axis, a tangent touch turning to a spike);
 /// refused where a point of the curve inside it is proved within the zone of the axis, or an
-/// end or the middle lies past it; otherwise not built (a tangent touch at a pole, a piece
-/// left undecided, or an end the surface does not read as its pole,
+/// end or the middle lies past it; otherwise not built (a piece left undecided, or an end the surface does not read as its pole,
 /// [`SweepSolidUnsupported::TurnedEdge`]).
 #[allow(clippy::too_many_arguments)]
 fn revolved(
@@ -813,14 +814,21 @@ fn revolved(
             .iter()
             .all(|c| (Point3::new(c[0], c[1], c[2]) - origin).dot(across).abs() <= zone);
         if !in_plane {
-            if !positive || !turns_once(&form, origin, axis, zone) {
+            let Some(poles) = positive
+                .then(|| turns_once(&form, origin, axis, zone))
+                .flatten()
+            else {
+                return Err(off());
+            };
+            let domain = form.domain();
+            let rev = Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis);
+            if poles.contains(&true)
+                && let Ok(rev) = &rev
+                && !poles_held(rev, poles, domain)
+            {
                 return Err(off());
             }
-            let domain = form.domain();
-            return revolution_surface(
-                Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis),
-                e,
-            );
+            return revolution_surface(rev, e);
         }
         // The distance of each control point from the axis along `radial`; an end within
         // the zone of the axis may be a pole (below).
@@ -898,10 +906,10 @@ enum AxisSide {
 /// Bezier pieces, each halved by de Casteljau's algorithm until it is decided. This is a
 /// search refined by a stated rule, not a retry: a piece whose control points all lie
 /// farther than the zone from the axis along `radial` is clear (the piece lies in their hull;
-/// at a pole end, the pole itself excepted, so the tangent there leaves the axis); a piece no
-/// wider than the zone (its control box's diagonal) that is not clear is decided by its end
-/// points, which are the curve's: one within the zone of the axis meets it, otherwise (or at a
-/// pole, a tangent touch) it is undecided. Halving shrinks every piece below the zone, so the
+/// at a pole end, the pole itself excepted, and the control point next to it, which may lie on
+/// the axis: a tangent touch); a piece no wider than the zone (its control box's diagonal)
+/// that is not clear is decided by its end points, which are the curve's: one within the
+/// zone of the axis meets it, otherwise it is undecided. Halving shrinks every piece below the zone, so the
 /// search ends.
 fn clear_of_axis(
     form: &scx_nurbs::NurbsCurve<3>,
@@ -926,10 +934,13 @@ fn clear_of_axis(
         .collect();
     while let Some((pts, pole_lo, pole_hi)) = pieces.pop() {
         let n = pts.len();
-        let clear = pts
-            .iter()
-            .enumerate()
-            .all(|(i, h)| r(h) > zone || (i == 0 && pole_lo) || (i + 1 == n && pole_hi));
+        let clear = pts.iter().enumerate().all(|(i, h)| {
+            r(h) > zone
+                    || (i == 0 && pole_lo)
+                    || (i + 1 == n && pole_hi)
+                    // a tangent touch at the pole: the control point next to it on the axis
+                    || (r(h).abs() <= zone && ((i == 1 && pole_lo) || (i + 2 == n && pole_hi)))
+        });
         if clear {
             continue;
         }
@@ -989,17 +1000,29 @@ fn revolution_surface(
 }
 
 /// Whether the curve `form` (positive weights), which no plane through the axis holds, is
-/// proved to turn into a regular surface that passes each parallel circle once (the pin's
-/// `edge_sweep_higher` turns any curve that misses the axis; scx builds where this is proved
-/// and names the rest [`SweepSolidUnsupported::TurnedEdge`]). `axis` is a unit vector.
+/// proved to turn into a regular surface that passes each parallel circle once, and which of
+/// its ends (its start, its end) lie on the axis as poles (the pin's `edge_sweep_higher`
+/// turns any curve the axis meets at most at its ends, `check_curve_sweep`; scx builds where
+/// this is proved and names the rest [`SweepSolidUnsupported::TurnedEdge`]); `None` where it
+/// is not proved. `axis` is a unit vector.
 ///
 /// - **Clear of the axis.** The control points less their part along the axis lie more than
-///   `zone` along one direction (the sum of their unit directions); the curve lies in their
-///   hull, so farther than `zone` from the axis.
+///   `zone` along one direction (the sum of the unit directions of those off the axis); an
+///   end control point within `zone` of the axis is a pole instead. The curve lies in their
+///   hull, so farther than `zone` from the axis but at a pole, where its tangent, towards the
+///   next control point, leaves the axis. (A tangent touch at a pole needs a curve no plane
+///   holds, since the plane of a planar one holds the axis there; it is not built yet.)
 /// - **Its meridian image** `(distance, h)` regular and one-to-one ([`meridian::one_to_one`]):
 ///   the curve split at its knots and at certified turning points of its height or distance,
-///   each piece a graph over one of them, the pieces kept apart.
-fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone: f64) -> bool {
+///   each piece a graph over one of them, the pieces kept apart. At a pole the distance's
+///   square has no slope, so the height must move there (a curve leaving the pole square to
+///   the axis is not proved).
+fn turns_once(
+    form: &scx_nurbs::NurbsCurve<3>,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Option<[bool; 2]> {
     let flat = |c: &[f64; 3]| {
         let v = Point3::new(c[0], c[1], c[2]) - origin;
         v - axis * v.dot(axis)
@@ -1008,18 +1031,24 @@ fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone:
         let l = v.length();
         (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
     };
+    let points = form.points();
+    let last = points.len().checked_sub(1)?;
+    let pole =
+        |i: usize| (i == 0 || i == last) && points.get(i).is_some_and(|c| flat(c).length() <= zone);
+    let poles = [pole(0), pole(last)];
     let mut sum = Vec3::ZERO;
-    for c in form.points() {
-        match unit(flat(c)) {
-            Some(u) => sum += u,
-            None => return false,
+    for (i, c) in points.iter().enumerate() {
+        if !pole(i) {
+            sum += unit(flat(c))?;
         }
     }
-    let Some(d) = unit(sum) else {
-        return false;
-    };
-    form.points().iter().all(|c| flat(c).dot(d) > zone)
-        && meridian::one_to_one(form, origin, axis, zone)
+    let d = unit(sum)?;
+    (points
+        .iter()
+        .enumerate()
+        .all(|(i, c)| pole(i) || flat(c).dot(d) > zone)
+        && meridian::one_to_one(form, origin, axis, zone))
+    .then_some(poles)
 }
 
 /// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along
