@@ -84,9 +84,9 @@ pub enum CurvedFillWhy {
         /// The face, in the fill's order.
         face: usize,
     },
-    /// A round's spine at the corner is not a line or circle its faces are symmetric about,
-    /// so its jets have no closed form.
-    SpineNotSymmetric {
+    /// A round's ball has no path at its end section: its faces' normals at its centre are
+    /// parallel, or the centre lies on a face's axis or centre.
+    NoBallPath {
         /// The round, in the fill's order.
         round: usize,
     },
@@ -145,7 +145,7 @@ impl CurvedFillWhy {
             Self::RailEndsCoincide => "curved_fill_rail_ends_coincide",
             Self::NoSpring { .. } => "curved_fill_no_spring",
             Self::ConeApex { .. } => "curved_fill_cone_apex",
-            Self::SpineNotSymmetric { .. } => "curved_fill_spine_not_symmetric",
+            Self::NoBallPath { .. } => "curved_fill_no_ball_path",
             Self::SpringLeaves { .. } => "curved_fill_spring_leaves",
             Self::GrownSpringLeaves { .. } => "curved_fill_grown_spring_leaves",
             Self::PieceHolds { .. } => "curved_fill_piece_holds",
@@ -219,11 +219,8 @@ impl core::fmt::Display for CurvedFillWhy {
                 "the fill certifies only from {grown} times the setbacks, where the corner's \
                  piece of a face may hold another edge of it"
             ),
-            Self::SpineNotSymmetric { round } => {
-                write!(
-                    f,
-                    "round {round}'s spine is not a line or circle its faces are symmetric about"
-                )
+            Self::NoBallPath { round } => {
+                write!(f, "round {round}'s ball has no path at its end section")
             }
         }
     }
