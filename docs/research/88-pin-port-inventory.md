@@ -28059,3 +28059,21 @@ shape.
 - sampled: none new (the NURBS cases keep their existing Owed tags: CoincidentPatches,
   CoincidentRange).
 - solidcore bugs: none.
+
+## offset-gaps port slice 4 as built (2026-12-05): corner splits of four plane faces (WR-657), tests and mapping
+
+**Scope.** The pin's `split_corner_vertices` and `corner_split` (WR-657): where two chamfers meet at a box's corner, a convex vertex of four plane faces has four offset planes that no longer meet in one point. The corner becomes an edge between two opposite faces. Its ends are the two three-plane meets that lie inside the fourth face.
+
+**Where scx stands.** This is built. The four-plane vertex split of `scx_local::replace::split` (row LO15, brep slice 24) is the same construction: the same four planes in order, the same two candidate pairs, and the same choice by which side of the fourth plane each meet lies on, in closed form. It sits inside the replacement, so offsets, moves and shells share it. Probed with a counter on `split::build`, the split runs in these tests (7 builds across them).
+
+**Tests**, new `scx-offset/tests/offset_chamfer_corners.rs`, the pin's `wr_657_offset_splits_corner_vertices.rs`:
+- A 30 x 20 x 10 box with the top's edges at x = 30 and y = 0 chamfered 2, then with the upright at x = 30, y = 0 too, then with every edge.
+- Each is offset both ways and shelled open at x = 30, y = 0, the top and the chamfers, as the pin does.
+- All are held to the pin's closed forms to 1e-9, `Class::Solid`.
+- A drilled variant (a blind hole r2, 3 deep, under (10, 10)) is added: the offsets give `want - pi (2 - d)^2 3`, and the shell open at x = 30 gives `want - 12 pi + 27 pi`.
+- The inset of a chamfer's width open at a chamfer is refused by name, as in the pin (`NotManifoldSolid` there, the Boolean's `NonManifold` here).
+- Not ported: the pin's `no_loop_gaps` check (scx's check already proves every loop closes, part of `Class::Solid`), and its unmerged and unextended offsets (`merge_results`, `extend_convex_edges`: scx has neither option).
+
+**Ledger.** `split_corner_vertices` and `corner_split` move from not-ported to replaced, target `scx_local::replace::split`. The three `shell_seams` join keys (`join_seam_splits`, `seam_split`, `join_on_copy`) move from not-ported to replaced, target `scx_offset::seams`. The pin joins a notch wall that its Boolean split at the seam into two faces (the sliver whose offset is empty, #18285's second class). In scx an edge runs across its face's seam with no vertex, so the wall stays one face and there is no split pair to join. `pin_fix_pf44`'s second-class tests (the notch at 135, 150 and 280 degrees from the seam) shell to the pin's volume. The other step_gaps corner keys stay: `curved_corner_split` and `move_curved_edge_end` (PF87, curved faces), and the cap helpers (`only`, `along_an_edge`, `gap_site`, ...), which belong to the cap rows.
+
+**Sampled.** None. **Solidcore bugs.** None.
