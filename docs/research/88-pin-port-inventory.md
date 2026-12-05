@@ -27427,6 +27427,23 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
+## offset-gaps port slice 2 as built (2026-12-05): step walls built by the replacement (WR-530)
+
+**Scope.** The pin's WR-530 addendum (`offset_geometry_creation::is_step_across_edge`, `create_step_wall`): a local operation that moves one of two faces of one plane along its normal leaves them parallel and apart, and a wall between their edges closes the body. scx built this only for bodies of planes, by the winding-number route (`scx_offset::planar`); any other body was refused `TopologyChanges` (a split block top with a drilled hole, for example).
+
+**Built.** `scx_local::replace::step`, decided in `Work::plan` before the vertices are placed and built in `replace_core` with the caps. A changed straight edge between two faces that were one plane (no line between the old planes, both within tolerance at the edge's ends) and are now parallel and more than tolerance apart gets a step:
+- The wall is the plane through the old edge and the faces' normal: the pin's ruled wall between the two offset edges, in closed form, since both rails are the old line moved along the normal.
+- The edge stays on the first face, on its new plane. A new edge runs on the second face's plane. Each end joins exactly three edges (the step edge and one on each face, both on one third face, a plane). That end splits into the corner on the first face's plane (the old vertex) and the corner on the second's (a new vertex), each three planes meeting. A new edge joins them between the side and the wall.
+- The wall's normal comes from its loop. Every point is closed form: no sampled sites.
+- Ends that a step places are not read again by the split (LO15) or by the flip/squeeze (slice 1): each geometry has exactly one decider.
+
+**Route.** The pin makes the wall in its offset geometry and closes its ends in its step-gap pass. scx puts it where its other small topology edits live (caps, flips, apex splits), so offsets and moves share one implementation. Bodies of planes now take this route too, before the planar fallback, and give the same bodies.
+
+**Tests**, new `scx-offset/tests/offset_step_walls.rs`, from the pin's `wr_530_local_operation_step_walls.rs`. The split blocks are 40 x 30 x 10 split at 20 (up 2: 13200) and 60 x 40 x 20 split at 30 (up and down 1: 49200, 46800). Each also has a blind hole (r2, 3 deep, `12 pi`) under the unmoved piece, so the replacement builds it. All are checked against closed-form volume, Solid and face count. The holed ones were refused `TopologyChanges` before.
+
+**Not built here.** Curved rails (an arc edge between coplanar faces, cylinder-to-cylinder steps), an end with a fourth edge (the pin's `split_edges_at_step_corners`, its imprinted-piece case), and WR-530's boss wall beside a torus round (refused in the pin too).
+
+**Ledger.** `is_step_across_edge` and `create_step_wall` now target `scx_local::replace::step` (partial: straight edges between planes).
 
 ## blend-session port slice 1 as built (2026-12-05): features kept in a round's band (PT202)
 
@@ -27652,3 +27669,48 @@ No test removed. The pin's D pocket, knife edge, sphere and cone frustum cases c
 **Sampled.** None: the roots are bracketed by enclosures over control hulls, and recognition is proved within the resolution.
 
 **Solidcore bugs.** None.
+## io port slice 22 as built (2026-12-05): the copies of an edge of four uses read as one edge (PF1070)
+
+- **What the writer gives.** IW1 writes an edge of more than two solid uses as one `EDGE_CURVE` for each wedge of material round it. Each copy has the same curve, the same two vertices and two uses. This covers a solid that touches itself along a line.
+- **What the reader did.** It read each copy as an edge of its own, so the wedges met only at the line's end vertices.
+  - A hole tangent to the outline read back with two `VertexNotManifold { pieces: 2 }` findings.
+  - A blind hole tangent to a side read back with one.
+  - The pin's record has the same split shape.
+- **Now.**
+  - **Joining.** `Assembler::add_edge` takes an edge whose curve, interval and two vertices equal an edge already read as a copy of that edge. Equal means the values are equal: no tolerance is used.
+    - Only one copy is joined (an edge of four uses). A third `EDGE_CURVE` on the same line is read apart as before.
+    - Face by face (`join`), each face's edges stay its own and the stitch joins them, as before.
+  - **Wedges.** The reader notes each use of a copy's key (`Assembler::copy_use`, with its face and sense).
+    - After the faces' sides are set, `Assembler::wedges` puts the edge's four fins in radial order: each `EDGE_CURVE`'s two uses are consecutive, opening use first (its side after the fin is the solid's).
+    - Faces tangent along the line (both cases) leave the radial rule's geometry undecided, so the file's wedges decide the order.
+    - Where a shell is turned by its volume sign, the order is reversed with it.
+    - Uses that are not one opening and one closing for each `EDGE_CURVE` wait `NonManifold`, as any edge of more uses did before.
+  - **Orient.** The orientation pass allows two uses for each `EDGE_CURVE` on a joined edge. It does not pair faces across that edge: each wedge keeps the senses the file gives it.
+  - **Lineage.** `Assembled::edges` lists both keys under the one edge.
+  - **Result.** The body read back is the body written: one edge of four uses, no findings, the written edge count.
+    - The check leaves the tangent faces' radial order undecided on the read body, as it does on the body that was written (`RadialOrder ... Tangent` on both).
+- **Two solids meeting along a line.** These are written as two `MANIFOLD_SOLID_BREP`s, one per shell, and read back as two solids. That is what the file says, so it is unchanged.
+- **Departure from the pin, recorded.** The pin reads the copies apart and leaves the pinch. scx reads back the body that was written, which is the more correct answer.
+- **Pin's twin-edge rules.** The pin joins edges written twice on one curve record (`edges_written_twice_on_one_curve_record_are_one_edge`) and keeps apart edges on different records that are 1e-9 apart (`edges_written_twice_on_different_curve_records_are_not_merged`). scx keeps both answers.
+  - scx also joins copies on different records whose curves are equal in every number, which IW1's output needs.
+  - The replay's `edge_written_twice` case now reads by this join and stays `match-truth`.
+- **Owed.**
+  - Copies that another writer gives with curves whose numbers differ (one line written twice from different points) are still read apart. Joining those needs a coincidence proof on the curves.
+  - So are edges of six or more uses, whose wedges' order around the line needs the geometry.
+  - Both are left until a file needs them.
+- **Cost.**
+  - One ordered-map lookup by the two vertices for each `EDGE_CURVE` read, and one insert for each edge made. Only edges on the same two vertices have their intervals and curves compared.
+  - One scan of the (usually empty) copies list for each oriented edge.
+  - Nothing more without a joined edge.
+- **Tests changed.**
+  - `write.rs` `a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary` now takes a plain round trip: no findings and the body's own edge count. It allowed two pinches and one edge more.
+  - `a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` now takes a plain round trip with the body's own edge count. It allowed one pinch.
+  - The round trip's check now asks for what the body itself has: no findings, and the same kinds of undecided results as the written body's own check (before, it asked for none).
+  - The helper `round_trip_pinched` is removed on purpose: nothing reads back pinched any more.
+  - `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges` is unchanged (two solids, two `MANIFOLD_SOLID_BREP`s).
+  - scx-difftest `t_step_replay`:
+    - It no longer allows the pinch for a source with an edge of more than two uses.
+    - It allows undecided results only where the source body's own check leaves the same kinds undecided.
+    - The two tangent-hole cases stay `match-truth`.
+
+Sampled: none. Solidcore bugs: none.
