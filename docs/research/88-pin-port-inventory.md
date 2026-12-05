@@ -30558,3 +30558,33 @@ b27 edge 28, slice 1 → this slice: the size named (cutoff less the fit margin)
 **Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved` now asserts the `RollOn` (seam x = 3, z = 7.5, face the plane z = 7.5) for the four radii. New: `t_past_end::a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once`. The pin's b27 build tests (`the_size_the_past_an_end_refusal_names_builds`, `a_round_partly_between_the_ends_is_not_refused_past_an_end`, `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`, `a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap`, `an_irregular_ball_refusal_names_the_past_an_end_size_when_that_is_smaller`) wait for (b)'s build. `a_round_whose_balls_bend_back_between_the_ends_is_not_refused_past_an_end` (oblique cut bar) is not yet ported. Removed: none.
 
 **Sampled:** none. **Solidcore bugs:** none.
+## ops port slice 11 as built (2026-12-05): the ops rows whose kernel half has landed, mapped; the app rows' notes corrected
+
+**What.** No new library code. The 154 open ops rows were surveyed against main. This slice moves the 16 rows whose kernel half is now in scx, and corrects the notes of the 64 application rows.
+
+- `blend::chamfer_sides_facing`, `chamfer_sides_facing_with` and `first_faces` are duplicates. The face an edge leans toward is `scx_blend::query::edge_faces_along`, kept on one side along a tangent chain by `scx_blend::query::sides_kept_along_chains` (inside a blend, `chain::Chain::link_sizes`). The caller passes the face as `Chamfer::Distances { along }`. The pin's by-index form (record indices through an `Order`) is not needed, because scx callers name `FaceId`s.
+- `face_pair::{drafted_planes, drafted_thickness, drafted_thickness_gradient, drafted_contact_offset, inset}` and `hlr::SilhouetteClip::{new, remaining}` are forwarders of kernel functions that are now ported. They are duplicates of `scx_bodyq::face_pair` and `scx_hlr::SilhouetteClip`.
+- `spline::degree_reduced` ("one degree off, whatever it moves") is `NurbsCurve::reduce_degree_once(f64::MAX)`. It returns the certified bound too.
+- `prism::regions_overlap` is `scx_planar::regions_overlap`. Ellipse arcs and cubics now go through `boolean_chorded` (basis `CHORDED`).
+- `prism::bridge_walls` is a duplicate of `scx_planar::bridge::bridge`.
+- `file::{bytes, Body::from_smb, Body::to_smb}` are not needed, by the PT302 ruling (12-04).
+- The 64 application rows (`plate_contact`, `section_reach`, `develop`, `scan_align`, `bore_copies`, `frame_trim`, `machinability`, `cam`) are not in the pin's `solidcore-ops`. They are in the pin's application crates (`crates/feature-*/`, `crates/doc/`). Each note now names its file and says "not kernel". They stay deferred under the OP4 ruling (12-04).
+
+**Survey of what is left** (planned slices):
+
+- `prism` boolean and extrude, 14 rows: the next slice. `planar_regions_boolean`'s source history becomes an option of `scx_planar::boolean`'s one path. `extrude_planar_regions`' unite-first goes into `scx_make::prism`.
+- `spline_projection`, 9 rows, with the kernel's exact edge projections. The kernel rows `cylinder_projection`, `has_parallel_projection`, `full_ellipse_projection` and `circle_projection` are marked replaced by `project_points`, but nothing in scx does that work. They go to `scx_planar::sketch_projection` plus an edge reader in scx-bodyq.
+- These wait on other areas' files, and their notes are unchanged:
+  - blend, 14 rows;
+  - `split`, 4 rows (boolean);
+  - `trim`, 6 rows (`scx_local` delete/defeature);
+  - `sweep`, `extend` and `surface_cvs`, 12 rows (local-make);
+  - `stitch` and `heal`, 6 rows;
+  - `measure`, 3 rows;
+  - `face_surface`, 4 rows;
+  - `offset`, 1 row;
+  - `spline_space`, 1 row (Forms).
+
+**Tests.** The pin's ops `spline.rs` test `the_degree_of_an_elevated_parabola_reduces` is ported as `crates/scx-nurbs/tests/reduce.rs::one_degree_off_whatever_it_moves`, with a cubic that is not a quadratic added. The other mapped rows cite the scx tests that already cover them: scx-blend `tests/chamfer_sides_chain.rs` and `tests/query.rs`, scx-bodyq `tests/wall.rs`, scx-hlr `tests/clip.rs`, scx-planar `tests/boolean_chorded.rs`. No test was removed.
+
+**Sampled:** none. **Solidcore bugs:** none. **Cost:** no library code changed.
