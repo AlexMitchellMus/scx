@@ -315,11 +315,24 @@ pub struct Planned {
     trace: Option<Trace>,
     leaves: Vec<Vec<Leave>>,
     seams: Vec<Seam>,
+    /// Runs that end at a smooth crossing where the next link already joins (row `PF1029`):
+    /// the run's index and the crossing, its section the join's; no piece rolls on from it.
+    joined: Vec<(usize, Crossing)>,
     rolled: Vec<Run>,
     past_end: Option<PastEnd>,
     /// The leaves of each of `rolled` that runs to a free end (row `PF953`), where its rails
     /// leave their faces for the end faces' cut; none for the others.
     rolled_leaves: Vec<Vec<Leave>>,
+}
+
+/// An end of a run at a smooth crossing ([`Planned::seam_ends`]): the join vertex, the
+/// crossing's spine parameter, and whether the next link joins there itself (row `PF1029`,
+/// no piece: the end is the chain's join, on the crossing's section).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SeamEnd {
+    pub(crate) vertex: VertexId,
+    pub(crate) t: f64,
+    pub(crate) joined: bool,
 }
 
 /// Where a run rolls on across a smooth seam (row `BL47b`): run `run` ends at the crossing
@@ -381,7 +394,7 @@ impl Planned {
 
     /// Each end of run `i` that is a roll-on's section at a smooth seam (row `BL47b`): the
     /// join vertex it is made at and the crossing's spine parameter.
-    pub(crate) fn seam_ends(&self, i: usize) -> [Option<(VertexId, f64)>; 2] {
+    pub(crate) fn seam_ends(&self, i: usize) -> [Option<SeamEnd>; 2] {
         let mut out = [None; 2];
         for s in &self.seams {
             let end = match i {
@@ -390,7 +403,22 @@ impl Planned {
                 _ => continue,
             };
             if let Some(slot) = out.get_mut(end) {
-                *slot = Some((s.at.vertex, s.at.t));
+                *slot = Some(SeamEnd {
+                    vertex: s.at.vertex,
+                    t: s.at.t,
+                    joined: false,
+                });
+            }
+        }
+        for (run, at) in &self.joined {
+            if *run == i
+                && let Some(slot) = out.get_mut(at.end)
+            {
+                *slot = Some(SeamEnd {
+                    vertex: at.vertex,
+                    t: at.t,
+                    joined: true,
+                });
             }
         }
         out
@@ -484,6 +512,7 @@ fn roll_on(
     to_end: Option<Run>,
     tried: &mut bool,
     rolled: &mut Vec<Run>,
+    joined: &mut Vec<(usize, Crossing)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Seam>, TraceError> {
@@ -527,6 +556,12 @@ fn roll_on(
         }]);
     }
     if let Some(next) = roll_on_next(body, t.runs(), k, at) {
+        // the next link already joins at the crossing (row PF1029, ruling 12-05): the run
+        // ends there, on the join's section, and no piece rolls over ground the link covers
+        if crate::trace::roll_on_joins_at_crossing(t.runs(), k, next, at, tol) {
+            joined.push((k, at));
+            return Ok(Vec::new());
+        }
         return Ok(vec![Seam {
             run: k,
             next: Some(next),
@@ -1354,6 +1389,7 @@ fn plan_body(
             return Err(PlanError::NoEdges { ask });
         };
         let mut seams = Vec::new();
+        let mut joined = Vec::new();
         let mut rolled = Vec::new();
         let traced_before = before
             .and_then(|b| b.chains.get(index))
@@ -1585,6 +1621,7 @@ fn plan_body(
                             to_end,
                             tried,
                             &mut rolled,
+                            &mut joined,
                             budget,
                             stop,
                         )
@@ -1633,6 +1670,7 @@ fn plan_body(
             trace: traced,
             leaves: left,
             seams,
+            joined,
             rolled,
             past_end,
             rolled_leaves,
