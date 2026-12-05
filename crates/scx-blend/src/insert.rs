@@ -9821,7 +9821,9 @@ impl Insert<'_> {
     }
 
     /// Moves each use of `face` on one of `new` by the period it starts away from the end
-    /// of the use before it, walking each loop from a use not on `new`.
+    /// of the use before it, walking each loop from a use not on `new`, or from its first
+    /// where every use is on `new` (row `PF1138`: a support whose old edges and seam the
+    /// blend all took, its loop the rails alone, each read on its own turn of the face).
     fn fit_face(&mut self, face: FaceId, new: &[EdgeId]) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
@@ -9831,8 +9833,11 @@ impl Insert<'_> {
         }
         let mut loops = rec.loops.clone();
         for l in &mut loops {
-            let anchor = l.uses.iter().position(|u| !new.contains(&u.edge));
-            let Some(anchor) = anchor else { continue };
+            let anchor = l
+                .uses
+                .iter()
+                .position(|u| !new.contains(&u.edge))
+                .unwrap_or(0);
             let n = l.uses.len();
             let mut order: Vec<EdgeUse> = (0..n)
                 .filter_map(|k| l.uses.get((anchor + k) % n).cloned())
