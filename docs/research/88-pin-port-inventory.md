@@ -25914,3 +25914,23 @@ The certified branches are deleted from the body before the offset (`scx_local::
 **Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
+
+## offset port slice 11 as built (2026-12-05): some moved planes land, the others move on
+
+**Scope.** This is slice 9's landing, which was refused where only some moved planes land. The pin moves every plane in one local operation and joins those that land across their closed walls. The coordinator's slice 9 review asked for this case.
+
+**Built.** `passes::landing` now reads each moved plane on its own. It returns the planes that land with the faces that close beside them at the distance, and says whether all of them land.
+- **Every plane lands:** `Squeezed::Landed` (slice 9).
+- **Some planes land:** those planes and their closing faces are deleted, and the face that stays extends over their place. `Squeezed::Closed` then carries that body. `join::extend_resolved` moves the asked planes still in it, with no events read again. This gives the pin's body: a plane that does not land meets the face that stays, extended, as it would have met the landed plane at its new place, which is that same plane.
+
+**Limit, as in the pin.** A plane that closes against a face beside a moved plane, and also against another moved plane, is no event for `closes_at`. Both the pin and scx read it that way. An example is the step's floor raised to the top together with the end `z = 20`, which borders the chamfer. That case stays refused here. Whether the pin's single local operation builds it was not checked.
+
+**Tests**, both new in `offset_passes.rs` and both refused `TopologyChanges` before. Each is checked against its closed-form volume, Solid, one face on the plane and 7 faces.
+- `a_floor_landing_on_the_top_while_the_far_side_moves_on`: the step's floor raised 6 and its side `x = 30` moved 6, for chamfers of 1 and 2.
+- `a_pocket_filled_while_the_bottom_moves_down`: the pocket's floor raised 4 and the bottom moved down 4.
+
+**Ledger.** `join_across_closed_walls`'s note now covers the partial landing.
+
+**Cost.** None added to the read: `landing` makes the same `closes_at` calls. A partial landing costs one deletion before the move, where before the move was refused.
+
+**Sampled.** None. **Solidcore bugs.** None.
