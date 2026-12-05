@@ -23600,3 +23600,30 @@ Sampled: none. Solidcore bugs: none.
 - **Ledger.** 30 `surface/side.rs` rows moved: 21 ported, 4 replaced (by `Boundary` and `side_line`), 1 partial, 4 not-ported (`side_diameter`, `form_of`, `Rounding::of`, `with_ratio`).
 
 Sampled: none. Solidcore bugs: none.
+
+## bodyq port slice 8 as built (2026-12-05): a side's diameter (PT47), the fixed Gauss piece on planes (PF56), the straight-direction rows
+
+- **`side_diameter`.** `NurbsSurface::side_diameter` (scx-nurbs-surface `across`) ports the pin's `Surface::side_diameter` (`surface/side.rs`). It gives an enclosure `SideDiameter { lower, upper }` of a side's diameter from its points, so a caller can tell a side that collapses to a point (a pole) from one that does not. The rounding is `2 * Rounding::point(levels)`, the pin's `Rounding::of` with the ratio taken on the side's own window (`with_ratio_in`). A side outside the domain is refused (`AcrossError::Outside`), and one with no points as `AcrossError::NoExtent`. Nothing in scx calls it yet: the pin's callers are `extend/sides.rs` (offset sides) and `extend/ball.rs`, both in the surface area. `form_of` stays the caller's.
+- **PF56 (pin #23863).** On a plane the inner integrand is a polynomial of degree 3 at most in `v`. Along a straight piece (a segment, a `Line2`, a NURBS of degree 1 with no weights) the outer integrand is of degree 4 at most in `t`. Each level now takes one piece of the 3-point Gauss rule, exact to degree 5. In scx-mass that rule is `kronrod::G3`: the 3-point Gauss rule serving as its own estimate, so its piece is accepted whole and its rounding is counted as every rule's is. scx's planes are unbounded and its faces have no thickness, so the pin's domain and thickness conditions (`trims_past`, out-of-bounds evaluation) do not arise. A plane's curved trims (a cylinder's cap) keep the adaptive outer rule over the fixed inner one.
+- **Cost** (instructions, scx-mass `tests/all.rs` by module):
+  - the whole set: 462.5G -> 382.0G;
+  - `far`: 73.6G -> 5.1G;
+  - `thin`: 9.5G -> 1.4G;
+  - `rounding`: 3.2G -> 0.35G;
+  - `tp_kernel_d`: 506M -> 396M;
+  - `spans`: 2751M -> 2655M;
+  - every other module the same or a little lower;
+  - a unit block's volume takes 126 evaluations, down from 378.
+- **Straight direction rows.** The 20 `prism/measure.rs` rows for the direction faces run straight along were listed partial against `prism_section`. Checked function by function, they are `scx_bodyq::straight` (pin #22066, PF14). `face_straying`, `face_run`, `straight_candidates`, `inside` and the search's `accepted`, `lean`, `Rows`, `solve2`, `disc_pair`, `on_disc`, `on_strip`, `no_point`, `farkas`, `square_pair` and `canonical` are whole. `straying_scale` is replaced by `Facts`, read once per face. The pin's nine search tests are in `straight/search_tests.rs`, and the face tests are in `tests/straight.rs`.
+- **Tests.**
+  - Added:
+    - scx-nurbs-surface `across_tests`: `a_pole_is_a_point_and_the_equator_its_chord`, `a_half_circle_is_enclosed_between_its_chord_and_its_hull`, `a_side_past_the_knots_has_no_diameter`;
+    - scx-mass `kronrod`: `the_fixed_gauss_piece_is_exact_to_degree_five` (the pin's). `G3` is also added to `rules_are_exact_to_their_degrees` and `a_constant_is_exact`.
+  - Changed: `closure::an_exact_body_pays_nothing` now counts 126 evaluations, not 378.
+  - Not ported: the pin's `the_fixed_rule_takes_only_planes_it_is_proved_on`. Its domain and thickness cases do not arise in scx, and its cylinder-cap half is `faces::a_curved_faces_area_holds_its_closed_form` ("cylinder cap").
+- **Ledger.**
+  - `side.rs`: `side_diameter`, `Rounding::of`, `Rounding::point` ported; `with_ratio` and `Bracket::about` replaced.
+  - `properties.rs`: `gauss3_integrate` and `straight` ported; `polynomial_iso_lines` replaced.
+  - `prism/measure.rs`: 19 ported, 1 replaced.
+
+Sampled: none. Solidcore bugs: none.
