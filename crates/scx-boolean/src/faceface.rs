@@ -57,6 +57,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -4369,22 +4370,27 @@ fn bridged(
     if straight.is_empty() {
         return Ok(None);
     }
-    // A circle or ellipse: the gap's arc stays within its sagitta of its chord, and the
-    // chord within its ends' farthest distance of the edge's segment (convex along it), so
-    // their sum within the edge's coincidence holds the whole gap on that edge. Any other
-    // curve is not bridged.
+    // A circle or ellipse: where the edge's line lies in the conic's plane, the gap's
+    // distance from that line is a sinusoid of the angle, so its farthest is at an end or at
+    // a turn inside the gap, read exactly ([`conic_off_line`]); otherwise the gap's arc
+    // stays within its sagitta of its chord, and the chord within its ends' farthest
+    // distance of the edge's segment (convex along it). Either within the edge's
+    // coincidence, read as every contact is (the rounding of the copies past it, the one
+    // contact rule), holds the whole gap on that edge. Any other curve is not bridged.
     if !matches!(curve, Curve::Line(_)) {
         let sweep = (at - open).abs();
-        let scale = match curve {
-            Curve::Circle(c) => c.radius().mm(),
-            Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+        let (frame, sx, sy) = match curve {
+            Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
+            Curve::Ellipse(e) => (e.frame(), e.semi_x().mm(), e.semi_y().mm()),
             _ => return Ok(None),
         };
         if sweep > PI {
             return Ok(None);
         }
-        let sagitta = scale * (1.0 - fmath::cos(sweep / 2.0));
+        let sagitta = sx.max(sy) * (1.0 - fmath::cos(sweep / 2.0));
         let (p, q) = (curve.point(open), curve.point(at));
+        let gap = Extent1d::new(open.min(at), open.max(at));
+        let big = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
         let held = straight.iter().any(|&e| {
             body.edge(e).is_some_and(|ed| {
                 let EdgeShape::Curve {
@@ -4395,10 +4401,20 @@ fn bridged(
                     return false;
                 };
                 let (a, b) = (line.point(interval.min()), line.point(interval.max()));
-                let far = segment_point_distance(a, b, p)
+                let ends = segment_point_distance(a, b, p)
                     .0
                     .max(segment_point_distance(a, b, q).0);
-                far + sagitta <= ops.coincidence(recorded(ed.accuracy()), acc)
+                let far = gap
+                    .and_then(|g| conic_off_line(frame, sx, sy, g, a, b))
+                    .map_or(ends + sagitta, |arc| arc.max(ends));
+                let size = big(a).max(big(b)).max(big(p)).max(big(q));
+                far <= coincidence_reach_3d(
+                    ops.a.resolution(),
+                    recorded(ed.accuracy()).unwrap_or(Accuracy::ZERO),
+                    acc.unwrap_or(Accuracy::ZERO),
+                    size,
+                )
+                .mm()
             })
         });
         if !held {
@@ -4410,6 +4426,60 @@ fn bridged(
         [None, Some(j)] => Extent1d::new(at, t.max()).map(|t| (t, [i, j])),
         _ => None,
     })
+}
+
+/// How far the conic `o + sx cos t x + sy sin t y` (`frame`'s axes) strays over `gap` from
+/// the line through `a` and `b`, where that line lies in the conic's plane (its direction
+/// square to the plane's normal to the rounding of a unit vector) and the conic's feet on it
+/// stay between `a` and `b`; `None` otherwise. In the plane the distance from the line is
+/// `|n . (p - a)|` with `n` the in-plane normal, a sinusoid of `t`, so its farthest over
+/// `gap` is at an end or at a turn inside it; across the plane it is the constant height
+/// `z . (o - a)`. The foot along the line, `d . (p - a)`, is a sinusoid too, held between
+/// `0` and the segment's length the same way. Closed forms: nothing is sampled.
+fn conic_off_line(
+    frame: &Frame,
+    sx: f64,
+    sy: f64,
+    gap: Extent1d,
+    a: Point3,
+    b: Point3,
+) -> Option<f64> {
+    let ab = b - a;
+    let len = ab.length();
+    if len.is_nan() || len <= 0.0 {
+        return None;
+    }
+    let d = ab * (1.0 / len);
+    let (x, y, z) = (frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec());
+    if z.dot(d).abs() > 64.0 * f64::EPSILON {
+        return None;
+    }
+    let n = z.cross(d);
+    let w = frame.origin() - a;
+    // `k . (p(t) - a) = k . w + (k . x) sx cos t + (k . y) sy sin t`, its extremes over `gap`.
+    let extremes = |k: Vec3| -> (f64, f64) {
+        let (c0, cc, cs) = (k.dot(w), k.dot(x) * sx, k.dot(y) * sy);
+        let at = |t: f64| c0 + cc * fmath::cos(t) + cs * fmath::sin(t);
+        let mut lo = at(gap.min()).min(at(gap.max()));
+        let mut hi = at(gap.min()).max(at(gap.max()));
+        let turn = fmath::atan2(cs, cc);
+        for j in -4..=4 {
+            let t = turn + f64::from(j) * PI;
+            if t > gap.min() && t < gap.max() {
+                lo = lo.min(at(t));
+                hi = hi.max(at(t));
+            }
+        }
+        (lo, hi)
+    };
+    let (f_lo, f_hi) = extremes(d);
+    if f_lo < 0.0 || f_hi > len {
+        return None;
+    }
+    let (n_lo, n_hi) = extremes(n);
+    let h = z.dot(w);
+    let inplane = n_lo.abs().max(n_hi.abs());
+    Some((inplane * inplane + h * h).sqrt())
 }
 
 /// The kept pieces of one stage-2 span, into `out`.

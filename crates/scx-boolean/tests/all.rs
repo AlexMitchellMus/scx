@@ -7,6 +7,7 @@ mod apex_on_wall;
 mod api_cases;
 mod bo29_operands;
 mod bore_wall;
+mod boss_over_edge;
 mod boxes_a_hair_apart;
 mod cavity_pieces;
 mod cone_line_contact;
