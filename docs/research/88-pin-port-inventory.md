@@ -26506,6 +26506,20 @@ Tests: `slot_by_wide_sheet::a_round_on_a_slot_cut_by_a_wide_slab_reads_back_vali
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+### blend-feet port slice 25 as built (12-05): a weld bead off parallel to a tube builds, and shaped ends round a tube (PF69's #24202, #18495)
+
+PF69's case: the pin's #24202 `booleans/24194-long-weld-1-5e-6-off-parallel`, a long weld bead whose axis is 1.5e-6 off parallel to a tube's, unioned. Its second call extrudes a profile of one whole circle, and the difftest's booleans runner framed only a line profile (on its first line), so it ran as "unsupported extrude params". `t_booleans::extrude_step` now frames a circle profile on its centre and the circle's own reference direction. With that the call builds to truth (the pin's own result is unsupported there). `booleans_count.txt` changes in that one line. scx-curve's ellipse inversion and the plane rows #24202 touched were replaced earlier (PF856), so no kernel code changes.
+
+#18495's shaped-end tests (`blend_bead_section.rs`) are mostly ported already under scx names: an edge listed twice at a corner (`..._as_listed_twice`), spans meeting at a vertex (`spans_or_shaped_ends_at_a_corner_are_refused`), and zone lengths (`tapered_ends_take_a_third_of_their_zone`, by volume). Two are added. `beads::shaped_ends_are_built_round_a_tube_and_short_spans_are_refused` builds tapered and rounded spans on a rod's three joints, flat and convex: every bead is a solid, of less volume than the square-ended run and more than half of it; a span shorter than its ends is refused `SpanShort` on the rod and on a tee. `bead::a_rounded_end_s_toes_follow_a_round_of_its_reach` checks that a rounded end's toe on the floor lies on a quarter circle of the reach about the zone's full end, to 0.02, flat and convex. The pin's record test (a shaped end rebuilt from its record, a changed leg law refused) has no scx twin: scx records each face's own surface and keeps no ramp record (FB-e, `FootBlendDefinition::ramp` not-ported).
+
+Ledger: no rows move. The ramp rows (`FootRamp::*`, `ends_fit`, `span_segments`, `tip_station`) were ported at FB-c and slice 6; this slice adds tests and a runner case only.
+
+Tests: `beads::shaped_ends_are_built_round_a_tube_and_short_spans_are_refused` and `bead::a_rounded_end_s_toes_follow_a_round_of_its_reach` added. None removed. The pin's five other 24194 cases call `boolean_tagged`, which neither the case copy nor the runner reads; that is noted as a test gap.
+
+**Corpus.** case-cost: one status change, booleans 24194-long-weld-1-5e-6-off-parallel unsupported → built (0.0200 Ginstr). Net cost 4652.9 → 4652.8 Ginstr (ratio 1.000), no case over the threshold.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
