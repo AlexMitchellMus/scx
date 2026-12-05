@@ -23,11 +23,15 @@
 //! Asks on faces with no split seam cost one look at each asked edge's faces' surfaces.
 //!
 //! **A seam that ends where an asked edge ends** (row `PF915`, [`off_crowded_ends`]). The
-//! vertex then has one edge more than the solid needs there, and the blend's end may be
-//! refused as crowded or as running out. The turn is tried only after such a refusal, and only
-//! for the vertex it names: the seams that end there, and at the other such ends of the asks,
-//! are turned clear of their faces' features ([`Region::Features`]) and the asks are blended
-//! once more. The seam stays turned here too. The pin builds a corner with the seam in it.
+//! vertex then has one edge more than the solid needs there, and the blend's end would be
+//! refused as crowded or as running out. Which ends are turned is decided before the blend
+//! ([`seam_end_to_turn`]): a seam on no face of the asked edge (face identity), a seam that runs
+//! on from the asked edge, or a seam on the edge's cylinder where the round has no whole
+//! section at the vertex (the pin's
+//! `section_is_whole`, #19505: its contact on the end plane is on that face's boundary). The
+//! seams that end there, and at the other such ends of the asks, are turned clear of their
+//! faces' features ([`Region::Features`]) and the asks are blended on the turned body, once.
+//! The seam stays turned here too. The pin builds a corner with the seam in it.
 //!
 //! **A seam that ends near a chain's end** (row `PF39`, [`off_near_ends`]): a closed face
 //! round an end of the chain whose own seam ends within the ask's reach of it, not at an
@@ -38,17 +42,23 @@
 
 use std::collections::BTreeMap;
 
+use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_beside, turn_back, turn_seam,
 };
-use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, VertexId};
+use scx_num::budget::{Budget, Exhausted};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::corner::BlendOptions;
+use crate::insert::InsertError;
 use crate::plan::BlendAsk;
 
 /// The body with the seams taken off the chains, its changes, and the asks on it.
@@ -141,6 +151,126 @@ fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> O
         changes,
         asks: out,
     })
+}
+
+/// The end of an open asked edge where [`off_crowded_ends`] turns a closed face's own seam
+/// before the blend (row `PF915`), decided from the body as given; `None` where there is none
+/// and the blend runs on the body as given:
+///
+/// - the seam is on no face of the edge: it stands beside the blend's end, one edge more than
+///   the solid needs there, and that end is refused as crowded with it in place. Face identity
+///   only;
+/// - the seam is on a face of the edge and runs on from the edge at the vertex (within
+///   `PARALLEL_ANGLE_RAD`, [`crate::runout`]'s `runs_on`): the round's end has no end face's
+///   edge on that support for the seam to run on from, the pin's seam side (#2843), and is
+///   refused as running out with it in place (a fin's root round whose side lies in a tube's
+///   seam plane, #19505);
+/// - the seam is on the edge's face `C`, a cylinder, and the round has no whole section at the
+///   vertex (the pin's `rollover::section_is_whole`, #19505): the ask is a ball of constant
+///   radius `r`, the edge's other face `E` is a plane square to `C`'s axis (within
+///   `PARALLEL_ANGLE_RAD`), and the round's contact on `E`, `r` from the vertex along `C`'s
+///   outward normal, is on `E`'s boundary: [`classify_point`](scx_bodyq::classify_point) puts it
+///   on an edge or vertex of `E`, within coincidence. Such an end runs out at the seam (a fin
+///   whose side lies in a tube's seam plane, #19505; a half-round foot whose ends lie on the
+///   block's front plane). A contact inside `E` or off it keeps the seam: the blend builds
+///   across it there, as the pin's whole section does.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] and [`InsertError::Exhausted`] from the contact's classification;
+/// a contact the classification cannot place is not on the boundary.
+pub(crate) fn seam_end_to_turn(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &Cx<'_>,
+) -> Result<Option<VertexId>, InsertError> {
+    let mut budget = cx.budget();
+    for ask in asks {
+        for &e in &ask.edges {
+            let Some(edge) = body.edge(e) else { continue };
+            if edge.start().id() == edge.end().id() {
+                continue;
+            }
+            let own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+            for v in edge.ends() {
+                let seams = own_seams(body, v);
+                if seams.is_empty() {
+                    continue;
+                }
+                let Some(&c) = seams.iter().find(|f| own.contains(f)) else {
+                    return Ok(Some(v));
+                };
+                // the seam runs on from the edge itself: the round's end there has no end face
+                // edge on that support for the seam to run on from (`runout::end_face`)
+                let into = crate::runout::own_seam(body, c, v)
+                    .is_some_and(|seam| crate::runout::runs_on(body, e, seam.id(), v));
+                if into || !whole_section(body, ask, &own, c, v, &mut budget, cx)? {
+                    return Ok(Some(v));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the round `ask` of the edge with faces `own`, at its end `v` where cylinder `c`'s
+/// seam ends, has a whole section there ([`seam_end_to_turn`]). Anything but a constant ball
+/// between a cylinder and a plane square to its axis is whole: the pin asks no more.
+fn whole_section(
+    body: &Brep,
+    ask: &BlendAsk,
+    own: &[FaceId],
+    c: FaceId,
+    v: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (Some(r), Section::Circle) = (ask.size.radius(), &ask.section) else {
+        return Ok(true);
+    };
+    let Some(&e) = own.iter().find(|&&f| f != c) else {
+        return Ok(true);
+    };
+    let (Some(cf), Some(ef), Some(at)) = (body.face(c), body.face(e), body.vertex(v)) else {
+        return Ok(true);
+    };
+    let (Surface::Cylinder(cyl), Surface::Plane(plane)) = (cf.surface(), ef.surface()) else {
+        return Ok(true);
+    };
+    let axis = Vec3::from(cyl.frame().z());
+    let normal = Vec3::from(plane.frame().z());
+    if axis.dot(normal).abs() < fmath::cos(PARALLEL_ANGLE_RAD) {
+        return Ok(true);
+    }
+    let p = at.point();
+    let class = scx_bodyq::face_uv(body, c, p, budget, cx.stop).and_then(|foot| {
+        let Some(out) = scx_bodyq::outward_normal(body, c, foot.uv)? else {
+            return Ok(None);
+        };
+        scx_bodyq::classify_point(body, p + out * r.mm(), budget, cx.stop).map(Some)
+    });
+    let class = match class {
+        Ok(Some(class)) => class,
+        Ok(None) => return Ok(true),
+        Err(err) => {
+            return match err.kind() {
+                ErrorKind::Cancelled => Err(InsertError::Stopped),
+                ErrorKind::Exhausted => Err(InsertError::Exhausted(Exhausted {
+                    limit: budget.limit(),
+                })),
+                _ => Ok(true),
+            };
+        }
+    };
+    let on_e = |x: EdgeId| body.edge(x).is_some_and(|x| x.fins().any(|f| f.face == e));
+    let on_rim = match class {
+        PointClass::On(Entity::Edge(x)) => on_e(x),
+        PointClass::On(Entity::Vertex(w)) => body
+            .vertex(w)
+            .is_some_and(|w| w.edges().any(|x| on_e(x.id()))),
+        _ => false,
+    };
+    Ok(!on_rim)
 }
 
 /// [`Off`] for `asks` on `body`, refused at its end `vertex`: the own seam of each closed
