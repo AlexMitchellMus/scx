@@ -34702,3 +34702,18 @@ Ledger only; no code.
   The third route is a fit on a procedural face, not built (`PcurveFitError::ProceduralFace`).
 
 **Tests.** None. **Corpus.** No change. **Sampled.** None. **Solidcore bugs.** None.
+
+## brepmake4 port slice 3 as built (12-05): a turn too short for a vertex of the selection is refused (the pin's VertexSweepSame)
+
+The pin's `RotationalSweepGeometry::vertex_sweep_same` refuses `SweepTooShort` where a vertex's turned copy lies within its tolerance of the vertex. The pin calls it for every vertex its rotational sweep turns. scx's `sweep_selected` had no such check, and probing it showed two faults:
+- a turn of 1e-9 or 1e-7 rad about a cube's edge line failed late, at the finish (`Finish(Geometry(EdgeTooShort))`), after the pieces were built;
+- a turn of `TAU - 1e-9` built a body (6 or 7 faces) with each turned vertex 1.4e-8 from its copy: wrong.
+
+Now `sweep_selected` refuses `SweepSolidRefusal::TurnTooShort { vertex, moved }` up front. The check covers every vertex off the axis that the selection turns: a selected face's corners, a selected edge's ends, and the selected vertices. A vertex is refused where the chord `2 r |sin(angle / 2)|` it moves is within the resolution. The chord is no longer than the swept arc, so every arc the finish would refuse as too short is caught first. A whole turn (`|angle| >= TAU`) leaves vertices in place and is not checked. Vertices on the axis (poles) are not checked.
+
+Ledger:
+- `vertex_sweep_same`: ported (the copy is the step's `Affine`, the refusal `TurnTooShort`).
+- `edge_sweep_same`: replaced by the `Affine` copy in `sweep_selected` (`Curve::transformed`).
+- `face_sweep_same`: replaced by `revolve`'s end face.
+
+Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.

@@ -112,6 +112,8 @@ enum Move {
 ///   ([`SweepSolidError::Make`]), and [`SweepSolidError::Boolean`] where its face cannot be
 ///   ordered among the others at the edge (one that meets them there to second order).
 /// - For a vertex: [`SweepSolidRefusal::OnAxis`].
+/// - [`SweepSolidRefusal::TurnTooShort`] for a turn that carries a vertex of the selection off
+///   the axis no farther than the resolution.
 /// - The merge's errors ([`SweepSolidError::Boolean`]), and [`SweepSolidError::Finish`]
 ///   when the body with the edges' faces and the vertices' edges written does not finish.
 pub fn sweep_selected(
@@ -165,6 +167,42 @@ pub fn sweep_selected(
         }
         if !on_faces.1.contains(&v) {
             vertices.push(v);
+        }
+    }
+    // The pin's `VertexSweepSame`: each vertex off the axis that the selection turns (a
+    // face's, an edge's end, a selected one) must move farther than the resolution, or the
+    // edge it sweeps is shorter than an edge may be and its turned copy lies on it
+    // (`SweepTooShort`). A whole turn leaves them where they are.
+    if let Move::Turn {
+        origin,
+        axis,
+        angle,
+    } = step
+        && angle.abs() < TAU
+    {
+        let ends = edges
+            .iter()
+            .filter_map(|(e, _)| body.edge(*e))
+            .flat_map(Edge::ends);
+        let half = fmath::sin_cos(0.5 * angle).0.abs();
+        for v in on_faces
+            .1
+            .iter()
+            .copied()
+            .chain(ends)
+            .chain(vertices.iter().copied())
+        {
+            let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            let r = off_axis(p, origin, axis);
+            let moved = 2.0 * r * half;
+            if r > zone.mm() && moved <= zone.mm() {
+                return Err(SweepSolidError::Refused(SweepSolidRefusal::TurnTooShort {
+                    vertex: v,
+                    moved,
+                }));
+            }
         }
     }
     // The faces' solids, kept with the body as cells.
