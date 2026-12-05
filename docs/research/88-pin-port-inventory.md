@@ -24713,7 +24713,7 @@ piece, bounded by the same edges, as one place when every point of one lies with
 coincidence of the other's surface (slice 13). Two plane pieces are now read too
 (`flat_gap`). The piece's edges are lines, so it is a polygon of its plane, and the distance
 to the other plane is affine along it: the largest is at a corner, with the pin's rounding
-bound. Normals agreeing or not decide which operation keeps the strip, as for the walls. The
+bound. Normals agreeing or not decide which operation keeps the strip, as for the walls. A pair stage 4 already found coincident (one plane) is left to the coincidence read: only planes crossing within coincidence are read as strips (a faceted case's coplanar pair read again as a strip cost half again its work, `3368-two-faceted-prisms-cut-then-joined`). The
 wider box's intersection is now empty and A less B is [6, 12, 8], at the pin's offsets 9e-6 to
 2.5e-6 and at 1.5e-6.
 
