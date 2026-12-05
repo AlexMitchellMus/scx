@@ -26975,6 +26975,64 @@ No test removed.
 **Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
 
 **Solidcore bugs.** None.
+## offset-gaps port slice 1 as built (2026-12-05): an edge between planes whose new ends meet or cross (#1126)
+
+**Scope.** The pin's #1126 `edge_flip` and its closed edge (`squeeze_closed_edge`), from `step_gaps.rs`. A short wall drafted or offset past where its two plane sides converge: the wall's foot edge shortens to a point (squeezed out), and past it the edge turns over into one between the two sides. scx refused both `GapDoesNotClose` in `scx_local::replace`, for drafts and offsets, all-plane or not.
+
+**Built.** `scx_local::replace::flip`, read in `Work::plan` and built in `replace_core` after the caps, so every caller of `replace_faces` (offset, draft, move) gets it.
+- **Squeeze.** A changed edge between two planes whose new ends are within tolerance, and that was longer than tolerance before: its far end merges into the near one and the edge is dropped. A face its squeezes would leave with fewer than three edges keeps them (that face closes to nothing, the pin's `remove_closed_faces`, not built; the hollow plate of `ec3_matrix::past_an_edges_end_shell_offset_sweep` depends on this).
+- **Flip.** A changed edge between planes `w` and `a` whose new ends run backwards along it (by more than tolerance). Each end must have exactly one other edge on `w` and one on `a`, both shared with one third face, and the two third faces must be distinct planes. The new edge runs along the line of the two third faces (`scx_bodyq::planes_meeting`), from its meet with `w`'s plane to its meet with `a`'s plane: the edge at end 1 on `w` is rewired to end 0, the edge at end 0 on `a` to end 1, and the new straight edge is inserted into both third faces between the rewired pair. All closed form, as the pin's `three_planes`.
+- An end touched by two flips, or by a flip and a squeeze, keeps its edges (and refuses as before).
+
+**Route.** The pin does this in its offset executive's step-gap pass after the faces are moved; scx's replace already moves geometry only, so the same topology edit goes where scx's other small edits (`plan.dropped`, the PT16c caps) live. One implementation for draft and offset.
+
+**Tests**, new `scx-offset/tests/draft_edge_flip.rs`, ported from the pin's #1126 tests (drafts): the trapezoid prism's short wall drafted by `atan t` about the top, volume `12625/3` (t = 1/8) and `4500 - 125/(3t)` (t = 1/4, 1/2, 1), with the pin's face/edge/vertex counts and vertices, Solid. t = 1/4, 1/2 and 1 were refused `GapDoesNotClose` before. The curved-side case is still refused: scx refuses it `MissesWall` (the pin: `LoopGapUncertified`). Probed also with a blind hole drilled in the bottom (not all-plane, so through replace): exact.
+
+**Not built here.** `close_loop_gap`'s squeeze on curved straight edges, `remove_closed_faces`, `split_corner_vertices`' corner split (WR-657), step walls (WR-530, next slice), curved caps (#21215), curved corner splits (PF87).
+
+**Ledger.** `edge_flip` whole; `three_planes` and `common_vertex` replaced; `squeeze_closed_edge` partial.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## ssi port slice 6 as built (2026-12-05): a curve that grazes a corner, and the trace's ledger rows
+
+The pin's `do_boundary_plane_test` answers two B-spline faces that lie on opposite sides of a
+plane holding a side of each: apart when the planes are, else the two sides intersected, each
+point a touching curve and each overlap a trimmed copy of the first side. Probed against scx
+with two quadratic patches, `(u, v, v^2)` on `y >= 0` against four on `y <= 0` (tolerance
+`5e-6`):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| sides crossing at one point | a touching curve at `(1/2, 0, 0)` | certified **empty** (both paths) | one touch at `(1/2, 0, 0)` (both paths) |
+| sides overlapping, faces crossing | the overlap, Crossing, unowed | certified refuses `Unresolved`; sampled answers it, `Owed::BoundaryCurve` | the same |
+| sides overlapping, faces tangent | the overlap, labelled Coincident | certified refuses `DegenerateForm`; sampled answers it as Tangent, `Owed::BoundaryCurve` | the same |
+| planes `0.1` apart | nothing | nothing (the survey proves the pieces apart) | the same |
+
+The empty answer was false: `Traced` documents an empty answer as a proof that the surfaces do
+not meet. The survey found the seed at the corner, and the march's `inward` saw a curve
+entering one extent and leaving the other within the coincidence (a grazed corner) and
+dropped it. Now such a seed is a touch of the answer (`Marched::grazed`, merged into the
+touches by `settled` unless a touch within the coincidence is already there). This is row
+PF1073. Two other cases still drop a rim seed as before: no edge the seed is on decides a
+way, or both ways run on past the coincidence.
+
+Ledger: `collapse_end_runs` and `run_span_keeps_accuracy` (#24082) are replaced by the march's
+approach to a node: it leaves a crossing node along the relative form's null directions, and
+reaches one with a step halfway and then one span, so no run of points within the tolerance
+of a singular end is made. `trace_step` and `trace_curve_with` are replaced by the march's
+walk, piece by piece in the ledger notes. `find_interior_curves_from_node_pairs` is ported
+(PF1053 step 2's `interior`). `do_boundary_plane_test` stays partial: a proved graze, with the
+sides' overlap as the whole intersection, is open.
+
+Tests: `march.rs` `a_curve_that_only_grazes_a_corner_is_a_touch` (walls across a floor's
+corner by 0, 4e-6 and 9e-6 at coincidence 1e-5, and the two quadratic patches whose sides
+cross; both orders, one touch, on both surfaces). None removed.
+
+Cost: none on a pair without a grazed corner; one touch, and a test against the touches
+found, per grazed corner.
+
+Sampled. None new. Solidcore bugs. None.
 
 ## local-make port slice 21 as built (2026-12-05): turned edges in the in-place sweep
 
@@ -27116,3 +27174,39 @@ u quarter knot.
   for this finding). The pin has no unit test of the degenerate skip in `calculate_continuities`. Gap line
   added.
 - sampled: none. solidcore bugs: none (the pin skips the line, as scx now does).
+## blend-removal port slice 11 as built (2026-12-05): the round ends and the band measure their growth
+
+`grown_reach` now covers two more closures:
+- **Round ends** (`round_ends`, the pin's `remove_round_junction` for a strip with its ball corners). Each run's face grows over its rails' added parts and to the new edges it takes: A and B to their meet line, each Xi and Yi to their section.
+- **Band** (`band`, LO14, closed or open). Each run's face grows over its spokes' added parts and to its own new edge. The cap grows to every side's new edge.
+
+Both take the rails' and spokes' parts from the shared `growth` rule, so the round ends' patch box now drops a growth within the tolerance, as the collapse's and the band's already did. A band found but grown beyond the reach is `InsufficientReach`. `banded` passes that refusal through rather than keeping the gap's earlier cause, since the band did close the gap.
+
+The mouths and the cap rim still refuse a given reach (`DeleteUnsupported::Reach`). Slice 12 ports their measure, following the pin's `ext_surface_rebuild`.
+
+**Mapping.**
+- `extension_distance`: still ported. Its note names the round ends and the band.
+
+**Tests.**
+- `scx-local` `delete`, `a_step_s_band_grows_within_its_reach`: the closed band of the stepped prism.
+  - Reach 1.5 on the top and 2.5 on a wall builds the prism.
+  - Top reach 0.5 is `InsufficientReach`, needing 1 (the step's rim to the prism's).
+  - Wall reach 1.5 needs 2 (the step's floor to the top).
+- Round ends: no unit test with a reach. The strip is built only in the difftest replay (test-gaps row).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 26 as built (2026-12-05): a split region's shells, mapped (`p3::regroup_split_region`)
+
+The pin regroups the parts of a bounded region's split shell into regions by nesting (`regroup_split_region`). It does so only in `split_disconnected_shells`, after `RemoveSlitLoopsWhereSolidsTouch` removes the slit loops that a Boolean leaves where solids touch along a curve. In scx, the Boolean's build nests the shells itself (`pinch::nest`, PF940), so lumps touching along a curve come out as regions of their own. The row is **replaced**, with target `scx_boolean::boolean`. No code changes in this slice.
+
+**Why `remove_faces` needs no regroup.** The pin's `DeleteFace` keeps a split shell's new part in its region, and so does scx's `remove_faces`. That is correct there, because a removal cannot split a lump:
+- `remove_faces` only merges the regions on the two sides of each removed face, and two solid cells merged this way join through that face's area. The merged region is one connected volume.
+- A face with the same solid region on both sides (a web) has solid all round it. Removing it can split the shell's graph of faces, but not the volume. The one split it can make is an outer wall from a cavity's wall, and an outer shell with its cavity in one solid region is that region's correct form.
+- Pieces touching only at an edge or a vertex stay one shell, by the edge and vertex keys of `reshell`.
+
+So `Brep::lumps` stays true after a removal, and the pin's one-region form is not observable as a bug here. The coordinator ruled this ledger and docs only.
+
+**Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
+
+**Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
