@@ -110,8 +110,8 @@ pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
 pub use offset::{
-    Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PieceCarrier,
-    PlanPiece, PlanRing, Section, offset, offset_within,
+    Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,
+    PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_within,
 };
 pub use placement::{
     LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, loop_nearest, placement,
