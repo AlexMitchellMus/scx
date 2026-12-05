@@ -37158,3 +37158,7 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+
+### blend-exec9 slice 4 as built (crease::meet answers Made, Apart or Refused)
+
+`crease::meet` now answers an enum `Met`: `Made` (the body less each region), `Apart` (no two run-out ends meet on one planar end face; the insert answers as before), or `Refused` (they meet, but the crease checks refuse; the PF1219 retry falls back to the insert routed path). The insert now knows when the fallback ran, so `Owed::ScxRetry` can be recorded on the routed result through the shared owe sink once that lands. No behaviour change: the same cases build and refuse as before.

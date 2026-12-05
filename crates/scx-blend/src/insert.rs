@@ -3476,13 +3476,16 @@ fn once(
     }
     // two rounds whose rails run out on one planar end face from either side (row PF978):
     // the body less each region where the crease trim's test takes them, decided here once;
-    // otherwise the routed path, its answer as before
-    if two.is_none()
-        && built
-        && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
-    {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
-        return Ok(made);
+    // otherwise the routed path, its answer as before (where the crease refused them, row
+    // PF1219's retry: `crease::Met::Refused`)
+    if two.is_none() && built {
+        match crate::crease::meet(body, plan, asks, budget, cx)? {
+            crate::crease::Met::Made(made) => {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                return Ok(*made);
+            }
+            crate::crease::Met::Apart | crate::crease::Met::Refused => {}
+        }
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
