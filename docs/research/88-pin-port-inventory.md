@@ -33744,6 +33744,16 @@ Sampled: none. Solidcore bugs: none.
   - The scx-mass, scx-boolean and difftest suites are unchanged.
 - **Cost.** A shell with no non-exact procedural face pays one scan of its faces per sign-memo miss (a match per face). A non-exact procedural face pays one first-partials enclosure of its net per miss.
 - Mapping: revolution_of and revolved: the build reaches the volume. Left: the radial-order normal enclosure on a procedural revolution.
+
+## STEP assembly port slice 5 as built (12-05): the full horn torus split at its pole
+
+- **`split_at_poles` on a horn torus.** scx split only sphere and cone edges, where the pcurve walk refuses a pole crossing (`PcurveError::CrossesPole`). A horn torus's tube runs through its pole with no break in either angle, so its pcurve crosses nothing. There the crossing is the edge's nearest point to the pole, from the curve's closed-form inversion (`Curve::invert`), when that point is on the pole and inside the interval, clear of both ends. This is the pin's `through_at`, without its golden-section search.
+- **`reduce_pole_closed_seams` and `classify_pole_closed_seam_edge` -> not needed.** The pin reduces a horn torus's meridian-and-parallel loop because its `PlacedRevolution` form runs v from pole to pole, and the parallel cuts the form's knot range. scx keeps the analytic horn torus, with v periodic, and builds the loop as written once the meridian is split at the pole. scx keeps one more edge than the pin (the parallel).
+- **Tests.**
+  - Now run (were ignored): `a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form` (4 frames: origin, tilted, meridian off the reference, parallel at the top) and `a_full_horn_torus_void_in_a_cube_takes_its_closed_form`. Volume `2 pi^2 r^3` and area `4 pi^2 r^2` to 1e-7, no findings.
+  - Its fifth case, the parallel 0.14 rad from the pinch, is now its own ignored test, `a_full_horn_torus_with_its_parallel_near_the_pinch_is_its_closed_form`: the edges' gap beside the pole does not settle.
+  - `a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form` stays ignored, now with the reason that both routes stop. The seam pass leaves the slit's enclosure undecided. `torus_slit` (the ring torus's route), tried, reaches the same gap search. A pole-to-pole slit like the pin's reduction, also tried, builds with a `VertexNotManifold` finding at the pinch.
+- **Costs** (instructions:u, best of 3, one pinned core, main vs branch on the same host): 27 torus, sphere, ball, cone and cap cases within -0.1% to +0.1%. The new built cases are far slower than the pin (1649G vs 25.9G; 414G vs 3.6G), almost all of it in `scx_surface::gap`. See docs/13.
 - Sampled: none. Solidcore bugs: none.
 
 ## PF73 #23718 as built (12-05): a rational patch is taken about its own middle
