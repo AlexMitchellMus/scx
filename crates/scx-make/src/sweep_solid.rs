@@ -360,8 +360,11 @@ pub enum SweepSolidUnsupported {
     /// [`sweep_selected`](crate::sweep_selected) under a screw or a composed motion: only a
     /// slide and a turn sweep a selection.
     SelectionMotion,
-    /// Under a turn, a selected planar face whose plane does not hold the axis: it sweeps
-    /// no revolve of its region, and no other route is built.
+    /// Under a turn, a selected planar face whose plane does not hold the axis, turned a
+    /// whole turn or with some point of its box carried across its plane the other way or no
+    /// faster than the resolution per radian: no route is built (where every point crosses
+    /// one way, short of a whole turn, the face sweeps the solid between it and its turned
+    /// copy).
     OffMeridian {
         /// The face.
         face: FaceId,
