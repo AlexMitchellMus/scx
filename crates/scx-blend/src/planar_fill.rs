@@ -52,8 +52,11 @@ use scx_make::PatchError;
 
 use crate::fill::{FillError, defect};
 
+pub(crate) mod affine;
 pub(crate) mod certify;
+pub(crate) mod graph;
 mod saddle;
+pub(crate) mod sector;
 mod sheet;
 
 pub(crate) use saddle::clear_of_faces;
@@ -90,6 +93,23 @@ pub enum PlanarFillRefusal {
     /// The fill is not proved inside its faces, or off the kept part of one between a convex
     /// and a concave round.
     ReachesFace,
+    /// The faces' planes meet in no one point.
+    NoCommonPoint,
+    /// The corner's rounds are of both convexities.
+    MixedConvexity,
+    /// Two rounds' rails on a face run parallel.
+    RailsParallel,
+    /// Two rounds' rails on a face cross behind their ends.
+    RailsCrossBehind,
+    /// The fill's base points coincide.
+    BasePointsCoincide,
+    /// Two sides of the fill's base polygon run parallel at a corner.
+    BaseSidesParallel,
+    /// No graph fill up to degree 9 is certified to bend one way.
+    NotCertified,
+    /// A round's end section is off the faces it runs between (the pin's "a round does not
+    /// meet its faces at its end").
+    RoundOffFaces,
 }
 
 impl PlanarFillRefusal {
@@ -102,6 +122,14 @@ impl PlanarFillRefusal {
             Self::MayFold => "setback_fill_may_fold",
             Self::MissesInterior => "setback_fill_misses_interior",
             Self::ReachesFace => "setback_fill_reaches_face",
+            Self::NoCommonPoint => "setback_fill_no_common_point",
+            Self::MixedConvexity => "setback_fill_mixed_convexity",
+            Self::RailsParallel => "setback_fill_rails_parallel",
+            Self::RailsCrossBehind => "setback_fill_rails_cross_behind",
+            Self::BasePointsCoincide => "setback_fill_base_points_coincide",
+            Self::BaseSidesParallel => "setback_fill_base_sides_parallel",
+            Self::NotCertified => "setback_fill_not_certified",
+            Self::RoundOffFaces => "setback_fill_round_off_faces",
         }
     }
 }
@@ -120,6 +148,16 @@ impl core::fmt::Display for PlanarFillRefusal {
             }
             Self::MissesInterior => "a setback patch does not meet the interior",
             Self::ReachesFace => "the fill is not proved off the faces it must keep clear of",
+            Self::NoCommonPoint => "the faces' planes meet in no one point",
+            Self::MixedConvexity => "the corner's rounds are of both convexities",
+            Self::RailsParallel => "two rounds' rails on a face run parallel",
+            Self::RailsCrossBehind => "two rounds' rails on a face cross behind their ends",
+            Self::BasePointsCoincide => "the fill's base points coincide",
+            Self::BaseSidesParallel => {
+                "two sides of the fill's base polygon run parallel at a corner"
+            }
+            Self::NotCertified => "no graph fill up to degree 9 is certified to bend one way",
+            Self::RoundOffFaces => "a round's end section is off the faces it runs between",
         })
     }
 }
