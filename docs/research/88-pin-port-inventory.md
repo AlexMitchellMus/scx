@@ -24377,3 +24377,28 @@ arc length) and `ExtendError`.
 - Ledger: 21 keys (the two extensions ported, `p2::extend_by_dist` and the 18 helpers and flags
   retargeted to `scx_nurbs::extend_by`). `b_spline_curve_n_lib` callers are area curve.
 - Sampled: none. Solidcore bugs: none.
+
+## nurbs port slice 18 as built
+
+The pin's line helpers (`nurbs::geom::isect_line_line`, `dist_pt_line_seg_tol`,
+`cpts_are_colinear_tol`) as one shared module, `scx_nurbs::lines`: `lines_meet`,
+`distance_to_segment`, `on_segment` (three dimensions) and `parallel_steps` (four), with the
+pin's `NL_ZCTL` and `NL_MTOL` (`PARALLEL_TOL`, `MODEL_TOL`).
+
+- The pin calls only unbounded lines and only its model tolerance; the bounded form and the
+  tolerance argument have no caller but the pin's own tests, and are not kept (module docs).
+- `scx_nurbs::conic` meets its arc tangents with `lines_meet` (its private copy removed; the
+  same arithmetic, and closest points that are not finite are now `Numerical` rather than a
+  point that is not finite).
+- The rails skin (`scx_nurbs_surface::skin::rails`) keeps private copies (`closest`,
+  `distance_to_segment`, `colinear_3d`, `colinear_4d`) that can switch to these; that crate is
+  the surface area's.
+- Tests: the pin's `line_line` (unbounded cases), `segment_distances` (`dist_pt_line_seg`
+  cases) and `reflect_and_colinear` (collinearity cases) in `lines.rs`.
+- `extend_by` (slice 17): the polygon's `end_tangent(fallback: bool)` is two functions,
+  `end_leg` (the leg alone: the mirror plane by a parameter, the pin's plain normalisation) and
+  `end_leg_or_before` (falling back to the point before it: the tangent pieces and the mirror
+  plane by a length, the pin's `end_tangent`). The mirror plane by a length had no fallback in
+  slice 17; it now has the pin's (`an_end_leg_with_no_length`).
+- Ledger: 3 keys ported to `scx_nurbs::lines`; the note of `crv_adv::p1::end_tangent`.
+- Sampled: none. Solidcore bugs: none.

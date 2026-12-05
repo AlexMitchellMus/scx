@@ -331,3 +331,38 @@ fn a_vanishing_mirrored_length() {
         assert!(d < 1e-12, "{u}: {d}");
     }
 }
+
+/// An end leg with no length: the tangent pieces and the mirror plane by a length read the
+/// leg from the point before it, the mirror plane by a parameter refuses (the pin's
+/// `end_tangent` and its plain normalisation).
+#[test]
+fn an_end_leg_with_no_length() {
+    let c = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [2.0, 0.0, 1.0],
+            [4.0, 0.0, 2.0],
+            [4.0, 0.0, 2.0],
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        c.extended_to_parameter(1.2, CurveEnd::End, Continuation::Mirrored),
+        Err(ExtendError::NoTangent)
+    ));
+    let t = c
+        .extended_to_parameter(1.2, CurveEnd::End, Continuation::Tangent)
+        .unwrap();
+    let end = t.point(1.2, Approach::Below).unwrap();
+    // Along the leg from the point before it, (2, 0, 1) to (4, 0, 2).
+    let s = [end[0] - 4.0, end[1], end[2] - 2.0];
+    assert!(
+        s[0] > 0.0 && s[1].abs() < 1e-12 && (s[0] - 2.0 * s[2]).abs() < 1e-9,
+        "{s:?}"
+    );
+    c.extended_by_length(Reach::Absolute(0.5), CurveEnd::End, Continuation::Mirrored)
+        .unwrap();
+}
