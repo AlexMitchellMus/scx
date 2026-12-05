@@ -30378,3 +30378,32 @@ PF1112 evidence: the only pin case that reaches the crossing join is #20656's be
 **Cost.** No new work: the face and point are values the fits already found. case-cost 4339bfdd to 00057ade (the same code as the tip): total 4652.6 to 4652.8 Ginstr (ratio 1.000), no case over the threshold.
 
 Sampled: none. Solidcore bugs: none.
+## blend-solver port slice 16 as built (2026-12-05): the #24995 chamfer along a notch through a rounded rim
+
+The pin's `a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim` is
+un-ignored (test-gaps row 122). After slice 15's band fix, the chain needed three more
+changes:
+
+1. **A torus support's circle about its axis has a fence** (`leave::fence::parallel_fence`).
+   The chamfer's rail on the rim round leaves it across the top's tangent circle onto the top
+   plane: a double root, with no sign change of the plane's form. The fence is the coaxial
+   cylinder through the circle where the torus's normal there is nearer the axis, else the
+   plane square to the axis. It is read only where seams are read, like the cylinder ruling's
+   fence. Without it, the round-over runs were `Unsettled(NoCrossing)` and the insert refused
+   `Rib` at the top vertex.
+2. **Linked asks of one chamfer on one side are one size** (`plan::one_side`). The same
+   distances (or distance and angle) count as one size when the first faces are one face, or
+   the other faces are. This is how `sides_kept_along_chains` asks a chain edge by edge.
+   Before, the different first faces broke the links: a lone round-over link stalled in the
+   trace, or the join was refused `ViaSetback(Join(Unequal))`.
+3. **The chain carries the side to each link** (`Chain::link_sizes`). Each link's first face
+   is the one on the side of the link before's: its first face where the link holds it, else
+   the link's face beside the one before's other face. The trace and `wedge::unfold` size
+   each link with its own.
+
+Tests:
+- The #24995 test checks equal chamfers of 1 and 0.5, and 1 x 0.5 facing up and down. Each
+  unequal chamfer lies strictly between the equal ones, and the two differ.
+- `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
+  1 along the chain, as one ask, build solids that check clean in full and equal the chain
+  asked edge by edge; the round takes less.

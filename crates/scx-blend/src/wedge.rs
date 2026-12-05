@@ -75,10 +75,12 @@ pub(crate) fn unfold(
     let Size::Chamfer(chamfer) = asked else {
         return Ok(measured);
     };
+    // each link's first face on the chain's side (#24995)
+    let sizes = chain.link_sizes(body, asked);
     let zone = body.resolution().zone().mm();
     let planar = measured.iter().any(|m| m.between_planes);
     let links = chain.links();
-    if let Some(anchor) = planar_anchor(chain, asked, section, &measured, 0.5 * zone) {
+    if let Some(anchor) = planar_anchor(chain, &sizes, section, &measured, 0.5 * zone) {
         for m in &mut measured {
             if m.wedge.is_some() {
                 m.wedge = Some(anchor);
@@ -101,6 +103,9 @@ pub(crate) fn unfold(
             continue;
         };
         let (Ok(reading), Some(wedge), false) = (m.reading, m.wedge, m.conflicting) else {
+            continue;
+        };
+        let Some(asked) = sizes.get(k) else {
             continue;
         };
         let Ok(at) = asked.at_wedge(link.edge(), reading.faces, wedge, section) else {
@@ -153,13 +158,13 @@ pub(crate) fn unfold(
 /// convert at its wedge.
 fn planar_anchor(
     chain: &Chain,
-    asked: &Size,
+    sizes: &[Size],
     section: Section,
     measured: &[Measured],
     tol: f64,
 ) -> Option<f64> {
     let mut planes = Vec::new();
-    for (link, m) in chain.links().iter().zip(measured) {
+    for ((link, m), asked) in chain.links().iter().zip(measured).zip(sizes) {
         let (Ok(reading), Some(w), true) = (m.reading, m.wedge, m.between_planes) else {
             continue;
         };

@@ -766,6 +766,16 @@ fn trace_links(
     let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    // each link's first face on the chain's side (#24995)
+    let sizes = chain.link_sizes(body, size);
+    let size_of = |e: EdgeId| {
+        links
+            .iter()
+            .position(|l| l.edge() == e)
+            .and_then(|k| sizes.get(k))
+            .unwrap_or(size)
+            .clone()
+    };
     // row PF997: the link past the chain's end has both its rails on their supports continued
     let own_past: Vec<FaceId> = past_link
         .and_then(|e| body.edge(e))
@@ -780,7 +790,7 @@ fn trace_links(
         m,
         joins,
         beside,
-        size,
+        size: size_of(e),
         section,
         tol: tolerance.mm(),
         past: if past_link == Some(e) {
@@ -1077,7 +1087,7 @@ struct LinkAsk<'a, 'b> {
     m: crate::chain::Measured,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
-    size: &'a Size,
+    size: Size,
     section: Section,
     tol: f64,
     past: &'a [FaceId],
@@ -1102,7 +1112,7 @@ impl LinkAsk<'_, '_> {
             first,
             self.joins,
             self.beside,
-            self.size,
+            &self.size,
             self.section,
             self.tol,
             self.past,
@@ -1252,6 +1262,11 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             return Ok(None);
         };
         let (joins, beside) = link_context(body, chain, 0, *link)?;
+        let size = chain
+            .link_sizes(body, size)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| size.clone());
         Ok(Some(LinkAsk {
             body,
             rims: self.rims,
