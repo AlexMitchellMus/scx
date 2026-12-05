@@ -52,6 +52,7 @@ mod full_round;
 mod g2_corner_insert;
 mod geom;
 mod hole_rim;
+mod hole_rim_on_chamfer;
 mod hollow;
 mod identify;
 mod insert;
