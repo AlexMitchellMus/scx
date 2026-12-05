@@ -36115,3 +36115,10 @@ Sampled: none. Solidcore bugs: none.
 - **Mapping.** `blend_corner::tight_corner::classify_base_quadric -> scx_blend::tight::bridge_at` (whole); `contact_in_face -> scx_blend::tight::on_face` (whole).
 - **Tests.** New: `spindle_round::past_the_earlier_radius_bridges_a_nurbs_corner_cylinder` (the r3 corner cylinder as its exact NURBS image, R 3.5 and 5, closed-form volume to 1e-9, as on the analytic cylinder). The pin has no test of its own for either function. The case where only the new `U_i` or arc-middle proofs fail (a wall or cylinder face bounded short of the round while its upright is longer than R) is not built: test-gaps line added.
 - sampled: none. solidcore bugs: none. retries: none.
+
+## blend reach 3 slice 3 as built (12-05): a spline seam's gap, read over the face's features
+- **Mapping.** `blend::chain_seams::spline_seam_in_gap -> scx_brep::seam::seam_room + turn_seam` (ported, with a recorded departure). The pin moves the seam to the middle of the widest gap that the chain's edges alone leave. scx reads the gap over all the face's features (`Region::Features`), through the one seam reader every closed face uses (`seam::place`), and the seam's end slides along the rim's two arcs. That departure is recorded at `scx_blend::seam_pieces::off_short_pieces`. The point set and the blend are the same.
+- **Case.** The row was left open because #19691 refused Corner Turn at the notch. It now builds to its analytic volume (`scx-difftest` `t_fillets::notch_seam::the_notch_beside_the_seam_is_chamfered_to_its_truth`, the seam turned off the piece and the net mitred against the cone), so nothing in the row is left.
+- **Tests.** The pin's only case for this function is #19691, already covered by the test above. No tests were added or removed.
+- **PF1192.** The rows calc_rail_limited_fillet_pair, split_end_rail and curved_split_end_support stay partial, noted PF1192: the pair rule for two analytic faces or two nets, and a curved side support.
+- sampled: none. solidcore bugs: none. retries: none. slow-downs: none (ledger and docs only).
