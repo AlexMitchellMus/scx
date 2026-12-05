@@ -2031,28 +2031,33 @@ fn run<R: Reach>(
             tracer, &reading, tm, seeds, own_nears, &size, &section, budget, stop,
         )
     };
-    // the run on the centre curve's spine; `None` where no such spine is built
-    let on_centre = |lims: [f64; 2], budget: &mut Budget| -> Option<Result<R::Out, TraceError>> {
-        let spine = centre_spine(
-            curve,
-            [ta, tb],
-            ring,
-            tracer.blend.supports(),
-            reading.uv,
-            at.offsets,
-            e,
-            budget,
-            stop,
-        );
-        let blend = spine
-            .and_then(|spine| {
-                Blend::new([s0.clone(), s1.clone()], spine, size, section)
-                    .map_err(|cause| TraceError::Blend { cause })
-            })
+    // the run on the centre curve's spine; `None` where no such spine is built. Started on it
+    // (`over`), a foot of its centres off its face across a smooth seam is the partial
+    // roll-over, refused before the march ([`rolls_over`])
+    let on_centre =
+        |lims: [f64; 2], over: bool, budget: &mut Budget| -> Option<Result<R::Out, TraceError>> {
+            let centres = centre_spine(
+                curve,
+                [ta, tb],
+                ring,
+                tracer.blend.supports(),
+                reading.uv,
+                at.offsets,
+                e,
+                budget,
+                stop,
+            )
             .ok()?;
-        let on = Tracer { blend, ..tracer };
-        Some(first_at(&on, budget).and_then(|first| marched(&on, first, lims, budget)))
-    };
+            if over {
+                match rolls_over(&tracer, reading.faces, &centres.feet, budget, stop) {
+                    Ok(None) => {}
+                    Ok(Some(refused)) | Err(refused) => return Some(Err(refused)),
+                }
+            }
+            let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
+            let on = Tracer { blend, ..tracer };
+            Some(first_at(&on, budget).and_then(|first| marched(&on, first, lims, budget)))
+        };
     // row `PF1087` (c): the march starts at a station proved to have a section. Where the
     // edge's middle plane holds none (its planes fold over the link: the balls lie only in
     // planes nearer its ends, as on fuzz body b27's edge 28 below the past-an-end cutoff),
@@ -2068,7 +2073,7 @@ fn run<R: Reach>(
     let traced = match first_at(&tracer, budget) {
         Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
             Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
-                match on_centre(lims, budget) {
+                match on_centre(lims, false, budget) {
                     Some(r) => r.map_err(|_| first),
                     None => return Err(first),
                 }
@@ -2076,7 +2081,7 @@ fn run<R: Reach>(
             r => r,
         },
         Err(none @ TraceError::Station { .. }) if centre_start => {
-            on_centre(centre_lims, budget).unwrap_or(Err(none))
+            on_centre(centre_lims, true, budget).unwrap_or(Err(none))
         }
         Err(err) => Err(err),
     };
@@ -2565,7 +2570,7 @@ fn centre_spine(
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Curve, TraceError> {
+) -> Result<Centres, TraceError> {
     let refuse = |t: f64| TraceError::Folds { edge: e, t };
     if !ring {
         return open_centre_spine(curve, [ta, tb], supports, uv_seed, offsets, budget, stop)
@@ -2589,6 +2594,7 @@ fn centre_spine(
     }
     // one lap: (arc length, centre, unit tangent)
     let mut lap = vec![(0.0, x0, tan)];
+    let mut feet = vec![uv];
     let mut x = x0;
     let mut s = 0.0;
     let most = 4 * CENTRE_STEPS as usize;
@@ -2602,6 +2608,7 @@ fn centre_spine(
         s += (y - x).length();
         x = y;
         tan = t1;
+        feet.push(uv);
         let back = x0 - x;
         if lap.len() > 8 && back.dot(tan) > 0.0 && back.length() <= 1.5 * h {
             s += back.length();
@@ -2642,7 +2649,69 @@ fn centre_spine(
     .map_err(|_| refuse(ta))?
     .into_curve()
     .map_err(|_| refuse(ta))?;
-    Ok(Curve::Nurbs(Arc::new(fit)))
+    Ok(Centres {
+        spine: Curve::Nurbs(Arc::new(fit)),
+        feet,
+    })
+}
+
+/// Row `PF1087` (b), decided before the march: the round on the centre curve whose ball rolls
+/// over a smooth seam of a face part way along the link. Where a foot of one of the spine's
+/// centres `feet` (in the order marched) lies outside its face, the face's smooth seam nearest
+/// that foot is the one the rail crosses, and the round past it rolls on onto the face beyond,
+/// the pin's partial roll-over (`fillet_solver` p5 `ProcessRollOver`, `Recovery::segments`:
+/// the run split at the crossing and traced on with the face beyond as its support). That
+/// split is not built: [`TraceError::RollOn`] names the edge, the seam and the face beyond.
+/// `None` where every foot is on (or near) its face, or a foot off its face has no smooth
+/// seam to cross: the march decides those as before.
+fn rolls_over(
+    tracer: &Tracer<'_>,
+    faces: [FaceId; 2],
+    feet: &[[Point2; 2]],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TraceError>, TraceError> {
+    for uv in feet {
+        for (k, (&face, &at)) in faces.iter().zip(uv).enumerate() {
+            if tracer.point_side(k, at)? != UvSide::Outside {
+                continue;
+            }
+            let foot = tracer.face(k)?.surface().point(at);
+            let other = faces.get(1 - k).copied().unwrap_or(face);
+            let mut nearest: Option<(f64, EdgeId, FaceId)> = None;
+            for (seam, beyond) in neighbour::smooth_neighbours(tracer, face, other, budget, stop)? {
+                let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+                    tracer.body.edge(seam).map(scx_brep::Edge::shape)
+                else {
+                    continue;
+                };
+                budget.charge(1)?;
+                let domain = Extent1d::new(interval.min(), interval.max());
+                let d = match curve.invert_within(foot, domain.as_ref(), budget, stop) {
+                    Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f.distance,
+                    Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                    Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                    Err(_) => continue,
+                };
+                if nearest.is_none_or(|(n, _, _)| d < n) {
+                    nearest = Some((d, seam, beyond));
+                }
+            }
+            return Ok(nearest.map(|(_, boundary, face)| TraceError::RollOn {
+                edge: tracer.edge,
+                boundary,
+                face,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// A spine through the ball's centres ([`centre_spine`]) and the feet, on the two supports,
+/// of every centre it was marched through, in its order.
+struct Centres {
+    spine: Curve,
+    feet: Vec<[Point2; 2]>,
 }
 
 /// [`centre_spine`] of an open link: the centres from the edge's normal plane at `ta` to
@@ -2660,7 +2729,7 @@ fn open_centre_spine(
     offsets: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Curve> {
+) -> Option<Centres> {
     let span = tb - ta;
     let n = (0..=8).fold(0.0, |l, i| {
         let t = ta + span * f64::from(i) / 8.0;
@@ -2688,6 +2757,7 @@ fn open_centre_spine(
         tan = -tan;
     }
     let mut path = vec![(0.0, x0, tan)];
+    let mut feet = vec![uv];
     let (mut x, mut s) = (x0, 0.0);
     let most = 4 * CENTRE_STEPS as usize;
     loop {
@@ -2702,6 +2772,7 @@ fn open_centre_spine(
                 let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
                 s += (y - x).length();
                 path.push((s, y, t1));
+                feet.push(uv);
             } else {
                 let off = (x - end.point).dot(end.d[0]) / end.d[0].length();
                 if !(off.abs() <= h) || path.len() < 2 {
@@ -2718,6 +2789,7 @@ fn open_centre_spine(
         x = y;
         tan = t1;
         path.push((s, x, tan));
+        feet.push(uv);
         if path.len() > most {
             return None;
         }
@@ -2755,7 +2827,10 @@ fn open_centre_spine(
     .ok()?
     .into_curve()
     .ok()?;
-    Some(Curve::Nurbs(Arc::new(fit)))
+    Some(Centres {
+        spine: Curve::Nurbs(Arc::new(fit)),
+        feet,
+    })
 }
 
 /// How far past its ends, in its parameter, a curve leaving `low` against its derivative
@@ -3810,6 +3885,8 @@ impl<'a> Tracer<'a> {
             close: None,
             stall: None,
         };
+        // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
+        let mut creeps = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
         // row PF22-e: toward a vanishing end, how far off it the closing piece was last tried
@@ -3875,7 +3952,7 @@ impl<'a> Tracer<'a> {
                 )?;
                 continue;
             }
-            if leg.spans.len() >= MAX_SPANS {
+            if leg.spans.len() >= MAX_SPANS || creeps {
                 // a rail has already left its face toward an end the plan settles by its
                 // roll-on to an End: the trace runs out here, as the pin's goes on without
                 // the end's section (#2406)
@@ -3950,6 +4027,25 @@ impl<'a> Tracer<'a> {
                 }
             };
             shorter = None;
+            // row `PF1087` (a): past the edge's end, a rail already off its face, the edge's
+            // planes can turn tangent to the centre's path short of the leg's limit (a limit
+            // point of the sections: the centre's rate along the spine, `g / (T . C')` with
+            // `T` the centre curve's tangent, grows without bound while `g` stays positive, so
+            // [`Tracer::folds`] never fires; b27's edge 28 at r 1.0 past both ends). Every
+            // later span is shorter and the leg could only creep to [`MAX_SPANS`]: a span
+            // whose feet each move less than the tolerance there ends the leg as that limit
+            // would, at once.
+            if !here.inside_edge(knot.t())
+                && leg.exits.iter().any(Option::is_some)
+                && cur
+                    .station()
+                    .feet()
+                    .iter()
+                    .zip(knot.station().feet())
+                    .all(|(a, b)| (b - *a).length() < here.tol)
+            {
+                creeps = true;
+            }
             // toward a vanishing end the system turns singular: a span whose certified
             // bound passes the tolerance is not kept where the closing piece from the last
             // knot is certified instead (research 80 `BL52d`)
