@@ -50,8 +50,8 @@ use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Surface};
 
-use crate::cells::{self, Labels, Membership, Rule, pick};
-use crate::classify::{Classes, Joins, material_back};
+use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
+use crate::classify::{Class, Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::{FaceFace, poles};
 use crate::geom::{Operands, Side, recorded};
@@ -275,6 +275,58 @@ pub(crate) fn build(
     selected(ops, m, ff, cls, rule, labels, cells, doc, budget, stop).map_err(|e| ff.after_feet(e))
 }
 
+/// The partner of `b`'s lone piece `f` (a piece of its face `of`) found on `a`'s face `g`
+/// ([`Labels::kept_patch`]): the one piece of `g` across an edge of `f` that is no
+/// coincident piece itself (one that is stands for another place). `None` (the piece goes,
+/// as before) where there is no such piece or more than one, and where the two faces' surfaces
+/// are not of other analytic kinds ([`other_kinds`]): the pin takes only such a pair for a
+/// tangent patch.
+fn partner(
+    ops: Operands<'_>,
+    m: &Imprint,
+    cls: &Classes,
+    (f, of): (FaceId, FaceId),
+    g: FaceId,
+) -> Result<Option<FaceId>, BooleanError> {
+    let (Some(fb), Some(ga)) = (ops.b.face(of), ops.a.face(g)) else {
+        return Err(defect());
+    };
+    if !other_kinds(fb.surface(), ga.surface()) {
+        return Ok(None);
+    }
+    let face = m.draft.face(f).ok_or_else(defect)?;
+    let mut partners = BTreeSet::new();
+    for u in face.uses() {
+        let edge = m.draft.edge(u.record().edge).ok_or_else(defect)?;
+        for fin in edge.fins() {
+            let p = fin.face;
+            if cls.owner.get(&p) == Some(&(Side::A, g))
+                && !matches!(cls.class.get(&p), Some(Class::On { .. }))
+            {
+                partners.insert(p);
+            }
+        }
+    }
+    Ok(match partners.into_iter().collect::<Vec<_>>()[..] {
+        [p] => Some(p),
+        _ => None,
+    })
+}
+
+/// Whether two surfaces are of other analytic kinds, which coincide only over a patch where
+/// they stay within coincidence: plane, cylinder or cone, sphere or torus (the two a torus with
+/// no hole joins), each its own; a NURBS or procedural surface is of no kind. The pin's
+/// `Surface::is_other_analytic_kind`.
+pub(crate) fn other_kinds(s: &Surface, t: &Surface) -> bool {
+    let rank = |s: &Surface| match s {
+        Surface::Plane(_) => Some(0_u8),
+        Surface::Cylinder(_) | Surface::Cone(_) => Some(1),
+        Surface::Sphere(_) | Surface::Torus(_) => Some(2),
+        _ => None,
+    };
+    rank(s).zip(rank(t)).is_some_and(|(a, b)| a != b)
+}
+
 /// [`build`], a defect as it is.
 #[allow(clippy::too_many_arguments)]
 fn selected(
@@ -290,12 +342,41 @@ fn selected(
     stop: &Stop,
 ) -> Result<Built, BooleanError> {
     let mut kept: BTreeMap<FaceId, Kept> = BTreeMap::new();
-    for (&f, &(side, of)) in &cls.owner {
+    // A lone piece of `b` on a face of `a` goes by its partner's selection, so after it.
+    let lone =
+        |f: &FaceId| cls.owner.get(f).is_some_and(|o| o.0 == Side::B) && cls.lying.contains_key(f);
+    // Each one's partner, read before the selection removes the pieces it drops.
+    let mut partners: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    for (&f, &g) in &cls.lying {
+        let Some(&(_, of)) = cls.owner.get(&f) else {
+            continue;
+        };
+        if lone(&f)
+            && let Some(p) = partner(ops, &m, cls, (f, of), g)?
+        {
+            partners.insert(f, p);
+        }
+    }
+    let order = cls.owner.iter().filter(|(f, _)| !lone(f));
+    let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
+    for (&f, &(side, of)) in order.chain(lone_last) {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
         let back = material_back(ops.of(side), of)?;
-        let picked = labels
-            .sides(ops, side, of, c, back)?
-            .and_then(|sides| Some((sides, pick(rule, sides, back)?)));
+        let sides = match (cls.lying.get(&f), c) {
+            (Some(&g), Class::On { same }) if side == Side::B => match partners.get(&f) {
+                Some(p) => {
+                    let partner = Partner {
+                        cells: labels.face_cells(ops.a, g)?,
+                        back: material_back(ops.a, g)?,
+                        kept: kept.contains_key(p),
+                    };
+                    labels.kept_patch(rule, partner, same, back)
+                }
+                None => None,
+            },
+            _ => labels.sides(ops, side, of, c, back)?,
+        };
+        let picked = sides.and_then(|sides| Some((sides, pick(rule, sides, back)?)));
         match picked {
             Some((sides, p)) => {
                 kept.insert(

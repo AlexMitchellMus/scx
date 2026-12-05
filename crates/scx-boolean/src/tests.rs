@@ -31,6 +31,7 @@ mod contacts;
 mod face_face;
 mod imprint;
 mod joins;
+mod kept_patch;
 mod nary;
 mod nonmanifold;
 mod own_edge;

@@ -1254,9 +1254,10 @@ fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
 /// Pin #22878 (`kept_patch_region`): each wedge less the grooved target is valid, and its
 /// volume is the wedge's less the part the target shares with it, `V(w) - V(t & w)`, within
 /// 1e-9 relative; the two intersections `w & t` and `t & w` are one volume. A wedge whose
-/// cut scx refuses is listed with the failures.
+/// cut scx refuses is listed with the failures. Wedges 0-2's cut and `w & t` are
+/// [`a_wedge_less_a_grooved_target_keeps_the_groove_sliver`].
 #[test]
-#[ignore = "Open: wedges 0, 1, 2 Subtract: the groove's sliver is now On the target's face 0/1 (classify::turned_far), but the build of the kept patch beside its partner fails, Defect(Build) after the feet, reported as Nurbs at the wedge's edge 2 (the pin's kept_patch_region, #21931); wedges 3-9 SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1148: a crossing node on the net side's rim)"]
+#[ignore = "Open: SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1148: a crossing node on the net side's rim), in wedges 3-9's cut and in t & w for wedges 0-2"]
 fn a_wedge_less_a_grooved_target_keeps_its_volume() {
     let (target, wedges) = wedge_operands();
     let zone = scx_testkit::bodies::check::Tolerance {
@@ -1288,4 +1289,55 @@ fn a_wedge_less_a_grooved_target_keeps_its_volume() {
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// Pin #21931 (`resolve_tangent_patch`, `kept_patch_region`), the pin's
+/// `each_traced_wedge_less_the_grooved_target_leaves_the_part_of_the_wedge_outside_it` and
+/// `..._intersected_with_the_grooved_target_is_the_intersect_either_way_round` for wedges 0-2,
+/// whose thin edge holds a sliver of a groove round within the resolution of the wedge's
+/// plane, with no copy of it drawn in that plane. The cut keeps the plane (it lies outside
+/// the target) and the sliver, which closes the leftover beside it: two leftovers of five
+/// faces each, the pin's counts [10, 18, 12]. The cut and the intersection `w & t` split
+/// the wedge: their volumes add up to the wedge's within 1e-9 relative (`t & w` waits on
+/// PF1148, [`a_wedge_less_a_grooved_target_keeps_its_volume`]). The cut has no finding of
+/// `scx_check` (the full scope) and keeps the contract.
+#[test]
+fn a_wedge_less_a_grooved_target_keeps_the_groove_sliver() {
+    let (target, wedges) = wedge_operands();
+    for w in &wedges[..3] {
+        let cut = boolean_of(w, &target, BooleanOp::Subtract).unwrap();
+        let inside = boolean_of(w, &target, BooleanOp::Intersect).unwrap();
+        let (vw, vc, vi) = (
+            scx_volume(w).unwrap(),
+            scx_volume(&cut).unwrap(),
+            scx_volume(&inside).unwrap(),
+        );
+        assert!(
+            (vc + vi - vw).abs() <= 1e-9 * vw,
+            "cut {vc} and w & t {vi} against {vw}"
+        );
+        let counts = [
+            cut.faces().count(),
+            cut.edges().count(),
+            cut.vertices().count(),
+        ];
+        assert_eq!(counts, [10, 18, 12]);
+        let solids = cut.regions().filter(|r| r.is_solid()).count();
+        assert_eq!(solids, 2);
+        let doc = Document::default();
+        let found = |scope| scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scope).unwrap();
+        let import = found(scx_check::Scope::Import);
+        let full = found(scx_check::Scope::Full);
+        assert!(
+            import.list.is_empty() && import.undecided.is_empty(),
+            "{import:?}"
+        );
+        assert!(full.list.is_empty(), "{full:?}");
+        scx_check::contract(
+            &cut,
+            &mut PlainCx::new().cx(&doc),
+            scx_check::Contacts::Refused,
+        )
+        .unwrap();
+    }
 }
