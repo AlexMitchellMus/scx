@@ -24696,6 +24696,41 @@ replaced: the slender wall it waited on builds since slice 12.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
 
+## boolean port slice 16 as built (12-05): two plane pieces bounded by the same lines, within coincidence, are one strip
+
+**Mapping.** `solidcore::boolean::topology_intersector::coincident_strip` (the pin's "One edge
+or two" for the wedge between the crossing and the strip's bounding edge, read by
+`in_coincident_strip`) -> `scx_boolean::classify::strips` with `flat_gap`.
+
+**Pin route.** The pin's wider strip cube overlaps in a wedge 1e-4 across, its two large faces
+(A's y = 20 and B's F1 between the crossing and B's corner edge) within d of each other. The
+wedge's two edges in each end plane run between the same vertices within their tolerances,
+so they are one edge and no solid lies between them: the intersection is empty, and A less B
+is box A with 6 faces.
+
+**As built.** `classify::strips` already read a cylinder's piece and a plane's or cylinder's
+piece, bounded by the same edges, as one place when every point of one lies within
+coincidence of the other's surface (slice 13). Two plane pieces are now read too
+(`flat_gap`). The piece's edges are lines, so it is a polygon of its plane, and the distance
+to the other plane is affine along it: the largest is at a corner, with the pin's rounding
+bound. Normals agreeing or not decide which operation keeps the strip, as for the walls. A pair stage 4 already found coincident (one plane) is left to the coincidence read: only planes crossing within coincidence are read as strips (a faceted case's coplanar pair read again as a strip cost half again its work, `3368-two-faceted-prisms-cut-then-joined`). The
+wider box's intersection is now empty and A less B is [6, 12, 8], at the pin's offsets 9e-6 to
+2.5e-6 and at 1.5e-6.
+
+**Tests.** `scx-boolean strip_cubes::a_wider_box_union_keeps_the_exit_crossing_across_offsets`
+now runs all three operations at each offset (union [11, 27, 18], one solid, closed-form
+volume; empty intersection; A less B [6, 12, 8], one solid, closed-form volume). None removed.
+
+**Not yet.** The pin's wider box with a hole or a notch in A's face beside the crossing
+(`wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`) is refused with
+`Defect(Trace)`. Widening slice 15's cut rule to any point of the edge where the section is a
+line clears the trace, and then the intersection and A less B are right, but the union fails
+at the radial order of an edge with more than two fins (`Defect(Build)`). It is held back.
+
+**Ledger.** The strip rows stay partial with the measured state.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
