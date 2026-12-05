@@ -28,9 +28,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{
-    BlendAsk, Chamfer, CornerEvent, CornerKind, EndKind, InsertError, SetbackWhy, Size, blend,
-};
+use scx_blend::{BlendAsk, Chamfer, CornerEvent, EndKind, InsertError, SetbackWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -437,31 +435,39 @@ fn a_slot_edge_round_beside_a_notch_round_on_the_round_end() {
     });
 }
 
-/// The pin's `seam_edge_chamfer_beside_a_corner_ending_on_the_arcs_other_face`: the chamfers
-/// of the same edges, which the pin builds to the bar's volume plus the notch chamfer's (at x = -5 - u it is
-/// `d - u` thick, `2 sqrt(R^2 - x^2)` wide) less `3 d^2` over the slot.
-/// scx refuses them at the notch chamfer's End, `RunsOut` (row `PF1169`, open); this holds
-/// today's refusal until that row builds them.
+/// The material a chamfer of `d` by `d` adds along the notch's edge: at x = -5 - u it is
+/// `d - u` thick and `2 sqrt(R^2 - x^2)` wide.
+fn notch_chamfer_volume(d: f64) -> f64 {
+    simpson(2000, 0.0, d, |u| {
+        let x = -5.0 - u;
+        (d - u) * 2.0 * (R * R - x * x).sqrt()
+    })
+}
+
+/// The pin's `seam_edge_chamfer_beside_a_corner_ending_on_the_arcs_other_face` (#17605): the
+/// chamfers of the same edges, the bar's volume plus the notch chamfer's less a right triangle
+/// of legs `d` over the slot's 6 mm. The slot chamfer's ends run out at the slot walls past the
+/// tangent seam, capped there square to the edge as the round is (row `PF1169`).
 #[test]
-fn a_slot_edge_chamfer_beside_a_notch_chamfer_is_refused_today() {
+fn a_slot_edge_chamfer_beside_a_notch_chamfer_on_the_round_end() {
+    blends_beside_the_arcs_other_face(chamfer, |d| notch_chamfer_volume(d) - 3.0 * d * d);
+}
+
+/// The slot's edge chamfered alone: it runs out at both slot walls, past the tangent seam, and
+/// ends flush with them (row `PF1169`), a right triangle of legs `d` over 6 mm.
+#[test]
+fn a_slot_edge_chamfer_alone_ends_flush_with_the_slot_walls() {
     for notch_at_foot in [true, false] {
         let b = bar_with_slot_and_notch(notch_at_foot);
-        let notch_z = if notch_at_foot { 4.0 } else { 26.0 };
+        let bar = bar_with_slot_and_notch_volume();
         let slot = edge_with_midpoint(&b, Point3::new(0.0, R, 15.0));
-        let notch = edge_with_midpoint(&b, Point3::new(-5.0, 0.0, notch_z));
-        for size in [1.0, 2.0] {
-            let (s, section) = chamfer(size);
-            let got = try_blend(&b, vec![slot, notch], s, section);
+        for d in [1.0, 2.0] {
+            let (s, section) = chamfer(d);
+            let v = vol(&blended(&b, vec![slot], s, section));
+            let want = bar - 3.0 * d * d;
             assert!(
-                matches!(
-                    got,
-                    Err(InsertError::Corner {
-                        kind: CornerKind::End(EndKind::RunsOut),
-                        ..
-                    })
-                ),
-                "notch at foot {notch_at_foot}, size {size}: {:?}",
-                got.map(|_| ())
+                (v - want).abs() < 1e-9 * want,
+                "{notch_at_foot} {d}: {v} vs {want}"
             );
         }
     }

@@ -470,7 +470,8 @@ pub enum InsertError {
         vertex: VertexId,
     },
     /// An edge of an end face whose rib was cut past the face, on the face's continued
-    /// surface (row `PT10c`), that does not reach the rib: running the edge on is not built.
+    /// surface (row `PT10c`), that does not reach the rib and is not a corner's side edge
+    /// run on along that surface to the rail's end (`extend_past`).
     PastFace {
         /// The edge.
         edge: EdgeId,
@@ -2617,16 +2618,18 @@ fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
     }
 }
 
-/// Whether `e` is the crease's refusal of a round off its face whose links are not lines
+/// Whether `e` is the crease's refusal of a chamfer off its face whose links are not lines
 /// between planes, on a plan of one convex chain off a face along all its links (row
-/// `BL63c`).
-fn off_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
+/// `BL63c`). Only a chord section: the trim's wall is the chord between the feet, not a
+/// round's arc (row `PF1174`, [`chord_ask`]).
+fn off_not_line(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) -> bool {
     // the trim takes one convex chain only (the chains are the asks', not the trace's, so
     // the plan past the face has the same ones): any other plan declines before it is made
     let [one] = plan.chains() else {
         return false;
     };
     one.bend() == Bend::Convex
+        && chord_ask(asks, one.ask())
         && matches!(
             e,
             InsertError::Unrolled {
@@ -2659,7 +2662,7 @@ pub(crate) fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) 
 /// Row `BL63d`: the chain of a plan of several chains that [`off_not_line`] would take
 /// alone: `e` is the crease's `NotLine` refusal, the plan's one `Off` overflow is that chain's,
 /// the chain is convex and the face it runs off is a face of every link of it.
-fn off_among(body: &Brep, plan: &Plan, e: &InsertError) -> Option<usize> {
+fn off_among(body: &Brep, plan: &Plan, asks: &[BlendAsk], e: &InsertError) -> Option<usize> {
     if plan.chains().len() < 2
         || !matches!(
             e,
@@ -2680,7 +2683,19 @@ fn off_among(body: &Brep, plan: &Plan, e: &InsertError) -> Option<usize> {
         return None;
     }
     let one = plan.chains().get(chain)?;
-    (one.bend() == Bend::Convex && along_every_link(body, one.chain(), face)).then_some(chain)
+    (one.bend() == Bend::Convex
+        && chord_ask(asks, one.ask())
+        && along_every_link(body, one.chain(), face))
+    .then_some(chain)
+}
+
+/// Whether ask `ask` of `asks` is a chamfer (a [`scx_surface::blend::Section::Chord`]), the one section the
+/// sampled crease trim builds (row `PF1174`): its wall is the loft through the chords
+/// between the feet ([`crate::crease_trim`]), a round's arc is not, so a round is decided
+/// before the trace past its face and keeps the crease's refusal.
+fn chord_ask(asks: &[BlendAsk], ask: usize) -> bool {
+    asks.get(ask)
+        .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
 }
 
 /// Row `BL63d`: the pin traces and trims every chain of one blend at once
@@ -3069,7 +3084,7 @@ fn passes(
             // row BL63c: a round off its face from the start whose links are not lines
             // between planes is traced past its face and cut at the creases on sampled
             // sections; a plan the trim does not take keeps the refusal
-            Err(e) if off_not_line(body, plan, &e) => {
+            Err(e) if off_not_line(body, plan, asks, &e) => {
                 match trimmed(body, asks, tolerance, budget, cx)? {
                     Some(made) => made,
                     None => return Err(e),
@@ -3078,7 +3093,7 @@ fn passes(
             Err(e) => {
                 // row BL63d: the same round with other chains apart from it: they are blended
                 // first, then the round is trimmed on that body
-                if let Some(off) = off_among(body, plan, &e) {
+                if let Some(off) = off_among(body, plan, asks, &e) {
                     return match others_then_trimmed(body, plan, asks, off, opts, cx, budget)? {
                         Some(b) => Ok(b),
                         None => Err(e),
@@ -5067,8 +5082,12 @@ impl Insert<'_> {
                 {
                     continue;
                 }
+                // a side edge on an end face whose rib ran past it runs on along the face's
+                // continued surface to the rail's end, as one past a bounded side edge's end
+                // (blend-corner-ends slice 20: a cubic end face's edge, the pin's
+                // `OnExtendEdge`)
                 match self.reend(x, v, v, budget) {
-                    Err(e @ InsertError::Trim { .. }) => {
+                    Err(e @ (InsertError::Trim { .. } | InsertError::PastFace { .. })) => {
                         extended.push(self.extend_past(x, v, budget)?.ok_or(e)?);
                     }
                     done => done?,
@@ -7610,8 +7629,9 @@ impl Insert<'_> {
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
-        // an edge of a face whose rib lies past it would run on along the face's continued
-        // surface, which is not built: refused by name, before any smaller size is tried
+        // an edge of a face whose rib lies past it runs on along the face's continued
+        // surface where a corner's side edge can ([`Self::extend_past`]); elsewhere refused
+        // by name, before any smaller size is tried
         let trim = match on.iter().find(|f| self.past.contains(f)) {
             Some(&face) => InsertError::PastFace { edge: x, face },
             None => InsertError::Trim { edge: x, vertex: v },

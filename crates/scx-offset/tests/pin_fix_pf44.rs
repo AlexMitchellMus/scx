@@ -452,9 +452,9 @@ fn a_shell_that_turned_its_seam_keeps_the_input_seam() {
 /// closed with walls of 0.5 and 1: the block and boss less the block's inset and the boss's
 /// cavity of radius 2.4 - t, 4.8 high (the side trims it by a lens under 1e-7 mm^3).
 #[test]
-#[ignore = "Open (PF612): a boss over the edge by any amount above 0 (1e-8 up) leaves cavity \
-            loops that cross on the side face (TopologyChanges); the pin reads it as a touch \
-            within its contact tolerance"]
+#[ignore = "Open (PF1179): at exactly 1e-5 the boolean reads the overhang one ulp past the \
+            contact tolerance, so the union keeps the sliver and the shell refuses it \
+            (TopologyChanges); the pin reads it as a touch"]
 fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
     let body = 60.0 * 40.0 * 25.0 + PI * 2.4 * 2.4 * 4.8;
     let mut fails = Vec::new();

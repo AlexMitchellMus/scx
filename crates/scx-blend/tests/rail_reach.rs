@@ -271,14 +271,14 @@ impl DoubleD {
         )
     }
 
-    /// Asked `d`, the corner at `V` is filled: the body builds with the pin's counts (16 faces,
-    /// 39 edges, 25 vertices), or is refused only at the far mitre at `W`, whose rounds of
-    /// unequal radii beside the cylinder scx does not yet build (`CornerError::Apart`; the
-    /// pin builds it).
+    /// Asked `d`, the body builds with the pin's counts (16 faces, 39 edges, 25 vertices):
+    /// the corner at `V` is filled, and the far mitre at `W` turns the arc's round (2, a
+    /// torus) and the far round (`r_far`, a cylinder): their side rails reach the upright
+    /// edge `r_far - 2` apart, so the deeper far round runs on and is cut by the shallower
+    /// round's side face, the cylinder (marched, PF1172).
     fn builds_at_v(&self, d: f64) {
         match self.asked(d) {
             Ok(b) => assert_eq!(counts(&b), (16, 39, 25)),
-            Err(InsertError::CornerSolve { vertex, .. }) if vertex != self.v => {}
             Err(e) => panic!("asked {d}: {e:?}"),
         }
     }
