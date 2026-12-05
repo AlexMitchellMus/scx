@@ -38,9 +38,11 @@
 //! weights are not all positive is [`Growth::WeightNotPositive`]; one whose net overflowed, or
 //! whose knots the pin's knot fixup would merge or spread, is [`Growth::Unproved`].
 //!
-//! Each construction but Natural carries the pin's certified bound on how far its points are
-//! from the exact construction's ([`SideExtension::extension`]); Natural's, made by
-//! [`NurbsSurface::extended`], is not bounded there (`None`).
+//! Each construction carries a certified bound on how far its points are from the exact
+//! construction's ([`SideExtension::extension`]): the pin's for the mirrors and the line;
+//! for Natural the running bound of [`NurbsSurface::extended_bounded`] (the pin's
+//! `Local::natural` bounds its own de Casteljau continuation in each row's local frame; scx's
+//! one continuation is bounded in the part's frame).
 //!
 //! | solidcore at the pin (`surface/extend.rs`) | here |
 //! |---|---|
@@ -49,7 +51,7 @@
 //! | `Local::extended` | [`SideRows::grown`] |
 //! | `Local::least_step` | [`SideRows::least_step`] |
 //! | `Local::has_product_form`, `ruled_product`, `product_source_bound` | [`SideRows::has_product_form`], [`SideRows::ruled_product`] |
-//! | `Local::natural` | [`NurbsSurface::extended`] (no bound) |
+//! | `Local::natural` | [`NurbsSurface::extended_bounded`], its homogeneous bound made 3D as [`SideExtension::extension`] |
 //! | `Local::mirrored_by`, `mirrored`, `mirror`, `reflection` | private, the same names |
 //! | `Local::ruled`, `exact_leg` | private, the same names |
 //! | the solve (`solve`, `extended_by_distance`) | not here: `scx_surface`'s distance solve |
@@ -110,9 +112,9 @@ pub struct SideExtension {
     /// The surface: the source's parameters, over a box grown past the side.
     pub surface: NurbsSurface<3>,
     /// A certified bound on the 3D distance of the part past the side from the
-    /// construction's definition (the mirror, the C2 row, the line), from the rounding of
-    /// making its net. `None` for Natural ([`NurbsSurface::extended`] does not bound it).
-    pub extension: Option<f64>,
+    /// construction's definition (the continued polynomial, the mirror, the C2 row, the
+    /// line), from the rounding of making its net.
+    pub extension: f64,
     /// A certified bound on the 3D distance of the result over the source's box from the
     /// source: 0 (its net and knots there are the source's, bit for bit) but for the Ruled
     /// product form, which writes the source of degree `2 q` across the side.
@@ -300,7 +302,8 @@ impl SideRows {
         self.finish(&grown, source)
     }
 
-    /// Natural: [`NurbsSurface::extended`] to the side's end moved by `e`.
+    /// Natural: [`NurbsSurface::extended_bounded`] to the side's end moved by `e`, its
+    /// homogeneous bound made a 3D one ([`homogeneous_bound`]).
     fn natural(&self, e: f64) -> Result<Growth> {
         let d = self.surface.domain();
         let (mut u, mut v) = (d.x_interval(), d.y_interval());
@@ -312,7 +315,10 @@ impl SideRows {
             Boundary::UMin | Boundary::UMax => u = grow(u).ok_or(MISSING)?,
             Boundary::VMin | Boundary::VMax => v = grow(v).ok_or(MISSING)?,
         }
-        let surface = match self.surface.extended(Extent2d::from_intervals(u, v)) {
+        let (surface, err) = match self
+            .surface
+            .extended_bounded(Extent2d::from_intervals(u, v))
+        {
             Ok(s) => s,
             Err(NurbsSurfaceError::Edit {
                 cause: NurbsError::Weight { .. },
@@ -328,9 +334,10 @@ impl SideRows {
             .iter()
             .all(|&a| knot_fixup_preserves(surface.knot_vector(a).knots()));
         Ok(if kept {
+            let extension = homogeneous_bound(&surface, err);
             Growth::Grown(Box::new(SideExtension {
                 surface,
-                extension: None,
+                extension,
                 source: 0.0,
             }))
         } else {
@@ -354,7 +361,7 @@ impl SideRows {
         let surface = from_high(&grown.surface()?, self.side);
         Ok(Growth::Grown(Box::new(SideExtension {
             surface,
-            extension: Some(extension),
+            extension,
             source,
         })))
     }
@@ -1135,6 +1142,28 @@ impl Local {
         // the mirror's map mixes the weight into the points: its weights bounded by `err`
         out.err_w = if self.rational { out.err } else { 0.0 };
         Ok(out)
+    }
+}
+
+/// The 3D bound of a surface whose homogeneous control coordinates are each within `err` of
+/// the exact construction's, the weights too (as [`Local::bound`]): `S = sum N H / sum N w`
+/// moves at most `(sqrt 3 err + |S| err) / w_min`, `|S|` at most the largest l1 size of a
+/// control point; a polynomial surface's weights are exactly 1.
+fn homogeneous_bound(s: &NurbsSurface<3>, err: f64) -> f64 {
+    if err == 0.0 {
+        return 0.0;
+    }
+    let pmax = s
+        .points()
+        .points()
+        .iter()
+        .fold(0.0_f64, |m, p| m.max(p[0].abs() + p[1].abs() + p[2].abs()));
+    match s.weights() {
+        None => 2.0 * err * (1.0 + gamma(8)),
+        Some(w) => {
+            let wmin = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
+            (2.0 * err + pmax * err) / wmin * (1.0 + gamma(8))
+        }
     }
 }
 
