@@ -3861,3 +3861,447 @@ fn a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder
         vol(&s)
     );
 }
+
+/// The pin's `a_face_bounded_by_an_unclamped_periodic_spline_reads` (`assembly::spline_curve`):
+/// a disk bounded by a closed quadratic B-spline written unclamped (uniform knots from -2 to
+/// 6, its first two points repeated at its end, as periodic writers give one). The curve is
+/// read clamped on its domain `[0, 4]`, so it starts and ends at its end control points, the
+/// middle of its first two corners where its vertex is; the face reads, a sheet whose area is
+/// the square's less the four corner pieces the quadratic cuts off (each a third of the
+/// corner's triangle), 400 - 4 * 50 / 3.
+#[test]
+fn a_face_bounded_by_an_unclamped_periodic_spline_reads() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let mut w = W::default();
+    let corners = [
+        [-10.0, -10.0, 0.0],
+        [10.0, -10.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [-10.0, 10.0, 0.0],
+    ];
+    let p: Vec<u64> = corners.iter().map(|c| w.pt(*c)).collect();
+    let curve = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{},#{},#{},#{}),.UNSPECIFIED.,.T.,.U.,(1,1,1,1,1,1,1,1,1),(-2.,-1.,0.,1.,2.,3.,4.,5.,6.),.UNSPECIFIED.)",
+        p[0], p[1], p[2], p[3], p[0], p[1]
+    ));
+    let v = w.vertex([0.0, -10.0, 0.0]);
+    let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{curve},.T.)"));
+    let oe = w.oe(e, true);
+    let bound = w.bound(&[oe], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    let s = try_built(&w.file_in(&[model], 1e-6, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let nurbs: Vec<_> = s
+        .body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                ..
+            } => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    let [n] = &nurbs[..] else {
+        panic!("one spline edge: {nurbs:?}")
+    };
+    let knots = n.knots();
+    assert_eq!(
+        (knots[..3].to_vec(), knots[knots.len() - 3..].to_vec()),
+        (vec![0.0; 3], vec![4.0; 3])
+    );
+    let start = n.points()[0];
+    assert!(
+        start
+            .iter()
+            .zip([0.0, -10.0, 0.0])
+            .all(|(a, b)| (a - b).abs() <= 1e-12),
+        "{start:?}"
+    );
+    let want = 400.0 - 4.0 * 50.0 / 3.0;
+    assert!(
+        (sheet_area(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        sheet_area(&s)
+    );
+}
+
+/// A 20 x 30 x 10 mm block (uncertainty 1e-6 mm) whose 12 edges are straight cubic Beziers on
+/// the knots (0, `span`), as Siemens NX writes them (`span` 1.020781457822e-7), and whose edge
+/// from (0, 0, 0) to (20, 0, 0) is split `split` mm from its start: a micro edge and the rest,
+/// both on that edge's curve, in its place in both its faces' loops (the pin's `bezier_block`).
+fn bezier_block(span: f64, split: f64) -> Exchange {
+    let mut w = W::default();
+    let size = [20.0, 30.0, 10.0];
+    let corner = |i: usize| -> [f64; 3] {
+        let c = [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 1, 1],
+            [0, 1, 1],
+        ][i];
+        [0, 1, 2].map(|k| f64::from(c[k]) * size[k])
+    };
+    let vs: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+    let cut = w.vertex([split, 0.0, 0.0]);
+    let pairs = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    let mut edges = Vec::new();
+    for (k, &(a, z)) in pairs.iter().enumerate() {
+        let (p, q) = (corner(a), corner(z));
+        let pts: Vec<u64> = (0..4)
+            .map(|j| {
+                let t = f64::from(j) / 3.0;
+                w.pt([0, 1, 2].map(|i| p[i] + t * (q[i] - p[i])))
+            })
+            .collect();
+        let c = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,{}),.PIECEWISE_BEZIER_KNOTS.)",
+            list(&pts),
+            real(span)
+        ));
+        if k == 0 {
+            edges.push(w.add(format!("EDGE_CURVE('',#{},#{cut},#{c},.T.)", vs[0])));
+            edges.push(w.add(format!("EDGE_CURVE('',#{cut},#{},#{c},.T.)", vs[1])));
+        } else {
+            edges.push(w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", vs[a], vs[z])));
+        }
+    }
+    // Edge k of `pairs` (k > 0) is `edges[k + 1]`; pair 0 is the micro edge then the rest.
+    let e = |k: usize| edges[k + 1];
+    // Each face's loop as (pair, forward), its outward normal and a point on it; pair 0 is
+    // written as its two edges, 12 standing for the rest.
+    /// A face: its loop, a point on its plane and its outward normal.
+    type Face = (Vec<(usize, bool)>, [f64; 3], [f64; 3]);
+    let faces: [Face; 6] = [
+        (
+            vec![(3, false), (2, false), (1, false), (12, false), (0, false)],
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            vec![(4, true), (5, true), (6, true), (7, true)],
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            vec![(0, true), (12, true), (9, true), (4, false), (8, false)],
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            vec![(1, true), (10, true), (5, false), (9, false)],
+            [20.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            vec![(2, true), (11, true), (6, false), (10, false)],
+            [20.0, 30.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            vec![(3, true), (8, true), (7, false), (11, false)],
+            [0.0, 30.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (lp, o, n) in faces {
+        let oes: Vec<u64> = lp
+            .iter()
+            .map(|&(k, fwd)| {
+                let edge = match k {
+                    0 => edges[0],
+                    12 => edges[1],
+                    k => e(k),
+                };
+                w.oe(edge, fwd)
+            })
+            .collect();
+        let bound = w.bound(&oes, true, true);
+        let x = if n[0] == 0.0 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let plane = w.plane(o, n, x);
+        ids.push(w.face(&[bound], plane, true));
+    }
+    let shell = closed_shell(&mut w, &ids);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The pin's `a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block`
+/// (`topology::resolvable`): a micro edge cut from the start of a straight cubic Bezier whose
+/// knots span 1.02e-7 (Siemens NX writes both) lies on [0, 6.5e-15] of the file's parameter
+/// for 1.283e-6 mm. The pin rescales such a curve's knots, since its kernel cannot tell knots
+/// 1e-12 apart; scx keeps the file's parameter (a float tells such knots apart at any scale).
+/// With the 1.26e-3 mm micro edge the block is the closed 6000 mm^3 block with no findings on
+/// either span, each edge on the file's knots over a non-empty interval.
+///
+/// Departure: the 1.283e-6 mm micro edge is shorter than the default document's resolution
+/// zone (1e-5 mm, which the allowance never goes below, above the file's 1e-6), so on either
+/// span the body check refuses it as an edge no longer than its accuracy (`edge_too_short`),
+/// where the pin reads the block. The knot span plays no part in it.
+#[test]
+fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    for span in [20.0, 1.020781457822e-7] {
+        let e = try_built(&bezier_block(span, 1.283e-6)).unwrap_err();
+        assert_eq!(e.name(), "edge_too_short", "knots (0, {span}): {e}");
+        for split in [1.26e-3] {
+            let case = format!("knots (0, {span}), micro edge {split} mm");
+            let b = built(&bezier_block(span, split));
+            assert_eq!(counts(&b), [2, 2, 6, 13, 9], "{case}");
+            let v = vol(&b);
+            assert!((v - 6000.0).abs() <= 1e-9 * 6000.0, "{case}: volume {v}");
+            for edge in b.body.edges() {
+                let EdgeShape::Curve {
+                    curve: Curve::Nurbs(n),
+                    interval,
+                    ..
+                } = edge.shape()
+                else {
+                    panic!("{case}: {:?}", edge.shape())
+                };
+                assert_eq!(
+                    n.knots(),
+                    &[0.0, 0.0, 0.0, 0.0, span, span, span, span],
+                    "{case}"
+                );
+                assert!(interval.max() > interval.min(), "{case}: {interval:?}");
+            }
+        }
+    }
+}
+
+/// The pin's `an_inside_out_outer_shell_is_read_facing_out` (#21738): a closed shell written
+/// consistently but facing inward (the outer shell given through an `ORIENTED_CLOSED_SHELL`
+/// with orientation `.F.`) is turned outward, and noted: the block builds with its volume
+/// (which `volume` refuses for a shell facing in).
+#[test]
+fn an_inside_out_outer_shell_is_read_facing_out() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let shell = closed_shell(&mut w, &faces);
+    let oriented = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{oriented})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8]);
+    let v = vol(&s);
+    assert!((v - 6000.0).abs() < 1e-9 * 6000.0, "{v}");
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::TurnedShell { .. })),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// The pin's `plate_with_a_hole_touching_an_edge`: a plate 10 mm deep and 5 mm thick whose
+/// side at x = 10 leans out to x = 15 at its bottom, with a through hole of radius 2 about
+/// (8, 5). The hole's top rim touches the top face's edge x = 10 at the one point (10, 5, 5),
+/// where the rim's vertex is a vertex of that edge too; the leaning side runs clear of the hole
+/// below it. The top face is written with the hole as a bound of its own, as a boolean writes
+/// it.
+fn plate_with_a_hole_touching_an_edge() -> Exchange {
+    let mut w = W::default();
+    let at = |w: &mut W, p: V| (w.vertex(p), p);
+    let [a0, b0, c0, d0] = [
+        [0.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        [15.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ]
+    .map(|p| at(&mut w, p));
+    let [a, b, c, d] = [
+        [0.0, 0.0, 5.0],
+        [10.0, 0.0, 5.0],
+        [10.0, 10.0, 5.0],
+        [0.0, 10.0, 5.0],
+    ]
+    .map(|p| at(&mut w, p));
+    let (touch, under) = (at(&mut w, [10.0, 5.0, 5.0]), at(&mut w, [10.0, 5.0, 0.0]));
+    let line = |w: &mut W, p: (u64, V), q: (u64, V)| w.line_edge(p, q, true);
+    let bottom = [
+        line(&mut w, a0, b0),
+        line(&mut w, b0, c0),
+        line(&mut w, c0, d0),
+        line(&mut w, d0, a0),
+    ];
+    let top = [
+        line(&mut w, a, b),
+        line(&mut w, b, touch),
+        line(&mut w, touch, c),
+        line(&mut w, c, d),
+        line(&mut w, d, a),
+    ];
+    let up = [
+        line(&mut w, a0, a),
+        line(&mut w, b0, b),
+        line(&mut w, c0, c),
+        line(&mut w, d0, d),
+    ];
+    let rim = |w: &mut W, v: u64, h: f64| {
+        let k = w.circle([8.0, 5.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 2.0);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let rims = [rim(&mut w, under.0, 0.0), rim(&mut w, touch.0, 5.0)];
+    let seam = line(&mut w, under, touch);
+    let axis = w.axis([8.0, 5.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},2.)"));
+    let wall = side(
+        &mut w,
+        &Cyl {
+            circles: rims,
+            seam,
+            surface,
+        },
+        false,
+    );
+    // Each face's outer bound counter-clockwise about its outward normal, then its hole.
+    let face = |w: &mut W, uses: &[(u64, bool)], hole: Option<(u64, bool)>, o: V, z: V, x: V| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, forward)| w.oe(e, forward)).collect();
+        let mut bounds = vec![w.bound(&oes, false, true)];
+        if let Some((e, forward)) = hole {
+            let oe = w.oe(e, forward);
+            bounds.push(w.bound(&[oe], false, true));
+        }
+        let plane = w.plane(o, z, x);
+        w.face(&bounds, plane, true)
+    };
+    let lean = 0.5_f64.sqrt();
+    let faces = [
+        face(
+            &mut w,
+            &[
+                (top[0], true),
+                (top[1], true),
+                (top[2], true),
+                (top[3], true),
+                (top[4], true),
+            ],
+            Some((rims[1], false)),
+            a.1,
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (bottom[3], false),
+                (bottom[2], false),
+                (bottom[1], false),
+                (bottom[0], false),
+            ],
+            Some((rims[0], true)),
+            a0.1,
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (bottom[0], true),
+                (up[1], true),
+                (top[0], false),
+                (up[0], false),
+            ],
+            None,
+            a0.1,
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (up[3], true),
+                (top[3], false),
+                (up[2], false),
+                (bottom[2], true),
+            ],
+            None,
+            d0.1,
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (up[0], true),
+                (top[4], false),
+                (up[3], false),
+                (bottom[3], true),
+            ],
+            None,
+            a0.1,
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (bottom[1], true),
+                (up[2], true),
+                (top[2], false),
+                (top[1], false),
+                (up[1], false),
+            ],
+            None,
+            b0.1,
+            [lean, 0.0, lean],
+            [0.0, 1.0, 0.0],
+        ),
+        wall,
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('plate',#{shell})"));
+    w.file(&[solid])
+}
+
+/// The pin's `a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop`
+/// (solidcraft#19165, a part from OpenCascade's booleans): the plate whose hole's top rim
+/// touches the top face's outer edge at one vertex builds as the closed solid it is written
+/// as, with no findings: its faces, edges and vertices, and its volume, the leaning prism less
+/// the hole, 10 x (10 + 15) / 2 x 5 - pi 2^2 x 5.
+#[test]
+fn a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop() {
+    let s = built(&plate_with_a_hole_touching_an_edge());
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    let [regions, shells, faces, edges, vertices] = counts(&s);
+    assert_eq!([regions, shells, faces, edges, vertices], [2, 2, 7, 16, 10]);
+    let want = 625.0 - 20.0 * PI;
+    let v = vol(&s);
+    assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
+}

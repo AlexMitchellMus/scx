@@ -30463,6 +30463,48 @@ Tests:
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
 
+## io-2 port slice 3 as built (12-05): read spline curves clamped (`assembly::spline_curve`)
+
+**The pin.** `assembly::spline_curve` clamps a curve written on unclamped knots (a periodic curve on uniform knots, its first points repeated at its end) on the same domain, by knot insertion at the domain's ends (`assembly::clamped`, `pcurve::segment`). Surfaces were already clamped so in scx (area-io-15, PF11).
+
+**Before.** `geom::nurbs_curve` kept a curve's written knots. The curve was the same on its domain, but its polygon's ends were not its own ends. So the unfold of slice 1 (which keeps a polygon's ends still and mirrors a run out through the first point) acted on points off the curve, where the pin's acts on the clamped polygon.
+
+**Built.** `geom::nurbs_curve` clamps every curve it reads with `NurbsCurve::clamped`, which returns a clamped curve unchanged. An unclamped end piece is continued one span past the domain and cut at the old end: the same curve on the domain, up to the rounding of its new points. The pin inserts the end knot exactly, so the two differ by rounding only.
+- Departure: a rational end piece whose weight is not positive one span past the domain cannot be continued (`NurbsError::Weight`). That curve keeps its written knots: the same curve, unclamped at that end. The pin clamps it. No such curve is known; the pin's exact clamp would need an end insertion `scx-nurbs` does not offer (`KnotVector::check_insertion` takes only knots strictly inside the domain).
+
+**Mapping.**
+- `solidcore_step::assembly::spline_curve -> scx_step::geom::nurbs_curve (whole; clamp by continuation and cut, not end insertion)`
+- `solidcore_step::assembly::clamped -> scx_nurbs_surface::NurbsSurface::clamped + scx_nurbs::NurbsCurve::clamped`
+
+**Tests.**
+- `tp_step` `a_face_bounded_by_an_unclamped_periodic_spline_reads` (pin, same name): a disk bounded by a closed quadratic spline on uniform knots -2..6. Its edge curve's knots are clamped on `[0, 4]`, its first point is the vertex (0, -10, 0), and the sheet's area is 400 - 200/3. The knots check fails on main.
+- `geom` unit `a_rational_circle_written_unclamped_is_read_clamped_on_its_domain` (from the pin's `a_circle_written_with_unclamped_knots_is_a_circle`, solidcore#3401): the nine-point rational circle on knots -0.25..1.25 is read clamped on `[0, 1]`, its end points at the circle's start, on its circle to 1e-12 at 65 samples.
+- No tests removed.
+
+**Cost.** One continuation and cut per unclamped curve end as it is read (a few blossoms per end); a clamped curve costs one check of its end knots and nothing else. `tp_step` as a whole (instructions:u, one core, three runs each, the new tests left out): slice 2 2120354230881, 2120644114715, 2121842687064; slice 3 2120010355734, 2120900156105, 2119852783480. Medians -0.03%, within run-to-run noise.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## io-2 port slice 4 as built (12-05): a curve fast in its own parameter keeps it (`topology::resolvable`)
+
+**The pin.** `topology::resolvable` rescales a spline curve's knots by the least power of two at or above its bounded speed, exactly, when an edge `SHORTEST_EDGE` long on it would span no more than the kernel's knot resolution (1e-12) after projection rounding. Siemens NX writes cubic Beziers on knots spanning 1.02e-7 for 20 mm edges, so a micro edge on one spans 6.5e-15 and SMLib took its trim's end knots for one.
+
+**Built.** Nothing: the limit is SMLib's. scx's parameters are floats with no knot resolution, and an edge's interval is kept as found. The ledger row is `not-needed`, measured by the pin's test.
+
+**Mapping.** `solidcore_step::topology::resolvable -> not-needed (an SMLib knot-resolution workaround; scx keeps the file's parameter)`.
+
+**Tests.** `tp_step` `a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block` (pin, same name, with its `bezier_block`): the 20 x 30 x 10 block of straight cubic Beziers with a 1.26e-3 mm micro edge builds on knots (0, 20) and (0, 1.02e-7) with no findings, counts [2, 2, 6, 13, 9], volume 6000 to 1e-9, every edge on the file's knots over a non-empty interval. Departure, also asserted: the pin's 1.283e-6 mm micro edge is shorter than the default document's resolution zone (1e-5 mm, the allowance's floor), so the body check refuses it `edge_too_short` on either span, where the pin reads it. That is the zone, not the knots. No tests removed.
+
+**Cost.** None (no code change).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## io-2 port slice 5 as built (12-05): two pin tests ported by name
+
+Tests only, no code change; both passed when added.
+- `tp_step` `an_inside_out_outer_shell_is_read_facing_out` (pin, same name, #21738): a block whose outer shell comes through an `ORIENTED_CLOSED_SHELL` with orientation `.F.` builds as a solid, counts [2, 2, 6, 12, 8], volume 6000 (which `volume` refuses for a shell facing in), with `Note::TurnedShell`.
+- `tp_step` `a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop` (pin, same name, with its `plate_with_a_hole_touching_an_edge`; solidcraft#19165): the leaning plate whose hole's top rim touches the top face's outer edge at one vertex builds with no findings, counts [2, 2, 7, 16, 10], volume 625 - 20 pi to 1e-8. The pin's checks on its own record layout (the six-use loop through the vertex twice) are not ported; the scx body check passes the built body (no findings).
+- No tests removed. **Cost.** None. **Sampled.** None. **Solidcore bugs.** None.
 
 ## make-primitives port slice 6 as built (12-05): a capped skin through plane faces with holes
 
