@@ -162,6 +162,7 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Branch, CurveBound, OnSurface, Traced};
@@ -978,6 +979,9 @@ fn followed(
     let turn = turn(on, tol);
     let mut prev: Option<f64> = None;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // Each sample's parameter and its foot's (unwrapped); `None` once one runs on past a
+    // closed curve's end.
+    let mut pairs = Some(Vec::with_capacity(FOLLOW_SAMPLES));
     for i in 0..FOLLOW_SAMPLES {
         let mut t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
         // Past the end of a closed curve's domain ([`covered`]) it runs on from its start.
@@ -985,6 +989,7 @@ fn followed(
             && t > n.domain().max()
         {
             t = (t - n.domain().max() + n.domain().min()).min(n.domain().max());
+            pairs = None;
         }
         let Some(foot) = foot_near(on, within, c.point(t), tol, budget, stop)? else {
             return Ok(None);
@@ -997,6 +1002,9 @@ fn followed(
         };
         prev = Some(at);
         (lo, hi) = (lo.min(at), hi.max(at));
+        if let Some(v) = pairs.as_mut() {
+            v.push((t, at));
+        }
     }
     // Between the samples nothing is bounded: a NURBS curve that leaves the other by more
     // than `tol` and is back on it between two neighbours (PF806) is caught by the certified
@@ -1017,7 +1025,20 @@ fn followed(
         (Some(t), _) => Extent1d::new(0.0, t),
         (None, _) => Extent1d::new(lo, hi),
     };
-    if let (Some(part), Some(near)) = (Extent1d::new(t0, end), within.copied().or(whole)) {
+    // Only where the samples' own correspondence does not bound the distance within `tol`
+    // ([`unbounded`]) is the search asked; with no samples to read (a closed curve run on past
+    // its end), over the whole part.
+    let runs = match pairs {
+        Some(p) => unbounded(c, on, &p, turn.is_some(), tol),
+        None => vec![(t0, end)],
+    };
+    let Some(near) = within.copied().or(whole) else {
+        return Ok(Some((lo, hi)));
+    };
+    for (a, b) in runs {
+        let Some(part) = Extent1d::new(a, b.min(end)) else {
+            continue;
+        };
         let aim = Aim::Decide {
             allowance: tol,
             width: tol / 4.0,
@@ -1036,6 +1057,188 @@ fn followed(
         }
     }
     Ok(Some((lo, hi)))
+}
+
+/// The runs of `c`'s parameter between the samples `pairs` (each `(t, s)`: a sample of `c`
+/// and its foot on `on`, within `tol`) where the samples do not bound `c`'s distance from
+/// `on` within `tol`.
+///
+/// Any `s(t)` bounds the distance by `|g(t)|`, `g(t) = c(t) - on(s(t))`. Here `s` is
+/// piecewise linear through the samples' feet and, at each knot of `c` between them and at
+/// each split, the point of `on` Newton's method reaches from `s`'s value there (any point
+/// will do: it is a bound, not a foot). Cut there and at `on`'s knots, `g` is smooth on each
+/// piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |g''|`, with `g'' = c'' - s'^2
+/// on''` from both curves' derivative enclosures over the piece (their centres cancel where
+/// the curves run together). A piece left above `tol` is halved, up to [`FOLLOW_SPLITS`]
+/// times; one still above it is a run (adjacent ones joined), as is a whole interval whose
+/// feet leave a closed NURBS `on`'s domain (`closed`).
+fn unbounded(
+    c: &Curve,
+    on: &Curve,
+    pairs: &[(f64, f64)],
+    closed: bool,
+    tol: f64,
+) -> Vec<(f64, f64)> {
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for w in pairs.windows(2) {
+        let [(ta, sa), (tb, sb)] = *w else {
+            continue;
+        };
+        if ta >= tb || ta.is_nan() || tb.is_nan() {
+            continue;
+        }
+        if closed
+            && let Curve::Nurbs(n) = on
+            && !(n.domain().min() <= sa.min(sb) && sa.max(sb) <= n.domain().max())
+        {
+            join(&mut runs, ta, tb);
+            continue;
+        }
+        let sigma = (sb - sa) / (tb - ta);
+        let mut nodes = vec![(ta, sa)];
+        for k in knots_in(c, ta, tb) {
+            let guess = sa + sigma * (k - ta);
+            nodes.push((k, toward(on, c.point(k), guess)));
+        }
+        nodes.push((tb, sb));
+        let follow = Follow { c, on, tol };
+        for n in nodes.windows(2) {
+            let [a, b] = *n else {
+                continue;
+            };
+            follow.piece(a, b, 0, &mut runs);
+        }
+    }
+    runs
+}
+
+/// How many times [`unbounded`] halves a piece its bound leaves above the allowance.
+const FOLLOW_SPLITS: u32 = 12;
+
+/// `[lo, hi]` added to the runs `runs`, joined to the last where they meet.
+fn join(runs: &mut Vec<(f64, f64)>, lo: f64, hi: f64) {
+    match runs.last_mut() {
+        Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
+        _ => runs.push((lo, hi)),
+    }
+}
+
+/// The distinct knots of a NURBS `x` strictly inside `(lo, hi)`; none for another kind.
+fn knots_in(x: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+    let Curve::Nurbs(n) = x else {
+        return Vec::new();
+    };
+    let k = n.knots();
+    let a = k.partition_point(|&v| v <= lo);
+    let b = k.partition_point(|&v| v < hi).max(a);
+    let mut out: Vec<f64> = k.get(a..b).unwrap_or(&[]).to_vec();
+    out.dedup();
+    out
+}
+
+/// A parameter of `on` near `p`: three Newton steps on `(on(s) - p) . on'(s)` from `s`, each
+/// kept inside a NURBS curve's domain; `s` itself where a step is not finite.
+fn toward(on: &Curve, p: Point3, mut s: f64) -> f64 {
+    let clamp = |x: f64| match on {
+        Curve::Nurbs(n) => x.clamp(n.domain().min(), n.domain().max()),
+        _ => x,
+    };
+    for _ in 0..3 {
+        let j = on.jet::<2>(s, Approach::Above);
+        let (Some(&d1), Some(&d2)) = (j.d.first(), j.d.get(1)) else {
+            break;
+        };
+        let r = j.point - p;
+        let f = r.dot(d1);
+        let df = d1.dot(d1) + r.dot(d2);
+        let next = clamp(s - f / df);
+        if !next.is_finite() {
+            break;
+        }
+        s = next;
+    }
+    s
+}
+
+/// The curves [`unbounded`] reads and its allowance.
+struct Follow<'c> {
+    c: &'c Curve,
+    on: &'c Curve,
+    tol: f64,
+}
+
+impl Follow<'_> {
+    /// `|c(t) - on(s)|`, rounded up by the points' rounding.
+    fn gap(&self, t: f64, s: f64) -> f64 {
+        let (p, q) = (self.c.point(t), self.on.point(s));
+        let m = |v: Point3| v.x.abs().max(v.y.abs()).max(v.z.abs());
+        (p - q).length() + 8.0 * f64::EPSILON * m(p).max(m(q))
+    }
+
+    /// The piece from `(ta, sa)` to `(tb, sb)`, `s` linear over it: cut at `on`'s knots,
+    /// bounded, and halved while its bound is above `tol`; what stays above it is a run.
+    fn piece(
+        &self,
+        (ta, sa): (f64, f64),
+        (tb, sb): (f64, f64),
+        depth: u32,
+        runs: &mut Vec<(f64, f64)>,
+    ) {
+        if ta >= tb || ta.is_nan() || tb.is_nan() {
+            return;
+        }
+        let sigma = (sb - sa) / (tb - ta);
+        if sigma != 0.0
+            && let Some(&k) = knots_in(self.on, sa.min(sb), sa.max(sb)).first()
+        {
+            let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
+            if ta < tk && tk < tb {
+                self.piece((ta, sa), (tk, k), depth, runs);
+                self.piece((tk, k), (tb, sb), depth, runs);
+                return;
+            }
+        }
+        let bound = self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
+        if matches!(
+            bound.partial_cmp(&self.tol),
+            Some(Ordering::Less | Ordering::Equal)
+        ) {
+            return;
+        }
+        let tm = ta + (tb - ta) / 2.0;
+        if depth >= FOLLOW_SPLITS || !(ta < tm && tm < tb) {
+            join(runs, ta, tb);
+            return;
+        }
+        let sm = toward(self.on, self.c.point(tm), sa + sigma * (tm - ta));
+        self.piece((ta, sa), (tm, sm), depth + 1, runs);
+        self.piece((tm, sm), (tb, sb), depth + 1, runs);
+    }
+
+    /// `(b - a)^2 / 8 sup |c'' - sigma^2 on''|` over the piece, rounded up; infinite where an
+    /// enclosure is missing.
+    fn bend(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64), sigma: f64) -> f64 {
+        let c2 = self
+            .c
+            .enclose_derivs_over::<2>(Ivl::new(ta, tb))
+            .d
+            .get(1)
+            .copied();
+        let o2 = self
+            .on
+            .enclose_derivs_over::<2>(Ivl::new(sa.min(sb), sa.max(sb)))
+            .d
+            .get(1)
+            .copied();
+        let (Some(c2), Some(o2)) = (c2, o2) else {
+            return f64::INFINITY;
+        };
+        let ss = Ivl::from(sigma) * Ivl::from(sigma);
+        let m = [c2.x - ss * o2.x, c2.y - ss * o2.y, c2.z - ss * o2.z].map(Ivl::mag);
+        let norm = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt() * (1.0 + 4.0 * f64::EPSILON);
+        let h = Ivl::from(tb) - Ivl::from(ta);
+        (h * h * Ivl::from(norm) / Ivl::from(8.0)).hi
+    }
 }
 
 /// The part of the edge `bd` that the traced branch `c` over `span` reaches along: between the
@@ -1994,6 +2197,51 @@ mod tests {
         });
         let Ok(made) = made else { panic!("an arc") };
         Curve::Nurbs(made.into())
+    }
+
+    /// The samples' correspondence bounds a branch along its own curve between them, even
+    /// from feet a hundredth of the part out of step (Newton moves each node onto it), and
+    /// leaves a run only over a bow between two samples (PF806).
+    #[test]
+    fn a_bow_between_samples_is_the_only_unbounded_run() {
+        let cubic = |bow: f64| {
+            let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let pts = vec![
+                [0.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0],
+                [4.0, 1.0 + bow, 0.0],
+                [6.0, 1.0, 0.0],
+                [8.0, 0.0, 0.0],
+            ];
+            Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
+        };
+        let (c, tol) = (cubic(0.0), 1e-5);
+        let ts: Vec<f64> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .collect();
+        let exact: Vec<(f64, f64)> = ts.iter().map(|&t| (t, t)).collect();
+        assert!(unbounded(&c, &c, &exact, false, tol).is_empty());
+        let skewed: Vec<(f64, f64)> = ts
+            .iter()
+            .map(|&t| {
+                (
+                    t,
+                    toward(
+                        &c,
+                        c.point(t),
+                        (t + 0.1 * t * (1.0 - t) * (1.0 - 2.0 * t)).clamp(0.0, 1.0),
+                    ),
+                )
+            })
+            .collect();
+        assert!(unbounded(&c, &c, &skewed, false, tol).is_empty());
+        // a bow of 5e-4 on the other curve, its middle at t = 0.5
+        let runs = unbounded(&c, &cubic(5e-4), &exact, false, tol);
+        assert!(
+            !runs.is_empty() && runs.iter().all(|r| 0.0 < r.0 && r.1 < 1.0),
+            "{runs:?}"
+        );
+        assert!(runs.iter().any(|r| r.0 <= 0.5 && 0.5 <= r.1), "{runs:?}");
     }
 
     /// What of `c` follows none of `rim`.
