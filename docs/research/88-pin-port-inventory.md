@@ -20039,6 +20039,25 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 14 as built (12-05): a chamfer chain keeps its planar anchor within tolerance (two_offsets, row NG9)
+
+Area builder blend-exec, branch `area-blend-exec-14`, on slice 13.
+
+**The case** (pin b0c98072c6, `planar_anchor_within_tolerance`). A chamfer's sizes are turned into fixed offsets once, at the chain's planar wedge (`chain::measure_chain`, row `BL54a`). Where two links between planes differ in wedge by more than an angle's rounding (`64 eps / sin w`), no single pair of offsets holds the sizes on both. Each link then keeps its own wedge, and a curved link is `conflicting`, which is station-wise where its setbacks are equal (`BL54c`). Plane-normal noise from a sketch or a Boolean can part two planar wedges by more than that rounding while moving the offsets by orders of magnitude less than the body's tolerance. The pin then keeps the first planar link's wedge for the whole chain, so it keeps the exact constant-offset surfaces. scx did not.
+
+**Built.** `wedge::unfold` (chamfers only) first asks `planar_anchor`. When the chain's planar wedges differ past the rounding, and every planar link's offsets for the asked size (`Size::at_wedge`) lie within half the body's zone of the first planar link's, every link with a wedge is measured at the first planar link's wedge, and none is `conflicting`. Otherwise nothing changes. The pin's tolerance is half the body's tolerance; here it is half the body's zone. The rest of `unfold` runs as before. `measure_chain` is unchanged, and so is the single-edge fit in `insert` that also calls it.
+
+**Tests.**
+- Added `wedge::tests::planar_wedge_noise_within_tolerance_keeps_the_constant_offset_anchor`, the pin's unit test, over the pure `anchor_within`:
+  - noise of 2.5e-11 radians keeps the right-angle anchor (offsets about 5e-12 apart);
+  - a cut slanted by 0.075 does not;
+  - equal wedges are no conflict.
+- Added `cusp_chain::chamfer_chain_ending_at_single_branch_tangent_cusp_builds_both_hands`, the commit's other test. Its cusp half is `fillet_solver` p4's. Both hands build sound and take material off.
+
+No test was changed or removed.
+
+**Rows.** None change; the bless is clean. **Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-exec port slice 13 as built (12-05): a chamfer rolls over a smooth far edge as a round does (tangent_rollover, pin #3465)
 
 Area builder blend-exec, branch `area-blend-exec-13`, on main f5a16a23. The worklist is the fillet_executive `tangent_rollover` group: 11 open rows, 654 pin lines.

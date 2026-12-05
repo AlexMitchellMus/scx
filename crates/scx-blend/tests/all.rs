@@ -32,6 +32,7 @@ mod corner;
 mod crease_pieces;
 mod crowded_ball;
 mod curved_setback;
+mod cusp_chain;
 mod ellipse_rim;
 mod end;
 mod end_rail_rollover;
