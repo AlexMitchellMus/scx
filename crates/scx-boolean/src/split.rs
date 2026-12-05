@@ -140,9 +140,10 @@ pub enum SplitUnsupported {
     /// or procedural surface whose whole domain's boundary meets itself other than as a
     /// closed surface's.
     Surface(SurfaceKind),
-    /// Two tools' cuts (by index, ascending) may cross on `face`, where crossings are not
-    /// computed yet: neither tool face is a plane met by the other cut's line, circle or
-    /// ellipse in closed form, and the face is curved or a cut is not a line or a circle.
+    /// Two tools' cuts (by index, ascending) may cross on `face`, where the crossing is not
+    /// answered: no closed form or planar crossing applies, and in the face's uv a pair of
+    /// ranges stays singular (a touch or a shared stretch), a cut has no pcurve in one piece
+    /// (it crosses the surface's seam or a pole), or the face is procedural.
     Crossing {
         /// The tools.
         tools: [usize; 2],
