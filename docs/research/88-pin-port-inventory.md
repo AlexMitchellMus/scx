@@ -27310,3 +27310,22 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
+## tess port slice 1 as built (2026-12-05): display isoparm lines (PT28)
+
+**Scope.** The pin's `iso::isoparms`: lines of constant `u` and `v` inside each face's parameter box, drawn on the face's display triangles. scx had no such lines: its `Mesh` carries no per-node `uv` and nothing clipped a line by a face's triangles.
+
+**Built** (`scx_tess::isoparms`, `crates/scx-tess/src/iso.rs`).
+- The meshing keeps, when asked, each triangle it writes with its corners' places, `uv` and pole flags (`curved::Written`, written where `refine` and `plane_face` write the triangle; one `Option` test per triangle when not asked). `plan_run` returns them; `plan` and `plan_with` are as before.
+- The triangles of the finished plan mesh are found again among them by face and corner places, which no renumbering of the points changes (a face meshed again by `meet` moves the points after it). A triangle with no record is left out.
+- A line is cut by the triangles in `(u, v)` and each piece is mapped linearly onto its triangle (the pin's `Triangles::line`, the half-open rule at a node, pieces joined where they share a node or side, a line carried along a side into a pole). Nodes are the face triangles' corners by `uv`, so a seam's two uses are two nodes.
+- Periodic directions take copies of a line a period along that lie in the face's extent (`domain().period()`).
+
+**Differs from the pin.** The pin's lines span the record's parameter box `domain`; scx faces carry none, so the box is the extent of the face's triangles' `uv` (where its boundary runs). The pole of a node is the meshing's own flag, not a classifier run on `uv` again. More than `MAX_ISOPARMS` lines a direction is the typed refusal `TessRefusal::Isoparms`, not a message. The pin's size-derived `MeshTolerance` is the caller's `TessSpec` here.
+
+**Tests** (`tests/iso.rs`). Pin tests: `a_boxs_lines_are_at_their_parameters_and_end_on_its_edges`, `lines_stop_at_a_hole`, `a_cylinders_lines_sag_within_the_tolerance` and `a_whole_spheres_lines_are_one_run_each` are ported, on bodies built here (a block, a plate with a hole, a cylinder, a sphere). Not ported: `a_half_spheres_lines_stay_on_its_half` and `a_pocketed_spheres_lines_lie_on_it` (no such fixture body; the sphere test covers the pole run), `the_tolerance_is_the_plans_for_the_bodys_size` (the spec is given, not derived from the body's size). (`a_concave_necks_lines_lie_on_its_triangles` is ported on a torus, from the bodyq builder's version of PT28, which was parked and is replaced by this one). New: `too_many_lines_are_refused`. No test removed. A line exactly through a column of mesh nodes the pole fan has no node on (a sphere's meridian at half the box, c = 0.5 of a 0 to 1 chart) stopped short of its pole in one run; the other meridians reach it: in `coord/test-gaps.md`.
+
+**Cost.** The two programs that mesh the most curved faces, one core, instructions:u: `curved` 53,805,323,703 on the base, 53,695,351,902 here (-0.2%); `plan` 2,002,920,617 and 1,994,751,847 (-0.4%).
+
+**Ledger.** `iso::isoparms`, `copies`, `Crossing::nodes`, `Triangles::line`, `to_pole` ported.
+
+**Sampled.** None. **Solidcore bugs.** None.
