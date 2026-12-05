@@ -1187,3 +1187,11 @@ pin's `mesh_seeds` spaces a curved face's seed rows across (v) by the field and 
 from the spec and lets the refinement rounds (up to 32 a face) meet a field that asks for much less. No caller of
 `scx_tess::SizeField` exists outside scx-tess's own tests, in scx or in the pin's users, so no case is slower today.
 Post-parity: PF565.
+
+## b27 partial roll-over march certification
+
+Found on 2026-12-05 (blend-exec4 port slice 1, PF1087 b), **deferred, measured.** The b27 partial roll-over now builds
+at the pin's volumes for all nine radii, at 1.7x to 3.3x the pin's op cost (r 1.5: 12.7G vs 7.3G; r 1.94: 17.5G vs
+5.4G). About half of scx's cost is the march's net-series certification (system_series/feet_series); clamping the
+march to the spine's own limits already took about 35% off. These radii were refused before, so no built case got
+slower. Post-parity: PF1134.
