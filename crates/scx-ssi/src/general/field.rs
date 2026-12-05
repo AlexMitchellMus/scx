@@ -3149,6 +3149,10 @@ pub(super) fn traced(
                 continue;
             };
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
+            // retry: PF1216. A run `proved` gives up on (march::through refuses a point or a
+            // span, or its bounds pass the bar) falls back to the dense cubic `branch`. The
+            // pin has no such fallback (its march writes one curve form); it goes once no
+            // built case needs it.
             if let Some(b) = proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
                 traced.branches.push(b);
                 hulls.push(hull);
