@@ -10,6 +10,7 @@ mod cell_grid;
 mod circles;
 mod control_spline;
 mod crossings;
+mod edge_projection;
 mod ellipse_arc;
 mod erode;
 mod fill;

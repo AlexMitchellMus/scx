@@ -31955,6 +31955,83 @@ sampled: none. solidcore bugs: none.
   No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None recorded.
+## ops port slice 14 as built (2026-12-05)
+
+The pin's exact edge projections onto a sketch plane (`curve::spline_projection` kernel
+functions and the ops edge readers), queue item 3 of the ops handoff.
+
+**Design.** An scx edge carries its exact curve, so the pin's reading of an SMLib net
+(`prism::read::planar_curves`, `parallel_curves`, `circular_boundary`) shrinks to what a
+sketch projection needs, in `scx_planar::sketch_projection`:
+
+- `read_in_plane(curve, extent, target, tol)`: a line as its ends' images; a circle whose
+  plane is parallel (radius times the normals' sine within `tol`) as its arc in the target's
+  coordinates (a whole turn one arc, a flipped plane reversing the turn); a rational curve in
+  a parallel plane proved on the circle through its start and its 5/16 and 11/16 points as
+  that arc (the pin's `through_three` and `arc`); any other curve as its exact NURBS form
+  (`Curve::nurbs_form`) with its controls moved into the plane.
+- The circle certificate (private `support_arc`, `circle_span`, `proved_arc`): each Bézier
+  span of the exact form, homogeneous in the plane, is on the circle within `tol` when every
+  Bernstein coefficient of `a^2 + b^2 - r^2 w^2` is within `tol r` of those of `w^2` past
+  `64 eps` rounding (as `|d - r| <= |d^2 - r^2| / r`); it turns one way when every
+  coefficient of `a b' - b a'` has one strict sign; it turns less than a half turn when
+  every control lies in the open half plane about the bisector of its ends. A span not
+  proved whole is halved, to depth twelve as the pin's, within `EDGE_WORK` (262 144, the
+  pin's) spans. The arc must end within `min(tol, 5e-7)` (the pin's `ARC_END_TOL`) of the
+  curve's end.
+- `has_parallel_projection`: every control of the exact form at the first's height within
+  `tol` past `256 eps` rounding, as the pin's net check.
+- `project_full_ellipse`: an extent of exactly one turn to `project_ellipse`. The pin's
+  checks that a separate NURBS form is a clamped closed turn are not needed.
+- `circle_edge`: a native circle in its own frame to `project_arcs`; another curve, when
+  rational, proposed by `circle_plane` over 17 even samples and proved span by span (plus
+  every control within `tol` of the plane), then `project_arcs`. Samples never decide the
+  circle's closure, radius or extent.
+- `cylinder_projection`: the support's own circle when its axis is parallel to the target's
+  normal (`PARALLEL`); the curve's ends moved onto it (each within `tol`), every span proved.
+- `project_edge_curve`: the pin's `projected_edge` order over a curve: a whole ellipse, else
+  the reading, a free-form one first offered `circle_edge`, else `classify_pieces`.
+
+`scx_bodyq::edge_projection` reads an edge's curve and interval and calls these with the
+body's zone as `tol`: `project_edges`, `projected_edge`, `edge_has_parallel_projection`,
+`cylinder_edge_projection` (analytic curves keep their own reading; cylinder faces giving
+different arcs are ambiguous, `None`) and `circle_edge_projection`.
+
+**Differences from the pin.** The pin reads a line or arc out of any net and refuses a line
+seen off-parallel in its analytic reader (its spline route then gives the same line); scx
+reads lines in any plane directly. `projected_part` is replaced by `project_edge_curve`,
+which runs the whole-ellipse and circle steps first: a whole ellipse or a rational arc
+gives its exact conic image where `projected_part` classified the spline. The pin's
+`circular_boundary` also checks each end against the edge's vertices; scx edges' curve ends
+are their vertices within the edge's accuracy, so the curve's ends are used.
+
+**Cost.** No existing caller changed: the new functions are entry points only (nothing in
+scx calls them yet), so no corpus case's work changes.
+
+**Tests.** `crates/scx-planar/tests/edge_projection.rs` (6): the pin's marched cubic
+quarter, three-quarter and five-quarter arcs on a cylinder support (and a wrong radius, a
+tilted view, a line); the pin's parallel eligibility over a selected spline interval; the
+pin's closed circle as one arc (native both senses, rational) and a half as its arc, with a
+flipped plane; new: a tilted native and rational circle to the ellipse of minor `r cos a`
+and a tilted half circle to two conics on that ellipse; new: a polynomial quarter circle and
+a bent rational circle refused by the circle route, a skew line to its line; the pin's whole
+ellipse image, a partial ellipse kept a spline, and the sketch ceiling.
+`crates/scx-bodyq/tests/edge_projection.rs` (1): a made cylinder's rims and seam on a cap
+plane and a tilted plane, and a missing edge.
+
+**Ledger.** Kernel `cylinder_projection`, `has_parallel_projection`,
+`full_ellipse_projection`, `circle_projection` ported (they read "replaced by
+project_points", which does none of this). Ops `cylinder_edge_projection`, `project_edges`,
+`has_parallel_projection`, `circle_edge`, `projected_edge` ported; `projected_part`
+replaced; `kernel_spline`, `record_spline`, `record_pieces` not needed (record conversion).
+
+**Left for the planar area.** The `prism::read` rows read "replaced by
+scx_planar::profiles::find_profiles", which takes 2D segments and reads no edge. The
+sketch-projection uses of that reader are now `read_in_plane` and the circle certificate;
+its prism-profile uses (`planar_pieces`, `planar_edges`, `short_line`, `span_by_span`,
+`free_form`) need their own decision.
+
+**Fix on review (12-05).** One implementation per behaviour: the circle route now proves its arcs with `scx_surface::certificate::on_circle` and the new `arc_sweep` (turning one way by `turn_about_axis`, each Bezier span in the half plane about its ends' bisector, halved up to the pin's twelve times), and the private Bernstein certificate in sketch_projection is gone. scx-surface now sits below scx-planar in layers.txt (it depends only on crates above scx-curve). `bezier_spans` moved from scx-local dome into `scx_nurbs::bezier::bezier_spans`. A height off the circle's plane is now part of on_circle's distance, where the old route tested it apart. Tests: 2 added in scx-surface certificate (`an_arcs_sweep_is_its_turn`, `a_long_span_is_halved_and_a_turn_back_is_none`).
 
 ## blend-removal port slice 17 as built (12-05): reach tests on every measured closure, and the wr605 fixtures converted
 
