@@ -29396,3 +29396,34 @@ Widened: `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_
 - On main these cases were refused.
 
 Sampled: none. Solidcore bugs: none.
+## offset-steps port slice 1 as built (2026-12-05): step_gaps rows scx's design already covers
+
+**Before.** 47 `offset/offset_executive/step_gaps.rs` rows were partial or not-ported (2462 pin lines). These are the pin's loop-gap repair after an extended offset. The pin works on a sheet B-rep: it splits, trims and squeezes edges and deletes the faces that close. scx's `replace_faces` decides each of those cases up front, from closed-form meets: `cap`, `split`, `flip` and `step`, with `passes::landing` and the planar winding route in scx-offset.
+
+**Built.** No kernel code. This slice decides 21 rows and ports the pin's WR-566 tests.
+- WR-566 probe: a stepped block whose low top moves up onto the high top's plane, or whose high top moves down onto the low top's. Both build in scx at the closed form, as a Solid with 6 faces. With a blind hole added (so not all faces are planes), they still build, with 8 faces. scx deletes the landing plane together with the wall that closes. The pin squeezes the wall's edges and removes the wall after the move.
+- #21215 probe: the tube joined to a flared ruled loft, shelled by -2 and -6 and open at both ends. scx refuses before any gap closing, with `Local(Unsupported(Delete(Junction)))`: the blends route deletes the tube's rounds, and the delete stops at the crease vertex, where four edges meet. The pin closes this case with its curved bridges (`plane_section_bridge`) and curved cap polygons (`widen_face_over_polygon`), which are slices 2 and 3. The coordinator ruled that the route is investigated first.
+
+**Mapping.**
+- `step_gaps::gap_failure -> replaced by scx_local::LocalError` (typed causes at the site)
+- `step_gaps::end_vertex_tolerance -> not needed`: it is only detail for the pin's `SplitAtEdgeEnd` defect, and replace makes its vertices by construction
+- `step_gaps::required_mate`, `edgeuse_vertex -> not needed`: SMLib use accessors
+- `step_gaps::closest_on -> replaced by scx_local::feet::Feet::invert`
+- `step_gaps::set_edge_curve -> not needed`: scx writes edges into a `Draft`
+- `OffsetExecutive::restore_kept_edges`, `restore_kept_edges_in -> replaced by scx_local::replace`: an unchanged edge is never met again
+- `OffsetExecutive::offset_face_deleted -> not needed`: bookkeeping for the restore
+- `OffsetExecutive::closed_faces`, `remove_closed_faces -> replaced by scx_offset::passes::landing` (WR-566), with the planar winding route for a body of planes
+- `OffsetExecutive::squeeze_closed_edge -> replaced by scx_local::replace::flip` (squeezed edges, #1126) `+ scx_offset::passes::landing` (WR-566)
+- `OffsetExecutive::closed_on_both_sides`, `step_gaps::closed_back_across -> replaced by scx_local::replace::flip`: it squeezes only where both of the edge's faces keep three edges or more
+- `OffsetExecutive::loops_against_input -> not needed`: an scx face has one side, and `cap` reads each loop as it runs
+- `step_gaps::straight_edge_ends -> replaced by scx_local::replace::split`: its only caller is `split_corner_vertices`
+- `OffsetExecutive::gap_site`, `original_face`, `original_edge -> not needed`: replace keeps the input's ids, so refusals name them directly
+- `OffsetExecutive::edge_vanishes`, `loop_gap_uncertified -> replaced by scx_local::ReplaceRefusal` (`GapDoesNotClose`, or a flip)
+
+**Left** (slices 2-5): the #21215 curved bridges and driver rows (`close_loop_gap`, `trim_other_to_gap_end`, `plane_section_bridge`, `chord_on_surface`, `held_section`, `kink_at`, `reversed`, `pinches_an_outline`, `close_loop_gaps(_in)`, `close_gaps_of_faces`); the curved cap polygons (`cap_vertex_gaps`, `widen_face_over_polygon`, `cap_gap_polygon`, `curved_area_vector`, `bordered_elsewhere`, `curved_side_coincides`, `exactly_reversed`, `along_an_edge`, `only`, `GapSegment::joins`, `on_a_face_of`); `split_edges_at_step_corners(_in)` (the pin's `wr_530_step_on_the_imprinted_piece_is_built`); and `curved_corner_split` / `move_curved_edge_end`, which wait on PF770.
+
+**Tests.** `scx-offset` `offset_wall_closes.rs` ports the pin's `wr_566_low_top_up_onto_the_high_top_closes_the_wall` and `wr_566_high_top_down_onto_the_low_top_closes_the_wall` (volumes 24000 and 12000, Solid, 6 faces). It adds two twins with a blind hole, which go through the replacement and not the planar route (12 pi off each volume, 8 faces). Truth is the closed-form box volume. No tests removed.
+
+Cost: no library code changed.
+
+**Sampled.** None. **Solidcore bugs.** None.
