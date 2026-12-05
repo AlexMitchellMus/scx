@@ -16,27 +16,38 @@
 //! A feature may be named by its faces, or by a seed face and the loop edges that cut it from
 //! the body ([`Feature::bounded_by`], the pin's `add_feature_with_edges`).
 //!
+//! A feature's reach bounds how far its neighbours grow (the pin's base extension distance,
+//! `base_ext_dist`): each neighbour takes it in [`crate::delete_faces_within`], so a reach that
+//! does not close the gap is refused there and a closure that does not measure its growth is
+//! [`DeleteUnsupported::Reach`](crate::DeleteUnsupported::Reach). The pin's
+//! `ExtensionWithinTolerance` (an extension inside the loop vertices' identity radius) is
+//! SMLib's vertex tolerance and has no counterpart.
+//!
 //! Not ported: the separated feature body and its own
-//! rebuild (`feature_rb_type`, `fbrep`); the base extension distance (`base_ext_dist`; a
-//! reach is [`crate::delete_faces_within`]'s, for rings); crossing patches joined
+//! rebuild (`feature_rb_type`, `fbrep`); crossing patches joined
 //! (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::units::Length;
 
 use crate::delete::{DeleteRefusal, Rebuild, delete_by};
 use crate::error::{LocalError, LocalRefusal};
 use crate::replace::absent;
 
 /// A feature to take off: its faces and how the gap they leave closes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Feature {
     /// The faces, each once.
     pub faces: Vec<FaceId>,
     /// How the gap closes.
     pub rebuild: Rebuild,
+    /// How far each neighbour of the faces may grow to close the gap (the pin's base extension
+    /// distance, `base_ext_dist`), or without bound: each neighbour's reach in
+    /// [`crate::delete_faces_within`].
+    pub reach: Option<Length>,
 }
 
 impl Feature {
@@ -46,6 +57,7 @@ impl Feature {
         Self {
             faces,
             rebuild: Rebuild::Extend,
+            reach: None,
         }
     }
 
@@ -55,7 +67,15 @@ impl Feature {
         Self {
             faces,
             rebuild: Rebuild::PlanarCap,
+            reach: None,
         }
+    }
+
+    /// This feature with its neighbours grown at most `reach`.
+    #[must_use]
+    pub const fn within(mut self, reach: Length) -> Self {
+        self.reach = Some(reach);
+        self
     }
 }
 
@@ -117,6 +137,7 @@ impl Feature {
         Ok(Self {
             faces: reached.into_iter().collect(),
             rebuild,
+            reach: None,
         })
     }
 }
@@ -144,7 +165,10 @@ pub fn defeature(
     let mut work = 0_u64;
     for (item, feature) in features.iter().enumerate() {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        match delete_by(now, &feature.faces, &BTreeMap::new(), feature.rebuild, cx) {
+        let reach = feature
+            .reach
+            .map_or_else(BTreeMap::new, |r| neighbours(now, &feature.faces, r));
+        match delete_by(now, &feature.faces, &reach, feature.rebuild, cx) {
             Ok(next) => {
                 work = work.saturating_add(next.report.work);
                 let mut raised = next.report.raised;
@@ -178,4 +202,23 @@ pub fn defeature(
         done.changes,
         Report::new(done.report.warnings, kept, done.report.raised, work),
     ))
+}
+
+/// Each face sharing an edge with `faces` and not among them, with `reach`.
+fn neighbours(body: &Brep, faces: &[FaceId], reach: Length) -> BTreeMap<FaceId, Length> {
+    let mut out = BTreeMap::new();
+    for &f in faces {
+        let Some(face) = body.face(f) else { continue };
+        for u in face.uses() {
+            let Some(edge) = body.edge(u.record().edge) else {
+                continue;
+            };
+            for fin in edge.fins() {
+                if !faces.contains(&fin.face) {
+                    out.insert(fin.face, reach);
+                }
+            }
+        }
+    }
+    out
 }
