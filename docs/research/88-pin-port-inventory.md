@@ -30110,3 +30110,18 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
 **Cost.** `perf stat -e instructions:u`, release, one process per existing `path_sweep` test, main against this branch: total -0.004% (5.15e11 both). Every case is within +-0.7%, which is run-to-run noise. No case grows with its station count.
 
 **Sampled.** None new: the free-form route stays `Owed::PathSkin`. **Solidcore bugs.** None new (#1450 is fixed in the pin by its option).
+
+## blend-removal port slice 14 as built
+
+PF1113 (12-05). Deleting the bevel of #20656's ball on a plate, with a cavity ball of radius 0.1 about (3.4, 0, -0.1) whose poles are turned so that its touch on the new top z = 0 falls inside its face, built a body whose void touches the outer skin at one point. That is a non-manifold pinch. The pin refuses it as `PatchIntersectsFace` (#20656, "reject point contacts"). The cause was in `delete::plan`. The cavity's box overlaps the heal's by less than the gate's four-zone `touch`, so the box gate left it to `patch_meets`, and that test certifies only from a face's vertices. Neither pole lies on the plane.
+
+- `delete::ball_meets` (new, called from `patch_meets`): a whole sphere face (each edge collapsed or a seam of the face alone) against a plane, cylinder or sphere carrier. Its gap to the carrier's surface in closed form is `max(|d| - r, r - rho - R)`, where `d` is the carrier's signed distance from the centre, `rho` the centre's distance from the axis or centre, and `R` the carrier's radius. A gap within the tolerance, with the ball's nearest point inside a gap box, is `PatchIntersectsFace`. No new constant.
+- Checker gap found on the way: `scx_check::check` at `Scope::Full` classed the pinched body `Solid` with no finding. `cross.rs` keeps only `Contact::Transversal` curves (about line 450): a tangent point between faces of two shells that share no vertex counts as a contact, not a crossing. `nest.rs` passes over a sample point within coincidence of the other shell. So a void touching the skin at one interior point is never named. Reported to the coordinator for a row.
+
+Pin tests of #20656 (`issue_3218_defeature_limits.rs`):
+- `the_bevel_between_a_ball_and_a_plate_leaves_one_sharp_circle`: ported as `delete::a_bevel_between_a_ball_and_a_plate_deleted_leaves_one_sharp_circle` (no cavity and both buried cavities: volume, area, face count, one plane/sphere edge on x^2 + y^2 = 8). The removed feature is `defeature::a_bevel_separated_is_the_ring_it_stood_out_with` (11 pi / 3, area (14 + 7 sqrt 2) pi). The repeated `do_defeature` is not portable: scx reads its input only.
+- `a_cavity_in_the_removed_bevel_keeps_the_original_body`: z = 0.25 was already covered (`delete::a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed`, now on the shared `common::beveled_ball_on_plate`). z = -0.1 (pole and turned) and z = 0 are ported as `delete::a_cavity_the_bevel_s_closure_touches_or_crosses_is_refused_by_name`. The turned case is the PF1113 one.
+- `the_two_caps_of_a_through_hole_fill_the_plate_separately`: already covered (`delete::a_through_hole_deleted_closes`).
+- Kernel `deleting_a_bevel_keeps_the_ball_and_plate_face_origins`: not portable (the app kernel's record history).
+
+sampled: none. solidcore bugs: none (the pin is right; scx was wrong).
