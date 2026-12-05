@@ -14,12 +14,13 @@
 //! the fit margin (1000 of the edge's accuracy); the pin names it less 1000 of its edge
 //! tolerance.
 //!
-//! Below the bound the pair and a single round build, their rails past the fitted edges'
-//! open ends on the centre curve. Open (ignored test below): the pin builds the three edges
-//! with the upright edge x|y at 0.09 and 0.095, and a single round with or without x|y at
-//! 0.1. scx refuses them: the three-edge corner beside the torus is the pin's N-sided corner,
-//! the turn of a torus round and the upright round is no turn scx takes yet (`ViaSetback
-//! NotPlanar`), and a single round at 0.1 has its rail leave at its far end.
+//! Below the bound, and the pair at the fit its refusal names, the pair and a single round
+//! build, their rails past the fitted edges' open ends on the centre curve. Open (ignored
+//! test below): the pin builds the three edges with the upright edge x|y at 0.09 and 0.095,
+//! and a single round with or without x|y at 0.1. scx refuses them: the three-edge corner
+//! beside the torus is the pin's N-sided corner, the turn of a torus round and the upright
+//! round is no turn scx takes yet (`ViaSetback NotPlanar`), and a single round at 0.1 has
+//! its rail leave at its far end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -44,6 +45,9 @@ const R_STAR: f64 = 0.095_828_866_164_137_94;
 const PIN_PAIR_0858: f64 = 0.814_427_387_076_168;
 const PIN_PAIR_09: f64 = 0.814_409_209_476_056;
 const PIN_PAIR_095: f64 = 0.814_385_801_784_649;
+/// The pin's volume of the pair at its named fit (0.08582886616413786; the high corner's
+/// agrees to 1e-14).
+const PIN_PAIR_FIT: f64 = 0.814_427_266_553_396;
 
 /// The pin's volumes of one round alone (x|torus or y|torus, at either corner: they agree to
 /// 4e-14), by radius.
@@ -264,18 +268,32 @@ fn the_rounds_below_the_bound_build() {
     }
 }
 
-/// #20314 and #20359, the sizes the pin builds that scx does not yet: the pair at its named
-/// fit (its rail on the torus meets the rim with no certified crossing), the three edges with
+/// #20359: the pair at the fit its refusal names builds, at both corners, within
+/// [`PIN_AGREES`] of the pin's volume there (row `PF1162`'s refitted centre spine; before,
+/// its rail on the torus met the rim with no certified crossing, Unsettled `NoCrossing`).
+#[test]
+fn the_pair_at_its_named_fit_builds() {
+    use Which::{XTorus, YTorus};
+    let body = box_in_torus();
+    for near in [LOW, HIGH] {
+        let fit = refused_fit(&body, near, &[XTorus, YTorus], 0.1);
+        let v = builds(&body, near, &[XTorus, YTorus], fit);
+        assert!(
+            (v - PIN_PAIR_FIT).abs() < PIN_AGREES,
+            "pair at {near:?} fit {fit}: {v}, pin {PIN_PAIR_FIT}"
+        );
+    }
+}
+
+/// #20314 and #20359, the sizes the pin builds that scx does not yet: the three edges with
 /// the upright edge at 0.09 and 0.095, refused at 0.0958 and 0.0959 as the pair is; one
 /// round, alone or with the upright edge, at 0.1.
 #[test]
-#[ignore = "Open: the pair at its named fit (Overflow Unsettled NoCrossing); the three-edge corner beside the torus is the pin's N-sided corner (ViaSetback Ball NotPlanar); the turn of a torus round and the upright round (ViaSetback Turn NotPlanar, row PF1144); one round alone at 0.1 (Unrolled Leaves at its far end)"]
+#[ignore = "Open: the three-edge corner beside the torus is the pin's N-sided corner (ViaSetback Ball NotPlanar); the turn of a torus round and the upright round (ViaSetback Turn NotPlanar, row PF1144); one round alone at 0.1 (Unrolled Leaves at its far end)"]
 fn the_corner_and_the_turn_beside_the_torus_build() {
     use Which::{XTorus, Xy, YTorus};
     let body = box_in_torus();
     for near in [LOW, HIGH] {
-        let fit = refused_fit(&body, near, &[XTorus, YTorus], 0.1);
-        builds(&body, near, &[XTorus, YTorus], fit);
         for r in [0.09, 0.095] {
             builds(&body, near, &[Xy, XTorus, YTorus], r);
         }
