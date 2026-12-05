@@ -7,9 +7,12 @@
 //! |---|---|
 //! | `SilhouetteClip::new` (`None` for a bad strip) | [`SilhouetteClip::new`] ([`BadClip`], typed) |
 //! | `SilhouetteClip::remaining` | [`SilhouetteClip::remaining`] (whole; the box test `slab` is the strip's two axes: the strip has no extent across its normal) |
-//! | `Prepared::clip_silhouettes`, `omit_edges`, `restrict_line_edge` | not here: the scene's drawing takes no per-edge ranges yet |
+//! | `Prepared::clip_silhouettes`, `omit_edges`, `restrict_line_edge` | [`Omissions`], handed to [`crate::Scene::hidden_lines_without`]: by body and edge, not a prepared body's record index; a range on an edge that is no line is [`crate::HlrError::NotALineEdge`] where the drawing is made (the pin answered `false` at the call) |
 
 use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::EdgeId;
 
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -189,4 +192,122 @@ fn slab(p: [f64; 2], d: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> Option<[f64; 2]
         }
     }
     (t1 >= t0.max(0.0)).then_some([t0.max(0.0), t1])
+}
+
+/// The most ranges one edge is restricted to (the pin's `MAX_ITEMS`).
+pub const MAX_RANGES: usize = 100_000;
+
+/// Why ranges of an edge are not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BadRanges {
+    /// More than [`MAX_RANGES`].
+    TooMany,
+    /// A range not inside `[0, 1]` with its start below its end, or ranges not sorted and
+    /// disjoint.
+    NotSorted,
+}
+
+impl fmt::Display for BadRanges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooMany => "too many ranges for one edge",
+            Self::NotSorted => "ranges must lie in 0..1, increase, and be sorted and disjoint",
+        })
+    }
+}
+
+impl core::error::Error for BadRanges {}
+
+/// What a drawing leaves out besides what the view hides (the pin's `Prepared::omit_edges`,
+/// `restrict_line_edge` and `clip_silhouettes`): whole edges, parts of straight edges, and the
+/// parts of straight silhouettes inside coplanar strips. A left-out part takes no part in the
+/// drawing's crossings, visibility or coincidence, and does not cover a coincident line; the
+/// faces beside it still occlude.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Omissions {
+    omitted: BTreeSet<(usize, EdgeId)>,
+    ranges: BTreeMap<(usize, EdgeId), Vec<[f64; 2]>>,
+    clips: Vec<(usize, SilhouetteClip)>,
+}
+
+impl Omissions {
+    /// Leave the edges of the scene's body `body` out of the drawing.
+    pub fn omit_edges(&mut self, body: usize, edges: impl IntoIterator<Item = EdgeId>) {
+        self.omitted.extend(edges.into_iter().map(|e| (body, e)));
+    }
+
+    /// Draw only the sorted, disjoint `ranges` of a straight edge of body `body`, each
+    /// measured from 0 at the edge's start to 1 at its end. The edge is checked to be a line
+    /// when the drawing is made.
+    ///
+    /// # Errors
+    ///
+    /// [`BadRanges`].
+    pub fn restrict_line_edge(
+        &mut self,
+        body: usize,
+        edge: EdgeId,
+        ranges: &[[f64; 2]],
+    ) -> Result<(), BadRanges> {
+        if ranges.len() > MAX_RANGES {
+            return Err(BadRanges::TooMany);
+        }
+        let sorted = ranges
+            .iter()
+            .all(|&[lo, hi]| 0.0 <= lo && lo < hi && hi <= 1.0)
+            && ranges
+                .windows(2)
+                .all(|pair| matches!(pair, [[_, end], [start, _]] if end <= start));
+        if !sorted {
+            return Err(BadRanges::NotSorted);
+        }
+        self.ranges.insert((body, edge), ranges.to_vec());
+        Ok(())
+    }
+
+    /// Suppress the straight silhouettes of body `body` inside `clips`.
+    pub fn clip_silhouettes(
+        &mut self,
+        body: usize,
+        clips: impl IntoIterator<Item = SilhouetteClip>,
+    ) {
+        self.clips.extend(clips.into_iter().map(|c| (body, c)));
+    }
+
+    pub(crate) fn omits(&self, body: usize, edge: EdgeId) -> bool {
+        self.omitted.contains(&(body, edge))
+    }
+
+    pub(crate) fn restriction(&self, body: usize, edge: EdgeId) -> Option<&[[f64; 2]]> {
+        self.ranges.get(&(body, edge)).map(Vec::as_slice)
+    }
+
+    /// The parameter `ranges` of a straight silhouette of body `body` through `a` at `t0`
+    /// and `b` at `t1` (the curve's parameter is linear in between), less the strips.
+    pub(crate) fn clipped(
+        &self,
+        body: usize,
+        (a, t0): (Point3, f64),
+        (b, t1): (Point3, f64),
+        ranges: Vec<[f64; 2]>,
+    ) -> Vec<[f64; 2]> {
+        let span = t1 - t0;
+        if span.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+            || !span.is_finite()
+            || !self.clips.iter().any(|(i, _)| *i == body)
+        {
+            return ranges;
+        }
+        let mut unit: Vec<[f64; 2]> = ranges
+            .iter()
+            .map(|r| [(r[0] - t0) / span, (r[1] - t0) / span])
+            .collect();
+        for (_, clip) in self.clips.iter().filter(|(i, _)| *i == body) {
+            unit = clip.remaining(a, b, unit);
+        }
+        unit.into_iter()
+            .map(|r| [t0 + r[0] * span, t0 + r[1] * span])
+            .collect()
+    }
 }

@@ -24255,3 +24255,18 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 
 **Cost.** One interval evaluation of the chord per `Meet` joint before the search; no corpus case has a cusp.
 **Sampled.** None. **Solidcore bugs:** none found.
+
+## record-small port slice 14 as built (12-05): what a drawing leaves out; the sheet reader decided
+
+**Order.** The coordinator asked for (1) the sheet-to-region reader that `short_line` and `region_extent_along` sit on, and (2) the drawing step with per-edge ranges for the three `Prepared` hooks.
+
+**(1) The sheet reader.** Most of the pin's `prism::sheet` is already ledger-judged: `sheet_regions` / `canonical` -> `scx_make::prism::prism`; the apart-from-rest tests -> `scx_planar::boolean`; `weld_lines` -> `scx_sheetmetal::fold`. scx reads a planar face as a region in `scx_boolean::planar::face_region_reading` (a line is the segment between its use's two vertices, whatever its length). So:
+- `solidcore_ops::prism::region_extent_along -> scx_planar::Loop2::extent_along` (replaced: scx has no ops layer).
+- `prism::read::short_line` stays `not-ported`, held for a ruling. The pin's `Seg2` is loose, so a sheet whose strip is no wider than the tolerance keeps its short end edge as a line; scx's `Region::new` refuses a segment no longer than the resolution, by name. The pin's test `a_strip_no_wider_than_the_tolerance_reads_back_whole` is ported as `region_boolean::a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`: strips wider than the resolution read back whole at `10 + 29 w` from every start through intersect and union; narrower ones are refused at construction. Building such a region would mean letting `Region` hold a short segment: a design choice for the coordinator.
+- `region_loops_with_data`, `short_runs`, `short_seg`, `sheet_regions_with_data`, `planar_face_regions_with_data` (partial, `scx_planar::boolean`): the per-segment data they carry is the source provenance scx's boolean keeps on its pieces and `find_profiles` reports (`outer_pieces`); `short_runs`/`short_seg` collapse short segments into points, which `Region` refuses to hold. Left partial for the same ruling.
+
+**(2) Per-edge ranges.** New `scx_hlr::Omissions` (`omit_edges`, `restrict_line_edge`, `clip_silhouettes`, each by scene body index and edge id: scx has no prepared body to index) handed to `Scene::hidden_lines_without` (`hidden_lines` is it with none). An omitted edge has no drawn ranges, a restricted line edge has its fractions of its interval, a straight silhouette its `SilhouetteClip::remaining` (slice 9) over its parameter ranges: all taken before the image, cuts and classification, so a left-out part is in no crossing, visibility or coincidence, and the faces still occlude (the pin's three doc rules). A restriction on an edge that is no line is `HlrError::NotALineEdge` where the drawing is made (the pin answered `false` when called).
+
+**Tests.** `tests/omissions.rs`: an omitted block edge is absent and every other line is as before; a restricted line edge covers exactly the asked half of its interval and only within the fractions; unsorted/out-of-range ranges are `BadRanges::NotSorted`, a circle edge is `NotALineEdge`; a strip over heights 1..2 of a cylinder's generator takes exactly that length off the silhouette (5 to 4). The pin has no direct test of the three hooks. None removed.
+
+**Cost.** Nothing runs without omissions: one set lookup per edge. **Sampled.** None. **Solidcore bugs:** none found.
