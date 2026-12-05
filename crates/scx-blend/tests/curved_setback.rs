@@ -20,13 +20,15 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, InsertError, SectionForm, SetBack,
-    SetbackError, Size, SpringForm, plan, setback_fill, setback_hole, setbacks,
+    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, SectionForm, SetBack, SetbackError, Size,
+    SpringForm, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, PlainCx};
+use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
+use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -380,17 +382,46 @@ fn d_prism_fill_is_the_certified_curved_graph_fill() {
     }
 }
 
-/// The blend pass builds the D prism's curved corner now (#2343): it was refused before as
-/// not certified (`CurvedFillWhy::Bent { patch: 0 }`, the n-sided fill not shaped to its
-/// convexity rows). The pass stops later, at the mitre of the chord's and the arc's rounds at
-/// the top's other end beside the cylinder, which scx does not yet trace (the pin builds the
-/// whole prism).
+/// The blend pass builds the whole D prism (#2343, row `PF1128`), as the pin does: the
+/// curved corner at `V` (it was refused before as not certified, `CurvedFillWhy::Bent`), and
+/// the mitre of the chord's and the arc's rounds at the top's other end `(4, -√84, 10)`,
+/// beside the cylinder, which the march now takes between ends on one turn of the arc's
+/// torus. The arc's rails, circles, end at their own feet of the corner's sections. The solid
+/// is the pin's: 13 faces, 30 edges, 19 vertices, its volume the pin's (2256.112366400959 at
+/// 08ddd4cd09, `brep_volume` at 1e-12) within 1e-6, and a second run is bit-equal.
 #[test]
-fn d_prism_blend_pass_builds_its_curved_corner() {
+fn d_prism_blend_pass_builds_the_whole_prism() {
     let prism = Prism::new(0.0);
-    let made = with_cx(|cx| scx_blend::blend(&prism.body, &prism.asks, cx));
-    let Err(InsertError::Mitre { vertex, .. }) = made else {
-        panic!("{made:?}")
+    let run = || {
+        with_cx(|cx| {
+            let out = scx_blend::blend(&prism.body, &prism.asks, cx)
+                .unwrap()
+                .done
+                .body;
+            let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "{report:?}");
+            scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+            out
+        })
     };
-    assert_ne!(vertex, prism.corner().vertex());
+    let out = run();
+    assert_eq!(
+        (
+            out.faces().count(),
+            out.edges().count(),
+            out.vertices().count()
+        ),
+        (13, 30, 19)
+    );
+    let v = volume(
+        &out,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - 2_256.112_366_400_959).abs() <= 1e-6, "{v}");
+    assert_eq!(format!("{out:?}"), format!("{:?}", run()));
 }

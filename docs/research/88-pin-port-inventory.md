@@ -31800,6 +31800,20 @@ The spline circles become circles, so their pcurves and checks are closed forms.
 
 sampled: none. solidcore bugs: none.
 
+## blend-corners4 port slice 2 as built (12-05): the whole D prism (PF1128)
+
+**Row PF1128, built.** The D prism (a disc of radius 10 less `x > 4`, 10 high; the top's chord, the upright and the top's arc rounded 2, 2.5 and 3) now blends end to end, as the pin builds it. Two pieces were missing, both chosen from geometry up front.
+
+- **The mitre at `(4, -√84, 10)`** of the chord's round (a cylinder) and the arc's round (a torus) beside the convex cylinder was refused `InsertError::Mitre` (Untraced). The march between the side point and the shared rails' crossing (`turn::march_rounds`, the pin's `calc_nx2_vert_fillet_x_fillet` through `srf_srf_intersection`) was handed its two ends on different copies of the torus. The arc round's face box spans `u` in [-0.196, 1.196], more than one turn, and the side point inverted to `u = -0.181` while the crossing inverted to `u = 0.7986`. The march then had to go the long way round, and declined. Now, before the march, one end on each periodic surface is moved by whole periods (`turn::nearest_turn`) to the copy nearest the other end, inside the face's box. Of the two ends, the one whose move is shorter is moved. Where no copy lies in the box, the end stays where it is. Nothing new is sampled; the march keeps its RibTrace record.
+- **The setback corner at `V = (4, √84, 10)`** (blend-setback's curved graph fill) then refused `CornerSolve { Trim }` on the arc's edge. `corner::setback` cut each analytic round's rails with `trim_rail`, a plane cut that takes only line rails. The arc round's rails are circles. A circle rail now ends at its own foot of the section's end, in the run's period (`turn::trim_exact_to`, row PF898), which is what a net round's rail already did. Line rails keep the plane cut. The section's end is still checked against the rail's new end within `reach`.
+
+**Truth.** The pin at 08ddd4cd09, through an uncommitted probe built against `solidcore-ops`: 13 faces, 30 edges, 19 vertices, valid, volume 2256.112366400959 (`brep_volume` at 1e-12). scx: 13 faces, 30 edges, 19 vertices, Solid, contract passes, volume 2256.112366398772. That is 2.2e-9 off, relative 1e-12. Two sampled warnings: the two mitres' marches, as before.
+
+**Tests.**
+- `curved_setback::d_prism_blend_pass_builds_its_curved_corner` asserted the pass stopped at this mitre. It is replaced, on purpose, by `d_prism_blend_pass_builds_the_whole_prism`. That test checks the pin's counts, Solid, the contract, the pin's volume within 1e-6, and a bit-equal second run.
+- `turn::turn_copy_tests::an_end_a_turn_away_moves_to_the_copy_beside_the_other` tests three cases: the case's own `u` values, no copy in a narrow box, and any copy when there is no box.
+
+**Cost** (`instructions:u`, release, one pinned core, best of 3; the op is the run that blends less the run that only builds the prism and picks its edges). The pin, through the uncommitted probe: 14.15 G per blend (28.30 G for two). scx, through an uncommitted test probe: 3.62 G. blend-setback measured the pin at 18.55 G on a different host.
 ## offset-gaps port slice 8 as built (2026-12-05): edge curves on a procedural offset (PF1107)
 
 **Scope.** `offset_sheets` refused every face whose offset is procedural (`Route::Defined`, the offset definition over a NURBS base, and `Route::Identity`, a round's offset as a round) with `NeedsEdgeCurves`: such a surface has no closed-form image of an edge. The pin's `offset_surface_rail` (`offset_geometry_creation.rs`) makes one: `SmCrvOnSurf::ApproximateCurve` of the edge's uv curve on a temporary offset surface, the uv curve kept as the trim.
