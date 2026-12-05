@@ -28442,3 +28442,25 @@ from 0 to 1, and the same bits under a swap. No test is removed.
 Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
+
+## brep port slice 29 as built
+
+`topology::brep::p10::point_from_solution` (partial → ported, `scx_local::project_trim::faces_to_delete`).
+When a face's votes tie and the line through the reference point along the direction misses it, the pin minimises the distance from the face to that line. It uses `shape_curve_solve` over a segment four bounding-sphere radii long, and the side of the point it finds judges the face. scx already took the hit point, and the boundary point of a plane face. It refused other faces with `LineMisses`.
+
+scx now reads the minimum exactly (`nearest_on_face`). Seen along the direction, the line is a point `q` outside the face's image, so the image's nearest point is on its boundary. That boundary is made of edge images and folds, where the surface turns square to the direction. The candidates are the feet of `q` on each edge image, plus the feet on each fold:
+
+- **Cylinder:** the two rulings `o ± r·unit(a × d)`.
+- **Cone:** the two rulings where `D · d = k (Z · d)`. The normal along the ruling at `D` lies along `D − kZ`.
+- **Sphere:** the point of the great circle square to `d` that faces `q`.
+
+A fold foot counts only if it is on the face (`face_contains`). The answer is the least of these distances, which is the global minimum without a search. A cylinder along the direction has no fold. Neither has a cone whose nappe the direction runs inside: its apex is a collapsed edge of any face that holds it.
+
+Tie rule: feet within the coincidence of the least distance decide together. If they agree on a side, or all lie under the curve, that decides the face. If they disagree, the face is `ProjectTrimUnsupported::NearestTies`. The pin answers with whichever foot its search finds, so the result would depend on search order, not on the geometry. Points one behind the other along the direction always agree, because they are seen as one point. None of the new tests reaches a tie.
+
+Torus and NURBS faces stay `LineMisses`. Their folds are not read here.
+
+Tests, in scx-local `tests/project_trim.rs`, each checked against a closed form. Each one refused with `LineMisses` before this slice.
+- `a_wall_the_line_misses_goes_by_its_nearest_fold`: a cylinder cut to its middle; the wall goes by its ruling at `x = -5`. Keeping leaves area 125π; deleting leaves 25π.
+- `a_cone_walls_nearest_fold_point_can_lie_across_the_curve`: a frustum whose nearest ruling foot lies below the curve while the reference is above it, so keeping takes the wall away (one face, 4π).
+- `a_spheres_half_with_no_vote_goes_by_its_silhouette`: a ball cut at its equator. Each reference keeps its own half (50π).
