@@ -34518,3 +34518,31 @@ Closing the rest needs the section fits tighter (scx-ssi) or an exact spiral cur
 **Cost.** Test and ledger only; no op or corpus cost.
 
 Sampled: none. Solidcore bugs: none.
+
+
+
+## surf2 port slice 1 as built (12-05): PF1080(a), the spindle torus view and its STEP write
+
+**Ruling.** PF1080(a) option C (12-05): no new Surface kind and no pole changes; a proved closed-form view of a `Revolution` that is a spindle torus's apple or lemon serves the closed-form consumers. This slice adds the view and its first consumer, the STEP writer.
+
+**View.** `scx_surface::Revolution::spindle() -> Option<SpindleView>` (spindle.rs). Proved from the definition, each test within the definition's flat tolerance (`procedural::FLAT`):
+- the generator is a circle arc: a conic whose semi-diameters are square and of one length, or a rational quadratic NURBS curve (interior knots doubled) each of whose Bezier pieces is an exact arc of one circle: its ends on the circle, its middle point where the end tangents meet, all in the circle's plane, and its normalised middle weight `w1 / sqrt(w0 w2)` the cosine of half the piece's angle (`r / |P1 - C|`). The NURBS form is what `scx_make::revolve` writes for a spindle's arc, so revolve's spindle faces read as spindles;
+- the circle's plane holds the axis, and its centre is off the axis by less than its radius (`0 < R < r`).
+The view gives the frame (origin on the axis level with the centre, `x` towards it, `z` the axis), `R`, `r`, `meridian(u)`, `part(t)` (a conic arc's part by angle), `generator_part()` (the part the whole generator lies on: a conic's range by angle, a NURBS generator's by its control-point hull; `None` for an arc reaching across the axis) and `formula_normal(part, p)` (the direction of the torus formula's `S_u x S_v` at a point of the part, the normal a reader gives `SpindlePart`).
+
+**STEP write.** `scx_step::write::topology::spindle`, before the procedural net fallback: a face on a revolution with a spindle view and a decided generator part is written as `DEGENERATE_TOROIDAL_SURFACE` (the view's frame and radii, `select_outer` true for the apple). `same_sense` compares the revolution's natural normal with `formula_normal` at the face box's middle. Any other procedural face keeps the net route unchanged.
+
+**Departure from the pin.** The pin keeps a horn or spindle torus on its NURBS form when writing (`solidcore_step::write::topology::singular_torus` / `as_form`), so its file reads back as a B-spline face. scx writes the surface it is, exactly; the reader (io slice 19, PF1067) makes the same part back. Ledger: `singular_torus` note updated.
+
+| pin | scx |
+|---|---|
+| `surface::torus::Torus` with `minor > major` (the spindle closed form) | `scx_surface::Revolution::spindle` -> `SpindleView` (view, partial: PF1080(b) ExactRound and invert/ssi consumers not built) |
+| `solidcore_step::write::topology::singular_torus` | `scx_step::write::topology::spindle` (departure above) |
+
+**Tests.**
+- `scx_surface` `spindle::tests`: `a_spindle_part_reads_back_its_torus`, `other_revolutions_have_no_spindle_view` (from slice 2 WIP), `the_formula_normal_is_the_parts_normal` (both parts, both signs of `R`; `None` at an apex), `a_nurbs_arc_revolution_reads_as_its_spindle_torus` (revolve's NURBS arc: apple, apple band, lemon, an arc across the axis with no part; a middle weight off by 1e-6 and a plane off the axis give no view).
+- `scx_step` `write::a_spindle_torus_part_is_written_as_its_degenerate_torus`: revolve's apple of a disc over the axis (whole turn), an apple band (partial turn) and half a lemon closed by a disc are written with the degenerate torus and no B-spline surface, and read back built, nothing turned (only proved `Fitted` pcurves), no findings, volume and area within 1e-7, first moments within 1e-6.
+- Gap: a whole lemon (one face between two poles) reads back unbuilt (`SignUndecided` on the reader's NURBS form); appended to test-gaps.md.
+- No pin test covers the write (the pin writes the NURBS form). No test removed.
+
+sampled: none. solidcore bugs: none (the write route is a choice, not a pin error).

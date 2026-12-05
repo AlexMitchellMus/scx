@@ -33,10 +33,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
+use scx_nurbs::Approach;
 use scx_p21::exchange::{Instance, Param};
+use scx_p21::part42::geom::{self as g, Placement};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
-use scx_surface::Surface;
+use scx_surface::{Definition, Procedural, Surface, TorusPart};
 
 use super::error::{BodyCause, Unwritable};
 use super::geometry;
@@ -370,29 +372,37 @@ impl<'a> Item<'a> {
             at: Entity::Face(face.id()),
             what,
         };
-        // A procedural surface has no Part 42 form; its NURBS net, at the same `uv`, is
+        // A procedural surface has no Part 42 form; a spindle torus's part is written as the
+        // `DEGENERATE_TOROIDAL_SURFACE` it is, and any other has its NURBS net, at the same `uv`,
         // written in its place where the net's gap over the face is within the body's
         // resolution, the accuracy the file's context states.
-        let net;
-        let kernel_surface = match face.surface() {
+        let (surface, agrees) = match face.surface() {
             Surface::Procedural(p) => {
-                let over = face
-                    .uv_box()
-                    .and_then(|uv| within(uv, p.net().domain()))
-                    .and_then(|uv| p.net_over(&uv));
-                match over {
-                    Some((n, gap)) if gap <= self.b.resolution().zone().mm() => {
-                        net = Surface::Nurbs(Arc::new(n.clone()));
-                        &net
+                if let Some(t) = spindle(face, p) {
+                    t
+                } else {
+                    let over = face
+                        .uv_box()
+                        .and_then(|uv| within(uv, p.net().domain()))
+                        .and_then(|uv| p.net_over(&uv));
+                    match over {
+                        Some((n, gap)) if gap <= self.b.resolution().zone().mm() => {
+                            let net = Surface::Nurbs(Arc::new(n.clone()));
+                            (
+                                geometry::surface(&net).map_err(unwritable)?,
+                                geometry::surface_normal_agrees(&net),
+                            )
+                        }
+                        _ => return Err(unwritable(Unwritable::Surface).into()),
                     }
-                    _ => return Err(unwritable(Unwritable::Surface).into()),
                 }
             }
-            other => other,
+            other => (
+                geometry::surface(other).map_err(unwritable)?,
+                geometry::surface_normal_agrees(other),
+            ),
         };
-        let surface = geometry::surface(kernel_surface).map_err(unwritable)?;
         let surf = p42::surface(self.w, &surface)?;
-        let agrees = geometry::surface_normal_agrees(kernel_surface);
         // The written normal is the natural one or its opposite; STEP's surface normal is the
         // natural one where it `agrees`.
         let same_sense = natural_out == agrees;
@@ -456,6 +466,40 @@ impl<'a> Item<'a> {
         self.out.faces.push((face.id(), id));
         Ok(id)
     }
+}
+
+/// A face on a revolution that is a spindle torus's apple or lemon
+/// ([`scx_surface::Revolution::spindle`], row `PF1080a`) as STEP's
+/// `DEGENERATE_TOROIDAL_SURFACE`, the surface it is (ruled 12-05; the pin keeps a horn or
+/// spindle torus on its NURBS form, `singular_torus`, which reads back as a B-spline face, not
+/// the torus): the view's frame and radii, `select_outer` for the apple, the part the whole
+/// generator lies on ([`scx_surface::SpindleView::generator_part`]). With whether the face's
+/// natural normal is the written surface's own (the torus formula's, which a reader gives the
+/// part), compared at the face box's middle. `None` for any other procedural surface, a
+/// generator that reaches across the axis or a face whose middle has no normal: the net is
+/// written then.
+fn spindle(face: Face<'_>, p: &Procedural) -> Option<(g::Surface, bool)> {
+    let Definition::Revolution(rev) = p.definition() else {
+        return None;
+    };
+    let view = rev.spindle()?;
+    let part = view.generator_part()?;
+    let uv = face.uv_box()?;
+    let mid = uv.mid();
+    let natural = face.surface().normal(mid, [Approach::Above; 2])?;
+    let formula = view.formula_normal(part, face.surface().point(mid))?;
+    let f = view.frame();
+    let surface = g::Surface::DegenerateTorus {
+        position: Placement {
+            origin: geometry::pt(f.origin()),
+            axis: Some(geometry::arr(f.z().as_vec())),
+            ref_direction: Some(geometry::arr(f.x().as_vec())),
+        },
+        major_radius: view.major().mm(),
+        minor_radius: view.minor().mm(),
+        select_outer: part == TorusPart::Apple,
+    };
+    Some((surface, natural.as_vec().dot(formula) > 0.0))
 }
 
 /// `uv` inside `domain`, a side past it by its parameters' rounding (a billionth of the
