@@ -90,6 +90,7 @@ mod rails_off_faces;
 mod relations;
 mod remove_nurbs;
 mod rim_full_width;
+mod rim_near_axis;
 mod ring_end;
 mod roll_on;
 mod roll_over_narrow;
