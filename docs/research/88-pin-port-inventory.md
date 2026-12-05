@@ -24633,6 +24633,46 @@ at 3e-7 and 1e-7: two solids). None removed.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
 
+## boolean port slice 15 as built (12-05): a crossing that stays ends where it meets the edge, not at the strip edge's end beside it
+
+**Mapping.** `solidcore::boolean::topology_intersector::coincident_strip::strip_contacts` and
+`Strip::contacts_at` (in part) -> `scx_boolean::faceface::end_on_one_edge`, read where
+`faceface::sections` cuts a section at merged points. `boolean::api_brep::solid_result_holds`
+-> `scx_boolean::guard::encloses_volume` and `scx_boolean::pinch::order_fins` (ledger only).
+
+**Pin route.** Where both planar faces go on past the tolerance on one side, the crossing is an
+exit and stays. At each end of it, the crossing's end and the end of the edge bounding the
+strip lie farther apart than their tolerances but are one contact point (docs/booleans.md
+"One point or two"). The pin reads the strip from the face pairs' edge-on-face intervals and
+declares that contact before any vertex is made.
+
+**As built.** The pin's wider strip cube (A 12 along x) was refused with `Defect(Trace)`. The
+crossing's two ends were cut at different kinds of point. At one end the cut was the point on
+the curve, where it meets A's edge. At the other it was B's corner, a vertex lying on that same
+edge about 5e-5 away, taken by the oblique cut (a point within the reach of both planes stands
+within the reach over the sine of their curve). So A's face y = 20 had a cut it could not walk.
+Now an oblique cut by a vertex of one side, on an edge of the other where a point on the curve
+cuts that edge already within the reach, stands beside that cut: the curve meets the edge once
+there, and the point on the curve is the cut. B's corner stays a vertex of A's edge. A
+first form, any oblique point sharing an edge with the cut, turned the grazing sphere's
+`TouchSpread` refusal into `Defect(Trace)`: its oblique point is a block edge crossing the
+sphere's seam, a different event 2e-5 along the seam. The rule is held to an edge's end (a
+vertex), as the pin's contact is. The union then builds at the pin's offsets: 11 faces, 27
+edges, 18 vertices, one solid, as the pin. Not yet: the strip read whole, so the intersection
+(a two-faced wedge thinner than the reach, which the pin's "One edge or two" leaves empty) and A
+less B (8 faces where the pin has 6) still keep the wedge's faces. The offset 1e-5 is still
+refused.
+
+**Tests.** Added: `scx-boolean strip_cubes::a_wider_box_union_keeps_the_exit_crossing_across_offsets`
+(the pin's offsets 9e-6 to 2.5e-6 and 1.5e-6: one valid solid of [11, 27, 18], volume to 1e-6
+of the closed form). None removed.
+
+**Ledger.** `strip_contacts` and `Strip::contacts_at` stay partial with the new target. The
+other strip rows stay partial with the measured state. `solid_result_holds` moves partial ->
+replaced: the slender wall it waited on builds since slice 12.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
