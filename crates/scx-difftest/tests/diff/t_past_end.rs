@@ -171,3 +171,25 @@ fn a_round_partly_between_the_ends_is_not_refused_past_an_end() {
         );
     }
 }
+
+/// Row `PF1087` (c): below the cutoff, edge 28's middle plane holds no ball at the sizes 1.9
+/// and 1.7 (its planes fold over the link: the balls lie only in planes nearer its ends), and
+/// at the size named and 1.94 the first station is not proved there either. The march
+/// starts on the centre curve instead, whose middle station is proved, as the pin traces the
+/// centre curve from its end sections: none of these is refused for want of a first
+/// station, and none stalls. The pin builds them, rolling the round over the far tangent
+/// edge z = 7.5 part way along (`PF1087` (b), not yet built here).
+#[test]
+fn a_round_partly_between_the_ends_starts_where_a_section_is_proved() {
+    let b = b27();
+    for r in [b27_edge_28_cutoff() - B27_FIT_MARGIN, 1.94, 1.9, 1.7] {
+        let why = refusal(&b, r);
+        assert!(
+            !matches!(
+                why,
+                Some(TraceError::Station { .. } | TraceError::Stalled { .. })
+            ),
+            "r {r}: {why:?}"
+        );
+    }
+}

@@ -2011,13 +2011,13 @@ fn run<R: Reach>(
     // and the steps shrink before a knot shows the fold. Should the second march fail, the
     // first one's error stands.
     let ring = beside.iter().all(|b| *b == Some(e));
-    let go = |tracer: &Tracer<'_>, budget: &mut Budget| {
+    let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
         march_run::<R>(
             tracer,
             &reading,
             tm,
+            first,
             seeds,
-            own_nears,
             [lims, [reach, 0.0]],
             joins,
             size,
@@ -2026,28 +2026,59 @@ fn run<R: Reach>(
             stop,
         )
     };
-    let traced = match go(&tracer, budget) {
-        Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
-            let spine = centre_spine(
-                curve,
-                [ta, tb],
-                ring,
-                tracer.blend.supports(),
-                reading.uv,
-                at.offsets,
-                e,
-                budget,
-                stop,
-            );
-            let Ok(blend) = spine.and_then(|spine| {
-                Blend::new([s0, s1], spine, size, section)
+    let first_at = |tracer: &Tracer<'_>, budget: &mut Budget| {
+        first_station(
+            tracer, &reading, tm, seeds, own_nears, &size, &section, budget, stop,
+        )
+    };
+    // the run on the centre curve's spine; `None` where no such spine is built
+    let on_centre = |lims: [f64; 2], budget: &mut Budget| -> Option<Result<R::Out, TraceError>> {
+        let spine = centre_spine(
+            curve,
+            [ta, tb],
+            ring,
+            tracer.blend.supports(),
+            reading.uv,
+            at.offsets,
+            e,
+            budget,
+            stop,
+        );
+        let blend = spine
+            .and_then(|spine| {
+                Blend::new([s0.clone(), s1.clone()], spine, size, section)
                     .map_err(|cause| TraceError::Blend { cause })
-            }) else {
-                return Err(first);
-            };
-            go(&Tracer { blend, ..tracer }, budget).map_err(|_| first)
+            })
+            .ok()?;
+        let on = Tracer { blend, ..tracer };
+        Some(first_at(&on, budget).and_then(|first| marched(&on, first, lims, budget)))
+    };
+    // row `PF1087` (c): the march starts at a station proved to have a section. Where the
+    // edge's middle plane holds none (its planes fold over the link: the balls lie only in
+    // planes nearer its ends, as on fuzz body b27's edge 28 below the past-an-end cutoff),
+    // the whole run is the centre curve's from the start, whose middle station is proved on
+    // it: the pin traces the centre curve from its end sections. A start off the middle
+    // (row `PT15e`), a conic centre, and the first-station reads ([`FirstStation`],
+    // [`AtFirst`], the edge's own middle section) keep the edge's planes. Such a run ends at
+    // the link's ends: past them the spine is its fit's continuation, not the centre curve,
+    // and its planes may fold before a knot shows it (b27's r 1.9 crept to [`MAX_SPANS`] past
+    // both ends, 37 s), where the pin runs its extension on the centre curve itself.
+    let centre_lims = [lims[0].max(ta), lims[1].min(tb)];
+    let centre_start = first.is_none() && !centred && !R::SOLVED && R::first_on().is_none();
+    let traced = match first_at(&tracer, budget) {
+        Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
+            Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
+                match on_centre(lims, budget) {
+                    Some(r) => r.map_err(|_| first),
+                    None => return Err(first),
+                }
+            }
+            r => r,
+        },
+        Err(none @ TraceError::Station { .. }) if centre_start => {
+            on_centre(centre_lims, budget).unwrap_or(Err(none))
         }
-        r => r,
+        Err(err) => Err(err),
     };
     // a foot off its face at the first station may lie on a smooth neighbour of that face
     // the whole length of the link (row BL16u, [`neighbour`]); a rail on its support
@@ -2081,34 +2112,30 @@ fn run<R: Reach>(
     traced
 }
 
-/// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
-/// joins), its first feet within `reach` of the edge, and the run it traces. The first
-/// station is seeded at `seeds`, else at the feet of the points `again` where given.
+/// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
+/// feet of the points `again` where given. Where no section is found, a ball wider than a
+/// face by its definition is named (the pin's `ball_wider_than_a_face_along_the_edge`), else
+/// [`TraceError::Station`].
 #[allow(clippy::too_many_arguments)]
-fn march_run<R: Reach>(
+fn first_station(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
     seeds: [Point2; 2],
     again: Option<[Point3; 2]>,
-    [lims, [reach, _]]: [[f64; 2]; 2],
-    joins: [Option<VertexId>; 2],
-    size: DefSize,
-    section: Section,
+    size: &DefSize,
+    section: &Section,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<R::Out, TraceError> {
+) -> Result<Station, TraceError> {
     let e = tracer.edge;
-    let [start_join, end_join] = joins;
-    let [s0, s1] = tracer.blend.supports();
-    // the first station, on the seeded root, inside both faces
     budget.charge(1)?;
-    let first = match tracer.blend.station_from(tm, seeds) {
-        Ok(first) => first,
+    match tracer.blend.station_from(tm, seeds) {
+        Ok(first) => Ok(first),
         Err(cause) => {
             // no section found at all: a ball wider than a face by its definition is named
             // (the pin's `ball_wider_than_a_face_along_the_edge`)
-            let refused = match wider_than_a_face(tracer, reading.faces, seeds, &size, &section) {
+            let refused = match wider_than_a_face(tracer, reading.faces, seeds, size, section) {
                 Some((face, offset, fits)) => TraceError::TooTight {
                     edge: e,
                     face,
@@ -2128,9 +2155,31 @@ fn march_run<R: Reach>(
                     Err(_) => return Err(refused),
                 }
             }
-            tracer.blend.station_from(tm, seeds).map_err(|_| refused)?
+            tracer.blend.station_from(tm, seeds).map_err(|_| refused)
         }
-    };
+    }
+}
+
+/// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
+/// joins), its first feet within `reach` of the edge, and the run it traces from the first
+/// station `first` ([`first_station`]); `seeds` stand for a rail with no traced curve.
+#[allow(clippy::too_many_arguments)]
+fn march_run<R: Reach>(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    first: Station,
+    seeds: [Point2; 2],
+    [lims, [reach, _]]: [[f64; 2]; 2],
+    joins: [Option<VertexId>; 2],
+    size: DefSize,
+    section: Section,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<R::Out, TraceError> {
+    let e = tracer.edge;
+    let [start_join, end_join] = joins;
+    let [s0, s1] = tracer.blend.supports();
     for (k, face) in reading.faces.iter().enumerate() {
         let surface = tracer.face(k)?.surface();
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
