@@ -44,7 +44,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean};
+use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean, edge_segment};
 use scx_surface::{Plane, Surface};
 
 use crate::boolean::{BooleanOp, NoItems};
@@ -59,8 +59,8 @@ mod tests;
 /// none), front along that face's normal, each with exact pcurves.
 ///
 /// Both operands are read as sets of regions: every face must be a plane within the
-/// resolution of the reference plane, bounded by lines and circular arcs, and a face's
-/// loops must form a [`Region`] there. Faces of one operand may share edges (their union
+/// resolution of the reference plane, bounded by lines and circular arcs (a free-form edge
+/// read exactly as one counts), and a face's loops must form a [`Region`] there. Faces of one operand may share edges (their union
 /// is then what the operand covers). An empty answer (an intersection of sheets that do not
 /// overlap, say) is a body with no faces. Lineage names, for each result face, the faces of
 /// each operand that lie on its boundary's left.
@@ -71,7 +71,8 @@ mod tests;
 ///   than `cx.doc`'s.
 /// - [`BooleanRefusal::NotCoplanarSheet`] for a face that is not a plane in the reference
 ///   plane, and [`BooleanRefusal::BadProfile`] for a face whose loops are no region there.
-/// - [`BooleanUnsupported::PlanarEdge`] for an edge that is neither a line nor a circle.
+/// - [`BooleanUnsupported::PlanarEdge`] for an edge that is not a line or a circle, or a
+///   free-form edge not read exactly as a line or an arc of one.
 /// - [`BooleanUnsupported::PlanarUndecided`] where the certified crossings or a point test
 ///   cannot settle a meet within the resolution, or where the result's loops are no region
 ///   (a hole touching its outer loop at a point).
@@ -170,8 +171,8 @@ pub struct PlanarFaceOn {
 ///
 /// # Errors
 ///
-/// [`BooleanUnsupported::PlanarEdge`] for an edge of such a face that is not a line, a circle
-/// or an ellipse, and [`BooleanRefusal::BadProfile`] for one whose loops are no region at the
+/// [`BooleanUnsupported::PlanarEdge`] for an edge of such a face not read exactly as a line,
+/// an arc, an ellipse arc or a cubic, and [`BooleanRefusal::BadProfile`] for one whose loops are no region at the
 /// resolution.
 pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, BooleanError> {
     let res = body.resolution();
@@ -352,6 +353,19 @@ fn face_region_edges(
                             Segment::ellipse(centre, major, ratio, [s, e], sense),
                         ));
                     }
+                }
+                // A free-form edge read as the one segment it is, proved (the pin's
+                // `prism::read::read_pieces`): read along the edge's curve, then turned the
+                // way the use runs. One it cannot read exactly stays refused, and so does a
+                // cubic where only lines and circles are cut (the planar Boolean and the
+                // imprint build their edges back from those alone).
+                Curve::Nurbs(_) => {
+                    let forward = u.sense() == Sense::Forward;
+                    let ends = if forward { [s, e] } else { [e, s] };
+                    let seg = edge_segment(curve, *interval, frame, ends, zone)
+                        .filter(|g| reads == Reads::WithEllipses || !g.is_general())
+                        .ok_or_else(|| unsupported(edge.id()))?;
+                    segs.push((edge.id(), if forward { seg } else { seg.reversed() }));
                 }
                 _ => return Err(unsupported(edge.id())),
             }
