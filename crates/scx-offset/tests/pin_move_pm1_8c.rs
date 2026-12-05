@@ -210,10 +210,9 @@ fn a_boss_stepped_by_two_zones_keeps_both_its_cavitys_tops() {
 ///
 /// A step over the zone is two faces, and the volume is exact. One within it may be read as
 /// one top at either height, so the volume may be off by the step over the area that moves:
-/// at most the low half's, 4 of the solid and `2w` of the cavity. The solid is measured
-/// unturned: its joined top stands off some of its corners by the step, and what leaks from
-/// the volume there depends on the turn (by up to 4e-5 at half a zone, `PF783`), the same for
-/// the solid and its shell.
+/// at most the low half's, 4 of the solid and `2w` of the cavity. Its joined top stands off
+/// some of its corners by the step; the turned solid's volume is the unturned one's all the
+/// same, to 1e-9 (row PF783: it once moved by up to 4e-5 with the turn at half a zone).
 ///
 /// The pin's cavity is too big here: `bug:thin-step-shell-cavity-too-big`.
 #[test]
@@ -223,12 +222,22 @@ fn a_stepped_boss_shells_to_its_step_at_every_wall() {
     for zones in [0.5, 0.99, 1.0, 1.01, 1.1, 1.5, 1.9, 2.0, 2.1, 3.0, 10.0] {
         let s = zones * zone;
         let moved = if zones > 1.005 { 0.0 } else { s };
+        // `stepped_bosses` gives each solid turned, then unturned.
+        let mut turned = None;
         for (by, body) in stepped_bosses(s) {
             let case = format!("{zones} zones, {by}");
             let solid = vol(&body);
             let off = solid - (4000.0 + 4.0 * (4.0 + s));
-            if !by.ends_with("turned") && off.abs() > 4.0 * moved + 1e-10 {
-                fails.push(format!("{case}: the solid is off by {off:e}"));
+            if by.ends_with("turned") {
+                turned = Some(solid);
+            } else {
+                if off.abs() > 4.0 * moved + 1e-10 {
+                    fails.push(format!("{case}: the solid is off by {off:e}"));
+                }
+                let by_turn = turned.take().map_or(f64::INFINITY, |t| t - solid);
+                if by_turn.abs() > 1e-9 {
+                    fails.push(format!("{case}: turned, the solid moves by {by_turn:e}"));
+                }
             }
             for t in [0.5_f64, 0.9, 1.0, 1.2] {
                 let (w, inner) = ((2.0 - 2.0 * t).max(0.0), 20.0 - 2.0 * t);

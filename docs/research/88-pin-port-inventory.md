@@ -34796,3 +34796,18 @@ The pin's nets carry their closure the same way (`is_closed` at the kernel's rou
 **Cost.** `coord/case-cost.sh` a28fab734 against 0b83b5faf (fillets, booleans, blend_replay): the total ratio is 1.004. One case is over 1.2: fillets `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` goes from 24.91G to 42.94G (1.72x) and builds on both sides. On a profile, the time is in the import's certified pcurve-to-net gaps (`scx_import_sc::build_as`, `Draft::fitted_loops` and `exact_loops`, then `gap::pcurve_edge_gap` and `PcurveOnNurbs::on_net`): about 10% of samples on main and 20% here. With the period recorded, these gaps are measured on the closed net. Against the pin, `coord/pin-cost.sh fillets 25210-...#2 0b83b5faf` gives scx 42.90G and the pin 47.06G, a ratio of 0.91. The case is still cheaper than solidcore, so there is no docs/13 entry. One refused blend_replay case, `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, costs 1.1% more and is refused on both sides.
 
 sampled: none. solidcore bugs: none.
+
+## PF783 as built (12-05)
+
+**Was.** PF744 found that `volume` of a solid with a joined top read differently when the solid was turned. The test is a boss stepped by half a zone whose two tops the union joined into one. Its corners stand off the joined top by up to the step, and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. The same solid (volume 4016) read anywhere from -2.2e-5 to 2.5e-5 off, depending on the turn.
+
+**Now.** On main the turned solid reads as the unturned one. All 12 bodies were checked: steps of a quarter, a half and three quarters of a zone, each with either boss order and either operand order, turned about a skew axis and unturned. The turned reading is within 5e-13 of the unturned one, and each reading is the solid with the tops joined at the height the union kept. No code change: the row is already done on main.
+
+**Tests.** `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall` now also holds each turned solid's volume to the unturned one's within 1e-9. It covers all 11 steps, from half a zone to 10 zones. The doc comment that said the volume depends on the turn is corrected. No test removed.
+
+**Already done on the way (no code, probe only):**
+- PF630: with the display spec at main 4c3f0181e, none of PF515's near-pole `face_kind` faces in the 12-03 fillet bodies is refused. No procedural face has a side collapsed within the zone. The one procedural `face_kind` face left is PF631's (too many cells), not a pole.
+- PF632: `report-drafted-peg-front-round-r2#3` meshes whole with the display spec (32,624 triangles).
+- Neither has a test, because the bodies are 0.5 to 3 MB. Both are listed as test gaps.
+
+sampled: none. solidcore bugs: none.
