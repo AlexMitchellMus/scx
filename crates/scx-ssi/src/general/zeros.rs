@@ -1027,13 +1027,10 @@ impl<R: Rules> Cell<'_, R> {
                 None => {}
             }
         }
-        if let Some(k) = self.runs_along_the_rim(q) {
-            if R::RIM
-                && let Some(span) = self.rim_span(q, k)
-            {
-                return Ok((Class::Rim(span), bbox));
-            }
-            return Err(self.stall(StallWhy::AlongRim, q, bbox));
+        match self.runs_along_the_rim(q) {
+            Some(Ok(span)) => return Ok((Class::Rim(span), bbox)),
+            Some(Err(_)) => return Err(self.stall(StallWhy::AlongRim, q, bbox)),
+            None => {}
         }
         if strict_sign(&q.g.deriv_v()).is_some() {
             return Ok((Class::Graph(true), bbox));
@@ -1064,7 +1061,7 @@ impl<R: Rules> Cell<'_, R> {
     /// rules an edge along which the field is strictly monotone is passed over: the field
     /// has at most one zero on it, so the curve crosses the rim there and does not run
     /// along it. The edge's coefficients are the square's own: no arithmetic.
-    fn runs_along_the_rim(&self, q: &Square) -> Option<usize> {
+    fn runs_along_the_rim(&self, q: &Square) -> Option<Result<RimSpan, usize>> {
         let [s0, s1, t0, t1] = q.grid();
         let end = 1_u64 << MAX_LEVEL;
         let edge = |b: &Bounded, k: usize| -> Option<Bounded> {
@@ -1079,6 +1076,17 @@ impl<R: Rules> Cell<'_, R> {
             Some(Bounded { f, err: b.err })
         };
         let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
+        // The edge's length in space: the square's side times the cell's side and the bound
+        // of the partial along it.
+        let side = q.side() as f64 / SCALE;
+        let length = |k: usize| {
+            let (jac, len) = if k < 2 {
+                (self.j.get(1).copied(), self.uv.y_length())
+            } else {
+                (self.j.first().copied(), self.uv.x_length())
+            };
+            jac.map(|j| (Ivl::from(side) * Ivl::from(len) * Ivl::from(j)).hi)
+        };
         let monotone = |g: &Bounded, k: usize| {
             R::RIM
                 && if k < 2 {
@@ -1087,19 +1095,29 @@ impl<R: Rules> Cell<'_, R> {
                     strict_sign(&g.deriv_u()).is_some()
                 }
         };
-        (0..4).find(|&k| {
-            self.rim.get(k).copied().unwrap_or(false)
-                && on.get(k).copied().unwrap_or(false)
-                && edge(&q.g, k).is_some_and(|g| {
-                    !monotone(&g, k)
-                        && match &q.wk {
-                            Some(wk) => {
-                                edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk)))
-                            }
-                            None => self.rules.rim_within(&g, None),
-                        }
-                })
-        })
+        for k in 0..4 {
+            if !(self.rim.get(k).copied().unwrap_or(false) && on.get(k).copied().unwrap_or(false)) {
+                continue;
+            }
+            let Some(g) = edge(&q.g, k) else { continue };
+            let within = match &q.wk {
+                Some(wk) => edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk))),
+                None => self.rules.rim_within(&g, None),
+            };
+            if monotone(&g, k) || !within {
+                continue;
+            }
+            if R::RIM {
+                if let Some(span) = self.rim_span(q, k) {
+                    return Some(Ok(span));
+                }
+                if length(k).is_some_and(|l| crossed(&g, l, self.tol)) {
+                    continue;
+                }
+            }
+            return Some(Err(k));
+        }
+        None
     }
 
     /// The rim span of `q` along its rim edge `k` (research 73 §34), or `None` when the
@@ -1140,6 +1158,67 @@ impl<R: Rules> Cell<'_, R> {
             sign,
         })
     }
+}
+
+/// Whether the zero set only crosses the rim edge `g` (one variable, its Bernstein
+/// coefficients along the edge, of `length` in space at most) and does not run along it (row
+/// PF1093): `g` is cut into pieces by halving, each of which is proved either signed (no zero
+/// on it) or strictly monotone with its ends signed apart (exactly one zero, a simple one: the
+/// curve crosses the edge there, not along it), every sign past the rounding of the pieces'
+/// coefficients; and any two pieces that hold a zero lie more than the coincidence `tol` apart
+/// in space. A piece is halved while it is longer than a quarter of `tol` in space; one that is
+/// not proved by then fails the proof, and the edge keeps its refusal.
+///
+/// Two curves of a thin lens between two nearly tangent surfaces cross the rim this way, the
+/// field within the coincidence all along the edge between them (the 17118 wedges' groove).
+fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
+    let c = g.f.coefficients();
+    let n = c.len();
+    if n < 2 || !(length.is_finite() && tol > 0.0) {
+        return false;
+    }
+    // Every piece is restricted from the whole edge (two de Casteljau passes of `n - 1`
+    // levels each).
+    let e = casteljau_err(g, 2 * n);
+    let past =
+        |x: f64| (Ivl::from(x) - Ivl::from(e)).lo > 0.0 || (Ivl::from(x) + Ivl::from(e)).hi < 0.0;
+    let positive = |x: f64| (Ivl::from(x) - Ivl::from(e)).lo > 0.0;
+    let mut todo = vec![(0.0_f64, 1.0_f64)];
+    let mut zeros: Vec<(f64, f64)> = Vec::new();
+    while let Some((a, b)) = todo.pop() {
+        let p = restrict1(c, a, b);
+        if p.iter().all(|&x| positive(x)) || p.iter().all(|&x| past(x) && !positive(x)) {
+            continue;
+        }
+        // The derivative's coefficients are `n - 1` times the differences, each within twice
+        // the rounding.
+        let rising = p.windows(2).all(|w| match w {
+            [x, y] => (Ivl::from(*y) - Ivl::from(*x) - Ivl::from(2.0 * e)).lo > 0.0,
+            _ => false,
+        });
+        let falling = p.windows(2).all(|w| match w {
+            [x, y] => (Ivl::from(*y) - Ivl::from(*x) + Ivl::from(2.0 * e)).hi < 0.0,
+            _ => false,
+        });
+        let ends = match (p.first(), p.last()) {
+            (Some(&x), Some(&y)) => past(x) && past(y) && positive(x) != positive(y),
+            _ => false,
+        };
+        if (rising || falling) && ends {
+            zeros.push((a, b));
+            continue;
+        }
+        if (b - a) * length <= 0.25 * tol {
+            return false;
+        }
+        let m = 0.5 * (a + b);
+        todo.push((m, b));
+        todo.push((a, m));
+    }
+    zeros.sort_by(|x, y| x.0.total_cmp(&y.0));
+    zeros.windows(2).all(
+        |w| matches!(w, [x, y] if ((Ivl::from(y.0) - Ivl::from(x.1)) * Ivl::from(length)).lo > tol),
+    )
 }
 
 // ---------------------------------------------------------------------------------------

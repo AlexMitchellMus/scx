@@ -1777,6 +1777,8 @@ fn run<R: Reach>(
         }
         let side = sides.get(k).copied().unwrap_or(Side::Front);
         let mut surface = s.clone();
+        // whether the support is the face's own surface (not a net put in its place)
+        let mut own = true;
         // a rolled side's face beyond is often an earlier round, whose points are exactly its
         // net at the same `uv`: the station's proof and the leaves read the net
         if rolled.get(k).copied().unwrap_or(false)
@@ -1784,6 +1786,7 @@ fn run<R: Reach>(
         {
             surface = net;
             on_round = true;
+            own = false;
         }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
         // the support is a net of the exact section closing smoothly, proved within the
@@ -1794,6 +1797,7 @@ fn run<R: Reach>(
             && let Some(copy) = unroll::copy_gap(&net, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
+            own = false;
             if let (Some(slot), Some(g)) = (unrolled.get_mut(k), swapped.get_mut(k)) {
                 *slot = Some((axis, l));
                 // rounded up: the sum is widened by its own rounding
@@ -1805,11 +1809,20 @@ fn run<R: Reach>(
             && let Some(u) = unroll::unrolled(n, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
+            own = false;
             if let Some(slot) = unrolled.get_mut(k) {
                 *slot = Some((axis, l));
             }
         }
-        supports.push(Support::new(Arc::new(surface), side, placeholder(seed)?));
+        // a NURBS or offset face the plan read as a quadric stands for it (the pin's
+        // `BlendQuadric::from_surface`): the exact class reads that quadric
+        let support = match rims.analytic(*face_id) {
+            Some(a) if own => {
+                Support::standing_for(Arc::new(surface), side, placeholder(seed)?, a.clone())
+            }
+            _ => Support::new(Arc::new(surface), side, placeholder(seed)?),
+        };
+        supports.push(support);
     }
     for ((uv, seed), r) in reading.uv.iter_mut().zip(seeds).zip(rolled) {
         if r {
@@ -2531,10 +2544,7 @@ fn march_run<R: Reach>(
     let [c0, c1] =
         <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
     let blend = Blend::new(
-        [
-            Support::new(s0.shared().clone(), s0.side(), c0),
-            Support::new(s1.shared().clone(), s1.side(), c1),
-        ],
+        [s0.with_rail(c0), s1.with_rail(c1)],
         tracer.blend.spine().clone(),
         size,
         section,

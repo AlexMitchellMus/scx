@@ -6,8 +6,8 @@
 //!
 //! A band is the strip a chamfer takes of a planar face it rests on, as wide as the
 //! chamfer's setback along that face. It keeps that width where the other face is a plane
-//! or an extrusion square to the plane, procedural or a NURBS surface whose net is one
-//! (`net_extrusion_axis`). Two bands of edges that share no vertex meet as
+//! or an extrusion square to the plane: a cylinder, procedural, or a NURBS surface whose net
+//! is one (`net_extrusion_axis`). Two bands of edges that share no vertex meet as
 //! the chamfers scale up together:
 //!
 //! - **Parallel lines.** The bands meet where the edges are closest. Every pair of feet
@@ -20,6 +20,10 @@
 //!   weighted bisector, `d_a / w_a = d_b / w_b = s`, which is affine along it. It is cut to
 //!   each edge's ends (a planar end cap closes it, an open end does not), neighbouring
 //!   strips are taken out, and its first stretch on the face names the scale.
+//! - **Other curves** (a circle, or a line and a circle). The bands meet first at the
+//!   curves' nearest pair, the pin's global curve solve: here their common normal nearest
+//!   apart, with no pair at an interval's end nearer. Concentric circles are a stretch of
+//!   such pairs; its middle is taken.
 //!
 //! Equal offsets name the scale as it is (the pin's `FitKind::Radius`). Unequal ones take
 //! the pin's margin first: a thousand of the edges' tolerances off the gap, and a rounding
@@ -28,8 +32,6 @@
 //!
 //! Deviations, each one naming no fit (the trial builds answer instead):
 //!
-//! - A band on a curve that is not a line. The pin takes the closest feet from its global
-//!   curve solver.
 //! - A face boundary that `intersect_curve` cannot cross with the bisector's plane.
 //! - The pin's arithmetic-range errors do not arise: [`Expansion`] has no exponent limit.
 //!   A parallel contact that loses its clearance is an error in the pin; here it names no
@@ -43,11 +45,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::expansion::Expansion as X;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::Side;
 use scx_surface::{CurveSurfaceHit, Definition, Plane, Surface, SurfaceError, intersect_curve};
 
@@ -148,59 +150,6 @@ fn parallel_error_is_zero(error: f64) -> bool {
     error.is_finite() && error <= EFF_ZERO
 }
 
-/// The sweep direction of a NURBS surface whose net is a constant extrusion (the pin's
-/// `net_extrusion_axis`): degree 1 with two rows (or, failing that, two columns), each pair
-/// across them of equal weight, and one translation for every pair, compared exactly on the
-/// homogeneous points (`d_i w_0 = d_0 w_i`). `None` where the net is not one.
-fn net_extrusion_axis(s: &NurbsSurface<3>) -> Option<Vec3> {
-    let points = s.weighted_points().unwrap_or_else(|| s.points());
-    let weights = s.weights();
-    let sweep_u = s.degree(ParamAxis::U) == 1 && points.nrows() == 2;
-    let sweep_v = s.degree(ParamAxis::V) == 1 && points.ncols() == 2;
-    let count = match (sweep_u, sweep_v) {
-        (true, _) => points.ncols(),
-        (false, true) => points.nrows(),
-        (false, false) => return None,
-    };
-    let at = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
-        let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
-        Some((*points.get(i, j)?, w))
-    };
-    let mut reference: Option<([X; 3], f64)> = None;
-    for k in 0..count {
-        let ((a, wa), (b, wb)) = if sweep_u {
-            (at(0, k)?, at(1, k)?)
-        } else {
-            (at(k, 0)?, at(k, 1)?)
-        };
-        if wa != wb || !wa.is_finite() || wa <= 0.0 {
-            return None;
-        }
-        let [ax, ay, az] = a;
-        let [bx, by, bz] = b;
-        let delta = [
-            X::difference(bx, ax),
-            X::difference(by, ay),
-            X::difference(bz, az),
-        ];
-        if let Some((first, first_weight)) = &reference {
-            let (fw, w) = (X::of(*first_weight), X::of(wa));
-            if delta
-                .iter()
-                .zip(first)
-                .any(|(d, r)| d.mul(&fw).sub(&r.mul(&w)).sign() != 0)
-            {
-                return None;
-            }
-        } else {
-            reference = Some((delta, wa));
-        }
-    }
-    let ([x, y, z], w) = reference?;
-    let w = X::of(w);
-    unit(Vec3::new(x.quotient(&w), y.quotient(&w), z.quotient(&w)))
-}
-
 /// A plane's unit normal.
 fn plane_normal(p: &Plane) -> Vec3 {
     p.frame().z().as_vec()
@@ -226,6 +175,14 @@ fn band<'a>(body: &Brep, c: &Chamfered<'a>, rail: usize) -> Option<Band<'a>> {
     let other = *c.surfaces.get(other_rail)?;
     match other {
         Surface::Plane(_) => {}
+        // an extrusion along its axis: the band keeps its width beside it. The pin's band
+        // refuses its cone kind (a hole's wall, an extruded arc), and its chamfers there fall
+        // to the ball search; here they meet in closed form as beside any other extrusion
+        Surface::Cylinder(cyl) => {
+            if !parallel_error_is_zero(cyl.frame().z().as_vec().cross(n).length()) {
+                return None;
+            }
+        }
         Surface::Procedural(p) => match p.definition() {
             Definition::Extrusion(x) => {
                 let axis = unit(x.along())?;
@@ -236,7 +193,7 @@ fn band<'a>(body: &Brep, c: &Chamfered<'a>, rail: usize) -> Option<Band<'a>> {
             _ => return None,
         },
         Surface::Nurbs(net) => {
-            let axis = net_extrusion_axis(net)?;
+            let axis = net.extrusion_axis()?;
             if !parallel_error_is_zero(axis.cross(n).length()) {
                 return None;
             }
@@ -463,8 +420,30 @@ fn endpoint_cap(
     false
 }
 
+/// Whether bands `a` and `b` lie too far apart to overlap: the enclosures of their edges
+/// are farther apart than the two widths, past the feet's rounding and `tol`. Their gap is
+/// at least that far, so no contact is kept, and the curve solve is not run (the pin solves
+/// every pair; its straight bands alone have the O(1) prune, `overlap_candidate`).
+fn apart(a: &Band<'_>, b: &Band<'_>, tol: f64) -> bool {
+    let enclosure = |band: &Band<'_>| {
+        let [lo, hi] = band.interval;
+        let p = band.curve.enclose_over(lo, hi);
+        Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+    };
+    let (Some(ea), Some(eb)) = (enclosure(a), enclosure(b)) else {
+        return false;
+    };
+    let widths = a.width + b.width;
+    let size = ea.union(eb).max_dimension() + widths;
+    let reach = widths + gamma(FEET_ROUNDING) * size + tol;
+    reach.is_finite() && ea.min_distance(&eb) > reach
+}
+
 /// Whether a witness foot of band `b` is kept (the pin's `kept_witness`): at an end of the
 /// edge, only where that end is a fixed cap; inside, only outside every neighbour's strip.
+/// A closed edge (a hole's rim) has no end: its vertex is a seam the band runs on through,
+/// so a foot there is inside. The pin never meets one, its band refusing a cylinder face (a
+/// cone kind, not an extrusion) beside it.
 #[allow(clippy::too_many_arguments)]
 fn kept_witness(
     body: &Brep,
@@ -476,7 +455,11 @@ fn kept_witness(
     witness: &ContactWitness,
 ) -> bool {
     let [lo, hi] = b.interval;
+    let closed = b.ends[0] == b.ends[1];
     for (t, vertex) in [(lo, b.ends[0]), (hi, b.ends[1])] {
+        if closed {
+            break;
+        }
         if foot.distance(b.curve.point(t)) <= b.tol {
             return endpoint_cap(body, b, vertex, normal, blended);
         }
@@ -567,26 +550,215 @@ fn named_scale(
     }
 }
 
-/// The closest feet of two bands on parallel lines, kept clear of their neighbours (the
-/// pin's `closest_feet`, its parallel arm; the curve-solver arm is not ported).
+/// The closest feet of two bands (the pin's `closest_feet`). On parallel lines every pair
+/// square across is closest, and the pair is one whose witnesses are kept clear of their
+/// neighbours ([`family::feet`]). Otherwise it is the pin's global curve solve
+/// ([`curve_feet`]).
 #[allow(clippy::too_many_arguments)]
 fn closest_feet(
     body: &Brep,
     a: &Band<'_>,
     b: &Band<'_>,
+    tol: f64,
     blended: &[EdgeId],
     corners: &[CornerBand],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[Point3; 2]>, InsertError> {
-    let (Some(la), Some(lb)) = (line_of(a.curve), line_of(b.curve)) else {
+    if let (Some(la), Some(lb)) = (line_of(a.curve), line_of(b.curve)) {
+        let parallel = family::cross(&family::vector(la.1), &family::vector(lb.1));
+        if parallel.iter().all(|c| c.sign() == 0) {
+            return family::feet(body, a, b, [la, lb], blended, corners, budget, stop);
+        }
+    }
+    curve_feet(a, b, tol, budget, stop)
+}
+
+/// The nearest points of two band curves over their edges' intervals (the pin's
+/// `global_curve_solve` with `Minimize`, its one answer), as the common normal
+/// ([`scx_curve::PairEquations::Normal`]) nearest apart, its feet exact: a proved one is
+/// polished, and the other foot of a stretch (concentric circles, where every pair square
+/// across is nearest) is the foot on the other curve of the first's point at the stretch's
+/// middle. `None` where there is no common normal, or where a pair with a point at an end
+/// of either interval is nearer by more than `tol` (the nearest pair is then not square
+/// across, which [`normal_contact`] refuses as the pin's does).
+fn curve_feet(
+    a: &Band<'_>,
+    b: &Band<'_>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point3; 2]>, InsertError> {
+    use scx_curve::{CurveError, PairEquations, PropertyError, Seen};
+    use scx_num::extent1d::Extent1d;
+    let property = |e: PropertyError| match e {
+        PropertyError::Exhausted(x) => Err(InsertError::Exhausted(x)),
+        PropertyError::Stopped => Err(InsertError::Stopped),
+        _ => Ok(None),
+    };
+    let curve = |e: CurveError| match e {
+        CurveError::Exhausted(x) => Err(InsertError::Exhausted(x)),
+        CurveError::Stopped => Err(InsertError::Stopped),
+        _ => Ok(None),
+    };
+    let (Some(over_a), Some(over_b)) = (
+        Extent1d::spanning(a.interval[0], a.interval[1]),
+        Extent1d::spanning(b.interval[0], b.interval[1]),
+    ) else {
         return Ok(None);
     };
-    let parallel = family::cross(&family::vector(la.1), &family::vector(lb.1));
-    if !parallel.iter().all(|c| c.sign() == 0) {
-        return Ok(None);
+    // concentric circles in parallel planes (a tube's two rims): every pair square across is
+    // a common normal, all equally far apart, so the middle of `a`'s interval and its foot on
+    // `b` are the stretch's answer in closed form; the curve solve finds the same stretch
+    // at far greater cost
+    if let (Curve::Circle(ca), Curve::Circle(cb)) = (a.curve, b.curve)
+        && ca.frame().origin().distance(cb.frame().origin()) <= tol
+        && parallel_error_is_zero(
+            ca.frame()
+                .z()
+                .as_vec()
+                .cross(cb.frame().z().as_vec())
+                .length(),
+        )
+    {
+        let p = a.curve.point(over_a.mid());
+        match b.curve.invert_within(p, Some(&over_b), budget, stop) {
+            Ok(scx_curve::Inversion::Inside(f)) => {
+                return ends_nearer(
+                    a,
+                    b,
+                    [over_a, over_b],
+                    (f.point - p).length(),
+                    tol,
+                    budget,
+                    stop,
+                )
+                .map(|nearer| (!nearer).then_some([p, f.point]));
+            }
+            Ok(scx_curve::Inversion::Outside(_)) => {}
+            Err(e) => return curve(e),
+        }
     }
-    family::feet(body, a, b, [la, lb], blended, corners, budget, stop)
+    let zeros = match a.curve.pair_zeros(
+        over_a,
+        b.curve,
+        over_b,
+        PairEquations::Normal(Seen::Whole),
+        tol,
+        budget,
+        stop,
+    ) {
+        Ok(z) => z,
+        Err(e) => return property(e),
+    };
+    let mut best: Option<(f64, [Point3; 2])> = None;
+    for z in zeros {
+        let feet = match z.to {
+            None => {
+                let at = match proved_again(a, b, z, tol, budget, stop) {
+                    Ok(at) => at,
+                    Err(e) => return property(e),
+                };
+                [a.curve.point(at[0]), b.curve.point(at[1])]
+            }
+            Some(to) => {
+                let p = a.curve.point(0.5 * (z.at[0] + to[0]));
+                match b.curve.invert_within(p, Some(&over_b), budget, stop) {
+                    Ok(scx_curve::Inversion::Inside(f)) => [p, f.point],
+                    Ok(scx_curve::Inversion::Outside(_)) => continue,
+                    Err(e) => return curve(e),
+                }
+            }
+        };
+        let d = (feet[1] - feet[0]).length();
+        if best.is_none_or(|(l, _)| d < l) {
+            best = Some((d, feet));
+        }
+    }
+    let Some((least, feet)) = best else {
+        return Ok(None);
+    };
+    let nearer = ends_nearer(a, b, [over_a, over_b], least, tol, budget, stop)?;
+    Ok((!nearer).then_some(feet))
+}
+
+/// Whether a pair with a point at an end of either band's interval (`over`, `a`'s then
+/// `b`'s), each at its nearest on the other band, is nearer than `least` by more than `tol`.
+fn ends_nearer(
+    a: &Band<'_>,
+    b: &Band<'_>,
+    over: [scx_num::extent1d::Extent1d; 2],
+    least: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_curve::CurveError;
+    let [over_a, over_b] = over;
+    for (from, to, over) in [(a, b, over_b), (b, a, over_a)] {
+        for t in from.interval {
+            let p = from.curve.point(t);
+            let foot = match to.curve.invert_within(p, Some(&over), budget, stop) {
+                Ok(i) => *i.foot(),
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                // a foot not found names no nearer end
+                Err(_) => return Ok(true),
+            };
+            if foot.distance < least - tol {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The parameters of common normal `z`, proved and polished where it was not: a common
+/// normal at the seam of a closed edge (a circle's parameter 0) lies on the edge of the
+/// edge's interval, so no pair of ranges within it holds it strictly inside and the search
+/// leaves it unproved, its feet as far apart along the curves as the tolerance. Its window
+/// widened to three times about its middle is searched again, past the interval on an
+/// analytic curve (whose parameters run on round the seam) and within its domain on a NURBS
+/// curve; a proved answer there is polished. Otherwise `z`'s own middle.
+fn proved_again(
+    a: &Band<'_>,
+    b: &Band<'_>,
+    z: scx_curve::PairZero,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[f64; 2], scx_curve::PropertyError> {
+    use scx_curve::{PairEquations, Seen};
+    use scx_num::extent1d::Extent1d;
+    if z.proved {
+        return Ok(z.at);
+    }
+    let widened = |c: &Curve, w: Extent1d| {
+        let span = w.max() - w.min();
+        let (mut lo, mut hi) = (w.min() - span, w.max() + span);
+        if let Curve::Nurbs(n) = c {
+            lo = lo.max(n.domain().min());
+            hi = hi.min(n.domain().max());
+        }
+        Extent1d::spanning(lo, hi)
+    };
+    let [wa, wb] = z.within;
+    let (Some(over_a), Some(over_b)) = (widened(a.curve, wa), widened(b.curve, wb)) else {
+        return Ok(z.at);
+    };
+    let again = a.curve.pair_zeros(
+        over_a,
+        b.curve,
+        over_b,
+        PairEquations::Normal(Seen::Whole),
+        tol,
+        budget,
+        stop,
+    )?;
+    Ok(match again.as_slice() {
+        [one] if one.proved && one.to.is_none() => one.at,
+        _ => z.at,
+    })
 }
 
 /// Where the bands of `a` on face `rails[0]` and `b` on face `rails[1]` meet (the pin's
@@ -625,7 +797,10 @@ pub(crate) fn contact(
         }
     }
     let tol = a.tol.max(b.tol);
-    let Some(feet) = closest_feet(body, &a, &b, blended, corners, budget, stop)? else {
+    if apart(&a, &b, tol) {
+        return Ok(None);
+    }
+    let Some(feet) = closest_feet(body, &a, &b, tol, blended, corners, budget, stop)? else {
         return Ok(None);
     };
     let [foot_a, foot_b] = feet;
@@ -2045,57 +2220,6 @@ mod opposing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
-
-    /// A degree-1 by degree-1 surface on the net `rows x cols` of `points`, rational with
-    /// `weights`.
-    fn net(rows: usize, points: Vec<[f64; 3]>, weights: Option<Vec<f64>>) -> NurbsSurface<3> {
-        let cols = points.len() / rows;
-        let knots = |n: usize| {
-            let mut k = vec![0.0];
-            k.extend((0..n).map(|i| i as f64));
-            k.push((n - 1) as f64);
-            KnotVector::new(1, k).unwrap()
-        };
-        let weights = weights.map(|w| Net::new(rows, cols, w).unwrap());
-        NurbsSurface::new(
-            knots(rows),
-            knots(cols),
-            Net::new(rows, cols, points).unwrap(),
-            weights,
-        )
-        .unwrap()
-    }
-
-    /// A net swept by one translation names its direction, across rows or columns and with
-    /// equal paired weights; a pair off the translation by an ulp, unequal paired weights,
-    /// or a net swept in neither direction names none.
-    #[test]
-    fn a_net_swept_by_one_translation_names_its_axis() {
-        let base = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 0.0]];
-        let up = |p: [f64; 3]| [p[0], p[1], p[2] + 3.0];
-        let rows: Vec<[f64; 3]> = base
-            .iter()
-            .copied()
-            .chain(base.iter().map(|&p| up(p)))
-            .collect();
-        let z = Vec3::new(0.0, 0.0, 1.0);
-        assert_eq!(net_extrusion_axis(&net(2, rows.clone(), None)), Some(z));
-        let cols: Vec<[f64; 3]> = base.iter().flat_map(|&p| [p, up(p)]).collect();
-        assert_eq!(net_extrusion_axis(&net(3, cols, None)), Some(z));
-        let w = vec![1.0, 0.5, 1.0, 1.0, 0.5, 1.0];
-        assert_eq!(net_extrusion_axis(&net(2, rows.clone(), Some(w))), Some(z));
-        let mut off = rows.clone();
-        off[4][2] = f64::from_bits(off[4][2].to_bits() + 1);
-        assert_eq!(net_extrusion_axis(&net(2, off, None)), None);
-        let unequal = vec![1.0, 0.5, 1.0, 1.0, 0.7, 1.0];
-        assert_eq!(net_extrusion_axis(&net(2, rows, Some(unequal))), None);
-        let bent: Vec<[f64; 3]> = (0_u8..9)
-            .map(|i| [f64::from(i % 3), f64::from(i / 3), f64::from(i % 2)])
-            .collect();
-        assert_eq!(net_extrusion_axis(&net(3, bent, None)), None);
-    }
 
     /// `gap < widths - rounding`, for a gap `g` and two widths of 1.
     fn proved(g: f64, rounding: f64) -> bool {

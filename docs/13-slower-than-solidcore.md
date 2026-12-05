@@ -1239,3 +1239,21 @@ row owed.
   `scx_nurbs_surface::enclose::piece_in` and `nurbs_invert::Piece::new` lead the profile. The reach pieces themselves
   are a small share (one patch box and four feet per patch). Before the change the refusal cost 0.194G.
 - Tried: nothing beyond the measurement.
+Found on 2026-12-05 (STEP assembly port slice 5). **Refused cases that now build, far slower than solidcore.** Test
+binaries, one core, instructions:u, best of 3; solidcore at the current pin on another host. The pin's tests also
+check the body and its mass properties, so the ratio is a floor. A full horn torus's meridian is now split at the
+pinch pole (research 88, "STEP assembly port slice 5 as built"), so these build where they refused `pole_not_vertex`.
+Follow-up: a PF row (asked of the coordinator).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| full horn torus, meridian and parallel (scx 4 frames; pin the same 4 plus 2) | 25.9G | 1649G | 64 | PF row asked |
+| full horn torus as a void in a cube | 3.6G | 414G | 115 | PF row asked |
+
+- Where the time goes: the gaps step's certified edge-to-surface search beside the pinch pole
+  (`scx_surface::gap::Series::jet`, interval `sin_cos` and products: about 90% of samples). The horn's tube runs
+  through the pole, where the surface's jet bounds widen. The existing horn spike tests already pay this on main
+  (`a_horn_torus_face_to_its_pole_is_the_spike_under_its_quarter_arc` 658G). With the parallel 0.14 rad from the
+  pinch, or the slit alone closed by `torus_slit`, the search does not settle within the tests' budget (both tests
+  stay ignored).
+- Tried: nothing in the seam pass; the cost is in `scx_surface::gap`, outside this area.
