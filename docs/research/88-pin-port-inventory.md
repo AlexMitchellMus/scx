@@ -29688,6 +29688,32 @@ The second half of the staged taper (coordinator ruling 12-05): where walls meet
 
 Tests: scx-taper `walls_that_meet_go_on_in_stages` (the dumbbell at five spans: closed-form volume, end caps, joined walls on the [0, 0.4] build's exact plane, the record's encode/decode round trip with equal bytes, a tilted frame) and `the_shape_changes_on_the_way_up` (a chamfer that vanishes, a V notch that splits the section with the base one face, a rounded corner with two events in one span), all closed forms; the horn test now expects `Unsupported(CornerParts)`. Difftest `t_taper`: five new cases, each run on the pin too (`dumbbell-past-the-neck`, `dumbbell-to-the-apexes`, `chamfer-vanishes`, `v-notch-splits`, `rounded-corner-two-events`); the faces-by-construction check counts distinct faces; `t_taper_refusals` keeps the angle refusals, and the dumbbell over [0, 2] is a built case. The pin refuses three (`DraftCornerRefused { WallCloses }`), fails one (`NotSolid`) and gives the V notch 21.6516 against the truth 22.4957 (`bug:drafted-notch-split-low-volume`, new); all five are `pin_defects::taper` entries. The pin's own tests of this path (`hang_taper_extrude_past_centre`) check the fallback's face deletions stop on cancel; scx has no fallback, and a stop inside a staged build has no test yet (coord test gaps). Sampled: none. Solidcore bugs: `drafted-notch-split-low-volume`. Cost: the scx-taper extrude tests that build no event (the unchanged cases, one thread, `perf stat -e instructions:u`, three runs each) went from 690,076,000 to 690,656,000 instructions, +0.08%: the route plan and the face log on every build.
 
+
+## offset-loops port slice 3 as built (2026-12-05): the reach owed, a face coming apart
+
+**Reach owed.** The margin's sizing from stations gets its Owed tag: `ReachSampled` (code 136, pin method `reach::local_extension_reach`). `scx_surface::MARGIN_BASIS` is `Basis::Sampled { owed: Owed::ReachSampled }`. It covers both sites that size the margin from stations: the local reach (`scx_local::replace::reach`, the pin's `local_extension_reach` and `corner`) and `extend_by_margin`'s length across (the pin's `shortest_across`).
+- Owed: the interval bound of the reach over each edge piece and corner (the pin's reach.rs, reach/net.rs, reach/quadric.rs), and the lower bound of the length across from the control rows.
+- `scx_offset::margin`, the whole offset's face reach, is not tagged. The pin's `extension_reach` samples at the same 8 stations, so no proof is owed there.
+- The rows stay partial. A survey of the pin's bounds against scx's interval and enclosure tools follows (coordinator plan).
+
+**A face coming apart** (the last part of `resolve_crossing_loops_of_face`). The pin's merged path makes one face per outer loop. Two probes are run on both kernels:
+
+1. *A slot moved through its block's side.* The block is 20 x 20 x 10 with a slot 4 x 18 x 5. One end of the slot, or both, is moved 2 out through the block's side, so the top comes apart in two.
+   - The pin refuses it (`NoRoom`).
+   - scx, all-plane: the winding-number offset builds it to the closed form, 3620 or 3600 (4000 less 4 x 19 x 5 or 4 x 20 x 5).
+   - scx, with a round hole far off: refused, `TopologyChanges`.
+2. *A bridged block shelled.* The block is 20 x 10 x 10, its halves joined by a bridge 1 wide. Closed form: the body less two boxes `(9.5 - 2t) x (10 - 2t)^2`, less the bridge's cavity below t = 1/2. With a round through hole r 1, `pi (10 - (1 + t)^2 (10 - 2t))` more.
+   - The pin builds t = 0.4 (433.952, the closed form). It refuses 0.5 (`Status(1001)`) and 1 and 2 (`NotManifoldSolid`).
+   - scx builds every wall all-plane: 433.952, 533, 950 and 1514, the cavity in two from 1/2.
+   - scx with the hole builds 0.4 and 0.5 to the closed form (to 1e-12). It refuses 1 and 2 as `WallsTouch`. This goes beyond the pin.
+
+The row stays partial. On a body with a curved face, a split face is still refused, with a typed reason, where the pin's merged path would make one face per outer loop. Neither probe reaches that path in the pin. Tests: `crossing_loops::a_slot_moved_through_the_blocks_side_splits_the_top`, `crossing_loops::a_block_shelled_past_its_bridge_comes_apart_in_two_cavities`.
+
+**Ledger.** The notes are updated on `resolve_crossing_loops_of_face`, `local_extension_reach`, `corner` and `shortest_across`. No state moves.
+
+**Tests.** Added the two above. Removed: none.
+
+**Sampled.** `ReachSampled` (new kind; `MARGIN_BASIS`). **Solidcore bugs.** None.
 ## blend-corner-ends port slice 2 as built (2026-12-05): a rail stopped on a real edge past its side edge (PF1095)
 
 **Before.** The #2358 boss tilted 40 degrees, seam at 125.13, has its wall split by a real edge at 120 and 240 degrees (the pin's `wall_split`). Past r120 - 1e-5 = 0.583942733779 the wall's rail stops on the split's edge (`TraceEnd::Boundary`, no leave), past the side edge's far end. `runout::shape` took only rails that leave onto the end face or run out, so the End had no route and was refused as `Corner End(RunsOut)`. The pin refuses it as `OverflowsSideEdge` naming 0.583942733779: it does not continue a side edge across a real edge (63c7962).

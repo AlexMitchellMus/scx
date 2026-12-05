@@ -13,6 +13,8 @@
 //! - solidcraft#16983: a rib thinner than two walls, its top turned inside out, stays solid.
 //! - A side moved past a triangular hole's corner crosses its loop there (the pin's
 //!   `AtLoopVertex`), and past a diamond's touches it.
+//! - A face coming apart: a slot moved through its block's side (the pin's `NoRoom`), and a
+//!   block shelled past the bridge between its halves (the pin's `NotManifoldSolid`).
 
 #![allow(
     clippy::unwrap_used,
@@ -733,6 +735,120 @@ fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
                 (false, Ok(o)) => {
                     // the diamond's area is 18
                     if let Err(e) = near(&case, vol(&o.body), 3400.0 - 18.0 * depth, 1e-9) {
+                        fails.push(e);
+                    }
+                }
+                (
+                    true,
+                    Err(OffsetError::WallsTouch {
+                        contact: WallContact::Touch,
+                        ..
+                    }),
+                ) => {}
+                (_, got) => fails.push(format!("{case}: {got:?}")),
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// A face coming apart: a slot (4 x 18 x 5) in a 20 x 20 x 10 block with its ends moved 2 out
+/// runs through the block's side, splitting the top in two. The pin refuses it (`NoRoom`, its
+/// local op); on an all-plane body the winding offset builds the slot run through one side
+/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5). A round hole elsewhere keeps the body off
+/// that route, and the face's split is refused as a change of topology.
+#[test]
+fn a_slot_moved_through_the_blocks_side_splits_the_top() {
+    let mut fails = Vec::new();
+    for far in [false, true] {
+        let b = op(
+            &block([0.0; 3], [20.0, 20.0, 10.0]),
+            &block([8.0, 1.0, 5.0], [4.0, 18.0, 6.0]),
+            BooleanOp::Subtract,
+        );
+        let b = if far {
+            op(
+                &b,
+                &cylinder([3.0, 3.0, -1.0], 1.0, 12.0),
+                BooleanOp::Subtract,
+            )
+        } else {
+            b
+        };
+        let e1 = plane_face(&b, [10.0, 1.0, 7.0], [0.0, 1.0, 0.0]);
+        let e2 = plane_face(&b, [10.0, 19.0, 7.0], [0.0, 1.0, 0.0]);
+        for (name, asks, want) in [
+            ("one", vec![(e2, mm(-2.0))], 4000.0 - 380.0),
+            ("both", vec![(e1, mm(-2.0)), (e2, mm(-2.0))], 4000.0 - 400.0),
+        ] {
+            let case = format!("{name} far {far}");
+            match (far, with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))) {
+                (false, Ok(o)) => {
+                    if class(&o.body) != Class::Solid {
+                        fails.push(format!("{case}: not solid"));
+                    }
+                    if let Err(e) = near(&case, vol(&o.body), want, 1e-9) {
+                        fails.push(e);
+                    }
+                }
+                (
+                    true,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })),
+                ) => {}
+                (_, got) => fails.push(format!("{case}: {got:?}")),
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Two halves of a 20 x 10 x 10 block joined by a bridge 1 wide (notches from either side at
+/// x 9.5..10.5), shelled `t` inward. Below `t` = 1/2 the cavity runs through the bridge; from
+/// it the bridge closes and the cavity comes apart in two, so the shell is the body less two
+/// boxes (9.5 - 2t) x (10 - 2t)^2. The pin builds 0.4 alike and refuses 1/2 and past
+/// (`Status(1001)`, then `NotManifoldSolid`); with a round through hole (r 1 at (3, 5)) scx
+/// builds through 1/2 and refuses the split past it as walls that touch.
+#[test]
+fn a_block_shelled_past_its_bridge_comes_apart_in_two_cavities() {
+    let mut fails = Vec::new();
+    for far in [false, true] {
+        let mut b = block([0.0; 3], [20.0, 10.0, 10.0]);
+        b = op(
+            &b,
+            &block([9.5, -1.0, -1.0], [1.0, 5.5, 12.0]),
+            BooleanOp::Subtract,
+        );
+        b = op(
+            &b,
+            &block([9.5, 5.5, -1.0], [1.0, 5.5, 12.0]),
+            BooleanOp::Subtract,
+        );
+        if far {
+            b = op(
+                &b,
+                &cylinder([3.0, 5.0, -1.0], 1.0, 12.0),
+                BooleanOp::Subtract,
+            );
+        }
+        for t in [0.4, 0.5, 1.0, 2.0] {
+            let case = format!("far {far} t {t}");
+            let h = 10.0 - 2.0 * t;
+            let bridge = (1.0 + 2.0 * t) * f64::max(1.0 - 2.0 * t, 0.0) * h;
+            let hole = if far {
+                PI * (10.0 - (1.0 + t) * (1.0 + t) * h)
+            } else {
+                0.0
+            };
+            let want = 1910.0 - 2.0 * (9.5 - 2.0 * t) * h * h - bridge - hole;
+            match (
+                far && t > 0.5,
+                with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)),
+            ) {
+                (false, Ok(o)) => {
+                    if class(&o.body) != Class::Solid {
+                        fails.push(format!("{case}: not solid"));
+                    }
+                    if let Err(e) = near(&case, vol(&o.body), want, 1e-9) {
                         fails.push(e);
                     }
                 }

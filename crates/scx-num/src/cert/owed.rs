@@ -67,4 +67,5 @@ owed_kinds! {
     SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants";
     MeetingOverlapSampled = 133, "meeting_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker";
     NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing";
+    ReachSampled = 136, "reach_sampled", "solidcore::offset::offset_executive::reach::local_extension_reach";
 }
