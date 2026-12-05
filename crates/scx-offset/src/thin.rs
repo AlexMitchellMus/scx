@@ -401,6 +401,11 @@ pub(crate) fn shell_without_pins(
         Ok(o) => o,
         Err(e) => return kept(e),
     };
+    // The kept source's cone apexes take the ball about them, as on the shell's direct route
+    // (the pin's extended offset caps every apex: `crate::apex`). The route is the shell's
+    // once its offset is made, so a cap refused is the shell's refusal, not a route missed.
+    let other = crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
+        .map_err(|e| crate::shell::wall(e, thickness))?;
     let work = base.report.work.saturating_add(other.report.work);
     match by_boolean(body, &other, opened, thickness.mm(), work, cx) {
         Ok(done) => Ok(Some(done)),

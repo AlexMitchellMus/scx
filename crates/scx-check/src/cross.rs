@@ -1343,7 +1343,9 @@ fn foot_near(
         }
         Err(CurveError::Exhausted(_)) => Err(Halt::Exhausted),
         Err(CurveError::Stopped) => Err(Halt::Cancelled),
-        Err(_) => Ok(None),
+        // A refused inversion is no answer to "is there a foot within `tol`": the pair stays
+        // open, as a refused gap does in `sd` (PF1227).
+        Err(_) => Err(Halt::Enclosure),
     }
 }
 
@@ -1853,7 +1855,8 @@ impl Pair<'_> {
                     why: Short::Stopped,
                     ..
                 }) => return Err(Halt::Cancelled),
-                Err(_) => {}
+                // A refused gap leaves the pair open, as in `sd` (PF1227).
+                Err(_) => return Err(Halt::Enclosure),
             }
         }
         Ok(best)
