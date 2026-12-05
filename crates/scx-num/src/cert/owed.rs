@@ -65,4 +65,5 @@ owed_kinds! {
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces";
     SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type";
     SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants";
+    MeetingOverlapSampled = 133, "meeting_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker";
 }

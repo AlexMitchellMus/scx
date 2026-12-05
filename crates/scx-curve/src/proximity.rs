@@ -372,9 +372,10 @@ fn conic_half_angle(curve: &Curve, a: f64, b: f64, axis: Vec3) -> Option<f64> {
     Some(widest)
 }
 
-/// The foot of `p` on `curve` over `interval`: its parameter, clamped to the interval, and
-/// its distance. This only chooses where to look and is never part of a proof. Returns
-/// `None` where the drop finds no foot.
+/// The foot of `p` on `curve` over `interval`: its parameter, and its distance. A foot
+/// outside the interval gives the interval's end nearer `p`: a closed curve's foot just
+/// before the interval may be read a turn on, past its far end. This only chooses where to
+/// look and is never part of a proof. Returns `None` where the drop finds no foot.
 pub(crate) fn foot_on(
     curve: &Curve,
     interval: &Extent1d,
@@ -388,8 +389,14 @@ pub(crate) fn foot_on(
             if !f.at.is_finite() {
                 return Ok(None);
             }
-            let t = interval.clamp_value(f.at);
-            Ok(Some((t, curve.point(t).distance(p))))
+            if interval.clamp_value(f.at) == f.at {
+                return Ok(Some((f.at, curve.point(f.at).distance(p))));
+            }
+            Ok([interval.min(), interval.max()]
+                .into_iter()
+                .filter(|t| t.is_finite())
+                .map(|t| (t, curve.point(t).distance(p)))
+                .min_by(|x, y| x.1.total_cmp(&y.1)))
         }
         Err(e @ (CurveError::Exhausted(_) | CurveError::Stopped)) => Err(e),
         Err(_) => Ok(None),
