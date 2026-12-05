@@ -1223,3 +1223,19 @@ pin's `mesh_seeds` spaces a curved face's seed rows across (v) by the field and 
 from the spec and lets the refinement rounds (up to 32 a face) meet a field that asks for much less. No caller of
 `scx_tess::SizeField` exists outside scx-tess's own tests, in scx or in the pin's users, so no case is slower today.
 Post-parity: PF565.
+
+Found on 2026-12-05 (blend-removal port slice 19). **A refused case that now builds, far slower than solidcore.** The
+op alone (the replay case with it, less without it), user instructions, one core, solidcore at the current pin. The
+ring round on the B-spline extrusion (`wr605_ring_fillet_fixtures.rs` `nurb_fillet`, face 18) was refused
+`PatchIntersectsFace` by the plan's box gate; with the ring's reach in pieces it builds and matches the pin. Follow-up:
+row owed.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `wr605_ring_fillet_fixtures.rs::nurb_fillet_ring_fillet_removal_takes_material_away` | 0.067G | 2.206G | 33 | owed |
+
+- Where the time goes: the build's certification of the extended B-spline geometry. `scx_surface::gap::compose`
+  (`Node::judge`, `blossom`, `Scaled::times`), interval products, `Bernstein::mul_within`,
+  `scx_nurbs_surface::enclose::piece_in` and `nurbs_invert::Piece::new` lead the profile. The reach pieces themselves
+  are a small share (one patch box and four feet per patch). Before the change the refusal cost 0.194G.
+- Tried: nothing beyond the measurement.
