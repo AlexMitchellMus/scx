@@ -77,6 +77,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::certificate::{Proof, arc_sweep, on_circle};
 
+use crate::Segment;
 use crate::control_spline::{
     ControlError, check_control, fit_splines, linear_image, split_to_limit, uniform_spline,
 };
@@ -1180,6 +1181,83 @@ pub fn read_in_plane(
             Some(vec![SketchPiece::Spline(s)])
         }
     }
+}
+
+/// A NURBS edge curve over `extent` read in `frame`'s plane as the one [`Segment`] it is,
+/// from `ends[0]` (the image of its point at `extent`'s start) to `ends[1]`: the pin's
+/// `prism::read::read_pieces` for one edge of a planar face, with `line_span`, `circle_span`
+/// and `arc`, and `free_form` for a single polynomial span. Each reading is proved, never
+/// fitted:
+///
+/// - the curve lies in a plane parallel to `frame` within `zone` ([`has_parallel_projection`]),
+///   and its ends lie within `zone` of `ends`;
+/// - a line: its image's control points all within `zone` of the chord and running along it
+///   one way ([`Curve::line_within`], the curve lies in their hull), the chord longer than
+///   `zone`;
+/// - else, for a rational curve only, a circular arc: the circle through three of its points
+///   proposed, the image proved within `zone` of it ([`on_circle`]) and its sweep proved
+///   ([`arc_sweep`]), as [`read_in_plane`]'s arcs; a whole turn is the [`Segment::circle`];
+/// - else one polynomial span of degree at most 3 is the cubic it is (a lower degree raised
+///   exactly), its end points `ends`.
+///
+/// `None` for anything else: several free-form spans, a degree past 3, a rational curve that
+/// is no circle (scx's [`Segment`] carries no conic or spline), a `zone` not finite and
+/// positive, or a form not finite. The pin's reading tolerance scales with the body; here it
+/// is the caller's `zone`, which also bounds the bend (the pin's `bend_tol`), so a rational
+/// span within `zone` of its chord is that line, as the pin's `arc_before_line` reads it.
+#[must_use]
+pub fn edge_segment(
+    curve: &Curve,
+    extent: Extent1d,
+    frame: &Frame,
+    ends: [Point2; 2],
+    zone: f64,
+) -> Option<Segment> {
+    use core::f64::consts::TAU;
+    // `has_parallel_projection` refuses a zone that is not finite and positive
+    if !has_parallel_projection(curve, extent, frame, zone) {
+        return None;
+    }
+    let (lo, hi) = (extent.min(), extent.max());
+    let (a, b) = (
+        local2(frame, curve.point(lo)),
+        local2(frame, curve.point(hi)),
+    );
+    let [s, e] = ends;
+    if !(a.distance(s) <= zone && b.distance(e) <= zone) {
+        return None;
+    }
+    let l = local_form(curve, extent, frame)?;
+    let flat = flattened(&l)?;
+    let image = Curve::Nurbs(std::sync::Arc::new(flat.clone()));
+    if s.distance(e) > zone && image.line_within(flat.domain(), zone).is_some() {
+        return Some(Segment::line(s, e));
+    }
+    if is_rational(&l) {
+        let at = |f: f64| local2(frame, curve.point(lo + (hi - lo) * f));
+        if let Some((centre, radius)) = through(a, at(5.0 / 16.0), at(11.0 / 16.0))
+            && let Some(Seg2::Arc { sweep, .. }) = support_arc(&flat, centre, radius, (a, b), zone)
+        {
+            let sense = if sweep > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            return Some(if sweep.abs() == TAU {
+                Segment::circle(centre, radius, sense)
+            } else {
+                Segment::arc(centre, s, e, sense)
+            });
+        }
+        return None;
+    }
+    let one_span = flat.knot_vector().breakpoints().count() == 2;
+    if !one_span || flat.degree() > 3 {
+        return None;
+    }
+    let cubic = flat.elevate(3 - flat.degree()).ok()?;
+    let p = |i: usize| cubic.points().get(i).map(|q| Point2::new(q[0], q[1]));
+    Some(Segment::cubic(s, p(1)?, p(2)?, e))
 }
 
 /// Whether `curve` over `extent` lies in a plane parallel to `target` within `tol`: every
