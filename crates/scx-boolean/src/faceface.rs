@@ -3465,7 +3465,9 @@ fn stretch(
 }
 
 /// The stretches beside a small-angle crossing (`PF1074`): where a merged point `near` lists
-/// is an edge of one face of `of` crossing the other face, and the edge stays within the
+/// is an edge of one face of `of` crossing the other face at under about 7 degrees (the
+/// sine of the angle at most `2 / OBLIQUE`, the angle an oblique cut reads), and the edge
+/// stays within the
 /// coincidence of that face's surface from the crossing to the next point on the edge, either
 /// way, the window between the two lies on the face as a span does.
 ///
@@ -3496,18 +3498,20 @@ fn crossing_runs(
         let Some(q) = merged(points, i) else {
             continue;
         };
-        for (k, mine) in of.iter().enumerate() {
-            let other = of[1 - k];
+        let [oa, ob] = *of;
+        for (mine, other) in [(oa, ob), (ob, oa)] {
             let side = mine.side;
-            let crosses =
+            let crossing =
                 q.on.get(usize::from(other.side == Side::B))
-                    .is_some_and(|on| {
-                        on.iter()
-                            .any(|o| matches!(*o, On::Face { face, .. } if face == other.face.id()))
+                    .into_iter()
+                    .flatten()
+                    .find_map(|o| match *o {
+                        On::Face { face, uv } if face == other.face.id() => Some(uv),
+                        _ => None,
                     });
-            if !crosses {
+            let Some(uv) = crossing else {
                 continue;
-            }
+            };
             let edges = q.on.get(usize::from(side == Side::B)).into_iter().flatten();
             for &on in edges {
                 let On::Edge { edge: e, t: tq } = on else {
@@ -3532,6 +3536,18 @@ fn crossing_runs(
                 let Some(at) = cuts.iter().position(|&(_, j)| j == i) else {
                     continue;
                 };
+                // A small angle only, as an oblique cut reads one ([`OBLIQUE`]: about 7
+                // degrees); at a steeper crossing a window within reach is a speck by the
+                // crossing, which the touch rules read.
+                let (Some(dir), Some(normal)) = (
+                    curve.tangent_dir(tq, Approach::Above),
+                    other.face.surface().normal(uv, [Approach::Above; 2]),
+                ) else {
+                    continue;
+                };
+                if dir.as_vec().dot(normal.as_vec()).abs() * OBLIQUE > 2.0 {
+                    continue;
+                }
                 let before = at.checked_sub(1).and_then(|b| cuts.get(b));
                 for &(tn, j) in before.into_iter().chain(cuts.get(at + 1)) {
                     let Some(n) = merged(points, j) else {
