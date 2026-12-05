@@ -26,10 +26,11 @@ use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Origin};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -419,7 +420,7 @@ fn an_ell_prism_rounded_by_one_then_two_is_rounded_by_three() {
 /// (2, 1), (1, 0) (radius, height), a convex section. Its hole is two cones meeting at an
 /// inner ridge, a circle of radius 1 at height 0, whose tube folds past an outset of 1.
 fn washer() -> Brep {
-    revolved(&[[2.0, -1.0], [4.0, -1.0], [4.0, 1.0], [2.0, 1.0], [1.0, 0.0]])
+    revolved(&WASHER)
 }
 
 /// The solid revolved a whole turn about the frame's y axis from the section `pts`
@@ -442,29 +443,82 @@ fn revolved(pts: &[[f64; 2]]) -> Brep {
     .body
 }
 
+/// The washer's section, (radius, height), anticlockwise and convex.
+const WASHER: [[f64; 2]; 5] = [[2.0, -1.0], [4.0, -1.0], [4.0, 1.0], [2.0, 1.0], [1.0, 0.0]];
+
+/// The exact volume of the washer outset whole by `d`, for `d` below `sqrt(2)`. The points
+/// within `d` of a solid of revolution are, in each half-plane through the axis, the points
+/// within `d` of the section or of its mirror across the axis. The section is convex, so its
+/// 2-D dilation is the section, a `len x d` rectangle out of each edge and a sector of
+/// radius `d` at each vertex between its edges' normals. Below `sqrt(2)` only the ridge's
+/// sector (centre (1, 0), normals at 135 and 225 degrees) crosses the axis, and the mirror
+/// of the part across lies inside that sector, so the solid is the dilation clipped at the
+/// axis. Pappus: 2 pi times its moment about the axis, the crossing segment's moment
+/// `d^2 acos(1 / d) - s - 2 s^3 / 3` (`s = sqrt(d^2 - 1)`, negative) taken back out.
+fn washer_outset(d: f64) -> f64 {
+    let n = WASHER.len();
+    let p = |i: usize| WASHER[i % n];
+    let normal = |a: [f64; 2], b: [f64; 2]| {
+        let l = fmath::hypot(b[0] - a[0], b[1] - a[1]);
+        ([(b[1] - a[1]) / l, (a[0] - b[0]) / l], l)
+    };
+    let mut m = 0.0;
+    for i in 0..n {
+        let (a, b, c) = (p(i), p(i + 1), p(i + 2));
+        // The section's own moment, by triangles from the origin.
+        m += (a[0] + b[0]) * (a[0] * b[1] - b[0] * a[1]) / 6.0;
+        // The edge's rectangle, its centroid half `d` out along the normal.
+        let (u, l) = normal(a, b);
+        m += l * d * (0.5 * (a[0] + b[0]) + 0.5 * d * u[0]);
+        // The sector at `b`, from this edge's normal to the next's.
+        let (v, _) = normal(b, c);
+        let (t0, t1) = (fmath::atan2(u[1], u[0]), fmath::atan2(v[1], v[0]));
+        let turn = (t1 - t0).rem_euclid(2.0 * PI);
+        m += 0.5 * d * d * b[0] * turn + d * d * d / 3.0 * (fmath::sin(t0 + turn) - fmath::sin(t0));
+    }
+    if d > 1.0 {
+        let s = (d * d - 1.0).sqrt();
+        m -= d * d * fmath::acos(1.0 / d) - s - 2.0 * s * s * s / 3.0;
+    }
+    2.0 * PI * m
+}
+
 /// The washer outset whole past its ridge's radius is the solid within the distance of it,
 /// the hole closed about the ridge, where the pin refuses the ridge's tube (#13685's
-/// `TubeFolds`). Truth: the section is convex, so the 2-D dilation is the section, a
-/// rectangle out of each edge and a sector at each vertex; clipped at the axis (the ridge's
-/// sector crosses it past 1) and swept by Pappus, the volume is 2 pi times the moment of the
-/// clipped dilation about the axis (the sectors' clipped parts integrated in angle,
-/// Simpson's rule at 2e5 steps). Short of the ridge, at 0.75, likewise.
+/// `TubeFolds`); short of the ridge, at 0.75, likewise. Held to the exact volume
+/// (`washer_outset`).
 #[test]
 fn a_washer_outset_past_its_ridges_radius_closes_its_hole() {
     let w = washer();
     let faces: Vec<FaceId> = w.faces().map(scx_brep::Face::id).collect();
-    for (d, want) in [
-        (0.75, 230.645_040_643_397_44),
-        (1.1, 319.121_084_295_660_24),
-        (1.25, 361.250_344_221_307_5),
-        (1.3, 375.885_141_205_570_96),
-    ] {
+    for d in [0.75, 1.1, 1.25, 1.3] {
         // Volume and class only: the section route's body does not yet write
         // (`scx_record::encode` has no record for one of its surfaces), so the second
         // run's bytes are not compared.
         let done = round(&w, &all(&faces, d)).unwrap();
-        close(vol(&done.body), want);
+        close(vol(&done.body), washer_outset(d));
         assert_eq!(class(&done.body), Class::Solid);
+    }
+}
+
+/// At the ridge's radius, within a part in 1e12 either side, the hole closes to a point:
+/// the outset is the solid within the distance, its two sides touching at one vertex on
+/// the axis (the check's `VertexNotManifold`, two pieces, a solid still). The true shape,
+/// held for review rather than a refusal.
+#[test]
+fn at_the_ridges_radius_the_washer_outset_touches_itself_on_the_axis() {
+    let w = washer();
+    let faces: Vec<FaceId> = w.faces().map(scx_brep::Face::id).collect();
+    for d in [1.0 - 1e-12, 1.0 + 1e-12] {
+        let done = round(&w, &all(&faces, d)).unwrap();
+        let f = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Import).unwrap());
+        assert_eq!(f.class, Class::Solid, "outset by {d}");
+        let [Finding::VertexNotManifold { vertex, pieces: 2 }] = f.list[..] else {
+            panic!("outset by {d}: {:?}", f.list);
+        };
+        let at = done.body.vertex(vertex).unwrap().point();
+        assert!(at.distance(Point3::ORIGIN) < 1e-9, "outset by {d}: {at:?}");
+        close(vol(&done.body), washer_outset(d));
     }
 }
 

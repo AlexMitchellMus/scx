@@ -91,6 +91,7 @@ use scx_surface::{
 use crate::leave::{self, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
 
+pub(crate) mod past_end;
 pub(crate) mod still;
 
 use still::Turned;
@@ -470,14 +471,36 @@ pub(crate) fn run(
         Some(_) => None,
         None => still::turned(ask, &side, budget, stop)?,
     };
+    let margin = ask.body.edge(ask.edge).map_or(0.0, |e| {
+        crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, e)
+    });
     if shape.is_none()
         && still.is_none()
         && let Some((face, fits)) = still::open_zone(ask, budget, stop)?
     {
+        // just below the face's radius the ball rolls, but its round may still have no
+        // section between the edge's ends: then the size named is the one at which it first
+        // has one (#14846)
+        let past = past_end::past_an_end(ask, Some(fits + margin), budget, stop)?
+            .filter(|p| p.radius < fits + margin);
+        let fits = match past {
+            Some(p) => past_end::fit(ask, p.radius, margin, budget, stop)?.unwrap_or(fits),
+            None => fits,
+        };
         return Err(TraceError::OffsetCollapses {
             edge: ask.edge,
             face,
             fits,
+        });
+    }
+    // after the collapsed offsets, a ball every one of whose positions on the faces lies
+    // past an end: refused before the march, naming the size whose round has a section
+    // between the ends less the fit margin (the pin's `refuse_balls_past_an_end`, #14846)
+    if let Some(past) = past_end::past_an_end(ask, None, budget, stop)? {
+        return Err(TraceError::RollsPastEnd {
+            edge: ask.edge,
+            at: past.at,
+            fits: past_end::fit(ask, past.radius, margin, budget, stop)?,
         });
     }
     let mut centre = None;
