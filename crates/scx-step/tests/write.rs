@@ -104,13 +104,6 @@ fn read_back(text: &str) -> (Exchange, Import) {
 /// volume and area within the mass integrals' own estimates, and the context's uncertainty
 /// the document's resolution. Returns the file and the built body.
 fn round_trip(body: &Brep, name: &str) -> (Exchange, Brep) {
-    round_trip_pinched(body, name, 0)
-}
-
-/// [`round_trip`] for a body with an edge of four uses: the file has the line as two edges
-/// on the same vertices, so the read-back's only findings are `pinched` vertices where
-/// the wedges of material meet (the same shape the pin's record has).
-fn round_trip_pinched(body: &Brep, name: &str, pinched: usize) -> (Exchange, Brep) {
     let w = written(body, name);
     let (ex, imp) = read_back(&w.text);
     assert_eq!(ex, w.exchange, "parse(write(x)) == x");
@@ -127,15 +120,16 @@ fn round_trip_pinched(body: &Brep, name: &str, pinched: usize) -> (Exchange, Bre
         turned.is_empty(),
         "the reader had to turn or recognise: {turned:?}"
     );
+    // The findings the body itself has: none, and the radial orders the check leaves
+    // undecided (faces tangent along an edge of four uses).
+    let own = run(|cx| scx_check::check(body, cx, scx_check::Scope::Import)).unwrap();
+    assert!(own.list.is_empty(), "{own:?}");
+    let undecided = |f: &scx_check::Findings| -> Vec<_> {
+        f.undecided.iter().map(core::mem::discriminant).collect()
+    };
     assert!(
-        built.findings.undecided.is_empty()
-            && built.findings.list.len() == pinched
-            && built
-                .findings
-                .list
-                .iter()
-                .all(|f| matches!(f, scx_check::Finding::VertexNotManifold { pieces: 2, .. })),
-        "{:?}",
+        built.findings.list.is_empty() && undecided(&built.findings) == undecided(&own),
+        "{:?} against the body's own {own:?}",
         built.findings
     );
     assert!(
@@ -1024,9 +1018,10 @@ fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
     // form, and the body's own faces.
     let body = block_less_cylinder([31.0, 29.0, 10.0], [5.0, 14.5, -1.0], 5.0, 12.0);
     four_uses_written(&body, "tangent");
-    let (_, built) = round_trip_pinched(&body, "tangent", 2);
+    // The reader joins the two into the edge of four uses (PF1070).
+    let (_, built) = round_trip(&body, "tangent");
     assert_eq!(built.faces().len(), body.faces().len());
-    assert_eq!(built.edges().count(), body.edges().count() + 1);
+    assert_eq!(built.edges().count(), body.edges().count());
     close(
         measure(&built).0,
         31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0,
@@ -1042,7 +1037,9 @@ fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
     // other use; each is an `EDGE_CURVE` of two uses.
     let body = block_less_cylinder([30.0, 20.0, 10.0], [10.0, 15.0, 2.0], 5.0, 9.0);
     four_uses_written(&body, "blind");
-    let (_, built) = round_trip_pinched(&body, "blind", 1);
+    // The reader joins the two into the edge of four uses (PF1070).
+    let (_, built) = round_trip(&body, "blind");
     assert_eq!(built.faces().len(), body.faces().len());
+    assert_eq!(built.edges().count(), body.edges().count());
     close(measure(&built).0, 6000.0 - PI * 25.0 * 8.0, 1e-7);
 }
