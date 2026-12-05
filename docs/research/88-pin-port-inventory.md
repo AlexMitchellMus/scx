@@ -26791,3 +26791,32 @@ No test removed.
 **Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
 
 **Solidcore bugs.** None.
+
+## local-make port slice 21 as built (2026-12-05): turned edges in the in-place sweep
+
+Slice 20 left a turned edge `SweepSolidUnsupported::TurnedEdge`. The pin's `non_manifold_rotational_sweep` turns a selected edge into a face (`RotationalSweepGeometry::edge_sweep_higher`), on the analytic surface for a line or a circular arc (its analytic revolutions, WR-448) and on a B-spline surface of revolution for any other curve.
+
+**Built.** `sweep_selected` turns a line or a circular arc that lies in a plane through the axis:
+- **The surface** (`turned_surface`), in that half-plane's radius and height: a line at one radius makes a cylinder, at one height a plane, otherwise a cone from its wider end; an arc whose centre is on the axis makes a sphere, one at its own radius from the axis a horn torus, one farther a ring torus.
+- **The face** is bounded by the edge, its end's arc, the edge turned back, and its start's arc. Its loop runs counter-clockwise about `t x w`: `t` is the edge's direction and `w` the motion's velocity at the edge's middle, checked against the surface's own normal there. Slid edges now take the same rule (it replaces the per-kind orientation of slice 20). A whole turn's moved copy is the edge itself, the face's seam, with each arc a whole circle. An end on the axis has no arc: a cone's or a sphere's pole is a collapsed edge, and a plane passes through it.
+- **Each vertex sweeps once** (the pin's topology sweep collects vertices uniquely). Two selected edges meeting at a vertex share its path, and their fins on it are ordered by angle. A selected vertex of a selected edge adds no wire. A selected face's own edges and vertices sweep with the face, in its solid, and are not swept again.
+- **Refused:** `SweepSolidRefusal::MeetsAxis`, an edge the axis meets past its ends, or one along the axis (the pin's `check_curve_sweep`, `RotOnCurve`). For a line this is an end on the far side of the axis. For an arc it is the circle's nearest point to the axis lying inside the arc within the resolution.
+- **Not built** (`TurnedEdge`): any other curve, a line or arc off every plane through the axis, and an arc that would sweep a spindle torus.
+
+**Mapping.** `rotational_sweep_geometry::RotationalSweepGeometry::vertex_sweep_higher -> scx_make::sweep_selected::arc` (whole). `RotationalSweepGeometry::edge_sweep_higher -> sweep_selected::turned_surface` with `attach_edge` (partial: the B-spline revolution). `create_rot_srf` (partial: analytic only, in place). `topology_sweep::engine::TopologySweep::sweep_selected -> scx_make::sweep_selected::sweep_selected` (partial: the pin's tagging and same-dimension sweeps). `api_brep::non_manifold_rotational_sweep` and `non_manifold_sweep_with` stay partial, with notes updated.
+
+**Tests.** `scx-make/tests/sweep_selected.rs` gains 9 tests (22 in all). Each checks the face, edge and vertex counts, the surface kind and the closed-form face area:
+- a box edge turned a quarter about a parallel axis 5 away: a cylinder strip of `25 pi`;
+- turned whole about one `5 sqrt 2` away: a tube `2 pi 5 sqrt 2 10`, seamed on the edge, no new vertex;
+- square to the axis from a point on it: a quarter disc `25 pi`, and turned whole, a slit disc `100 pi`;
+- at 45 degrees from a point on the axis: a cone sector `pi 5 sqrt 2 10 / 4`;
+- a cylinder's rim turned a quarter about a line in its plane 6 from its centre: a ring torus patch `12 pi^2` (Pappus);
+- two top edges slid together: 3 paths rather than 4, a selected corner adds no wire, and the area is `600 + 50 + 50`;
+- a face with one of its own edges: the face's 11 faces and 20 edges;
+- refusals: an edge along the axis, and one the axis crosses.
+
+`what_is_not_swept_yet_is_named` now turns an edge skew to the axis. Removed: none.
+
+**Cost.** Each selected vertex is looked up once in a list of the vertices already swept, so the cost is quadratic in the selection's vertex count, which is small. `order_fins` runs on the swept edge and on each path edge. Nothing else changes for earlier callers.
+
+**Sampled.** None. **Solidcore bugs.** None.
