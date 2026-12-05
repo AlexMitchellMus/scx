@@ -225,6 +225,35 @@ fn nurbs<const L: usize>(
             }
         }
     }
+    // Re-centred on the patch's own point at `(mu, mv)`: the quotient's enclosure grows with
+    // `|S - o|` times the weight's derivative, so about the first control point a far side of
+    // a short, steeply weighted span spreads its derivative a millionfold (the pin's #23718
+    // case). `S = o + A / W = (o + d) + (A - d W) / W` for any constant `d`.
+    let mut shift = [0.0; 3];
+    if let Some(cw) = c.get(3) {
+        let w00 = cw.first().and_then(|r| r.first()).map_or(0.0, |x| x.mid());
+        if w00.is_finite() && w00 != 0.0 {
+            for (k, sh) in shift.iter_mut().enumerate() {
+                let a00 = c
+                    .get(k)
+                    .and_then(|cc| cc.first())
+                    .and_then(|r| r.first())
+                    .map_or(0.0, |x| x.mid());
+                let d = a00 / w00;
+                if d.is_finite() {
+                    *sh = d;
+                }
+            }
+            let cw = cw.clone();
+            for (cc, &d) in c.iter_mut().zip(&shift) {
+                for (row, wrow) in cc.iter_mut().zip(&cw) {
+                    for (x, &w) in row.iter_mut().zip(wrow) {
+                        *x = *x - Ivl::from(d) * w;
+                    }
+                }
+            }
+        }
+    }
     let du = *u - Ser::lift(mu);
     let dv = *v - Ser::lift(mv);
     let mut pv = vec![Ser::lift(1.0)];
@@ -274,8 +303,9 @@ fn nurbs<const L: usize>(
     let mut k = 0;
     Ok(out.map(|s| {
         let oc = o.get(k).copied().unwrap_or(0.0);
+        let d = shift.get(k).copied().unwrap_or(0.0);
         k += 1;
-        s * r + Ser::lift(oc)
+        s * r + Ser::lift(oc) + Ser::lift(d)
     }))
 }
 

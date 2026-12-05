@@ -33728,3 +33728,22 @@ Sampled: none. Solidcore bugs: none.
 - **Cost.** A shell with no non-exact procedural face pays one scan of its faces per sign-memo miss (a match per face). A non-exact procedural face pays one first-partials enclosure of its net per miss.
 - Mapping: revolution_of and revolved: the build reaches the volume. Left: the radial-order normal enclosure on a procedural revolution.
 - Sampled: none. Solidcore bugs: none.
+
+## PF73 #23718 as built (12-05): a rational patch is taken about its own middle
+
+- **The pin's change.** #23718 bounds a short side segment's length from the control points of the knot spans it meets only, so a long span beside a short one no longer enters the short one's bound (`side_speed_bound`).
+- **scx before.** scx bounds a join's length (`enclose.rs` `join_length`, now through `image_length` on the surface) from the surface's speeds, patch by patch, so the far span never entered. But `patch::nurbs` took a rational patch's quotient about the patch's first control point `o` (research 74 §89). The quotient's enclosure grows with `|S - o|` times the weight's derivative. On the pin test's far side (`v = 1`, a 1e-6 span weighted 1 to 2) that is `1 × 1e6`. The bound there was 0.274 where the true length is 4.6e-7.
+- **The fix** (`patch.rs` `nurbs`). After the power coefficients are built, the quotient is re-centred on the patch's own point at the box's middle: `S = o + A / W = (o + d) + (A - d W) / W`, with `d = mid(a00) / mid(w00)`.
+  - `d` is any constant, so the proof is unchanged: the identity holds for every `d`, and each coefficient `A - d W` and the final `+ o + d` are taken in interval arithmetic.
+  - The weight's clip to the span's least and greatest weights is untouched.
+- **Widths** (`image_length` over `u` in [0.25e-6, 0.75e-6]; exact 5e-7 polynomial, 4.571e-7 weighted):
+
+| case | side | before | after |
+|---|---|---|---|
+| weights 1, 1 | v = 0 | 5.0000e-7 | 5.0000e-7 |
+| weights 1, 1 | v = 1 | 5.0000e-7 | 5.0000e-7 |
+| weights 2, 0.001 | v = 0 | 7.184e-7 | 6.400e-7 |
+| weights 2, 0.001 | v = 1 | 0.27429 | 6.400e-7 |
+
+- **Tests.** New `enclose::tests::a_short_sides_length_reads_only_its_own_span`, the pin's `short_side_length_uses_only_active_control_points`. Both weightings, both sides: the bound holds the true length and is at most 3e-6. A join crossing into the long span holds its true length. The pin's out-of-domain case (`None`) has no counterpart: `image_length` has no side path of its own to decline. Removed: none.
+- Sampled: none. Solidcore bugs: none.
