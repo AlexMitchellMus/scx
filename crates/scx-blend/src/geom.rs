@@ -2288,6 +2288,22 @@ impl Ctx<'_> {
             return Ok((pc, true, Some(self.run.bound())));
         }
         let reach = self.run.bound() + self.tol;
+        // across a span break of the round's iso (row PF1021): the run's own pcurve, traced
+        // from the ball's sections ([`crate::closed`]), with its gap certified as a projection's
+        if self.run.closed().is_some_and(|c| c.pole.is_some())
+            && matches!(s.surface(), Surface::Nurbs(_))
+            && let Ok((pc, gap)) = within(
+                s.surface(),
+                s.rail(),
+                curve,
+                over,
+                [self.tol, reach],
+                budget,
+                self.stop,
+            )
+        {
+            return Ok((pc.clone(), false, Some(gap)));
+        }
         let ask = Projected {
             res: self.res,
             tol: self.tol,

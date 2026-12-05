@@ -17,6 +17,8 @@
 //! | `Body::edge_points` | [`edge_points`] |
 //! | `Body::face_normal_at_point`, `face_normal_in_body` | [`face_normal_at`] |
 //! | `distance_across_surface` (the kernel's `line_meeting` one) | [`distance_across_surface`] |
+//! | `coaxial_overlap` (the kernel's `edge_turn` one: a thread's and a hole's engagement, #24278) | [`coaxial_overlap`]: a direction that is none is refused, not read as no overlap |
+//! | `cone_radius` (`edge_turn`) | not needed: `from_apex * k`, `k` the cone's [`Cone::slope`](scx_surface::Cone::slope) |
 //!
 //! The pin's boundary band is the body's zone tolerance and a face's own; here it is the
 //! body's coincidence and a face's ([`coincidence`]), as [`classify_point`] puts a point on
@@ -115,6 +117,71 @@ pub fn face_normal_at(
 ) -> Result<Option<Vec3>, BodyqError> {
     let p = finite_point(p)?;
     Ok(normal_on(body, face, p, budget, stop)?.map(|(n, _)| n))
+}
+
+/// A stretch of an axis: a point of it, its direction (any length), and the span along it
+/// from the point, in either order, in units of that direction made unit (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisSpan {
+    /// A point of the axis.
+    pub origin: Point3,
+    /// Its direction.
+    pub dir: Vec3,
+    /// The stretch, measured from `origin` along `dir` made unit.
+    pub span: (f64, f64),
+}
+
+/// How far two stretches of one line overlap (mm): the pin's `query::edge_turn::coaxial_overlap`
+/// (a screw's thread and a hole's along one axis, #24278). 0 when the axes are not one line
+/// (the sine of the angle between their directions above `turn_tol`, or either origin farther
+/// than `dist_tol` from the other's axis) or the stretches do not meet.
+///
+/// # Errors
+///
+/// [`BodyqRefusal::NoDirection`] for a direction that is zero or not finite (the pin reads it
+/// as no overlap); [`BodyqRefusal::NotFinite`] for an origin or span that is not finite;
+/// [`BodyqRefusal::Tolerance`] for a tolerance that is negative or not finite.
+pub fn coaxial_overlap(
+    a: &AxisSpan,
+    b: &AxisSpan,
+    dist_tol: f64,
+    turn_tol: f64,
+) -> Result<f64, BodyqError> {
+    let refused = |r: BodyqRefusal| Err(BodyqError::Refused(r));
+    if !(dist_tol.is_finite() && dist_tol >= 0.0 && turn_tol.is_finite() && turn_tol >= 0.0) {
+        return refused(BodyqRefusal::Tolerance);
+    }
+    let finite = |s: &AxisSpan| {
+        [s.origin.x, s.origin.y, s.origin.z, s.span.0, s.span.1]
+            .iter()
+            .all(|x| x.is_finite())
+    };
+    if !(finite(a) && finite(b)) {
+        return refused(BodyqRefusal::NotFinite);
+    }
+    let (Some(ad), Some(bd)) = (a.dir.normalized(), b.dir.normalized()) else {
+        return refused(BodyqRefusal::NoDirection);
+    };
+    let (ad, bd) = (ad.as_vec(), bd.as_vec());
+    if ad.cross(bd).length() > turn_tol {
+        return Ok(0.0);
+    }
+    // How far `p` lies from the axis through `o` along the unit `d`.
+    let off = |o: Point3, d: Vec3, p: Point3| (p - o).cross(d).length();
+    if off(a.origin, ad, b.origin) > dist_tol || off(b.origin, bd, a.origin) > dist_tol {
+        return Ok(0.0);
+    }
+    // `b`'s ends on `a`'s axis.
+    let on_a = |t: f64| (b.origin + bd * t - a.origin).dot(ad);
+    let (b0, b1) = (on_a(b.span.0), on_a(b.span.1));
+    let lo = a.span.0.min(a.span.1).max(b0.min(b1));
+    let hi = a.span.0.max(a.span.1).min(b0.max(b1));
+    let overlap = hi - lo;
+    Ok(if overlap.is_finite() && overlap > 0.0 {
+        overlap
+    } else {
+        0.0
+    })
 }
 
 /// Below this squared length (mm squared) `point` is on the surface in

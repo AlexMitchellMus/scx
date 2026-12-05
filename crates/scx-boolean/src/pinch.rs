@@ -71,7 +71,7 @@ const fn non_manifold(at: Entity) -> BooleanError {
 /// Lists the fins of `edge` (three or more) counter-clockwise about its direction. An odd
 /// count is a defect unless `free` (a lamina or a sheet may end at the edge); `zone` is the
 /// body's resolution, how far a lift may stand from the edge where none is recorded.
-pub(crate) fn order_fins(
+pub fn order_fins(
     draft: &mut Draft,
     edge: EdgeId,
     free: bool,
