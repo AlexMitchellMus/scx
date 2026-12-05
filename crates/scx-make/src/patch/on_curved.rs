@@ -32,8 +32,37 @@ use super::{H, Neighbour, PatchError, defect};
 /// degree `3 d + 2`, at most a NURBS curve's ([`scx_nurbs::MAX_DEGREE`]).
 pub(super) const MAX_SIDE_DEGREE: usize = (scx_nurbs::MAX_DEGREE - 2) / 3;
 
+/// A Bernstein operation's refusal, which these forms never reach: the operations refuse only
+/// a degree past [`scx_algo::bernstein::MAX_DEGREE`] (128) or coefficients that do not fit
+/// their degree. A side here is of degree `d` at most [`MAX_SIDE_DEGREE`] (checked in
+/// [`components`] before any operation), so the highest degree made is the field's `3 d + 2`,
+/// at most 29; every polynomial is built from `d + 1` control points or 4 cubic coefficients,
+/// and every sum and elevation is to a degree at least each term's own.
 fn bern(_: scx_num::NumError) -> PatchError {
     defect("a Bernstein operation")
+}
+
+/// Whether the side, homogeneous `side`, is shown to keep off the apex and the other nappe of
+/// the cone `nb`: the cone's radius at each point, times the weight, is
+/// `radius w + slope (X - w O) . a`, linear in the control points, so where it is positive at
+/// every control point it is positive along the whole side (the convex hull). `true` for
+/// every other neighbour: a sphere's normal vanishes only at its centre, which a side on a
+/// sphere of any radius never reaches, and the other kinds' normals are given.
+pub(super) fn off_apex(side: &NurbsCurve<4>, nb: &Neighbour) -> bool {
+    let Neighbour::Cone {
+        origin,
+        axis,
+        radius,
+        slope,
+    } = *nb
+    else {
+        return true;
+    };
+    side.points().iter().all(|&[x, y, z, w]| {
+        let h =
+            (x - w * origin.x) * axis.x + (y - w * origin.y) * axis.y + (z - w * origin.z) * axis.z;
+        radius * w + slope * h > 0.0
+    })
 }
 
 /// The neighbour's normal at the homogeneous point `h`, times its weight (or its weight

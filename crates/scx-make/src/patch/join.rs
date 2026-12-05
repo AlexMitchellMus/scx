@@ -268,6 +268,9 @@ fn normals_at(
             let t = if edge == Edge::Bottom { su } else { sv };
             axis.cross(Vec3::from_array(t))
         }
+        // `surface_normal` is `Some` for every cone and sphere, so this defect is never
+        // reached; the normal is not zero on the side either, which is held off a cone's apex
+        // (`PatchUnsupported::ConeApex`) and lies on a sphere away from its centre
         Neighbour::Cone { .. } | Neighbour::Sphere { .. } => neighbour
             .surface_normal(Point3::from_array(p))
             .ok_or(super::defect("a curved neighbour's normal"))?,

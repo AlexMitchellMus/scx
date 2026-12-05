@@ -219,6 +219,23 @@ fn joined(
         let changes = cut.changes.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, Report::empty(work)));
     }
+    // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
+    // rest offset; the offset must keep inside the lens's moved plane (the pin's
+    // `empty_lens`, `crate::lens`).
+    if join == Join::Extend
+        && let Some(lens) = crate::lens::empty(body, asks, cx)?
+    {
+        let rest: Vec<(FaceId, Length)> = asks
+            .iter()
+            .copied()
+            .filter(|&(f, _)| lens.cut.body.face(f).is_some())
+            .collect();
+        let done = joined(&lens.cut.body, &rest, join, cx)?;
+        lens.inside(&done.body)?;
+        let work = lens.cut.report.work.saturating_add(done.report.work);
+        let changes = lens.cut.changes.then(done.changes, &done.body, |o| o);
+        return Ok(Done::new(done.body, changes, Report::empty(work)));
+    }
     match join {
         // A feature standing on a moved plane over a round on it comes off, the plane moves
         // with its round following, and the feature goes back on, its underside moved with

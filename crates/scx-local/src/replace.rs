@@ -110,6 +110,7 @@ mod flip;
 mod nodes;
 mod reach;
 mod split;
+mod step;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
@@ -624,6 +625,7 @@ fn replace_core(
         split::build(&mut draft, s)?;
     }
     flip::build(&mut draft, &plan.reshape)?;
+    capping.extend(step::build(&mut draft, &plan.steps)?);
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
@@ -1051,6 +1053,8 @@ struct Plan {
     splits: Vec<split::Split>,
     /// The edges squeezed out or flipped ([`flip`]).
     reshape: flip::Reshape,
+    /// The step walls ([`step`]).
+    steps: Vec<step::Step>,
 }
 
 /// How a moved vertex is placed.
@@ -1266,8 +1270,15 @@ impl Work<'_, '_> {
         }
         // How each moved vertex is placed: by the map, at a pole or seam crossing of its one
         // face, or by a curve meeting a surface.
+        // Edges between faces of one plane moved apart along it: a wall each ([`step`]),
+        // whose ends the step places.
+        let steps = self.steps(&changed)?;
+        let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
         let mut placing: BTreeMap<VertexId, Placing> = BTreeMap::new();
         for &v in &moved {
+            if fixed.contains(&v) {
+                continue;
+            }
             let how = if self.carries_vertex(v)? {
                 Placing::Carried
             } else if let Some(g) = self.lone_face(v)? {
@@ -1313,6 +1324,9 @@ impl Work<'_, '_> {
             {
                 curves.insert(e, NewCurve::Given(c.clone()));
             }
+        }
+        for s in &steps {
+            curves.insert(s.edge, NewCurve::Given(s.line()?));
         }
         let needs_box = changed
             .iter()
@@ -1396,9 +1410,12 @@ impl Work<'_, '_> {
             vertices.insert(v, p);
         }
         // Edges between planes whose new ends meet or cross (the pin's #1126, [`flip`]).
-        // A vertex a split places is decided there: no edge it ends is squeezed or flipped.
-        let fixed: BTreeSet<VertexId> = splits.iter().map(|s| s.v).collect();
-        let reshape = self.reshape(&changed, &mut vertices, &fixed)?;
+        vertices.extend(steps.iter().flat_map(step::Step::places));
+        // A vertex a split or a step places is decided there: no edge it ends is squeezed
+        // or flipped.
+        let mut decided = fixed.clone();
+        decided.extend(splits.iter().map(|s| s.v));
+        let reshape = self.reshape(&changed, &mut vertices, &decided)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
@@ -1417,7 +1434,10 @@ impl Work<'_, '_> {
             // An edge that now ends at a split's new vertex is met there.
             let moved_end: Vec<&split::Split> =
                 splits.iter().filter(|s| s.far.contains(&e)).collect();
-            let new = if moved_end.is_empty() && now == old {
+            // A step's second face's edge at an end ends at the new vertex there.
+            let lowered: Vec<(VertexId, Point3)> =
+                steps.iter().flat_map(|s| s.lowered(e)).collect();
+            let new = if moved_end.is_empty() && lowered.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
                 // An edge rewired to another vertex is met at that vertex's place.
@@ -1425,6 +1445,7 @@ impl Work<'_, '_> {
                 for s in moved_end {
                     at.insert(s.v, s.b);
                 }
+                at.extend(lowered);
                 for (o, n) in old.iter().zip(now) {
                     if *o != n
                         && let Some(&p) = vertices.get(&n)
@@ -1447,6 +1468,7 @@ impl Work<'_, '_> {
             dropped,
             splits,
             reshape,
+            steps,
         })
     }
 

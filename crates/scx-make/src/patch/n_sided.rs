@@ -21,7 +21,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::curvature::{inner_jump, outer_jump};
 use super::hermite::{Hermite, add, bezier, end_derivatives, hermite, hermite_net, scale, sub};
 use super::join::{Edge, facing_against, outer_tangency, tangency};
-use super::on_curved::{tangent_field, twist_on};
+use super::on_curved::{off_apex, tangent_field, twist_on};
 use super::{
     CurvatureJump, CurvedFaces, H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, Neighbour,
     OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces,
@@ -322,6 +322,14 @@ fn build(
     }
     let zone = doc.resolution().zone().mm();
     let work = looped(sides, zone)?;
+    // a cone has no normal at its apex: a side beside one is held off it
+    if let Some(nbs) = neighbours {
+        for (j, (side, nb)) in work.iter().zip(nbs).enumerate() {
+            if !off_apex(&side.work, nb) {
+                return Err(PatchError::Unsupported(PatchUnsupported::ConeApex(j)));
+            }
+        }
+    }
     // The halves, A from the side's start to its middle and B from the middle on, sharing
     // the middle's homogeneous point.
     let mut halves = Vec::with_capacity(n);

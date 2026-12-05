@@ -102,6 +102,7 @@ use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
 use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
+use crate::keep_features::KeepError;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
@@ -176,6 +177,25 @@ impl MadeFill {
     pub fn sides(&self) -> &[SpanBound] {
         &self.sides
     }
+
+    /// The fill carried across an edit `c` that made `out`: each face gone, the pieces cut
+    /// from it.
+    pub(crate) fn carried(&mut self, c: &Changes, out: &Brep) {
+        let mut faces = Vec::with_capacity(self.faces.len());
+        for &f in &self.faces {
+            if out.face(f).is_some() {
+                faces.push(f);
+            }
+            faces.extend(
+                c.faces
+                    .created
+                    .iter()
+                    .filter(|(_, os)| os.contains(Origin::Face(f)))
+                    .map(|(p, _)| *p),
+            );
+        }
+        self.faces = faces;
+    }
 }
 
 /// One face the blend made: the record that names it, in place of a face log.
@@ -247,6 +267,15 @@ pub enum InsertError {
         chain: usize,
         /// Why.
         cause: CreaseError,
+    },
+    /// Keeping a feature that stands in a round's band (row `PT202`, the pin's
+    /// `keep_features_in_bands`) did not finish: its faces were not deleted, its column was not
+    /// made, a Boolean did not finish, or its column reaches another round.
+    Kept {
+        /// The face the feature stands on.
+        face: FaceId,
+        /// Why.
+        cause: KeepError,
     },
     /// Putting the NURBS faces proved planes at a corner (row `BL60`) or at an edge's end (row
     /// `PF835`) on their planes was stopped or failed. A replacement the local operation
@@ -561,6 +590,7 @@ impl InsertError {
             Self::Geom { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
+            Self::Kept { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
@@ -584,6 +614,7 @@ impl InsertError {
             Self::Overflow(_) => "blend_overflow",
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
+            Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -754,6 +785,12 @@ impl fmt::Display for InsertError {
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
             }
+            Self::Kept { cause, .. } => {
+                write!(
+                    f,
+                    "a feature in a round's band is not kept: {cause} (row PT202)"
+                )
+            }
             Self::Flatten { cause, .. } => write!(
                 f,
                 "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
@@ -917,6 +954,11 @@ pub fn blend_with(
         crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
     {
         return Err(refused);
+    }
+    // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
+    // `keep_features_in_bands`): the blend of the body without it, then the Booleans
+    if let Some(kept) = crate::keep_features::ahead(body, asks, cx)? {
+        return crate::keep_features::blend_kept(body, asks, &kept, opts, cx);
     }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
     let Some(clean) = crate::own_splits::out(body, asks, opts, cx) else {
