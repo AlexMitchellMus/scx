@@ -138,9 +138,9 @@ fn a_filled_corner_opened_leaves_a_sheet_with_its_hole() {
         panic!("{:?}", got.holes);
     };
     assert_eq!(hole.vertex, fill.vertex());
-    // two edges per side of the fill (three sections and three springs), each fill face
-    // running from one side's middle to the next's
-    assert_eq!(hole.edges.len(), 12);
+    // the graph fill's edges: one per section (its setback patch's) and two per spring (the
+    // setback patches' beside it)
+    assert_eq!(hole.edges.len(), 9);
     // the free edges are exactly the hole's, each now on its outside face alone
     let free: Vec<EdgeId> = out
         .edges()
@@ -159,7 +159,10 @@ fn a_filled_corner_opened_leaves_a_sheet_with_its_hole() {
             let [s, t] = out.edge(x.edge).unwrap().ends();
             if x.forward { [s, t] } else { [t, s] }
         };
-        assert_eq!(ends(i)[0], ends((i + 11) % 12)[1]);
+        assert_eq!(
+            ends(i)[0],
+            ends((i + hole.edges.len() - 1) % hole.edges.len())[1]
+        );
         assert!(face_left_of(&filled.done.body, hole, i), "{h:?}");
     }
 }

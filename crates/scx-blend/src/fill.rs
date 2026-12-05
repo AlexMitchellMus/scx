@@ -3,7 +3,15 @@
 //! corner leaves ([`setback_hole`]) filled by an n-sided patch made tangent to the rounds and
 //! faces it meets, with the certificate of that tangency along every side.
 //!
-//! **The fill.** The hole's `2n` curves go to scx-make's [`n_sided_tangent`] in their loop
+//! **Between planes: the graph fill.** At a corner of three or more circular rounds between
+//! planes, every spring a parabola, the fill is the pin's (`blend_setback/graph.rs`,
+//! [`crate::planar_fill::graph`]): `2n` patches, a graph over the corner's axis, G1 to the
+//! rounds, the faces and itself by construction, its heights the least bending energy that
+//! the sector rows allow, certified to bend one way. Where it is not certified at the rule's
+//! setbacks they grow to the least scale whose fill is (the pin's `make_setback_topology`
+//! with `certified_scale`): the pass's fill is grown, [`setback_fill`] itself is not.
+//!
+//! **The fill elsewhere.** The hole's `2n` curves go to scx-make's [`n_sided_tangent`] in their loop
 //! order, each section with its round's cylinder (the ball's centre on its axis, the axis the
 //! section plane's normal) as its neighbour and each spring with its face's plane. The spring
 //! is passed as the quadratic Bezier `P, X, Q` it is (its rail ends and the rails' crossing),
@@ -72,7 +80,7 @@ use scx_surface::certificate::SpanBound;
 
 use crate::corner::curved::certify::{CurvedFillWhy, certify};
 use crate::corner::curved::curved_setbacks;
-use crate::corner::{BlendOptions, ask_of, smooth_planar};
+use crate::corner::{BlendOptions, ask_of, room, smooth_planar};
 use crate::planar_fill::graph::graph_fill;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
@@ -80,8 +88,8 @@ use crate::planar_fill::{
 };
 use crate::runout::outward;
 use crate::setback::{
-    CurvedFace, HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole,
-    Spring, SpringForm, hole, scaled_options, search_scale, setback_hole,
+    CurvedFace, HoleError, HoleSection, Monotone, ScaleFound, ScaleGrid, ScaleSearch, SectionForm,
+    SetbackHole, Spring, SpringForm, hole, scaled_options, search_scale, setback_hole,
 };
 use crate::{BlendAsk, Corner, Plan};
 
@@ -100,7 +108,7 @@ pub struct SetbackFill {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum FillMade {
-    /// The graph fill of circular rounds between planes ([`crate::planar_fill::graph`]): `2n`
+    /// The graph fill of circular rounds between planes (`planar_fill/graph.rs`): `2n`
     /// faces, G1 to its rounds, its faces and itself by construction, certified to bend one
     /// way.
     Graph(GraphMade),
@@ -274,7 +282,7 @@ impl From<PatchError> for FillError {
 
 /// The hole at `corner` under `opts` ([`setback_hole`]) filled G1 to its rounds and faces
 /// (module docs), in `body`'s resolution: at a corner of three or more circular rounds between
-/// planes, each spring a parabola, the graph fill ([`crate::planar_fill::graph`], the pin's
+/// planes, each spring a parabola, the graph fill (`planar_fill/graph.rs`, the pin's
 /// `graph_g1`); else the n-sided patch. Each degree tried and each certificate piece is one
 /// unit of `budget` and polls `stop`.
 ///
@@ -458,9 +466,82 @@ pub(crate) fn corner_fill(
         gn_refusal(body, plan, asks, corner)?;
         setback_fill_g2(body, plan, asks, corner, opts, budget, stop)?
     } else {
-        setback_fill(body, plan, asks, corner, opts, budget, stop)?
+        grown_fill(body, plan, asks, corner, opts, budget, stop)?
     };
     Ok(fill.into())
+}
+
+/// [`setback_fill`], its rule's setbacks grown where the graph fill is not certified at them
+/// (the pin's `make_setback_topology` with `certified_scale`, the fork's f1d81f4 and 20b1c01):
+/// to the least scale on the grid of thousandths up to 2 whose fill builds, its neighbour
+/// below failing ([`search_scale`], not proved least), each setback held at its most, the
+/// edge's room less a quarter of its radius, or its own where that is longer. Setbacks asked
+/// at the corner are not grown: their fill is refused. The fills the search builds are kept,
+/// so the one taken is not built again.
+///
+/// # Errors
+///
+/// As [`setback_fill`]; [`PlanarFillRefusal::NotCertified`] where no scale up to 2 builds.
+fn grown_fill(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SetbackFill, FillError> {
+    let not_certified = FillError::Planar(PlanarFillRefusal::NotCertified);
+    match setback_fill(body, plan, asks, corner, opts, budget, stop) {
+        Err(e) if e == not_certified => {}
+        made => return made,
+    }
+    let v = corner.vertex();
+    if corner.blended().iter().any(|&e| opts.asked(e, v).is_some()) {
+        return Err(not_certified);
+    }
+    // each round's most: its room less a quarter of its radius, or its own setback
+    let hole = setback_hole(body, plan, asks, corner, opts)?;
+    let mut most = Vec::with_capacity(hole.sections.len());
+    for (section, set) in hole.sections.iter().zip(&hole.setbacks) {
+        let SectionForm::Arc { radius, .. } = section.form else {
+            return Err(not_certified);
+        };
+        let room = room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?;
+        most.push((set.edge, set.chosen.mm().max(room - 0.25 * radius.mm())));
+    }
+    let at = |k: f64| -> Result<BlendOptions, FillError> {
+        let mut at = scaled_options(body, plan, asks, corner, opts, k)?;
+        for s in &mut at.setbacks {
+            if let Some(&(_, m)) = most.iter().find(|(e, _)| *e == s.edge) {
+                s.distance = Length::from_mm(s.distance.mm().min(m));
+            }
+        }
+        Ok(at)
+    };
+    let mut built = Vec::new();
+    let search = search_scale(ScaleGrid::THOUSANDTHS, Monotone::unproven(), |k| {
+        // the corner's own setbacks have just failed
+        if k == 1.0 {
+            return Ok(false);
+        }
+        match setback_fill(body, plan, asks, corner, &at(k)?, budget, stop) {
+            Ok(fill) => {
+                built.push((k, fill));
+                Ok(true)
+            }
+            Err(FillError::Planar(_) | FillError::Hole(HoleError::Pinched { .. })) => Ok(false),
+            Err(e) => Err(e),
+        }
+    })?;
+    match search.found {
+        ScaleFound::At { scale, .. } => built
+            .into_iter()
+            .find(|(k, _)| *k == scale)
+            .map(|(_, fill)| fill)
+            .ok_or(defect("the grown fill")),
+        ScaleFound::Nowhere { .. } => Err(not_certified),
+    }
 }
 
 /// The corners of Gⁿ rounds the pin builds no Setback at (`classify_setback`; PF1005), from
