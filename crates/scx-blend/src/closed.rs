@@ -697,6 +697,7 @@ pub(crate) fn run(
                         onto: c.onto,
                         vertex,
                         smooth: false,
+                        owed: None,
                     });
                     let bracket = [h.t - dir * h.delta, h.t + dir * h.delta];
                     (bracket[1], TraceEnd::Boundary { bracket })
