@@ -33935,3 +33935,33 @@ The exact route costs more downstream than the fit: its images are degree 6 in p
 **Ledger.** `boundary_hulls`, `boundary_slack` partial -> ported. Notes refreshed on `crossing_inside_coincident_pair`, `hull_within_band_on_side`, `crosses_plane`, `beside`, `plane_pos` (targets renamed to the `Boundary` items). `PlanePos::distance_bound` stays partial: its caller is `edge_on_plane` of the strip-ends part (`strip_contacts`), not ported here.
 
 sampled: none. solidcore bugs: none.
+## blend-pf slice 4 as built (12-05): PF1151, an upright shorter than its round
+
+**Case.** A 10 x 10 x 3 block, its top-front edge and its front-left upright (3 long) rounded at 3.5, 4 and 5. Before this, scx refused with `Unrolled { overflow: Off { edge 4, face 2 }, why: Short { edge 9 } }`. The pin builds.
+
+**Cause.** `crease::region` cuts the upright's region at the floor (its start) and at the mitre with the top round, the plane `x + z = 3` through which the two cylinders cross. Past 3 the mitre meets the floor inside the upright's section (`x = 3`, short of the foot at `x = r`). The region's slab was an 8-corner prism between the two cut planes over a parallelogram about the section, so it was refused wherever the planes crossed inside it.
+
+**Fix.** `crease::crossed_slab`: the parallelogram clipped to where the end cut is past the start (the parameter along the edge is affine over the parallelogram, so this is one line), as a prism between the cuts whose two caps share the crossing line. A slab whose cuts do not cross takes the old 8-corner path unchanged.
+
+**Results.**
+
+| r | scx | truth (mitred) | pin |
+|---|---|---|---|
+| 2 | 289.607667 | 289.607667 | 289.607667 |
+| 2.9 | 278.875763 | 278.875763 | 278.875763 |
+| 3.5 | 269.975402 | 269.975402 | 273.770982 |
+| 4 | 261.772018 | 261.772018 | 266.084369 |
+| 5 | 243.881313 | 243.881313 | 249.084178 |
+
+The truth is each round's depth on its side of the mitre: integrated in closed form over z, and over x by Gauss-Legendre with `x = r (1 - cos t)`. It agrees with scx within 1e-12.
+
+**Difference from the pin (ruled 12-05: keep the mitre).** Past 3 the pin drops the upright, reporting it removed whole once the top round has taken the front face, and builds the top round alone. Its volume jumps at 3 (277.48 mitred, 280.69 top round alone). docs/12 `overflowed-round-drops-an-asked-edge`.
+
+**Three-edge corner (PF1153, post-parity).** All three edges at that corner of the same block, rounded at 3.5 to 5:
+- the pin fails with status 1001 ("Fillet Corner Error: Unable to Compute Geometry");
+- scx refuses with `TooLarge` naming 2.99;
+- 10-tall blocks 2, 3 and 4 wide fail in the pin the same way past the upright's length.
+
+The round exists: the corner sphere's centre is at `(r, r, 3 - r)`, below the floor, and the body is the two top cylinders and the sphere patch, clipped at the floor. So the pin's failure is a pin bug, and scx's refusal is not a true limit either. docs/12 `low-corner-round-fails`.
+
+**Tests** (`crates/scx-blend/tests/short_edge_mitre.rs`): `a_top_round_and_an_upright_short_of_the_floor_mitre_as_the_pin_does` (r2 and r2.9 against the pin and the truth) and `an_upright_shorter_than_its_round_mitres_into_the_top_round_past_the_floor` (r3.5, 4 and 5 against the truth). `knife_tip_loop::gauss_legendre` is shared with this test.
