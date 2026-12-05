@@ -3,10 +3,12 @@
 //! 14 as built"): a face of two edges whose offset shrinks to nothing, its two neighbours
 //! meeting each other directly where it was.
 //!
-//! **The lens.** A plane face `P` of one loop of two edges, each between `P` and a neighbour
-//! (`N1`, `N2`, two faces), convex along its whole length, whose two vertices are where only
-//! `P`, `N1` and `N2` meet: the cut a plane takes off the rim between two faces (a flat across
-//! a cylinder's top edge). The planar winding route drops a lens of planes.
+//! **The lens.** A plane face `P` of one loop of two runs of edges, each run between `P` and
+//! a neighbour (`N1`, `N2`, two faces), every edge convex along its whole length, whose two
+//! corners are where only `P`, `N1` and `N2` meet and any vertex inside a run where only `P`
+//! and that run's face meet (on its own seam: research 88 "offset port slice 17 as built"):
+//! the cut a plane takes off the rim between two faces (a flat across a cylinder's top
+//! edge). The planar winding route drops a lens of planes.
 //!
 //! **The strip** (research 88 "offset port slice 15 as built"). A plane face `P` of one loop
 //! of four edges to four distinct faces, every edge convex: a chamfer across an edge between
@@ -32,7 +34,8 @@
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
 //! Convexity is read last, on a face that passes. Other faces take the face-by-face offset,
-//! as before.
+//! as before. Several empty faces go one at a time: the rest, offset, is read again (research
+//! 88 "offset port slice 18 as built": two lenses on one rim).
 //!
 //! **What is built.** An empty face is deleted ([`scx_local::delete_faces`]: a lens's `N1`
 //! and `N2` meet along their own rim, a chamfer's close to the sharp edge) and what is left is
@@ -50,8 +53,7 @@
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens or strip on a curved face, a concave one (a notch's
-//! ceiling), a lens across a neighbour's seam, other neighbour pairs, more than one at once,
-//! and a collapsed face of other shapes.
+//! ceiling), other neighbour pairs, and a collapsed face of other shapes.
 
 use std::collections::BTreeSet;
 
@@ -79,12 +81,6 @@ fn lens_of(face: Face<'_>) -> Option<[FaceId; 2]> {
         return None;
     };
     let edges: Vec<_> = lp.uses().map(scx_brep::Use::edge).collect();
-    let [a, b] = edges.as_slice() else {
-        return None;
-    };
-    if a.id() == b.id() {
-        return None;
-    }
     let other = |e: &scx_brep::Edge<'_>| {
         let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
         match fins.as_slice() {
@@ -93,18 +89,41 @@ fn lens_of(face: Face<'_>) -> Option<[FaceId; 2]> {
             _ => None,
         }
     };
-    let (Some(n1), Some(n2)) = (other(a), other(b)) else {
+    let by: Vec<FaceId> = edges.iter().map(other).collect::<Option<_>>()?;
+    let ids: BTreeSet<_> = edges.iter().map(|e| e.id()).collect();
+    // Two runs of edges, one on each neighbour, in turn round the loop.
+    let turns = (0..by.len())
+        .filter(|&i| by.get(i) != by.get((i + 1) % by.len()))
+        .count();
+    let pair: Vec<FaceId> = by
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let [n1, n2] = pair[..] else {
         return None;
     };
-    if n1 == n2 {
+    if ids.len() != edges.len() || turns != 2 {
         return None;
     }
+    // Its two corners are where only the three faces meet; a vertex inside a run is where only
+    // the lens and that run's face meet (on that face's own seam).
     let three = BTreeSet::from([face.id(), n1, n2]);
-    let corners = [a.start(), a.end()].into_iter().all(|v| {
+    let mut seen = BTreeSet::new();
+    let mut corners = 0;
+    for v in edges.iter().flat_map(|e| [e.start(), e.end()]) {
+        if !seen.insert(v.id()) {
+            continue;
+        }
         let at: BTreeSet<FaceId> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
-        at == three
-    });
-    corners.then_some([n1, n2])
+        if at == three {
+            corners += 1;
+        } else if at.len() != 2 || !at.contains(&face.id()) {
+            return None;
+        }
+    }
+    (corners == 2).then_some([n1, n2])
 }
 
 /// The distance `face` is asked to move by, zero where it is not asked.
