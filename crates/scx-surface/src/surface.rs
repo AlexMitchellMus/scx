@@ -310,18 +310,24 @@ impl Surface {
     }
 
     /// The iso lines at constant `v` that collapse to a point: a sphere's two poles, a cone's
-    /// apex, a horn or spindle torus's pole; none for another kind. A NURBS surface's or a
-    /// procedural surface's collapsed rows are not listed (an open question in research 63
-    /// §6.7).
+    /// apex, a horn or spindle torus's pole, a procedural revolution's generator ends on its
+    /// axis ([`Revolution::poles`](crate::Revolution::poles), lowest `v` first); none for
+    /// another kind. A NURBS surface's collapsed rows and other procedural definitions' are
+    /// not listed (an open question in research 63 §6.7).
     #[must_use]
     pub fn pole_lines(&self) -> [Option<crate::Pole>; 2] {
         match self {
             Self::Sphere(k) => k.poles().map(Some),
             Self::Cone(k) => [Some(k.pole()), None],
             Self::Torus(k) => [k.pole(), None],
-            Self::Plane(_) | Self::Cylinder(_) | Self::Nurbs(_) | Self::Procedural(_) => {
-                [None, None]
-            }
+            Self::Procedural(p) => match p.definition() {
+                crate::Definition::Revolution(r) => {
+                    let poles = r.poles();
+                    [poles.first().copied(), poles.get(1).copied()]
+                }
+                _ => [None, None],
+            },
+            Self::Plane(_) | Self::Cylinder(_) | Self::Nurbs(_) => [None, None],
         }
     }
 

@@ -2531,6 +2531,41 @@ fn a_revolved_line_is_the_cone_of_positive_radius_over_its_face_in_both_senses()
     }
 }
 
+/// A paraboloid bowl: the parabola `(2 t, 0, t^2)` revolved about z from its vertex on the
+/// axis (`t = 0`) to the rim at height 4 (radius 4), the parabola its seam from the vertex to
+/// the rim, closed by the disc. The side's `v` end at the vertex is a pole of the procedural
+/// revolution (`Revolution::poles`, the generator's end on its axis, listed by
+/// `Surface::pole_lines`), so the loop closes there as round a cone's apex. The solid is
+/// `pi int_0^4 4 z dz = 32 pi`.
+#[test]
+fn a_parabola_revolved_from_its_vertex_builds_its_paraboloid_bowl() {
+    let mut w = W::default();
+    let (pa, pt) = ([0.0, 0.0, 0.0], [4.0, 0.0, 4.0]);
+    let (va, vt) = (w.vertex(pa), w.vertex(pt));
+    let place = w.axis([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let k = w.add(format!("PARABOLA('',#{place},1.)"));
+    let kt = w.circle([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 4.0);
+    let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let seam = w.add(format!("EDGE_CURVE('',#{va},#{vt},#{k},.T.)"));
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+    let ring = [(seam, true), (ct, false), (seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side = w.face(&[bound], surface, true);
+    let ot = w.oe(ct, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[side, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('bowl',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    let v = vol(&s);
+    assert!((v - 32.0 * PI).abs() <= 1e-6 * 32.0 * PI, "{v}");
+}
+
 /// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].
 fn spline_revolved_volume() -> f64 {
     // x(t) = 4 (1-t)^2 + 12 t (1-t) + 5 t^2 = 4 + 4t - 3t^2, z(t) = 4t + t^2: the integrand is
