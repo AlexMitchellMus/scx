@@ -32162,3 +32162,20 @@ PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded c
 - PF57's second half (#24203, a network cross curve) is local-make's PF1056.
 - sampled: none.
 - solidcore bugs: none.
+
+## ssi PF1131 as built (12-05): a curve touching a knot line at a knot links across the edges
+
+Branch `area-ssi-15`, from main. `scx-ssi` `general::zeros::link`. No ledger rows: this is the field path's own linking of net pieces, which the pin does not have (the pin marches the pair).
+
+**Case.** The plane `x = 17` cuts a torus of major radius 7 and minor radius 3, centred at `(10, 0, 7)` with axis `z`, through its major radius. The spiric section meets the top circle at `(17, 0, 10)` with contact of order 4 (`z = 10 - y^4/1176`). The surfaces cross there (normals `x` and `z`). In the torus's parameters, though, the section touches the top circle's iso line `v = 1/4` from below at `u = 0`. Both are knots of the torus's net, so the touch lies on a corner of four net pieces. `general::intersect` refused with `Unresolved` (size 1.7e-9 at the top point) on every extent across the top. That blocked bc-ends' lean-0 cap spoke case.
+
+**Cause.** Each lower piece ends its arc at the corner, on its top edge. Each upper piece holds the touch as an arc of no length between its two edges at the corner. `link` matches a port to the one across the same edge. The lower-left piece's top port, though, finds the bottom ports of both upper pieces on its line: the upper-left one across the edge, and the upper-right one, which meets it only at the corner. With two candidates it refused.
+
+**Built.** Each port now carries the uv span of its edge segment along its line. The existing rule (same line orientation, the other side of the edge) can still leave more than one candidate. Then `link` takes the one candidate whose segment shares a length of the port's own (the edge the curve actually crosses; a corner is shared by four cells, an edge by two) and whose arc is of no length, both ends the one point (a piece the curve only grazes at its corner). Anything else is refused as before. That includes a node at a corner, where every arc leaves the corner: the figure-eight node tests still refuse. This only narrows a case that refused before, so no answer that resolved before changes. The section is then one chain from rim to rim through the corner, with the upper pieces' zero-length arcs inside it. It is decided from the segments; nothing is retried. The certificate is unchanged (certified tier).
+
+**Tests.**
+- `a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges` (`general/zeros/tests.rs`): the six ports and four arcs of such a corner link into one rim-to-rim chain below the knot line. It refused before.
+- `a_plane_through_a_torus_at_its_major_radius_is_traced_across_the_top` (`general/tests/field.rs`): the case on three extents about the corner. Each gives one branch through `(17, 0, 10)`, every sample on the plane and the torus within its bound, the bound within the resolution's approximation.
+- None removed.
+
+Sampled: none. Solidcore bugs: none.
