@@ -94,7 +94,5 @@ pub use replace::{
     ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_crossing,
     replace_faces_given, touching_loops_hold,
 };
-pub use subdivide::{
-    KnotLines, SubdivideError, SubdivideRefusal, SubdivideUnsupported, Subdivided, subdivide_face,
-};
+pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
