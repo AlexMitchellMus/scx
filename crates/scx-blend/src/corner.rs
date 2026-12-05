@@ -434,6 +434,15 @@ pub fn classify(
         } else if chords > 0 {
             // a chord meeting rounds: no sphere or bisector plane meets both tangentially
             via(event, SetbackWhy::Section)
+        } else if matches!(event, CornerEvent::Turn(_))
+            && crate::law_turn::takes(body, plan, asks, corner)
+            && !blended
+                .iter()
+                .chain(corner.others())
+                .any(|&e| opts.asked(e, v).is_some())
+        {
+            // law rounds at a turn (row `PF712`): the pin's two-fillet mitre, as for radii
+            CornerRoute::Built(event)
         } else if blended
             .iter()
             .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))

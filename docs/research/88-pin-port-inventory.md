@@ -37203,3 +37203,40 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+## PF fixes 15 slice 1 as built (12-05): PF712, law rounds at a turn
+
+Row PF712 asked for the variable-round vertex corner. On the block's corner it is a turn: two rounds at a vertex whose third edge stays sharp. The pin (`FilletSession::prepare_variable_radius_edges`, `FilletLaw::linear`) builds it with its two-fillet mitre (`calc_nx2_vert_fillet_x_fillet`), the same as for radii. scx refused every law round at a corner (`blend_via_setback`, `SizeNotRadius`). A zero end beside a round of some width was refused even earlier, by the law (`size_law_not_positive`).
+
+**Built:**
+- `corner::closed` has a new arm, before the `SizeNotRadius` refusal. It sends a turn to the mitre (`CornerRoute::Built(Turn)`) when `law_turn::takes` holds. That needs two circular radius rounds on line edges between planes, one other edge, at least one round sized by a law, and either both analytic (`law_turn::analytic_round`: a radius, or a rolling-ball law linear on every piece, which is its exact cone) or two nets whose side rails leave at one point (`turn::closes`). The arm only routes. The mitre is `corner::mitre` as it stands.
+- geom's rolling-ball-law run end now lets a turn's corner meet the exact cone (`run.exact()` is `Some`).
+- `law_split::zero_ends` no longer refuses a zero end beside a round at a turn of two analytic rounds (`turn_at`: three edges, two asked in separate asks, both analytic). The Smooth, closed-chain and curved rolling-ball refusals stay.
+- `turn.rs` side turn, where the side rails reach the sharp edge apart and the deeper round is a cone:
+  - `side_cut` has a cone arm, `law_turn::cone_cut`: the plane's closed-form conic, the ellipse or circle nearest the vertex.
+  - `rail_stops` has a cone arm, `law_turn::rail_on_cone`: the line's roots on the quadric, on the cone's nappe, nearest the rail's end. It is closed form, so it counts as proved.
+  - `tube_direction` reads a cone across its axis, as a cylinder.
+
+**Against the pin** (10 mm block, rolling ball, volume removed, within 1e-4 relative):
+
+| laws (x, y) | pin | scx |
+| --- | --- | --- |
+| [1,2], [1,2] | 9.878564574 | built |
+| [2,1], [2,1] | 9.272291350 | built |
+| [1,2], [2,3] | 18.255038582 | built (side turn on the cone) |
+| [0,2], [1,2] | 7.813919401 | built (zero end) |
+| [0,2], [2,2] | 11.397499941 | built |
+| [0,2], [1,1] | 4.969011295 | built |
+| [1,1], [1,1] | 4.196166392 | built |
+
+All give 8 faces and a solid.
+
+**Cross-section laws** are scx's own round, not the pin's. [1,2], [1,2] mitres as two nets (9.9109, a little more than the ball's). Where the side rails reach the sharp edge apart, no mitre of nets is built:
+- a zero end is refused by the law (`plan_trace`, as beside a radius);
+- [1,2], [2,3] is refused as the vertex blend's (`blend_via_setback`).
+
+**Still refused:**
+- Three constant laws at the corner. The pin builds its Coons patch (10 faces, 6.291339894). scx refuses it as `blend_via_setback`. This is a gap: a constant law could be read as its radius.
+- [0,2], [1,2], [1,2] at the corner. scx refuses it by the law (`plan_trace`, `LawNotPositive`), and the pin refuses it too (`NoCenterLineTraced`).
+
+retries: none. The diff was checked for the retry shapes. `cone_cut`'s `let ... else return None` is the closed form having no conic there, which the side turn already reads as no cut (`runs_on` gives `Ok(None)`), as for a torus off its axis.
+slow-downs: no corpus case holds a law round at a turn, so the corpus cost does not change (case-cost below). The new cases were refusals before.
