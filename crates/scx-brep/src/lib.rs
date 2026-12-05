@@ -33,6 +33,7 @@ pub mod error;
 pub mod finish;
 pub mod id;
 mod inner;
+pub mod iso_face;
 pub mod op;
 mod part;
 pub mod pcurve;
