@@ -25914,3 +25914,46 @@ The certified branches are deleted from the body before the offset (`scx_local::
 **Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
+
+## brep port slice 23 as built (2026-12-05): an emboss wraps onto a wall that a slanted flat, a slot or a notch bounds (PF114, #24713)
+
+The pin's #24713 lets a badge wrap onto a cylindrical wall that a cut bounds. A slanted flat leaves two ellipse arcs on the wall; a slot or notch across the end leaves lines along the axis and arcs round it. Before this slice, scx took only a complete wall or a rectangle in angle and height. Any other partial wall was refused as `WallShape`.
+
+**Kernel helpers** (`scx_bodyq::cylinder_wall`, ports of the pin's `surface::cylinder_wall`):
+- `height_along` and `angle_about`.
+- `line_along_axis`: the far end is within coincidence of the axis line through the near end.
+- `circle_round_axis`: radius and centre within coincidence, and the plane's tilt within coincidence over the radius.
+- `ellipse_on_wall`: a plane's cut is turned into the cosine it unrolls to, a `Wave`. The cut is held on the wall when both singular values of its projection along the axis are within coincidence of the radius.
+- `Wave::bounds`: the exact box over a span, taking every extreme in it.
+
+The pin's relative constants (1e-7, 1e-9, 1e-6 r²) are replaced by the coincidence, held over the wall's size as `Near` does. Its eight-extreme cap in `wave_bounds` is replaced by both extremes for a whole turn or more.
+
+**Emboss** (`scx_plastic::emboss::wrap`, a new private `outline` module):
+- How a partial wall that is not a rectangle is read:
+  - Its boundary is read exactly in wall coordinates: lines, circles, and cosines.
+  - The angle is followed continuously round each loop.
+  - The outline is placed on the turn of the wall that the first profile's points lie on.
+- Each profile segment must stay clear of every edge, to the coincidence. This is tested by halving the segment's and the edge's boxes, as the pin does, with the pin's 256 halvings; out of budget counts as meeting. A segment's sub-box is its middle point padded by a speed bound times half the piece.
+- Each profile must be on the face. Clear of every edge, it is on the face or off it as a whole.
+- The line of contact need not cross such a wall: the outline decides, as in the pin.
+- What is unchanged:
+  - The wrap is still the bend of each profile's prism and one Boolean.
+  - The partial wall's `meets` check (material into the body, or sunk material breaking out) still runs.
+- scx adds one check the pin does not make: a profile off such a wall is `NotFitting` with its number.
+
+**Tests**
+- scx-plastic `emboss_wrap`, ports of the pin's four engine tests, against closed forms:
+  - `a_badge_wraps_onto_a_wall_a_slanted_flat_bounds`: the plane x = 1 + 0.4 z cuts the rod. A 4 × 5 badge raised and sunk by 1 changes the volume by 20 (11² − 10²)/20 and 20 (10² − 9²)/20.
+  - `a_badge_across_a_slanted_flats_edge_is_refused`: the flat's edge at 60° and z = 10 runs through a badge centred at 66°, giving `CrossesEdge`. A second badge wholly on the flat's side is `NotFitting [2]`.
+  - `a_deboss_that_would_break_through_a_thin_wall_is_refused`: a sleeve of radii 10 and 9.5 with a slot. A deboss of 1 is `Meets`. A deboss of 0.25 removes 20 (10² − 9.75²)/20.
+  - `a_badge_wraps_onto_a_tube_with_a_slot_across_its_end`: the notched outer wall takes the badge to the closed form.
+- scx-bodyq `wall`:
+  - `the_angle_about_an_axis_runs_from_radial_towards_tangent`
+  - `lines_along_and_circles_round_an_axis_are_told_within_coincidence`, which includes the coincidence edge cases.
+  - `a_slanted_cut_of_a_wall_unrolls_to_a_cosine`: the cut z = x + 1 gives 1 + 2 cos φ, with its crest, trough and whole-turn boxes. It also covers an ellipse the wall does not hold, one off the axis, and hostile radii.
+
+**Ledger.**
+- `surface::cylinder_wall::{height_along, angle_about, line_along_axis, circle_round_axis, ellipse_on_wall, wave_bounds}` are ported.
+- `sub` and `length` are not needed (vector arithmetic).
+- `solidcore_ops::cylinder_wall::{ellipse_on_wall, wave_bounds}` are replaced (forwarders).
+- PF114's #25252 (sheet metal flat pattern) stays queued.
