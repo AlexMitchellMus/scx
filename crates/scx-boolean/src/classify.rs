@@ -42,6 +42,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -51,7 +52,7 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, face_foot};
+use crate::geom::{Operands, Side, face_foot, recorded};
 use crate::imprint::Imprint;
 
 #[cfg(test)]
@@ -490,7 +491,8 @@ fn lies_on(
     else {
         return Ok(None);
     };
-    if !far_from(gb.surface(), &corners).is_some_and(|d| d <= reach) {
+    let near = |d: Option<f64>| d.is_some_and(|d| d <= reach);
+    if !near(far_from(gb.surface(), &corners)) && !near(turned_far(m, f, gb.surface())) {
         return Ok(None);
     }
     let Some(uv) = view.inner_uv() else {
@@ -600,6 +602,157 @@ fn far_from(s: &Surface, corners: &[Point3; 8]) -> Option<f64> {
     }
     let (near, far) = (near.sqrt(), far.sqrt());
     Some((far - r).max(r - near) + slack)
+}
+
+/// The farthest any point of the draft face `f` on a cylinder or cone can lie from the
+/// plane `s`, certified ([`turned_box_far`] over its boundary's hull), for a face with one
+/// loop; `None` for other kinds or where the bound does not apply. Sharper than
+/// [`far_from`]'s box where the face hugs the plane along a line on a slant (a groove's
+/// sliver tangent to a wedge's side: the box spans the slant, the face does not).
+///
+/// The hull is each edge's [`Curve::hull_points`], whose own error widens it with the
+/// widest edge accuracy (an edge lies within it of the surface). A face with one loop
+/// lies in the box of its boundary, which [`turned_box_far`] checks does not wind round
+/// the axis. The pin's `cone_face_gap_to_plane` (#17118), with the curve's hull in place
+/// of its B-spline segments' control points.
+fn turned_far(m: &Imprint, f: FaceId, s: &Surface) -> Option<f64> {
+    let Surface::Plane(plane) = s else {
+        return None;
+    };
+    let view = m.draft.face(f)?;
+    let turned = match view.surface() {
+        Surface::Cylinder(c) => Turned {
+            frame: *c.frame(),
+            axis: *c.frame().z() * c.sense().sign(),
+            radius: c.radius().mm(),
+            slope: 0.0,
+        },
+        Surface::Cone(c) => Turned {
+            frame: *c.frame(),
+            axis: *c.frame().z() * c.sense().sign(),
+            radius: c.radius().mm(),
+            slope: c.slope(),
+        },
+        _ => return None,
+    };
+    if view.loops().len() != 1 {
+        return None;
+    }
+    let mut points = Vec::new();
+    let mut widen = 0.0_f64;
+    for u in view.uses() {
+        let edge = m.draft.edge(u.record().edge)?;
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+            return None;
+        };
+        let (hull, err) = curve.hull_points(interval.min(), interval.max())?;
+        let acc = recorded(edge.accuracy()).map_or(0.0, |a| a.length().mm());
+        widen = widen.max(err * 3.0_f64.sqrt() + acc);
+        points.extend(hull);
+    }
+    turned_box_far(&turned, plane, &points, widen)
+}
+
+/// A cylinder (`slope` 0) or cone: `O + h A + (r + k h) (cos t E1 + sin t E2)` about
+/// `frame`'s origin `O`, `A` its axis in its sense.
+struct Turned {
+    frame: scx_num::frame::Frame,
+    axis: Vec3,
+    radius: f64,
+    slope: f64,
+}
+
+/// The farthest any point of the turned surface `c` whose points lie within `widen` of the
+/// hull of `points` can lie from `plane`, certified; `None` where the bound does not apply.
+/// The pin's `cone_box_gap`.
+///
+/// The plane's signed distance at a point of `c` is `C + D h + R(h) S(t)`, `S` a sinusoid:
+/// linear in `h` for each `t` while `R` is positive, so over a box `[t0, t1] x [h0, h1]` it
+/// is extreme at `h0` or `h1` and at `S`'s extremes over `[t0, t1]` (the ends, or a crest or
+/// trough inside). Heights are linear, so the hull's lie between the points'. Angles are
+/// measured from the points' mean direction about the axis and must all lie within a
+/// quarter turn of it, so the hull lies on one side of a plane through the axis and its
+/// angles lie between the points'.
+///
+/// Rounding, with `g(m)` the bound on `m` roundings and `s = |O| + |P| + max |X|`: each
+/// height and radial vector is within `g(8) s`; the frame `E1` (the normalised mean),
+/// `E2 = A x E1` within `g(8)` of orthonormal, turning each angle by at most `g(16) s / rho`
+/// (`rho` the least radial distance) plus two units in the last place of `atan2`; the box is
+/// widened by those margins and by `widen` (a point `widen` off the surface where its
+/// radius is `R` turns by at most `asin(widen / (R - widen))`). Each distance takes at most
+/// 32 roundings of terms below `|O| + |P| + max |h| + max R`, added to the bound. A crest
+/// within `1e-9` of the box counts, which only raises the bound.
+fn turned_box_far(c: &Turned, plane: &Plane, points: &[Point3], widen: f64) -> Option<f64> {
+    use core::f64::consts::PI;
+    let origin = c.frame.origin();
+    let (po, n) = (plane.frame().origin(), *plane.frame().z());
+    let about = |x: Point3| {
+        let v = x - origin;
+        let h = v.dot(c.axis);
+        (h, v - c.axis * h)
+    };
+    let mean = points
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |m, &x| m + about(x).1);
+    let ml = mean.length();
+    if points.is_empty() || ml.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let s = origin.to_vec().length()
+        + po.to_vec().length()
+        + points
+            .iter()
+            .map(|x| x.to_vec().length())
+            .fold(0.0_f64, f64::max);
+    let e1 = mean * (1.0 / ml);
+    let e2 = c.axis.cross(e1);
+    let (mut h0, mut h1, mut t0, mut t1) = (f64::MAX, f64::MIN, 0.0_f64, 0.0_f64);
+    let mut rho = f64::MAX;
+    for &x in points {
+        let (h, v) = about(x);
+        let t = fmath::atan2(v.dot(e2), v.dot(e1));
+        if t.abs().partial_cmp(&(0.5 * PI)) != Some(core::cmp::Ordering::Less) {
+            return None;
+        }
+        (h0, h1, t0, t1) = (h0.min(h), h1.max(h), t0.min(t), t1.max(t));
+        rho = rho.min(v.length());
+    }
+    let r_at = |h: f64| c.radius + c.slope * h;
+    let r_min = r_at(h0).min(r_at(h1));
+    if !(r_min > widen && rho > gamma(16) * s) {
+        return None;
+    }
+    let spread = fmath::asin((widen / (r_min - widen)).min(1.0));
+    let margin_h = widen + gamma(8) * s;
+    let margin_t = spread + gamma(16) * s / rho + 4.0 * f64::EPSILON;
+    let (h0, h1, t0, t1) = (h0 - margin_h, h1 + margin_h, t0 - margin_t, t1 + margin_t);
+    let (r0, r1) = (r_at(h0), r_at(h1));
+    if !(r0 > 0.0 && r1 > 0.0 && t1 - t0 < PI) {
+        return None;
+    }
+    let k = n.dot(origin - po);
+    let d = n.dot(c.axis);
+    let (alpha, beta) = (n.dot(e1), n.dot(e2));
+    let sine = |t: f64| alpha * fmath::cos(t) + beta * fmath::sin(t);
+    let crest = fmath::atan2(beta, alpha);
+    let (mut s_min, mut s_max) = (sine(t0).min(sine(t1)), sine(t0).max(sine(t1)));
+    let amplitude = fmath::hypot(alpha, beta);
+    for (peak, value) in [(crest, amplitude), (crest + PI, -amplitude)] {
+        let at = peak + 2.0 * PI * ((0.5 * (t0 + t1) - peak) / (2.0 * PI)).round();
+        if t0 - 1e-9 <= at && at <= t1 + 1e-9 {
+            s_min = s_min.min(value);
+            s_max = s_max.max(value);
+        }
+    }
+    let mut far = 0.0_f64;
+    for (h, r) in [(h0, r0), (h1, r1)] {
+        far = far
+            .max((k + d * h + r * s_max).abs())
+            .max((k + d * h + r * s_min).abs());
+    }
+    let size =
+        origin.to_vec().length() + po.to_vec().length() + h0.abs().max(h1.abs()) + r0.max(r1);
+    Some(far + gamma(32) * size)
 }
 
 /// In or out, by the other operand's region `r`.
