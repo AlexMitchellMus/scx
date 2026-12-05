@@ -24,7 +24,7 @@ use core::fmt;
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_nurbs::arc_length::ArcLengthError;
-use scx_nurbs_surface::{CollapseCause, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{AcrossError, CollapseCause, NurbsSurfaceError, ParamAxis};
 
 use crate::procedural::ProceduralError;
 
@@ -153,6 +153,10 @@ pub enum SurfaceError {
     /// ([`extend_by_distance`](crate::extend_by_distance)), could not be enclosed to its stop
     /// (the pin's `ExtendRefusal::NotExact`): the arc length's cause.
     Across(ArcLengthError),
+    /// The length across a side, measured for an extension by a distance past a mirror or a
+    /// ruled span ([`NurbsSurface::length_across_side`](scx_nurbs_surface::NurbsSurface::length_across_side)),
+    /// has no enclosure: its cause.
+    AcrossSide(AcrossError),
     /// An extension by a distance did not reach it: the length across stayed short of
     /// `distance` after the pin's 60 doublings of the extension (its `NotConverged`), or
     /// the iso curve across has no length past the side.
@@ -228,6 +232,7 @@ impl SurfaceError {
             Self::Collapse(c) => c.kind(),
             Self::Procedural(e) => e.kind(),
             Self::Across(e) => e.kind(),
+            Self::AcrossSide(e) => e.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Defect { .. } => ErrorKind::Defect,
@@ -259,6 +264,7 @@ impl SurfaceError {
             Self::NurbsIntersection => "nurbs_intersection_unbuilt",
             Self::Undecided { .. } => "intersection_undecided",
             Self::Across(e) => e.name(),
+            Self::AcrossSide(e) => e.name(),
             Self::NotReached { .. } => "extension_not_reached",
             Self::Exhausted(e) => e.name(),
             Self::Stopped => Stopped.name(),
@@ -318,6 +324,7 @@ impl fmt::Display for SurfaceError {
                 "the curve-surface intersection could not be decided near t = {t}"
             ),
             Self::Across(e) => write!(f, "the length across the side is not enclosed: {e}"),
+            Self::AcrossSide(e) => write!(f, "the length across the side is not enclosed: {e}"),
             Self::NotReached { distance } => {
                 write!(f, "the extension does not reach {distance} across the side")
             }
@@ -358,6 +365,7 @@ impl std::error::Error for SurfaceError {
             Self::Nurbs(e) => Some(e),
             Self::Procedural(e) => Some(e),
             Self::Across(e) => Some(e),
+            Self::AcrossSide(e) => Some(e),
             _ => None,
         }
     }
