@@ -29132,3 +29132,38 @@ Cost: one interval comparison on each monotone piece.
 Cost: the work added per call is a few dot products and one square root in the cylinder and cone branches. In single-threaded runs of the scx-offset suite, the slice 19 base made 1478 `lens::empty` calls, 10.9 ms in all, at most 0.059 ms each, with 42 convex reads. With the change it made 1486 calls (the new test's), 9.6 ms, at most 0.049 ms each, with 46 convex reads (the new test's 4). The difference is within run-to-run noise.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+
+## offset-loops port slice 2 as built (2026-12-05): drafts past a notch, crossings at a loop vertex, the rib at its width
+
+**#18252 drafts beside a notch.** The pin's two #18252 tests (a frustum r 25 to 10 over 50, a cylinder r 10 and a 20 x 20 block, each 50 high, with a notch r 1.2 from z = 40 up through the top, drafted 3 degrees either way about z = 0) are ported as `draft_notch.rs`. With no notch, or the notch about (0, 5) inside the top, each draft is the closed form: `pi (100 h -+ 10 s h^2 + s^2 h^3 / 3)` for the cylinder, `a^2 h -+ 2 a s h^2 + (4/3) s^2 h^3` for the block, the frustum by `k = tan(atan(0.3) +- 3 degrees)`, less the notch's whole disc over 10 (1e-9). With the notch about (0, 10), through the rim, every draft is refused `DraftRefusal::MissesWall`. The refusal names the drafted face beside the notch and the notch's wall, proved apart past the tolerance. For the frustum leaning in, the clearance is under `50 - 16.2 / k`. The pin refuses all six the same way (`SideMissesFace`). For the cylinder and the frustum the pin names the pair from the edge's end, and for the block from the corner; scx names all of them from its corner form. The right bodies need the notch's wall cut back or deleted, which is #18252's open part, beyond the pin. `reach::side_misses_face` -> ported (`scx_local::DraftRefusal::MissesWall`).
+
+**A crossing at a loop vertex.** Take a 20 x 20 x 10 block with a triangular hole, or a pocket 5 deep, with corners (3, 10), (6, 7) and (1, 14). Move its side x = 0 in by 2.9, 3 or 3.1 (`offset_faces`). On the top the side's loop crosses the triangle's. At 3 it crosses through the triangle's corner (3, 10): the triangle arrives on one side of the moved side and leaves on the other.
+
+- The pin refuses all three (`LoopsCross`: `Unmerged`, and `AtLoopVertex` at 3).
+- scx, all-plane body: built by the winding-number offset to the closed form, `(20 - d) 200 - depth A(d)`, where `A(d)` is the triangle's area past `x = d` (3382 and 3391 at 3). This goes beyond the pin.
+- scx, with a round hole far off as well: refused as crossing loops (`TopologyChanges`), as the pin refuses them. Before this slice the gate named the contact at 3 a touch (`WallsTouch`), because the planar pairs see each segment end on the side as a touch.
+- The fix is in `join::plane_loops_hold`. A touching pair where one loop passes through the other at one of its own vertices, arriving and leaving on opposite sides (`crosses_at_joint`, the pin's `loop_touches_at` reading), is not a touch.
+- A diamond (3, 10), (6, 7), (9, 10), (6, 13) whose corner the side just reaches at 3 still touches it. scx refuses that as `WallsTouch` with the curved face, as the pin does with or without it, and builds it on the all-plane body (3400 - 18 x depth).
+- Test: `crossing_loops::a_side_moved_past_a_triangular_holes_corner_crosses_it_there`. The probe was the pin run through `solidcore-ops` (`offset::offset_faces`) on the same bodies.
+
+`cut_at_crossings_refusing_touch` -> ported. `crossed_again_apart` -> replaced: the closed-form meets read a shallow crossing as two meets apart and build it (#18301), and a single contact is refused as a touch, as in the pin.
+
+**An existing vertex as the meet's junction** (the pin's `vertex_on`, first branch). Where the meet of two walls passing through each other reaches the far end of a seam hanging into the lens, `scx_local::crossing` now takes that vertex as the junction, and the seam goes whole. Before, the split at the edge's end failed and the face was left. No test reaches this, and no pin test does (coord test gaps). `vertex_on` -> ported.
+
+**The chamfered rib at its width.** This is #16395's rib: a 20 x 20 x 14 base with a rib 1 wide up to z = 20, chamfered from (0, 19) to (1, 20). It is shelled open at x = 0 or at the rib's side x = 1. `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form` now covers walls 0.4, 0.5, 0.9, 1 and 2, where it had only 0.5. Its closed form clamps the rib's cavity at no width from a wall of 1. At 1, open at x = 1, the rib's walls meet and shut the base's cavity off as an enclosed void (1822). scx builds every wall at the closed form. The pin builds every wall except 1, open at either side, where its Boolean fails with `RelateConflict` (bug:shell-rib-at-its-width-relate-conflict).
+
+**resolve_crossing_loops_of_face** stays partial. It is left with only a face coming apart into several (the pin's one face per outer loop, in its merged path). A lens over more than one wall is refused by the pin as well (`Unmerged`; PF1083 is beyond the pin).
+
+**reach** rows (`extended_by_margin`, `shortest_across`, `local_extension_reach`, `corner`) stay partial. scx sizes the extension from stations with a gap refusal (04 PT80c). The pin's certified bounds (reach.rs and net.rs, about 9500 lines) are not ported. A short margin is refused, never built wrong. Every pin reach test that builds a body builds in scx (offset-loops slice 1).
+
+**Ledger.** `side_misses_face` -> ported. `cut_at_crossings_refusing_touch` -> ported. `crossed_again_apart` -> replaced. `vertex_on` -> ported. The note on `resolve_crossing_loops_of_face` is updated.
+
+**Tests.** Added:
+- `draft_notch::parts_drafted_beside_a_notch_inside_their_tops_are_their_closed_forms`
+- `draft_notch::parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall`
+- `crossing_loops::a_side_moved_past_a_triangular_holes_corner_crosses_it_there`
+
+Widened: `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form`. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** bug:shell-rib-at-its-width-relate-conflict (new).

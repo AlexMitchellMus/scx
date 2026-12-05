@@ -4,6 +4,7 @@
 
 mod crossing_loops;
 mod draft_edge_flip;
+mod draft_notch;
 mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;

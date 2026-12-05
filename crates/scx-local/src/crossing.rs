@@ -477,11 +477,25 @@ fn resolve_face(
                         if foot.distance > work.tol {
                             continue;
                         }
-                        let Ok((j, rest)) = draft.split_edge(e, foot.at) else {
-                            return Ok(None);
+                        // The far end of the edge at the junction (the pin's `vertex_on`, a
+                        // vertex of the walls at the point): the whole edge goes, and the
+                        // junction is that vertex.
+                        let far = if ends_e[0] == v { ends_e[1] } else { ends_e[0] };
+                        let j = match draft.vertex(far) {
+                            Some(x) if far != v && (x.record().point - p).length() <= work.tol => {
+                                cut_off.insert(e);
+                                far
+                            }
+                            _ => {
+                                let Ok((j, rest)) = draft.split_edge(e, foot.at) else {
+                                    return Ok(None);
+                                };
+                                // The part reaching `v` goes; seams of both walls may meet
+                                // there.
+                                cut_off.insert(if ends_e[0] == v { e } else { rest });
+                                j
+                            }
                         };
-                        // The part reaching `v` goes; seams of both walls may meet there.
-                        cut_off.insert(if ends_e[0] == v { e } else { rest });
                         match at {
                             None => at = Some(j),
                             Some(keep) => merge_into(&mut draft, j, keep)?,
