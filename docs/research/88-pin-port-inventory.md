@@ -37263,6 +37263,19 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+## fillet-corner port slice FC12-2 as built (12-05): unequal chamfers at a tangent cliff join
+
+**Pin.** `join::unequal_blends` (fillet_corner/topology/join.rs) compares the two blends' offsets at a Join, face by face, for two constant-radius rounds. At a cliff join (`BlendCorner::is_cliff_join`, the `CliffJoin` event that `tangent_cliff_join` makes) it also compares two constant-distance chamfers (with no station setback) by their distances. Where they differ, the join answers `RefusedUnequalOffsets`, with the smaller size as the fit. Its unit test is `cliff_join_requires_equal_chord_lengths`.
+
+**scx before.** `insert::unequal_join_fit` (PF1137) took circular rounds only. Unequal equal-distance chamfers at the tangent cliff join of the shoulder between two walls were refused as `ViaSetback { Join(Unequal), UnequalSizes }`, with no fit. The pin, probed on the same body (plate |x| <= 11, |y| <= 3, boss r 3), answers `TooLarge { size: 0.5, kind: Distance }` for both 0.5/1 and 1/0.5 (rounds: `TooLarge { size: 0.5, kind: Radius }`, which scx already matched).
+
+**Built.** `unequal_join_fit` also takes `Size::Chamfer(Chamfer::Equal)` with `Section::Chord` on both edges, but only where the corner is a tangent cliff (`cliff::tangent`, scx's `tangent_cliff_join`). The larger edge is then `TooLarge` with the smaller distance. A round and a chamfer, unequal distances (`Distances`), distance-angle and chord widths are not compared, as the pin compares only constant-distance blends. The two-offset-per-face comparison of rounds is the radius comparison: a circular round's offset from either face is its radius, so it is a duplicate of the existing arm. The row is now ported.
+
+**Tests.** `cliff_joins::unequal_chamfers_at_a_tangent_cliff_join_name_the_smaller_as_the_fit`: d 0.5/1 and 1/0.5 give TooLarge on the larger half with fits 0.5, and the fit (both at 0.5) builds Solid. The pin unit test's off-cliff arm (`cliff_join = false` leaves chamfers alone) is covered by `cut_bar_chamfer::a_cut_bar_chamfer_with_mismatched_setbacks_is_refused_at_the_join`, which stays `ViaSetback`. Its equal arm is covered by `cliff_joins::a_shoulder_chamfer_is_cut_by_both_tangent_walls`.
+
+**Cost.** The answer is a refusal type: the same refusal point, with a `cliff::tangent` read added only on that refusal path. No corpus case reaches it (see the slice report).
+
+retries: none. sampled: none. slow-downs: none (refusal path only, see the report). solidcore bugs: none.
 
 ## brepmake7 port slice 2 as built (12-05): a face turned about an axis off its plane
 
