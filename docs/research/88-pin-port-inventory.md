@@ -25198,3 +25198,20 @@ Docs only, 3 `brep::p3` keys. These are the fork's cleanups after a Boolean, whi
   - The guard refuses a solid sliver thinner than the resolution and passes a void one.
 - `collapse_zero_area_two_edge_faces_among` (the heal's caller) is replaced by `scx_repair::sliver::slivers`, the heal's certified sliver collapse.
 - `regroup_split_region` stays partial. A bounded region whose shell splits stays one region in scx, where the pin regroups the parts into regions of their own by ray nesting (scx_local::remove module docs).
+## blend-removal port slice 7 as built (2026-12-05): a feature's reach (PT1700)
+
+The pin's executive extends a feature's neighbours by a base extension distance (`extension_distance`, `ext_surface_rebuild`). It refuses an extension that does not close the loop (`ExtensionWithinTolerance` past the identity radius).
+
+`Feature::within(reach)` is that distance. Each neighbour of the feature's faces takes the reach in `delete_faces_within`'s reach map, with the existing results:
+- a reach that does not close a ring's gap is `InsufficientReach`;
+- a closure that does not measure its growth is `DeleteUnsupported::Reach`. A fillet's collapse does not measure its growth yet.
+
+A feature with no reach grows without bound, where the pin's automatic distance is twice the loop box. The identity radius is SMLib's vertex tolerance and has no counterpart (coordinator ruling 12-05).
+
+**Mapping.**
+- `extension_distance`: ported, as `Feature::within`.
+- `extension_within_tolerance`: not-needed, SMLib residue.
+
+**Tests.** `scx-local` `defeature`: the square groove with a reach of a quarter is refused `InsufficientReach`; with a reach of two it comes off to the shaft. The replay case `an_extension_by_nothing_is_refused_as_the_extension_s` now runs a reach of nothing and reads `Unsupported:Delete:Reach`. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
