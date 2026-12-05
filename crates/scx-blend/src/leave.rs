@@ -521,7 +521,8 @@ fn leave_fenced(
                 // read across the edge's fence instead, where it has one ([`fence`]), or as
                 // the support's own iso line where the edge's pcurve is one ([`iso`])
                 Err(undecided @ TraceError::Undecided { .. }) => {
-                    let form = fence::fence(support.surface(), c, seams);
+                    let ruling = fence::ruling_normal(support.surface(), c, budget, stop)?;
+                    let form = fence::fence(support.surface(), c, seams, ruling);
                     let iso = match form {
                         Some(_) => None,
                         None => iso::iso(body, face_id, support.surface(), c),
@@ -581,7 +582,7 @@ fn leave_fenced(
             if !matches!(c.across, Across::Analytic(_)) {
                 continue;
             }
-            let Some(form) = fence::fence(support.surface(), c, seams) else {
+            let Some(form) = fence::fence(support.surface(), c, seams, None) else {
                 continue;
             };
             stop.check()?;

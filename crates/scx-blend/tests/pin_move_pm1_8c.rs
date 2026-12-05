@@ -224,13 +224,12 @@ fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
 }
 
 /// The pin's same test goes on to build the size it names (#25646): that size, less the fit
-/// margin, rounds the arc.
-///
-/// Open: scx does not round a lofted slot's top edges at any size or lean (an end arc alone
-/// stops at its tangent ends undecided, `Trace Undecided` against the side line; the whole top
-/// loop fails its rail series near the arc's end, `Rail NoSeries`).
+/// margin, rounds the arc. The arc's rail on the end wall (a loft's rational net, an extrusion
+/// to within rounding) crosses the smooth ruling onto the side wall, a double root the NURBS
+/// system cannot prove: it is read across the ruling's fence, the plane through it holding
+/// the wall's normal there (row PF117, `leave::fence`). The ruling lies in the arc's End plane
+/// at its tangent vertex, so the End's cap cuts the rail there and nothing rolls on.
 #[test]
-#[ignore = "Open: a lofted slot's top edges do not round at any size (Trace Undecided / Rail NoSeries), research 88 PF117"]
 fn a_round_on_a_leaning_slot_s_end_arc_builds_below_the_tip_radius() {
     let (b, arc, lean) = leaning_slot();
     let tip = 4.5 * 1600.0 / (1600.0 + lean * lean);
