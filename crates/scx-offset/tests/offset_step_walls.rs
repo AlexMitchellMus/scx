@@ -213,3 +213,85 @@ fn a_step_up_and_down_on_a_split_block_top_is_built() {
         );
     }
 }
+
+/// The pin's split block made as the fork makes it (`split_block` in the pin's WR-530 tests):
+/// a `dx x dy x dz` block imprinted with a box over `x > split, z > dz / 2`, so the top is
+/// split along `x = split` and the side faces are split by the box's outline too. With the
+/// blind hole under `(hx, dy / 2)` when `hole`.
+fn imprinted_block(dx: f64, dy: f64, dz: f64, split: f64, hole: Option<f64>) -> Brep {
+    let mut body = scx_make::block(
+        &at([0.0; 3]),
+        [dx, dy, dz].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    if let Some(hx) = hole {
+        let cut = scx_make::cylinder(
+            &at([hx, dy / 2.0, -1.0]),
+            mm(2.0),
+            mm(4.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        body = with_cx(|cx| boolean(&body, &cut, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let tool = scx_make::block(
+        &at([split, -1.0, dz / 2.0]),
+        [dx, dy + 2.0, dz].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body;
+    assert_eq!(tops(&body, dz).len(), 2, "the top is split in two");
+    body
+}
+
+/// The piece of the top at `dz` whose middle lies above `x = split`.
+fn high_piece(b: &Brep, dz: f64, split: f64) -> FaceId {
+    let pieces: Vec<FaceId> = tops(b, dz)
+        .into_iter()
+        .filter(|&f| {
+            let face = b.face(f).unwrap();
+            let xs: Vec<f64> = face.uses().map(|u| u.start().point().x).collect();
+            xs.iter().sum::<f64>() / (xs.len() as f64) > split
+        })
+        .collect();
+    assert_eq!(pieces.len(), 1);
+    pieces[0]
+}
+
+/// The pin's `wr_530_step_on_the_imprinted_piece_is_built`: the imprinted block's piece
+/// x > 30 (its side neighbours the pieces the imprint split off the side faces) up 1, adding
+/// 30 x 40 x 1. The step's ends lie on the imprint's edges across the side faces, which the
+/// pin splits there (`split_edges_at_step_corners`). Plain, and with the hole under the
+/// other piece so the replacement builds it; and down 1 (takes 30 x 40 x 1 off), where the
+/// imprint's edges end at the moved piece's corners instead.
+#[test]
+fn a_step_on_the_imprinted_piece_is_built() {
+    let holed = 12.0 * PI;
+    for (hole, d, want) in [
+        (None, 1.0, 49200.0),
+        (Some(15.0), 1.0, 49200.0 - holed),
+        (None, -1.0, 46800.0),
+        (Some(15.0), -1.0, 46800.0 - holed),
+    ] {
+        let b = imprinted_block(60.0, 40.0, 20.0, 30.0, hole);
+        let piece = high_piece(&b, 20.0, 30.0);
+        let got = moved(&b, piece, d).unwrap();
+        let what = format!("imprinted piece by {d}, hole {hole:?}");
+        let v = vol(&got);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{what}: volume {v}, want {want}"
+        );
+        let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "{what}");
+    }
+}
