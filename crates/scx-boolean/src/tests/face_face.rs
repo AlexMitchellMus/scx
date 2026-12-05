@@ -660,3 +660,79 @@ fn circle_on_arc_bounds_the_piece_and_not_the_circle() {
         reach
     ));
 }
+
+/// One tube of WR-580 (radius 16): `length` along its axis from `base`, the axis Z turned
+/// `y_deg` about Y, the seam at X turned `z_deg` about Z and then `y_deg` about Y.
+fn wr580_tube(base: [f64; 3], length: f64, z_deg: f64, y_deg: f64) -> Brep {
+    let (y, z) = (y_deg.to_radians(), z_deg.to_radians());
+    let axis = Vec3::new(fmath::sin(y), 0.0, fmath::cos(y));
+    let x = Vec3::new(
+        fmath::cos(z) * fmath::cos(y),
+        fmath::sin(z),
+        -fmath::cos(z) * fmath::sin(y),
+    );
+    let f = Frame::new(pt(base), axis, x).unwrap();
+    cylinder(
+        &f,
+        Length::from_mm(16.0),
+        Length::from_mm(length),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// WR-580 (`PF1124`): the sections' open ends on the seat's end circle are points of their own
+/// (`edge_end`), and every pair sees them whatever order the pairs are read in. Read in any
+/// rotation, forwards or reversed, stage 4 gives the same sections, lying pieces and added
+/// points.
+#[test]
+fn points_made_at_open_ends_do_not_hang_on_the_pairs_order() {
+    let top = wr580_tube(
+        [-150.0, 0.0, 820.0],
+        751.066,
+        125.128_042_419_470_79,
+        86.947_097_650_863_74,
+    );
+    let seat = wr580_tube(
+        [0.0, 0.0, 300.0],
+        541.202,
+        35.128_042_419_470_77,
+        -16.090_829_052_954_405,
+    );
+    let (i, f) = ff(&top, &seat);
+    let before = run(&top, &seat).unwrap().points.len();
+    // the two open ends, one at each end of the run
+    assert_eq!(i.points.len(), before + 2);
+    let lying = |f: &FaceFace| {
+        let mut v: Vec<_> = f
+            .lying
+            .iter()
+            .map(|l| (l.side, l.edge, l.face, r(l.t.min()), r(l.t.max())))
+            .collect();
+        v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        v
+    };
+    // every rotation of the pairs, forwards and reversed
+    let n = i.pairs.len();
+    for k in 0..n {
+        for reversed in [false, true] {
+            let mut j = run(&top, &seat).unwrap();
+            j.pairs.rotate_left(k);
+            if reversed {
+                j.pairs.reverse();
+            }
+            let g = face_face(
+                Operands { a: &top, b: &seat },
+                &mut j,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let what = format!("rotated {k}, reversed {reversed}");
+            assert_eq!(j.points.len(), i.points.len(), "{what}");
+            assert_eq!(cuts(&i, &f), cuts(&j, &g), "{what}");
+            assert_eq!(lying(&f), lying(&g), "{what}");
+        }
+    }
+}

@@ -120,7 +120,7 @@ pub(crate) const TURN: Arcs = Arcs::turn(1.0);
 
 /// The roundings within which a generator is taken to lie on the axis, or a line to run
 /// along the extrusion.
-const FLAT: f64 = 16.0 * f64::EPSILON;
+pub(crate) const FLAT: f64 = 16.0 * f64::EPSILON;
 
 /// The most quarter arcs a covering net (`to_nurbs` past the base turn) may span.
 const MAX_QUARTERS: i64 = 8;

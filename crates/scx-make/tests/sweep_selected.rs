@@ -882,3 +882,36 @@ fn a_curve_off_every_meridian_plane_whose_height_turns_back_is_named() {
         SweepSolidUnsupported::TurnedEdge { .. }
     ));
 }
+
+/// The pin's `VertexSweepSame` (`SweepTooShort`): a turn that carries a vertex of the
+/// selection, off the axis, no farther than the resolution is refused before any work, for
+/// a selected vertex, an edge's end and a face's corner, either way round, and for a turn
+/// short of a whole one by as little. Before, the tiny turns failed late at the finish
+/// (`EdgeTooShort`), and the nearly whole ones built a body with the turned copy of each
+/// vertex 1.4e-8 from it.
+#[test]
+fn a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused() {
+    let b = cube(10.0);
+    let v = [vertex_at(&b, Point3::new(10.0, 10.0, 10.0))];
+    let e = [edge_at(&b, Point3::new(10.0, 5.0, 10.0))];
+    let f = [face_on(&b, Vec3::X, 0.0)];
+    let vertices = Selection {
+        vertices: &v,
+        ..Selection::default()
+    };
+    for angle in [1e-9, -1e-9, 1e-7, TAU - 1e-9, 1e-9 - TAU] {
+        let turn = Motion::Turn {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::Y,
+            angle,
+        };
+        for sel in [&vertices, &edges(&e), &faces(&f)] {
+            match refusal(run(&b, sel, &turn)) {
+                SweepSolidRefusal::TurnTooShort { moved, .. } => {
+                    assert!(moved <= 1e-5, "{angle}: {moved}");
+                }
+                r => panic!("{angle}: {r:?}"),
+            }
+        }
+    }
+}
