@@ -447,6 +447,15 @@ pub enum FaceEnd {
         /// of a free cap (row `PF923`). `None` for a cap whose plane no face gave.
         wall: Option<FaceId>,
     },
+    /// The chain ends open at a sheet's free edges ([`EndKind::Open`], the pin's open corner,
+    /// `#24959`): the round stops at the vertex's section, whose ends lie on the free edges
+    /// there, and the section stays a free edge of the round.
+    Open {
+        /// The vertex.
+        vertex: VertexId,
+        /// The section at the vertex.
+        rib: Rib,
+    },
     /// The round rolls on across a smooth seam of a support onto an earlier round (row
     /// `BL47b`): the section at the crossing, made at the chain's join `vertex`, shared by
     /// the run that ends there and the piece past it on the next link's supports.
@@ -632,6 +641,15 @@ pub enum GeomError {
         /// The support the rail leaves.
         face: FaceId,
     },
+    /// At an open end ([`EndKind::Open`]) a rail's point at the vertex's section is not on a
+    /// free edge of its support there: the free edges leave the section, and the end between
+    /// them (the pin's interpolated end curve) is not built.
+    OpenOffSection {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The open end's vertex.
+        vertex: VertexId,
+    },
     /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
     /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
     /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
@@ -771,6 +789,7 @@ impl GeomError {
             | Self::OverflowsSideEdge { .. }
             | Self::PassesOverEndFace { .. } => ErrorKind::Refused,
             Self::NeedsFitter { .. }
+            | Self::OpenOffSection { .. }
             | Self::RibNeedsGeneral { .. }
             | Self::RibTrace { .. }
             | Self::PastFace { .. }
@@ -806,6 +825,7 @@ impl GeomError {
             Self::RibTrace { .. } => "geom_rib_trace",
             Self::PastFace { .. } => "geom_past_face",
             Self::MidRun { .. } => "geom_mid_run",
+            Self::OpenOffSection { .. } => "geom_open_off_section",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
             Self::EndPlane { .. } => "geom_end_plane",
@@ -851,6 +871,11 @@ impl fmt::Display for GeomError {
             Self::RibTrace { cause, .. } => write!(
                 f,
                 "the round along the edge has no traced cut by the end face: {cause}"
+            ),
+            Self::OpenOffSection { .. } => write!(
+                f,
+                "a rail of the round along the edge ends off the free edges at its open end: \
+                 the end between them is not built"
             ),
             Self::MidRun { .. } => write!(
                 f,
@@ -1198,6 +1223,8 @@ enum EndAt {
     Capped(VertexId, f64, Option<FaceId>),
     /// A free cap on the plane of an end face (row `PF922`).
     OnPlane(VertexId, FaceId),
+    /// An open end at a sheet's free edges, at the spine's parameter ([`EndKind::Open`]).
+    Open(VertexId, f64),
     /// A smooth vertex's cap on the plane square to the edge, whose rails cross it apart from
     /// the vertex's spine parameter (row `PF973`): the round cut by that plane is the rib. The
     /// face is the cap's first support, named in a refusal.
@@ -1460,6 +1487,44 @@ fn leaves_at(spine: &Curve, own: f64, [a, b]: [f64; 2]) -> f64 {
     }
 }
 
+/// Checks that each rail of `run` at spine parameter `t` (the open end `v`'s section) lies
+/// within `reach` of a free edge of its support at `v` ([`EndKind::Open`]): the section is
+/// then the end between the free edges, as the pin's interpolated end curve is where the free
+/// edges cross the round square to its spine.
+///
+/// # Errors
+///
+/// [`GeomError::OpenOffSection`] where a rail's point is on no free edge there.
+fn open_on_free_edges(
+    body: &Brep,
+    run: &Run,
+    e: EdgeId,
+    v: VertexId,
+    t: f64,
+    reach: f64,
+) -> Result<(), GeomError> {
+    let off = GeomError::OpenOffSection { edge: e, vertex: v };
+    let vertex = body.vertex(v).ok_or(off)?;
+    for (s, face) in run.blend().supports().iter().zip(run.faces()) {
+        let p = s.surface().point(s.rail().point(t));
+        let on = vertex.edges().any(|x| {
+            let free = x.fins().nth(1).is_none() && x.fins().any(|f| f.face == face);
+            free && crate::chain::curve_of(body, x.id()).is_ok_and(|(curve, [a, b])| {
+                Extent1d::new(a, b).is_some_and(|over| {
+                    matches!(
+                        curve.invert(p, Some(&over)),
+                        Ok(scx_curve::Inversion::Inside(foot)) if foot.distance <= reach
+                    )
+                })
+            })
+        });
+        if !on {
+            return Err(off);
+        }
+    }
+    Ok(())
+}
+
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
 fn ready(
@@ -1553,6 +1618,8 @@ fn ready(
             Some(CornerKind::End(EndKind::RunsOut)) => {
                 crate::corner::runout_cap(body, plan, v, e).is_some()
             }
+            // an open end (#24959): the rails stop at the vertex's section, on the free edges
+            Some(CornerKind::End(EndKind::Open)) => true,
             Some(CornerKind::End(EndKind::OnEndFace)) => {
                 let cap = crate::free_cap::free_cap(body, plan, v, e)
                     .map_err(|face| GeomError::EndPlane { edge: e, face })?;
@@ -1859,11 +1926,12 @@ fn ready(
                 }
                 return Ok(EndAt::OnPlane(v, f));
             }
-            return Ok(EndAt::Capped(
-                v,
-                if end == 0 { ta.min(tb) } else { ta.max(tb) },
-                cliff.get(end).copied().flatten(),
-            ));
+            let t = if end == 0 { ta.min(tb) } else { ta.max(tb) };
+            if kind == Some(CornerKind::End(EndKind::Open)) {
+                open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound())?;
+                return Ok(EndAt::Open(v, t));
+            }
+            return Ok(EndAt::Capped(v, t, cliff.get(end).copied().flatten()));
         }
         if let Some(Some(f)) = run_out.get(end) {
             return match (
@@ -2219,7 +2287,9 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64) -> Extent1d {
     let mut span: Option<Extent1d> = None;
     for end in ends {
         let ribs: Vec<&Rib> = match end {
-            FaceEnd::Cut { rib, .. } | FaceEnd::Capped { rib, .. } => vec![rib],
+            FaceEnd::Cut { rib, .. } | FaceEnd::Capped { rib, .. } | FaceEnd::Open { rib, .. } => {
+                vec![rib]
+            }
             FaceEnd::Cuts { cuts, .. } => cuts.iter().map(|(_, rib)| rib).collect(),
             _ => Vec::new(),
         };
@@ -2878,6 +2948,10 @@ impl Ctx<'_> {
                     rib: self.round_section(&surface, t, budget)?,
                     wall,
                 },
+                EndAt::Open(vertex, t) => FaceEnd::Open {
+                    vertex,
+                    rib: self.round_section(&surface, t, budget)?,
+                },
                 EndAt::OnPlane(vertex, f) => FaceEnd::Capped {
                     vertex,
                     rib: self.plane_cut(&surface, round_box(&rails), &rails, end, f, budget)?,
@@ -3002,6 +3076,7 @@ impl Ctx<'_> {
                 EndAt::Cut(vertex, _)
                 | EndAt::Cuts(vertex, ..)
                 | EndAt::Capped(vertex, ..)
+                | EndAt::Open(vertex, _)
                 | EndAt::OnPlane(vertex, _)
                 | EndAt::Square(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
@@ -4839,6 +4914,10 @@ impl Ctx<'_> {
                     vertex,
                     rib: section(t, budget)?,
                     wall,
+                },
+                EndAt::Open(vertex, t) => FaceEnd::Open {
+                    vertex,
+                    rib: section(t, budget)?,
                 },
                 EndAt::OnPlane(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
