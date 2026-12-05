@@ -20039,6 +20039,44 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 13 as built (12-05): a chamfer rolls over a smooth far edge as a round does (tangent_rollover, pin #3465)
+
+Area builder blend-exec, branch `area-blend-exec-13`, on main f5a16a23. The worklist is the fillet_executive `tangent_rollover` group: 11 open rows, 654 pin lines.
+
+**The case.** In the pin (0aae1021b7, #3465), a chamfer whose contact line runs off the face beside its edge, where that face runs on smoothly into the next one, rolls over as a round does. Its linear section joins the feet of the point a fixed offset from each face, so it rolls as the ball does. scx's `tangent_roll::decide` took only a constant round of circular section. A chamfer of 1.5 at the wall's foot of the rounded-rim step was refused there with `Unrolled { Off, Rollover }`.
+
+**Built.**
+- `tangent_roll::decide` takes a chamfer (`Size::Chamfer`, `Section::Chord`) beside a constant round. That side's offset on the face beyond is the station's distance from its centre to its foot on that face, which is the offset the chamfer's sizes turned into at the edge's wedge. A round's offset is still its radius.
+- The trace already carries any fixed-offset section onto the rolled support (`Rims::onto`), so nothing else changes.
+- A law's round and a chord width still keep their faces, as in the pin, which rolls only a `ConstantRadius` solver.
+
+**Mapping: the pin's after-trace rail proof.** The pin proves a rolled rail lies on the face beyond after the trace (`rail_within_face`). It bounds the distance from the rail to every other face across the face beyond's edges, and carves out ends that touch an end face, a join's neighbour or a turn's side. scx does not take that proof after the trace. As the march runs, it classifies each span's uv cell of the rolled rail against the face beyond's own region (`trace::Tracer::cell_side`, `Tracer::exit`, `trace::side_on`), and certifies any crossing out of it (`crate::leave`). The claim of each row, and the scx check that proves it:
+- `rail_clear_of_within`, `trimmed_box` (replaced). The claim is that the rail is clear of the faces across the face beyond's edges, with a face split from a larger one bounded by its trims rather than its inherited uv domain. In scx the rail's cells are classified against the face's region, which is its trims, so a split face is bounded by its own trims and no domain bound is taken. Test reaching it: new `boss_seam::a_blend_at_a_boss_s_foot_runs_on_across_a_seam_in_its_wall`, the pin's test. It covers chamfers of 0.9, 2 and 3 and a round of 3 across a cut in a boss's wall, with volumes by Pappus to 1e-9.
+- `rail_pieces_with_kernel` (replaced). The claim is that the rail's enclosure between two parameters is Bezier pieces within a stated error. In scx, `Blend::rail_sweep` encloses the rail's foot over each span, and the cell classification and `crate::leave` read it. Tests reaching it: `tangent_rollover::a_concave_round_past_a_rounded_rim_rolls_onto_the_rim` and the new `a_chamfer_past_the_flat_rolls_onto_the_rim_s_round`.
+- `point_on_face`, `rail_end_touches_face`, `rail_clear_with_end_touches` (replaced). The claim is that a rail's end on an end face, a join's neighbour or a turn's side does not count as leaving. In scx no distance to another face is read: a rail end on the face beyond's boundary classifies on its own region (`side_on`, inside or near), and is not an exit. Test reaching it: `roll_over_narrow::a_tangent_chain_round_rolls_over_a_narrow_face_onto_the_smooth_face_beyond`, the pin's #22150 test, in which the top chain's rails end on the chain's end faces.
+- `end_inset_clear_of` (left partial). Its built side, the rail's end on the face beyond, is as above. Its refusal side has no scx test reaching it: no inset clears inside the face, so the roll-over is not proved. In scx a rolled rail that leaves the face beyond is an exit the plan refuses as an overflow (the `tangent_roll` docs).
+- `edge_is_curved` (left not-ported). It chooses between the pin's closed-form straight-edge roll-over and its fallback. scx has no lone-straight closed form (`roll_over_tangent_edges`' remainder), so there is nothing to choose between.
+- `roll_over_tangent_edges` (still partial). Its note gains the chamfer.
+- `creation_ball_zone_closed_point`, in `session` and `p3` (replaced). The claim is that a collapsed ball whose zone closes at both ends onto one fixed point ball (#2403) is let through `refuse_irregular_balls`, to be built as that corner ball. scx recognises that ball itself (`Blend::still`, the pin's `classify_ball_on_collapsed_offset`) and builds it (`closed::still`, row `PF896`). An open zone is refused before the march (row `PF952`). Tests reaching it: `still_ball::three_edges_rounded_in_any_order_are_one_solid` (built) and `still_ball::an_open_end_at_the_still_ball_is_refused` (refused).
+- `end_running_on_past_end_face` and `blend_corner::end::end_face_runs_on_past_a_side_edge` (left not-ported). They relabel an End's failure as a contact line leaving its face. No scx test reaches that case yet.
+
+**Tests added.**
+- `tangent_rollover::the_chamfer_area_oracle_agrees_with_a_polygon`: the closed form below against a polygon of 20,000 arc points, within 1e-6.
+- `tangent_rollover::a_chamfer_past_the_flat_rolls_onto_the_rim_s_round`, the pin's test. Equal chamfers of 0.8, 1.5, 2 and 3 at the foot of the step's wall, whose rim is rounded 2, build sound. The volume is the closed form (`chamfer_added`: the feet of the point `d` from the wall and `r1 + d` from the rim's axis) to 1e-9 relative. Without the `decide` change, 1.5 is refused.
+- `boss_seam::a_blend_at_a_boss_s_foot_runs_on_across_a_seam_in_its_wall`, as above. It passes without this slice's code change too, and is the evidence for the replaced rows.
+
+No test was changed or removed.
+
+**Rows.** None change; the bless is clean (no corpus case in the count files is a chamfer past a smooth far edge). Case cost: see the report.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+**PF1080 design (recorded 12-05, not built; beyond the pin, deferred by the coordinator for parity first).** A round whose radius exceeds its spindle's major radius (a rim round of `r` on a cylinder of radius `R` with `r > R - r`, so major `R - r` under minor `r`) is a spindle torus, which `Torus::new` refuses and `Blend::exact` has no kind for, so the run is traced (slice 12 sends the near-axis case to the sampled trace). The design that makes it closed form:
+- A new `ExactRound::Spindle`, carrying the frame, major and minor and the apple quarter's angle span. Its surface is an exact rational NURBS of the quarter of the apple the round uses (the minor circle's arc between its two contacts, revolved): a rational quadratic arc in each direction, built from `Torus::to_nurbs`'s construction with the arc span taken from the contacts rather than the full circle. No new analytic surface kind is added.
+- Every consumer of `ExactRound` gets an explicit `Spindle` arm, not a wildcard: `closed.rs` (`centre_of` gives `Centre::Ring` for it, as for a ring torus), `turn.rs`, `corner.rs`, `geom.rs`, `on_edge.rs`, `overflow.rs`, `sheet_blend/fillet.rs` and `exact.rs` (`circle_round` returns it where it now returns `None` for `minor >= major`). A consumer that cannot take a spindle returns `None` there, so that case stays traced as today.
+- The rails are the exact circles on the cap and the wall. Their pcurves on the NURBS are certified by `pcurve_edge_gap`, as other NURBS-backed exact rounds are.
+- The test: `rim_near_axis::a_rim_round_just_short_of_the_cylinder_s_radius_builds` at 4.999 becomes closed form, owes nothing and meets Pappus to 1e-12, and the slice 12 condition in `Tracer::contracted` is no longer reached there.
+
 ## blend-exec port slice 12 as built (12-05): a march its span cap cannot finish is sampled from the start (PF1077)
 
 Area builder blend-exec, branch `area-blend-exec-12`, on slice 11.

@@ -32,6 +32,10 @@
 //! one carries the ball; here an edge with an end at the asked edge's ends (a side edge,
 //! which never carries it) is not a candidate, and of the rest the one nearest the contact
 //! is taken.
+//!
+//! A chamfer of fixed offsets rolls over the same way (the pin's #3465): its section joins
+//! the feet of the point a fixed offset from each face, so that point rolls on the face
+//! beyond as the ball's centre does, at that side's offset.
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide};
 use scx_curve::CurveError;
@@ -87,9 +91,11 @@ pub(crate) fn decide(
     stop: &Stop,
 ) -> Result<Decided, PlanError> {
     let mut out = Decided::default();
-    // a law's round, and a chamfer's, keep their faces (the pin rolls a constant round and a
-    // chamfer of two offsets; the chamfer is not read here)
-    if !(matches!(size, Size::Radius(_)) && section == Section::Circle) {
+    // a constant round rolls, and a chamfer of fixed offsets the same way (pin #3465: its
+    // section joins the feet of the point a fixed offset from each face, so it rolls as the
+    // ball does); a law's round keeps its faces
+    let chamfer = matches!(size, Size::Chamfer(_)) && section == Section::Chord;
+    if !(chamfer || matches!(size, Size::Radius(_)) && section == Section::Circle) {
         return Ok(out);
     }
     let Some(edge) = body.edge(e) else {
@@ -185,7 +191,18 @@ pub(crate) fn decide(
         let along = (contact.station.centre() - foot).dot(n.as_vec());
         let solid_front = |x: scx_brep::Face<'_>| x.shell(FaceSide::Front).region().is_solid();
         let flip = solid_front(face) != solid_front(beyond);
-        let d = if (along > 0.0) == flip { -r } else { r };
+        // a round's offset is its radius; a chamfer's is that side's, the centre's distance
+        // from its foot (its sizes turned into offsets at the edge's wedge)
+        let offset = if chamfer {
+            (contact.station.centre() - foot).length()
+        } else {
+            r
+        };
+        let d = if (along > 0.0) == flip {
+            -offset
+        } else {
+            offset
+        };
         let Some(uv_box) = beyond.uv_box() else {
             continue;
         };
