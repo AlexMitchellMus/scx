@@ -4831,3 +4831,77 @@ fn a_band_whose_vertices_line_up_across_a_hole_gets_its_seam_clear_of_it() {
         "the seam at {angle} rad crosses the hole"
     );
 }
+
+/// Pin `a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_once`
+/// (`once_start`): a drill point's cone to its tip whose edge turns back partway round (a
+/// second drill point and a flat cutting it). The loop goes once round, but over 350 to 360
+/// degrees it runs forward along the rim, back a ring nearer the tip and forward again a ring
+/// nearer still, joined by rulings. A seam at a vertex among those angles leaves the loop more
+/// than a turn wide; the seam to the tip starts where the loop passes only once, the rim split
+/// there.
+#[test]
+fn a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_once() {
+    let (deg, apex) = (PI / 180.0, -2.5);
+    // The cone r = 2.5 + z about +z, its tip at z = -2.5.
+    let at = |z: f64, a: f64| [(2.5 + z) * fmath::cos(a), (2.5 + z) * fmath::sin(a), z];
+    let mut w = W::default();
+    let corners = [
+        (0.0, 20.0),
+        (0.0, 0.0),
+        (-0.5, 0.0),
+        (-0.5, -10.0),
+        (-1.0, -10.0),
+        (-1.0, 20.0),
+    ]
+    .map(|(z, a)| (z, a * deg));
+    let [a, b, c, d, e, f] = corners.map(|(z, t)| (w.vertex(at(z, t)), at(z, t)));
+    // The arcs, each running +u: the rim from 20 degrees round to 360, the rings from -10.
+    let rim = arc_about_z(&mut w, (a.0, b.0), 2.5, 0.0);
+    let near_ring = arc_about_z(&mut w, (d.0, c.0), 2.0, -0.5);
+    let nearer = arc_about_z(&mut w, (e.0, f.0), 1.5, -1.0);
+    let (af, ed, cb) = (
+        w.line_edge(a, f, true),
+        w.line_edge(e, d, true),
+        w.line_edge(c, b, true),
+    );
+    // The face lies between the loop and the tip: the loop runs -u overall, written from a
+    // vertex where it turns back (-10 degrees on the near ring).
+    let uses = [
+        (near_ring, true),
+        (cb, true),
+        (rim, false),
+        (af, true),
+        (nearer, false),
+        (ed, true),
+    ]
+    .map(|(x, o)| w.oe(x, o));
+    let outer = w.bound(&uses, true, true);
+    let tip = w.vertex([0.0, 0.0, apex]);
+    let tip_loop = w.add(format!("VERTEX_LOOP('',#{tip})"));
+    let tip_bound = w.add(format!("FACE_BOUND('',#{tip_loop},.T.)"));
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cone = w.add(format!(
+        "CONICAL_SURFACE('',#{axis},2.5,{})",
+        real(PI / 4.0)
+    ));
+    let face = w.face(&[outer, tip_bound], cone, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('drill point',(#{open}))"
+    ));
+    let s = built(&w.file(&[model]));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    // The seam: the edge to the tip, from the rim where only it passes (20 to 350 degrees).
+    let seam = edge_ends(&s).into_iter().find(|[p, q]| {
+        let tip_at =
+            |x: &scx_num::vector3d::Point3| fmath::hypot(x.x, x.y).max((x.z - apex).abs()) < 1e-9;
+        (tip_at(p) && q.z.abs() < 1e-9) || (tip_at(q) && p.z.abs() < 1e-9)
+    });
+    let [p, q] = seam.unwrap_or_else(|| panic!("no seam from the rim to the tip"));
+    let foot = if p.z.abs() < 1e-9 { p } else { q };
+    let angle = fmath::atan2(foot.y, foot.x).rem_euclid(TAU);
+    assert!(
+        angle > 20.0 * deg && angle < 350.0 * deg,
+        "the seam at {angle} rad starts where the edge turns back"
+    );
+}
