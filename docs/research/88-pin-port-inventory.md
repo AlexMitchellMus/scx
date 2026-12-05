@@ -20039,6 +20039,29 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 10 as built (12-05): a still ball's circle across a span break (PF1021)
+
+Area builder blend-exec, branch `area-blend-exec-10`, on slice 9.
+
+**The case.** PF995 left a still ball's circle refused where the NURBS round's iso breaks into spans inside the arc. `pcurve_through` reads only the one span that holds the point, so no pcurve came back, the closed form gave way to the march, and the march refused `Station Undecided` at the still centre. Reproduced in `still_ball.rs`: the hollow wall's front round as a NURBS image, with a knot inserted across its turn at 0.43 of the face's box (multiplicity 2).
+
+**The ruling** (coordinator 12-05): take the pin's traced sections at the still ball, not a `Curve2` change. The pin (#2652, `fillet_exact.rs` `ball_on_face_along_arc`) traces the round, and its pcurves on the round are those of the traced sections along the ball's contact arc.
+
+**Built.**
+- `closed::traced_on` takes over when `pcurve_through` gives none on a NURBS round.
+  - The ball's feet along the contact arc are the circle's own points. Each is found on the round from the last one's uv, at 65 sections over the rail's interval, and must lie within the tolerance.
+  - The pcurve is the cubic through their parameters (`scx_nurbs::fit::interpolate`).
+  - It is kept only where `pcurve_edge_gap` proves its same-parameter gap within the tolerance. Otherwise the run is not closed form, as before.
+  - Exhaustion and stop pass through.
+- `geom::on_support_exact`: where the still-ball run's round is a NURBS face and its circle has no one-span pcurve, the exact rail takes the run's own pcurve, with the gap certified by `within`, as a projection's would be. The analytic projection does not take NURBS faces.
+- No constants beyond the section count, no retry and no fallback. Nothing is sampled: the gap is a certified bound within the tolerance.
+
+**Tests.** Added `still_ball::a_still_ball_s_circle_across_a_span_break_of_a_nurbs_round_builds`. For every still-ball corner except the upright-first ones, it covers hollow, crowned and both slanted walls, front and arc first, with a knot of multiplicity 1 and 2. Each builds and is judged as on the round it is (`judge`: the analytic volume, the ball's centre, the counts). Before this slice the hollow front with multiplicity 2 refused `Station Undecided`. No test was changed or removed.
+
+**Rows.** No corpus row changes: no case in either corpus has a span break inside a still ball's arc.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-exec port slice 9 as built (12-05): a fitted joint is a turned Join; turned_spine removed (PF1001, part)
 
 Area builder blend-exec, branch `area-blend-exec-9`, on slice 8.
