@@ -450,7 +450,8 @@ pub fn pcurve_standing(
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
-        let pc = iso_line(c, s, points[0], over, tol).ok_or(no_form)?;
+        let periodic = |a: ParamAxis| s.period(a).is_some();
+        let pc = iso_line(c, s, periodic, points[0], over, tol).ok_or(no_form)?;
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
     }
@@ -465,10 +466,22 @@ pub fn pcurve_standing(
         return Ok((pc, fit));
     }
     // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
-    // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
-    // curve through the definition; otherwise no closed form, as before.
+    // closed form of a wall and a coaxial cylinder gives; a revolution's generator, the row at
+    // `u = 0` and `u = 1` of its turn): that line, when it lifts onto the curve through the
+    // definition; otherwise no closed form, as before. The periods are the surface's: its net
+    // is clamped over one turn and has none of its own (row PF1135).
     if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface)
-        && let Some(pc) = iso_line(c, s.net(), points[0], over, tol)
+        && let Some(pc) = iso_line(
+            c,
+            s.net(),
+            |a| match a {
+                ParamAxis::U => s.domain().u.period().is_some(),
+                ParamAxis::V => s.domain().v.period().is_some(),
+            },
+            points[0],
+            over,
+            tol,
+        )
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -838,6 +851,7 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
 fn nurbs_iso(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
+    periodic: impl Fn(ParamAxis) -> bool,
     start: Point3,
     over: Extent1d,
     tol: f64,
@@ -871,7 +885,7 @@ fn nurbs_iso(
         match (on(axis, sides.min()), on(axis, sides.max())) {
             // On both sides: the cut of a closed surface. With its period the two are copies of
             // one line, as a cylinder's, and the loop's writer moves a use by whole periods.
-            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
+            (Some(pc), Some(_)) if periodic(axis) => return Some(pc),
             // Without one, the face's loop decides the side, not the curve: left to the fit.
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
@@ -1081,11 +1095,12 @@ const ISO_BUDGET: u64 = 1_000_000;
 fn iso_line(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
+    periodic: impl Fn(ParamAxis) -> bool + Copy,
     start: Point3,
     over: Extent1d,
     tol: f64,
 ) -> Option<Curve2> {
-    if let Some(pc) = nurbs_iso(curve, surface, start, over, tol) {
+    if let Some(pc) = nurbs_iso(curve, surface, periodic, start, over, tol) {
         return Some(pc);
     }
     let back = Extent1d::new(-over.max(), -over.min())?;
@@ -1096,7 +1111,7 @@ fn iso_line(
     if !held {
         return None;
     }
-    match nurbs_iso(&curve.reversed(), surface, start, back, tol)? {
+    match nurbs_iso(&curve.reversed(), surface, periodic, start, back, tol)? {
         Curve2::Line(l) => {
             let v = l.direction();
             Line2::new(l.origin(), Vec2::new(-v.x, -v.y))
@@ -3029,5 +3044,40 @@ mod tests {
         for c in [off, chord] {
             assert!(pcurve_of(&c, &s, span(0.0, 1.0), res(1e-9)).is_err());
         }
+    }
+
+    /// A NURBS generator's own edge on its revolution (row PF1135): the net's rows at `u = 0`
+    /// and `u = 1` are both the generator; the net is clamped over the turn, so the period is
+    /// the surface's, and the edge is the line `u = 0`. The turned copy is the row at a
+    /// quarter.
+    #[test]
+    fn a_nurbs_generator_on_its_revolution_is_the_line_at_u_zero() {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let pts = vec![
+            [3.0, 0.0, 4.0],
+            [3.0, 2.0, 4.0],
+            [0.0, 2.0, 4.0],
+            [-3.0, 2.0, 4.0],
+            [-3.0, 0.0, 4.0],
+        ];
+        let c = NurbsCurve::new(k, pts, Some(vec![1.0, w, 1.0, w, 1.0])).unwrap();
+        let g = Curve::Nurbs(Arc::new(c));
+        let r = Revolution::new(&g, span(0.0, 2.0), Point3::new(0.0, -1.0, 4.0), Vec3::X).unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+        let pc = exact(&g, &s, span(0.0, 2.0), 10.0);
+        let Curve2::Line(l) = pc else {
+            panic!("{pc:?}")
+        };
+        assert_eq!((l.origin().x, l.direction().x), (0.0, 0.0));
+        let Surface::Procedural(p) = &s else {
+            unreachable!()
+        };
+        let turned = Curve::Nurbs(Arc::new(p.net().iso(ParamAxis::U, 0.25).unwrap()));
+        let pc = exact(&turned, &s, span(0.0, 2.0), 10.0);
+        assert!(
+            matches!(pc, Curve2::Line(l) if l.origin().x == 0.25),
+            "{pc:?}"
+        );
     }
 }
