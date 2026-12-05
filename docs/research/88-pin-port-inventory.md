@@ -32939,3 +32939,32 @@ Each checks the lift to 1e-12 of the size at 101 parameters.
 - `writing_a_cone_as_its_form_keeps_the_nurbs_surface`.
 
 sampled: none. solidcore bugs: none.
+### blend-cliff port slice 3 as built (12-05): a ball as wide as a NURBS face by its curvature, and a sphere's point offset (pin #2652)
+
+**What the pin does.** `fillet_exact.rs` `ball_zone_open_at_an_end` reads two more collapsed offsets than scx did. (1) A sphere of the ball's radius on its concave side: the offset is the sphere's centre. (2) A B-spline face whose larger radius of curvature toward the ball is the ball's at all 17 stations along the edge (`edge_match`, `bending_toward_ball`). Its offset collapses onto its focal curve (`focal_offset`), and the round is the ball's piece where the ball's great circle lies on the face at 16 steps (`ball_on_face_along_arc`). A face that matches at some stations only is refused, naming its least radius there (`partial`, no past-an-end size).
+
+**What scx does now.**
+- `closed::still::read` reads a NURBS face that `recognize` does not prove a cylinder or torus by its curvature along the edge. The new module is `closed/still/focal.rs`.
+  - `focal::along` is the pin's `edge_match`, with `bending` and `focal_at`.
+  - Where every station matches, the face is read as the cylinder of the ball's radius about the focal line at the edge's middle. The still ball comes from `Blend::still`, as for any cylinder.
+  - `focal::still` then checks the ball's great circle between the edge's ends on the real face at the pin's 16 steps. The largest distance found, plus the face's radius gap, counts in the run's bound.
+  - `turned` builds the ball's piece unchanged.
+- `open_zone` returns `Open { face, fits, partial }`:
+  - partial: the least radius less the fit margin, with no past-an-end size (`closed::run`);
+  - a sphere of the ball's radius: its centre, ends judged by the plane square to the edge (`point`);
+  - a focal read: each end judged on the focal curve read again at the end's own foot (the pin's end test).
+- `Made` and `Run` carry `sampled: Some(Owed::FocalSampled)` for a run built on a focal read. This is one line in `trace.rs` (blend-exec4's file): `sampled: m.sampled`.
+
+**Differences from the pin.**
+- The pin's end test reads the other face's offset as a natural quadric (`other.distance`). scx takes the distance to the other face itself, from its foot, so a NURBS other face is judged too.
+- The focal read sits behind the existing `held_on` filter, as `recognize`'s read does, so a partial match is named only where the pole's face carries the chain on at both ends.
+
+**Tests** (`scx-blend` `tests/bspline_ball.rs`, a port of the pin's `issue_2652_ball_on_a_bspline_round.rs`). The scx part is the pin's 10 x 10 x 6 block with an R2 upright quarter round. The wall is made a NURBS image with knots inserted and one interior control point moved, so the edges are unchanged.
+- `the_round_over_a_nurbs_round_of_its_radius_is_the_ball_s_piece`: the wall is bulged 0.5 at z = -4, so the top span is the exact cylinder. The top outline is rounded 2, and the volume removed equals the exact block's within 1e-9. On main this refused with `Station Undecided`.
+- `a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_with_its_fit`: a control point just under the top edge, a sixteenth of a turn in, is pushed out 0.001 along its radius. The result is `OffsetCollapses`, naming just under 2. On main this refused with `Rail KnotLine`.
+- `a_ball_narrower_than_the_nurbs_round_rolls_as_on_the_cylinder`: R1.5 on the bulged wall gives the exact block's volume. It also passes on main.
+- Not ported: the twisted disc (#13774/#13773). Its side rounds' definitions are blend-exec's surface work, not this read.
+- Item `cut_fillet_at_open_end` (ledger only): it maps to `crease::end_cut`. The pin's split and deletion of the face is scx's region cut. A curved end face that must cap is refused, as the pin refuses it (`RollWhy::NotPlane`). The WR-706 section end is slice 2's `crease::section_cut`, so the row is now ported.
+- Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
+- Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
+- Solidcore bugs: none.
