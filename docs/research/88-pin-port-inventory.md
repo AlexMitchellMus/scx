@@ -34355,3 +34355,24 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 **Cost.** Tests only; no op or case cost.
 
 Sampled: none. Solidcore bugs: none.
+## blend-removal 6 port slice 1 as built (12-05): PF808, a plane face held in its own plane
+
+**The refusal.** The parted edge of `pin_move_pm1_5c.rs` (a 30 x 20 x 10 block, a notch 6 wide and 8 deep through its top front edge, each piece rounded), top moved 2, built along the axes and was refused turned about an oblique axis (`turned()`: axis (0.3, -0.5, 0.8) through (3, -7, 11), angle 0.7) as `Delete(PatchIntersectsFace { face: 0 })`, whenever both pieces were rounded. The offset deletes both rounds and heals. For the first round, the heal's gate (`plan`) took every face whose stored box meets the heal's hull, and found face 0, which is one of the block's far faces. Its stored box follows the axes, so, turned, it spans the whole block and meets the round's hull. Its vertices lie on both sides of the notch wall's plane (a carrier), so `patch_meets` named it. Along the axes its box is a thin slab far from the round.
+
+**The check (decided up front).** Research 80 "BL19 as built" item 3 leaves two choices: an oriented box or an exact patch check. Built: an oriented box, decided by the face alone (`scx-local` `delete/flat.rs`, `Flat`). A plane face lies in its plane, within its uv box placed by the plane's frame. Grown by the face's accuracy and the zone, as its stored box is, that is a flat box that turns with the body. In the gate, a face whose stored box meets the hull (or, for a split reach, a zone) is also tested with its flat box against it, by the separating axis test (the three axes of each box and their nine products, each span widened by the rounding of its sums). A face whose flat box keeps apart is not near the heal. The flat box is read only for a face whose stored box meets, and it can only take faces out of the gate, never add them. On a plane that follows the axes the spans along the axes are the stored box's, so it clears no face there (unit test). Not chosen: an exact patch distance. It would also work on the heal's side, but every closure's reach is given as boxes along the axes, so the face's side is where the stored box is loose. A frame for the whole body (to turn it back to the axes) was also rejected: no frame suits every face, and the result would be turned twice.
+
+**Result.** Turned, all six parted-edge cases build at the unturned volume: (1, 0), (0, 1), (1, 1), (1, 2), (2, 1), (0.3, 3.5). The two-round cases are new; the one-round cases built before. So do the three-pieces cases and the half-round notch both pieces end on (four cases, PF735). The test (`turned_too`) now asserts that both build, to 1e-9 of each other and of the closed form.
+
+**Still refused turned (left for PF808).** These come from tests of other rows, where the turned body is held to the same volume or a refusal:
+- the holes and overlapping holes across a rim round's rail (PF676, PF677): `PatchEnclosesFace` or `PatchIntersectsFace` on the holes' cylinders;
+- the mitred notch moves: `MeetsOtherFaces`.
+
+The tests after the gate (`patch_meets`' corner tests, `misses_boxes`, `clears`, `net_apart`) read the heal's own reach, which is given as boxes along the axes.
+
+These need the heal's reach itself held in a frame (each closure's parts), not only the tested face. Plane faces held in their plane did not clear them, and neither did cylinders held about their axes (tried, no case moved, not kept).
+
+**Mapping.** None: PF808 is a parity gap in scx's heal gate. The pin's `SmFeatureExecutive::ValidatePatch` has no box gate to port.
+
+**Tests.** scx-local `delete::tests`: `an_axis_following_plane_face_misses_what_its_box_misses` (a block's top, five probe boxes, three touch allowances: `misses` equals the stored box's `are_disjoint`); `a_turned_plane_face_misses_a_box_beside_it_its_box_meets` (the block turned an eighth about z: a box in the stored box's corner, beyond the square's edge, is missed; one over the middle and one over a corner are met). scx-offset `pin_move_pm1_5c`: `each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp` and `three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds` now require the turned body to build (`turned_too`). No test removed.
+
+sampled: none. solidcore bugs: none.
