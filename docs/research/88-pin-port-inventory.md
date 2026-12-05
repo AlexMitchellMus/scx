@@ -36969,3 +36969,14 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+## bc-ends3 slice 1 as built (12-05): an open end whose free edges leave its section ends on their plane (BCE3-1)
+
+The pin's `calc_fillet_end` (`fillet_geom/p6.rs`) ends a blend at an open corner whose free edges leave the section through the end. It drops the rails' end points into the blend surface's parameters, drops the side edges' tangents there too, joins them by `interpolate_endpts_and_tangents` (a line, a UV conic or a UV Hermite), and lifts that to a fitted 3-D curve.
+
+scx (`corner::open_cut`, `geom::EndAt::OpenCut`): when the section at the vertex fails (`open_on_free_edges`), it takes each support's one free edge at the vertex. If both are proved within the tolerance of one plane (`scx_curve::plane_of::plane_of`), each rail is ended where it crosses that plane (`station_on`, else `crossing_in_spans`), and the end rib is the plane's cut of the round (`square_cut`, on the exact round or its net). The rib leaves each rail end along that support's free edge: the round is tangent to its support along the rail, and the plane meets the support's tangent plane in the free edge's tangent. That is the pin's tangency condition, met exactly. The free edges then lie on the plane of the cap that was taken off, and the end is the closed body's blend cut by that cap.
+
+- Departure from the pin, checked against truth: on the slanted tube, the pin's round adds 0.029 too much and its chamfer 0.118 too little. Its chamfer end is a circular arc on the flat bevel. scx meets the closed forms to 1e-8 (docs/12 `open-end-off-its-cap-plane`).
+- Partial: if the free edges lie on no one plane, the end is still refused `OpenOffSection`. The pin interpolates there and lifts a fit (a Sampled curve, no case yet).
+- Mapping: `calc_fillet_end_with_lookup` and `calc_fillet_end` -> `corner::open_cut` + `geom::EndAt::OpenCut` (partial: non-planar free edges); `side_edge_tangent` -> replaced (the plane carries the tangents).
+- Test: `sheet_tube.rs` `an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane` replaces `an_open_corner_whose_free_edge_leaves_its_section_is_refused` on purpose. The refusal it held is now a build. It covers the round and the chamfer at the truths, plus a clean `scx_check` (Sheet).
+- Sampled: none. Retries: none.
