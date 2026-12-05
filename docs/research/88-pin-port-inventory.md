@@ -27911,6 +27911,33 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+
+## brep port slice 25 as built (2026-12-05): a draft contracting a whole round wall is the body less its radial sweep (`contract_complete_cone`)
+
+In the pin, a draft that contracts a complete cylinder or cone wall of a solid's pin (`local_operation::contract_complete_cone`, with `complete_cylinder_boundary`, `rims_by_end`, `fixed_rim_plane`, `coaxial_slab` and `radial_sweep`) does not move the face. It cuts the sweep between the old and new walls out of the body by a Boolean. Before this slice, scx's `draft_faces` moved the wall by `replace_faces`. That gave the same body where nothing lay inside the annulus, but it refused a cavity there (`NoClosedForm`, the cone against an off-axis sphere). The pin cuts the cavity away (5110.32). By the coordinator's ruling for slice 25, the pin's route is built as it chooses it: by geometry, with no retry.
+
+**Route** (`scx_local::draft::contract`). It is chosen before anything is built, and its error is the draft's error.
+- One face is drafted, a cylinder or a cone becoming a cylinder or a cone, on the old axis within the tolerance over the wall's extent (the origin's offset plus the tilt times the extent).
+- The face is the whole wall: one loop, its rim arcs circles on the old axis at two end heights, each end's arcs a whole turn together, and every face across a rim a plane.
+- The body has one material region, with its material on the axis side (a pin, not a hole), and no cavity where the old wall is a cone (the pin leaves a shelled cone to its local operation).
+- At both ends both radii are past the tolerance and the new one is not past the old. At one end at least it is below the old by more than the tolerance (a cap).
+- The sweep is the revolution about the old axis of its meridian, a trapezoid (a triangle at a hinge). Its inner wall takes the drafted surface exactly (`Surface::reversed` where the revolve's normal runs the other way). The result is the body less the sweep (`scx_boolean::boolean`, Subtract), and lineage maps the inner wall to the drafted face (`wedge::tool_faces_as`, now shared).
+
+**Tests**, in scx-local `tests/draft.rs`:
+- New: `a_cylinder_whose_top_rounds_drafts_to_its_frustum`, `a_cylinder_drafted_about_its_rim_or_below_it_is_the_frustum`, and `a_cavity_inside_the_annulus_a_contracting_draft_takes_goes_with_it`. The last is a cylinder r 10, h 20 less a ball r 0.3 at (9.5, 0, 18), drafted atan 0.1 about the floor. Its volume is the frustum's 5110.324049839397 (the pin's 5110.32), with one solid shell and no sphere face left.
+- Changed: `a_pin_narrows_and_a_hole_widens` and `a_drafted_cylinder_keeps_its_source_axis` now find the drafted wall through lineage (`drafted_face`), because the route gives it a new id.
+
+No test removed.
+
+**A draft whose blends follow** (scx-offset `draft_faces`). It takes the blends off, drafts, and makes each blend again on its supports' new edge. It found the supports by their old ids, so after the contracting route it found no edge on the drafted wall. Six tests in `tests/all.rs` failed:
+- `draft_rounded_rim`: `a_cylinders_side_drafts_in_under_its_rounded_rim` and `a_cones_side_drafts_further_under_its_rounded_rim`;
+- `draft_standing`: `a_boss_over_a_round_never_leaves_the_old_round_behind`, `a_boss_the_round_never_reaches_stays_on_the_top`, `a_boss_the_round_reaches_only_once_the_sides_lean_in_stays_on_the_top` and `a_boss_on_a_rounded_top_edge_stays_on_the_top_while_the_sides_under_it_draft`.
+
+`blends::made_between` now reads a support that is no longer in the moved body as the faces made from it, by lineage. With that, all six pass to their closed forms, unchanged.
+
+**Ledger.** Moved to ported (`scx_local::draft_faces`): `contract_complete_cone`, `coaxial_slab`, `complete_cylinder_boundary`, `fixed_rim_plane`, `radial_sweep` and `rims_by_end`. `moved_cone_past_its_apex` is replaced: scx meets the moved cone by intersection in `replace_faces`, and `offset_apex`'s `a_countersinks_cone_moves_past_its_narrow_rims_apex` holds the #21188 truths.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## tess port slice 3 as built (2026-12-05): a sample on another curve's chord (the pin's tangle end events)
 
 **Scope.** The pin's `tangle::events` has two kinds of event: two chords that cross (on main since bodyq slice 12, `boundary::crossing`) and a node of one chord lying on another chord, strictly inside it, though the two do not cross (its `end` events). The second was not on main. Ported onto main's `boundary.rs`, the one untangle: `boundary::nodes_on`, with the pin's `on` and `along` (its `1e3 * STRADDLE` measure off the line).

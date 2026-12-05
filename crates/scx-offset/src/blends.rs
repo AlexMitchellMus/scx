@@ -564,15 +564,37 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         body.edge(e)
             .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
     };
+    // A support is itself in `moved`, or the faces made from it where the move built it
+    // anew (a contracting draft's sweep, whose inner wall is the drafted face by lineage).
+    let now = |f: FaceId| -> Vec<FaceId> {
+        if moved.face(f).is_some() {
+            return vec![f];
+        }
+        moved
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&g| {
+                changes
+                    .faces
+                    .origins(g)
+                    .is_some_and(|o| o.iter().any(|o| matches!(o, Origin::Face(x) if *x == f)))
+            })
+            .collect()
+    };
+    let (a_now, b_now) = (now(a), now(b));
     let mut found = Vec::new();
-    for u in moved.face(a).into_iter().flat_map(scx_brep::Face::uses) {
+    for u in a_now
+        .iter()
+        .filter_map(|&f| moved.face(f))
+        .flat_map(scx_brep::Face::uses)
+    {
         let e = u.edge();
         let old = was(e.id())
             || changes
                 .edges
                 .origins(e.id())
                 .is_some_and(|o| o.iter().any(|o| matches!(o, Origin::Edge(x) if was(*x))));
-        if !old && e.fins().any(|n| n.face == b) && !found.contains(&e.id()) {
+        if !old && e.fins().any(|n| b_now.contains(&n.face)) && !found.contains(&e.id()) {
             found.push(e.id());
         }
     }
