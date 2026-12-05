@@ -23,6 +23,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Plane, Surface, Torus};
 
+use super::Held;
 use super::flat::Flat;
 use super::{RING_PIECES, surface_pieces};
 use crate::replace::Work;
@@ -67,6 +68,7 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
         feet: crate::feet::Feet::default(),
         sampled: None,
         noded: Vec::new(),
+        held: Held::WORLD,
     };
     let curve = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
     let period = curve.domain().period().unwrap();
@@ -233,4 +235,60 @@ fn a_turned_plane_face_misses_a_box_beside_it_its_box_meets() {
     let middle = cube([0.5 * (lo.x + hi.x) - 0.5, mid_y - 0.5, 9.5], 1.0);
     assert!(!held.misses(&middle, 0.0));
     assert!(!held.misses(&cube([hi.x - 0.5, mid_y - 0.5, 9.5], 1.0), 0.0));
+}
+
+/// The block's faces, each the first deleted face of a piece: along the axes (unturned, or a
+/// quarter turn about z, its frames carrying the turn's rounding) the reach stays in world
+/// coordinates (PF808).
+#[test]
+fn a_body_along_the_axes_is_held_in_world_coordinates() {
+    for angle in [0.0, core::f64::consts::FRAC_PI_2, core::f64::consts::PI] {
+        let b = turned_block(angle);
+        for f in b.faces() {
+            assert!(Held::of(&b, &[f.id()]).is_world(), "{angle}: {:?}", f.id());
+        }
+    }
+}
+
+/// Turned an eighth about z, the block's top is held in its plane's frame: its box there is
+/// the 10 square grown by its growth, and each vertex lies in it; its stored box is the
+/// square round the turned one, about 14.1 a side. Each edge's box in the frame is a segment
+/// one axis long, and points go into the frame and back (PF808).
+#[test]
+fn a_turned_face_and_its_edges_are_held_tight_in_its_frame() {
+    let b = turned_block(core::f64::consts::FRAC_PI_4);
+    let zone = Document::default().resolution().zone().mm();
+    let top = bottom_at(&b, 10.0 - zone);
+    let held = Held::of(&b, &[top.id()]);
+    assert!(!held.is_world());
+    let stored = top.bounding_box().unwrap();
+    assert!(stored.x_max() - stored.x_min() > 14.0);
+    let tight = held.face(top, zone).unwrap();
+    let size = tight.size();
+    let mut sides = [size.x, size.y, size.z];
+    sides.sort_by(f64::total_cmp);
+    assert!(sides[0] < 1e-3, "{sides:?}");
+    for s in &sides[1..] {
+        assert!((s - 10.0).abs() < 1e-3, "{sides:?}");
+    }
+    for u in top.uses() {
+        let e = u.edge();
+        for p in [e.start().point(), e.end().point()] {
+            assert!(held.contains(&tight, p, 0.0), "{p:?}");
+            assert!(held.world(held.point(p)).distance(p) < 1e-12);
+        }
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("an edge with no curve")
+        };
+        let c = held.curve(curve, interval.min(), interval.max()).unwrap();
+        let s = c.size();
+        let mut s = [s.x, s.y, s.z];
+        s.sort_by(f64::total_cmp);
+        assert!(s[1] < 1e-9 && (s[2] - 10.0).abs() < 1e-9, "{s:?}");
+    }
+    // The world corners of the frame box hold the face's vertices' hull.
+    let corners = held.corners(&tight);
+    assert_eq!(corners.len(), 8);
+    let back = Extent3d::hull(corners).unwrap();
+    assert!(back.contains_point(top.uses().next().unwrap().edge().start().point(), 0.0));
 }

@@ -360,6 +360,19 @@ fn curve2(w: &mut dyn Words, c: &Curve2) {
             let (c, s) = a.amplitudes();
             w.all(&[a.mean(), c, s]);
         }
+        Curve2::BoostLine(a) => {
+            w.word(10);
+            let b = a.boosts();
+            w.all(&[b.start(), b.end()]);
+            w.word(u64::from(b.pieces()));
+            w.word(match a.axis() {
+                AngleAxis::U => 0,
+                AngleAxis::V => 1,
+            });
+            w.f64(a.start());
+            w.sense(a.sense());
+            w.all(&[a.other(), a.rate()]);
+        }
         Curve2::OnChart(o) => {
             w.word(9);
             curve(w, o.curve());

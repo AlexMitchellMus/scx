@@ -53,8 +53,8 @@ use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
-    AngleAxis, AngleLine2, AngleWave2, Circle2, Curve2, CurveError, Ellipse2, Hyperbola2, Line2,
-    ParamShift,
+    AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle2, Curve2, CurveError, Ellipse2,
+    Hyperbola2, Line2, ParamShift,
 };
 use scx_num::cert::{Basis, Cert, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -605,6 +605,27 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
             )
             .ok()
             .map(Curve2::AngleLine)
+        }
+        // The map's coordinate is a spline's own parameter: kept only where the map leaves
+        // it as it is.
+        Curve2::BoostLine(l) => {
+            let (scale, shift, other, at) = match l.axis() {
+                AngleAxis::U => (p, cu, s, cv),
+                AngleAxis::V => (s, cv, p, cu),
+            };
+            if scale != 1.0 || shift != 0.0 {
+                return None;
+            }
+            BoostLine2::new(
+                l.boosts(),
+                l.axis(),
+                l.start(),
+                l.sense(),
+                other * l.other() + at,
+                other * l.rate(),
+            )
+            .ok()
+            .map(Curve2::BoostLine)
         }
         Curve2::AngleWave(w) => {
             let arcs = rescaled(w.arcs(), p, cu, domain.u.period())?;

@@ -95,9 +95,11 @@ use core::fmt;
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down};
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
@@ -504,6 +506,31 @@ struct Feet<T> {
     /// Whether the radius runs to zero at an end of the blend's law: the section is then
     /// read by the normals `m`, which the ball of no radius keeps ([`apex_by_normals`]).
     vanishes: bool,
+    /// The circle the section lies on.
+    circle: Circle<T>,
+}
+
+/// The circle a circular section lies on.
+#[derive(Clone, Copy)]
+enum Circle<T> {
+    /// The ball's great circle through the feet.
+    Great,
+    /// A touch circle ([`Blend::touches`], row `PF1092`), by the centre's tangent `m'`
+    /// along the spine.
+    Touch(Vec3<T>),
+    /// A touch circle whose `m'` is not known: no section is built.
+    Unknown,
+}
+
+impl<T> Circle<T> {
+    /// The touch circle by `rate`, where the blend's circles touch, else the great circle.
+    fn of(blend: &Blend, rate: impl FnOnce() -> Option<Vec3<T>>) -> Self {
+        if blend.touches() {
+            rate().map_or(Self::Unknown, Self::Touch)
+        } else {
+            Self::Great
+        }
+    }
 }
 
 fn lifted<T: Ring>(v: Vec3) -> Vec3<T> {
@@ -531,17 +558,36 @@ fn apex_by_normals<T: Field>(c: Vec3<T>, m: Vec3<T>, n: Vec3<T>, r: T) -> (Vec3<
 }
 
 /// The control points of `layout` at the feet `feet`, about the origin `o`; `None` for a
-/// Gⁿ section (read from [`Blend::section_at`]).
+/// Gⁿ section (read from [`Blend::section_at`]), or a touch circle whose `m'` is not known.
 fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom<T>>> {
     let o = lifted::<T>(o);
     let one = T::lift(1.0);
     let [f1, f2] = feet.f;
-    let (c, r) = (feet.c, feet.r);
+    let [m1, m2] = feet.m;
+    // the section circle: its centre, radius and the unit normals its radii to the feet are
+    // `-r` times, and whether it is read by those normals (the radius may then be zero)
+    let (c, r, [m1, m2], by_normals) = match feet.circle {
+        _ if layout == Layout::Chord => (feet.c, feet.r, [m1, m2], feet.vanishes),
+        Circle::Great => (feet.c, feet.r, [m1, m2], feet.vanishes),
+        Circle::Unknown => return None,
+        // a touch circle (row `PF1092`, the pin's `evaluate_definition`, n = 1): the plane
+        // square to `m'` through the feet cuts the ball in it, about the ball's centre moved
+        // along `m'` by `-r (m . m') / m' . m'` (`m . m' = r'` at either foot); its radii are
+        // the normals' parts square to `m'`, `r sqrt(1 - (m . m')^2 / m' . m')` long, so a
+        // radius that runs to zero divides nothing
+        Circle::Touch(d) => {
+            let dd = d.dot(d);
+            let square = |m: Vec3<T>| m - d * (m.dot(d) / dd);
+            let (p1, p2) = (square(m1), square(m2));
+            let (k1, k2) = (p1.dot(p1).root(), p2.dot(p2).root());
+            let c = feet.c - d * (feet.r * m1.dot(d) / dd);
+            (c, feet.r * k1, [p1 * (one / k1), p2 * (one / k2)], true)
+        }
+    };
     let (a, b) = (f1 - c, f2 - c);
     let (f1, f2, c) = (f1 - o, f2 - o, c - o);
-    let [m1, m2] = feet.m;
     let tip = |a, b, m, n| {
-        if feet.vanishes {
+        if by_normals {
             apex_by_normals(c, m, n, r)
         } else {
             apex(c, a, b, r)
@@ -559,7 +605,7 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
         }
         Layout::TwoArcs => {
             // the middle radius, and the unit normal it is `-r` times
-            let (mid, n) = if feet.vanishes {
+            let (mid, n) = if by_normals {
                 let s = m1 + m2;
                 let n = s * (one / s.dot(s).root());
                 (n * -r, n)
@@ -582,7 +628,8 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
 }
 
 /// The feet of the station `s` of `blend`; the normals are its radii's, or where the
-/// radius runs to zero the supports' own there.
+/// radius runs to zero the supports' own there. A touch circle's `m'` is the middle of the
+/// centre's series' first coefficient at the station ([`centre_rate`]).
 fn station_feet(blend: &Blend, s: &Station) -> Feet<f64> {
     let [f1, f2] = s.feet();
     let (f, c, [r1, r2]) = (
@@ -604,7 +651,222 @@ fn station_feet(blend: &Blend, s: &Station) -> Feet<f64> {
             |own| own.m,
         ),
         vanishes,
+        circle: Circle::of(blend, || centre_rate(blend, s)),
     }
+}
+
+/// The centre's tangent `m'` along the spine at the station `s`: the middle of the first
+/// coefficient of the centre's series, the feet proved about `s` by Krawczyk's test at its
+/// own `t` (the series the net's knots read, row `PF1092`); `None` where it is not proved.
+fn centre_rate(blend: &Blend, s: &Station) -> Option<Vec3> {
+    let x = station_x(s);
+    let ov = station::over(blend, Ivl::from(s.t()), Approach::Above, x)?;
+    let sol = station_solved(blend, Ivl::from(s.t()), Approach::Above, x, &ov, 2)?;
+    let d = sol.feet.c.map(|c| c.at(1));
+    let d = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid());
+    (d.is_finite() && d.dot(d) > 0.0).then_some(d)
+}
+
+impl Blend {
+    /// The circle the circular section at station `s` lies on, its centre and radius: the
+    /// ball's great circle, or for a rolling ball of varying radius the circle it touches the
+    /// envelope along (row `PF1092`, the pin's touch circle), its centre moved along the
+    /// centres' tangent `c'` to the plane through both feet square to it.
+    ///
+    /// # Errors
+    ///
+    /// [`StationError::Undecided`] where the centres' tangent is not proved at `s`.
+    pub fn section_circle(&self, s: &Station) -> Result<(Point3, f64), StationError> {
+        let (c, [f0, _]) = (s.centre(), s.feet());
+        if !self.touches() {
+            return Ok((c, s.radius()));
+        }
+        let undecided = StationError::Undecided {
+            t: s.t(),
+            residual: None,
+        };
+        let d = centre_rate(self, s).ok_or(undecided)?;
+        let m = f0 - c;
+        let centre = c + d * (m.dot(d) / d.dot(d));
+        let r = (f0 - centre).length();
+        Ok((centre, r))
+    }
+}
+
+/// Spans of a touch-circle round's regularity test (row `PF1092`, [`Blend::balls_fold`]) are
+/// halved at most this many times below the spine's own spans.
+const FOLD_DEPTH: usize = 24;
+
+/// The pin's scan of a round for folding balls (`ball_is_regular`): this many steps over
+/// the run, before the certified spans.
+const FOLD_STEPS: usize = 32;
+
+/// The basis of a fold [`Blend::balls_fold`] names: the pin's closed form read in `f64` at a
+/// station of its scan, or a span still unproved at the floor. A regular round is certified.
+pub const BALLS_FOLD_BASIS: Basis = Basis::Sampled {
+    owed: Owed::BallsFold,
+};
+
+impl Blend {
+    /// Whether the balls of a rolling ball of varying radius ([`Blend::touches`]) fold over
+    /// one another over `along` (row `PF1092`; the pin's `ball_regular`, `BallsFold`): the
+    /// envelope is regular where every point `p` of every touch circle's arc is progressive,
+    /// `|c'|^2 - r'^2 - r r'' - (p - c) . c'' > 0`. `None` where that is proved over every
+    /// span: the centres' and radii's series over the span (Krawczyk's feet box) bound it
+    /// below, the arc within the hull of its two arcs' control points; a span not proved is
+    /// halved, [`FOLD_DEPTH`] times at most. `Some(radius)` where the balls fold, the radius at
+    /// the first station where the arc's progress (the pin's closed form over the arc) is not
+    /// above zero, bisected from the station before it; and at a span still unproved at the
+    /// floor, the radius at its middle. Decided from the law and supports before any net.
+    /// A fold is [`BALLS_FOLD_BASIS`] (owed [`Owed::BallsFold`]); `None` is certified.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] from `stop`.
+    pub fn balls_fold(&self, along: Extent1d, stop: &Stop) -> Result<Option<f64>, Stopped> {
+        if !self.touches() {
+            return Ok(None);
+        }
+        let (t0, t1) = (along.min(), along.max());
+        // the pin's scan first: the first station whose arc is not progressive
+        let mut before = t0;
+        for k in 0..=FOLD_STEPS {
+            stop.check()?;
+            let t = t0 + (t1 - t0) * k as f64 / FOLD_STEPS as f64;
+            if progress_at(self, t).is_some_and(|p| !(p > 0.0)) {
+                return Ok(Some(self.fold_onset(before, t)));
+            }
+            before = t;
+        }
+        let spans = cuts(self.spine(), along);
+        let mut stack: Vec<(f64, f64, usize)> = spans
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] if b > a => Some((*a, *b, 0)),
+                _ => None,
+            })
+            .collect();
+        while let Some((a, b, depth)) = stack.pop() {
+            stop.check()?;
+            if progress_over(self, a, b).is_some_and(|lo| lo > 0.0) {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            if depth >= FOLD_DEPTH || !(a < mid && mid < b) {
+                let at = match progress_at(self, mid) {
+                    Some(p) if !(p > 0.0) => self.fold_onset(a, mid),
+                    _ => mid,
+                };
+                return Ok(Some(radius_at(self, at)));
+            }
+            stack.push((mid, b, depth + 1));
+            stack.push((a, mid, depth + 1));
+        }
+        Ok(None)
+    }
+
+    /// The radius where the arc's progress first falls to zero between `a` (above zero, or
+    /// the run's start) and `b` (not above): 40 bisections, as the pin's onset.
+    fn fold_onset(&self, a: f64, b: f64) -> f64 {
+        let (mut lo, mut hi) = (a, b);
+        if progress_at(self, lo).is_some_and(|p| p > 0.0) {
+            for _ in 0..40 {
+                let m = 0.5 * (lo + hi);
+                if progress_at(self, m).is_some_and(|p| p > 0.0) {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+        }
+        radius_at(self, hi)
+    }
+}
+
+/// The ball's radius at spine parameter `t`: the station's, else the law's.
+fn radius_at(blend: &Blend, t: f64) -> f64 {
+    station::solve(blend, t).map_or_else(
+        |_| match blend.size() {
+            super::Size::Law(law) => law.at(t),
+            _ => f64::NAN,
+        },
+        |s| s.radius(),
+    )
+}
+
+/// The least progress over the touch circle's arc at `t` (the pin's `judge_ball_at`): the
+/// feet's and the arc's most, `a cos(phi) + b sin(phi)` over its angle. `None` where the
+/// station or its series is not had.
+fn progress_at(blend: &Blend, t: f64) -> Option<f64> {
+    let s = station::solve(blend, t).ok()?;
+    let x = station_x(&s);
+    let ov = station::over(blend, Ivl::from(t), Approach::Above, x)?;
+    let sol = station_solved(blend, Ivl::from(t), Approach::Above, x, &ov, 3)?;
+    let mid = |v: Vec3<Ser>, k: usize| Vec3::new(v.x.at(k).mid(), v.y.at(k).mid(), v.z.at(k).mid());
+    let (c, r, [f0, f1]) = (s.centre() - Point3::ORIGIN, s.radius(), s.feet());
+    let (f0, f1) = (f0 - Point3::ORIGIN, f1 - Point3::ORIGIN);
+    let cp = mid(sol.feet.c, 1);
+    let cpp = mid(sol.feet.c, 2) * 2.0;
+    let (rp, rpp) = (sol.feet.r.at(1).mid(), 2.0 * sol.feet.r.at(2).mid());
+    let cp2 = cp.dot(cp);
+    if !(cp2 > 0.0) {
+        return None;
+    }
+    let a0 = cp2 - rp * rp - r * rpp;
+    let mut least = (a0 - (f0 - c).dot(cpp)).min(a0 - (f1 - c).dot(cpp));
+    let mm = c + cp * ((f0 - c).dot(cp) / cp2);
+    let e1 = f0 - mm;
+    let rho = e1.length();
+    if rho > 1e-12 * r {
+        let e1 = e1 * (1.0 / rho);
+        let q = f1 - mm;
+        let e2 = q - e1 * q.dot(e1);
+        let e2 = if e2.length() > 1e-12 * r {
+            e2 * (1.0 / e2.length())
+        } else {
+            let w = cp.cross(e1);
+            w * (1.0 / w.length())
+        };
+        let phi = fmath::atan2(q.dot(e2), q.dot(e1));
+        let (da, db) = (e1.dot(cpp), e2.dot(cpp));
+        let mut most = da.max(da * fmath::cos(phi) + db * fmath::sin(phi));
+        let star = fmath::atan2(db, da);
+        if star > 0.0 && star < phi {
+            most = fmath::hypot(da, db);
+        }
+        least = least.min(a0 - (mm - c).dot(cpp) - rho * most);
+    }
+    least.is_finite().then_some(least)
+}
+
+/// A certified lower bound on the progress over every touch circle's arc of the span
+/// `[a, b]`: the centres' and radii's series over the span, the arc in the hull of its two
+/// arcs' control points (their weights above zero). `None` where the span's feet are not
+/// proved.
+fn progress_over(blend: &Blend, a: f64, b: f64) -> Option<f64> {
+    let sm = station::solve(blend, 0.5 * (a + b)).ok()?;
+    let x = station_x(&sm);
+    let ts = Ivl::new(a, b);
+    let ov = station::over(blend, ts, Approach::Above, x)?;
+    let sol = station_solved(blend, ts, Approach::Above, x, &ov, 3)?;
+    let feet = &sol.feet;
+    let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
+    let (c, cp) = (at(feet.c, 0), at(feet.c, 1));
+    let cpp = at(feet.c, 2) * Ivl::from(2.0);
+    let (r, rp, rpp) = (feet.r.at(0), feet.r.at(1), feet.r.at(2) * Ivl::from(2.0));
+    let a0 = cp.dot(cp) - rp * rp - r * rpp;
+    let q = controls(Layout::TwoArcs, feet, Vec3::new(0.0, 0.0, 0.0))?;
+    let mut most = f64::NEG_INFINITY;
+    for h in &q {
+        let [x, y, z, w] = h.map(|s| s.at(0));
+        if !(w.lo > 0.0) {
+            return None;
+        }
+        let p = Vec3::new(x / w, y / w, z / w);
+        most = most.max((p - c).dot(cpp).hi);
+    }
+    let lo = a0.lo - most;
+    lo.is_finite().then_some(lo)
 }
 
 /// The control points of the section at the station `s`, in `f64`.
@@ -740,12 +1002,21 @@ fn system_series(
     let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
     let g = o1 - o2;
     let f = [g.x, g.y, g.z, (o1 - c).dot(d)];
+    let c = (o1 + o2) * Ser::lift(0.5);
     let feet = Feet {
         f: [p1, p2],
-        c: (o1 + o2) * Ser::lift(0.5),
+        c,
         r,
         m: [m1, m2],
         vanishes: blend.vanishes(),
+        // the centre's tangent, its series one coefficient short of the centre's
+        circle: Circle::of(blend, || {
+            Some(Vec3::new(
+                c.x.derivative(),
+                c.y.derivative(),
+                c.z.derivative(),
+            ))
+        }),
     };
     f.iter().all(Ser::is_finite).then_some((f, feet))
 }
@@ -1459,6 +1730,7 @@ fn closing_controls(
         r: r1,
         m: f.m,
         vanishes: blend.vanishes(),
+        circle: Circle::of(blend, || None),
     };
     controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)).ok_or(no)
 }
@@ -1988,6 +2260,7 @@ fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
         r: cf.r,
         m: cf.m,
         vanishes: blend.vanishes(),
+        circle: Circle::of(blend, || None),
     };
     let o = Vec3::new(cf.f[0].x.mid(), cf.f[0].y.mid(), cf.f[0].z.mid());
     let ctrl = controls(layout, &feet, o)?;
@@ -2046,8 +2319,14 @@ fn cuts(spine: &Curve, along: Extent1d) -> Vec<f64> {
     out
 }
 
-/// Whether a circle's arc passes 120° at a first span end or middle.
+/// Whether a circle's arc passes 120° at a first span end or middle. A rolling ball of
+/// varying radius's touch circles always take two arcs (row `PF1092`): the pieces of its law
+/// meet on one touch circle, each net's row of it on one parameter, whichever piece's arcs
+/// widen (toward a zero end its arc runs past 120°).
 fn wide_angle(blend: &Blend, cuts: &[f64]) -> bool {
+    if blend.touches() {
+        return true;
+    }
     let mids = cuts.windows(2).filter_map(|w| match w {
         [a, b] => Some(0.5 * (a + b)),
         _ => None,
@@ -2254,7 +2533,7 @@ fn parts_for(ratio: f64, depth: usize) -> usize {
         return if depth < MAX_DEPTH / 2 { most } else { 2 };
     }
     (2..most)
-        .find(|&n| scx_num::fmath::powi(n as f64, SPLIT_RATE) >= ratio)
+        .find(|&n| fmath::powi(n as f64, SPLIT_RATE) >= ratio)
         .unwrap_or(most)
 }
 

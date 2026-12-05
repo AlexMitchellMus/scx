@@ -11,7 +11,8 @@
 
 use scx_num::fmath;
 use scx_testkit::mesh::{
-    Limits, Mesh, Surfaces, Violation, body_violations, chord_bound, violations, volume_gap,
+    Limits, Mesh, Surfaces, Violation, body_violations, chord_bound, pinched_violations,
+    violations, volume_gap,
 };
 
 fn tetra() -> Mesh {
@@ -185,6 +186,59 @@ fn two_tetrahedra_sharing_a_vertex_pinch_it() {
     }
     let v = violations(&m, Limits::default());
     assert_eq!(v, vec![Violation::NonManifoldVertex { vertex: 0 }]);
+}
+
+/// Two tetrahedra touching along an edge: the first's `0 1 2 3`, the second's `0 1 4 5` on
+/// the other side of the edge `0 1`, a side of four triangles, two each way round.
+fn two_touching_along_an_edge() -> Mesh {
+    let mut m = tetra();
+    m.vertices.extend([[0., -1., 0.], [0., 0., -1.]]);
+    let map = |i: u32| if i < 2 { i } else { i + 2 };
+    let second: Vec<[u32; 3]> = tetra()
+        .triangles
+        .iter()
+        .map(|t| [map(t[0]), map(t[1]), map(t[2])])
+        .collect();
+    m.triangles.extend(second);
+    m
+}
+
+#[test]
+fn a_touch_along_a_named_edge_is_a_pinch_and_nothing_else_is() {
+    let m = two_touching_along_an_edge();
+    assert!((volume_gap(&m, 2.0 / 6.0, 1e-12)).holds());
+    let plain = violations(&m, Limits::default());
+    assert_eq!(
+        plain,
+        vec![
+            Violation::NonManifoldEdge {
+                edge: [0, 1],
+                uses: 4
+            },
+            Violation::NonManifoldVertex { vertex: 0 },
+            Violation::NonManifoldVertex { vertex: 1 },
+        ]
+    );
+    assert_eq!(pinched_violations(&m, &[[1, 0]], Limits::default()), vec![]);
+    // Named elsewhere, the side is still one of four.
+    assert_eq!(pinched_violations(&m, &[[0, 2]], Limits::default()), plain);
+    // A fifth triangle on it, or two of one lobe the same way round, is still not a pinch.
+    let mut fifth = m.clone();
+    fifth.vertices.push([1., 1., 1.]);
+    fifth.triangles.push([0, 1, 6]);
+    let v = pinched_violations(&fifth, &[[0, 1]], Limits::default());
+    assert!(has(&v, |x| matches!(
+        x,
+        Violation::NonManifoldEdge { uses: 5, .. }
+    )));
+    let mut turned = m.clone();
+    let [a, b, c] = turned.triangles[4];
+    turned.triangles[4] = [a, c, b];
+    let v = pinched_violations(&turned, &[[0, 1]], Limits::default());
+    assert!(has(&v, |x| matches!(
+        x,
+        Violation::NonManifoldEdge { uses: 4, .. }
+    )));
 }
 
 #[test]

@@ -33,19 +33,27 @@
 //!   plane square to the axis where the tube's tangent is steep (`|cos w| ≥ 1/√2`), else the
 //!   coaxial cylinder through it, so the wall always crosses the meridians at 45° or more.
 //!
-//! Each but the offset is exact: these are the curves at a constant geodesic distance from
-//! the edge (the surface's symmetry carries one to the other). A cone's ruling, a torus's meridian and a
-//! circle off a cone's or torus's axis have no closed-form curve at a distance and are
-//! unsupported, as are NURBS faces of several faces, holes or picked edges.
+//! - a ruling of a cone or a meridian of a torus or sphere: the curve turned about the axis so that
+//!   the length across at the edge's middle, along the parallel there, is `by` (the pin's
+//!   `one_face`, which extends the surface's box by `extended_by_distance`, measured at the
+//!   side's middle); its wall the plane through the axis and the new curve.
+//!
+//! Each but the offset is exact, and each but the last two is the curve at a constant
+//! geodesic distance from the edge (the surface's symmetry carries one to the other); a
+//! cone's ruling and a torus's or sphere's meridian have none, and move as the pin's box
+//! does. A circle
+//! off a cone's or torus's axis has no closed-form curve at a distance and is unsupported,
+//! as are NURBS faces of several faces, holes or picked edges.
 //!
 //! A sheet of **one NURBS face** that is its surface's whole box, one edge picked along a
-//! side of it, grows as the pin's `one_face` / `surface_grown` grows it, Natural only: the
+//! side of it, grows as the pin's `one_face` / `surface_grown` grows it: the
 //! surface continued past that side by [`scx_surface::extend_by_distance`] (the length across
 //! the side's middle is `by`, to `1e-9 by`), the picked edge moved to the new side and the
 //! edges along the two sides beside it run on along their iso curves. The box sides are read
 //! exactly from the uses' straight pcurves (the pin samples them within ten tolerances).
-//! Tangent and Curvature are the pin's mirror constructions, not built yet
-//! ([`ExtendUnsupported::Continuation`]).
+//! Tangent and Curvature are the pin's mirror constructions, which start at the net's end:
+//! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, a holed
+//! face and more than one picked edge are not grown.
 //!
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!
@@ -115,6 +123,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -424,6 +433,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 feet: crate::feet::Feet::default(),
                 sampled: None,
                 noded: Vec::new(),
+                held: crate::delete::Held::WORLD,
             },
             d,
             corners: [Point3::ORIGIN; 8],
@@ -707,6 +717,50 @@ impl Grow<'_, '_> {
                     wall: Surface::Plane(wall),
                 })
             }
+            (Surface::Cone(k), Curve::Line(_)) => {
+                // A line on a cone is a ruling.
+                let fr = k.frame();
+                self.turned(
+                    e,
+                    face,
+                    curve,
+                    *interval,
+                    (fr.origin(), fr.z().as_vec()),
+                    p,
+                    o,
+                    d,
+                )
+            }
+            (Surface::Torus(t), Curve::Circle(c))
+                if meridian(t.frame(), t.major().mm(), t.minor().mm(), c, tol) =>
+            {
+                let fr = t.frame();
+                self.turned(
+                    e,
+                    face,
+                    curve,
+                    *interval,
+                    (fr.origin(), fr.z().as_vec()),
+                    p,
+                    o,
+                    d,
+                )
+            }
+            (Surface::Sphere(sp), Curve::Circle(c))
+                if meridian(sp.frame(), 0.0, sp.radius().mm(), c, tol) =>
+            {
+                let fr = sp.frame();
+                self.turned(
+                    e,
+                    face,
+                    curve,
+                    *interval,
+                    (fr.origin(), fr.z().as_vec()),
+                    p,
+                    o,
+                    d,
+                )
+            }
             (Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_), Curve::Circle(c)) => {
                 let par = parallel(&s, c, p, o, d, tol).ok_or(ExtendUnsupported::Curve(e))?;
                 let (centre, radius, wall) = par.map_err(|why| why.of(e))?;
@@ -751,6 +805,59 @@ impl Grow<'_, '_> {
             }
             _ => Err(ExtendUnsupported::Curve(e).into()),
         }
+    }
+
+    /// A cone's ruling or a torus's or sphere's meridian (`curve` over `interval`) turned about the axis
+    /// `(base, axis)` (unit) so that the length across at the edge's middle, along the
+    /// parallel there, is `d`: the pin's `one_face` / `surface_grown`, which extends the
+    /// surface's box past that side by `Surface::extended_by_distance`, the length across
+    /// measured at the side's middle. Its wall is the plane through the axis and the new
+    /// curve. `p` and `o` are the edge's point and outward direction ([`Grow::outward`]).
+    #[allow(clippy::too_many_arguments)]
+    fn turned(
+        &self,
+        e: EdgeId,
+        face: FaceId,
+        curve: &Curve,
+        interval: Extent1d,
+        (base, axis): (Point3, Vec3),
+        p: Point3,
+        o: Vec3,
+        d: f64,
+    ) -> Result<Moved, LocalError> {
+        let tol = self.work.tol;
+        let radial = |q: Point3| {
+            let rel = q - base;
+            rel - axis * rel.dot(axis)
+        };
+        let m = curve.point(interval.mid());
+        let rm = radial(m);
+        let rho = rm.length();
+        if rho <= tol {
+            return Err(ExtendUnsupported::Curve(e).into());
+        }
+        let turn = d / rho;
+        if turn >= TAU {
+            return Err(ExtendRefusal::Wraps(e).into());
+        }
+        // The way round the axis `o` points, read where it was taken (the middle's radial if
+        // `p` is on the axis, a ruling's end at the apex).
+        let rp = radial(p);
+        let from = if rp.length() > tol { rp } else { rm };
+        let phi = if o.dot(axis.cross(from)) > 0.0 {
+            turn
+        } else {
+            -turn
+        };
+        let rot = Affine::rotation(base, axis, phi).map_err(|_| ExtendUnsupported::Curve(e))?;
+        let (new, _) = curve.transformed(&rot)?;
+        let r2 = rot.apply_vec(rm);
+        let wall = Frame::new(base, axis.cross(r2), axis).ok_or(LocalDefect::NoBox)?;
+        Ok(Moved {
+            face,
+            curve: new,
+            wall: Surface::Plane(Plane::new(wall)),
+        })
     }
 
     /// Where the vertex goes (module docs).
@@ -1677,6 +1784,20 @@ enum End {
 
 /// Below this sine two axes are taken as parallel.
 const SQUARE: f64 = 1.0e-9;
+
+/// Whether `c` is a meridian of the torus (or, with `spine` 0, the sphere) about `fr`'s
+/// axis: its plane holds the axis, its centre is `spine` from the axis in the frame's plane
+/// and its radius is `tube`, each within `tol`.
+fn meridian(fr: &Frame, spine: f64, tube: f64, c: &Circle, tol: f64) -> bool {
+    let (o, z) = (fr.origin(), fr.z().as_vec());
+    let off = c.frame().origin() - o;
+    let h = off.dot(z);
+    let ring = (off - z * h).length();
+    c.frame().z().as_vec().dot(z).abs() <= SQUARE
+        && h.abs() <= tol
+        && (ring - spine).abs() <= tol
+        && (c.radius().mm() - tube).abs() <= tol
+}
 
 /// Why a parallel cannot move as asked.
 #[derive(Clone, Copy)]

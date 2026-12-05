@@ -350,3 +350,125 @@ fn a_cancelled_sew_is_cancelled() {
         RepairError::Cancelled
     );
 }
+
+/// The top face of a `side` cube at `x0` in x, as its own sheet.
+fn square(x0: f64, side: f64, d: &Document) -> Brep {
+    let at = Frame::new(
+        scx_num::vector3d::Point3::new(x0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let made = made::block(&at, [side; 3].map(Length::from_mm), d).unwrap();
+    let top = made.faces.top;
+    sheets(&made.body, top, 0.0, d)
+        .into_iter()
+        .find(|(t, _)| *t)
+        .unwrap()
+        .1
+}
+
+/// The pin's `sheets_sewn_across_a_wide_gap_pass_the_check_on_their_edge_tolerances`
+/// (#24219, #17295: `surface.stitch` at 0.05 and 0.1): two 2 mm squares `0.95 tol` apart, at
+/// the default resolution (a ratio limit of 0.01 mm). The pin sews them and raises the body's
+/// tolerance to cover the seam (`cover_widest_tolerance`). scx keeps one resolution per
+/// document (ruled 12-05): the sew refuses the gap with the resolution that takes it, the
+/// caller moves the gathered sheets there (`rebase`) and sews in a document of that
+/// resolution: 2 faces and 7 edges, the check clean, the seam's ends raised to the gap.
+#[test]
+fn sheets_across_a_gap_past_the_ratio_limit_sew_once_rebased_to_the_zone_the_refusal_names() {
+    let d = Document::default();
+    let side = 2.0;
+    for tol in [0.02, 0.05, 0.1] {
+        let gap = 0.95 * tol;
+        let (a, b) = (square(0.0, side, &d), square(side + gap, side, &d));
+        let both = with_cx(&d, |cx| gather(&[&a, &b], cx)).unwrap().body;
+        let zone = match run(&both, tol, OnItemFailure::Stop).unwrap_err() {
+            RepairError::Cause(RepairCause::Gap {
+                zone: Some(zone), ..
+            }) => zone,
+            e => panic!("tolerance {tol}: {e:?}"),
+        };
+        assert!(1000.0 * zone.zone().mm() > tol, "tolerance {tol}: {zone:?}");
+        let moved = with_cx(&d, |cx| scx_stitch::rebase(&both, zone, cx))
+            .unwrap()
+            .done
+            .body;
+        let done = run(&moved, tol, OnItemFailure::Stop).unwrap();
+        let s = &done.body;
+        assert_eq!(
+            (s.faces().count(), s.edges().count()),
+            (2, 7),
+            "tolerance {tol}"
+        );
+        assert_eq!(s.resolution(), zone);
+        // The squares lie in one plane, so the kept seam lies on both faces: the gap is
+        // taken up at its two ends, each vertex raised to how far the merge moved it.
+        assert_eq!(s.edges().filter(|e| e.fins().len() == 2).count(), 1);
+        let raised: Vec<f64> = done
+            .report
+            .raised
+            .iter()
+            .filter(|r| matches!(r.entity, Entity::Vertex(_)))
+            .map(|r| r.after.length().mm())
+            .collect();
+        assert_eq!(raised.len(), 2, "tolerance {tol}: {:?}", done.report.raised);
+        for r in raised {
+            // `gap` up to the rounding of the corners placed at `side + gap`
+            assert!(
+                r >= gap - 1e-12 && r < tol,
+                "tolerance {tol}: vertex raised to {r}"
+            );
+        }
+        let nd = Document::with_resolution(zone);
+        let findings = with_cx(&nd, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+        assert!(findings.is_clean(), "tolerance {tol}: {:?}", findings.list);
+    }
+}
+
+/// A gap not finite or not above zero names no resolution; one at or past the limit does.
+#[test]
+fn the_gap_refusal_names_a_resolution_only_for_a_gap_one_takes() {
+    let d = Document::default();
+    let b = block(&d);
+    let limit = 1000.0 * d.resolution().zone().mm();
+    for (gap, takes) in [
+        (0.0, false),
+        (-1.0, false),
+        (f64::NAN, false),
+        (f64::INFINITY, false),
+        (limit, true),
+        (2.0, true),
+    ] {
+        match run(&b, gap, OnItemFailure::Stop).unwrap_err() {
+            RepairError::Cause(RepairCause::Gap { zone, .. }) => {
+                assert_eq!(zone.is_some(), takes, "{gap}");
+                if let Some(z) = zone {
+                    assert!(1000.0 * z.zone().mm() > gap, "{gap}: {z:?}");
+                }
+            }
+            e => panic!("{gap}: {e:?}"),
+        }
+    }
+}
+
+/// The pin's `fill_closed_shell` (stitch): a closed shell that came in already glued, with
+/// no solid region (six sheets joined edge to edge), is made a solid by the sew: the space
+/// it encloses is material.
+#[test]
+fn a_closed_shell_with_no_solid_region_is_sewn_into_a_solid() {
+    let d = Document::default();
+    let made = made::block(&Frame::WORLD, [10.0, 20.0, 30.0].map(Length::from_mm), &d).unwrap();
+    let all = sheets(&made.body, made.faces.top, 0.0, &d);
+    let faces: Vec<&Brep> = all.iter().map(|(_, b)| b).collect();
+    let shell = with_cx(&d, |cx| stitch(&faces, Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body;
+    assert!(open_edges(&shell).is_empty());
+    assert_eq!(shell.regions().filter(|r| r.is_solid()).count(), 0);
+    let done = run(&shell, 0.005, OnItemFailure::Stop).unwrap();
+    assert_eq!(counts(&done.body), (6, 12, 8));
+    assert_eq!(done.body.regions().filter(|r| r.is_solid()).count(), 1);
+    assert!((volume(&done.body) - 6000.0).abs() < 1e-6);
+}

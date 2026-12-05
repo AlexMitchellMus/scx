@@ -25,8 +25,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
-    Section, Side, Size as DefSize, Station, Support, TangentClose, rail_curve_closed,
+    Blend, BlendError, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint,
+    RailKnot, RailSpan, Section, Side, Size as DefSize, Station, Support, TangentClose,
+    rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -1834,6 +1835,15 @@ fn run<R: Reach>(
     let mut size = at.size;
     let mut seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
+    // a rolling ball of varying radius's balls must not fold over the edge (row PF1092, the
+    // pin's `BallsFold`), decided from the law and the supports before any trace
+    if let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
+        && let Some(radius) = seed_blend.balls_fold(over, stop)?
+    {
+        return Err(TraceError::Blend {
+            cause: BlendError::BallsFold { radius },
+        });
+    }
     // the true chamfer's offsets hold along the edge only in a class that keeps the section
     // rigid (crate::angle)
     if true_feet.is_some() && seed_blend.exact().is_none() {

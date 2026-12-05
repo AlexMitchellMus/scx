@@ -445,6 +445,7 @@ fn resolve_face(
                     feet: crate::feet::Feet::default(),
                     sampled: None,
                     noded: Vec::new(),
+                    held: crate::delete::Held::WORLD,
                 };
                 let Some(&named) = stretches.first().and_then(|s| s.first()) else {
                     return Ok(None);

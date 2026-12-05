@@ -29,7 +29,9 @@ use crate::tag::{SlotKind, Tag};
 ///   versions wrote none (an offset was `NoRecord`), so their layout is the same.
 /// - 6: adds the procedural surface of revolution's kind (row PF1086). Earlier versions
 ///   wrote none (a revolution was `NoRecord`), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 6;
+/// - 7: adds the boost line pcurve kind (a hyperbola's seam on its revolved spline). Earlier
+///   versions wrote none (it was `NoRecord`), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 7;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

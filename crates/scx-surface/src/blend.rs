@@ -57,8 +57,8 @@ pub use close::TangentClose;
 pub use exact::{ExactRound, Still, linear};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{
-    BlendNet, ExtrusionRound, NetError, NetFit, NetParts, PartsCause, SpanBound, SpanClaim,
-    SpanProof, Undecided,
+    BALLS_FOLD_BASIS, BlendNet, ExtrusionRound, NetError, NetFit, NetParts, PartsCause, SpanBound,
+    SpanClaim, SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
@@ -364,10 +364,14 @@ impl Blend {
         if matches!(size, Size::Offsets(_) | Size::Setbacks(_)) && section != Section::Chord {
             return Err(BlendError::OffsetsNeedChord { section });
         }
+        // a varying rolling ball's round is its balls' envelope: a circle section is the
+        // circle each ball touches it along (row `PF1092`, the pin's touch circle), a chord
+        // the same line as the cross-section round's
         if let Size::Law(law) = size
             && law.round() == LawRound::RollingBall
             && law.varies()
             && exact::law_cone(&supports, &spine, &law, section).is_none()
+            && !matches!(section, Section::Circle | Section::Chord)
         {
             return Err(BlendError::RollingBallLaw);
         }
@@ -401,6 +405,17 @@ impl Blend {
     /// there is one point.
     fn vanishes(&self) -> bool {
         matches!(self.size, Size::Law(law) if law.zero_end())
+    }
+
+    /// Whether its section is the circle each ball touches the balls' envelope along, not
+    /// the great circle through the feet: a circle section of a varying rolling-ball law
+    /// (row `PF1092`; the pin's `evaluate_definition`, n = 1). The circle lies in the plane
+    /// square to the centre's tangent `m'` through the feet, about `m + ((f - m) . m' / m' .
+    /// m') m'`, which is `m` where the radius does not vary.
+    pub(crate) fn touches(&self) -> bool {
+        self.section == Section::Circle
+            && matches!(self.size, Size::Law(law)
+                if law.round() == LawRound::RollingBall && law.varies())
     }
 
     /// The section.
@@ -577,11 +592,18 @@ pub enum BlendError {
         /// The section asked.
         section: Section,
     },
-    /// A [`Size::Law`] that varies and asks for [`LawRound::RollingBall`] where the
-    /// envelope of the balls is not an analytic surface: it is built only as the cone of a
-    /// linear radius law between two planes (research 80 rows `BL56b`, `BL56c`; [`law`]
-    /// module docs).
+    /// A [`Size::Law`] that varies and asks for [`LawRound::RollingBall`] with a section
+    /// other than a circle or a chord, where the envelope of the balls is not the cone of a
+    /// linear radius law between two planes (research 80 rows `BL56b`, `BL56c`, `PF1092`;
+    /// [`law`] module docs).
     RollingBallLaw,
+    /// A rolling ball of varying radius whose balls fold over one another over the edge
+    /// (row `PF1092`, the pin's `BallsFold`, `ball_regular`): a touch circle's arc is not
+    /// progressive, so the envelope folds back on itself ([`Blend::balls_fold`]).
+    BallsFold {
+        /// The ball's radius where they start to fold.
+        radius: f64,
+    },
 }
 
 impl BlendError {
@@ -589,7 +611,9 @@ impl BlendError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::SizeNotPositive { .. } | Self::OffsetsNeedChord { .. } => ErrorKind::Refused,
+            Self::SizeNotPositive { .. }
+            | Self::OffsetsNeedChord { .. }
+            | Self::BallsFold { .. } => ErrorKind::Refused,
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
     }
@@ -601,6 +625,7 @@ impl BlendError {
             Self::SizeNotPositive { .. } => "blend_size_not_positive",
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
             Self::RollingBallLaw => "blend_rolling_ball_law",
+            Self::BallsFold { .. } => "blend_balls_fold",
         }
     }
 }
@@ -621,10 +646,15 @@ impl fmt::Display for BlendError {
                     "a blend of two offsets takes a chord section, not a {section} section"
                 )
             }
+            Self::BallsFold { radius } => write!(
+                f,
+                "the round's balls fold over one another where its radius is {radius}"
+            ),
             Self::RollingBallLaw => write!(
                 f,
-                "a varying law's rolling-ball round (the envelope of the balls) is built only \
-                 as the cone of a linear radius law between two planes"
+                "a varying law's rolling-ball round (the envelope of the balls) takes a \
+                 circle or chord section, but where it is the cone of a linear radius law \
+                 between two planes"
             ),
         }
     }

@@ -245,7 +245,9 @@ const EXPECT: &[(&str, &str)] = &[
     ("seam 0.00001 blend", "TRUTH"),
     ("seam 0.001 blend", "TRUTH"),
     ("seam 0.0000001 boolean", "TRUTH"),
-    ("seam 0.00001 boolean", "DEFECT Trace"),
+    // PF1159: the block face one resolution off the seam line runs along the cylinder's
+    // straight seam edge, so the cut is built.
+    ("seam 0.00001 boolean", "TRUTH"),
     ("seam 0.001 boolean", "TRUTH"),
     ("seam 0.0000001 offset", "TRUTH"),
     ("seam 0.00001 offset", "TRUTH"),
