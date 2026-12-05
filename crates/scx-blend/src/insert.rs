@@ -1508,13 +1508,15 @@ fn turned_over_in_turns(
 /// planes keeps a half-space near the corner, and intersections commute. The changes and
 /// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
 ///
-/// `None` where no two asked edges meet that way, a setback is asked, or a turn is refused
-/// or fails (the chamfers are then built together, as before). The turns are decided from
-/// the geometry before anything is built.
+/// `None` where no two asked edges meet that way or a setback is asked (the chamfers are
+/// then built together). The turns are decided from the geometry before anything is built,
+/// so a refused turn is the answer, as the pin's `crossing_end_passes` returns it; it is
+/// not built again another way (PF1218).
 ///
 /// # Errors
 ///
-/// A spent budget or a stop, in the decision or a turn.
+/// A convexity that cannot be read, and a turn's refusal ([`in_turns`]), including a spent
+/// budget or a stop.
 fn crossing_ends_in_turns(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1530,11 +1532,7 @@ fn crossing_ends_in_turns(
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
-    match in_turns(body, asks, &turns, budget.used(), opts, cx) {
-        Ok(made) => Ok(Some(made)),
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
-        Err(_) => Ok(None),
-    }
+    in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
@@ -10174,12 +10172,15 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            // a B-spline rail on a procedural round: fitted on the round's net (row PF959)
+            // a B-spline rail on a procedural round: fitted on the round's net (row PF959);
+            // no closed form is an answer from the surface kind, any other refusal stands
+            // (as in `add_fill`; PF1218)
             let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                 Ok(pc) => pc,
-                Err(_) => self
+                Err(PcurveError::NoClosedForm { .. }) => self
                     .on_net_within(&curve, &surface, interval, budget)?
                     .ok_or_else(|| lost.clone())?,
+                Err(_) => return Err(lost),
             };
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
@@ -10298,7 +10299,10 @@ fn chain_between(
 
 /// The recorded bound of a use within `bound`, `None` inside the tolerance; refused where
 /// the bound is not certified.
-fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Uncertified> {
+pub(crate) fn use_bound(
+    bound: Option<f64>,
+    tol: f64,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let b = bound.ok_or(Uncertified)?;
     if b <= tol {
         return Ok(None);
@@ -10360,7 +10364,7 @@ fn off_domain(surface: &Surface, pc: &Curve2, over: Extent1d) -> f64 {
 }
 
 /// A use whose bound is not certified, or not a length.
-struct Uncertified;
+pub(crate) struct Uncertified;
 
 /// Where `f` runs on over closing pieces at a tangent end ([`TraceEnd::Vanishes`]), their
 /// backward bound ([`scx_surface::blend::BlendNet::backward`]).

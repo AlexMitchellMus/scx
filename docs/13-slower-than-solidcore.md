@@ -1098,6 +1098,10 @@ on the branch (on a test-profile build of the branch 5.16G, and 2.74G with main'
 differ by more than twice in space (a quadtree over anisotropic pieces). Not tried: it changes the core's square
 keys and every trace's squares.
 
+### The cone-wall round's Boolean B \ W (fillet corner p7 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (fillet corner p7 port slice 1, PF1174), **deferred, measured.** The cone-wall round (`scx_blend::cone_wall`) builds at the truth, but its op costs far more than the pin's. Built cases: TURN 0.1 r1 7.27 G against the pin's 1.58 G (4.6x); 0.2 r1 72.4 G against 3.15 G (23x); 0.2 r1.5 58.9 G against 2.71 G (22x); 0.4 r1.5 133.6 G against 3.36 G (40x); 0.4 r1.8 108.6 G against 3.53 G (31x). All of these were refused on main, at 0 to 0.34 G. The cases still refused in the Boolean now take 59 to 190 G to refuse, against 0 to 0.39 G on main: 0.2 r1.2 82.1 G, 0.3 r1.5 95.7 G, 0.4 r2 108.5 G, 0.6 r2 190.3 G, 0.2 r2 59.1 G, 0.3 r2 81.4 G. 0.4 r2.5, refused 'Folds' on both sides, goes from 0 to 485.6 G, all of it in the plan limited short of the fold before it fails; it needs an exact early gate (the fold centre inside the end face's height). Timed by phase (0.4 r1.5): the plan 36 ms, the net 235 ms, writing W 9 ms, W ∩ slab 71 ms, and `B \ W` 10.0 s. The profile of that Boolean is spread over the general intersector and the NURBS enclosures (`scx_ssi::general`, `scx_nurbs_surface::enclose`, the net's series arithmetic), so the Blend face against the body's faces is the likely cost. No corpus case reaches it (case-cost: 980 cases, ratio 1.000). Post-parity; PF row to be given.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
