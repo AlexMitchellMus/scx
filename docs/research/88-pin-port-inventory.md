@@ -33248,6 +33248,26 @@ The pin's `round_jets`, ported in full.
 - Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
 - Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
 - Solidcore bugs: none.
+## blend-corners5 port slice 2 as built (12-05): the mitre beside an elliptic or spline wall
+
+- **Where.** `scx_blend::turn::mixed_round_turn` is a new route predicate in `corner.rs`'s
+  `planar` closure. It takes a turn of a cylinder or torus round and a circle-section net
+  round that share one plane support and whose side rails leave at one point. `net_mitre`
+  then meets the two faces, the net first and the analytic round read on its own surface,
+  as it already does for a net beside an analytic chamfer. The pin's route is
+  `fillet_geom::p4::calc_nx2_vert_fillet_x_fillet`, whatever the two faces are. Before,
+  scx refused this turn `BL14g` ("a round is not between two planes along a line").
+- **Results** (the D bosses of slice 1, `TurnChoice::Mitre`). Ellipse: scx
+  16768.432736854415, pin 16768.433235707122, 11 faces on both. Cubic: scx
+  16333.569925027379, pin 16333.570966346220, 11 faces on both. Each is within 1e-7
+  relative of the pin's volume and above the swept turn's. The rib is the march's on both
+  kernels, so neither volume is exact.
+- **Cost** (instructions:u, op only, best of 3, one core, main box). Ellipse: scx 11.94 G,
+  pin 8.80 G (1.36x). Cubic: scx 9.23 G, pin 5.28 G (1.75x), over the 1.5x bar; see docs/13
+  ("The mitre of a cylinder and a spline net"). Both were refused before.
+- **Tests.** `swept_turn::a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres`.
+- **Sampled.** No new kind: the ribs are `Owed::RibTangentEnd` (the march's tangent end,
+  as for two nets). **Solidcore bugs.** None.
 
 
 ## blend-session4 port slice 1 as built (2026-12-05): partly covered concave-band bosses kept, cuts under a concave fill refused by name (PF1076)

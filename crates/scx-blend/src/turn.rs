@@ -10,7 +10,7 @@
 //!
 //! | pin (`fillet_geom/p4.rs`, `blend_corner`) | here |
 //! |---|---|
-//! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled |
+//! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled; also a cylinder or torus round beside a circle-section net on one plane ([`mixed_round_turn`], blend-corners5 slice 2) |
 //! | `blend_corner::exact_mitre_curve`, then the same march, for two chamfers whose faces are analytic | [`exact_mitre`] with [`section`] (row `PF901`): the closed form the two surfaces meet in, else the march |
 //! | `calc_rail_limited_fillet_pair` (`fillet_geom/p5.rs`): two chamfers that share no support, each ending on the seam they share and on one of the other's supports | [`stepped_mitre`] (row `PF528`), where one is analytic and the other a net |
 //! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | [`exact_side_turn`] for two analytic rounds (row `NP1`), [`stepped_mitre`] for an analytic chamfer and a net whose side face is a plane (row `PF962`); else refused at the route ([`closes`]): row `BL22b`'s |
@@ -320,6 +320,32 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
         side: [*fa, *fb],
         close: (*pa - *pb).length() <= reach,
     })
+}
+
+/// Whether the turn at `corner` is a mitre of an analytic round and a circle-section net
+/// round on one plane support whose side rails leave at one point (blend-corners5 slice 2):
+/// a D boss's base where the line's round is a cylinder and the far wall's (an ellipse's or
+/// a spline's extrusion) a net. The pin's `calc_nx2_vert_fillet_x_fillet` meets the two
+/// faces whatever they are; [`net_mitre`] meets them here, the net first and the analytic
+/// round on its own surface, as it meets a net and an analytic chamfer (#19691).
+pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let Some(s) = sides(body, plan, corner) else {
+        return false;
+    };
+    let round = |e: &ExactRound| matches!(e, ExactRound::Cylinder(_) | ExactRound::Torus(_));
+    let net = match s.exact {
+        [Some(e), None] if round(&e) => corner.blended().get(1),
+        [None, Some(e)] if round(&e) => corner.blended().first(),
+        _ => return false,
+    };
+    s.close
+        && s.shared[0] == s.shared[1]
+        && body
+            .face(s.shared[0])
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        && net
+            .and_then(|e| run_of(plan, *e))
+            .is_some_and(|r| r.blend().section() == Section::Circle)
 }
 
 /// Whether the turn at `corner` is a mitre of two net rounds (row `BL61b`): a sharp-1 turn
