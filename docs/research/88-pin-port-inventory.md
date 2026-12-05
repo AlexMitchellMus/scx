@@ -37367,6 +37367,26 @@ They are used at the three sites. In `Work::edge` the read covers given curves o
 
 retries: none. sampled: none. solidcore bugs: none. slow-downs: case-cost (fillets, booleans, blend_replay) total ratio 1.000, no case over 1.2x. Replay rows (whole case, debug difftest binary, instructions:u, best of 3, minus a no-match run): `extended_surface_8_LShape_II` still refuses, 0.571 G -> 2.205 G (3.86x main), because it now runs further before it refuses (SD row; PF1200 is ops-misc1's). `fillet_each_torii_fillet` 0.768 G (Defect) -> 2.111 G (built).
 
+## blend-misc11 port slice 2 as built (12-05): PF1199, an undecided band meet
+
+**Cause.** `fillet_group_torii_fillet_b_rb23` deletes five or more runs at once, so `delete::close` takes `banded`. `band_try` continues the NURBS sides (`continue_nurbs`) and meets each junction's spoke with them (`Work::hit`). One spoke is a straight edge that lies along the continued fillet face's crease: the double knot u = 0 of a rational quarter circle grown into a near-full one, tangent to it along its whole length. The patch search cannot decide a box there and returns `SurfaceError::Undecided`. It is documented as unsupported, but scx-local's `From<SurfaceError>` read it as a Defect.
+
+**Fix.** `band_try`'s meet reads an undecided or unsupported NURBS meet (`NurbsIntersection`, `Undecided`) as `ReplaceUnsupported::Undecided { vertex }`, the same way `Work` already reads an undecided hit at a vertex. The error still propagates: nothing is retried or swallowed.
+
+**Not ported.** The pin builds this case (base 4611.814) through `feature_executive::ext_surface_rebuild`: it extends every neighbour by 2x the loop box, merges them and trims by the loop curves, for any number of neighbours. scx has no such general route; `band_try` and `collapse` cover set shapes. That route is the same gap as PF1200 (LShape), which is `collapse`'s owner's (ops-misc1).
+
+**Rows.** `fillet_group_torii_fillet_b_rb23`: Defect Surface:Undecided -> Unsupported Replace:Undecided. Test: the blessed `defeature_replay_count` row.
+
+retries: none. sampled: none. solidcore bugs: none. slow-downs: see the slice report (case-cost).
+
+## blend-misc11 port slice 3 as built (12-05): feature-body volumes in the feature-executive replay
+
+**What.** `t_defeature_replay` now compares the feature bodies the pin recorded (`feature_volumes`, from `into_feature_breps`) on every feature-executive case whose base matches the pin and keeps no feature. Each feature comes off in turn by `scx_local::separate`, and its body's volume (the filled material plus the stood-out material) is compared with the pin's within 1e-8 relative. The result is a note on the row, `+features_<x>`, and the row's outcome is unchanged. `match`: every recorded volume matches. `unsupported_<i>_<cause>`: scx does not make feature i's body (one of `separate`'s Booleans is unsupported). `differ_<i>_<rel>` / `volume_<i>_<why>`: the body is made but its volume is off or not measured.
+
+**Rows (30 base matches).** 14 match. 12 `unsupported_0_Boolean:Unsupported:Nurbs` and 3 `unsupported_0_Boolean:Unsupported:SsiPair` (the Booleans of `separate` on NURBS fillets and on the extrusion fixtures). 1 `differ_0_4e-7`: `fillet_group_fillet1019_rb23`, whose base matches but feature 0's body is 4e-7 off.
+
+retries: none. sampled: none. solidcore bugs: none. slow-downs: test-only (replay 2.35 s -> 3.72 s for the whole replay); no corpus code changed, case-cost not run.
+
 ## offset-exec2 slice 1 as built (12-05): an empty lens on a sphere or a cylinder (`empty_lens`)
 
 Branch `area-offset-exec2-1`. Pin: `offset_executive::empty_lens` (`lens`, `OffsetExecutive::eliminate_empty_lenses`), commit f7972dfa73's event: a face of two edges whose offset shrinks to nothing, its neighbours meeting across it.
