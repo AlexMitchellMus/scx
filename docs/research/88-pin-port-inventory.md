@@ -33725,6 +33725,32 @@ sampled: none. solidcore bugs: none.
 **Tests** (`chamfer_band_scale.rs`): `a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit`, `an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip` (pin tests), `equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet`, `equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet`. None removed.
 
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
+## blend-pf slice 1 as built (12-05): PF1138, a loop round through two knife tips
+
+The case is the pin's #17224: a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre. The cylinder's top pokes out of the sphere, so the one intersection loop runs round the hole on both sides and over the top through two knife tips at (+-2.716, 0, 24.85), where the faces meet at about 4 degrees. scx's loop is three edges, one chain. The long edge turns back on itself in the cylinder's angle at the -x tip. The sphere's seam ends on the chain at the +x tip, and the cylinder's seam ends on it at (15, +-17.26, 10.1).
+
+Three causes, each fixed where it arises:
+
+- **The centre-curve march ended at its first step** (`trace::open_centre_spine`). The long edge's trace folds at the -x tip, as it should (its station planes fold there), and the run falls back to the centre curve. That march stopped at the first step past the edge's end plane. For a link that turns back on itself, the end plane faces the start, so the start already lies past it and the march ended at once; the first error (the fold) stood. The march now finds the end's centre first (the feet of the edge's end point, then `centre_on` in the end plane) and ends only where a step crosses the end plane within a step of that centre. Where the end's centre is not found (the supports turn tangent there), the plane alone ends it, as before. Cost: two inversions and one corrector per centre-curve run, on the fallback path only.
+- **A rail closed with a span an ulp long.** The centre spine's node parameters were `ta + s / rate`, and the last rounded to an ulp short of `tb`. The trace run on the spine to `tb` then added a last span an ulp long, on which no enclosure is finite, and the rail's pcurve on the sphere was refused (`RailOff`, the chart check undecided at the end). The last node's parameter is now `tb` exactly, for a link not run on past its ends.
+- **The cylinder's loop was left a period open** (`insert::Insert::fit_face`). At 2 the rails cross the cylinder's seam, and the blend takes the seam with the loop's old edges, so the cylinder's new loop is the three rails alone. `fit_face` moved each new use to start at the end of the one before it, walking from a use that is not new; with none, it left the loop as each rail's own window read it, one period open. It now walks from the first use when every use is new. A loop that already closes is unchanged; one that winds a periodic face closes a period apart, as it must.
+
+**Results** (volumes; the cut is 37611.196): r1 37294.300, r2 36554.029 (the pin's replay: 36554.03), r3 35461.938, r3.7 34486.367, r4 34011.692, r5 32157.708, r6 29812.248. Each checks clean.
+
+**Truth by another route.** The round of the one convex edge is the body's opening: the points within r of the set E of centres of balls of radius r inside it (|c| <= 25 - r, c at least 15 + r from the axis). E's reach is 15 + r, past r, so Steiner's formula gives the volume: V + A r + M r^2 + 4 pi r^3 / 3, from E's volume, area and mean-curvature integral (with half the exterior angle along its edge). These are integrated over y-slices by composite Gauss-Legendre (`opened_volume` in the test). It gives 37611.19639 at 0 (the cut), 36554.02866 at 2 and 29812.24781 at 6. scx's volumes agree within 1e-8 at both radii.
+
+**Differs from the pin, on purpose: r6 builds.** The pin refuses r6 and r8 (`JoinRailMissesSideEdge`, naming 297.99/80 less its margin: the largest ball that touches the cylinder's seam). The seam is not an edge of the solid. At 6 the ball's centres are the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of radius 21, so the round exists. In the y = 0 section a ball fits up to 10.05 (half the crescent's width at the bottom). scx's volumes fall in turn from r1 to r6.
+
+**Still refused:** r8 (`Station` undecided on the long edge at the -x tip, t 77.299). The pin refuses it too, for another reason. The round exists there by the same reading (up to 10.05). This is row PF1150.
+
+**Tests.** New `scx-blend/tests/knife_tip_loop.rs`:
+- `a_loop_through_two_knife_tips_rounds_as_the_pin_does`: r2 at the pin's 36554.03 and at the opening's volume within 1e-6, checked clean.
+- `a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`: r6 at the opening's volume within 1e-6, checked clean.
+- `the_opening_s_volume_at_nothing_is_the_cut_s`: the other route at 0 against the cut's mass.
+
+None removed.
+
+sampled: none. solidcore bugs: the pin's r6 refusal (`JoinRailMissesSideEdge`, naming the largest ball on the cylinder's seam, which is no edge of the solid), docs/12 entry approved by the coordinator. r8 is row PF1150.
 
 
 ### surface leftovers port slice 1 as built (12-05): the morph's directional identity; surface leftover re-maps
@@ -33878,7 +33904,7 @@ Each is thickened 0.5 out and in, is a solid with 6 faces, and its volume is wit
 
 sampled: none. solidcore bugs: none.
 
-**Cost** (`instructions:u`, best of 3, one pinned core, whole test incl. the sheet, `scx_check` and a 1e-10 volume; debug test build). These cases refused before (`SheetWhy::Edge`), so main has no figure; no difftest corpus reaches a spline thicken (the offset replays thicken planar plates only), so case-cost was not run. The pin's op was not measured: the pin cases are recorded bodies and no recorded case thickens a spline sheet off its iso lines; a pin probe needs a new recorded case (open).
+**Cost** (`instructions:u`, best of 3, one pinned core, whole test incl. the sheet, `scx_check` and a 1e-10 volume; debug test build). These cases refused before (`SheetWhy::Edge`), so main has no figure; no difftest corpus reaches a spline thicken (the offset replays thicken planar plates only), so case-cost was not run. Pin op: n/a (no pin case). No recorded pin case thickens a spline sheet off its iso lines, so there is nothing to compare against.
 
 | test (`thicken_off_iso::`) | branch |
 |---|---|
@@ -33889,6 +33915,37 @@ sampled: none. solidcore bugs: none.
 
 The exact route costs more downstream than the fit: its images are degree 6 in packed Bezier pieces, so the ruled walls are heavier for the check and the volume. It is kept because it is exact (no gap recorded); a docs/13 note can weigh it after parity.
 
+## offset-exec3 port slice 2 as built (12-05): the offset face drivers decided (test and ledger only)
+
+Branch `area-offset-exec3-2`. No code changes.
+
+- `p1::build_boolean_offset_faces` is **replaced**. The pin takes this branch when a face's uv domain is not inside its offset surface's natural domain, which happens when the offset is cut where it passes an apex (WR-343). It clips the face by a 2D Boolean of planar faces made from its uv loops (WR-342, #974). scx moves the surface in closed form over the face's grown box: a cone moved past its apex is the moved cone (OF10). A collapse that has no closed form is refused as Collapses. So nothing is left to clip. The pin's own case, `wr_342_vase_bottom_clipped_right_side_out` (profile (0,0)-(15,5)-(15,30)-(0,30) turned about the axis, shelled 2 inward, top open), is now ported as `offset_shell::the_pin_vase_with_a_cone_bottom_shells_closed`. It is a Solid, its record bytes repeat, and its volume matches the pin test's closed form to 1e-9. That is tighter than the pin's 1e-5 relative, because its offsets are B-spline fits. The pin also revolves it about -y; the scx revolve takes one frame, so only the +y turn is tested (the -y turn is the same body mirrored).
+- `p1::build_contained_offset_faces` is **replaced**. It puts the face on its offset surface, bounded by its own uv loops. scx keeps a spline face's pcurves on its net (same uv) and writes exact pcurves on analytic offsets (`Draft::exact_loops`, `write_pcurves`). A local operation's moved face keeps its loops in `scx_local::replace`.
+- `p2::do_extended_offset` stays **partial**. The driver itself is `offset_faces` with `Join::Extend`. What keeps it partial are its pieces, each on its own row: empty lenses, the edge use across a collapsed face, crossing loops, step gaps and opening tubes. Those pieces belong to the offset-finish and offset-gaps builders.
+
+| pin | scx |
+|---|---|
+| `p1::build_boolean_offset_faces` | replaced by `scx_offset::surface::offset_over` (closed-form moved surfaces over the grown box; Collapses refusal) |
+| `p1::build_contained_offset_faces` | replaced by `thicken`/`meets` keeping the source's pcurves (spline) or exact pcurves (analytic) |
+| `p2::do_extended_offset` | partial: driver = `offset_faces` (`Join::Extend`); pieces on their own rows |
+
+Tests: one added (above). Nothing removed. sampled: none. solidcore bugs: none. Cost: test only, no code change.
+## brepmake3 port slice 2 as built (12-05): a planar face's NURBS edges read exactly (prism::read)
+
+**Built.** `scx_planar::edge_segment` (in `sketch_projection.rs`, beside `read_in_plane`, whose proofs it shares): one NURBS edge of a planar face read in the face's plane as the one `Segment` it is, the pin's `prism::read::read_pieces` for one edge. Every reading is proved:
+- the curve lies in a plane parallel to the frame within the zone (`has_parallel_projection`) and its ends lie within the zone of the given vertex images;
+- a line when its image's control points lie within the zone of the chord and run along it one way (`Curve::line_within`, the hull property; the pin's `line_span`);
+- else, for a rational curve only, a circular arc or whole circle: the circle through three of its points proposed, the image proved within the zone of it (`scx_surface::certificate::on_circle`) and its sweep proved (`arc_sweep`), through `support_arc` (the pin's `circle_span` and `arc`);
+- else one polynomial span of degree at most 3 is its cubic (a lower degree raised exactly). A cubic stays a cubic.
+Anything else is not read: several free-form spans, a degree past 3, a rational span that is no circle (Region's `Segment` has no conic or spline kind), and the caller refuses by name as before.
+
+**Wired into** `scx_make::sweep_solid::face_region`, the planar face reader of `sweep_solid`, `sweep_selected` and `sweep_revolved`, which refused every NURBS edge (`SweepSolidUnsupported::Edge`). Straight edges recorded as degree-1 NURBS (recorded and imported bodies) now read as their lines. Analytic edges take the same arms as before. scx-boolean's planar reader (`planar.rs` `face_region_edges`) has the same `Curve::Line`/`Circle` match and could call `edge_segment` too; that is the boolean area's file and is left to it.
+
+**Against the pin.** The pin reads at a body-scaled tolerance with the bend held to the zone (`bend_tol`); here the zone is used throughout, so no tolerance is raised, and a rational span within the zone of its chord is that line (the pin's `arc_before_line` then also reads the line). The pin's strict `W T' - T W' > 0` traversal test is the hull test's one-way run (scx's one line test, as `Segment::exact_form`). A polynomial quadratic is the pin's conic of weight one; here it is its exact cubic.
+
+**Tests.** scx-planar `edge_segment.rs` (ported from the pin's `prism/tests.rs`): `a_degree_one_nurbs_and_a_straight_cubic_read_as_their_line` (also over part of the cubic), `a_rational_quarter_circle_reads_as_its_arc_either_way`, `a_whole_rational_circle_reads_as_the_circle`, `a_polynomial_span_reads_as_the_cubic_it_is` (the pin's `a_curve_near_a_circle_is_not_an_arc_ending_off_it` parabola), `a_short_piece_of_a_large_polynomial_spline_stays_free_form` (#22818), `what_is_not_one_segment_is_not_read` (two spans, an ellipse quarter, out of plane, ends off). scx-make `sweep_solid.rs`: `a_box_with_nurbs_line_edges_sweeps_as_the_box` (the tilted box with every edge a degree-1 NURBS, five motions, volumes to the Minkowski closed form, checked solid; refused `Edge` on main).
+
+**Cost.** No corpus case reaches `sweep_solid` (difftest and testkit have no caller), so case-cost is not run. Analytic-edge faces take unchanged arms.
 ## boolean-finish port slice 1 as built (12-05): coincident_strip boundary hulls and slack
 
 **What the pin does.** `coincident_strip::crossing_inside_coincident_pair` (#15718) bounds each planar face by the hull points of every boundary edge (`boundary_hulls`: a line's ends, a B-spline's control points) and widens each point by its slack (`boundary_slack`: the point's coordinate error, its offset from the face's own plane, and the edge's zone tolerance times the planes' sine). A face crosses the other plane when an edge end lies past that slack on each side (`crosses_plane`, `beside`).
@@ -33920,3 +33977,19 @@ Branch `area-pf3-2`. Row: PF59, the kernel half of #24302.
 - **Cost.** One comparison per kept band end. No corpus case runs sheet-metal development.
 
 sampled: none. solidcore bugs: none.
+## io5 port slice 1 as built (12-05): the coil and leaning rod's common part against truth
+
+- **The case.** scx-make `screw_boolean::the_coil_unites_with_a_leaning_rod`: brep-bench `sweep/coil-united-with-a-leaning-rod`, the coil (the disc of radius 0.5 about (7, 0, 0.75) screwed two turns about z at pitch 2.5) and the rod (radius 2, from (2.5, -6.5, 0.5) 15 along (-1, 2.5, 1)). io4 slice 3 made their intersection build; its volume was asserted only within (0, 7 pi^2].
+- **The pin builds it.** `solidcore_ops::sweep::screw_sweep_with` (walls `Joined`), the rod as `make_cylinder` moved onto its axis, `boolean(.., Intersect)`, volume at `1e-9` (a scratch probe, not committed):
+
+  | | walls at 1e-5 | walls at 1e-6 |
+  |---|---|---|
+  | coil | 69.0872308076 | 69.0872308076 |
+  | common part | 2.3230249757 (5 faces) | 2.3230228831 |
+  | union | 255.2597650473 (6 faces) | 255.2597671399 |
+
+- **Truths.** Two, neither sharing code with `scx-mass`:
+  - the brep-bench oracle: the union, 255.25976710721136, on which OCCT and springrep agree to 1.7e-10 relative, gives the common part as 7 pi^2 + 60 pi - 255.25976710721136 = 2.3230229158 (within 5e-8);
+  - a quadrature in the test (`coil_in_rod`): `dV = rho drho dh dtheta` over the screw (the rise lies in the meridian plane). At fixed `theta, h` the chord meets the rod in one interval (the wall's quadratic, the caps' slab, the disc), where `int rho drho` is exact. The rest is the midpoint rule over `theta` and `h = 0.75 + 0.5 sin phi`. At (4000, 1000) it is 2.3230197736, 3.1e-6 from the oracle; at (16000, 4000), 2.3230229681. Bound used: 1e-4.
+- **scx:** 2.3230229247, 8.9e-9 from the oracle. The test now asserts it against both truths, within the walls' read bound times the part's area (1e-5 x 15; the area is 14.75) plus each truth's bound. The test takes 1.6 s.
+- Tests: `the_coil_unites_with_a_leaning_rod` tightened; none removed. No ledger keys (test-only). Sampled: none. Solidcore bugs: none (the pin is within its wall tolerance of the truth).

@@ -1440,6 +1440,10 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 5 as built". Current pin.
 
+### `round-refused-on-a-seam`
+
+**A round of the #17224 loop (a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre) is refused at 6 and 8, naming about 3.72.** The pin refuses with `JoinRailMissesSideEdge`. The number it names is `(297.99 - y^2) / 80` at its largest, less the fit margin: the largest ball that touches the cylinder's seam. The pin treats the seam as a side edge the rails must cross, and past 3.72 they no longer cross it. The seam is not an edge of the solid. At 6 the ball's centres are the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of radius 21, so the round exists. Its volume by Steiner's formula on the set of centres (the round is the body's opening) is 29812.24781. scx builds it at that volume within 1e-8 (`crates/scx-blend/tests/knife_tip_loop.rs`, `a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`). At 2 the pin builds, 36554.03, and so does scx. Evidence: the pin's #17224 replay, and research 88, "blend-pf slice 1 as built". Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

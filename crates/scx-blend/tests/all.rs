@@ -60,6 +60,7 @@ mod join_setback;
 mod keep_edge;
 mod keep_features;
 mod knife_edge;
+mod knife_tip_loop;
 mod l_prism_turn;
 mod ladder_fold;
 mod law;
