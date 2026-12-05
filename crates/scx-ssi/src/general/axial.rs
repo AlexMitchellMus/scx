@@ -146,6 +146,13 @@ pub fn gradient(q: &Axial, x: Vec3<Jet2>) -> Option<Vec3<Jet2>> {
     evaluate(q, x).map(|(_, g, _)| g)
 }
 
+/// The value and gradient of `q` over the box `x`, enclosed (the pin's
+/// `quadric::value_and_gradient`); `None` for an axis not finite.
+#[must_use]
+pub fn value_and_gradient(q: &Axial, x: I3) -> Option<(Ivl, I3)> {
+    evaluate(q, enclosed(x)).map(|(f, g, _)| (f.f, values(g)))
+}
+
 /// Whether every point of `x` is on `q`'s own nappe where it is on its equation: a cone's
 /// radius proved non-negative there (the equation holds the other nappe too); a sphere's
 /// always.
