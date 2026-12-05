@@ -2365,7 +2365,7 @@ fn proved_in_plane(curve: &Curve, over: Extent1d, point: Point3, m: Vec3, tol: f
 /// regula falsi (Illinois). The spans are the march's own certified steps, so a crossing
 /// shows as a change of side between two span ends. `None` where no span brackets one or the
 /// refinement does not come within `tol`.
-fn crossing_in_spans(
+pub(crate) fn crossing_in_spans(
     rail: impl Fn(f64) -> Point3,
     (at, m): (Point3, Vec3),
     t0: f64,

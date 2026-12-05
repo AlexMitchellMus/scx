@@ -574,6 +574,7 @@ pub(crate) fn trace_tried(
         None,
         true,
         before,
+        [None; 2],
         rims,
         budget,
         stop,
@@ -641,6 +642,28 @@ pub(crate) fn traced_past(
     )
 }
 
+/// Row `PT17`: [`traced_past`] with each run's march past its open ends stopped at `to`
+/// where given (the station before which the ball's centres fold back, so the band ends
+/// there rather than at the WR-609 reach).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn traced_past_to(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    to: [Option<f64>; 2],
+    rims: &closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced_off(
+        body, chain, size, section, tolerance, past, None, true, None, to, rims, budget, stop,
+    )
+    .0
+}
+
 /// Row `PF997`: [`trace_on_rims`] with the chain's end link `link`, whose first station is off
 /// its face ([`TraceError::StartsOutside`]), traced with both rails on their supports
 /// continued ([`Run::past`]), as [`trace_past`] continues a face of every link: the pin's rail
@@ -668,6 +691,7 @@ pub(crate) fn trace_past_end(
         Some(link),
         false,
         None,
+        [None; 2],
         rims,
         budget,
         stop,
@@ -689,7 +713,8 @@ fn traced(
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced_off(
-        body, chain, size, section, tolerance, past, None, neighbours, None, rims, budget, stop,
+        body, chain, size, section, tolerance, past, None, neighbours, None, [None; 2], rims,
+        budget, stop,
     )
     .0
 }
@@ -707,6 +732,7 @@ fn traced_off(
     past_link: Option<EdgeId>,
     neighbours: bool,
     before: Option<&Trace>,
+    to: [Option<f64>; 2],
     rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -715,7 +741,7 @@ fn traced_off(
         let mut off = false;
         let trace = trace_links(
             body, chain, size, section, tolerance, past, past_link, neighbours, centred, before,
-            rims, &mut off, budget, stop,
+            to, rims, &mut off, budget, stop,
         );
         (trace, off)
     };
@@ -755,6 +781,7 @@ fn trace_links(
     neighbours: bool,
     centred: bool,
     before: Option<&Trace>,
+    to: [Option<f64>; 2],
     rims: &closed::Rims<'_>,
     off: &mut bool,
     budget: &mut Budget,
@@ -801,6 +828,7 @@ fn trace_links(
         },
         neighbours,
         centred,
+        to,
         stop,
     };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
@@ -1094,11 +1122,15 @@ struct LinkAsk<'a, 'b> {
     past: &'a [FaceId],
     neighbours: bool,
     centred: bool,
+    /// Where the march past each open end stops when nothing else runs it on
+    /// ([`traced_past_to`]).
+    to: [Option<f64>; 2],
     stop: &'a Stop,
 }
 
 impl LinkAsk<'_, '_> {
-    /// [`run`] from `first` (the edge's middle where `None`), its rails run on to `on`.
+    /// [`run`] from `first` (the edge's middle where `None`), its rails run on to `on`, else
+    /// to the ask's own `to`.
     fn run<R: Reach>(
         &self,
         first: Option<f64>,
@@ -1119,7 +1151,7 @@ impl LinkAsk<'_, '_> {
             self.past,
             self.neighbours,
             self.centred,
-            on,
+            [on[0].or(self.to[0]), on[1].or(self.to[1])],
             budget,
             self.stop,
         )
@@ -1281,6 +1313,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             past: &[],
             neighbours: self.neighbours,
             centred: false,
+            to: [None; 2],
             stop,
         }))
     }

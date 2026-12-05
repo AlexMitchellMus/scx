@@ -534,7 +534,39 @@ pub(crate) fn crease(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
-    let ready = prepare(body, plan, asks, overflow, Entry::Overflow, budget, cx)?;
+    let ready = match prepare(body, plan, asks, overflow, Entry::Overflow, budget, cx) {
+        Ok(r) => r,
+        // a round on a plane and a cone wall, decided from the geometry in closed form before
+        // any march, with no cause to refuse or with its centres folding back past an end of
+        // the edge (row PT17): its region is no sweep, so the solid between its exact sheet
+        // and the edge is taken away ([`crate::cone_wall`], which refuses a fold on the edge
+        // itself); the refusal stands where that is not built. A route chosen from the
+        // geometry, not a second try: nothing before it was built
+        Err(
+            e @ InsertError::Unrolled {
+                why:
+                    RollWhy::ConeWall {
+                        cause: None | Some(WallCause::Folds { .. }),
+                        ..
+                    },
+                ..
+            },
+        ) => {
+            let fold = match &e {
+                InsertError::Unrolled {
+                    why:
+                        RollWhy::ConeWall {
+                            cause: Some(WallCause::Folds { t }),
+                            ..
+                        },
+                    ..
+                } => Some(*t),
+                _ => None,
+            };
+            return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
+        }
+        Err(e) => return Err(e),
+    };
     take(body, plan, ready, budget, cx)
 }
 
