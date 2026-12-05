@@ -33,9 +33,11 @@
 //!   to the edge are circles of radius `r`. Built.
 //! - [`LawRound::RollingBall`]: the envelope of the balls, which touches each ball on its
 //!   characteristic circle, centred at `c - (r r' / |c'|^2) c'` and off the feet's plane
-//!   where `r' != 0`. Built where it is an analytic surface: a linear radius law between two
-//!   planes along their line is a cone (row `BL56c`, [`super::Blend::exact`]). Elsewhere
-//!   [`super::Blend::new`] refuses a varying law of this round
+//!   where `r' != 0`. A linear radius law between two planes along their line is a cone
+//!   (row `BL56c`, [`super::Blend::exact`]); elsewhere a circle section is the net of the
+//!   touch circles (row `PF1092`, [`super::Blend::section_circle`]), its balls proved not to
+//!   fold first ([`super::Blend::balls_fold`]), and a chord the chord between the feet.
+//!   [`super::Blend::new`] refuses a varying law of this round under another section
 //!   ([`super::BlendError::RollingBallLaw`]). A law whose values are all equal is the same
 //!   body either way and is built.
 
@@ -206,7 +208,8 @@ impl Law {
 
     /// The law's rate `d/dt` at `t`, in any ring: the derivative's Bernstein values
     /// `n (b_{i+1} - b_i)`, times `scale`.
-    fn rate<T: Ring>(&self, t: T) -> T {
+    #[must_use]
+    pub fn rate<T: Ring>(&self, t: T) -> T {
         let v = self.values();
         let n = v.len().saturating_sub(1);
         let d: Vec<T> = v

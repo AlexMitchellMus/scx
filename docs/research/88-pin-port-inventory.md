@@ -34717,3 +34717,41 @@ Ledger:
 - `face_sweep_same`: replaced by `revolve`'s end face.
 
 Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
+## blend-exec5 port slice 1 as built (12-05): PF1092, a curved rolling-ball law on its touch circles, BallsFold
+
+**What the pin does.** A variable round asked as a rolling ball (`LawRound::RollingBall`) is the envelope of its balls. Each section is the ball's touch circle (`fillet_section::definition::evaluate_definition`, n = 1): the plane square to the centres' tangent `c'` through both feet cuts the ball in a circle centred at `c - (r r' / |c'|^2) c'`. Before building, `ball_regular::ball_is_regular` scans the run (32 steps, golden-section refinement, 40-step onset bisection). At each station `judge_ball_at` takes the progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` over the touch circle's arc in closed form. Where it is not above zero, `p3::refuse_irregular_balls` refuses with NoRoom `BallsFold`, "the round's balls fold over one another where its radius is ..." (wr685).
+
+**What scx did before.** It built a varying rolling-ball law only as its exact cone (a linear law between two planes along their line, BL56c, blend-exec4 slice 2). Any other curved law was refused as `BlendError::RollingBallLaw` / `GeomError::RollingBallLaw`.
+
+**What scx does now.**
+- `scx_surface::blend` net. A circle section of a rolling-ball law reads its touch circle: `Feet::circle` (`Circle::Touch(c')`), `controls` by the normals squared to `c'`. In the certificate's series `c'` is the centre series' derivative (`Ser::derivative`, one order short, so the Hermite remainder reads only the span's own coefficient and K stays 6). A station's `c'` comes from the feet proved about it (`centre_rate`). Touch nets always take two arcs (`wide_angle`), so two pieces of one law meet on one row parametrisation.
+- `Blend::section_circle` (public): the touch circle's centre and radius for ribs (`geom::round_section`).
+- `Blend::balls_fold` (public), called in `trace` right after the seed blend, before any trace:
+  - the pin's 32-step scan, then its 40-step onset bisection, naming the radius;
+  - then certified spans: each span's lower bound comes from the centres' and radii's series over the span (the Krawczyk feet box), with the arc held in the hull of its two arcs' control points;
+  - a span that is not proved is halved, to depth 24; still unproved at the floor, it is refused as a fold at that span's middle.
+  The refusal is the new `BlendError::BallsFold { radius }`.
+- `geom`. A net round's plain join at a smooth law break (the slopes cancel, `law_corner_at`) ends on the shared touch-circle rib (a `Join`). A law corner on a net is still refused, as `GeomError::RollingBallLaw`; the cone pieces keep `law_corner`. `law_split::zero_ends` and `Blend::new` refuse a curved law only under a conic or smooth section.
+
+**Departures.** The fold test is certified where the pin samples (scan + certified spans). The onset radius is the pin's own bisection on the same closed form. Touch nets always take two arcs (the pin's skins choose their own knots).
+
+**Tests** (`scx-blend` `law`):
+- `a_progressive_spline_rolling_ball_law_is_its_balls_envelope` (pin `a_progressive_spline_round_builds`, wr685): the law 2, 2, 6, 3, 0 on the 10 x 20 x 30 block's top edge builds a solid within 3.1e-8 of 5957.718502.
+  - The pin probe built 5957.7184946.
+  - ARGUED independently: each section's corner is integrated as half the squared distance to the nearest ball along each ray, at 4x8, 8x16, 16x32 and 32x64 Gauss panels: 5957.72622, 5957.72123, 5957.71945, 5957.71883.
+- `folding_balls_are_refused_naming_the_radius` (pin test of that name): 2, 2, 40, 3, 2 names 19.6356317 (the pin's 19.63563) and 2, 2, 13.2, 3, 2 names 7.8386732, both within 1e-6.
+- Changed on purpose:
+  - `a_linear_rolling_ball_law_is_its_cone_and_a_curved_conic_one_is_refused_by_name` (was `..._curved_one_...`): the curved law 1, 3, 2 now builds under a circle, so the refusal is checked under a conic section.
+  - `rounds_that_all_run_to_zero_at_a_vertex_meet_there`: the curved law 0, 1, 0 that it asserted refused now builds. It is checked as a solid removing 0.285598 within 2e-6 (ARGUED by the same quadrature, 0.2855803 and 0.2855916 at 8x16 and 16x32, extrapolated at the panels' rate).
+- None removed.
+
+**Cost** (`instructions:u`, best of 3, one pinned core, whole process incl. the block; pin release probe without its volume, scx a dev-profile example with debug assertions). These cases were refused on main, so there is no before figure.
+
+| case | pin | scx |
+|---|---|---|
+| 2, 2, 6, 3, 0 builds | 2625.1M | 2906.8M (1.11x) |
+| 2, 2, 40, 3, 2 refused BallsFold | 16.6M | 68.9M (4.2x; the scan and 40 bisections each solve a station's series) |
+
+**Ledger.** `ball_regular::judge_ball_at`, `ball_is_regular`, `regular_at` target `scx_surface::blend::Blend::balls_fold`. Notes appended on `p3::refuse_irregular_balls` (BallsFold) and `fillet_section::definition::evaluate_definition` (touch circle).
+
+sampled: the refusal side of `Blend::balls_fold` decides on the pin's closed form in `f64` (a scan or floor station whose arc progress is not above zero) and on the depth-24 floor; the building side is certified. Tagged `Owed::BallsFold` (141, `BALLS_FOLD_BASIS`; pin method `ball_is_regular`'s sampled scan; proof owed: the progress enclosed at that station). solidcore bugs: none.
