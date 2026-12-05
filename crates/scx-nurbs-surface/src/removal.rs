@@ -33,7 +33,7 @@
 //! | `p2::remove_one_knot`, `remove_conditional_rows`, `cut`, `cut1` (the removal equations and their one-step error) | [`CompatibleCurves::without_knot`](scx_nurbs::CompatibleCurves::without_knot) on the lines, and the certified bound above |
 //! | `p3::remove_all_knots`, `remove_knots_kept`, `RemoveAll::step`, `span_maxima`; `p4::remove_knots_constrained` | [`NurbsSurface::remove_knots`] (the kept knots a list per direction; the smallest bound first, as the pin) |
 //! | `p3::join` | [`NurbsSurface::joined`]: one knot vector across asked for (the pin asks for equal sizes and degrees there and reads the first surface's knots); a mixed pair made rational through [`CompatibleSurfaces`] |
-//! | `srf_deviation::certified_distance` | [`NurbsSurface::distance_along`] for surfaces whose lines pair up (one knot vector across); two surfaces on different knots both ways are not taken |
+//! | `srf_deviation::certified_distance` | [`NurbsSurface::distance_along`] for surfaces whose lines pair up (one knot vector across); [`NurbsSurface::distance`] for any two (the `deviation` module) |
 //! | `REMOVAL_PARAM_TOL`, `WEIGHT_MIN`/`WEIGHT_MAX` limits | none: a knot is a knot exactly, and a removal whose weights are not positive is not made |
 
 use scx_num::certified::gamma;
@@ -128,6 +128,14 @@ impl<const D: usize> NurbsSurface<D> {
         if !rational {
             return Ok(dp);
         }
+        self.rational_bound(other, dp, dw)
+            .ok_or_else(|| overflow(axis))
+    }
+
+    /// The bound `(dP + R dw) / wmin` of two rational surfaces (module docs) from a bound
+    /// `dp` on their homogeneous numerators' distance and `dw` on their weights'; `None` where
+    /// it is not finite.
+    pub(crate) fn rational_bound(&self, other: &Self, dp: f64, dw: f64) -> Option<f64> {
         let wmin = self.weights().map_or(1.0, |w| {
             w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x))
         });
@@ -138,11 +146,7 @@ impl<const D: usize> NurbsSurface<D> {
         // the sum of `D` terms, a product, a sum, a quotient and this product round
         #[allow(clippy::arithmetic_side_effects)] // D is a small dimension
         let bound = (dp + reach * dw) / wmin * (1.0 + gamma(D + 4));
-        if bound.is_finite() {
-            Ok(bound)
-        } else {
-            Err(overflow(axis))
-        }
+        bound.is_finite().then_some(bound)
     }
 
     /// A bound `d >= |self(u, v) - other(u, v)|` at every parameter of the common domain,

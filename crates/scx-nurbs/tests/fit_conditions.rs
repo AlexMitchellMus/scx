@@ -263,7 +263,7 @@ fn param(v: f64) -> Param {
 
 /// The curve's dims `[n, p, m]` and (where `knots`) knots against the golden, and the fit's
 /// own truth: it meets every point at its parameter.
-fn same_curve(c: &Case, s: &Spline<3>, a: &[[f64; 3]], t: &[f64], knots: bool) -> NurbsCurve<3> {
+fn same_curve(c: &Case, s: &Spline<3>, a: &[[f64; 3]], t: &[f64]) -> NurbsCurve<3> {
     let kv = s.knot_vector();
     let dims = nums(&c.output["dims"]);
     assert_eq!(
@@ -272,9 +272,7 @@ fn same_curve(c: &Case, s: &Spline<3>, a: &[[f64; 3]], t: &[f64], knots: bool) -
         "{}",
         c.name
     );
-    if knots {
-        same(&c.name, "knots", &c.output["knots"], kv.knots());
-    }
+    same(&c.name, "knots", &c.output["knots"], kv.knots());
     let curve = s.clone().into_curve().unwrap();
     through(&curve, a, t);
     curve
@@ -303,7 +301,7 @@ fn first_derivs(c: &Case) {
         Err(e) => assert_eq!(status(&e), want, "{}: {e}", c.name),
         Ok(s) => {
             assert_eq!(want, 0.0, "{}", c.name);
-            let curve = same_curve(c, &s, &a, &t, true);
+            let curve = same_curve(c, &s, &a, &t);
             for (di, &u) in d.iter().zip(&t) {
                 let got = first_derivative(&curve, u);
                 assert!(
@@ -412,7 +410,7 @@ fn knots_and_tangents(c: &Case) {
                 c.name
             );
             same(&c.name, "knt", &c.output["knt"], &knt);
-            let curve = same_curve(c, &s, &a, &t, true);
+            let curve = same_curve(c, &s, &a, &t);
             for (cond, u) in [(start, t[0]), (end, t[k])] {
                 if let End::Tangent { d1 } = cond {
                     let got = first_derivative(&curve, u);
@@ -438,11 +436,9 @@ fn closed_conditions(c: &Case) {
         Err(e) => assert_eq!(status(&e), want, "{}: {e}", c.name),
         Ok(s) => {
             assert_eq!(want, 0.0, "{}", c.name);
-            // With two or more derivatives an end, the pin's knots average the parameters a
-            // window clipped at the ends holds (`knots_high_end_derivs`); `averaging` repeats
-            // the end parameter instead. Both meet every condition (checked below); the knots
-            // are compared where they agree, an order of at most 1.
-            let curve = same_curve(c, &s, &a, &t, k <= 1);
+            // The knots are the pin's for every order (`averaging` clips the end windows as
+            // its `knots_high_end_derivs` does), and the conditions are met (below).
+            let curve = same_curve(c, &s, &a, &t);
             let d0 = curve.derivs::<4>(t[0], Approach::Above).unwrap();
             let d1 = curve.derivs::<4>(t[t.len() - 1], Approach::Below).unwrap();
             for j in 1..=k {
