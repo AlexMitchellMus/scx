@@ -825,3 +825,87 @@ fn a_round_ending_in_an_earlier_round_matches_the_pin() {
     let out = run(&body, &[both]).unwrap().done.body;
     close(vol(&out), 9452.927854285643, "arc together");
 }
+
+/// A round whose rail rolls past its side edge's far end onto the face beyond (the pin's
+/// `rail_rolls_on_past_side_edge` and `side_edgeuse_across_rolled_edge`, #15767): a cube 10
+/// whose front right upright is rounded 8 or 9, leaving the front face 2 or 1 wide, then
+/// the front left upright rounded `r`. Past the front's width the ball rolls over the
+/// front's smooth edge onto the earlier round along the whole edge (the tangent
+/// roll-over, row `PF80`), and each End is cut by the top or bottom (`OnEndFace`), its side
+/// edge the earlier round's. The volumes are the pin's.
+#[test]
+fn a_rail_rolled_past_its_side_edge_ends_on_the_face_beyond() {
+    let pins = [
+        (
+            8.0,
+            [
+                857.826283250809,
+                848.693493067066,
+                840.441718201955,
+                806.5778730285,
+            ],
+        ),
+        (
+            9.0,
+            [
+                821.115922261198,
+                808.905134046209,
+                797.654144644067,
+                752.698358137708,
+            ],
+        ),
+    ];
+    let cube = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
+            Segment::line(q(10.0, 0.0), q(10.0, 10.0)),
+            Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let ask = |b: &Brep, at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    for (big, want) in pins {
+        let b = run(&cube, &[ask(&cube, p(10.0, 0.0, 5.0), big)])
+            .unwrap()
+            .done
+            .body;
+        for (r, want) in [1.5, 2.5, 3.0, 4.0].into_iter().zip(want) {
+            let asks = [ask(&b, p(0.0, 0.0, 5.0), r)];
+            let pl = plan(
+                &b,
+                &asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            for k in pl.corners() {
+                let route = classify(&b, &pl, &asks, k, &scx_blend::BlendOptions::default());
+                assert!(
+                    matches!(
+                        route,
+                        CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace))
+                    ),
+                    "big {big} r {r}: {route:?}"
+                );
+            }
+            let out = run(&b, &asks).unwrap().done.body;
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "big {big} r {r}: {report:?}");
+            let got = vol(&out);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "big {big} r {r}: {got} vs {want}"
+            );
+        }
+    }
+}
