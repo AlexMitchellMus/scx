@@ -237,8 +237,8 @@ fn a_g2_turn_repeats_to_the_bit_and_the_budget() {
     assert!(used > 0);
     assert_eq!(used, again);
     assert_eq!(a.hole, b.hole);
-    assert_eq!(a.faces.fill.faces.len(), b.faces.fill.faces.len());
-    for (x, y) in a.faces.fill.faces.iter().zip(&b.faces.fill.faces) {
+    assert_eq!(a.faces().len(), b.faces().len());
+    for (x, y) in a.faces().iter().zip(b.faces()) {
         assert_eq!(nurbs_of(&a.sheet, *x), nurbs_of(&b.sheet, *y));
     }
 }

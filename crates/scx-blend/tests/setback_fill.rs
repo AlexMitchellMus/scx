@@ -1,10 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The Setback's G1 fill against truth (row `BL14b`'s): on the block corner at `(10, 10, 10)`
-//! with rounds of one radius and of radii 1, 2 and 3, the fill of the hole is proved G1 to
-//! every round's cylinder and every face's plane along each side of the hole and between
-//! its own faces, each proof at least the angle sampled against the closed-form normals;
-//! the hole's curves are on the fill; a repeat gives the same fill. The scale search takes
-//! the fill's G1 as its predicate unchanged and does not claim it least.
+//! with rounds of one radius and of radii 1, 2 and 3, the fill of the hole is the graph fill
+//! (the pin's `graph_g1`), `2n` faces on the hole's curves and tangent to every round's
+//! cylinder and every face's plane, sampled against the closed-form normals; a repeat gives
+//! the same fill. The scale search takes the fill building as its predicate and does not
+//! claim it least. Beside a chamfer the fill is the n-sided patch, its sides proved.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,13 +14,13 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, Corner, FillError, HoleError, ScaleClaim, ScaleFound,
-    ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackFill, Size, g1_scale, plan,
-    scaled_options, setback_fill,
+    BlendAsk, BlendOptions, Chamfer, Corner, FillError, FillMade, HoleError, ScaleClaim,
+    ScaleFound, ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackFill, Size, g1_scale,
+    plan, scaled_options, setback_fill,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
-use scx_make::{G1_ANGLE, Tangency};
+use scx_make::{G1_ANGLE, Tangency, TangentFaces};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -161,92 +161,82 @@ fn closed_form(body: &Brep, f: &SetbackFill, k: usize, q: Point3) -> Vec3 {
     }
 }
 
-/// Every side of `f` proved G1, at least the sampled angle; every inner side proved; the
-/// hole's curves on the fill.
+/// The n-sided patch's faces and certificates.
+fn tangent(f: &SetbackFill) -> &TangentFaces {
+    match &f.made {
+        FillMade::Tangent(t) => t,
+        other => panic!("not the n-sided patch: {other:?}"),
+    }
+}
+
+/// `f` the graph fill, its `2n` faces on the hole's curves and tangent to the rounds and
+/// faces there, sampled against the closed-form normals: setback patch `m` (face `m`) has
+/// section `m` at `u = 0` and its sides `v = 0` and `v = 1` on spring `m - 1`'s and spring
+/// `m`'s faces.
 #[track_caller]
-fn proved_g1(body: &Brep, f: &SetbackFill, what: &str) {
+fn graph_g1(body: &Brep, f: &SetbackFill, what: &str) {
     assert!(f.is_g1(), "{what}");
-    let faces = &f.faces.fill.faces;
-    let n = faces.len();
-    assert_eq!(n, 2 * f.hole.sections.len());
-    for (k, o) in f.faces.outer.iter().enumerate() {
-        let (before, this) = (
-            nurbs_of(&f.sheet, faces[(k + n - 1) % n]),
-            nurbs_of(&f.sheet, faces[k]),
-        );
+    let FillMade::Graph(g) = &f.made else {
+        panic!("{what}: not the graph fill")
+    };
+    let n = f.hole.sections.len();
+    assert_eq!(g.faces.len(), 2 * n);
+    assert_eq!(g.rims.len(), 2 * n);
+    assert!((3..=9).contains(&g.degree), "{what}: {}", g.degree);
+    assert!(f.section_join(0).is_none() && f.spring_join(0).is_none());
+    let angle = |a: Vec3, b: Vec3| scx_num::fmath::atan2(a.cross(b).length(), a.dot(b).abs());
+    for m in 0..n {
+        let patch = nurbs_of(&f.sheet, g.faces[m]);
+        let SectionForm::Arc { centre, radius } = f.hole.sections[m].form else {
+            panic!("{what}: not an arc")
+        };
         let mut seen: f64 = 0.0;
         for i in 0..=64 {
             let t = f64::from(i) / 64.0;
-            for (q, ours) in [point_normal(&before, 1.0, t), point_normal(&this, t, 0.0)] {
-                let mut want = closed_form(body, f, k, q);
-                if o.flipped {
-                    want = -want;
-                }
-                seen = seen.max(scx_num::fmath::atan2(
-                    ours.cross(want).length(),
-                    ours.dot(want),
-                ));
+            let (q, ours) = point_normal(&patch, 0.0, t);
+            assert!(
+                ((q - centre).length() - radius.mm()).abs() < 1e-9,
+                "{what} {m} {t}"
+            );
+            seen = seen.max(angle(ours, closed_form(body, f, 2 * m, q)));
+            for (v, k) in [(0.0, (2 * m + 2 * n - 1) % (2 * n)), (1.0, 2 * m + 1)] {
+                let (q, ours) = point_normal(&patch, t, v);
+                let face = closed_form(body, f, k, q);
+                let on = f.hole.springs[k / 2].ends[0];
+                assert!((q - on).dot(face).abs() < 1e-9, "{what} {m} {t} {v}");
+                seen = seen.max(angle(ours, face));
             }
         }
-        match o.tangency {
-            Tangency::Within { angle } => {
-                assert!(
-                    angle >= seen && angle <= G1_ANGLE,
-                    "{what} side {k}: {angle} {seen}"
-                );
-            }
-            Tangency::Unproven { sampled } => panic!("{what} side {k}: unproven {sampled}"),
-        }
-        eprintln!("{what} side {k}: sampled {seen:.3e}, {:?}", o.tangency);
+        eprintln!("{what} patch {m}: sampled {seen:.3e}");
+        assert!(seen < 1e-9, "{what} patch {m}: {seen}");
     }
-    assert!(
-        f.faces
-            .outer
-            .iter()
-            .all(|o| o.flipped == f.faces.outer[0].flipped)
-    );
-    for j in &f.faces.fill.joins {
-        assert!(
-            matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
-            "{what}: {:?}",
-            j.tangency
-        );
-    }
-    for b in &f.faces.fill.sides {
-        match b {
-            SpanBound::Bounded(l) => assert!(l.mm() < 1e-9, "{what}: {b:?}"),
-            SpanBound::Unbounded => panic!("{what}: unbounded"),
-        }
-    }
-    assert!(f.section_join(f.hole.sections.len()).is_none());
-    assert_eq!(f.spring_join(0), f.faces.outer.get(1));
 }
 
 #[test]
-fn the_fill_of_equal_rounds_is_proved_g1_at_every_side() {
+fn the_fill_of_equal_rounds_is_g1_at_every_side() {
     let (body, f) = fill([2.0; 3], &BlendOptions::default());
     let f = f.unwrap();
     assert_eq!(f.sheet.faces().count(), 6);
-    proved_g1(&body, &f, "equal");
+    graph_g1(&body, &f, "equal");
 }
 
 #[test]
-fn the_fill_of_unequal_rounds_is_proved_g1_and_repeats() {
+fn the_fill_of_unequal_rounds_is_g1_and_repeats() {
     let (body, f) = fill([1.0, 2.0, 3.0], &BlendOptions::default());
     let f = f.unwrap();
-    proved_g1(&body, &f, "unequal");
+    graph_g1(&body, &f, "unequal");
     let (_, again) = fill([1.0, 2.0, 3.0], &BlendOptions::default());
     let again = again.unwrap();
-    assert_eq!(f.faces.outer, again.faces.outer);
-    for (a, b) in f.faces.fill.faces.iter().zip(&again.faces.fill.faces) {
+    assert_eq!(f.faces().len(), again.faces().len());
+    for (a, b) in f.faces().iter().zip(again.faces()) {
         assert_eq!(nurbs_of(&f.sheet, *a), nurbs_of(&again.sheet, *b));
     }
 }
 
-/// The scale search with the fill's G1 as its predicate: at the default setbacks it holds
+/// The scale search with the fill building as its predicate: at the default setbacks it holds
 /// at the grid's first scale (proved least by being first); with x's setback at its least
-/// the hole is pinched at scale 1, and the least G1 scale found is not claimed least, the
-/// fill there G1 and the one a thousandth below not.
+/// the hole is pinched at scale 1, and the least scale found is not claimed least, the fill
+/// there built and the one a thousandth below not.
 #[test]
 fn the_g1_scale_search_takes_the_fill_unchanged() {
     let body = block();
@@ -298,7 +288,7 @@ fn the_g1_scale_search_takes_the_fill_unchanged() {
             &Stop::new(),
         ) {
             Ok(f) => f.is_g1(),
-            Err(FillError::Hole(HoleError::Pinched { .. })) => false,
+            Err(FillError::Hole(HoleError::Pinched { .. }) | FillError::Planar(_)) => false,
             Err(e) => panic!("{e:?}"),
         }
     };
@@ -356,7 +346,8 @@ fn the_fill_beside_a_chamfer_meets_its_chord() {
         &Stop::new(),
     )
     .unwrap();
-    let sheet_faces = &f.faces.fill.faces;
+    let t = tangent(&f);
+    let sheet_faces = &t.fill.faces;
     let n = sheet_faces.len();
     let chord = f.hole.sections.iter().position(|s| s.edge == x).unwrap();
     let SectionForm::Chord { normal } = f.hole.sections[chord].form else {
@@ -364,7 +355,7 @@ fn the_fill_beside_a_chamfer_meets_its_chord() {
     };
     // the sides touching the chord: its own, and the springs before and after it
     let touching = [2 * chord, (2 * chord + n - 1) % n, 2 * chord + 1];
-    for (k, o) in f.faces.outer.iter().enumerate() {
+    for (k, o) in t.outer.iter().enumerate() {
         let (before, this) = (
             nurbs_of(&f.sheet, sheet_faces[(k + n - 1) % n]),
             nurbs_of(&f.sheet, sheet_faces[k]),
@@ -407,7 +398,7 @@ fn the_fill_beside_a_chamfer_meets_its_chord() {
         }
     }
     assert!(!f.is_g1());
-    for b in &f.faces.fill.sides {
+    for b in &t.fill.sides {
         match b {
             SpanBound::Bounded(l) => assert!(l.mm() < 1e-9, "{b:?}"),
             SpanBound::Unbounded => panic!("unbounded"),
