@@ -29583,3 +29583,32 @@ The second half of the staged taper (coordinator ruling 12-05): where walls meet
 - Not supported yet (typed): a whole circle split at an event, a loop pinched at a point (from `past`).
 
 Tests: scx-taper `walls_that_meet_go_on_in_stages` (the dumbbell at five spans: closed-form volume, end caps, joined walls on the [0, 0.4] build's exact plane, the record's encode/decode round trip with equal bytes, a tilted frame) and `the_shape_changes_on_the_way_up` (a chamfer that vanishes, a V notch that splits the section with the base one face, a rounded corner with two events in one span), all closed forms; the horn test now expects `Unsupported(CornerParts)`. Difftest `t_taper`: five new cases, each run on the pin too (`dumbbell-past-the-neck`, `dumbbell-to-the-apexes`, `chamfer-vanishes`, `v-notch-splits`, `rounded-corner-two-events`); the faces-by-construction check counts distinct faces; `t_taper_refusals` keeps the angle refusals, and the dumbbell over [0, 2] is a built case. The pin refuses three (`DraftCornerRefused { WallCloses }`), fails one (`NotSolid`) and gives the V notch 21.6516 against the truth 22.4957 (`bug:drafted-notch-split-low-volume`, new); all five are `pin_defects::taper` entries. The pin's own tests of this path (`hang_taper_extrude_past_centre`) check the fallback's face deletions stop on cancel; scx has no fallback, and a stop inside a staged build has no test yet (coord test gaps). Sampled: none. Solidcore bugs: `drafted-notch-split-low-volume`. Cost: the scx-taper extrude tests that build no event (the unchanged cases, one thread, `perf stat -e instructions:u`, three runs each) went from 690,076,000 to 690,656,000 instructions, +0.08%: the route plan and the face log on every build.
+
+## blend-setback port slice 4c-1 as built (12-05): the curved graph fill's parts
+
+**Scope.** The coordinator split slice 4c (the pin's `curved.rs` `graph_g1_curved`, about 1,700 lines) into slices of up to about 1,000 lines. This first slice ports its parts and their tests. Nothing calls them yet: the fill's body, `corner_fill`'s switch to it and the curved growth's `trial` follow in 4c-2.
+
+**Built.**
+- `scx-blend` `planar_fill/curved.rs` (new): `Strict` (the pin's slack factor `1 + |o| / size`, halved under `margin`), `certified_sign`, `comps`, `first_form`, `det_with` (`t_det_with`), `normal_field` (plane, cylinder, cone or sphere on each column), `no_more_concave` (`no_more_concave_net`, ruling (a), a typed `Nonneg`) and `fairness_rows` (`net_fairness_rows`).
+- `planar_fill/curved/rows.rs` (new): `geometric_rows` (a round's end rows from its arc and rails) and `round_row_k` (its least normal curvature along the end row, by certified bisection; plane ends and line spines zeroed as in the pin).
+- `planar_fill/curved/side.rs` (new): `Side` and `match_side`, the spring-half matching from `graph_g1_curved` (scale, Moebius ratio, the round's speed, the cubic `[1, 1, q2, q3]`).
+- `setback/spring_on.rs`: `SpringFace` (a plane or a `CurvedFace`), `SpringHalf` and `spring_halves`, the pin's `spring_curve` halves `from_p`/`from_q` with the face's partials along them (`FacePlane::partials`). `spring_on` now shares `spring_net` with it.
+- New `CurvedFillWhy` variants: `SectionNotArc`, `SectionTooWide`, `RailTurnsBack`, `SectionAcrossAxis`, `CurvatureUnbounded`, `SpringUnmatched`, `SpringWeight`. Each is the pin's `Refusal::invalid` at that site, now typed.
+- `planar_fill/graph.rs` `DEPTH` became `pub(crate)` so the curved parts share it.
+
+**Not ported (gaps), all in 4c-2.** `line_spine`; the body of `graph_g1_curved` (frame, per-round `face_k`, the patches, QP and certificate); the curved growth's `trial` with `Probe { fill, rounding_margin }`. Degree note: `no_more_concave` on a setback patch of degree about (12, 9) multiplies past `scx_algo::bernstein::MAX_DEGREE` (128). It refuses as an algebra defect and does not truncate. 4c-2 must raise the limit or split the product.
+
+**Behaviour change.** None: nothing calls the new parts yet.
+
+**Tests.**
+- `planar_fill/curved/tests.rs`: `no_more_concave_accepts_the_equality_and_refuses_a_smaller_k_on_quadrics` and `round_end_curvature_of_a_torus_round_in_a_bore`, both from the pin. The latter runs on the round's jets, taken from the swept net by hand; it also checks the line spine and a row off its arc. New tests: `geometric_rows_of_a_torus_round_are_its_arc_and_its_rails`, `a_spring_half_matched_to_its_round_stays_on_its_face` and `fairness_rows_vanish_on_a_flat_net_only`.
+- `setback/spring_on/tests.rs`: `spring_halves_lie_on_their_face_with_its_tangent_partials` (plane, cylinder, cone, sphere).
+- No test removed.
+
+**Ledger.** `curved::comps`, `first_form`, `circumcentre`, `net_fairness_rows`, `Strict::eps`, `t_det_with`, `normal_field`, `no_more_concave_net`, `geometric_rows` and `round_row_k` are ported. `comp_of`, `negated` and `scaled` are replaced (by Bernstein2). `face_plane::FacePlane::partials` is ported to `spring_on`. `line_spine` and `graph_g1_curved` stay partial.
+
+**Other builders' files.** `corner/curved/certify.rs` gained only the seven `CurvedFillWhy` variants, with their names and Display text.
+
+**Cost.** No runtime path changed: nothing calls the new code.
+
+**Sampled.** None. **Solidcore bugs.** None.

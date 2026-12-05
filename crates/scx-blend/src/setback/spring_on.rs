@@ -22,9 +22,10 @@
 //!
 //! A plane's spring is [`super::spring`]'s parabola, exact in closed form; it is not taken here.
 //!
-//! The pin's `SpringHalf::partials` (the face's parametric partials along each half, the
-//! Hahn connecting functions of its graph fill) have no use here: the fill builds the
-//! derivative across the spring exactly tangent to the face itself
+//! [`spring_halves`] splits a spring (a plane's the parabola itself) at its middle into the
+//! pin's `SpringHalf`s, each with the face's parametric partials along it: the Hahn
+//! connecting functions of the graph fill beside curved faces. The n-sided fill builds the
+//! derivative across a spring tangent to the face itself instead
 //! ([`scx_make::Neighbour::Cone`], [`scx_make::Neighbour::Sphere`]).
 
 // `!(x > bound)` is the test that refutes a NaN too.
@@ -237,24 +238,50 @@ pub(crate) fn spring_on(
     q: Point3,
     tq: Vec3,
 ) -> Result<CurvedSpring, SpringWhy> {
+    let SpringNet { points: hom, .. } = spring_net(face, p, tp, q, tq)?;
+    let mut points = Vec::with_capacity(hom.len());
+    let mut w = Vec::with_capacity(hom.len());
+    for &[x, y, z, wi] in &hom {
+        points.push([x / wi, y / wi, z / wi]);
+        w.push(wi);
+    }
+    let degree = w.len().saturating_sub(1);
+    let mut knots = vec![0.0; degree + 1];
+    knots.resize(2 * (degree + 1), 1.0);
+    let knots = KnotVector::new(degree, knots).map_err(|_| SpringWhy::Weight)?;
+    let curve = NurbsCurve::new(knots, points, Some(w)).map_err(|_| SpringWhy::Weight)?;
+    let base = curve
+        .point(0.5, Approach::Above)
+        .map_err(|_| SpringWhy::Weight)?;
+    Ok(CurvedSpring {
+        curve: Curve::Nurbs(Arc::new(curve)),
+        base: Point3::from_array(base),
+    })
+}
+
+/// A spring's homogeneous Bernstein coefficients `(w X, w)` and the parameter-plane parabola
+/// `(su, sv)` it is mapped from, in `plane`'s frame.
+// used by the curved graph fill (next slice)
+#[cfg_attr(not(test), allow(dead_code))]
+struct SpringNet {
+    plane: FacePlane,
+    su: [f64; 3],
+    sv: [f64; 3],
+    points: Vec<[f64; 4]>,
+}
+
+/// [`spring_on`]'s curve as homogeneous coefficients (module docs), every weight positive.
+fn spring_net(
+    face: CurvedFace,
+    p: Point3,
+    tp: Vec3,
+    q: Point3,
+    tq: Vec3,
+) -> Result<SpringNet, SpringWhy> {
     let plane = FacePlane::new(face, p, q)?;
     let (pp, dp) = plane.to_plane(p, tp)?;
     let (qq, dq) = plane.to_plane(q, tq)?;
-    // X^: P^ + a dP^ = Q^ - b dQ^
-    let det = dp[0] * dq[1] - dp[1] * dq[0];
-    // the pin's `EFF_ZERO`
-    if !(det.abs() > 1e-12) {
-        return Err(SpringWhy::Parallel);
-    }
-    let r0 = qq[0] - pp[0];
-    let r1 = qq[1] - pp[1];
-    let a = (r0 * dq[1] - r1 * dq[0]) / det;
-    let b = (dp[0] * r1 - dp[1] * r0) / det;
-    if !(a > 0.0) || !(b > 0.0) {
-        return Err(SpringWhy::Behind);
-    }
-    let su = [pp[0], pp[0] + a * dp[0], qq[0]];
-    let sv = [pp[1], pp[1] + a * dp[1], qq[1]];
+    let (su, sv) = parabola(pp, dp, qq, dq)?;
     // the homogeneous curve's components along e1, e2, e3, then w
     let (c1, c2, c3, w) = match face {
         CurvedFace::Sphere { radius: r, .. } => {
@@ -311,20 +338,221 @@ pub(crate) fn spring_on(
             return Err(SpringWhy::Weight);
         }
         let x = plane.o * wi + plane.e1 * x1 + plane.e2 * x2 + plane.e3 * x3;
-        points.push([x.x / wi, x.y / wi, x.z / wi]);
+        points.push([x.x, x.y, x.z, wi]);
     }
-    let degree = w.len().saturating_sub(1);
-    let mut knots = vec![0.0; degree + 1];
-    knots.resize(2 * (degree + 1), 1.0);
-    let knots = KnotVector::new(degree, knots).map_err(|_| SpringWhy::Weight)?;
-    let curve = NurbsCurve::new(knots, points, Some(w)).map_err(|_| SpringWhy::Weight)?;
-    let base = curve
-        .point(0.5, Approach::Above)
-        .map_err(|_| SpringWhy::Weight)?;
-    Ok(CurvedSpring {
-        curve: Curve::Nurbs(Arc::new(curve)),
-        base: Point3::from_array(base),
+    Ok(SpringNet {
+        plane,
+        su,
+        sv,
+        points,
     })
+}
+
+/// A face at a setback corner, as its spring and its partials are made on it: a plane, or a
+/// curved face.
+// used by the curved graph fill (next slice)
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SpringFace {
+    /// The plane through `point` of the unit `normal`.
+    Plane {
+        /// A point of it.
+        point: Point3,
+        /// Its unit normal.
+        normal: Vec3,
+    },
+    /// A cylinder, cone or sphere.
+    Curved(CurvedFace),
+}
+
+/// One half of a spring, from its rail end (`curve[0]`) to the base point, its last
+/// coefficient (the pin's `SpringHalf`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SpringHalf {
+    /// Its homogeneous Bernstein coefficients `(w X, w)`: degree 2 on a plane, 4 on a
+    /// cylinder or a sphere, 6 on a cone.
+    pub curve: Vec<[f64; 4]>,
+    /// Two homogeneous polynomials along it that with the half span the face's tangent plane
+    /// there projectively: the face's parametric partials along the parameter-plane parabola
+    /// (a plane's two directions, degree 0; a cylinder's circumferential direction, 4, and
+    /// its axis, 0; a cone's circumferential direction and generator, 4 and 4; a sphere's
+    /// stereographic partials, 2 and 2). A column next to the half is G1 to the face exactly
+    /// where it differs from the half by `alpha T1 + beta T2 + gamma H` (Hahn's connecting
+    /// functions).
+    pub partials: [Vec<[f64; 4]>; 2],
+}
+
+/// The spring on `face` from `p` to `q` (a plane's the parameter-plane parabola itself,
+/// degree 2; a curved face's [`spring_on`]'s), split at its middle into its halves from `p`
+/// and from `q`, each with the face's partials along it (the pin's `spring_curve`'s
+/// `from_p` and `from_q`).
+// used by the curved graph fill (next slice)
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn spring_halves(
+    face: SpringFace,
+    p: Point3,
+    tp: Vec3,
+    q: Point3,
+    tq: Vec3,
+) -> Result<[SpringHalf; 2], SpringWhy> {
+    let (curve, su, sv, partials): (Vec<[f64; 4]>, [f64; 3], [f64; 3], Partials) = match face {
+        SpringFace::Plane { point, normal } => {
+            let e3 = unit(normal).ok_or(SpringWhy::Frame)?;
+            let d = q - p;
+            let e1 = unit(d - e3 * d.dot(e3)).ok_or(SpringWhy::Frame)?;
+            let e2 = e3.cross(e1);
+            let to = |x: Point3, t: Vec3| {
+                let u = x - point;
+                ([u.dot(e1), u.dot(e2)], [t.dot(e1), t.dot(e2)])
+            };
+            let ((pp, dp), (qq, dq)) = (to(p, tp), to(q, tq));
+            let (su, sv) = parabola(pp, dp, qq, dq)?;
+            let curve = su
+                .iter()
+                .zip(&sv)
+                .map(|(&a, &b)| {
+                    let x = point + e1 * a + e2 * b;
+                    [x.x, x.y, x.z, 1.0]
+                })
+                .collect();
+            (curve, su, sv, Partials::Plane(e1, e2))
+        }
+        SpringFace::Curved(face) => {
+            let net = spring_net(face, p, tp, q, tq)?;
+            (net.points, net.su, net.sv, Partials::Curved(net.plane))
+        }
+    };
+    let d = curve.len().checked_sub(1).ok_or(SpringWhy::Weight)?;
+    // the halves at 1/2 (de Casteljau), the second from q
+    let mut left = Vec::with_capacity(d + 1);
+    let mut right = Vec::with_capacity(d + 1);
+    let mut work = curve;
+    for k in 0..=d {
+        let (Some(&first), Some(&last)) = (work.first(), work.get(d - k)) else {
+            return Err(SpringWhy::Weight);
+        };
+        left.push(first);
+        right.push(last);
+        for i in 0..d - k {
+            let (Some(&a), Some(&b)) = (work.get(i), work.get(i + 1)) else {
+                return Err(SpringWhy::Weight);
+            };
+            if let Some(slot) = work.get_mut(i) {
+                for ((sc, ac), bc) in slot.iter_mut().zip(a).zip(b) {
+                    *sc = 0.5 * ac + 0.5 * bc;
+                }
+            }
+        }
+    }
+    // the parameter-plane parabola split likewise, the face's partials along each half
+    let [u0, u1, u2] = su;
+    let [v0, v1, v2] = sv;
+    let ul = [u0, 0.5 * (u0 + u1), 0.25 * (u0 + 2.0 * u1 + u2)];
+    let vl = [v0, 0.5 * (v0 + v1), 0.25 * (v0 + 2.0 * v1 + v2)];
+    let ur = [u2, 0.5 * (u1 + u2), ul[2]];
+    let vr = [v2, 0.5 * (v1 + v2), vl[2]];
+    Ok([
+        SpringHalf {
+            curve: left,
+            partials: partials.along(ul, vl)?,
+        },
+        SpringHalf {
+            curve: right,
+            partials: partials.along(ur, vr)?,
+        },
+    ])
+}
+
+/// The parameter-plane parabola `(P^, X^, Q^)` from `pp` along `dp` to `qq` along `dq`, `X^`
+/// where `P^ + a dP^` meets `Q^ - b dQ^` (`a, b > 0`): its `u` and `v` coefficients.
+fn parabola(
+    pp: [f64; 2],
+    dp: [f64; 2],
+    qq: [f64; 2],
+    dq: [f64; 2],
+) -> Result<([f64; 3], [f64; 3]), SpringWhy> {
+    let det = dp[0] * dq[1] - dp[1] * dq[0];
+    // the pin's `EFF_ZERO`
+    if !(det.abs() > 1e-12) {
+        return Err(SpringWhy::Parallel);
+    }
+    let r0 = qq[0] - pp[0];
+    let r1 = qq[1] - pp[1];
+    let a = (r0 * dq[1] - r1 * dq[0]) / det;
+    let b = (dp[0] * r1 - dp[1] * r0) / det;
+    if !(a > 0.0) || !(b > 0.0) {
+        return Err(SpringWhy::Behind);
+    }
+    Ok((
+        [pp[0], pp[0] + a * dp[0], qq[0]],
+        [pp[1], pp[1] + a * dp[1], qq[1]],
+    ))
+}
+
+/// How a face's partials along a parameter-plane parabola are made (the pin's
+/// `FacePlane::partials`).
+// used by the curved graph fill (next slice)
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+enum Partials {
+    /// A plane's two directions.
+    Plane(Vec3, Vec3),
+    /// A curved face's, in its parameter plane's frame.
+    Curved(FacePlane),
+}
+
+// used by the curved graph fill (next slice)
+#[cfg_attr(not(test), allow(dead_code))]
+impl Partials {
+    /// The partials along the parabola `(cu, cv)`.
+    fn along(self, cu: [f64; 3], cv: [f64; 3]) -> Result<[Vec<[f64; 4]>; 2], SpringWhy> {
+        let dir = |v: Vec3| [v.x, v.y, v.z, 0.0];
+        let plane = match self {
+            Self::Plane(e1, e2) => return Ok([vec![dir(e1)], vec![dir(e2)]]),
+            Self::Curved(plane) => plane,
+        };
+        let (o, e1, e2, e3) = (plane.o, plane.e1, plane.e2, plane.e3);
+        match plane.face {
+            CurvedFace::Sphere { radius: r, .. } => {
+                // S(a, b) = O (1 + a^2 + b^2) + R (2 a e1 + 2 b e2 + (1 - a^2 - b^2) m),
+                // w = 1 + a^2 + b^2: S_a = (2 a O + R (2 e1 - 2 a m), 2 a), S_b likewise
+                let partial = |c: [f64; 3], e: Vec3| {
+                    c.iter()
+                        .map(|&da| {
+                            let x = o * (2.0 * da) + (e * 2.0 - e3 * (2.0 * da)) * r;
+                            [x.x, x.y, x.z, 2.0 * da]
+                        })
+                        .collect()
+                };
+                Ok([partial(cu, e1), partial(cv, e2)])
+            }
+            CurvedFace::Round { slope, .. } => {
+                // the circumferential direction -2 t e1 + (1 - t^2) e2 (degree 4), and the
+                // cylinder's axis or the cone's generator
+                // kappa (1 - t^2) e1 + 2 kappa t e2 + (1 + t^2) e3 (degree 4)
+                let tt = mul(&cu, &cu)?;
+                let t4 = raise(&cu, 4)?;
+                let around = t4
+                    .iter()
+                    .zip(&tt)
+                    .map(|(&t, &t2)| dir(e1 * (-2.0 * t) + e2 * (1.0 - t2)))
+                    .collect();
+                let along = if slope == 0.0 {
+                    vec![dir(e3)]
+                } else {
+                    t4.iter()
+                        .zip(&tt)
+                        .map(|(&t, &t2)| {
+                            dir(e1 * (slope * (1.0 - t2))
+                                + e2 * (2.0 * slope * t)
+                                + e3 * (1.0 + t2))
+                        })
+                        .collect()
+                };
+                Ok([around, along])
+            }
+        }
+    }
 }
 
 #[cfg(test)]

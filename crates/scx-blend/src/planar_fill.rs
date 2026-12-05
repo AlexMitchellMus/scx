@@ -54,6 +54,9 @@ use crate::fill::{FillError, defect};
 
 pub(crate) mod affine;
 pub(crate) mod certify;
+// its parts, which the curved graph fill (next slice) puts together
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub(crate) mod curved;
 pub(crate) mod graph;
 mod saddle;
 pub(crate) mod sector;
