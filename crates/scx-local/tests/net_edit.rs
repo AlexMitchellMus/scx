@@ -500,10 +500,11 @@ fn a_rebuild_s_bound_holds_the_refit_and_refuses_past_the_tolerance() {
     }
 }
 
-/// A rational surface is refused, as the pin refuses it: a quarter cylinder (rational
-/// quadratic across, a line along).
+/// A rational surface is refitted with a certified bound near its true gap (the pin refuses
+/// it): a quarter cylinder (rational quadratic across, a line along) as a polynomial cubic on
+/// four spans, off by about `8e-4`, is kept at `1e-2` and refused past `1e-4`.
 #[test]
-fn a_rational_face_is_not_rebuilt() {
+fn a_rational_face_is_rebuilt_with_a_certified_bound() {
     let w = core::f64::consts::FRAC_1_SQRT_2;
     let quarter = NurbsSurface::new(
         KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
@@ -526,11 +527,18 @@ fn a_rational_face_is_not_rebuilt() {
     .unwrap();
     let b = sheet(quarter);
     let face = nurbs_faces(&b)[0];
-    let err = with_cx(|cx| rebuild_face(&b, face, (3, 1), (4, 1), 1e-2, cx).unwrap_err());
+    let r = with_cx(|cx| rebuild_face(&b, face, (3, 1), (4, 1), 1e-2, cx).unwrap());
+    assert!(r.bound > 5e-4 && r.bound < 5e-3, "{}", r.bound);
+    let fit = nurbs_of(&r.done.body, face);
+    assert!(!fit.is_rational());
+    let seen = sampled_gap(&nurbs_of(&b, face), &fit);
+    assert!(seen <= r.bound && seen > 1e-4, "{seen} against {}", r.bound);
+    clean(&r.done.body);
+    let err = with_cx(|cx| rebuild_face(&b, face, (3, 1), (4, 1), 1e-4, cx).unwrap_err());
     assert!(
         matches!(
             err,
-            LocalError::Unsupported(LocalCause::Net(NetUnsupported::Rational(f))) if f == face
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { .. }))
         ),
         "{err:?}"
     );

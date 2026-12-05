@@ -970,7 +970,9 @@ impl Extrusion {
         self.v
     }
 
-    fn at<T: Ring>(&self, v: T, g: Point3<T>) -> Point3<T> {
+    /// The generator's point `g` moved to the surface's `v`: `S(u, v)` for `g = G(u)` in any
+    /// [`Ring`] (an enclosure carrying partials moves them with it).
+    pub(crate) fn at<T: Ring>(&self, v: T, g: Point3<T>) -> Point3<T> {
         g + self.along.map(T::lift) * v
     }
 

@@ -184,7 +184,7 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
 }
 
 /// The record `r` with `sampled` joined to its basis and its accuracy kept (none is zero).
-fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
+pub(crate) fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     Arc::new(match r {
         Some(r) => Recorded {
             acc: r.acc,
