@@ -33951,3 +33951,20 @@ Anything else is not read: several free-form spans, a degree past 3, a rational 
 **Ledger.** `boundary_hulls`, `boundary_slack` partial -> ported. Notes refreshed on `crossing_inside_coincident_pair`, `hull_within_band_on_side`, `crosses_plane`, `beside`, `plane_pos` (targets renamed to the `Boundary` items). `PlanePos::distance_bound` stays partial: its caller is `edge_on_plane` of the strip-ends part (`strip_contacts`), not ported here.
 
 sampled: none. solidcore bugs: none.
+
+## io5 port slice 1 as built (12-05): the coil and leaning rod's common part against truth
+
+- **The case.** scx-make `screw_boolean::the_coil_unites_with_a_leaning_rod`: brep-bench `sweep/coil-united-with-a-leaning-rod`, the coil (the disc of radius 0.5 about (7, 0, 0.75) screwed two turns about z at pitch 2.5) and the rod (radius 2, from (2.5, -6.5, 0.5) 15 along (-1, 2.5, 1)). io4 slice 3 made their intersection build; its volume was asserted only within (0, 7 pi^2].
+- **The pin builds it.** `solidcore_ops::sweep::screw_sweep_with` (walls `Joined`), the rod as `make_cylinder` moved onto its axis, `boolean(.., Intersect)`, volume at `1e-9` (a scratch probe, not committed):
+
+  | | walls at 1e-5 | walls at 1e-6 |
+  |---|---|---|
+  | coil | 69.0872308076 | 69.0872308076 |
+  | common part | 2.3230249757 (5 faces) | 2.3230228831 |
+  | union | 255.2597650473 (6 faces) | 255.2597671399 |
+
+- **Truths.** Two, neither sharing code with `scx-mass`:
+  - the brep-bench oracle: the union, 255.25976710721136, on which OCCT and springrep agree to 1.7e-10 relative, gives the common part as 7 pi^2 + 60 pi - 255.25976710721136 = 2.3230229158 (within 5e-8);
+  - a quadrature in the test (`coil_in_rod`): `dV = rho drho dh dtheta` over the screw (the rise lies in the meridian plane). At fixed `theta, h` the chord meets the rod in one interval (the wall's quadratic, the caps' slab, the disc), where `int rho drho` is exact. The rest is the midpoint rule over `theta` and `h = 0.75 + 0.5 sin phi`. At (4000, 1000) it is 2.3230197736, 3.1e-6 from the oracle; at (16000, 4000), 2.3230229681. Bound used: 1e-4.
+- **scx:** 2.3230229247, 8.9e-9 from the oracle. The test now asserts it against both truths, within the walls' read bound times the part's area (1e-5 x 15; the area is 14.75) plus each truth's bound. The test takes 1.6 s.
+- Tests: `the_coil_unites_with_a_leaning_rod` tightened; none removed. No ledger keys (test-only). Sampled: none. Solidcore bugs: none (the pin is within its wall tolerance of the truth).
