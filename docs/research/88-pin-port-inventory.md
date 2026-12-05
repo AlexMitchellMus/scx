@@ -35283,6 +35283,35 @@ sampled: none. solidcore bugs: none.
 **Tests** (`tests/nurbs_revolution_route.rs`): a NURBS ball band clear of its poles takes the definition, onto the ball of `r + d`; the ball over a pole takes the revolution route, onto the ball of `r + d`; a net that is no revolution (one control point moved off its circle) is refused at its pole. None removed.
 
 sampled: none. solidcore bugs: none.
+
+## ops port slice 19 as built (2026-12-05, area-ops3-1): the pieces of one surface, and coplanar faces
+
+**`extend::pieces_extended`: ported.** The pin takes a sheet whose faces are the pieces of one B-spline surface (kernel `sheet::one_surface`), grows that surface by the distance met at the picked face (`extended_by_distance_at`), and remakes the sheet from the grown surface cut at the old cuts (`sheet_of`). scx does the same in place:
+- `scx_local::extend::one_surface` keeps the pin's rules. Each face is a NURBS whole box with one loop. The boxes tile one grid, with exact cuts. Neighbours continue each other bitwise (`NurbsSurface::continues`, new). The columns are joined in v, then in u, at tolerance 0 (`NurbsSurface::joined`).
+- `Grow::grown_pieces` grows the joined surface with `scx_surface::extend_by_distance_at` (new). Like the pin, it measures the length across at the middle of the picked face's side, not the whole box's. The grown surface is then cut back at the old u and v cuts (`Pieces::cut`). Each face on the grown side takes its cut, and its edges and vertices move to the new side. The faces, the seams between them and every face off that side are kept, so the counts do not change.
+- A single NURBS face goes the same way, as a grid of one.
+- Natural growth on a joined surface now starts its search from the picked face's own width across, not the whole joined span. The whole span could reach past where a rational end piece's continuation stays defined, and the arch's ends were refused `NotExact`. With one face the two widths are the same, so nothing changes there.
+- NURBS faces that are not the pieces of one surface are refused as `ExtendUnsupported::NotPieces(edge)`. The pin falls through to `side_extended` there, which refuses a non-plane face.
+
+**`extend::merged_extended`: replaced by the seam rule (`Grow::plan`).** The pin merges coplanar plane faces into one face before growing. It refuses plane faces that do not merge into one, such as an L of walls or two separate squares. scx already grows several plane faces by seams: the whole side rises and each face keeps its own. So the flat arch grows by the same area (50) and keeps two faces where the pin has one, and the L of walls rises whole where the pin refuses it.
+
+The flat arch has a half circle written as a rational quadratic NURBS curve. To grow it, the plane region check now reads such an edge as the circle's arc when `Curve::as_arc` proves it within the resolution (`loops::plane_region_loops`). Before, the check refused that edge as `Unchecked`.
+
+**Kernel rows re-mapped.** `sheet::{one_surface, joined, continues, sheet_of}` were mapped to `scx_bodyq::faces_on_one_surface`, which answers a different question. They now map to the code above. `sheet_of` is partial: scx cuts the surface and puts each cut on its face rather than making a new sheet, and nothing else needs the new-sheet form.
+
+**Tests.** Added in `scx-surface/tests/extend.rs`:
+- `by_a_distance_at_a_piece_meets_the_distance_at_the_piece`: a bilinear sheet; the new side is held to its closed form for the whole box and for the lower half, and a box off the side is refused.
+
+Added in `scx-local/tests/extend.rs`:
+- `the_pieces_of_one_surface_grow_as_that_surface_from_either_face`: the pin's compound arch. Grown 5 from either face's top, with Natural, Tangent and Curvature. Checks the counts (2, 7, 6), area `60π`, the top at z = 15, the seam carried up, and that the input is unchanged.
+- `an_end_of_the_pieces_grows_its_own_piece`.
+- `nurbs_faces_that_are_not_one_surfaces_pieces_are_refused`: a biquadratic and a bilinear patch stitched together.
+- `coplanar_plane_faces_grow_together_on_either_half`: the pin's flat arch. Area +50 and the new corners.
+- `an_l_of_walls_rises_whole`.
+
+None removed.
+
+Cost: a sheet of one NURBS face now goes through the grid path. With one cell it calls the same `extend_by_distance` (`at = dom`) and puts the one surface back, so no added work beyond the side lookups. No corpus case runs `extend_sheet` (difftest `t_local` lists it as Open), so there is no case-cost run. Sampled: none. solidcore bugs: none.
 ## fillet-corner7 port slice 1 as built (12-05)
 
 Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corner_are_refused_naming_where_the_corner_leaves_the_face`, three rounds at either corner of the unit box cut by the torus (1, 0.6)).
