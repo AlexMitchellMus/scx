@@ -602,7 +602,10 @@ fn along(
     let span = Span::new(Length::from_mm(lo), Length::from_mm(hi));
     let made = match prism(&regions, &proj.frame, span, cx) {
         Ok(m) => m,
-        Err(MakeError::Unsupported(Unsupported::RegionsMeet { first, second })) => {
+        Err(MakeError::Unsupported(
+            Unsupported::RegionsMeet { first, second }
+            | Unsupported::RegionsTouch { first, second },
+        )) => {
             return not(NotExtrusion::RegionsMeet { first, second });
         }
         Err(MakeError::Unsupported(Unsupported::Profile(e))) => {

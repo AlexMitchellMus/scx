@@ -99,6 +99,10 @@ pub(crate) struct Imprint {
     /// was placed on through its foot ([`FaceFace::feet`]), ascending: the result records
     /// them [`Basis::Sampled`] ([`Imprint::record_sampled`]).
     pub(crate) sampled: Vec<(EdgeId, bool)>,
+    /// The draft edges that are pieces of a boundary edge a piece was read as running along
+    /// by its samples alone ([`FaceFace::runs`]), ascending: the result records them
+    /// [`Basis::Sampled`] owing [`Owed::RunAlongSampled`].
+    pub(crate) runs: Vec<EdgeId>,
     /// For each face pair of [`FaceFace::sampled`], the proof it owes and the draft edges to
     /// record it on, the nearest to the answer first: the pair's sections, then the pieces of
     /// the two faces' boundary edges.
@@ -126,6 +130,14 @@ impl Imprint {
                 }
             };
             e.accuracy = Some(owing(sampled, e.accuracy.as_deref()));
+        }
+        for &id in &self.runs {
+            if let Some(e) = self.draft.edge_mut(id) {
+                let sampled = Basis::Sampled {
+                    owed: Owed::RunAlongSampled,
+                };
+                e.accuracy = Some(owing(sampled, e.accuracy.as_deref()));
+            }
         }
         for (owed, edges) in &self.pairs {
             record_pair(&mut self.draft, *owed, edges);
@@ -259,8 +271,18 @@ pub(crate) fn imprint(
         .collect();
     sampled.sort_unstable();
     sampled.dedup();
+    let mut runs: Vec<EdgeId> = ff
+        .runs
+        .iter()
+        .filter_map(|k| b.edges.get(k))
+        .flatten()
+        .map(|p| p.edge)
+        .collect();
+    runs.sort_unstable();
+    runs.dedup();
     Ok(Imprint {
         sampled,
+        runs,
         pairs,
         draft: b.draft,
         pieces: b.pieces,
