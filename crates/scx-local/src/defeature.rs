@@ -18,11 +18,9 @@
 //!
 //! A feature's reach bounds how far its neighbours grow (the pin's base extension distance,
 //! `base_ext_dist`): each neighbour takes it in [`crate::delete_faces_within`], so a reach that
-//! does not close the gap is refused there and a closure that does not measure its growth is
-//! [`DeleteUnsupported::Reach`](crate::DeleteUnsupported::Reach). A feature with no reach
-//! takes the pin's automatic distance, twice the largest side of its loop edges' box, where
-//! the closure measures its growth (a ring); the other closures do not measure it yet and grow
-//! without bound. The pin's
+//! does not close the gap is refused there. A feature with no reach takes the pin's automatic
+//! distance, twice the largest side of its loop edges' box, which every closure measures its
+//! growth against. The pin's
 //! `ExtensionWithinTolerance` (an extension inside the loop vertices' identity radius) is
 //! SMLib's vertex tolerance and has no counterpart.
 //!
