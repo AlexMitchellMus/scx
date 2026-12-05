@@ -105,6 +105,8 @@ use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curv
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+#[cfg(test)]
+mod closure_tests;
 mod continued;
 mod flip;
 mod nodes;
@@ -2808,10 +2810,23 @@ impl Work<'_, '_> {
                 t1
             }
             None => {
-                self.feet
+                let t1 = self
+                    .feet
                     .invert(&curve, p1, None, self.budget, self.stop)?
                     .foot()
-                    .at
+                    .at;
+                // A given curve closed on a point with no period (a spoke run on round a
+                // continued neighbour, `delete::run_on`, which set its direction): an end at the
+                // closure is read at either end of the domain. A traced piece's run there stays
+                // as read: its direction is decided above, and the shell's seam step reads the
+                // refusal (scx-offset `a_half_torus_keeps_a_periodic_seam...`).
+                let (start, end) = if matches!(new, Some(NewCurve::Given(_))) {
+                    across_closure(&curve, t0, t1, self.tol)
+                } else {
+                    (t0, t1)
+                };
+                t0 = start;
+                end
             }
         };
         // An edge whose ends meet or cross has flipped: the gap does not close.
@@ -2822,6 +2837,51 @@ impl Work<'_, '_> {
             Some(ivl) if t1 > t0 => Ok((curve, ivl)),
             _ => Err(gap(faces).into()),
         }
+    }
+}
+
+/// The domain ends of `c` when they meet within `tol` and the domain is no period: a curve
+/// closed on a point (a NURBS circle traced whole), where that point has two parameters.
+pub(crate) fn closure(c: &Curve, tol: f64) -> Option<Extent1d> {
+    match c.domain() {
+        ParamDomain::Bounded(d) if c.point(d.min()).distance(c.point(d.max())) <= tol => Some(d),
+        _ => None,
+    }
+}
+
+/// The run of `c` from `t0` on to `t1`, read across [`closure`]: where `t1` does not come after
+/// `t0` and the curve closes on a point, a start at that point is taken at the domain's low end
+/// and an end there at its high end, so a foot that landed on the other end does not turn the
+/// run into the rest of the curve or into none. Otherwise the parameters as given.
+pub(crate) fn across_closure(c: &Curve, t0: f64, t1: f64, tol: f64) -> (f64, f64) {
+    let Some(d) = closure(c, tol).filter(|_| t1 <= t0) else {
+        return (t0, t1);
+    };
+    let shut = c.point(d.min());
+    let at = |t: f64| c.point(t).distance(shut) <= tol;
+    (
+        if at(t0) { d.min() } else { t0 },
+        if at(t1) { d.max() } else { t1 },
+    )
+}
+
+/// The run of `c` between `a` and `b`, the feet of a run's two ends, that holds `m`, the foot
+/// of a point inside it, read across [`closure`]: where `m` is not between them and the curve
+/// closes on a point, the end at that point is taken at the domain's other end. Otherwise the
+/// run from the lower to the higher.
+pub(crate) fn run_holding(c: &Curve, a: f64, b: f64, m: f64, tol: f64) -> (f64, f64) {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let Some(d) = closure(c, tol).filter(|_| m < lo || m > hi) else {
+        return (lo, hi);
+    };
+    let shut = c.point(d.min());
+    let at = |t: f64| c.point(t).distance(shut) <= tol;
+    if m > hi && at(lo) {
+        (hi, d.max())
+    } else if m < lo && at(hi) {
+        (d.min(), lo)
+    } else {
+        (lo, hi)
     }
 }
 
