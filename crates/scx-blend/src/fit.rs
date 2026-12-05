@@ -441,7 +441,10 @@ pub(crate) struct Rolling<'a> {
 /// the least) solves this ball's section there and asks the other's ball through its foot
 /// on the shared face ([`ball_through`]): the bands meet where that ball is no larger than
 /// the radius. The radius is halved from `own` until they clear, then bisected
-/// [`MEET_STEPS`] times.
+/// [`MEET_STEPS`] times. Two blends between the same two faces, the ball on the same sides,
+/// name none: there the other's ball through the foot is this one's own at every radius, so
+/// the pin's halving never clears (#24995's notch: the two side edges between the drum and
+/// the notch's wall).
 ///
 /// Deviations: each section is solved from the edge's point dropped on each surface, else
 /// from the station before (the pin's guess), unproved (the pin's solve is not proved
@@ -471,6 +474,17 @@ pub(crate) fn bands_meet_at(
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_surface::blend::{Blend, Section, Size, Support};
+    // Both blends between the same two faces, the ball on the same side of each: the other's
+    // ball through any foot of this one's is this one's own, so the gap is nothing at every
+    // station and every radius, and the halving below finds no radius at which they clear:
+    // the pin's search names none in exact arithmetic, and only the sections' residue would
+    // name one here.
+    let same = |k: usize, j: usize| {
+        this.ball.faces.get(k) == other.faces.get(j) && this.ball.sides.get(k) == other.sides.get(j)
+    };
+    if same(mine, theirs) && same(1 - mine.min(1), 1 - theirs.min(1)) {
+        return Ok(None);
+    }
     let (curve, interval, _) = this.ball.spine;
     let (lo_t, hi_t) = (interval.min(), interval.max());
     let at = |s: f64| lo_t + (hi_t - lo_t) * s;
