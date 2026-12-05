@@ -1518,3 +1518,45 @@ fn a_stitch_too_deep_names_the_least_depth_of_its_spans() {
         assert!(bead(&stitch, together).is_ok(), "{together}");
     }
 }
+
+/// Shaped ends round the tee (#18495): two spans of the joint, each with a taper at its start
+/// and a round at its end, build as solids holding less than the square-ended spans and more
+/// than half of them, flat and convex. A span too short for its two ends is refused as
+/// `SpanShort` round the tube, and between the plates for either shape. The pin's
+/// `shaped_ends_are_built_round_a_tube_and_short_spans_are_refused` (its face counts read the
+/// pin's procedural definitions, which scx's bead faces do not carry: the volumes stand in).
+#[test]
+fn shaped_ends_are_built_round_a_tube_and_short_spans_are_refused() {
+    let (part, es) = branch_on_main();
+    let js: Vec<Joint> = es.iter().map(|&e| joint(e, 4.0, 4.0)).collect();
+    let spans = [(0.1, 0.4), (0.6, 0.9)];
+    let shaped = BeadRun::new(&spans, [BeadEnd::Taper, BeadEnd::Round]).unwrap();
+    let square = BeadRun::new(&spans, [BeadEnd::Square; 2]).unwrap();
+    let total = |welds: &[Weld]| -> f64 {
+        welds
+            .iter()
+            .map(|w| {
+                assert_eq!(class(w.body()), Class::Solid);
+                volume(w.body())
+            })
+            .sum()
+    };
+    let short = BeadRun::new(&[(0.5, 0.52)], [BeadEnd::Taper, BeadEnd::Round]).unwrap();
+    for crown in [Crown::Flat, Crown::Convex(mm(1.0))] {
+        let got = total(&run_welds_on(&part, &js, crown, &shaped).unwrap());
+        let full = total(&run_welds_on(&part, &js, crown, &square).unwrap());
+        assert!(got < full && got > 0.5 * full, "{crown:?}: {got} of {full}");
+        let err = run_welds_on(&part, &js, crown, &short).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("SpanShort"),
+            "{crown:?}: {err:?}"
+        );
+    }
+    let t = tee();
+    let j = [joint(edge_at(&t, [55.0, 50.0, 10.0]), LEG, LEG)];
+    for e in [BeadEnd::Taper, BeadEnd::Round] {
+        let short = BeadRun::new(&[(0.5, 0.52)], [e; 2]).unwrap();
+        let err = run_welds_on(&t, &j, Crown::Convex(mm(1.0)), &short).unwrap_err();
+        assert!(format!("{err:?}").contains("SpanShort"), "{e:?}: {err:?}");
+    }
+}
