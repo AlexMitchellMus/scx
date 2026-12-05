@@ -28362,3 +28362,39 @@ from 0 to 1, and the same bits under a swap. No test is removed.
 Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
+
+
+## nurbs port slice 27 as built (2026-12-05): the horn bend in the exact sweep; the scale curve not needed
+
+**The scale curve (item 2 (4)).** The pin's `SmApiCreateCurveSweep(scale_reference,
+scale_curve)` (prepare_curve_sweep `scaling`, then `sweep_scale`'s `curS`) is reached only
+from the public API and its tests; the app sweeps with `end_scale`, which scx has
+(`Shape::end_scale`). Coordinator ruling 12-05: not needed (the PT201 test). Ledger:
+`primitive_creation::p3::geometry::scaling` not-needed (it had been marked ported to loft in
+error).
+
+**The horn bend (item 2 (5)).** The pin's `only_a_fixed_profile_end_skins_at_the_path_parameter`
+(`srf_adv::p6`) sweeps circles of radius 0.75 and 10 round a quarter bend of radius 10; the
+larger passes through the bend's centre, and `profile_end_is_fixed` skins that piece at the
+path's parameters so the profile's end stays on the axis. The app reaches it: solidcore-ops
+`sweep::curve_swept` -> `create_curve_sweep_with_placements` -> `construct.rs`
+`create_sweep_surface_traced` -> `sweep_scale`. Run through scx first, the exact sweep refused
+it, `TightArc { radius: 10, reach: 10 }`: the on-axis rule (#23447, #23517) let the profile
+reach an arc piece's axis only at a vertex between two lines.
+
+As built (`scx_make::sweep::walls`, coordinator ruling 12-05): `split_touches` splits each
+outer-loop arc or circle whose circle touches an arc piece's axis from inside, within that
+piece's `near`, inside itself (a circle at the touch and a third of a turn on), so the touch
+is a vertex; `touch` then lets a vertex turn in place where its segments are lines or arcs
+whose circles touch the axis there. Each part's wall is the existing `Torus::horn`, its face
+closing to the pole by a collapsed edge (as the revolve's poles). A split segment's walls are
+`Wall::Split { before, after }` along every piece. Touches more than `near` apart on one
+segment, and holes reaching the axis, are still `TightArc`; a touch within `near` but
+farther than the zone inside is `SpindleTorus`, as before.
+
+Tests (`scx-make` `sweep_horn.rs`): the pin's case, both circles, with the circle's own seam
+away from the touch and at it, volume `pi r^2 R pi / 2` to 1e-9 and a clean solid
+(`scx_check`); the arc variant, a half disc whose arc touches the axis inside itself, volume
+by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_touches`;
+`sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
+(PF921, local-make).
