@@ -1257,3 +1257,19 @@ fn a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing
     };
     assert!(vol(&twice(&b, &[ask])) > before);
 }
+
+/// The pin's `end_passing_over_end_face` names the least fit over every End of the session,
+/// not only of the chain that failed (#19454): on two tiles the front line of the wall's foot
+/// alone is refused naming a radius under 2/3 (the test above); asked in one blend with the
+/// back corner arc at the far end, a chain of its own (it does not touch the front line),
+/// whose End limits it to 1/2, the refusal names the radius under 1/2, whichever chain fails.
+#[test]
+fn a_refusal_passing_over_an_end_face_names_the_least_fit_over_every_chain() {
+    let b = wall_on_rounded_tiles(2);
+    let foot = 5.0 + 21.0_f64.sqrt();
+    let line = nearest_edge(&b, p(29.5, 3.0, foot));
+    let (s, c) = (fmath::sin(PI / 8.0), fmath::cos(PI / 8.0));
+    let on_arc = 5.0 + (25.0 - (1.0 + c) * (1.0 + c)).sqrt();
+    let back = nearest_edge(&b, p(36.0 + s, 16.0 + c, on_arc));
+    passes_over_its_end_face(rounded(&b, &[line, back], 1.0), 0.5);
+}
