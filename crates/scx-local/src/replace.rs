@@ -1475,7 +1475,7 @@ impl Work<'_, '_> {
                     // (row `LO15`), else it is capped where the pin caps it (row `PT16c`).
                     Err(LocalError::Refused(LocalRefusal::Replace(
                         ReplaceRefusal::GapDoesNotClose { faces },
-                    ))) => match self.split(v)? {
+                    ))) => match self.split(v, &curves, &boxed(&corners)?)? {
                         Some(s) => {
                             let p = s.a;
                             splits.push(s);
