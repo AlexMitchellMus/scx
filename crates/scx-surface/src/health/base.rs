@@ -3,8 +3,14 @@
 //! (row `PT44b`): a flat corner, a crease across a knot, a nearly singular side, and an
 //! open surface whose opposite sides partly coincide.
 
+use std::sync::Arc;
+
+use scx_curve::Curve;
+use scx_curve::proximity::Overlap;
+use scx_num::budget::{Budget, Stop};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::vector2d::Point2;
@@ -36,7 +42,6 @@ const APPROX: f64 = 0.5 * ZONE_DEFAULT;
 
 /// Samples along a side (test 5) and along a boundary (test 6).
 const SIDE_SAMPLES: usize = 5;
-const BOUNDARY_SAMPLES: usize = 17;
 
 fn ends(s: &NurbsSurface<3>, axis: ParamAxis) -> (f64, f64) {
     s.knot_vector(axis).ends()
@@ -274,91 +279,42 @@ pub(super) fn nearly_singular(s: &NurbsSurface<3>) -> Option<Flaw> {
     .map(|(axis, at_max)| Flaw::NearlySingular { axis, at_max })
 }
 
-/// `points` sampled along the iso line of `axis` at `c` (constant `axis`, the other
-/// parameter running), approached from inside.
-fn boundary(s: &NurbsSurface<3>, axis: ParamAxis, c: f64, n: usize) -> Option<Vec<Point3>> {
-    let along = other(axis);
-    let (a0, a1) = ends(s, along);
-    let (_, c1) = ends(s, axis);
-    (0..n)
-        .map(|j| {
-            #[allow(clippy::cast_precision_loss)]
-            let f = j as f64 / (n - 1) as f64;
-            let t = a0 + f * (a1 - a0);
-            let mut side = [Approach::Above; 2];
-            if let Some(x) = side.get_mut(index(axis)) {
-                *x = inward(c, c1);
-            }
-            point_at(s, uv_of(along, t, c), side)
+/// The pieces of `c` over its domain that each have one hull (a NURBS curve's knot spans,
+/// [`Curve::hull_breaks`]), each with its interval and the box of its hull grown by the
+/// hull's rounding. `None` where the curve has no hull.
+fn hulled_pieces(c: &Curve) -> Option<Vec<(Extent1d, Extent3d)>> {
+    let Curve::Nurbs(n) = c else {
+        return None;
+    };
+    let d = n.domain();
+    let breaks = c.hull_breaks(d.min(), d.max())?;
+    breaks
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] if a < b => Some((*a, *b)),
+            _ => None,
+        })
+        .map(|(a, b)| {
+            let (points, slack) = c.hull_points(a, b)?;
+            let hull = Extent3d::hull(points)?.expanded(slack)?;
+            Some((Extent1d::new(a, b)?, hull))
         })
         .collect()
 }
 
-/// The distance from `p` to the polyline through `line`.
-fn polyline_distance(p: Point3, line: &[Point3]) -> f64 {
-    line.windows(2)
-        .filter_map(|w| match w {
-            [a, b] => {
-                let d = *b - *a;
-                let dd = d.dot(d);
-                let t = if dd > 0.0 {
-                    ((p - *a).dot(d) / dd).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                Some(p.distance(*a + d * t))
-            }
-            _ => None,
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
-/// The distance from `p` to the iso line of `axis` at `c`: the nearest of a fine polyline,
-/// polished by a golden-section search on the parameter about it.
-fn iso_distance(s: &NurbsSurface<3>, axis: ParamAxis, c: f64, p: Point3, fine: &[Point3]) -> f64 {
-    let along = other(axis);
-    let (a0, a1) = ends(s, along);
-    let n = fine.len();
-    let Some((best, _)) = fine
-        .iter()
-        .enumerate()
-        .map(|(i, q)| (i, p.distance_squared(*q)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-    else {
-        return f64::INFINITY;
-    };
-    #[allow(clippy::cast_precision_loss)]
-    let step = (a1 - a0) / (n - 1) as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let mid = a0 + step * best as f64;
-    let (_, c1) = ends(s, axis);
-    let dist = |t: f64| {
-        let mut side = [Approach::Above; 2];
-        if let Some(x) = side.get_mut(index(axis)) {
-            *x = inward(c, c1);
-        }
-        point_at(s, uv_of(along, t.clamp(a0, a1), c), side).map_or(f64::INFINITY, |q| p.distance(q))
-    };
-    let (mut lo, mut hi) = ((mid - step).max(a0), (mid + step).min(a1));
-    let g = 0.618_033_988_749_894_8;
-    for _ in 0..40 {
-        let (x1, x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
-        if dist(x1) <= dist(x2) {
-            hi = x2;
-        } else {
-            lo = x1;
-        }
-    }
-    dist(0.5 * (lo + hi)).min(polyline_distance(p, fine))
-}
-
 /// Test 6, the opposite natural sides of an open direction do not partly coincide: for
-/// each direction (U then V) not closed, with neither side point sized, two neighbouring
-/// samples of the first side within the section tolerance of the second side, while the
-/// sides are not one (that is a closed direction). The pin's coincidence checker's
-/// `RangeOfValues`, read on 17 samples.
+/// each direction (U then V) not closed, with neither side point sized, the two sides (the
+/// iso curves at the direction's ends, exactly) run together over a stretch within the
+/// section tolerance, proved ([`Curve::proved_overlap`]), while the sides are not one (that
+/// is a closed direction). The pin's coincidence checker's `RangeOfValues`
+/// (`global_coincidence_checker` on `create_iso_boundaries`). A run of two NURBS curves
+/// ends at an end of a knot span of each (two polynomial pieces that agree over a stretch
+/// agree over the whole of it), so the pieces are paired span by span, those whose hull
+/// boxes come within the tolerance, and each pair's run is bounded by its spans' ends.
+/// A run not proved (its ends found within the tolerance, the curves parting between them,
+/// as two sides that only meet at both ends do) is not an overlap. A side that cannot be
+/// read as a curve (an unclamped end) is not tested, as before.
 pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
-    const FINE: usize = 129;
     // the pin's section tolerance of two boundaries of the default zone: their zones summed
     let x_tol = 2.0 * ZONE_DEFAULT;
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
@@ -366,33 +322,34 @@ pub(super) fn sides_overlap(s: &NurbsSurface<3>) -> Option<Flaw> {
             return None;
         }
         let (c0, c1) = ends(s, axis);
-        let first = boundary(s, axis, c0, BOUNDARY_SAMPLES)?;
-        let second = boundary(s, axis, c1, BOUNDARY_SAMPLES)?;
-        let hull = |pts: &[Point3]| Extent3d::hull(pts.iter().copied());
-        let (h1, h2) = (hull(&first)?, hull(&second)?);
-        if h1.max_length() <= APPROX || h2.max_length() <= APPROX {
+        let side = |c: f64| s.iso(axis, c).ok().map(|n| Curve::Nurbs(Arc::new(n)));
+        let (first, second) = (side(c0)?, side(c1)?);
+        let (p1, p2) = (hulled_pieces(&first)?, hulled_pieces(&second)?);
+        let size = |p: &[(Extent1d, Extent3d)]| {
+            p.iter()
+                .map(|(_, h)| *h)
+                .reduce(Extent3d::union)
+                .map_or(0.0, |h| h.max_length())
+        };
+        // the pin's degenerate side (a point) is not compared
+        if size(&p1) <= APPROX || size(&p2) <= APPROX {
             return None;
         }
-        // the sides' boxes, each grown by the chord's slack, must meet
-        let slack = (h1.max_length() + h2.max_length()) / 8.0 + x_tol;
-        h1.expanded(slack)?.intersect(h2.expanded(slack)?)?;
-        // a first screen on the second side's coarse polyline, its chords' sag allowed
-        let sag = h2.max_length() / 4.0;
-        let close: Vec<bool> = first
-            .iter()
-            .map(|&p| polyline_distance(p, &second) <= x_tol + sag)
-            .collect();
-        if !close.windows(2).any(|w| matches!(w, [true, true])) {
-            return None;
-        }
-        let fine = boundary(s, axis, c1, FINE)?;
-        let near: Vec<bool> = first
-            .iter()
-            .zip(&close)
-            .map(|(&p, &c)| c && iso_distance(s, axis, c1, p, &fine) <= x_tol)
-            .collect();
-        near.windows(2)
-            .any(|w| matches!(w, [true, true]))
-            .then_some(Flaw::SidesOverlap { axis })
+        // the search is bounded by the pieces of each pair (`proved_overlap`'s own cap);
+        // the health check takes no budget from its caller
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let overlaps = p1.iter().any(|(i1, h1)| {
+            p2.iter().any(|(i2, h2)| {
+                h1.expanded(x_tol)
+                    .and_then(|h| h.intersect(*h2))
+                    .is_some()
+                    // as the pin's, a comparison that fails fails the test
+                    && matches!(
+                        first.proved_overlap(i1, &second, i2, x_tol, &mut budget, &stop),
+                        Ok(Overlap::Proved(_)) | Err(_)
+                    )
+            })
+        });
+        overlaps.then_some(Flaw::SidesOverlap { axis })
     })
 }

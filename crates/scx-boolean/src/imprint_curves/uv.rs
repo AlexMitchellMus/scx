@@ -239,7 +239,7 @@ fn rims(view: Face<'_>) -> Vec<Rim> {
 /// How far apart in uv two boxes may stand and still hold points within `coin` of each
 /// other on the surface: `coin` over the surface's slowest speed on a 5 by 5 grid of the
 /// face's uv box, four times over; the box's size where the surface stops there (a pole).
-fn uv_slack(view: Face<'_>, coin: f64) -> f64 {
+pub(crate) fn uv_slack(view: Face<'_>, coin: f64) -> f64 {
     let Some(b) = view.uv_box() else {
         return coin;
     };
@@ -269,7 +269,7 @@ fn uv_slack(view: Face<'_>, coin: f64) -> f64 {
 /// Where the pcurves `c[0]` over `t[0]` and `c[1]` over `t[1]` meet: each meet's parameter
 /// on both, by halving (the module's step 2). `None` where a pair of ranges stays singular
 /// to the last halving, or the pairs run past [`PAIRS`].
-fn meets(
+pub(crate) fn meets(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
     surface: &Surface,
