@@ -960,9 +960,15 @@ const TOUCH_SPREAD: f64 = 4.0;
 /// meet within the tolerance of it, so their sections run within the zone of each other there
 /// (an arc's length of it, for walls tangent along an edge) and may cross inside it. The cut
 /// grows until they stand clear; corners still not clear where they are [`TOUCH_SPREAD`]
-/// zones apart cross, so a crossing hidden by the cut is a few zones deep at most.
+/// zones apart cross. A crossing the cut would hide, a lens past the zone a few zones deep,
+/// is found first on the edges' own curves ([`Lobes::legs_cross`]).
 pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<(), LocalError> {
     let zone = res.zone().mm();
+    match lobes.legs_cross(zone, TOUCH_SPREAD * zone) {
+        Some(true) => return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into()),
+        Some(false) => return Err(ReplaceRefusal::LoopsCross { face: f }.into()),
+        None => {}
+    }
     let mut s = LOOP_BOX_PAD * zone;
     let mut why = ReplaceRefusal::LoopsUnchecked { face: f };
     while let Some((mut segs, apart)) = lobes.cut(s) {

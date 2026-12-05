@@ -28,7 +28,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, CornerEvent, EndKind, InsertError, SetbackWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Chamfer, CornerEvent, CornerKind, EndKind, InsertError, SetbackWhy, Size, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -558,13 +560,22 @@ fn a_front_blend_at_its_tangent_end_is_refused_today() {
 }
 
 /// The pin's `concave_chamfer_ends_at_its_tangent_ends`: the pin builds it to
-/// `concave_volume(|r| 10 - r)`. scx refuses it, `FaceClosesToPoint` (row `PF1168`, open; the
-/// round of the same arc builds, below); this holds today's refusal until that row builds it.
+/// `concave_volume(|r| 10 - r)`. scx refuses it (row `PF1168`, open; the round of the same arc
+/// builds, below); this holds today's refusal until that row builds it. The peg's seam runs on
+/// from the chamfer's edge at its end, so it is turned away before the blend (row `PF915`), and
+/// the chamfer's end at the smooth vertex is then refused as `AtSmooth`. Before the turn was
+/// decided up front it was refused `FaceClosesToPoint` with the seam in place.
 #[test]
 fn a_concave_chamfer_at_its_tangent_ends_is_refused_today() {
     let got = peg_blend(false, chamfer(2.0));
     assert!(
-        matches!(got, Err(InsertError::FaceClosesToPoint { .. })),
+        matches!(
+            got,
+            Err(InsertError::Corner {
+                kind: CornerKind::End(EndKind::AtSmooth { .. }),
+                ..
+            })
+        ),
         "{got:?}"
     );
 }

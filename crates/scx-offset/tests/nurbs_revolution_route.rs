@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The route of a NURBS net's offset is decided before any fit, never retried: over a box
-//! reaching its pole, a net read as a revolution (Piegl and Tiller §8.5's ball) takes the
-//! revolution of its offset meridian and a net that is no revolution is refused by name;
-//! clear of its poles every net takes the definition.
+//! The route of a NURBS net's offset is decided before any fit, never retried: a net read as
+//! a revolution (Piegl and Tiller §8.5's ball) takes the revolution of its offset meridian,
+//! over any box; a net that is no revolution takes the definition clear of its poles and is
+//! refused by name at a pole.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::FRAC_1_SQRT_2;
@@ -86,11 +86,13 @@ fn on_ball(off: &SurfaceOffset, want: f64) {
     }
 }
 
+/// Clear of its poles too, a net read as a revolution takes the revolution route: the route
+/// is decided by what the net is, not by the face's box.
 #[test]
-fn a_nurbs_ball_band_clear_of_its_poles_takes_the_definition() {
+fn a_nurbs_ball_band_clear_of_its_poles_takes_the_revolution_route() {
     let s = ball(5.0, 0.0);
     let off = offset(&s, 2.0, boxed(0.3, 0.7)).unwrap();
-    assert_eq!(off.route, Route::Defined);
+    assert_eq!(off.route, Route::Revolved);
     on_ball(&off, 7.0);
 }
 

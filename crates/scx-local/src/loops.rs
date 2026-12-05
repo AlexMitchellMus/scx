@@ -15,7 +15,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_planar::Segment;
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
@@ -196,11 +196,154 @@ pub(crate) fn plane_point(fr: &Frame, p: Point3) -> Point2 {
 /// A plane face's loops where they pass a vertex more than once, as where two walls standing
 /// on the face touch along an edge (the pin's #25285): split there into the simple loops they
 /// are made of.
+#[allow(clippy::struct_field_names)] // `lobes` are the lobes themselves, the struct's own name
 pub(crate) struct Lobes {
     /// Each lobe's segments, with whether it starts at such a vertex, the outer loop's first.
     lobes: Vec<Vec<(Segment, Option<VertexId>)>>,
     /// The loop each lobe comes from.
     pub(crate) from: Vec<usize>,
+    /// The legs at each such vertex, two a pass, read from the edges' own curves.
+    legs: BTreeMap<VertexId, Vec<Leg>>,
+}
+
+/// An edge as it leaves a vertex where a loop passes more than once, from the edge's own
+/// curve: not from its [`use_segment`], whose arc takes its radius from the vertex and so
+/// hides how far a moved edge stands off a kept vertex (PF781).
+#[derive(Clone, Copy, Debug)]
+struct Leg {
+    /// The curve's end there.
+    at: Point2,
+    /// The unit tangent there, into the edge.
+    dir: Vec2,
+    /// The curvature there, positive turning left of `dir`.
+    k: f64,
+    /// The edge's length (a line's or a circle's; another curve's chord).
+    len: f64,
+    /// Whether the leg is its edge's curve (a line's or a circle's), not the circle of the
+    /// curve's end jet (an ellipse's or a NURBS curve's), which holds only near the vertex.
+    exact: bool,
+    /// The face's loop it comes from.
+    lp: usize,
+}
+
+impl Leg {
+    /// The leg of the use of `curve` over `interval` with `sense`, at the use's start or
+    /// end: the curve's point, tangent and curvature there (its exact jet; a line's and a
+    /// circle's in closed form, an ellipse's and a NURBS curve's at its end from the end's
+    /// side), in the coordinates of the plane frame `fr`, of the face's loop `lp`. `None`
+    /// where the curve stops there.
+    fn of(
+        curve: &Curve,
+        interval: Extent1d,
+        sense: Sense,
+        start: bool,
+        fr: &Frame,
+        lp: usize,
+    ) -> Option<Self> {
+        let low = start == (sense == Sense::Forward);
+        let (t, far, side, out) = if low {
+            (interval.min(), interval.max(), Approach::Above, 1.0)
+        } else {
+            (interval.max(), interval.min(), Approach::Below, -1.0)
+        };
+        let j = curve.jet::<2>(t, side);
+        let flat = |v: Vec3| Vec2::new(v.dot(fr.x().as_vec()), v.dot(fr.y().as_vec()));
+        let (d1, d2) = (flat(j.d[0]) * out, flat(j.d[1]));
+        let speed = d1.length();
+        if !(speed > 0.0 && speed.is_finite()) {
+            return None;
+        }
+        let at = plane_point(fr, j.point);
+        let exact = matches!(curve, Curve::Line(_) | Curve::Circle(_));
+        let len = if exact {
+            // Of constant speed.
+            speed * interval.length()
+        } else {
+            at.distance(plane_point(fr, curve.point(far)))
+        };
+        Some(Self {
+            at,
+            dir: d1 * (1.0 / speed),
+            k: (d1.x * d2.y - d1.y * d2.x) / (speed * speed * speed),
+            len,
+            exact,
+            lp,
+        })
+    }
+
+    /// Where the leg's circle (or line) lies: its centre and radius, `None` for a line. A
+    /// circle whose centre's rounding reaches `zone` is taken for its line, which stays
+    /// within that rounding of it along any leg the centre's coordinates can hold.
+    fn circle(&self, zone: f64) -> Option<(Point2, f64)> {
+        let r = 1.0 / self.k.abs();
+        (r.is_finite() && r * f64::EPSILON < zone).then(|| {
+            let left = Vec2::new(-self.dir.y, self.dir.x);
+            (self.at + left * (self.k.signum() * r), r)
+        })
+    }
+
+    /// How far along the leg `q` (a point of its circle or line) lies, going into the edge.
+    fn along(&self, q: Point2, zone: f64) -> f64 {
+        match self.circle(zone) {
+            None => (q - self.at).dot(self.dir),
+            Some((c, r)) => {
+                let (p0, q0) = (self.at - c, q - c);
+                let turn = fmath::atan2(p0.x * q0.y - p0.y * q0.x, p0.dot(q0));
+                (turn * self.k.signum()).rem_euclid(TAU) * r
+            }
+        }
+    }
+
+    /// Whether `q` lies on the leg: within its edge, or within the zone of its vertex (a
+    /// crossing at the vertex, which a move may have taken the vertex to).
+    fn holds(&self, q: Point2, zone: f64) -> bool {
+        let s = self.along(q, zone);
+        let round = self.circle(zone).map_or(f64::INFINITY, |(_, r)| TAU * r);
+        q.distance(self.at) <= zone || (s > 0.0 && s <= self.len) || s >= round - zone
+    }
+}
+
+/// Where the circles (or lines) of legs `a` and `b` cross twice, with the depth of the thinner
+/// lens between them: `None` where they cross at most once (two lines, or circles apart or
+/// one inside the other). A circle and a line `d` from its centre make a lens `r - d` deep;
+/// two circles `D` apart one `min(r1 + r2 - D, D - |r1 - r2|)` deep. Each square root is
+/// taken of a product of those depths, with no cancellation.
+fn lens(a: &Leg, b: &Leg, zone: f64) -> Option<(f64, [Point2; 2])> {
+    match (a.circle(zone), b.circle(zone)) {
+        (None, None) => None,
+        (Some(c), None) => line_lens(c, b),
+        (None, Some(c)) => line_lens(c, a),
+        (Some((c1, r1)), Some((c2, r2))) => {
+            let d = c2 - c1;
+            let dd = d.length();
+            let (outer, inner) = (r1 + r2 - dd, dd - (r1 - r2).abs());
+            if !(outer > 0.0 && inner > 0.0 && dd > 0.0) {
+                return None;
+            }
+            let u = d * (1.0 / dd);
+            // `a` along `u` from `c1` to the chord: `r1 - a` and `r1 + a` as products.
+            let below = outer * (r2 - r1 + dd) / (2.0 * dd);
+            let above = (dd + r1 - r2) * (dd + r1 + r2) / (2.0 * dd);
+            let h = (below * above).sqrt();
+            let m = c1 + u * (r1 - below);
+            let n = Vec2::new(-u.y, u.x) * h;
+            Some((outer.min(inner), [m + n, m - n]))
+        }
+    }
+}
+
+/// [`lens`] of a circle and a leg's line.
+fn line_lens((c, r): (Point2, f64), l: &Leg) -> Option<(f64, [Point2; 2])> {
+    let off = c - l.at;
+    let along = off.dot(l.dir);
+    let d = (off.x * l.dir.y - off.y * l.dir.x).abs();
+    let depth = r - d;
+    if depth.is_nan() || depth <= 0.0 {
+        return None;
+    }
+    let h = (depth * (r + d)).sqrt();
+    let foot = l.at + l.dir * along;
+    Some((depth, [foot + l.dir * h, foot - l.dir * h]))
 }
 
 impl Lobes {
@@ -229,6 +372,26 @@ impl Lobes {
             .map(|u| (u.start().id(), u.start().point()))
             .collect();
         let fr = pl.frame();
+        let mut legs: BTreeMap<VertexId, Vec<Leg>> = BTreeMap::new();
+        for (k, lp) in face.loops().enumerate() {
+            let uses: Vec<_> = lp.uses().collect();
+            let leg = |u: &Use<'_>, start: bool| match u.edge().shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    Leg::of(curve, *interval, u.sense(), start, fr, k)
+                }
+                EdgeShape::Collapsed => None,
+            };
+            for (i, u) in uses.iter().enumerate() {
+                let v = u.start().id();
+                let before = uses.get((i + uses.len() - 1) % uses.len());
+                if shared.contains(&v)
+                    && let Some(back) = before.and_then(|b| leg(b, false))
+                    && let Some(on) = leg(u, true)
+                {
+                    legs.entry(v).or_default().extend([back, on]);
+                }
+            }
+        }
         // A whole circle through a shared vertex is the arc from there round to there.
         let opened = |s: Segment, v: VertexId| match (s, place.get(&v)) {
             (Segment::Circle { centre, sense, .. }, Some(&p)) if shared.contains(&v) => {
@@ -279,7 +442,48 @@ impl Lobes {
             })?;
         lobes.swap(0, outer);
         from.swap(0, outer);
-        Some(Self { lobes, from })
+        Some(Self { lobes, from, legs })
+    }
+
+    /// Where the edges at a shared vertex cross there: two of the legs there ([`Leg`], each
+    /// pass's two edges' own curves) cross at points more than the zone apart (one of them
+    /// may be the vertex), each on both legs, in a lens deeper than the `zone`. A lens that
+    /// thin is one the cut ([`Self::cut`]) cannot tell from a touch: its sides stay within a
+    /// few zones of each other, so the cut grows past its far end. A lens within the zone
+    /// is a double root within the rounding, a touch, and is left to the cut. A leg read
+    /// from an end jet holds only near the vertex: its lens counts up to `spread` deep, the
+    /// cut's reach. `Some(true)` where every leg that crosses comes from one loop (a loop
+    /// crossing itself), `Some(false)` where they come from two, `None` where none cross.
+    pub(crate) fn legs_cross(&self, zone: f64, spread: f64) -> Option<bool> {
+        self.legs.values().find_map(|legs| {
+            // The crossings found, each once (the vertex is on every pair of legs), with the
+            // loops of their legs.
+            let mut crossings: Vec<(Point2, [usize; 2])> = Vec::new();
+            for (i, la) in legs.iter().enumerate() {
+                for lb in legs.iter().skip(i + 1) {
+                    let Some((depth, qs)) = lens(la, lb, zone) else {
+                        continue;
+                    };
+                    if depth <= zone || (!(la.exact && lb.exact) && depth > spread) {
+                        continue;
+                    }
+                    for q in qs {
+                        if la.holds(q, zone)
+                            && lb.holds(q, zone)
+                            && crossings.iter().all(|(p, _)| p.distance(q) > zone)
+                        {
+                            crossings.push((q, [la.lp, lb.lp]));
+                        }
+                    }
+                }
+            }
+            let first = crossings.first().map(|c| c.1[0]);
+            (crossings.len() >= 2).then(|| {
+                crossings
+                    .iter()
+                    .all(|c| c.1.iter().all(|&l| Some(l) == first))
+            })
+        })
     }
 
     /// The lobes with each corner at a shared vertex cut off by the chord between the points
@@ -1443,6 +1647,7 @@ mod tests {
         Lobes {
             lobes: vec![square.collect(), round(-1.0, 0.0), round(c, s)],
             from: vec![0, 1, 1],
+            legs: BTreeMap::new(),
         }
     }
 
@@ -1470,6 +1675,151 @@ mod tests {
                 "turned {a}: {got:?}"
             );
         }
+    }
+
+    /// [`two_circles`] tangent at the vertex, with the corners of the passes read from their
+    /// circles: the first of radius `0.07 + d` about `(0, -0.07)`, which stands `d` off the
+    /// vertex, the second of radius 0.07 about `(0, 0.07)`, through it.
+    fn two_circles_off(d: f64) -> Lobes {
+        let leg = |at: Point2, dir: f64, k: f64, r: f64, lp: usize| Leg {
+            at,
+            dir: Vec2::new(dir, 0.0),
+            k,
+            len: TAU * r,
+            exact: true,
+            lp,
+        };
+        let (ra, rb) = (0.07 + d, 0.07);
+        let (pa, pb) = (Point2::new(0.0, d), Point2::new(0.0, 0.0));
+        // Along the top of the lower circle the leg going `+x` turns right; along the bottom
+        // of the upper one, left.
+        let a = [
+            leg(pa, -1.0, 1.0 / ra, ra, 1),
+            leg(pa, 1.0, -1.0 / ra, ra, 1),
+        ];
+        let b = [
+            leg(pb, -1.0, -1.0 / rb, rb, 2),
+            leg(pb, 1.0, 1.0 / rb, rb, 2),
+        ];
+        let mut lobes = two_circles(0.0);
+        lobes.legs.insert(VertexId::from_raw(0), [a, b].concat());
+        lobes
+    }
+
+    #[test]
+    fn corners_whose_curves_cross_past_the_zone_are_refused() {
+        use crate::replace::ReplaceRefusal as R;
+        let zone = Document::default().resolution().zone().mm();
+        // A lens past the zone, which the cut misses up to about four zones (PF781).
+        for d in [1.01, 2.0, 3.0, 4.5, 10.0].map(|x| x * zone) {
+            assert!(
+                matches!(refused(&two_circles_off(d)), Some(R::LoopsCross { .. })),
+                "d {d}"
+            );
+        }
+        // Within the zone, the two crossings are a double root within the rounding, a
+        // touch: left to the cut, which holds it. Apart, they do not cross.
+        for d in [0.0, f64::EPSILON, 0.5 * zone, -zone, -0.01] {
+            assert_eq!(refused(&two_circles_off(d)), None, "d {d}");
+        }
+        // Legs read from end jets count only within the cut's reach.
+        let jets = |d: f64| {
+            let mut l = two_circles_off(d);
+            for leg in l.legs.values_mut().flatten() {
+                leg.exact = false;
+            }
+            l.legs_cross(zone, 4.0 * zone)
+        };
+        assert_eq!(jets(3.0 * zone), Some(false));
+        assert_eq!(jets(5.0 * zone), None);
+    }
+
+    /// The rims of two bosses `d` into each other, the vertex taken to one of the two points
+    /// where they cross (as a move takes it): circles of radius `0.07 + d` about `(0, -0.07)`
+    /// and 0.07 about `(0, 0.07)`, each pass coming in by one and leaving by the other.
+    fn rims_crossing_at_the_vertex(d: f64) -> Lobes {
+        let (ca, ra) = (Point2::new(0.0, -0.07), 0.07 + d);
+        let (cb, rb) = (Point2::new(0.0, 0.07), 0.07);
+        let y = (ra * ra - rb * rb) / 0.28;
+        let at = Point2::new((rb * rb - (y - 0.07) * (y - 0.07)).sqrt(), y);
+        // Both ways round each circle from the vertex.
+        let legs = |c: Point2, r: f64| {
+            let t = (at - c) * (1.0 / r);
+            [1.0, -1.0].map(|turn| Leg {
+                at,
+                dir: Vec2::new(-t.y, t.x) * turn,
+                k: turn / r,
+                len: TAU * r,
+                exact: true,
+                lp: 1,
+            })
+        };
+        let mut lobes = two_circles(0.0);
+        lobes
+            .legs
+            .insert(VertexId::from_raw(0), [legs(ca, ra), legs(cb, rb)].concat());
+        lobes
+    }
+
+    #[test]
+    fn rims_crossing_at_the_vertex_and_again_are_refused() {
+        let zone = Document::default().resolution().zone().mm();
+        for d in [1.01, 2.0, 4.0].map(|x| x * zone) {
+            assert_eq!(
+                rims_crossing_at_the_vertex(d).legs_cross(zone, 4.0 * zone),
+                Some(true),
+                "d {d}"
+            );
+        }
+        // The double root within the zone is a touch, left to the cut.
+        for d in [0.5 * zone, 0.99 * zone] {
+            assert_eq!(
+                rims_crossing_at_the_vertex(d).legs_cross(zone, 4.0 * zone),
+                None,
+                "d {d}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_leg_reads_its_circle_and_where_it_crosses_another() {
+        let zone = 1e-5;
+        let r = 0.07;
+        let up = Leg {
+            at: Point2::new(0.0, 0.0),
+            dir: Vec2::new(1.0, 0.0),
+            k: 1.0 / r,
+            len: 0.5 * TAU * r,
+            exact: true,
+            lp: 0,
+        };
+        let (c, got) = up.circle(zone).unwrap();
+        assert!(c.distance(Point2::new(0.0, r)) < 1e-15 && (got - r).abs() < 1e-15);
+        // A quarter turn on; the half turn's end; a point behind the vertex, past the leg.
+        assert!((up.along(Point2::new(r, r), zone) - 0.25 * TAU * r).abs() < 1e-15);
+        assert!(up.holds(Point2::new(0.0, 2.0 * r), zone));
+        assert!(!up.holds(Point2::new(-r, r), zone));
+        // A line a depth `h` into the circle crosses it at `+-sqrt(h (2 r - h))` about the foot.
+        let h = 3e-5;
+        let line = Leg {
+            at: Point2::new(-1.0, h),
+            dir: Vec2::new(1.0, 0.0),
+            k: 0.0,
+            len: 2.0,
+            exact: true,
+            lp: 0,
+        };
+        let (depth, qs) = lens(&up, &line, zone).unwrap();
+        let x = (h * (2.0 * r - h)).sqrt();
+        assert!((depth - h).abs() < 1e-17);
+        assert!(
+            qs.iter()
+                .all(|q| (q.x.abs() - x).abs() < 1e-15 && (q.y - h).abs() < 1e-17)
+        );
+        // Two lines never make a lens; a radius whose centre rounds past the zone is a line.
+        assert!(lens(&line, &line, zone).is_none());
+        let flat = Leg { k: 1e-14, ..up };
+        assert!(flat.circle(zone).is_none());
     }
 
     /// What `touches_hold` says of `lobes`, `None` where they hold.

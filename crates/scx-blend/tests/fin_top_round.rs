@@ -50,10 +50,10 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
     best.1.unwrap()
 }
 
-fn rounded(body: &Brep, at: &[Point3]) -> Brep {
+fn rounded(body: &Brep, at: &[Point3], r: f64) -> Brep {
     let ask = BlendAsk {
         edges: at.iter().map(|&q| edge_at(body, q)).collect(),
-        size: Size::Radius(mm(1.0)),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
     run(|cx| blend(body, &[ask], cx)).unwrap().done.body
@@ -69,6 +69,11 @@ fn vol(b: &Brep) -> f64 {
 
 /// The fin 6 by [`FIN`] on the tube with its side at `y0`, its roots rounded 1, then its top.
 fn tops(y0: f64, adds: f64) {
+    tops_at(y0, 1.0, adds);
+}
+
+/// [`tops`] with the top's round `r`.
+fn tops_at(y0: f64, r: f64, adds: f64) {
     let at = Frame::new(
         Point3::new(9.0, y0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -82,10 +87,10 @@ fn tops(y0: f64, adds: f64) {
     })
     .body;
     let on = |y: f64, z: f64| Point3::new((TUBE * TUBE - y * y).sqrt(), y, z);
-    let rooted = rounded(&body, &[on(y0 + FIN, 30.0), on(y0, 30.0)]);
-    let done = rounded(&rooted, &[on(y0 + 0.2, TOP)]);
+    let rooted = rounded(&body, &[on(y0 + FIN, 30.0), on(y0, 30.0)], 1.0);
+    let done = rounded(&rooted, &[on(y0 + 0.2, TOP)], r);
     let got = vol(&done) - vol(&rooted);
-    assert!((got - adds).abs() < 1e-6, "{got} against {adds}");
+    assert!((got - adds).abs() < 1e-6, "r {r}: {got} against {adds}");
     run(|cx| {
         let report = scx_check::check(&done, cx, Scope::Import).unwrap();
         assert_eq!(report.class, Class::Solid, "{report:?}");
@@ -103,4 +108,21 @@ fn a_fin_top_round_past_the_fins_sides() {
 #[test]
 fn a_fin_top_round_with_the_tubes_seam_elsewhere() {
     tops(2.0, 0.306_186_766_947_705_9);
+}
+
+/// #19505, the pin's `a_fin_top_round_whose_seam_lies_in_the_fin_s_side_*`: the fin's side
+/// y = 0 lies in the tube's seam plane, so the seam runs on from the root round's edge at the
+/// fin's top. The seam is turned away before the root rounds, decided from the body (row
+/// `PF915`: it runs on from the asked edge), and the top's round then adds the closed form
+/// (the pin's `fin_top_round_volume`, Simpson's rule on the torus) at 0.5 and 0.85, where it
+/// stays on the root rounds, and at 1, where it rolls over them.
+#[test]
+fn a_fin_top_round_whose_seam_lies_in_the_fins_side() {
+    for (r, adds) in [
+        (0.5, 0.087_368_819_382_973_85),
+        (0.85, 0.222_432_740_917_466_6),
+        (1.0, 0.294_223_450_986_175_86),
+    ] {
+        tops_at(-0.62, r, adds);
+    }
 }
