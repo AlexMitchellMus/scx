@@ -27817,3 +27817,45 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+
+## surface port slice 19 as built (12-05)
+
+Row PT65 (coincidence of two general surfaces, and of a curve with a surface): mapped, with the
+pin's saddle tests ported. No code changed: scx already answers these questions, in a different
+shape.
+
+- **Surface with surface.** The pin's `Surface::coincidence_check` / `base_coincidence_check`
+  and `Plane::coincidence_check` / `surface_overlap` give a yes/no: do the surfaces share a region
+  anywhere? They check where boundary curves meet with a second-order shape match, then
+  drop the middles. scx asks the surface intersection itself, which returns the shared region
+  together with the rest of the meeting:
+  - two planes, or one quadric twice: `analytic::overlap` in closed form;
+  - one side with an implicit form (any analytic kind against a NURBS patch): the field path's
+    certified coincident pieces (`general::field`);
+  - two NURBS patches: their shared regions (`general::region`, PF694), Sampled
+    (`Owed::CoincidentPatches`).
+  `scx_boolean::faceface` reads all three as `Coincidence`. The pin's boolean calls the yes/no
+  before intersecting a face pair, then intersects with the flag; scx gets both answers from one
+  call. `whole_surface_coincidence` keeps its row (PT64b, `Surface::covers`).
+- **Curve with surface.** `simple_coincidence_checker*` and `curve_coincidence_found` drop
+  the curve's middle and then `degree + 5` stations each way, and test the tangent to one
+  degree. `coincident_range` and `join_across_coincidence` turn a line's point solutions into a
+  range. scx's `intersect_curve` returns a run on the surface as one `CurveSurfaceHit::Overlap`:
+  - certified on analytic surfaces (`curve_on_surface` proves a plane's in closed form);
+  - Sampled on NURBS patches (`intersect_curve_ranged`, coincident_drop's row,
+    `Owed::CoincidentRange`);
+  - on a procedural face, read through its certified net with the reach widened by the net's
+    bound (`read_as`, BO32).
+- **Not needed.** `cone::p1::total_coincidence_checker`. Its only non-test caller,
+  `append_boundary_intersections` (already replaced), drops a curve from the pin's second cone
+  pass that repeats one from the first. scx's closed-form sections give each curve once.
+- **Tests** (`general/tests/saddles.rs`), the pin's #19957 pair, both orders:
+  `saddles_that_cross_meet_along_the_axes_only` (the pin's
+  `saddles_that_cross_at_a_point_are_not_coincident`) and
+  `a_saddle_reparameterised_shares_its_whole_square` (the pin's
+  `a_saddle_is_coincident_with_itself_reparameterised`). The pin's `same_surface_is_coincident`,
+  `disjoint_boxes_are_not_coincident` and `coincidence_of_planes` are covered by
+  `general/tests/region.rs` and `analytic::overlap`'s tests.
+- sampled: none new (the NURBS cases keep their existing Owed tags: CoincidentPatches,
+  CoincidentRange).
+- solidcore bugs: none.
