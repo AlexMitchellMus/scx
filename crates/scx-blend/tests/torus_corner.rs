@@ -38,6 +38,22 @@ use scx_surface::blend::Section;
 /// closed form, #20314).
 const R_STAR: f64 = 0.095_828_866_164_137_94;
 
+/// The pin's volumes (`brep_volume` at 1e-12, its body checked valid; the probe in docs/88
+/// "blend-setback5 slice 2 as built") of the x|torus and y|torus pair at the low corner, by
+/// radius. The high corner's agree to 2e-12.
+const PIN_PAIR_0858: f64 = 0.814_427_387_076_168;
+const PIN_PAIR_09: f64 = 0.814_409_209_476_056;
+const PIN_PAIR_095: f64 = 0.814_385_801_784_649;
+
+/// The pin's volumes of one round alone (x|torus or y|torus, at either corner: they agree to
+/// 4e-14), by radius.
+const PIN_ONE_09: f64 = 0.814_490_775_511_393;
+const PIN_ONE_095: f64 = 0.814_477_818_149_001;
+const PIN_ONE_0959: f64 = 0.814_475_360_805_918;
+
+/// How near the pin's volume scx's must be.
+const PIN_AGREES: f64 = 2e-8;
+
 /// The low and the high corner.
 const LOW: Point3 = Point3::new(1.0, 1.0, 0.0659);
 const HIGH: Point3 = Point3::new(1.0, 1.0, 0.934);
@@ -218,17 +234,41 @@ fn builds(body: &Brep, near: Point3, which: &[Which], r: f64) -> f64 {
 fn the_rounds_below_the_bound_build() {
     use Which::{XTorus, YTorus};
     let body = box_in_torus();
-    for r in [0.0858, 0.09, 0.095] {
+    for (r, pin) in [
+        (0.0858, PIN_PAIR_0858),
+        (0.09, PIN_PAIR_09),
+        (0.095, PIN_PAIR_095),
+    ] {
         let low = builds(&body, LOW, &[XTorus, YTorus], r);
         let high = builds(&body, HIGH, &[XTorus, YTorus], r);
         assert!((low - high).abs() < 1e-9, "pair r {r}: {low} {high}");
+        eprintln!(
+            "SB5VOL pair r {r}: scx {low:.15} pin {pin:.15} d {:e}",
+            low - pin
+        );
+        assert!(
+            (low - pin).abs() < PIN_AGREES,
+            "pair r {r}: {low}, pin {pin}"
+        );
     }
-    for r in [0.09, 0.095, 0.0959] {
+    for (r, pin) in [
+        (0.09, PIN_ONE_09),
+        (0.095, PIN_ONE_095),
+        (0.0959, PIN_ONE_0959),
+    ] {
         let x = builds(&body, LOW, &[XTorus], r);
         for (near, which) in [(LOW, YTorus), (HIGH, XTorus), (HIGH, YTorus)] {
             let v = builds(&body, near, &[which], r);
             assert!((x - v).abs() < 1e-9, "{which:?} at {near:?} r {r}: {x} {v}");
         }
+        eprintln!(
+            "SB5VOL one r {r}: scx {x:.15} pin {pin:.15} d {:e}",
+            x - pin
+        );
+        assert!(
+            (x - pin).abs() < PIN_AGREES,
+            "one round r {r}: {x}, pin {pin}"
+        );
     }
 }
 

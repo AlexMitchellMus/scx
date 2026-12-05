@@ -2145,6 +2145,7 @@ fn run<R: Reach>(
             at.offsets,
             lims.is_none().then_some(past),
             e,
+            tol,
             budget,
             stop,
         )
@@ -2804,13 +2805,11 @@ fn centre_on(
         let mut d = [0.0; 3];
         for (k, s) in supports.iter().enumerate() {
             budget.charge(1).ok()?;
+            // each centre near the last: its feet by Newton from the last ones (row
+            // `PF1162`: the global search on a spline support, at every step of the march,
+            // took most of the cone and plane chamfer round's cost)
             let slot = uv.get_mut(k)?;
-            let foot = s
-                .surface()
-                .invert(x, Some(*slot), None, budget, stop)
-                .ok()?
-                .foot()
-                .at;
+            let foot = s.surface().foot_near(x, *slot, budget, stop).ok()?;
             *slot = foot;
             let mk = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
             let f = s.surface().point(foot);
@@ -2857,6 +2856,7 @@ fn centre_spine(
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
     e: EdgeId,
+    aim: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Centres, TraceError> {
@@ -2869,6 +2869,7 @@ fn centre_spine(
             uv_seed,
             offsets,
             past,
+            aim,
             budget,
             stop,
         )
@@ -2931,20 +2932,7 @@ fn centre_spine(
     let (Some(d_lo), Some(d_hi)) = (ends.first(), ends.last()) else {
         return Err(refuse(ta));
     };
-    let fit = scx_nurbs::fit::interpolate(
-        &pts,
-        &ts,
-        3,
-        &scx_nurbs::fit::End::Tangent {
-            d1: d_lo.to_array(),
-        },
-        &scx_nurbs::fit::End::Tangent {
-            d1: d_hi.to_array(),
-        },
-    )
-    .map_err(|_| refuse(ta))?
-    .into_curve()
-    .map_err(|_| refuse(ta))?;
+    let fit = centre_fit(&pts, &ts, [*d_lo, *d_hi], aim, budget, stop).ok_or_else(|| refuse(ta))?;
     Ok(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),
         lims: [ta, tb],
@@ -2979,6 +2967,7 @@ fn open_centre_spine(
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
+    aim: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Centres> {
@@ -3162,23 +3151,64 @@ fn open_centre_spine(
         *last = tb;
     }
     let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
-    let fit = scx_nurbs::fit::interpolate(
-        &pts,
-        &ts,
+    let fit = centre_fit(&pts, &ts, [d_lo, d_hi], aim, budget, stop)?;
+    Some(Centres {
+        spine: Curve::Nurbs(Arc::new(fit)),
+        lims,
+    })
+}
+
+/// The spine through the marched centres `pts` at the edge's parameters `ts`, leaving and
+/// reaching them along `ends`: their cubic interpolant, refitted within `aim` (the trace's
+/// tolerance) of it with the fewest spans ([`scx_nurbs::fit::fit_within`], the pin's
+/// `refit_within`), its end points and directions the interpolant's. The interpolant has a
+/// knot at every centre ([`CENTRE_STEPS`] of them over the link, more past its ends), and a
+/// rail span never crosses a knot of its spine ([`Tracer::towards_spine_knot`]), so a run on
+/// it took a span per centre (row `PF1162`: the cone and plane chamfer round,
+/// 14755-round-between-cone-and-plane-chamfers, 660 spans and 10.5 G against the edge's own
+/// spine's 1.1 G); the refit's knots are only as many as the centre curve's shape asks.
+/// The spine is a guide (each station is solved in its normal plane; the rails are certified
+/// on the faces), so the refit within the trace's tolerance changes no rail's bound. Where the
+/// search stops short of the aim the interpolant itself is the spine.
+fn centre_fit(
+    pts: &[[f64; 3]],
+    ts: &[f64],
+    [d_lo, d_hi]: [Vec3; 2],
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<scx_nurbs::NurbsCurve<3>> {
+    use scx_nurbs::fit::{End, FitAim, fit_within, interpolate};
+    let dense = interpolate(
+        pts,
+        ts,
         3,
-        &scx_nurbs::fit::End::Tangent {
+        &End::Tangent {
             d1: d_lo.to_array(),
         },
-        &scx_nurbs::fit::End::Tangent {
+        &End::Tangent {
             d1: d_hi.to_array(),
         },
     )
     .ok()?
     .into_curve()
     .ok()?;
-    Some(Centres {
-        spine: Curve::Nurbs(Arc::new(fit)),
-        lims,
+    let fitted = fit_within(
+        &dense,
+        &FitAim {
+            within: aim,
+            degree: 3,
+            start: Some(d_lo.to_array()),
+            end: Some(d_hi.to_array()),
+        },
+        budget,
+        stop,
+    )
+    .ok()?;
+    Some(if matches!(fitted.ended, scx_nurbs::fit::Ended::Within) {
+        fitted.curve
+    } else {
+        dense
     })
 }
 
@@ -5228,6 +5258,47 @@ mod tests {
     /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the
     /// analytic kinds are ([`round_of`], the pin's `narrower_than_the_ball_by_definition`
     /// over a surface of revolution); a tilted circle or a slanted line is no such face.
+    /// Row `PF1162`: the spine through marched centres has only the knots the centre curve's
+    /// shape asks within the trace's tolerance, not one per centre (a rail span never crosses
+    /// a knot of its spine), keeps the centres' end points and end directions, and stays
+    /// within the tolerance of every centre. The centres: a helix's points, marched at the
+    /// centre march's step over its length and on by the same again past each end.
+    #[test]
+    fn a_centre_spine_has_the_knots_its_shape_asks_not_one_per_centre() {
+        let (r, pitch, turn) = (5.0, 3.0, 1.2);
+        let at = |t: f64| Point3::new(r * t.cos(), r * t.sin(), pitch * t);
+        let along = |t: f64| Vec3::new(-r * t.sin(), r * t.cos(), pitch);
+        // the march's step over the length, and as many again past each end
+        let n: u32 = 768;
+        let ts: Vec<f64> = (0..=n)
+            .map(|i| -turn + 3.0 * turn * f64::from(i) / f64::from(n))
+            .collect();
+        let pts: Vec<[f64; 3]> = ts.iter().map(|&t| at(t).to_array()).collect();
+        let (t0, t1) = (*ts.first().unwrap(), *ts.last().unwrap());
+        let tol = 1e-6;
+        let fit = centre_fit(
+            &pts,
+            &ts,
+            [along(t0), along(t1)],
+            tol,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let spans = fit.knots().windows(2).filter(|k| k[1] > k[0]).count();
+        assert!(spans * 8 < ts.len(), "{spans} spans for {n} centres");
+        let point = |t: f64, side| Point3::from(fit.point(t, side).unwrap());
+        for (t, p) in ts.iter().zip(&pts) {
+            let d = (point(*t, Approach::Above) - Point3::from(*p)).length();
+            assert!(d <= 2.0 * tol, "{t}: {d}");
+        }
+        assert!((point(t0, Approach::Above) - at(t0)).length() <= 1e-12);
+        assert!((point(t1, Approach::Below) - at(t1)).length() <= 1e-12);
+        let (_, [d]) = fit.jet::<1>(t1, Approach::Below).unwrap();
+        let d = Vec3::from(d);
+        assert!(d.cross(along(t1)).length() <= 1e-9 * d.length() * along(t1).length());
+    }
+
     #[test]
     fn a_revolution_is_read_as_its_sphere_torus_or_cylinder() {
         use scx_curve::{Circle, Line};
