@@ -8,7 +8,8 @@
 //! span, the pin's `read_pieces` with `each_span`: the two-span half of the pin's
 //! `a_short_piece_of_a_large_polynomial_spline_stays_free_form`. A rational quadratic span that
 //! is no circle reads as its ellipse arc (area-sweep-surf2 slice 1, the pin's `free_form`
-//! conic); a hyperbola's arc and a rational cubic stay unread.
+//! conic); a rational cubic stays unread. A hyperbola's arc, a parabola and a span past
+//! degree 3 read too (area-sweep-surf3 slice 2, `tests/conic_bezier.rs`).
 
 #![allow(
     missing_docs,
@@ -226,15 +227,6 @@ fn what_is_not_one_segment_is_not_read() {
         None,
     );
     assert_eq!(read(&c, whole(&c)), None);
-    // a rational quadratic that is no circle and no ellipse (a hyperbola's arc, middle weight
-    // past 1): the pin reads it as its conic, which scx's `Segment` does not carry
-    let h = nurbs(
-        2,
-        vec![0., 0., 0., 1., 1., 1.],
-        vec![[3., 0., 3.], [3., 1., 3.], [0., 1., 3.]],
-        Some(vec![1., 2.0, 1.]),
-    );
-    assert_eq!(read(&h, whole(&h)), None);
     // a rational cubic that is no circle
     let rc = nurbs(
         3,
@@ -412,20 +404,6 @@ fn several_spans_read_one_by_one() {
 /// ends meet round a loop, and a curve out of the plane.
 #[test]
 fn what_spans_do_not_read_is_not_read() {
-    // two rational quadratic spans, the second a hyperbola's arc (middle weight past 1)
-    let e = nurbs(
-        2,
-        vec![0., 0., 0., 1., 1., 2., 2., 2.],
-        vec![
-            [3., 0., 3.],
-            [3., 1., 3.],
-            [0., 1., 3.],
-            [-3., 1., 3.],
-            [-3., 0., 3.],
-        ],
-        Some(vec![1., FRAC_1_SQRT_2, 1., 2.0, 1.]),
-    );
-    assert_eq!(read_spans(&e, whole(&e)), None);
     let looped = nurbs(
         3,
         vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
