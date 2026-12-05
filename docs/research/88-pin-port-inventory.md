@@ -36608,3 +36608,26 @@ The cylinder holds the plane's side edge, the line x = 10, y = 0. The truth is t
 - The `finish_nx1_end` note is extended.
 
 **Tests.** One added: `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`, 6 bodies. None removed.
+## area-blend-roll4 slice 1 as built (12-05): rolled pocket rims run out at their end walls (PF1186)
+
+- Case: the pin's #18411 (`tangent_rollover.rs` `both_pocket_rims_roll_onto_their_floor_rounds_in_one_fillet`). The block `[1.5, 58] x [0, 10] x [0, 27.5]` less the pocket `[12.8, 41] x [6, 11] x [7.4, 19.2]`, floor edges rounded 3, so each wall keeps a 1 wide flat. A rim round of 2.5 rolls over the flat onto the floor round (row PF80) and ends at the pocket's end walls. The pin builds each rim alone and both together. On main scx refused `Corner { End(RunsOut) }`.
+- Cause: at a rim's end vertex the vertical edge lies between the end wall and the wall flat. The flat is the face the round rolled off, so it is no support, and three readers missed the end:
+  - `runout::shape` saw no plain run-out end (refusal 1);
+  - `plan::past_end_face` (row BL23) did not see the top rail's leave onto the block's `z = 0` face as lying past the end wall's plane, so it stayed an `Overflow::Leaves` (refusal 2);
+  - `overflow::At::strip` took only `End(OnEndFace)` ends for a traced roll's strip (refusal 3).
+- Built: one rule, `tangent_roll::support_of`. A face the round rolled off stands at the vertex for the support its side rolled onto. `runout::shape` and `past_end_face` both read supports through it. Both ends are then the plain BL35 run-out end cut by the end wall, and the BL23 retry runs the top rail out at the wall's plane. `At::strip` takes an `End(RunsOut)` end whose plain end face (`runout::plain_end_face`) is the face beyond the strip's side, as it takes `OnEndFace`. The insert's existing run-out cut builds the end, so no second continuation is written. PT15g's `extend_crowded` is for crowded vertices and is not reached.
+- Both rims together: the run-out plan was taken by `crease::meet` (row PF978: two rounds running out on one planar end face from either side). That gave a sound but wrong body: the trim's cylinders about `x = 43.5` (the unrolled round) and the wall plane continued, 15 faces. `crease::met_ends` now skips a chain whose edge rolled over: its round is on the face beyond, which the trim's round between the edge's own faces is not. The routed path then builds the pin's body.
+- The blend-roll3 WIP's `plan::cut_by_end_face` and its `runout::shape` far-leave arm were dropped, because BL23's existing test covers that leave once supports are read through `support_of`.
+- Result: each rim alone and both together build sound, with the input's face, edge and vertex counts (as the pin asserts). Each round is the exact radius-2.5 cylinder about `(41 + c, 7.5)` / `(12.8 - c, 7.5)`. Volumes: 14240.576792582115 (each alone) and 14229.112155069848 (both). The pin gives 14240.576792582115 / ...116 and 14229.11215506985. The test's Green's-theorem oracle agrees within 1e-6.
+- Cost (op instructions:u, best of 3, one pinned core; op = full - rim round skipped):
+
+  | case | main (refused) | branch | pin |
+  |---|---|---|---|
+  | rim 41 | 2.51 M | 7.32 M | 146.8 M |
+  | rim 12.8 | 2.54 M | 7.35 M | 152.7 M |
+  | both | 4.99 M | 13.77 M | 291.5 M |
+
+  case-cost (fillets, blend_replay, booleans), 2968b0104 vs a8fb17b09: total ratio 1.000, no case over threshold.
+- Tests: `pocket_rims::both_pocket_rims_roll_onto_their_floor_rounds_in_one_fillet` is un-ignored and now also checks edge and vertex counts, as the pin does. The other two #18411 tests were already ported and pass.
+- Ledger: no pin function moves. This is the pin's tangent roll-over end, which scx reads through its own run-out end.
+- sampled: none. retries: none new (BL23's existing run-out retry is reused). solidcore bugs: none.
