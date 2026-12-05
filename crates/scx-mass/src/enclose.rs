@@ -723,9 +723,47 @@ fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
         });
         if let (Some(&first), Some(&last)) = (knots.first(), knots.last()) {
             lines.retain(|&k| first < k && k < last);
+            // A closed net's other copies have the same inner knots, a whole period over
+            // (PF826): a box on one is cut there as on the net's own.
+            let d = s.domain();
+            let d = match dir {
+                Dir::U => d.u,
+                Dir::V => d.v,
+            };
+            if matches!(s, Surface::Nurbs(_))
+                && let ParamDomain::Periodic { period, base, .. } = d
+                && (hi - lo) / period < MAX_PATCHES as f64
+            {
+                let (m0, m1) = (
+                    ((lo - base) / period).floor(),
+                    ((hi - base) / period).floor(),
+                );
+                if m0.is_finite() && m1.is_finite() {
+                    let mut m = m0;
+                    while m <= m1 {
+                        if m != 0.0 {
+                            let at = m * period;
+                            lines.extend(
+                                knots.iter().map(|&k| k + at).filter(|&x| {
+                                    first + at < x && x < last + at && lo < x && x < hi
+                                }),
+                            );
+                        }
+                        m += 1.0;
+                    }
+                    lines.sort_by(f64::total_cmp);
+                    lines.dedup();
+                }
+            }
         }
     }
     lines
+}
+
+/// [`rough`] along `u`, for tests elsewhere in the crate.
+#[cfg(test)]
+pub(crate) fn rough_lines(s: &Surface, lo: f64, hi: f64) -> Vec<f64> {
+    rough(s, Dir::U, lo, hi)
 }
 
 /// Whether `s` may be discontinuous across a line in `x` (its ends included): a NURBS

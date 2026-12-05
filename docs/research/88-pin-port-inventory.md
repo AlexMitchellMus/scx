@@ -34279,6 +34279,15 @@ sampled: none new (`bend_side` is certified). solidcore bugs: none.
 **Not covered.** The surfaces are 4e-6 apart at the bulge, so a touch there is within the tolerance. The fitted step now refuses rather than move the touch onto the patch's side. Answering it on the side would be a rim-touch claim, which is left (test-gaps).
 
 sampled: FittedForm (137), no new site. solidcore bugs: none.
+## PF fixes 4 slice 5 as built (12-05): PF826, the mass enclosure on another copy of a closed net
+
+**Was.** The enclosure's patch series (`patch::eval`) read a closed net on the knot span holding the box's middle, and a span lookup past the net's ends lands on an end span: a box on the copy below the net's own, or a period above, was the end span's formula continued a period on, which is not the surface. The enclosure stayed sound through its strips between the faces' images and the 3D edges, but they were as wide as that formula's error: a spheroid's whole wall on the copy below took 60 s to `SignUndecided`. The break lines (`rough`) listed only the net's own inner knots.
+
+**Now.** Where a box's range lies on one other copy (to the rounding past the cut that `ParamDomain::up_to_cut` takes off), its `u` or `v` series is moved by whole periods onto the net's own knots and read there. The other copies' inner knots are break lines as the net's own are. A box across a cut, and a box on the net's own copy, are read as before, the same bits. The intersector's and the offset's reads across the cut (the rest of PF826) are in the ssi2 and offset areas and are not in this slice.
+
+**Tests.** `patch::tests::a_box_on_another_copy_of_a_closed_net_is_read_on_its_own` (scx-mass): a periodic cylinder net, a box a period below, a period above and two below; each series holds the surface's wrapped point at five samples and is no wider than twice the same box on the net's own copy; the copy below lists its knots at -0.75, -0.5, -0.25. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## PF fixes 4 slice 3 as built (12-05): PF827, edits that keep a net's parameters keep its period
 
