@@ -1985,16 +1985,29 @@ fn plan_body(
                     // face cutting it first, runs out there (row BL35's end) on the retry;
                     // row PF1160: one past a tangent seam's continuation at once, as no roll
                     // or crease reaches past a face that only touches its support
-                    ls.retain(|l| {
+                    let mut pasts = Vec::with_capacity(ls.len());
+                    for l in &ls {
                         let v = ev.get(l.end()).copied();
-                        let past = if l.smooth() {
-                            None
-                        } else {
-                            v.filter(|&v| !face_holds(body, l.onto(), v)).and_then(|v| {
-                                past_end_face(body, &rolled_over, run, l, v, tolerance.mm())
-                            })
-                        };
-                        let Some(past) = past else {
+                        pasts.push(
+                            match v.filter(|&v| !l.smooth() && !face_holds(body, l.onto(), v)) {
+                                Some(v) => past_end_face(
+                                    body,
+                                    &rolled_over,
+                                    run,
+                                    l,
+                                    v,
+                                    tolerance.mm(),
+                                    budget,
+                                    stop,
+                                )?,
+                                None => None,
+                            },
+                        );
+                    }
+                    // `retain` visits each leave once, in order: `pasts` lines up with `ls`
+                    let mut pasts = pasts.into_iter();
+                    ls.retain(|l| {
+                        let Some(past) = pasts.next().flatten() else {
                             return true;
                         };
                         if past == Past::Plane {
@@ -3095,6 +3108,12 @@ fn cut_at_seam(
 /// crosses the plane first. Closed form; no solve. Else, row `PF1160`, where it lies past
 /// the continuation of a tangent seam between its support and `F` ([`past_tangent_seam`]).
 /// `None` where neither.
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] or [`PlanError::Stopped`] where the seam's test runs out
+/// ([`past_tangent_seam`]).
+#[allow(clippy::too_many_arguments)]
 fn past_end_face(
     body: &Brep,
     rolled: &[crate::tangent_roll::RolledOver],
@@ -3102,10 +3121,14 @@ fn past_end_face(
     l: &Leave,
     v: VertexId,
     tol: f64,
-) -> Option<Past> {
-    let edge = body.edge(run.edge())?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Past>, PlanError> {
+    let Some(edge) = body.edge(run.edge()) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
+        return Ok(None);
     };
     // past the vertex along the spine
     let [lo, hi] = l.t();
@@ -3114,9 +3137,11 @@ fn past_end_face(
         _ => lo > interval.max(),
     };
     if !past {
-        return None;
+        return Ok(None);
     }
-    let vertex = body.vertex(v)?;
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
     let others: Vec<EdgeId> = vertex
         .edges()
         .map(scx_brep::Edge::id)
@@ -3137,13 +3162,13 @@ fn past_end_face(
         }
     };
     let [a, b] = others.as_slice() else {
-        return None;
+        return Ok(None);
     };
     let (Some((sa, f)), Some((sb, g))) = (off(*a), off(*b)) else {
-        return None;
+        return Ok(None);
     };
     if f != g || sa == sb {
-        return None;
+        return Ok(None);
     }
     let plane_first = match body.face(f).map(scx_brep::Face::surface) {
         Some(Surface::Plane(plane)) => {
@@ -3157,11 +3182,13 @@ fn past_end_face(
         _ => false,
     };
     if plane_first {
-        Some(Past::Plane)
-    } else {
-        past_tangent_seam(body, run, l, (v, interval.mid()), [(sa, *a), (sb, *b)], tol)
-            .then_some(Past::Seam)
+        return Ok(Some(Past::Plane));
     }
+    let sides = [(sa, *a), (sb, *b)];
+    Ok(
+        past_tangent_seam(body, run, l, (v, interval.mid()), sides, tol, budget, stop)?
+            .then_some(Past::Seam),
+    )
 }
 
 /// How a leave lies past its end face ([`past_end_face`]).
@@ -3198,9 +3225,6 @@ fn closes_to_a_cusp(body: &Brep, x: scx_brep::Edge<'_>, face: FaceId) -> bool {
     })
 }
 
-/// The most work [`past_tangent_seam`] takes to prove a seam's continuation on its support.
-const SEAM_WORK: u64 = 4096;
-
 /// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's
 /// `run_tangent_seam_on_in_its_surface`): whether leave `l` lies past the continuation of its
 /// support's side edge at `v`, so its end face cuts the rail there first. That side edge `x`
@@ -3215,6 +3239,14 @@ const SEAM_WORK: u64 = 4096;
 /// a revolved end cap and a ring's round band, the cap closing to a cusp against a flat side
 /// running tangent into the band: the band's rail crosses the seam's circle continued at the
 /// cusp and would run on over the band to its rim.
+///
+/// `false` only on a decided answer (row `PF1266`): a test that runs out of `budget` or is
+/// stopped is that, not a "no".
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] or [`PlanError::Stopped`] where a test runs out or is stopped.
+#[allow(clippy::too_many_arguments)]
 fn past_tangent_seam(
     body: &Brep,
     run: &Run,
@@ -3222,36 +3254,48 @@ fn past_tangent_seam(
     (v, mid): (VertexId, f64),
     sides: [(FaceId, EdgeId); 2],
     tol: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     let j = l.rail();
     let (Some(&s), Some(support)) = (run.faces().get(j), run.blend().supports().get(j)) else {
-        return false;
+        return Ok(false);
     };
     let Some(&(_, x)) = sides.iter().find(|(t, _)| *t == s) else {
-        return false;
+        return Ok(false);
     };
-    let (mut budget, stop) = (Budget::new(SEAM_WORK), Stop::new());
-    if !crate::corner::tangent_at(body, x, v, &mut budget, &stop).unwrap_or(false) {
-        return false;
+    let tangent = match crate::corner::tangent_at(body, x, v, budget, stop) {
+        Ok(t) => t,
+        Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+        Err(_) => return Err(PlanError::Stopped),
+    };
+    if !tangent {
+        return Ok(false);
     }
     let Some(edge) = body.edge(x) else {
-        return false;
+        return Ok(false);
     };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return false;
+        return Ok(false);
     };
     let periodic = match curve {
         Curve::Line(_) => false,
         Curve::Circle(_) | Curve::Ellipse(_) => true,
-        _ => return false,
+        _ => return Ok(false),
     };
     let near = if edge.start().id() == v {
         interval.min()
     } else {
         interval.max()
     };
-    let Ok(found) = curve.invert_within(l.point(), None, &mut budget, &stop) else {
-        return false;
+    let curve_out = |e: scx_curve::CurveError| match e {
+        scx_curve::CurveError::Exhausted(x) => Some(PlanError::Exhausted(x)),
+        scx_curve::CurveError::Stopped => Some(PlanError::Stopped),
+        _ => None,
+    };
+    let found = match curve.invert_within(l.point(), None, budget, stop) {
+        Ok(found) => found,
+        Err(e) => return curve_out(e).map_or(Ok(false), Err),
     };
     let mut to = found.foot().at;
     if periodic {
@@ -3260,44 +3304,62 @@ fn past_tangent_seam(
     }
     // the foot past the vertex end, off the edge itself
     if interval.contains_value(to, 0.0) {
-        return false;
+        return Ok(false);
     }
     let surface = support.surface();
     let approx = body.resolution().approx();
     let Some(over) = scx_num::extent1d::Extent1d::new(near.min(to), near.max(to)) else {
-        return false;
+        return Ok(false);
     };
-    let on = scx_surface::curve_surface_gap(
+    let gap = scx_surface::curve_surface_gap(
         curve,
         &over,
         surface,
         scx_surface::Aim::Against(approx.mm()),
-        &mut budget,
-        &stop,
-    )
-    .is_ok_and(|g| g.upper() <= approx.mm());
-    if !on {
-        return false;
-    }
-    let mut side = |p: Point3| -> Option<f64> {
-        let uv = surface
-            .invert(p, None, None, &mut budget, &stop)
-            .ok()?
-            .into_foot()
-            .at;
-        let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
-        let at = curve
-            .invert_within(p, None, &mut budget, &stop)
-            .ok()?
-            .foot()
-            .at;
-        let tau = Vec3::from(curve.tangent_dir(at, Approach::Above)?);
-        Some((p - curve.point(at)).dot(n.cross(tau)))
+        budget,
+        stop,
+    );
+    let on = match gap {
+        Ok(g) => g.upper() <= approx.mm(),
+        Err(scx_surface::GapError::Undecided {
+            why: scx_surface::Short::Exhausted(x),
+            ..
+        }) => return Err(PlanError::Exhausted(x)),
+        Err(scx_surface::GapError::Undecided {
+            why: scx_surface::Short::Stopped,
+            ..
+        }) => return Err(PlanError::Stopped),
+        Err(_) => false,
     };
-    let mid = side(surface.point(support.rail().point(mid)));
-    let out = side(l.point());
-    matches!((mid, out), (Some(m), Some(o))
-        if m.abs() > tol && o.abs() > l.bound() + tol && (m > 0.0) != (o > 0.0))
+    if !on {
+        return Ok(false);
+    }
+    // the side of the seam's curve on the support a point lies on: `None` where a foot is
+    // decided missing
+    let mut side = |p: Point3| -> Result<Option<f64>, PlanError> {
+        let uv = match surface.invert(p, None, None, budget, stop) {
+            Ok(i) => i.into_foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
+            return Ok(None);
+        };
+        let at = match curve.invert_within(p, None, budget, stop) {
+            Ok(i) => i.foot().at,
+            Err(e) => return curve_out(e).map_or(Ok(None), Err),
+        };
+        let Some(tau) = curve.tangent_dir(at, Approach::Above) else {
+            return Ok(None);
+        };
+        let (n, tau) = (Vec3::from(n), Vec3::from(tau));
+        Ok(Some((p - curve.point(at)).dot(n.cross(tau))))
+    };
+    let mid = side(surface.point(support.rail().point(mid)))?;
+    let out = side(l.point())?;
+    Ok(matches!((mid, out), (Some(m), Some(o))
+        if m.abs() > tol && o.abs() > l.bound() + tol && (m > 0.0) != (o > 0.0)))
 }
 
 /// The pin's second test of `leaves_past_an_end` (`beyond_end_section`,
