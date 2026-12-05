@@ -198,7 +198,7 @@ const NEWTON_STEPS: usize = 8;
 const ROUNDING: f64 = 1e-6;
 
 /// A box grown by `r` on every side, rounded outward.
-fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
+pub(super) fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
     let dn = |x: f64| (Ivl::from(x) - Ivl::from(r)).lo;
     let upp = |x: f64| (Ivl::from(x) + Ivl::from(r)).hi;
     Extent3d::from_bounds(
@@ -2634,44 +2634,11 @@ fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
 /// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
 /// (taken at most the coincidence).
 ///
-/// Where the trace refuses [`SsiError::Unresolved`] and the net side lies on the field
-/// side's surface over its whole extent, the region they share ([`coincide`], row PF686).
+/// A net side whose control hull lies within the coincidence of the field side's form, and
+/// whose uv the field side's is not affine in, is decided up front ([`coincide::routed`]):
+/// where it is proved to lie on the field side's surface over its whole extent and shares a
+/// region with width, that region ([`coincide::region`], row PF686); else the trace.
 pub(crate) fn trace(
-    found: &Candidates<'_>,
-    surfaces: [&Surface; 2],
-    extents: [&Extent2d; 2],
-    floor: f64,
-    bar: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Traced>, SsiError> {
-    let refusal = match traced(found, surfaces, extents, floor, bar, budget, stop) {
-        Err(e @ SsiError::Unresolved { .. }) => e,
-        other => return other,
-    };
-    let Some((f, form)) = field_side(surfaces, extents) else {
-        return Err(refusal);
-    };
-    let nside = 1 - f;
-    let ([sa, sb], [ea, eb]) = (surfaces, extents);
-    let (ns, fs, ne, fe) = if nside == 0 {
-        (sa, sb, ea, eb)
-    } else {
-        (sb, sa, eb, ea)
-    };
-    let tol = found.tolerance();
-    let Some(at) = coincide::region([ns, fs], [ne, fe], &form, tol, budget, stop)? else {
-        return Err(refusal);
-    };
-    let region = SharedRegion::InBothFaces(at);
-    Ok(Some(Traced {
-        coincident: vec![if nside == 0 { region } else { region.turned() }],
-        ..Traced::default()
-    }))
-}
-
-/// [`trace`] without the patch on the field side's surface.
-fn traced(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
@@ -2683,6 +2650,47 @@ fn traced(
     let Some((f, form)) = field_side(surfaces, extents) else {
         return Ok(None);
     };
+    let nside = 1 - f;
+    let ([sa, sb], [ea, eb]) = (surfaces, extents);
+    let (ns, fs, ne, fe) = if nside == 0 {
+        (sa, sb, ea, eb)
+    } else {
+        (sb, sa, eb, ea)
+    };
+    let tol = found.tolerance();
+    if coincide::routed([ns, fs], ne, &form, tol, budget, stop)?
+        && let Some(at) = coincide::region([ns, fs], [ne, fe], &form, tol, budget, stop)?
+    {
+        let region = SharedRegion::InBothFaces(at);
+        return Ok(Some(Traced {
+            coincident: vec![if nside == 0 { region } else { region.turned() }],
+            ..Traced::default()
+        }));
+    }
+    traced(
+        found,
+        surfaces,
+        extents,
+        floor,
+        bar,
+        (f, form),
+        budget,
+        stop,
+    )
+    .map(Some)
+}
+
+/// [`trace`] by the field path, `side` the field side and its form.
+fn traced(
+    found: &Candidates<'_>,
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    floor: f64,
+    bar: f64,
+    (f, form): (usize, Implicit),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
     let nside = 1 - f;
     let ([sa, sb], [ea, eb]) = (surfaces, extents);
     let (ns, fs, ne, fe) = if nside == 0 {
@@ -3014,5 +3022,5 @@ fn traced(
             if nside == 0 { o } else { o.turned() }
         })
         .collect();
-    Ok(Some(traced))
+    Ok(traced)
 }

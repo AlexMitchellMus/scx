@@ -27,11 +27,12 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use super::field::{bounds, slack, within};
+use super::field::{bounds, grow, slack, within};
 use super::implicit::Implicit;
 use super::net::Net;
 use super::pieces::breaks;
@@ -170,6 +171,102 @@ fn nearest_side(e: &Extent2d, q: Point2) -> usize {
         }
     }
     k
+}
+
+/// Whether the field path sends the patch on `ns` over `ne` to [`region`], decided up front
+/// from the geometry, before any trace: the hull of the patch's control points, in the
+/// form's local coordinates, lies within the coincidence band of `form` (one interval value,
+/// against the least gradient over that hull times the coincidence), and the field side's
+/// uv is not affine in the patch's (checked as the field path's `overlap` checks a piece: the
+/// corners, the sides' middles and the centre, to half the coincidence), where the field
+/// path's polygon takes the patch whole. A route only: [`region`] proves what it answers.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`]: one unit per foot.
+pub(super) fn routed(
+    [ns, fs]: [&Surface; 2],
+    ne: &Extent2d,
+    form: &Implicit,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    Ok(hull_within(ns, ne, form, tol) && !affine([ns, fs], ne, tol, budget, stop)?)
+}
+
+/// Whether the control hull of `ns` over `ne` lies within the coincidence band of `form`.
+fn hull_within(ns: &Surface, ne: &Extent2d, form: &Implicit, tol: f64) -> bool {
+    let (Ok(n), Some(bbox)) = (ns.to_nurbs(ne), ns.box_over(*ne)) else {
+        return false;
+    };
+    let Some(hull) = n
+        .points()
+        .points()
+        .iter()
+        .map(|p| form.local_point(*p))
+        .reduce(|[a1, a2, a3], [b1, b2, b3]| [a1.hull(b1), a2.hull(b2), a3.hull(b3)])
+    else {
+        return false;
+    };
+    let Some(wide) = grow(&bbox, 4.0 * tol) else {
+        return false;
+    };
+    let Some((_, m)) = form.gradient(&wide, Some(hull)) else {
+        return false;
+    };
+    let shift = form.shift(form.reach(&wide));
+    let band = (Ivl::from(m) * (Ivl::from(tol) - Ivl::from(shift))).lo;
+    band > 0.0 && form.local_value(hull).mag() < band
+}
+
+/// Whether the field side's uv is affine in the patch's over `ne`, to half of `tol`.
+fn affine(
+    [ns, fs]: [&Surface; 2],
+    ne: &Extent2d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let (lo, hi) = (ne.min(), ne.max());
+    let mut foot = |p: Point2| -> Result<Option<Point2>, SsiError> {
+        budget.charge(1)?;
+        stop.check()?;
+        Ok(fs
+            .invert(ns.point(p), None, None, budget, stop)
+            .ok()
+            .map(|f| f.into_foot().at))
+    };
+    let (Some(q0), Some(q1), Some(q3)) = (
+        foot(lo)?,
+        foot(Point2::new(hi.x, lo.y))?,
+        foot(Point2::new(lo.x, hi.y))?,
+    ) else {
+        return Ok(false);
+    };
+    let d = fs.domain();
+    let near = |q: Point2| {
+        let fix = |x: f64, n: f64, p: Option<f64>| p.map_or(x, |p| x - p * ((x - n) / p).round());
+        Point2::new(fix(q.x, q0.x, d.u.period()), fix(q.y, q0.y, d.v.period()))
+    };
+    let (q1, q3) = (near(q1), near(q3));
+    let (e1, e3) = (q1 - q0, q3 - q0);
+    Ok([
+        (1.0, 1.0),
+        (0.5, 0.0),
+        (1.0, 0.5),
+        (0.5, 1.0),
+        (0.0, 0.5),
+        (0.5, 0.5),
+    ]
+    .iter()
+    .all(|&(s, t)| {
+        let p = ns.point(Point2::new(
+            lo.x + (hi.x - lo.x) * s,
+            lo.y + (hi.y - lo.y) * t,
+        ));
+        (fs.point(q0 + e1 * s + e3 * t) - p).length() <= 0.5 * tol
+    }))
 }
 
 /// Whether every Bézier cell of `ns` over `ne` is proved within the coincidence of `form`.
