@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A point where a side meets the other patch: the start of a curve, or only a touch (row
-//! PF693). Sheets `z = p(x, y)` of degree 2 over a floor, asked at the origin, where each
+//! A point where a side meets the other patch: the start of a curve, only a touch (row
+//! PF693), or a seam's closest approach beside a curve (row PF90). Sheets `z = p(x, y)` of degree 2 over a floor, asked at the origin, where each
 //! sheet's side `x = 0` is, in both orders, in place and turned.
 
 use scx_num::budget::{Budget, Stop};
@@ -10,7 +10,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::Contact;
 
 use super::super::loops::Side;
-use super::super::rim_point::only_touches;
+use super::super::rim_point::{Class, classify};
 use super::super::rims::RimPoint;
 use super::mm;
 use super::rims::{Patch, TOL, floor, frames, line, patch};
@@ -20,8 +20,9 @@ fn powers([a, b]: [f64; 2], i: usize) -> (f64, f64) {
     (line([a, b], i), [a * a, a * b, b * b][i])
 }
 
-/// Whether `sheet` over a floor of height 0 only touches it at the origin, its parameters `at`.
-fn touches(make: impl Fn(&Frame) -> Patch, at: [f64; 2]) -> bool {
+/// What `sheet` over a floor of height 0 does at the origin, its parameters `at`: the same in
+/// every frame and order.
+fn class(make: impl Fn(&Frame) -> Patch, at: [f64; 2]) -> Class {
     let mut found = Vec::new();
     for f in frames() {
         let (s, fl) = (make(&f), floor(&f, [-5.0, 5.0], [-5.0, 5.0], 0.0));
@@ -42,7 +43,7 @@ fn touches(make: impl Fn(&Frame) -> Patch, at: [f64; 2]) -> bool {
                 contact: Contact::Tangent,
             };
             let ([a, b], mut budget) = (pair, Budget::unlimited());
-            let got = only_touches(
+            let got = classify(
                 [&a.0, &b.0],
                 [&a.1, &b.1],
                 &p,
@@ -55,6 +56,11 @@ fn touches(make: impl Fn(&Frame) -> Patch, at: [f64; 2]) -> bool {
     }
     assert!(found.iter().all(|&x| x == found[0]), "{found:?}");
     found[0]
+}
+
+/// Whether `sheet` over a floor of height 0 only touches it at the origin, its parameters `at`.
+fn touches(make: impl Fn(&Frame) -> Patch, at: [f64; 2]) -> bool {
+    class(make, at) == Class::Touch
 }
 
 #[test]
@@ -94,17 +100,28 @@ fn a_touch_is_told_from_the_start_of_a_curve() {
     }
 }
 
-/// The first sheet above folded over, so its two sides are one seam: never read as a touch.
+/// The folded sheet `z = slope x + y^2 + lift`, its seam the side `x = 0` at the height `lift`
+/// (the pin's `beside_seam`, row PF90). Falling away from the seam it crosses the floor at
+/// `x = (lift + y^2) / -slope`, beside the seam and not on it: the seam passes the floor there
+/// without meeting it, so its closest approach is neither a touch nor a start, though within
+/// the tolerance. On the floor (no lift) the curve runs through the seam: a start. Rising away
+/// from the floor the sheet only touches it, lifted or not: a seam is walked as any side is.
 #[test]
-fn a_seam_is_a_start() {
-    let folded = |f: &Frame| {
-        patch(f, [0.0, 1.0], [-1.0, 1.0], |i, j| {
-            let x = [0.0, 0.5, 0.0][i];
-            let (y, yy) = powers([-1.0, 1.0], j);
-            [x, y, 2.0 * x + yy]
-        })
+fn a_seam_that_passes_the_floor_beside_a_curve_is_neither_a_touch_nor_a_start() {
+    let folded = |slope: f64, lift: f64| {
+        move |f: &Frame| {
+            patch(f, [0.0, 1.0], [-1.0, 1.0], |i, j| {
+                let x = [0.0, 0.5, 0.0][i];
+                let (y, yy) = powers([-1.0, 1.0], j);
+                [x, y, slope * x + yy + lift]
+            })
+        }
     };
-    assert!(!touches(folded, [0.0, 0.0]));
+    let lift = 0.2 * TOL;
+    assert_eq!(class(folded(-2.0, lift), [0.0, 0.0]), Class::Beside);
+    assert_eq!(class(folded(-2.0, 0.0), [0.0, 0.0]), Class::Start);
+    assert_eq!(class(folded(2.0, lift), [0.0, 0.0]), Class::Touch);
+    assert_eq!(class(folded(2.0, 0.0), [0.0, 0.0]), Class::Touch);
 }
 
 /// Two flat patches of one plane that meet in a corner: only a touch while no direction leads
@@ -141,7 +158,7 @@ fn a_corner_alone_is_a_touch() {
                     on_both: true,
                     contact: Contact::Tangent,
                 };
-                let got = only_touches(
+                let got = classify(
                     [&a.0, &b.0],
                     [&a.1, &b.1],
                     &p,
@@ -149,7 +166,7 @@ fn a_corner_alone_is_a_touch() {
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 );
-                assert_eq!(got.ok(), Some(want), "{sides:?}");
+                assert_eq!(got.ok().map(|c| c == Class::Touch), Some(want), "{sides:?}");
             }
         }
     }
