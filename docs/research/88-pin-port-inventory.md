@@ -34356,6 +34356,27 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 
 Sampled: none. Solidcore bugs: none.
 
+## brepmake4 port slice 2 as built (12-05): edge_sweep_higher for a curve off every meridian plane
+
+`RotationalSweepGeometry::edge_sweep_higher` (`scx_make::sweep_selected::revolved`) now also turns a curve that no plane through the axis holds. The pin builds any such curve that misses the axis (`check_curve_sweep` only refuses an axis crossing inside the curve), including one whose surface folds over itself. scx builds the curve where `turns_once` proves the surface regular and meeting each parallel once:
+- the control points, less their part along the axis, lie more than the zone along one direction, so the curve (positive weights, inside their hull) is clear of the axis;
+- the height along the axis, `h = N / W`, is strictly monotone. `h'` has the sign of the spline `N' W - N W'` (`N'` alone for a polynomial curve), built exactly with `derivative_curve`, `times` and `difference`. All its B-spline coefficients lie on one side past a `gamma(16 p + 8)` rounding bound taken on the inputs' magnitudes.
+Then the meridian image `(distance, h)` is one-to-one and regular. The surface is the `Revolution` of the curve's NURBS form, as for an in-plane curve.
+Still `TurnedEdge`:
+- a curve whose height turns back;
+- a curve whose derivative jumps at a knot;
+- a curve in a plane square to the axis (`h` constant: the existing half-ellipse case).
+The row stays partial for these and the spindle torus.
+
+Tests (scx-make sweep_selected):
+- `a_curve_off_every_meridian_plane_turns_where_its_height_is_monotone`: a quarter ellipse turned 0.5 rad about a tilted axis. One face is added. The area matches a quadrature of `|(a x r) x r'|`, and the volume is unchanged.
+- `a_curve_off_every_meridian_plane_whose_height_turns_back_is_named`: refused `TurnedEdge`.
+None removed. Cost: only edges refused before take the new path. An in-plane curve does the same work as before. No corpus case calls `sweep_selected`, so no case-cost run. sampled: none. solidcore bugs: none.
+
+Measured for brepmake3 slice 2 (queue item 4, op-only callgrind instructions inside `sweep_solid`, the 6 motions of the tilted box):
+- line-edged box (`box_along_lines_in_a_tilted_frame`): 120.5M;
+- NURBS-edged box (`a_box_with_nurbs_line_edges_sweeps_as_the_box`): 161.9M, +34%.
+The sweep's own work outside the Boolean is the same, 11.3M against 11.1M: reading the NURBS edges as lines (`edge_segment`) costs nothing measurable. The whole +41.6M is in the union (`scx_boolean::nary::boolean_all`, 109.3M to 150.8M), which meets the body's own degree-1 NURBS edges, while the prisms' edges are lines.
 ## blend-pf2 slice 3 (12-05): PF1157 truth and the pin's r 1.5 refusal (WIP, no code yet)
 
 **Independent truth** for the partial roll-over: the L step cut by x < w0 + k z (k = (w1 - w0)/10), with the rim rounded at 1 and then the foot at r.
