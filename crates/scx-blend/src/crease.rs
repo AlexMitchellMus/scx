@@ -22,7 +22,15 @@
 //! run's supports, size and section), so [`MadeFace::blend`](crate::MadeFace::blend) stays the
 //! definition the face is.
 //!
-//! **Taken.** Every chain of the plan convex, every link a line edge between two planes, the
+//! **Concave (row `BL36d`, the pin's WR-631 finite wall).** Where every chain of an overflow
+//! is concave, the region lies in the air at the edge and the round adds it: the body is
+//! `B u W_1 u W_2 ...`, the same regions joined instead of taken away. The round is cut where
+//! it meets the body's other faces as before: what of `W` lies in the material already adds
+//! nothing, so the round runs on to the creases with the faces it meets. A concave chain is
+//! taken with end planes and mitres only; a run-on past an end face, an end gap, a cliff end,
+//! a turned round, a mix of bends, or [`meet`]'s entry stays refused ([`RollWhy::Concave`]).
+//!
+//! **Taken.** Every chain of the plan convex (or every one concave, above), every link a line edge between two planes, the
 //! ask a circular round or a chord. A NURBS edge proved a line and a NURBS face proved a
 //! plane (a loft's flat walls, row `BL16n`, module `flat`) count as the line and the plane;
 //! such faces are put on their planes before the Booleans, which do not meet a NURBS face
@@ -101,8 +109,8 @@
 //! A NURBS line or plane is read only under a proof: the convex hull of its control points,
 //! and [`scx_surface::recognize`]'s certificate within the approximation tolerance.
 //!
-//! **Refused by name** ([`RollWhy`]): a concave chain ([`RollWhy::Concave`], the region is
-//! added there, not taken), a chain with no trace ([`RollWhy::Chain`]), an edge neither a line
+//! **Refused by name** ([`RollWhy`]): a concave chain outside the concave case above
+//! ([`RollWhy::Concave`]), a chain with no trace ([`RollWhy::Chain`]), an edge neither a line
 //! nor a circle, a NURBS curve not proved a line among them ([`RollWhy::NotLine`]), a support
 //! not a plane or a NURBS face not proved one, or one whose vertices would move past the
 //! tolerance when put on its plane (for a circle: not coaxial, [`RollWhy::NotPlane`]), another section or size
@@ -386,6 +394,8 @@ struct Ready {
     cliffs_of: Vec<[Option<FaceId>; 2]>,
     flats: Flats,
     tol: f64,
+    /// Every chain concave: the regions are added to the body, not taken away (row `BL36d`).
+    fill: bool,
 }
 
 /// Rounds whose rails run out on one planar end face from either side (row `PF978`, pin
@@ -526,8 +536,16 @@ fn prepare(
     );
     let mut rounds = Vec::new();
     let mut flats = Flats::default();
+    // every chain concave (row `BL36d`): the regions are added. Only an overflow's own
+    // chains, every one concave, are taken so; a mix of bends is refused as before.
+    let fill = entry == Entry::Overflow
+        && plan
+            .chains()
+            .iter()
+            .all(|planned| planned.bend() == Bend::Concave);
+    let bend = if fill { Bend::Concave } else { Bend::Convex };
     for (chain, planned) in plan.chains().iter().enumerate() {
-        if planned.bend() != Bend::Convex {
+        if planned.bend() != bend {
             return Err(refuse(RollWhy::Concave));
         }
         // a chain with no trace is one off its face from the start (its blend made here)
@@ -557,6 +575,11 @@ fn prepare(
                 Ok(r) => r,
                 Err(why) => return Err(refuse(why)),
             };
+            // a concave turned round is not taken: its region's checks (`strayed`) read
+            // what a Boolean took away
+            if fill && r.turned.is_some() {
+                return Err(refuse(RollWhy::Concave));
+            }
             rounds.push(r);
         }
     }
@@ -635,6 +658,11 @@ fn prepare(
             // a corner of unequal walls on a rail leaving past its planar end face: the rail
             // runs out at the end face (row BL23), as the pin runs it out there before its
             // corner fills the gap, so the gap is not filled here (row PF985)
+            // a concave round is cut at end planes and mitres only: a run-on past the end
+            // face, a gap's part or a cliff are read for a region taken away
+            if fill && (cut.past.is_some() || cut.gap.is_some() || cut.cliff.is_some()) {
+                return Err(refuse(RollWhy::Concave));
+            }
             if beyond && let Some(g) = cut.gap {
                 return Err(refuse(RollWhy::NotMirror { vertex: g.vertex }));
             }
@@ -708,6 +736,7 @@ fn prepare(
         cliffs_of,
         flats,
         tol,
+        fill,
     })
 }
 
@@ -728,7 +757,13 @@ fn take(
         cliffs_of,
         flats,
         tol,
+        fill,
     } = ready;
+    let op = if fill {
+        BooleanOp::Union
+    } else {
+        BooleanOp::Subtract
+    };
     let refuse = |why| InsertError::Unrolled {
         overflow: Box::new(overflow),
         why,
@@ -765,7 +800,7 @@ fn take(
         cx.stop.check()?;
         let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
         let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
-        let done = match boolean(&at, w, BooleanOp::Subtract, cx) {
+        let done = match boolean(&at, w, op, cx) {
             Ok(done) => done,
             // a run-on the Boolean does not finish answers the refusal it had before
             Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
@@ -800,6 +835,12 @@ fn take(
             &done.changes,
         ) {
             return Err(refuse(RollWhy::Blocked { face }));
+        }
+        // a concave round's region adds only its round: a face left of the region alone, not
+        // its round (its side on a support past the face's edge, over a pocket or past a rim),
+        // is a lip standing where the body is not, which the pin refuses ("adds material")
+        if fill && lip(&done.changes, *round) {
+            return Err(refuse(RollWhy::Concave));
         }
         // what stood only on the part taken away is not left loose (row PF819)
         if solids(&done.body) > solids(&at) {
@@ -891,6 +932,19 @@ fn opened(
             None => vec![g],
         })
         .find(|f| !own.contains(f))
+}
+
+/// Whether the union that added a concave round's region (operand 1, its round `round`) made
+/// a face of the region's alone other than the round: a side of the region the body does not
+/// cover.
+fn lip(changes: &Changes, round: FaceId) -> bool {
+    changes.faces.created.iter().any(|(_, origins)| {
+        let mut theirs = origins.iter().map(|o| match o {
+            Origin::Operand(k, Entity::Face(f)) if k.raw() == 1 => Some(*f),
+            _ => None,
+        });
+        origins.iter().next().is_some() && theirs.all(|f| f.is_some_and(|f| f != round))
+    })
 }
 
 /// The body's separate solids.
