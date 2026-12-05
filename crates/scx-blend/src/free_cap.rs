@@ -44,13 +44,14 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_num::extent2d::Extent2d;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{OnSurface, Surface, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
 use crate::runout::{leaving, outward};
@@ -99,6 +100,14 @@ pub(crate) fn free_cap(
     if c.both_sides_same() {
         return Ok(None);
     }
+    // both side edges cliffs between two end faces, a curved one of which holds the other side
+    // edge: the pin closes the round on that face's surface (`finish_nx1_end`, its
+    // `face_holds_edge` pick), which is the cut by both end faces, not a free cap (row FC10-1)
+    if supports.iter().all(|&s| c.same_side(s) == Some(false))
+        && holding_end_face(body, c.others(), supports).is_some()
+    {
+        return Ok(None);
+    }
     match walls(body, plan, (v, e), c.others(), supports) {
         Some(Walls::Plane(on)) => {
             return corner::cap_by(body, plan, v, e, corner::Next::One, corner::CapOn::End(on))
@@ -132,6 +141,63 @@ pub(crate) fn on_end_plane(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> 
                 Some(Walls::Plane(_))
             )
         })
+}
+
+/// Of the two end faces at an end, one edge between them, a curved one whose surface holds the
+/// whole side edge on the other (the pin's `face_holds_edge`: its coincidence check of that edge
+/// on the face's surface continued past the face). `None` where both are planes or neither
+/// curved one holds it.
+///
+/// The check is [`curve_on_surface`] over the face's uv box grown to the feet of the edge's
+/// ends, so it reaches the surface past the face: an exact answer (proved, or every event
+/// isolated near), not a sampled one. A check that fails (its budget, or a defect in the
+/// isolation) answers no hold: the free cap's end, as before.
+fn holding_end_face(body: &Brep, others: &[EdgeId], supports: [FaceId; 2]) -> Option<FaceId> {
+    let (middle, ends) = corner::two_end_faces(body, others, supports)?;
+    let side_on = |g: FaceId| {
+        others.iter().copied().find(|&y| {
+            y != middle
+                && body
+                    .edge(y)
+                    .is_some_and(|y| y.fins().any(|fin| fin.face == g))
+        })
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let res = body.resolution();
+    [(ends[0], ends[1]), (ends[1], ends[0])]
+        .into_iter()
+        .find(|&(f, g)| {
+            let (Some(face), Some(side)) = (body.face(f), side_on(g).and_then(|y| body.edge(y)))
+            else {
+                return false;
+            };
+            let s = face.surface();
+            let EdgeShape::Curve { curve, interval } = side.shape() else {
+                return false;
+            };
+            if matches!(s, Surface::Plane(_)) {
+                return false;
+            }
+            let Some(uv_box) = face.uv_box() else {
+                return false;
+            };
+            let mut hull = Hull2d::EMPTY;
+            hull.add_extent(uv_box);
+            for p in [side.start().point(), side.end().point()] {
+                match s.invert(p, None, Some(&uv_box), &mut budget, &stop) {
+                    Ok(foot) => hull.add(foot.into_foot().at),
+                    Err(_) => return false,
+                }
+            }
+            let Some(over) = hull.finish() else {
+                return false;
+            };
+            matches!(
+                curve_on_surface(curve, interval, s, &over, res, &mut budget, &stop),
+                Ok(OnSurface::Proved(_) | OnSurface::Isolated(_))
+            )
+        })
+        .map(|(f, _)| f)
 }
 
 /// How a round ends at two plane end faces.
@@ -366,7 +432,7 @@ fn beside(s: &Surface, seg: [Point3; 2], g: scx_brep::Edge<'_>, tol: f64) -> boo
 fn is_line(g: scx_brep::Edge<'_>, tol: f64) -> bool {
     matches!(
         g.shape(),
-        scx_brep::EdgeShape::Curve { curve, interval }
+        EdgeShape::Curve { curve, interval }
             if crate::flat::line_of(curve, *interval, tol).is_some()
     )
 }
@@ -536,7 +602,7 @@ fn runs_on(body: &Brep, v: VertexId, next: EdgeId) -> bool {
     at.edges().filter(|o| o.id() != next).any(|o| {
         let line = matches!(
             o.shape(),
-            scx_brep::EdgeShape::Curve {
+            EdgeShape::Curve {
                 curve: scx_curve::Curve::Line(_),
                 ..
             }
@@ -742,7 +808,7 @@ fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
         let lines = f.loops().flat_map(scx_brep::Loop::uses).all(|us| {
             matches!(
                 us.edge().shape(),
-                scx_brep::EdgeShape::Curve {
+                EdgeShape::Curve {
                     curve: scx_curve::Curve::Line(_),
                     ..
                 }

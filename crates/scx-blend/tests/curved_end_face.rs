@@ -1,0 +1,223 @@
+// Written for solidcorex. Apache-2.0.
+//! A round that ends on a curved end face (row `FC10-1`; the pin's `finish_nx1_end`). A slab
+//! `0 <= y <= 6` whose right side is the arc of radius `sqrt 18` about `(c, 3)` from `(10, 0)` to
+//! `(10, 6)`: bulging out (`c = 7`) or in (`c = 13`). The front top edge `y = 0, z = 4` is rounded
+//! `r`, and the round ends on the arc's cylinder.
+//!
+//! - **Plain:** the slab alone, height 4: the end's other edges bend as the round's.
+//! - **Cliff:** a low block `0 <= x <= 15` of height 4 and, right of the arc, a tall part of
+//!   height 8: the round ends against the tall part's curved wall.
+//! - **Two end faces:** the tall part also stands out in front, its left side the plane `x = 10`
+//!   for `-2 <= y <= 0`. The round's end then has two end faces, the cylinder and that plane,
+//!   with the edge between them, and both side edges are cliffs. The cylinder holds the plane's
+//!   side edge (the line `x = 10, y = 0` lies on it), so the pin closes the round on the cylinder
+//!   (`face_holds_edge`), not on a free cap square to the edge: a free cap at `x = 10` left the
+//!   sliver between that plane and the bulging cylinder (rel. 5e-5 at `r = 1`).
+//!
+//! The truth: each section of the round, at height `y` above the front, takes off
+//! `h(y) = r - sqrt(r^2 - (r - y)^2)` from `x = 0` to the wall, so the volume taken off is
+//! `int_0^r x_wall(y) h(y) dy`, with `x_wall = c -+ sqrt(18 - (y - 3)^2)`. With
+//! `y = r (1 - cos phi)` the integrand is smooth on `[0, pi/2]`: composite Simpson. The pin
+//! builds all six bodies at each `r` to this truth within 1e-13.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use core::f64::consts::FRAC_PI_2;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn q(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+/// The arc from `(10, 0)` to `(10, 6)` about `(c, 3)`, bulging out for `c < 10`.
+fn wall(c: f64) -> Segment {
+    let sense = if c < 10.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Segment::arc(q(c, 3.0), q(10.0, 0.0), q(10.0, 6.0), sense)
+}
+
+fn prism(outline: Vec<Segment>, height: f64) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(height)), &doc)
+        .unwrap()
+        .body
+}
+
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Plain,
+    Cliff,
+    TwoEndFaces,
+}
+
+fn body(c: f64, end: End) -> Brep {
+    let slab = || {
+        let outline = vec![
+            Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
+            wall(c),
+            Segment::line(q(10.0, 6.0), q(0.0, 6.0)),
+            Segment::line(q(0.0, 6.0), q(0.0, 0.0)),
+        ];
+        prism(outline, 4.0)
+    };
+    let front = match end {
+        End::Plain => return slab(),
+        End::Cliff => 0.0,
+        End::TwoEndFaces => -2.0,
+    };
+    let low = prism(
+        vec![
+            Segment::line(q(0.0, 0.0), q(15.0, 0.0)),
+            Segment::line(q(15.0, 0.0), q(15.0, 6.0)),
+            Segment::line(q(15.0, 6.0), q(0.0, 6.0)),
+            Segment::line(q(0.0, 6.0), q(0.0, 0.0)),
+        ],
+        4.0,
+    );
+    let mut tall = vec![
+        wall(c),
+        Segment::line(q(10.0, 6.0), q(20.0, 6.0)),
+        Segment::line(q(20.0, 6.0), q(20.0, front)),
+        Segment::line(q(20.0, front), q(10.0, front)),
+    ];
+    if front < 0.0 {
+        tall.push(Segment::line(q(10.0, front), q(10.0, 0.0)));
+    }
+    let tall = prism(tall, 8.0);
+    with_cx(|cx| boolean(&low, &tall, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The front top edge, through `(5, 0, 4)`.
+fn front_top(b: &Brep) -> EdgeId {
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                (m.x - 5.0).abs() < 1e-9 && m.y.abs() < 1e-9 && (m.z - 4.0).abs() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .expect("the front top edge")
+        .id()
+}
+
+/// The volume the round `r` takes off, the wall about `(c, 3)`.
+fn taken_off(c: f64, r: f64) -> f64 {
+    let x_wall = |y: f64| {
+        let s = (18.0 - (y - 3.0) * (y - 3.0)).sqrt();
+        if c < 10.0 { c + s } else { c - s }
+    };
+    let f = |phi: f64| {
+        let y = r * (1.0 - fmath::cos(phi));
+        x_wall(y) * (r - r * fmath::sin(phi)) * r * fmath::sin(phi)
+    };
+    let n = 20_000;
+    let step = FRAC_PI_2 / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * f(f64::from(i) * step)
+        })
+        .sum();
+    sum * step / 3.0
+}
+
+/// The round `r` of `body(c, end)`, a solid, against the truth to `rel`.
+fn rounds_to_truth(c: f64, end: End, r: f64, rel: f64) {
+    let b = body(c, end);
+    let asks = [BlendAsk {
+        edges: vec![front_top(&b)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let out = with_cx(|cx| blend(&b, &asks, cx)).unwrap().done.body;
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+    assert_eq!(
+        report.class,
+        Class::Solid,
+        "{end:?} c {c} r {r}: {report:?}"
+    );
+    let want = vol(&b) - taken_off(c, r);
+    let got = vol(&out);
+    assert!(
+        (got - want).abs() <= rel * want,
+        "{end:?} c {c} r {r}: {got} vs {want}"
+    );
+}
+
+#[test]
+fn a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edge() {
+    for c in [7.0, 13.0] {
+        for r in [0.5, 1.0, 2.0] {
+            rounds_to_truth(c, End::TwoEndFaces, r, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn a_round_against_a_curved_cliff_ends_on_its_cylinder() {
+    for c in [7.0, 13.0] {
+        for r in [0.5, 1.0, 2.0] {
+            rounds_to_truth(c, End::Cliff, r, 1e-12);
+        }
+    }
+}
+
+/// scx's cut by the cylinder is a fitted rib here: it holds the truth to 1e-9 (5.7e-10 at
+/// `r = 2`), where the pin's is within 1e-13.
+#[test]
+fn a_round_ending_on_a_curved_side_ends_on_its_cylinder() {
+    for c in [7.0, 13.0] {
+        for r in [0.5, 1.0, 2.0] {
+            rounds_to_truth(c, End::Plain, r, 1e-9);
+        }
+    }
+}
