@@ -192,17 +192,16 @@ pub fn shell(
         let changes = joined.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, done.report));
     }
-    // A refusal where a flat open face is smooth to a wall that stays: the wall is bridged
-    // to the open plane (`bridge`).
-    let hollowed = |body: &Brep, cx: &mut Cx<'_>| match hollow(body, open, thickness, join, cx) {
-        Err(e)
-            if t < 0.0
-                && join == Join::Extend
-                && (e.kind() == ErrorKind::Unsupported || e.changes_topology()) =>
+    // A flat open face smooth to a wall that stays: the wall is bridged to the open plane
+    // (`bridge`), decided before anything is built, as the pin decides it.
+    let hollowed = |body: &Brep, cx: &mut Cx<'_>| {
+        if t < 0.0
+            && join == Join::Extend
+            && let Some(done) = crate::bridge::shell_bridged(body, open, thickness, cx)?
         {
-            crate::bridge::shell_bridged(body, open, thickness, cx)?.ok_or(e)
+            return Ok(done);
         }
-        done => done,
+        hollow(body, open, thickness, join, cx)
     };
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
         None => hollowed(body, cx),

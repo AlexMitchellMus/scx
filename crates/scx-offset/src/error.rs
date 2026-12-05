@@ -16,6 +16,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_surface::OffsetError as SurfaceOffsetError;
 
+use crate::sheets::OffsetSheetsError;
+
 /// What collapsed ([`OffsetSurfaceError::Collapses`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -373,6 +375,14 @@ pub enum ShellWhy {
     /// The body's faces bound more than one pair of shells (a body already hollow, or
     /// several solids).
     Shells,
+    /// A flat open face a kept face is smooth to is bridged to its plane (`bridge`), and
+    /// what the bridge builds on is not there: the shell with that face closed has not one
+    /// plane face under it at the wall's thickness, facing away from it, or that face as a
+    /// sheet does not keep its loops.
+    Opening {
+        /// The open face.
+        face: FaceId,
+    },
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
@@ -583,6 +593,10 @@ pub enum OffsetError {
     /// one hole: open faces that meet, an open face of several loops or with a pole) is
     /// refused. A context frame: the cause through [`std::error::Error::source`].
     Boolean(BooleanError),
+    /// The cavity's ceiling under a bridged open face (`bridge`), taken as a sheet to
+    /// thicken up to the open plane, is refused by [`crate::offset_sheets`]. A context frame:
+    /// the cause through [`std::error::Error::source`].
+    Ceiling(OffsetSheetsError),
     /// A face between two others that the move closes: its two sides, each where its surface
     /// meets the one across it, pass over each other, so the face would come out inside out
     /// (the pin's `FaceCloses`, #19904; [`crate::closes`]). The three surfaces are planes,
@@ -671,6 +685,7 @@ impl OffsetError {
             Self::Local(e) => e.kind(),
             Self::Round(e) | Self::Reblend(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::Ceiling(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -708,6 +723,7 @@ impl OffsetError {
             Self::TubeFolds { .. } => "offset_tube_folds",
             Self::TubeNotCertified { .. } => "offset_tube_not_certified",
             Self::Boolean(_) => "offset_boolean",
+            Self::Ceiling(_) => "offset_ceiling",
             Self::Stopped => "offset_stopped",
             Self::FaceCloses { .. } => "offset_face_closes",
             Self::PastSide { .. } => "offset_past_side",
@@ -749,6 +765,7 @@ impl fmt::Display for OffsetError {
             Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),
             Self::Reblend(_) => f.write_str("a blend could not be made again on the offset"),
             Self::Boolean(_) => f.write_str("the shell's Boolean with the offset was refused"),
+            Self::Ceiling(_) => f.write_str("the ceiling under a bridged open face was refused as a sheet"),
             Self::TubeFolds { largest, .. } => match largest {
                 Some(r) => write!(
                     f,
@@ -797,6 +814,7 @@ impl std::error::Error for OffsetError {
             Self::Local(e) => Some(e),
             Self::Round(e) | Self::Reblend(e) => Some(e),
             Self::Boolean(e) => Some(e),
+            Self::Ceiling(e) => Some(e),
             _ => None,
         }
     }
