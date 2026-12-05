@@ -32567,6 +32567,25 @@ The existing `cylinder_cliff` round tests are unchanged (0.18G). `wall_width` ru
 **Sampled.** No new site. **Solidcore bugs.** None. The pin's volumes match to 1e-12.
 
 
+## offset-gaps port slice 9 as built (2026-12-05): the pin's regularity test at a distance, where the fold check stops undecided (PF1103)
+
+**Scope.** #21215 (a tube joined to a flared ruled loft) shelled 6 in was refused `Net { face 15, Uncertified }`: the offset of the flare's round corner face fitted within its aim, but its fold check stopped at `MAX_FOLD_PIECES` undecided at (4.03, 0.695). The least radius of curvature there is 6.17 against the distance 6, clear, but the interval enclosures of `Phi` and `Psi` stay a hundred times wider than `Phi` on pieces 0.009 by 0.016 (the products widen them). The pin proves the same offset regular by `certify_regular(k, s, d, box)`: `Q = X'^4 - d X' H' + d^2 w^2 K'` in Bernstein form per patch, the root bounded by its tangent where `q1 >= 0`, quartered until proved.
+
+**Built.**
+- `scx-nurbs-surface` `fold/regular.rs`: `OffsetForms` (the pin's `RegularityForms::{new, certified, tangent_certified, middle, quarters}` at a distance, in the patch's own frame, every coefficient's rounding bounded) and `NurbsSurface::certify_offset_regular(d, over)`, the pin's subdivision over the box's Bezier patches (least middle first, `MAX_REGULARITY_PATCHES`). Not ported: the pole band's factored forms at a distance (a patch on a pole's band answers `NotCertified`, and the offset's own check reads the band from the factor) and the fold witness (the offset's check finds folds).
+- `scx-surface` `procedural/offset.rs` `fold`: where the enclosures would answer `Undecided`, a NURBS base whose piece middle has `Phi` and `Psi` above 0 is asked `certify_offset_regular` over the whole box; `Regular` answers `Clear`. `Q > 0` on the connected box leaves neither factor `1 - k d` a zero, so both keep the sign they have at that middle, where both are positive (the pin checks only the product).
+- Changed against the pin: the pin runs the Bernstein test first on every NURBS face; scx keeps its interval check (which also finds folds and poles) and asks the Bernstein test only where that check stops undecided, so built offsets pay nothing new.
+
+**Rows moved.** #21215 at 6 now passes the offset net and stops where it stops at 2, the crease's section (`Replace(Section { Unresolved })`, row PF1102, area ssi). The pin builds both; its volume check comes with PF1102. Ledger: `RegularityForms::{new, certified, tangent_certified, middle, quarters}` ported at `OffsetForms`; `certify_regular`'s note gains the distance form.
+
+**Tests.**
+- `scx-nurbs-surface` `fold::regular::tests::a_cylinder_offset_is_regular_short_of_its_axis` (new): a rational quarter cylinder of radius 5 is regular moved out by any distance and in by 4.9 or less, over the whole patch and a part; in by 5.1, 6 or 50 it is not certified; a plane is regular at any distance.
+- `scx-offset` `offset_tube_flare::a_tube_joined_to_a_flared_loft_offsets_its_corner_at_both_thicknesses` (new): #21215 at 2 and 6 builds or stops at the crease's section, not at a net (at 6 it stopped at the net before).
+- No tests removed.
+
+**Cost.** Nothing new where the fold check decides: the Bernstein test runs only where that check would answer `Undecided`, which refused the offset before. #21215 at 6 pays it once on the flare's corner face, after the interval check has spent its piece cap as before. A case still refused pays the test on top (at most `MAX_REGULARITY_PATCHES` patches). The tight-corner shells decide in the interval check and do not reach it. case-cost on the corpora: in the slice report.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## STEP assembly port slice 2 as built (12-05): hull-certified seam angles, once_start
 
 - **Angles about the axis from Bezier hulls** (new `scx_step::assemble::seam::about`, ported from the pin's `Perpendicular`, `Piece`, `padded`, `angular_sign`, `overlapping_pairs`, `overlap`, `Blocked` and the kernel's `ruling::angle_crossing`). Each edge's exact NURBS form (`Curve::nurbs_form`) is cut into its knot spans by knot insertion. A span that reaches half a turn is halved by de Casteljau, up to the pin's 4 halvings. Each piece's arc is its control points' wedge, widened by the rounding and by the tolerance at the least radius its hull reaches. Its way round is a Bernstein sign certificate of `A x A'`.
