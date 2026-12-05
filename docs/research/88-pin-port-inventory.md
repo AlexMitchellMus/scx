@@ -35664,3 +35664,25 @@ sampled: none (the 9 samples remain, now backed by a certified bound). solidcore
 sampled: none. solidcore bugs: none.
 
 **Corpus and cost.** case-cost a4248a0e vs 803749f6: 980 cases, total ratio 0.994, no status change (928 built both sides: booleans 343, blend_replay 270, fillets 315). Two booleans cases built on both sides rose: 012-loft-ribs-joined-to-a-rounded-pad 1.78G to 3.86G (2.17x) and 4092-loft-ribs-rounded-pad-union-panics 1.86G to 3.94G (2.12x). On the branch's test-profile build the case costs 5.16G, and 2.74G with the tie-break off (operand order, as main), so the rise is the order-independent choice: the r1.5 is now the net side in both orders, and its extent passes a knot by 0.0028, which leaves the sliver piece. The sliver's squares keep its 1200:1 shape through the quadtree, so tiling the node to node squares (diagonal within half the tolerance) takes 1024 node squares and 1971 graph squares there. Making the larger box the net side instead refuses w1 and w3. Making the sliver cheap needs anisotropic splitting in `zeros` (split only a square's long side), docs/13 "Sliver pieces traced to node squares".
+
+## ops port slice 23 as built (2026-12-05, area-ops3-5): a tight bound for rational surfaces, and rational rebuilds
+
+`NurbsSurface::distance` now bounds a pair in which either surface is rational on each common patch through the cross form `S_a - S_b = (P_a w_b - P_b w_a) / (w_a w_b)`. Here `P` is the homogeneous numerator moved into the first surface's frame, `w (P - o)`. Both the numerator and the denominator are products of Bézier patches, and their coefficients are the products' Bernstein coefficients. On each patch, the bound is the largest numerator coefficient's length over the least denominator coefficient. The old form, `(dP + R dw) / wmin`, divided the homogeneous gaps by the least weight. It saw a polynomial refit's weights (all 1) against a cylinder's (down to `1/sqrt 2`) as a gap of the surface's size.
+
+| pair | sampled gap | cross form | homogeneous form |
+|---|---|---|---|
+| quarter cylinder r 5 x 10, cubic refit on 1 span | 0.042 | 0.153 | 6.20 |
+| the same, cubic refit on 4 spans | 8.1e-4 | 1.55e-3 | 4.57 |
+| a rational surface and itself, weights x3 | 0 | < 1e-10 | > 1 |
+
+Rounding: each product coefficient is a sum of `n = (qu+1)(qv+1)` terms, counted as `gamma(n + 10)` of the sum of the terms' sizes. The patch points' coordinate errors, as the polynomial form counts them, enter each product as `e_P |w| + e_w |P| + e_P e_w`. A patch whose denominator is not proved positive falls back to the homogeneous form, and so do degrees past `CROSS_MAX_DEGREE` (24, which keeps the binomials exact). The cross form counts more rounding steps. As a result, `rational_surfaces_are_bounded_through_their_homogeneous_forms` now asks `< 1e-11` where it asked `< 1e-12` (the bound is 1.8e-12). That test is scx's own; the pin refuses rational surfaces.
+
+`distance_along`, and with it the knot removal's cell bounds, keeps the homogeneous form. Its callers are unchanged.
+
+`scx_local::rebuild_face` no longer refuses a rational surface. `NetUnsupported::Rational` is removed, since it was added in slice 20 and nothing else used it. A quarter cylinder refitted as a cubic on four spans is kept at `tol = 1e-2` with a bound of about 1.5e-3, and is refused `PastTolerance` at `1e-4`.
+
+**Tests.** In scx-nurbs-surface deviation: added `a_polynomial_refit_of_a_rational_surface_is_bounded_near_its_gap` and `a_rational_surface_with_its_weights_scaled_is_no_distance_from_itself`; `rational_surfaces_are_bounded_through_their_homogeneous_forms` was relaxed (above). In scx-local net_edit: `a_rational_face_is_not_rebuilt` is replaced, on purpose, by `a_rational_face_is_rebuilt_with_a_certified_bound`.
+
+**Cost.** Polynomial pairs take the same path as before. Outside tests, the only caller of `NurbsSurface::distance` is `rebuild_face`, and no corpus case runs it.
+
+**Sampled.** None. **solidcore bugs.** None.
