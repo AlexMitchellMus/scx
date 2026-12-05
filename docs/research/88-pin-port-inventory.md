@@ -24694,12 +24694,13 @@ A fold that is not proved is `GrownCover::Folds`. The pin first samples the norm
 
 **Fold certificate fix.** `certify_no_fold` used to quarter a piece a few ulps wide, made by a grid cut next to a knot or a natural side, into a quarter with no width, and the restriction refused it (`Restrict::Empty`). Quarters with no width are now left out; the other quarters cover the piece.
 
-**Rows.** 34 ledger rows:
+**Rows.** 37 ledger rows:
 - `cover_coincident_surface_inner`, `p5::cover_coincident_surface` and `cover_other_coincident_surface_in` ported; the three `deferring_trims` wrappers and `continuation_fold` replaced.
 - The `max_analytic_domain` rows of the surface, B-spline, extrusion and revolution, plus `gen_max_analytic_domain` and `expand_by_degree`, now point to `Surface::reach`.
 - 21 `exact_pieces` rows moved from partial to replaced:
   - The 19 lift helpers point to `scx_surface::gap::pcurve_edge_gap`, the certified gap of a pcurve on any face (PT64d). The "Open" note was stale.
   - `implicit_of` and `on_implicit` point to `scx_ssi::analytic::clip::Clip::clip`.
+- The three `domain_with_continuity` rows are replaced by the fitted pcurve's cut lines (`fit_pcurve`'s `InverseSource::lines`). Their only callers are the pin's marching drops, and scx drops onto a NURBS face through the fitted pcurve, which is cut at the face's knot lines less smooth than the fit.
 
 **Tests.**
 - In `crates/scx-surface/src/cover/grow/tests.rs`:

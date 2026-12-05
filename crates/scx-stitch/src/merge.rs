@@ -606,9 +606,10 @@ fn cover_group(
     }
     // The surface over every member's feet (the pin's domain growth, `Surface::grown_over`):
     // where that folds, only the members the surface holds as it is are moved.
-    let onto = match feet.map(|f| rep_surface.grown_over(f)) {
-        Some(Ok(Growth::Over { surface, .. })) => surface,
-        _ => {
+    let onto =
+        if let Some(Ok(Growth::Over { surface, .. })) = feet.map(|f| rep_surface.grown_over(f)) {
+            surface
+        } else {
             let unchanged = |reached: &Extent2d| {
                 matches!(
                     rep_surface.grown_over(*reached),
@@ -626,8 +627,7 @@ fn cover_group(
                 keep
             });
             rep_surface.clone()
-        }
-    };
+        };
     let mut moved = false;
     for (m, edge, max, _) in proved {
         budget.charge(UNIT)?;
