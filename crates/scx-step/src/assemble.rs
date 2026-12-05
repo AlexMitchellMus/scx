@@ -568,6 +568,15 @@ impl<'a> Assembler<'a> {
             flipped = !flipped;
             self.notes.push(Note::TurnedEdge { edge: id });
         }
+        // A control polygon that turns back on itself within the allowance is a wiggle of the
+        // file's, taken out before anything is measured on the curve (the pin's
+        // `unfolded_curve`). Its ends and knots stay, so the interval does too.
+        if let Curve::Nurbs(n) = &curve
+            && let Some(u) = crate::geom::unfold::curve(n, Length::from_mm(self.allowance()))
+                .map_err(|n| n.at(g))?
+        {
+            curve = Curve::Nurbs(Arc::new(u));
+        }
         let interval = Extent1d::new(t0, t1)
             .filter(|_| t1 > t0)
             .ok_or(BuildError::Degenerate { edge: id })?;

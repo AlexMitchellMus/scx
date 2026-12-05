@@ -30076,3 +30076,39 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+## io-2 port slice 1 as built (12-05): control lines that turn back within the allowance are unfolded
+
+**The pin.** `topology::unfold_line`, `unfolded_curve`, `unfolded_surface` and `moved_points` (#19471). An exporter's refinement can leave a spline's control polygon, or a row or column of its net, stepping back on itself by a fraction of the file's uncertainty. The pin's check then refused the body: "Bad NonMonotonic CPts" on the surface, and a cusp on the pcurve made from the curve. The reader moves such steps out before anything is measured. The ledger had these rows as ported or partial under `build_closing_gaps`, but scx had no counterpart: a folded net was read as written, and its face failed `Flaw::Folds` (test 5) in the import check.
+
+**Built.** `scx_step::geom::unfold`, the pin's rules as they are:
+- A step that turns back by more than 170 degrees on the last step that had a direction is a wiggle when it is no longer than the allowance and shorter than that step. Inside the line, its inner end is moved onto its start. Where it reaches the last point, every point from the end of the last forward step is moved onto the last.
+- A run out of the first point, no longer than the allowance, that the next step turns back on and carries past the first point by more than the run is mirrored through the first point. The curve keeps its speed at its start and now leaves it the way it goes.
+- Every move is bounded against the line as the file wrote it. The ends never move, and each point keeps its weight. The surface is unfolded rows first, then columns.
+- The turn test and the zero-step test are the check's own. `scx_surface::step_turns_back` and `step_has_direction` are now public; `health::line_folds` uses the second. So the reader takes out exactly what test 5 would read as a fold.
+- **Surfaces:** in `geom::cornered`, after `poles_within`, shared by STEP and the cadir carriers. The bound (the farthest any control point moved) is added to the surface's deviation, as `closed_within` and `poles_within` do, so it shows in the `Recognized` note.
+- **Edge curves:** in `Assembler::add_edge`, shared by STEP and cadir, after the interval is mapped. This is the pin's place, after `map_edge` and in `Assembly::add_edge`. Knots and ends stay, so the interval does too. No note: the edge's certified gaps to its faces (step 2) carry the move.
+
+**Mapping.**
+- `solidcore_step::topology::unfold_line -> scx_step::geom::unfold::unfold_line (whole)`
+- `solidcore_step::topology::moved_points -> scx_step::geom::unfold::moved (whole; the farthest move, the surface's bound)`
+- `solidcore_step::topology::unfolded_surface -> scx_step::geom::unfold::surface (whole)`
+- `solidcore_step::topology::unfolded_curve -> scx_step::geom::unfold::curve (whole), called from Assembler::add_edge`
+- `open_or_closed`'s ledger note no longer lists "turn-back lines": they were these rows.
+
+**Tests.** All the pin PR's tests are ported:
+- `geom::unfold::tests` (unit, same names with "accuracy" for "tolerance"):
+  - `a_control_polygon_that_turns_back_within_the_accuracy_is_unfolded`;
+  - `a_control_net_that_turns_back_within_the_accuracy_is_unfolded`. It also asserts that `net_turns_back` reads the file's net as folding and the unfolded one as not;
+  - `a_run_back_to_a_polygons_last_point_is_moved_onto_it`;
+  - `a_control_point_moved_by_its_row_and_its_column_stays_within_the_accuracy`;
+  - `a_run_out_of_a_polygons_first_point_that_the_next_step_turns_back_past_is_turned_the_way_it_goes`;
+  - `a_line_not_the_length_of_its_original_is_left_as_it_is` (added: the pin's guard).
+- `tp_step` `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back` (pin, same name): the 10 × 20 × 30 block at 0.01 mm whose edge runs out 1 µm the wrong way. It builds with no findings, counts [2, 2, 6, 12, 8], volume 6000 to 1e-6, and the run out is mirrored to (0, 1e-3, 30 + 1e-9). The pin's check of the edge curve and pcurves (its BSplineCurve tests 11 to 14) has no scx counterpart. scx's check has no curve cusp test, so the test asserts the polygon instead.
+- Gap (test-gaps.md): no body-level case of a non-planar folded face that main refuses with `Flaw::Folds`.
+- No tests removed.
+
+**Cost.** One pass over each NURBS edge curve's polygon and each B-spline face's net as it is read, with one copy of the points. `tp_step` measured as a whole, below.
+
+**Sampled.** None. Every move is exact, and its bound is the farthest control point move: the curve or surface is a convex combination of its control points.
+
+**Solidcore bugs.** None.
