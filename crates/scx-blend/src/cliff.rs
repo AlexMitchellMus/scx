@@ -57,7 +57,8 @@ fn concave(plan: &Plan, e: EdgeId) -> bool {
 
 /// Whether a cliff join is a tangent cliff (the module docs): the blended edges one closed
 /// edge or two linked ones, concave, sharing the face `L`, their other faces `S` (planes);
-/// the corner's other edges two lines between `S` and one plane `W`, and for a closed edge
+/// the corner's other edges two lines (or NURBS curves proved straight) between `S` and one
+/// plane `W`, and for a closed edge
 /// `L`'s seam; and the chain's direction at the vertex lying in `W`, from both sides.
 pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let v = corner.vertex();
@@ -113,16 +114,17 @@ pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     // the two lines on S, each between S and the one cliff W; for a closed edge, L's seam
     let mut cliff = None;
     let (mut lines, mut seam) = (0, 0);
+    let tol = body.resolution().approx().mm();
     for &o in corner.others() {
         let Some(f) = faces_on(body, o) else {
             return false;
         };
+        // a line, or a NURBS curve proved to lie on one (an imported straight edge, as the
+        // pin's rim of two planes is whatever curve it is written as)
         let line = matches!(
             body.edge(o).map(scx_brep::Edge::shape),
-            Some(EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            })
+            Some(EdgeShape::Curve { curve, interval })
+                if crate::flat::line_of(curve, *interval, tol).is_some()
         );
         match f[..] {
             [only] if sides.contains(&only) => seam += 1,
