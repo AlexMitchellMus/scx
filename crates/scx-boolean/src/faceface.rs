@@ -1370,22 +1370,27 @@ impl<'a> Cuts<'a> {
     }
 }
 
-/// Whether `p` is a vertex of one side on an edge of the other that `q` lies on too: an
-/// edge's end beside where `q` meets that edge.
-fn end_on_one_edge(p: &Point, q: &Point) -> bool {
-    let [pa, pb] = &p.on;
-    let [qa, qb] = &q.on;
-    [(pa, pb, qb), (pb, pa, qa)]
+/// Whether `p` lies on an edge `q` lies on, as an end of it, or (where `line`) as any point
+/// of it: beside where `q` meets that edge, `p` bounds the strip there. On a line where two
+/// planes cross, every point within the reach of both lies in the band about the line an
+/// oblique cut reads, and an edge crossing the band meets the line once, so a point of it in
+/// the band is that meeting as an edge's end is.
+fn on_edge_of(ops: Operands<'_>, p: &Point, q: &Point, line: bool) -> bool {
+    [Side::A, Side::B]
         .into_iter()
-        .any(|(own, ps, qs)| {
-            own.iter().any(|a| matches!(*a, On::Vertex(_)))
-                && ps.iter().any(|a| {
-                    let On::Edge { edge, .. } = *a else {
-                        return false;
-                    };
-                    qs.iter()
-                        .any(|b| matches!(*b, On::Edge { edge: e, .. } if e == edge))
+        .zip(p.on.iter().zip(&q.on))
+        .any(|(side, (ps, qs))| {
+            qs.iter().any(|b| {
+                let On::Edge { edge, .. } = *b else {
+                    return false;
+                };
+                let ends = ops.of(side).edge(edge).map(Edge::ends);
+                ps.iter().any(|a| match *a {
+                    On::Vertex(v) => ends.is_some_and(|ends| ends.contains(&v)),
+                    On::Edge { edge: e, .. } => line && e == edge,
+                    On::Face { .. } => false,
                 })
+            })
         })
 }
 
@@ -3173,12 +3178,13 @@ fn sections(
             oblique.push((t, i));
         }
     }
-    // A point cut only obliquely, a vertex of one side on an edge of the other where a point
-    // on the curve cuts it already, stands beside that cut: the curve meets the edge once
-    // there, the piece between the two is no longer than the reach and would end the curve
-    // at either. The one on the curve is where curve and edge meet, so it is the cut (the
-    // pin's strip contact at a crossing's end: the crossing's end and the end of the edge
-    // bounding the strip, on the other side's edge, are one place).
+    // A point cut only obliquely, on an edge where a point on the curve cuts it already
+    // ([`on_edge_of`]), stands beside that cut: the curve meets the edge once there, the
+    // piece between the two is no longer than the reach and would end the curve at either.
+    // The one on the curve is where curve and edge meet, so it is the cut (the pin's strip
+    // contact at a crossing's end: the crossing's end and the ends of the edges bounding the
+    // strip there are one place).
+    let line = matches!(c.curve, Curve::Line(_));
     oblique.retain(|&(t, i)| {
         let at = c.curve.point(t);
         let Some(p) = merged(points, i) else {
@@ -3186,7 +3192,7 @@ fn sections(
         };
         !cuts.iter().any(|&(u, j)| {
             merged(points, j).is_some_and(|q| {
-                c.curve.point(u).distance(at) <= reach + q.gap && end_on_one_edge(p, q)
+                c.curve.point(u).distance(at) <= reach + q.gap && on_edge_of(ops, p, q, line)
             })
         })
     });
