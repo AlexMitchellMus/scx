@@ -766,6 +766,83 @@ fn an_ellipse_turned_about_a_line_in_its_plane_sweeps_its_revolution() {
     close(volume(&out), volume(&b));
 }
 
+/// The pin's `edge_sweep_higher` for a B-spline edge with its ends on the axis: the top
+/// rim's half ellipse turned a quarter turn about its own major axis (the line y = 0 of its
+/// plane, upward away from the prism) sweeps a quarter of the prolate spheroid of semi-axes 3
+/// along the axis and 2 across, a pole at each end. Closed form: the whole spheroid's area
+/// is `2 pi b^2 (1 + a asin(e) / (b e))`, `e = sqrt(1 - b^2 / a^2)`.
+#[test]
+fn an_ellipse_turned_about_its_own_axis_sweeps_a_spheroid_with_two_poles() {
+    let b = half_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 4.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let others = |x: &Brep| kinds(x).iter().filter(|k| **k == "other").count();
+    assert_eq!(others(&out), others(&b) + 1);
+    let (a, r) = (3.0_f64, 2.0_f64);
+    let ecc = (1.0 - r * r / (a * a)).sqrt();
+    let whole = 2.0 * PI * r * r * (1.0 + a * scx_num::fmath::asin(ecc) / (r * ecc));
+    close(face_areas(&out), before + whole / 4.0);
+    close(volume(&out), volume(&b));
+}
+
+/// The same edge turned about a line of its plane through one end, `(3, 0, 4)` along
+/// `(1, 1, 0)`, leaning away from the arc: one pole, at that end. The point `(3 cos t,
+/// 2 sin t)` lies `(2 sin t - 3 cos t + 3) / sqrt 2` from the axis, so the face's area is
+/// the angle times the integral of that times `|c'(t)|` (Pappus, by quadrature).
+#[test]
+fn an_ellipse_turned_about_a_line_through_its_end_sweeps_a_revolution_with_a_pole() {
+    let b = half_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let turn = Motion::Turn {
+        origin: Point3::new(3.0, 0.0, 4.0),
+        axis: Vec3::new(1.0, 1.0, 0.0) * (0.5 * SQRT_2),
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let speed = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        (9.0 * s * s + 4.0 * c * c).sqrt()
+    };
+    let swept = FRAC_PI_2
+        * simpson(
+            |t| {
+                let (s, c) = scx_num::fmath::sin_cos(t);
+                (2.0 * s - 3.0 * c + 3.0) / SQRT_2 * speed(t)
+            },
+            0.0,
+            PI,
+            20_000,
+        );
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
+}
+
+/// The same edge turned about the line x = 3 of its plane, which it leaves tangent at its
+/// end `(3, 0, 4)`: a tangent touch at the pole is not built, by name.
+#[test]
+fn an_ellipse_tangent_to_the_axis_at_its_end_is_named() {
+    let b = half_ellipse_prism();
+    let e = [top_arc(&b)];
+    let turn = Motion::Turn {
+        origin: Point3::new(3.0, 0.0, 4.0),
+        axis: Vec3::Y,
+        angle: FRAC_PI_2,
+    };
+    assert!(matches!(
+        unsupported(run(&b, &edges(&e), &turn)),
+        SweepSolidUnsupported::TurnedEdge { .. }
+    ));
+}
+
 /// A line skew to the axis sweeps a patch of a hyperboloid: the box's upright edge at
 /// `(10, 0)` turned a quarter turn about the line through `(0, -20, 0)` along `(0, 1, 1)`,
 /// away from the box. Its point at height `s` lies `rho = sqrt(100 + 2 (10 - s/2)^2)` from
@@ -1045,6 +1122,27 @@ fn an_arc_whose_circle_crosses_the_axis_outside_it_turns_to_a_spindle_face() {
     let out = run(&b, &edges(&e), &turn).unwrap();
     assert_eq!(out.faces().len(), b.faces().len() + 1);
     close(face_areas(&out), face_areas(&b) + FRAC_PI_2 * (8.0 + PI));
+    close(volume(&out), volume(&b));
+}
+
+/// A spindle arc with both ends on the axis (a lemon): the cap of the radius 2 disc above
+/// `y = 1` turned a quarter about that chord's line `y = 1` of its plane, a pole at each end.
+/// The arc's point at angle `phi` lies `2 sin phi - 1` from the axis over `2 dphi`, `phi` in
+/// `[pi/6, 5 pi/6]`, so Pappus gives `(pi / 2) (4 sqrt 3 - 4 pi / 3)`; the volume is
+/// unchanged. Before, `TurnedEdge`.
+#[test]
+fn a_spindle_arc_with_its_ends_on_the_axis_turns_to_a_lemon_face() {
+    let b = disc_cap_prism(1.0);
+    let e = [top_circle(&b)];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 1.0, 4.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let moment = 4.0 * 3.0_f64.sqrt() - 4.0 * PI / 3.0;
+    close(face_areas(&out), face_areas(&b) + FRAC_PI_2 * moment);
     close(volume(&out), volume(&b));
 }
 
