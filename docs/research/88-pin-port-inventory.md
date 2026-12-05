@@ -20057,6 +20057,8 @@ Area builder blend-exec, branch `area-blend-exec-13`, on main f5a16a23. The work
 - `end_inset_clear_of` (left partial). Its built side, the rail's end on the face beyond, is as above. Its refusal side has no scx test reaching it: no inset clears inside the face, so the roll-over is not proved. In scx a rolled rail that leaves the face beyond is an exit the plan refuses as an overflow (the `tangent_roll` docs).
 - `edge_is_curved` (left not-ported). It chooses between the pin's closed-form straight-edge roll-over and its fallback. scx has no lone-straight closed form (`roll_over_tangent_edges`' remainder), so there is nothing to choose between.
 - `roll_over_tangent_edges` (still partial). Its note gains the chamfer.
+- `creation_ball_zone_closed_point`, in `session` and `p3` (replaced). The claim is that a collapsed ball whose zone closes at both ends onto one fixed point ball (#2403) is let through `refuse_irregular_balls`, to be built as that corner ball. scx recognises that ball itself (`Blend::still`, the pin's `classify_ball_on_collapsed_offset`) and builds it (`closed::still`, row `PF896`). An open zone is refused before the march (row `PF952`). Tests reaching it: `still_ball::three_edges_rounded_in_any_order_are_one_solid` (built) and `still_ball::an_open_end_at_the_still_ball_is_refused` (refused).
+- `end_running_on_past_end_face` and `blend_corner::end::end_face_runs_on_past_a_side_edge` (left not-ported). They relabel an End's failure as a contact line leaving its face. No scx test reaches that case yet.
 
 **Tests added.**
 - `tangent_rollover::the_chamfer_area_oracle_agrees_with_a_polygon`: the closed form below against a polygon of 20,000 arc points, within 1e-6.
