@@ -291,7 +291,7 @@ fn joined() -> (Brep, [FaceId; 2]) {
 /// over the outer and inner walls; the pin's split leaves a 2-valent point on one edge at
 /// each split corner, which scx does not make, 2 edges and 2 vertices fewer.
 #[test]
-#[ignore = "PF1213: the offset gate leaves face pairs (3, 13) and (7, 17), which meet only at a shared corner, undecided (Exhausted)"]
+#[ignore = "PF1213: the offset gate leaves face pairs (3, 13) and (7, 17) undecided (Exhausted): they share an edge and are tangent at its corner vertex, and the corner ball (scx-check cross/corner.rs) does not separate them: the surfaces lie 4e-10 apart at the tangency, more than their curvature difference parts them within the allowance (about 5e-12)"]
 fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
     let th = 2.0;
     let (b, ends) = joined();

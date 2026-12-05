@@ -422,6 +422,13 @@ pub enum Why {
     /// line the solid touches itself along, or two sides of a face of no width there. The
     /// records are the same for both.
     Contact,
+    /// Two faces are tangent at a vertex both use, and their geometry there (the tangent
+    /// plane, the curvatures over a ball round it and the edges' directions) does not prove
+    /// they meet only at it (row `PF1213`).
+    TangentCorner {
+        /// The vertex.
+        vertex: VertexId,
+    },
 }
 
 impl core::fmt::Display for Why {
@@ -433,6 +440,9 @@ impl core::fmt::Display for Why {
             Self::Enclosure => "the enclosure cannot be made tighter by its own cuts",
             Self::Tangent => "two faces leave the edge in one direction",
             Self::Contact => "the edges lie along each other from one shared vertex to another",
+            Self::TangentCorner { .. } => {
+                "the faces are tangent at a vertex both use and are not separated there"
+            }
         })
     }
 }
