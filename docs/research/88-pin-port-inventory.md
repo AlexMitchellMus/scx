@@ -21979,3 +21979,24 @@ The bound closes as the square of the box, as slice 9's centred form for propert
 Cost: no added halvings on isolated answers (the `pair_zeros` cases stay at 0, 18, 27, 250 and 484). Concentric circles of radii 1 and 3, whose three lines of answers had run out at any budget, take 13,206 halvings at tolerance 1e-3 and 668,310 at 1e-6 (the square law: pieces about `√tol` long). Parallel segments are one piece. A higher-order bound along the curve (third derivatives of the curves) would make the pieces scale as `∛tol`. That is left as a follow-up.
 
 Tests: `pair_zeros_truth.rs` replaces `concentric_circles_run_out_of_budget` (which proved the old limit) with `concentric_circles_are_stretches`: the three stretches `t = s`, `t = s + π` and `t = s − π`. It adds `parallel_segments_are_a_stretch`. `pair_extremes_truth.rs` adds `parallel_segments_are_nearest_along_a_stretch`. The removal is on purpose: the behaviour it pinned is what this slice replaces.
+
+## curve port slice 16 as built
+
+The last of the pin's `FindCcNormalEnfo` equation sets are `PairEquations` variants, solved by `Curve::pair_zeros` like the others (the Krawczyk test, stretches, the one dual-number Jacobian). `FindCcNormalEnfo::evaluate_equations` is now whole.
+
+- `ProjectedTangency` is `PairEquations::Tangent { view }`: `(A′ × N)·W = (B′ × N)·W = 0`, each tangent parallel to the gap seen along the view. The pin squares the crosses (`|f′ × v|²`, `|g′ × v|²`), so every answer is a double zero, which its Newton solve reaches slowly and a Krawczyk test can never prove; the signed crosses have the same zeros, simple ones. The pin refuses a gap whose shadow is shorter than the tolerance (`FunctionGap::ProjectedGapShort`); here a crossing seen along the view is an answer (both shadows pass through the one point), as a crossing is for `Normal`. The pin's one caller, the minimum signed angle, skips such pairs itself. Scales: `|A′||N|` and `|B′||N|`, so the tolerance is the gap off each tangent seen along the view.
+- `SignedPivotMinimize` is `PairEquations::Pivot { view, pivot }`: as far from the axis (`|N × (A − P)|² = |N × (B − P)|²`), and `σ_A κ_B − σ_B κ_A = 0` with `σ = ((X − P) × X′)·N` and `κ = (N × (X − P))·(N × X′)`: the tangents at equal angles to the radii modulo a half turn. That is the Lagrange condition for a stationary angle turned on the pairs equally far from the axis, so these are the pairs where turning one curve about the axis brings it to touch the other. The pin's second equation, `r_f cos α_f − sign · r_g cos α_g`, holds wherever `|cos α_f| = |cos α_g|`, also at mirrored angles, where the turned curves cross: `bug:signed-pivot-mirror-pairs` (suspected; by reading). Scales: `|N|(r_A + r_B)` and `|N|²r_A|A′||B′|`, `r` the distance from the axis.
+- `SurfaceProjectedIntersect` (`gap·ŝ_u = gap·ŝ_v = 0` against a curve on a surface) has one caller, `surface_drop_curve`, which is replaced by `scx_surface::project::drop_curve`; it is mapped there and not ported into scx-curve, which has no surfaces.
+
+`global_curve_solve` stays partial: `ProjectedTangency` is whole through `pair_zeros`; `SignedPivotMinimize`'s least signed angle (its side vector and the discontinuity ends) is left with `Rayfire` and `Signed3dDirectedMinimize`.
+
+Mapping:
+
+- `solidcore::curve::curve::p5::FindCcNormalEnfo::evaluate_equations` -> `scx_curve::pair::PairEquations` (whole; SurfaceProjectedIntersect replaced by `scx_surface::project::drop_curve`)
+- `solidcore::curve::curve::p9::Curve::global_curve_solve` -> `scx_curve::pair` (partial, note updated)
+
+Cost: new operations only; the match arms of the existing sets are unchanged, so their cases keep their halvings.
+
+Tests (`pair_zeros_truth.rs`, against closed forms): `common_tangents_of_two_circles_seen_along_their_axes` (two unit circles 4 apart at different heights: the two outer and two crossing tangents), `segments_crossing_in_view_are_tangent_where_they_cross`, `turning_a_line_about_a_pivot_until_it_touches_a_circle` (the line `x = 1` turned about the z axis touches a circle of radius 1/2 about (0, 3) in four places, each from the normal `m` with `3 m_y − 1 = ±1/2`), `mirrored_tangents_are_not_turned_onto_each_other` (the bug's case), and two more refusals in `bad_equations_are_refused`. The pin has no unit tests of these sets. None removed.
+
+sampled: none. solidcore bugs: `signed-pivot-mirror-pairs` (new, suspected).
