@@ -37228,3 +37228,33 @@ Branch `area-offset-gaps13-2`. Ruled 12-05 (coordinator): fix at the source, in 
 - **Ledger.** No pin function: the pin keeps the faces apart, so there is no pin code to map; this is scx's own
   merge.
 - sampled: none. retries: none (a loop rewrite chosen from the topology, no refusal caught). solidcore bugs: none.
+
+## offset-gaps port slice 16 as built (2026-12-05): the bridge decided first, and a concave round bridged (PF771, part 3)
+
+Branch `area-offset-gaps13-3` (offset-gaps13), on slice 15.
+
+- **Case.** The L of the block 20 x 10 x 5 and the upright 5 x 10 x 15, its inside edge at x = 5, z = 5 rounded
+  r 3, shelled inward open at the base's top z = 5. The round (about x = 8, z = 8) touches the open plane from in
+  front, and its offset comes back through the plane. The pin (an external probe crate on the pin's ops API)
+  builds it at 731.845130 (t 1) and 1211.123890 (t 2), [18, 46, 30] both: the wall ends flat at the round's edge
+  x = 8 and the cavity steps square up from the round's offset to the opening. The closed form (the cavity's
+  section across y, under the upright's top's offset, the round's offset and the opening) matches both to 1e-12.
+  scx refused it, `Unsupported(Blend { why: Distance })`.
+- **Route (ruled 12-05).** The shell decides the bridge before building anything, as the pin does: where
+  `bridged` finds a flat open face with a kept neighbour that crests at its plane, `shell` goes to
+  `shell_bridged`, and its steps' refusals are the shell's, typed: `ShellWhy::Opening { face }` where the ceiling
+  to bridge from is not there (not one plane face at the wall's depth facing away, or its sheet not keeping its
+  loops), `OffsetError::Ceiling` (the ceiling's `offset_sheets` refusal, a context frame), and each step's own.
+  Before, the bridge ran only after `hollow` refused (Unsupported or a topology change) and swallowed its own
+  steps' refusals so the first refusal stood: the fallback chain PF1221 lists as G4, which this removes.
+- **Crest rule.** `crests` takes a cylinder, sphere or torus touching the open plane from either side: behind it
+  (a convex round under the open face, as before) or in front of it (a concave round beside it). Rounds through
+  the plane and other surfaces stay unbridged.
+- **Tests.** `a_concave_round_beside_a_flat_open_face_ends_the_wall_flat` (t 1 and 2 against the closed form,
+  which is the pin's result). Every `shell_open_smooth` case still builds, the convex bridged ones by the new
+  route; scx-offset 483/483. None removed.
+- **Cost.** Per test, instructions, base (slice 15) to head: the convex bridged cases 0.20 -> 0.20 G (block),
+  0.40 -> 0.37 G (capsule open at dome and bottom: `hollow`'s refusal is no longer built first), the rest
+  unchanged; the concave case is new (0.12 G, refused before).
+- **Ledger.** No pin function moved (the pin's `reach::opening` rows already map to `shell_bridged`).
+- sampled: none. retries: none added; one removed (PF1221 G4). solidcore bugs: none.
