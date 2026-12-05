@@ -36222,6 +36222,41 @@ None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP s
 
 Sampled: none. Solidcore bugs: none.
 
+## fillet-corner port slice fcorner9-1 as built (12-05): PF915 decided up front
+
+The PF915 seam turn (`seam_pieces::off_crowded_ends`) used to run only after a first blend was
+refused (Crowded, ViaSetback Crowded or Corner End(RunsOut)), then blend again on what the first
+blend left of the budget. It is now decided before the blend by `seam_pieces::seam_end_to_turn`,
+and the retry is gone (ruling "12-05 PF915 split"). A closed face's own seam ending at an open
+asked edge's end is turned first when:
+
+- (a) the seam is on no face of the edge (face identity). All 71 such calls in scx-blend's tests
+  were refused on the first blend; the turn built 64 and had no room for 6, now as before.
+- (b1) the seam is on a face of the edge and runs on from the edge at the vertex (`runout::runs_on`,
+  `PARALLEL_ANGLE_RAD`): the round's end has no end-face edge for the seam to run on from (the
+  pin's seam side, #2843). These are the root rounds of the #19505 fin whose side lies in the
+  tube's seam plane: the 4 blend_replay `tangent_rollover a_fin_top_*` rows at y0 = -0.62 stay
+  built at truth.
+- (b2) the edge's face is a cylinder, the ask a constant ball, the other face a plane square to
+  its axis, and the round's contact on that plane (r along the cylinder's outward normal) is on the
+  plane face's boundary (`classify_point` On an edge or vertex of it): the pin's
+  `rollover::section_is_whole` (#19505). `nx1_overhang::round_ends_on_the_front_face_plane` (the
+  half-round foot whose ends lie on the block's front plane) builds as before.
+
+Census (probe logs, scx-blend tests and the six corpora): every sup=true call that the retry
+turned splits off by (b1)/(b2); every sup=true call that built first has a contact inside or off
+the plane and no seam running on from the edge, except `nx1_overhang::a_concave_arc_between_tangent_sides_rounds_to_the_trimmed_sweep`
+(b1 holds there now, it is turned first and still builds to its volume).
+
+**Changed on purpose.** `nx1_side_edges::a_concave_chamfer_at_its_tangent_ends_is_refused_today`
+(PF1168, pin builds) was refused FaceClosesToPoint; with the seam turned first it is refused
+`Corner End(AtSmooth)`. It was refused before and is refused now; the row stays open.
+
+**Tests.** Added `fin_top_round::a_fin_top_round_whose_seam_lies_in_the_fins_side` (r 0.5, 0.85, 1
+against the pin's `fin_top_round_volume` closed form, 1e-6). None removed. **Sampled.** None.
+**Retries.** None (one removed). **Solidcore bugs.** None.
+
+Mapping: `rollover::section_is_whole -> scx_blend::seam_pieces::whole_section (whole)`.
 ## blend-exec7 port slice 3 as built (12-05): a chain law's share map
 
 - Pin `fillet_law::radii::chain_law_map` maps to `scx_blend::law_split::place` (whole). The pin turns an edge's chain shares into the law's edge map. It refuses a span with no width or that is not finite. scx places the law on the edge parameter instead: the edge parameter at `s = 0` and the parameter length of a unit of `s`. A span with no width or that is not finite is refused as `SizeError::LawChain`, naming the edge. A reversed edge runs its ends down rather than mirroring the shares; the span is the same. The 56-halvings test is ported as `law_split::tests::shares_that_round_together_are_refused`. No result changes: `cut` already refused these spans through an infinite or NaN length, and now refuses them explicitly first.
