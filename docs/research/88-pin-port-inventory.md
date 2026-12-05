@@ -30076,7 +30076,123 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+## blend-solver port slice 15 as built (2026-12-05): bands between the same two faces (#24995)
 
+The #24995 notch through a rounded rim was refused as TooLarge 0.13 for any chamfer or
+round along it. The two side edges of the notch lie between the same two faces, the drum and
+the notch's wall, with the ball on the same side of each. For such a pair the other blend's
+ball through this blend's foot is this blend's own ball, so `fit::bands_meet_at`'s gap is
+zero at every station and every radius. In exact arithmetic the pin's halving never finds a
+radius at which they clear, so it names none. scx read the sections' residue and named a size
+from it.
+
+- `fit::bands_meet_at` names no size for such a pair. The test is topological only: the same
+  two faces, the same side of each. It does not read a measured gap.
+- Tests:
+  - `the_notchs_side_edges_alone_build`: the side edges, chamfered or rounded 1, build to a
+    solid.
+  - `facing_sides_of_two_notches_are_still_checked`: two notches 1.22 apart round the drum.
+    Their facing sides share the drum but not their walls, and are still refused as too large
+    (0.627 for the round, 0.665 for the chamfer in its own size).
+- The chain chamfer itself stays ignored. It now stops at `Rib` at the vertex where the chain
+  passes from the top plane onto the rim round. There, the round-over edge's section is
+  solved on the torus beyond its face: the rail should leave the torus across the top's
+  tangent circle onto the top plane, the next link's face.
+- Cost: across the fillet corpus and blend replay, `bands_meet_at` runs 4 times and the
+  skip 0 times.
+
+## fillet-corner port slice 2 as built (12-05): a corner round whose rail runs past its side edge's far vertex (#15767)
+
+**Scope.** The nx1_end.rs rows `rail_passes_side_edge_end`, `edge_clear_of_segment`, `leaves_off_e`, `Cylinder::holds_segment`, `cylinder_of` and `tangent_leaving` (and the cap's use of `turned_back_vertex`). At a corner `v` whose round ends on its end face `P`, the rail on support `S` may cross the line of `S`'s side edge `E` past `E`'s far vertex `W`, at `R`. The pin then ends the rail at `R`, removes `E`, and caps `S` and `P` with the line `R -> W`. scx built that corner as an ordinary end and returned a valid solid of the wrong volume: in `arm_foot_corner` (a corner round under a foot round, ending past the top), the error grows from 3e-9 at r 10.8 to 1.4 at r 20 and 6.1 at r 24.
+
+**Built.** `scx_blend::turned_back` (new):
+- `turned_back` reads the pin's conditions in its order: the round is one size between two planes along a line spine and `E` is a line; `R` (the rail's crossing with `E`'s line) lies past `W` by more than the tolerance (the larger of the body's zone and the round's); every open edge at `W` between `P` and a face other than `S` leaves `E` by more than 45 degrees (`leaves_off_e`, at least one such edge); `P` is a plane, or a cylinder that holds `W..R`; `R` is inside `S`; no edge of `S` comes near the segment.
+- `plan::ready` reads it for an `End(OnEndFace)` corner that is not capped and has no seam. The rail's run ends at `R`, the rib is marched on `P` extended, and the end is `EndAt::Cut(v, P)`. The face carries it (`BlendFace::turned`).
+- `Insert::cap_turned_back` (insert.rs, its own function): `E` leaves `S`'s and `P`'s loops and goes; the cap line `R -> W` (origin `E`) closes `S`'s gap, and the cut and the cap close `P`'s.
+- **Clearance proved for every curve.** Lines are read as the pin reads them. Every other edge of `S` is proved clear of the segment by interval enclosures, halved adaptively (at most 4096 pieces, 52 halvings). An edge at `W` is proved to stay on one side by a second-order Taylor form from each piece's end. An edge not proved clear refuses the end, as the pin's.
+
+**Census (local side-channel counter, removed before commit).** Over the fillets, blend_replay and booleans corpora (980 cases) and scx-blend's tests, the new end fires only in `arm_foot_corner`. A rail running past a side edge whose far vertex has an edge leaving more than 45 degrees off it, without the other conditions, was seen in `stepped_chamfers` (cylinder supports), `ledge`, `bend_ends` and 31 corpus run-past cases (cove and ladder supports). Each of those is checked against the pin and against truth or a closed form and is correct. No corpus row moves.
+
+**Results.** Truth is the block's volume less `5 r^2 (1 - pi/4)` for the corner round. After the change the error is within 1e-6 at every size from r 10.8 to 24.9 (1.1e-12 at 24.5) and at `R` 5e-6 past `W` (-5.6e-12).
+
+**Differences from the pin.**
+- A rail 1e-3 past `W` is refused by the plan (an end overflow onto the foot round), where the pin builds it. The test is ignored and the gap reported.
+- With a slot in the side, scx names fits 12.49 (the closed form is 12.5, less the margin), where the pin names 10.68.
+- With a hole in the side, both refuse.
+
+**Tests.**
+- `arm_foot_corner` (new; committed failing first): the round past the top at r 10.8 to 24.9, the controls short of `W`, `R` within the tolerance of `W`, the hole refused, and the slot refused at r 15 while r 12 builds with the cap.
+- `turned_back` unit tests: the 45 degree split of `leaves_off_e`, and a cylinder holding a segment only within the tolerance.
+
+**Cost.** Case-cost over the fillets, booleans and blend_replay corpora (980 cases): no case over threshold, total ratio 1.000 (4655.6 vs 4655.3 Ginstr). The check runs only at `End(OnEndFace)` corners: a few dot products and, on a hit, one segment test per edge of the support. `arm_foot_corner` is not a corpus case, and on main it built a wrong solid.
+
+Sampled: none. Solidcore bugs: none.
+## io-2 port slice 1 as built (12-05): control lines that turn back within the allowance are unfolded
+
+**The pin.** `topology::unfold_line`, `unfolded_curve`, `unfolded_surface` and `moved_points` (#19471). An exporter's refinement can leave a spline's control polygon, or a row or column of its net, stepping back on itself by a fraction of the file's uncertainty. The pin's check then refused the body: "Bad NonMonotonic CPts" on the surface, and a cusp on the pcurve made from the curve. The reader moves such steps out before anything is measured. The ledger had these rows as ported or partial under `build_closing_gaps`, but scx had no counterpart: a folded net was read as written, and its face failed `Flaw::Folds` (test 5) in the import check.
+
+**Built.** `scx_step::geom::unfold`, the pin's rules as they are:
+- A step that turns back by more than 170 degrees on the last step that had a direction is a wiggle when it is no longer than the allowance and shorter than that step. Inside the line, its inner end is moved onto its start. Where it reaches the last point, every point from the end of the last forward step is moved onto the last.
+- A run out of the first point, no longer than the allowance, that the next step turns back on and carries past the first point by more than the run is mirrored through the first point. The curve keeps its speed at its start and now leaves it the way it goes.
+- Every move is bounded against the line as the file wrote it. The ends never move, and each point keeps its weight. The surface is unfolded rows first, then columns.
+- The turn test and the zero-step test are the check's own. `scx_surface::step_turns_back` and `step_has_direction` are now public; `health::line_folds` uses the second. So the reader takes out exactly what test 5 would read as a fold.
+- **Surfaces:** in `geom::cornered`, after `poles_within`, shared by STEP and the cadir carriers. The bound (the farthest any control point moved) is added to the surface's deviation, as `closed_within` and `poles_within` do, so it shows in the `Recognized` note.
+- **Edge curves:** in `Assembler::add_edge`, shared by STEP and cadir, after the interval is mapped. This is the pin's place, after `map_edge` and in `Assembly::add_edge`. Knots and ends stay, so the interval does too. No note: the edge's certified gaps to its faces (step 2) carry the move.
+
+**Mapping.**
+- `solidcore_step::topology::unfold_line -> scx_step::geom::unfold::unfold_line (whole)`
+- `solidcore_step::topology::moved_points -> scx_step::geom::unfold::moved (whole; the farthest move, the surface's bound)`
+- `solidcore_step::topology::unfolded_surface -> scx_step::geom::unfold::surface (whole)`
+- `solidcore_step::topology::unfolded_curve -> scx_step::geom::unfold::curve (whole), called from Assembler::add_edge`
+- `open_or_closed`'s ledger note no longer lists "turn-back lines": they were these rows.
+
+**Tests.** All the pin PR's tests are ported:
+- `geom::unfold::tests` (unit, same names with "accuracy" for "tolerance"):
+  - `a_control_polygon_that_turns_back_within_the_accuracy_is_unfolded`;
+  - `a_control_net_that_turns_back_within_the_accuracy_is_unfolded`. It also asserts that `net_turns_back` reads the file's net as folding and the unfolded one as not;
+  - `a_run_back_to_a_polygons_last_point_is_moved_onto_it`;
+  - `a_control_point_moved_by_its_row_and_its_column_stays_within_the_accuracy`;
+  - `a_run_out_of_a_polygons_first_point_that_the_next_step_turns_back_past_is_turned_the_way_it_goes`;
+  - `a_line_not_the_length_of_its_original_is_left_as_it_is` (added: the pin's guard).
+- `tp_step` `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back` (pin, same name): the 10 × 20 × 30 block at 0.01 mm whose edge runs out 1 µm the wrong way. It builds with no findings, counts [2, 2, 6, 12, 8], volume 6000 to 1e-6, and the run out is mirrored to (0, 1e-3, 30 + 1e-9). The pin's check of the edge curve and pcurves (its BSplineCurve tests 11 to 14) has no scx counterpart. scx's check has no curve cusp test, so the test asserts the polygon instead.
+- Gap (test-gaps.md): no body-level case of a non-planar folded face that main refuses with `Flaw::Folds`.
+- No tests removed.
+
+**Cost.** One pass over each NURBS edge curve's polygon and each B-spline face's net as it is read, with one copy of the points. `tp_step` measured as a whole (instructions:u, one core, three runs each, the new test left out): main 2120278422614, 2121273002518, 2120822897151; slice 1 2120147606670, 2120842615137, 2119919680362. Medians 2120822897151 and 2120147606670, -0.03%, within run-to-run noise (0.05%).
+
+**Sampled.** None. Every move is exact, and its bound is the farthest control point move: the curve or surface is a convex combination of its control points.
+
+**Solidcore bugs.** None.
+
+## io-2 port slice 2 as built (12-05): a closed edge on a curve that runs on past a full turn (`loop_on_open_curve`)
+
+**The pin.** `topology::loop_on_open_curve` (#17808). A record keeps a turn whose seam moved as a spline that goes round more than once, so the curve passes the edge's one vertex twice. The edge is the loop between those two passes. A curve that passes the vertex once, or three times, does not say which loop, and is refused ("a closed edge on an open curve"). The pin finds the passes by projections over the domain less a hundredth either side of each hit found, then merges hits with no point between them past twice the tolerance, judged on 7 samples (`leaves`).
+
+**Before.** `Assembler::add_edge` refused every one-vertex edge on a curve with no period whose ends do not meet as `Degenerate`.
+
+**Built.** `Assembler::loop_on_open_curve` over `assemble::passes::passes`, certified rather than sampled:
+- The curve's hull pieces (`Curve::hull_breaks`, a NURBS curve's knots) are halved until each piece's ball (`Curve::piece_ball`) is either proved farther than the allowance from the vertex or is no wider than a quarter of it.
+- The pieces left, run together where one ends where the next starts, are the stretches. Between two stretches the curve is proved farther than the allowance from the vertex.
+- A stretch is a pass where its certified nearest point (`Curve::invert_within` over the stretch) is within the allowance. The pass's parameter is that nearest point, as the pin takes its projection.
+- Two passes: the edge runs over the interval between them, the edge's way (`same_sense`), as the pin's `with_step: same_sense`. One pass, or three or more, is `Degenerate`, the pin's refusal and main's. A search that does not settle (more than 4096 pieces, or a piece with no ball) is `Pending { waits: BSplineCurve }`, as slice 26's unsettled lengths are. No dedicated cause yet (idiom left, in the ledger note).
+- How it differs from the pin. The pin splits two passes where a sample between them lies past twice the tolerance. scx splits them where the curve is proved past the allowance between them, give or take the leaves' quarter. Both treat a wiggle within the tolerance as one pass. scx's answer is proved; the pin's could miss a pass between samples.
+
+**Mapping.**
+- `solidcore_step::topology::loop_on_open_curve -> scx_step::assemble::Assembler::loop_on_open_curve + assemble::passes::passes (whole; certified passes, no sampling)`
+- `solidcore_step::topology::open_or_closed -> ported`. Its last branch was the loop. The Pending cause for unsettled lengths is the only thing left, and it is idiom, noted in the ledger.
+
+**Tests.**
+- `tests/assemble.rs` `a_closed_edge_on_a_spline_that_runs_on_past_a_full_turn_is_the_turn_between_its_passes` (pin, same name). Five quarter turns of radius 2 from (2, 0), through `Assembler::add_edge`:
+  - with the vertex at (0, 2), passed at 1 and 5, the edge's middle is (0, -2);
+  - with the vertex at (2, 0), passed at 0 and 4, the edge's middle is (-2, 0);
+  - three quarters and nine quarters through (0, 2) are refused `Degenerate`.
+- `assemble::passes::tests` (unit): `a_spline_past_a_full_turn_passes_a_point_on_it_once_a_turn`, the passes themselves to 1e-9 (five quarters: [1, 5] and [0, 4]; three: [1]; nine: [1, 5, 9]; a point 1 µm off or at the centre: none). `passes_within_no_reach_are_not_settled`.
+- `tp_step` `a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder` (added): a cylinder of radius 2 and height 5 whose rims are five-quarter rational splines from (0, -2). Each rim is a closed edge with its vertex at (2, 0) on the seam. It builds with no findings, counts [2, 2, 3, 3, 2], volume 20π to 1e-9. Refused on main (`Degenerate`).
+- No tests removed.
+
+**Cost.** Only one-vertex edges on curves whose ends do not meet do new work, and all of them were refused on main. A two-pass case now builds. A case that still refuses (one pass, three or more) runs the passes search first: a few dozen ball tests per pass and one certified nearest point per stretch. So it refuses above main's cost (main refused at once). No such case is known in any corpus. No exact earlier test tells one pass from two, since the search is the test.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## make-primitives port slice 5 as built (12-05): a curve-sweep profile kept where it lies, and its placements
 
 **Before.** `sweep_point_path` refused with `Refusal::Placement` any profile plane whose origin was not the path's start. That includes a plane that holds the start but has its origin elsewhere: a sketch profile lying round the path, which is the #1450 case. Its result reported no placements. The app's curve sweep calls the pin's `create_curve_sweep_with_placements` with `profile_at_path_start` (the only option it uses). That call keeps the profile where it lies and reports the rigid motions onto the first, middle and last sections (`profile_motions`).
@@ -30125,3 +30241,22 @@ Pin tests of #20656 (`issue_3218_defeature_limits.rs`):
 - Kernel `deleting_a_bevel_keeps_the_ball_and_plate_face_origins`: not portable (the app kernel's record history).
 
 sampled: none. solidcore bugs: none (the pin is right; scx was wrong).
+
+## blend-session2 port slice 2 as built (12-05): where a fit's bound is (#24997)
+
+**Scope.** The face and point the pin's `FaceFit` (`largest_size_on_its_faces`) and `BandFit` (`creation_bands_meet`) carry, which the app prints with a too-large refusal. scx's `InsertError::TooLarge` named the edge and the size only.
+
+**Built.**
+- `InsertError::TooLarge` gains `site: Option<FitSite>`, with `FitSite { face, at: Option<Point3> }` (exported). Every site makes it by `InsertError::too_large(edge, fits)` (no site) or `too_large_at(edge, fits, site)`, so no site builds the struct by hand.
+- `fit::largest_size_on_its_faces` returns the face and the boundary point where the size is least (the golden-section station), as the pin's `FaceFit`. `faces_fit` names it.
+- `bands_fit`: bands met by the search of radii (`bands_meet_at`) name their shared face and no point, as the pin's `BandFit` there. Chamfer bands on a shared plane name the face and the point where the bands touch: `planar_bands::BandContact` keeps the contact point (`at`) it already checks on the face.
+- No site: the corner fits (`apart_fit`, `corner::too_large`) and the faces taken whole (`taken_whole`, `corners_take`), which the pin's fits do not place either.
+- **Departure.** For planar bands the pin replaces the contact point by `calculate_an_internal_point` of the face, an arbitrary interior point. scx names the contact point, which is on the face (checked as the pin's `sample_off_face`) and is where the bands meet.
+
+**Rows moved.** None: the corpus counts name the refusal, not its site.
+
+**Tests.** `too_large::a_fit_names_the_face_and_point_where_the_bands_meet` (new): on the 30 x 2 x 10 wall, two chamfers 1.5 name the top face at y = 1; two rounds 1.5 name the top face and no point. `fit::tests` (new): one round 3 on that wall, sized by `largest_size_on_its_faces`, fits 2 on the top face at a point of its far edge (y = 0). (scx builds that round by rolling over the far edge, so the refusal path is reached only after a failed trim; no small case reaches it.) Patterns of four tests take `..` for the new field. No tests removed.
+
+**Cost.** No new work: the face and point are values the fits already found. case-cost 4339bfdd to 00057ade (the same code as the tip): total 4652.6 to 4652.8 Ginstr (ratio 1.000), no case over the threshold.
+
+Sampled: none. Solidcore bugs: none.

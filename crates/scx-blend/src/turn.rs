@@ -3274,6 +3274,7 @@ mod tee_tests {
             sampled: None,
             rails: [rail(0.0), rail(FRAC_PI_2)],
             ends: [end.clone(), end],
+            turned: [None, None],
         }
     }
 
