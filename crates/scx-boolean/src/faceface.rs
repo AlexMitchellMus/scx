@@ -66,7 +66,9 @@ use scx_ssi::general::{
     self, Certificate, CurveBound, End, Ends, NodeKind, OnSurface, SharedRegion, Taken, Traced,
     refit,
 };
-use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
+use scx_surface::{
+    Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
+};
 
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
@@ -2191,9 +2193,23 @@ fn stage(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
-    let mut added = Vec::new();
-    let mut out = pairs(ops, found, &mut added, sampled, budget, stop)?;
+    let (mut added, mut spreads) = (Vec::new(), Vec::new());
+    let mut out = pairs(
+        ops,
+        found,
+        (&mut added, &mut spreads),
+        sampled,
+        budget,
+        stop,
+    )?;
     found.points.extend(added);
+    // A tangent point a proved dip ends a piece at records the spread to the piece's end
+    // (`spread_end`), as the vertex made there records its gap.
+    for (i, by) in spreads {
+        if let Some(q) = found.points.get_mut(i) {
+            q.gap = q.gap.max(by);
+        }
+    }
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
@@ -2241,7 +2257,7 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
-    added: &mut Vec<Point>,
+    (added, spreads): (&mut Vec<Point>, &mut Vec<(usize, f64)>),
     sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -2445,9 +2461,10 @@ fn pairs(
                 budget,
                 stop,
                 &mut out.sections,
-                (&found.spans, &mut beside),
+                (&found.spans, &mut beside, spreads),
             )?;
         }
+
         for &p in &found_here.points {
             // Kept when on both faces and inside one: a point on both boundaries is where
             // their edges meet, a stage-3 point already.
@@ -2779,10 +2796,16 @@ fn sections(
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Vec<Section>,
-    (spans, beside): (&[Span], &mut Vec<Span>),
+    (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
+    // Two planar faces crossing inside a coincident pair: the crossing is no feature.
+    if matches!(c.curve, Curve::Line(_))
+        && crate::strip_crossing::inside_coincident_pair(oa.face, ob.face, reach)
+    {
+        return Ok(());
+    }
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     let on_curve = Cuts::new(&c.curve, &c.span);
     let at_points = near.iter().filter_map(|&i| merged(points, i));
@@ -2886,17 +2909,41 @@ fn sections(
                 let ends = match ends {
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
-                    _ if spread_end(
+                    _ => match spread_end(
                         ops, points, near, of, &curve, t, ends, reach, budget, stop,
-                    )? =>
-                    {
-                        return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
-                            faces,
-                        }));
-                    }
-                    _ => {
-                        return Err(BooleanError::Defect(BooleanDefect::LooseSection { faces }));
-                    }
+                    )? {
+                        // The dip is proved a touch: the piece ends at its tangent point,
+                        // which records the spread to the piece's open end.
+                        Some(Spread {
+                            point,
+                            by,
+                            proved: true,
+                        }) => match ends {
+                            [Some(i), None] if i != point => {
+                                spreads.push((point, by));
+                                Some([i, point])
+                            }
+                            [None, Some(j)] if j != point => {
+                                spreads.push((point, by));
+                                Some([point, j])
+                            }
+                            _ => {
+                                return Err(BooleanError::Unsupported(
+                                    BooleanUnsupported::TouchSpread { faces },
+                                ));
+                            }
+                        },
+                        Some(_) => {
+                            return Err(BooleanError::Unsupported(
+                                BooleanUnsupported::TouchSpread { faces },
+                            ));
+                        }
+                        None => {
+                            return Err(BooleanError::Defect(BooleanDefect::LooseSection {
+                                faces,
+                            }));
+                        }
+                    },
                 };
                 out.push(Section {
                     faces,
@@ -3007,6 +3054,18 @@ fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool
     })
 }
 
+/// A kept piece's open end in the dip beside a tangent merged point ([`spread_end`]).
+struct Spread {
+    /// The tangent merged point.
+    point: usize,
+    /// The distance from the point to the piece's open end.
+    by: f64,
+    /// Whether the edge's whole stretch from the point to the foot of the open end is proved
+    /// within the coincidence (and the point's gap) of the other side's surface: the dip is
+    /// then a touch (the depth rule), and the point stands for it.
+    proved: bool,
+}
+
 /// Whether a kept piece of a section ends open on an edge that dips across the other side's
 /// face by less than the coincidence, beside the dip's tangent merged point.
 ///
@@ -3016,9 +3075,13 @@ fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool
 /// `reach` of an edge through the point, farther than `reach` plus the point's gap from the
 /// point (nearer, the cut was missed, a different failure), and with the edge between the two
 /// (its point halfway along, in parameter) still within `reach` plus the gap of the other
-/// side's surface, so the dip runs unbroken from the point to the end. Building it needs a
-/// merged point that records the spread (60 §3.1); until then the answer is
-/// [`BooleanUnsupported::TouchSpread`], not a defect.
+/// side's surface, so the dip runs unbroken from the point to the end. The dip is then
+/// proved: the edge's whole stretch from the point to the end's foot within `reach` plus the
+/// gap of that surface ([`curve_surface_gap`]). A proved dip is a touch by the depth rule
+/// (04 11-30), so the piece ends at the point, which records the spread to the end as its gap
+/// (60 §3.1 T1; the pin's tangency witness, WR-647 part A, #18064, takes such a range for the
+/// one contact at the point). An unproved one is [`BooleanUnsupported::TouchSpread`], not a
+/// defect. `None` where the end is no such crossing.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn spread_end(
     ops: Operands<'_>,
@@ -3031,11 +3094,11 @@ fn spread_end(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Option<Spread>, BooleanError> {
     let at = match ends {
         [Some(_), None] => t.max(),
         [None, Some(_)] => t.min(),
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
     let p = curve.point(at);
     for &i in near {
@@ -3073,13 +3136,36 @@ fn spread_end(
                     continue;
                 }
                 let mid = e.point(0.5 * (tq + tp));
-                if face_foot(other.face, other.side, mid, budget, stop)?.distance <= within {
-                    return Ok(true);
+                if face_foot(other.face, other.side, mid, budget, stop)?.distance > within {
+                    continue;
                 }
+                let proved = match Extent1d::new(tq.min(tp), tq.max(tp)) {
+                    Some(over) => match curve_surface_gap(
+                        e,
+                        &over,
+                        other.face.surface(),
+                        Aim::Against(within),
+                        budget,
+                        stop,
+                    ) {
+                        Ok(gap) => gap.exceeds(within) == Some(false),
+                        Err(GapError::Undecided {
+                            why: Short::Stopped,
+                            ..
+                        }) => return Err(BooleanError::Cancelled),
+                        Err(_) => false,
+                    },
+                    None => false,
+                };
+                return Ok(Some(Spread {
+                    point: i,
+                    by: (p - q.at).length(),
+                    proved,
+                }));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Whether one end of a piece is open and the other is a merged point where an edge touches
@@ -3488,7 +3574,7 @@ fn lying(
             Verdict::Along(_, e) => Some(e),
         };
         let [Some(i), Some(j)] = ends else {
-            if along.is_some() && touch_end(points, ends) {
+            if touch_end(points, ends) {
                 continue;
             }
             // An open end is where the uv-box window cut the curve, not a point of the
