@@ -32855,3 +32855,31 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
 - **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
 - **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
 - Sampled: none. Solidcore bugs: none.
+## blend-feet port slice 35 as built (12-05)
+
+**What.** The pin's face pair for a weld bead (`bead_pair`, `blend/foot_blend/bead_end.rs`). Before this, scx read an edge's two faces and refused any edge with more than two as `NotTwoFaces`. Now `Joint` takes the pair: `along` (the first leg's face, as before) and a new `across` (the second's).
+
+- `bead::pair_uses` collects the edge's faces on the void's side; a face inside a solid is no side of a bead. Then:
+  - both named: those two, in that order;
+  - one or neither named: the edge's two such faces, the named one in its place, otherwise in fin order;
+  - a face named that is not one of them, or the same face named twice: `AlongNotOnEdge`;
+  - a seam, fewer than two faces, or more than two with the pair not named: `NotTwoFaces`.
+- A face of the edge whose direction from the edge lies strictly inside the pair's corner (each sine above the angle zero) is refused as the new `BeadRefusal::FaceInCorner { edge, face }`. The pin's "another face of the edge stands in the corner".
+- The planar path (`bead.rs`), the toes (`foot.rs` `of_edge`) and the multi-joint reading (`beads.rs`) all take the pair from `pair_uses`. The direction into a face is `foot::use_into`, `n × t` times the use's sense.
+
+**Test body.** scx's stitch does not build edges of more than two fins yet (`StitchPending::Radial`), so the pin's stitched sheet T and three-ray sheets cannot be made. Instead: a union of a square block and a block turned 30 degrees, touching only along the z axis. Its edge has four faces, going into them at 30, 120, 180 and 270 degrees.
+
+**Tests** (scx-weld `bead.rs`):
+- `beads_on_an_edge_of_four_faces_take_a_named_pair`:
+  - the two air corners (270/30, 120/180) build in either order; each flat bead's volume is `2 sin(angle) · length` to 1e-9;
+  - unequal legs (an obtuse toe, built by the toes) build;
+  - 270/120 and 180/30 (both orders) are refused `FaceInCorner`, naming the face between;
+  - a pair round one block's material is `NotInsideCorner`;
+  - no pair, or `along` alone, is `NotTwoFaces`.
+- `the_second_face_may_be_named_instead_of_the_first`: `across` alone gives the same bead as `along` alone. A face named twice, or off the edge, is refused.
+- 18 struct literals in the scx-weld tests gained `across: None`.
+- None removed.
+
+**Mapping.** `bead_pair` is now ported: `bead::pair_uses` + `bead::in_corner` + `bead::sheet_side` + `foot::sheet_sides`. **Sampled.** None. **Solidcore bugs.** None.
+
+**Thin.** The toes' `FaceInCorner` branch is not reached by a test: the planar path refuses first. It would need a curved joint between more than two faces, which no scx builder makes yet. Sheet bodies of more than two faces also wait on the stitch's radial order.

@@ -436,12 +436,10 @@ impl<'a> Joint<'a> {
         let mut supports: Vec<Support<'_>> = Vec::with_capacity(2);
         // whether each is a sheet's face (no material on either side)
         let mut sheet: Vec<bool> = Vec::with_capacity(2);
-        for u in edge.uses() {
+        let pair = crate::bead::pair_uses(edge, &asked)?;
+        for u in pair {
             budget.charge(1)?;
             let face = u.face();
-            if supports.len() == 2 || supports.iter().any(|s| s.face == face.id()) {
-                return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
-            }
             // a sheet's face takes its side toward the other face, below
             let (solid_front, open) = match Material::of(face) {
                 Material::Front => (true, false),
@@ -471,11 +469,34 @@ impl<'a> Joint<'a> {
             let t = 0.5 * (interval.min() + interval.max());
             sheet_sides([&mut first, &mut second], open, (curve, t), id, budget, cx)?;
         }
-        if let Some(f) = asked.along {
-            if f == second.face {
-                core::mem::swap(&mut first, &mut second);
-            } else if f != first.face {
-                return Err(refused(BeadRefusal::AlongNotOnEdge { face: f }));
+        // no other face of the edge stands in the corner, read at the middle
+        if edge.uses().len() > 2 {
+            let t = 0.5 * (interval.min() + interval.max());
+            let j = curve.jet::<1>(t, Approach::Above);
+            let [d] = j.d;
+            let station = || BeadError::Defect(BeadDefect::Station);
+            let tangent = d.normalized().ok_or_else(station)?.as_vec();
+            let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
+            for (k, u) in pair.iter().enumerate() {
+                if let Some(slot) = into.get_mut(k) {
+                    *slot = use_into(*u, j.point, tangent, budget, cx)?.ok_or_else(station)?;
+                }
+            }
+            for u in edge.uses() {
+                let face = u.face();
+                if face.id() == first.face
+                    || face.id() == second.face
+                    || Material::of(face) == Material::Both
+                {
+                    continue;
+                }
+                let other = use_into(u, j.point, tangent, budget, cx)?.ok_or_else(station)?;
+                if crate::bead::in_corner(into[0], into[1], other) {
+                    return Err(refused(BeadRefusal::FaceInCorner {
+                        edge: id,
+                        face: face.id(),
+                    }));
+                }
             }
         }
         let [l1, l2] = legs;
@@ -495,6 +516,25 @@ impl<'a> Joint<'a> {
             owed: Owed::FootNet,
         })
     }
+}
+
+/// The unit direction into `u`'s face from its edge at `p`, square to the edge's unit
+/// `tangent` (its curve's direction): `n × t` times the use's sense, `n` the face's natural
+/// normal at `p`'s foot on it. `None` where the foot or the normal is not found.
+pub(crate) fn use_into(
+    u: scx_brep::Use<'_>,
+    p: Point3,
+    tangent: Vec3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, BeadError> {
+    let surface = u.face().surface();
+    let Some(uv) = dropped(surface, p, None, budget, cx)? else {
+        return Ok(None);
+    };
+    Ok(normal_at(surface, uv)
+        .and_then(|n| (n.cross(tangent) * u.sense().sign()).normalized())
+        .map(scx_num::vector3d::UnitVec3::as_vec))
 }
 
 /// The sides of an edge joint's sheet faces (`open`; the pin's `bead_pair`, #24127): each

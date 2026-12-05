@@ -28,17 +28,20 @@ use crate::section::{Crown, Legs, Section};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
 
-/// The joint a bead fills: an edge, the legs, and which of its faces the first leg runs
-/// along.
+/// The joint a bead fills: an edge, the legs, and the two faces of its corner, in order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Joint {
     /// The edge in an inside corner.
     pub edge: EdgeId,
     /// The legs.
     pub legs: Legs,
-    /// The face the first leg runs along, one of the edge's two; `None` for the face of the
-    /// edge's first fin.
+    /// The face the first leg runs along, one of the edge's faces; `None` for the face of the
+    /// edge's first fin, or the face that is not `across`.
     pub along: Option<FaceId>,
+    /// The face the second leg runs along; `None` for the edge's other face. On an edge of
+    /// more than two faces both are named: they are the bead's corner (the pin's face pair,
+    /// `bead_pair`).
+    pub across: Option<FaceId>,
 }
 
 /// The faces of a bead body by role.
@@ -113,6 +116,67 @@ impl Material {
             (true, true) => Self::Both,
         }
     }
+}
+
+/// The uses of the two faces of `edge` a bead along it lies between, in `joint`'s order
+/// (the pin's `bead_pair`): the faces on the void's side of the edge (a face inside a solid
+/// is no side of a bead), the pair `along` and `across` name, else the edge's two such faces
+/// with the one named first, in the order of their fins.
+///
+/// # Errors
+///
+/// Refused [`BeadRefusal::AlongNotOnEdge`] for a face named that is not one of them (or
+/// both named the same), and [`BeadRefusal::NotTwoFaces`] for a face using the edge twice
+/// (a seam), fewer than two faces, or more than two with the pair not named.
+pub(crate) fn pair_uses<'b>(
+    edge: scx_brep::Edge<'b>,
+    joint: &Joint,
+) -> Result<[scx_brep::Use<'b>; 2], BeadError> {
+    let refused = |r| BeadError::Refused(r);
+    let id = edge.id();
+    let mut uses: Vec<scx_brep::Use<'b>> = Vec::with_capacity(2);
+    for u in edge.uses() {
+        let face = u.face();
+        if uses.iter().any(|v| v.face().id() == face.id()) {
+            return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
+        }
+        if Material::of(face) != Material::Both {
+            uses.push(u);
+        }
+    }
+    let of = |f: FaceId| {
+        uses.iter()
+            .copied()
+            .find(|u| u.face().id() == f)
+            .ok_or_else(|| refused(BeadRefusal::AlongNotOnEdge { face: f }))
+    };
+    match (joint.along, joint.across, uses.as_slice()) {
+        (Some(a), Some(b), _) if a == b => Err(refused(BeadRefusal::AlongNotOnEdge { face: b })),
+        (Some(a), Some(b), _) => Ok([of(a)?, of(b)?]),
+        (along, across, &[u, v]) => {
+            let named = along.or(across);
+            if let Some(f) = named
+                && f != u.face().id()
+                && f != v.face().id()
+            {
+                return Err(refused(BeadRefusal::AlongNotOnEdge { face: f }));
+            }
+            let swap = along.is_some_and(|f| f == v.face().id())
+                || across.is_some_and(|f| f == u.face().id());
+            Ok(if swap { [v, u] } else { [u, v] })
+        }
+        _ => Err(refused(BeadRefusal::NotTwoFaces { edge: id })),
+    }
+}
+
+/// Whether the direction `other` into a face from the edge lies strictly between the
+/// directions `first` and `second` into the bead's two faces, on the same turn from each
+/// (each sine read against the angle zero): that face stands in the bead's corner (the
+/// pin's `bead_pair`).
+pub(crate) fn in_corner(first: Vec3, second: Vec3, other: Vec3) -> bool {
+    let turn = first.cross(second);
+    let margin = EFF_ZERO_RAD * turn.length();
+    first.cross(other).dot(turn) > margin && other.cross(second).dot(turn) > margin
 }
 
 /// The side of a sheet's face (unit normal `n`) a bead reads at an edge (the pin's
@@ -237,8 +301,9 @@ pub(crate) fn bead_cut(
         .ok_or_else(|| refused(BeadRefusal::NotTwoFaces { edge: id }))?;
     let along = along.as_vec();
     let middle = start + along * (0.5 * len);
+    let pair = pair_uses(edge, &joint)?;
     let mut normals: Vec<Vec3> = Vec::with_capacity(2);
-    for u in edge.uses() {
+    for u in pair {
         match flat_normal(u.face(), start, along, middle, approx, &mut budget, cx)? {
             Some(n) => normals.push(n),
             None => return along_toes(cx),
@@ -253,12 +318,9 @@ pub(crate) fn bead_cut(
     let mut sides: Vec<Side> = Vec::with_capacity(2);
     // whether each is a sheet's face (no material on either side)
     let mut sheet: Vec<bool> = Vec::with_capacity(2);
-    for (u, n) in edge.uses().zip(normals) {
+    for (u, n) in pair.into_iter().zip(normals) {
         budget.charge(1)?;
         let face = u.face();
-        if sides.len() == 2 || sides.iter().any(|s| s.face == face.id()) {
-            return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
-        }
         // A forward use has its face on its left seen from the front: into the face is
         // `n × run`, `run` the use's direction.
         let run = along * u.sense().sign();
@@ -294,11 +356,22 @@ pub(crate) fn bead_cut(
                 .ok_or_else(|| refused(BeadRefusal::NotInsideCorner { edge: id }))?;
         }
     }
-    if let Some(f) = joint.along {
-        if f == second.face {
-            core::mem::swap(&mut first, &mut second);
-        } else if f != first.face {
-            return Err(refused(BeadRefusal::AlongNotOnEdge { face: f }));
+    // no other face of the edge stands in the corner, read at the middle
+    for u in edge.uses() {
+        let face = u.face();
+        if face.id() == first.face
+            || face.id() == second.face
+            || Material::of(face) == Material::Both
+        {
+            continue;
+        }
+        let into = crate::foot::use_into(u, middle, along, &mut budget, cx)?
+            .ok_or(BeadError::Defect(BeadDefect::Station))?;
+        if in_corner(first.into, second.into, into) {
+            return Err(refused(BeadRefusal::FaceInCorner {
+                edge: id,
+                face: face.id(),
+            }));
         }
     }
     // An inside corner: the second face rises on the first one's air side. `out1 · into2`
