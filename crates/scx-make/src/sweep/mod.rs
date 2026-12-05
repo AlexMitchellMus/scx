@@ -51,9 +51,11 @@
 //! ([`Unsupported::HelixPiece`]).
 
 mod along;
+mod bridges;
 pub(crate) mod rail;
 mod walls;
 
+pub use bridges::sweep_path;
 pub use rail::{Rail, RailFault};
 pub use walls::SweepFaces;
 

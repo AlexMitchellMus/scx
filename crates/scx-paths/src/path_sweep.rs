@@ -189,7 +189,8 @@ pub fn sweep_point_path(
         return Err(PathSweepCause::Segments(segs.len()));
     }
     if !segs.iter().any(|s| matches!(s, PathSeg::Bezier(_))) {
-        let p = path.path(doc.resolution())?;
+        let p = scx_make::sweep_path(&path.pieces()?, region, doc.resolution())
+            .map_err(PathCause::from)?;
         let made = scx_make::sweep(region, plane, &p, frame, cx)?;
         return Ok(Made {
             body: made.body,

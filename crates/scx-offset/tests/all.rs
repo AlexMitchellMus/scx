@@ -10,6 +10,7 @@ mod ec1_probe;
 mod ec3_matrix;
 mod offset_apex;
 mod offset_blends;
+mod offset_chamfer_corners;
 mod offset_closes;
 mod offset_consumed;
 mod offset_executive;
