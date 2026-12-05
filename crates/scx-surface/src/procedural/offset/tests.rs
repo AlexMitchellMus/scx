@@ -1210,3 +1210,45 @@ fn a_sharp_pole_is_not_offset() {
         assert!(matches!(e, ProceduralError::NoNormal { .. }), "{d}: {e:?}");
     }
 }
+
+/// `extrusion_axis` reads the rulings by `NurbsSurface::ruling_pairs`: a cubic section swept
+/// along either parameter gives that section's axis; a net linear both ways, a rational one
+/// and one whose rulings are not one vector give none.
+#[test]
+fn an_extrusion_s_section_axis_is_read_from_its_rulings() {
+    let section = [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 2.0, 0.0),
+        Vec3::new(3.0, 2.0, 0.0),
+        Vec3::new(4.0, 0.0, 0.0),
+    ];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let sweep = Vec3::new(0.0, 0.0, 5.0);
+    for sec in [ParamAxis::U, ParamAxis::V] {
+        let n = extruded(&section, sweep, knots.clone(), (0.0, 1.0), sec).unwrap();
+        assert_eq!(extrusion_axis(&n), Some(sec));
+    }
+    // linear both ways: a bilinear patch
+    let flat = extruded(
+        &section[..2],
+        sweep,
+        vec![0.0, 0.0, 1.0, 1.0],
+        (0.0, 1.0),
+        ParamAxis::U,
+    );
+    assert!(flat.is_err() || flat.is_ok_and(|n| extrusion_axis(&n).is_none()));
+    // rulings that are not one vector
+    let n = extruded(&section, sweep, knots.clone(), (0.0, 1.0), ParamAxis::U).unwrap();
+    let mut pts: Vec<[f64; 3]> = n.points().points().to_vec();
+    if let Some(p) = pts.last_mut() {
+        p[2] += 1e-3;
+    }
+    let skewed = NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        Net::new(n.points().nrows(), n.points().ncols(), pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(extrusion_axis(&skewed), None);
+}

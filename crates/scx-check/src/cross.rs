@@ -69,7 +69,8 @@
 //! within `c` of each surface (`q` is on both), so `p`'s foot is within `2 c` of `q` and
 //! `min(sd_a, sd_b)` differs between them by at most `3 c`. The search settles a bracket at
 //! the allowance once it is within [`NEAR`]` allowed` plus twice the largest claim, the
-//! width the certificate leaves.
+//! width the certificate leaves, unless its top piece reaches into a shared corner's ball
+//! ("Shared corners" below), where cutting still decides.
 //!
 //! **Depth.** The intersection's points are scored by `f(p) = min(sd_a(p), sd_b(p))`, `sd`
 //! the signed distance in space from `p` to the face's boundary edges (positive inside the
@@ -95,15 +96,23 @@
 //! A closed edge and a closed branch each start where they were cut, and are followed over
 //! each other's starts.
 //!
-//! **Shared corners** (row PF1213). Every boundary edge of a face that ends at a vertex
-//! passes within the vertex's reach (its accuracy, at least the resolution's zone) of its
-//! point, so no point lies further inside the face than its distance from the vertex plus
-//! that reach. A true crossing point lies within its curve's bound `c` of the curve's points,
-//! so a piece whose box lies within `d` of a vertex both faces use scores at most
-//! `d + reach + c`, the curve's own bound and not its claim `3 c`: two faces that meet only
+//! **Shared corners** (row PF1213). No point lies further inside a face than its distance
+//! from the end of one of the face's boundary edges, so a point within `d` of a vertex both
+//! faces use scores at most `d` plus the vertex's gap: the least distance from it of an end
+//! of an edge of either face that ends there, measured (the vertex's recorded reach, at
+//! least the resolution's zone, would take the whole allowance). A true crossing point lies
+//! within its curve's bound `c` of the curve's points, so a piece whose box lies within `d`
+//! of the vertex scores at most `d + gap + c`, the curve's own bound and not its claim `3 c`: two faces that meet only
 //! at a shared vertex with a common tangent plane (a smooth corner), whose traced contact
 //! claims more than the allowance, are proved clean there once the pieces beside the vertex
-//! are within the allowance of it.
+//! are within the allowance of it. Where a branch's claim is itself past the allowance,
+//! the geometry at the vertex decides the pieces beside it (`corner`, ruled 12-05 (b)):
+//! inside a ball round the vertex the faces are proved to meet only within an inner disc of
+//! it, from their tangent plane, their curvatures over the ball and their edges' directions,
+//! and a piece whose true points lie in the ball scores at most the disc's bound, so a
+//! piece reaching into the ball is cut on past the certificate's width.
+//! Outside the ball the certificates apply as before. Faces tangent at the vertex that the geometry
+//! there does not separate leave the pair undecided naming it ([`Why::TangentCorner`]).
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -161,6 +170,7 @@
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
 
+use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 
@@ -187,7 +197,10 @@ use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, NEAR};
 use crate::{Fold, fold};
 
+use self::corner::Local;
+
 mod band;
+mod corner;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
@@ -536,6 +549,11 @@ fn pair(
         offset: 0.0,
         kept: Vec::new(),
         corners: corners(body, a, b),
+        claim: fitted
+            .iter()
+            .map(|(_, _, c)| claim_of(*c))
+            .fold(0.0, f64::max),
+        locals: OnceCell::new(),
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
         .iter()
@@ -705,15 +723,17 @@ fn apart_shells(a: Face<'_>, b: Face<'_>) -> bool {
 fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64)> {
     corners(body, a, b)
         .into_iter()
-        .map(|(p, reach)| (p, reach + 2.0 * allowed))
+        .map(|c| (c.at, c.reach + 2.0 * allowed))
         .collect()
 }
 
-/// The vertices faces `a` and `b` both use, each with its reach: its accuracy, at least the
-/// resolution's zone. Every boundary edge of either face that ends at one passes within that
-/// reach of its point, so no point lies further inside either face than its distance from
-/// the vertex plus the reach (module doc, "Shared corners").
-fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<(Point3, f64)> {
+/// The vertices faces `a` and `b` both use, each with its reach (its accuracy, at least the
+/// resolution's zone: every boundary edge of either face that ends at one passes within it
+/// of its point) and its gap: the least distance from its point of the end of a boundary
+/// edge of either face that ends there, rounding included. No point lies further inside a
+/// face than its distance from such an edge's end, so a point within `d` of the vertex
+/// scores at most `d` plus the gap (module doc, "Shared corners").
+fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
     let ends =
         |f: Face<'_>| -> BTreeSet<VertexId> { f.uses().flat_map(|u| u.edge().ends()).collect() };
     let zone = body.resolution().zone().mm();
@@ -723,9 +743,47 @@ fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<(Point3, f64)> {
         .filter_map(|&v| body.vertex(v))
         .map(|v| {
             let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
-            (v.point(), reach)
+            let p = v.point();
+            let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
+            let gap = [a, b]
+                .iter()
+                .flat_map(|f| f.uses())
+                .filter_map(|u| {
+                    let e = u.edge();
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return None;
+                    };
+                    let at = if e.start().id() == v.id() {
+                        interval.min()
+                    } else if e.end().id() == v.id() {
+                        interval.max()
+                    } else {
+                        return None;
+                    };
+                    // The end's evaluation is within a few ulps of the scale.
+                    Some((curve.point(at) - p).length() + 64.0 * f64::EPSILON * scale)
+                })
+                .fold(reach, f64::min);
+            Corner {
+                vertex: v.id(),
+                at: p,
+                reach,
+                gap,
+            }
         })
         .collect()
+}
+
+/// A vertex two faces both use ([`corners`]).
+#[derive(Clone, Copy, Debug)]
+struct Corner {
+    vertex: VertexId,
+    at: Point3,
+    /// Its accuracy, at least the resolution's zone.
+    reach: f64,
+    /// The least distance of an end of a boundary edge of either face from it, at most the
+    /// reach.
+    gap: f64,
 }
 
 /// What the points of a branch within `c` of the intersection may be off by in their scores:
@@ -1536,9 +1594,15 @@ struct Pair<'a> {
     /// The shared vertices a touch's score is held below (with their radii, [`kept`]); none
     /// for the crossing.
     kept: Vec<(Point3, f64)>,
-    /// The vertices both faces use, each with its reach ([`corners`]): no crossing point
-    /// scores more than its distance from one plus that reach.
-    corners: Vec<(Point3, f64)>,
+    /// The vertices both faces use ([`corners`]): no crossing point scores more than its
+    /// distance from one plus its gap.
+    corners: Vec<Corner>,
+    /// The largest claim of the pair's traced branches, the one [`corner::local`]'s ball is
+    /// sized against.
+    claim: f64,
+    /// What the geometry at each corner proves ([`corner::local`]), found the first time a
+    /// piece near one is not settled.
+    locals: OnceCell<Vec<Local>>,
 }
 
 impl Pair<'_> {
@@ -1879,6 +1943,60 @@ impl Pair<'_> {
         Ok(best)
     }
 
+    /// What the geometry at each shared corner proves (`corner`), found once.
+    #[cold]
+    fn locals(&self) -> &[Local] {
+        self.locals.get_or_init(|| {
+            let (Some(ba), Some(bb)) = (self.bounds.first(), self.bounds.get(1)) else {
+                return Vec::new();
+            };
+            self.corners
+                .iter()
+                .map(|k| {
+                    corner::local(
+                        self.body,
+                        self.faces,
+                        [ba, bb],
+                        k.vertex,
+                        k.gap,
+                        self.allowed,
+                        self.claim,
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The corner a piece the search stopped on lies in the ball of, where the faces are
+    /// tangent there and not separated (`corner`): the undecided pair's cause.
+    fn tangent_corner(&self, items: &[Item<'_>], pc: &Piece) -> Option<VertexId> {
+        let it = items.get(pc.item)?;
+        let q = it.curve.enclose_over(pc.s0, pc.s1);
+        let bx = [q.x, q.y, q.z];
+        self.locals.get()?.iter().find_map(|l| match *l {
+            Local::Tangent { vertex, at, r } if box_far(at, &bx) + it.claim / 3.0 <= r => {
+                Some(vertex)
+            }
+            _ => None,
+        })
+    }
+
+    /// A piece the search would settle at the allowance that cutting still decides: part
+    /// of its true points lie in a ball where the faces meet only near the corner
+    /// (`corner`), and that part scores the inner bound, not the certificate's width.
+    fn reaches_ball(&self, items: &[Item<'_>], pc: &Piece) -> bool {
+        let Some(it) = items.get(pc.item) else {
+            return false;
+        };
+        let q = it.curve.enclose_over(pc.s0, pc.s1);
+        let bx = [q.x, q.y, q.z];
+        let c = it.claim / 3.0;
+        self.locals.get().is_some_and(|ls| {
+            ls.iter()
+                .any(|l| matches!(*l, Local::Ball { at, r, .. } if box_lower(at, &bx) + c < r))
+        })
+    }
+
     /// The piece `[s0, s1]` of item `i`: its lower bound and witness, and its upper bound.
     fn piece(
         &self,
@@ -1910,9 +2028,20 @@ impl Pair<'_> {
         // "Shared corners", row PF1213).
         if self.offset == 0.0 {
             let c = it.claim / 3.0;
-            for &(x, reach) in &self.corners {
-                let at = (box_far(x, &bx) + reach + c) * (1.0 + 4.0 * f64::EPSILON);
+            for k in &self.corners {
+                let at = (box_far(k.at, &bx) + k.gap + c) * (1.0 + 4.0 * f64::EPSILON);
                 upper = upper.min(at);
+            }
+            // Inside a ball where the faces are proved to meet only near the corner, every
+            // true crossing point scores at most the inner disc's bound (`corner`).
+            if upper > self.allowed && matches!(it.target, Target::Both) && it.claim > 0.0 {
+                for l in self.locals() {
+                    if let Local::Ball { at, r, inner } = *l
+                        && box_far(at, &bx) + c <= r
+                    {
+                        upper = upper.min(inner);
+                    }
+                }
             }
         }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
@@ -2064,16 +2193,25 @@ impl Pair<'_> {
             if top <= allowed {
                 return Ok(Outcome::Clean);
             }
-            if top - lo.max(0.0) <= near {
+            // A piece held at a tangent corner the geometry there does not separate: the
+            // corner is the cause (`corner`).
+            let at_corner = |why| {
+                heap.peek()
+                    .and_then(|pc| self.tangent_corner(items, pc))
+                    .map_or(why, |vertex| Why::TangentCorner { vertex })
+            };
+            if top - lo.max(0.0) <= near
+                && !heap.peek().is_some_and(|pc| self.reaches_ball(items, pc))
+            {
                 return Ok(Outcome::Open {
                     depth: bracket(lo, top),
-                    why: Why::AtAllowance,
+                    why: at_corner(Why::AtAllowance),
                 });
             }
             if heap.len() >= PIECES {
                 return Ok(Outcome::Open {
                     depth: bracket(lo, top),
-                    why: Why::Exhausted,
+                    why: at_corner(Why::Exhausted),
                 });
             }
             let Some(pc) = heap.pop() else {
@@ -2205,6 +2343,8 @@ mod tests {
             offset: 0.0,
             kept: Vec::new(),
             corners: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
         };
         let near = |v: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -2240,7 +2380,7 @@ mod tests {
             panic!("a cylinder has a side and a cap")
         };
         let corners = corners(&body, side, cap);
-        let Some(&(v, reach)) = corners.first() else {
+        let Some(&Corner { at: v, gap, .. }) = corners.first() else {
             panic!("the side and the cap share the seam's vertex")
         };
         let allowed = 1e-5;
@@ -2257,7 +2397,7 @@ mod tests {
             claim: claim_of(Length::from_mm(c)),
             ..Item::on(&curve, 0.0, 1.0)
         };
-        let pair = |corners: Vec<(Point3, f64)>| {
+        let pair = |corners: Vec<Corner>| {
             let (Some(ba), Some(bb)) = (bounds(side), bounds(cap)) else {
                 panic!("both faces have edges")
             };
@@ -2272,6 +2412,8 @@ mod tests {
                 offset: 0.0,
                 kept: Vec::new(),
                 corners,
+                claim: item.claim,
+                locals: OnceCell::new(),
             }
         };
         let upper = |p: &Pair<'_>, s0: f64| {
@@ -2283,9 +2425,10 @@ mod tests {
             pc.upper
         };
         let len = (v - from).length();
-        // The last millionth of the line: within its length, the reach and `c` of the corner.
+        // The last millionth of the line: within its length, the gap and `c` of the corner.
         let s0 = 1.0 - 1e-6;
-        let bound = 1e-6 * len + reach + c;
+        assert!(gap < 1e-9, "the edges end at the vertex: {gap:e}");
+        let bound = 1e-6 * len + gap + c;
         let with = upper(&pair(corners.clone()), s0);
         assert!(with <= bound * (1.0 + 1e-9), "{with:e} against {bound:e}");
         // Without the corner the claim, three times `c`, holds the bound past it.

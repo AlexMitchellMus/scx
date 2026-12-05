@@ -33,6 +33,7 @@ use scx_num::vector2d::Point2;
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape};
 use crate::error::{LoopId, SegmentRef};
+use crate::profile::MAX_BEZIER_CTRL;
 use crate::region::Region;
 use crate::segment::Segment;
 
@@ -56,6 +57,55 @@ pub(crate) enum Param {
     Cubic {
         p: [IP; 4],
     },
+    /// A rational Bézier of degree `n` (a hyperbola arc, weights `1, mid, 1`) or a polynomial
+    /// one (a Bézier of degree past 3, `mid` 1 and every weight 1):
+    /// `sum w_i B_i p_i / sum w_i B_i`, its control points exact.
+    Bernstein {
+        n: usize,
+        p: [Point2; MAX_BEZIER_CTRL],
+        mid: f64,
+    },
+}
+
+/// The weighted control points `(p_i, w_i)` of a [`Param::Bernstein`] as exact enclosures,
+/// the first `n + 1` of the array.
+fn bernstein_terms(
+    n: usize,
+    p: &[Point2; MAX_BEZIER_CTRL],
+    mid: f64,
+) -> [(IP, Iv); MAX_BEZIER_CTRL] {
+    let mut out = [(IP::exact(p[0]), Iv::exact(1.0)); MAX_BEZIER_CTRL];
+    for (i, (slot, &q)) in out.iter_mut().zip(p).enumerate().take(n + 1) {
+        *slot = (IP::exact(q), Iv::exact(if i == 1 { mid } else { 1.0 }));
+    }
+    out
+}
+
+/// `sum c_i B^n_i(s)` for the Bernstein basis of degree `n` at the enclosure `s`, `c` scalar
+/// enclosures given as `x` and `y` pairs with a weight (the weight term alone is the last).
+fn bernstein(n: usize, s: Iv, terms: &[(IP, Iv)]) -> (IP, Iv) {
+    let t = Iv::exact(1.0) - s;
+    let zero = Iv::exact(0.0);
+    let mut sum = IP { x: zero, y: zero };
+    let mut wsum = zero;
+    let mut binom = 1.0_f64;
+    for (i, &(q, w)) in terms.iter().enumerate().take(n + 1) {
+        let mut b = Iv::exact(binom);
+        for _ in 0..i {
+            b = b * s;
+        }
+        for _ in i..n {
+            b = b * t;
+        }
+        sum = sum.add(q.scale(w * b));
+        wsum = wsum + w * b;
+        // C(n, i + 1) from C(n, i): exact in a double for n up to 9
+        #[allow(clippy::cast_precision_loss)]
+        {
+            binom = binom * (n - i) as f64 / (i + 1) as f64;
+        }
+    }
+    (sum, wsum)
 }
 
 fn widened(x: f64) -> Iv {
@@ -166,6 +216,33 @@ impl Param {
                     IP::exact(end),
                 ],
             },
+            Segment::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => {
+                let mut p = [start; MAX_BEZIER_CTRL];
+                for (slot, q) in p.iter_mut().zip([start, apex, end]) {
+                    *slot = q;
+                }
+                Self::Bernstein {
+                    n: 2,
+                    p,
+                    mid: weight,
+                }
+            }
+            Segment::Bezier(b) => {
+                let mut p = [b.start(); MAX_BEZIER_CTRL];
+                for (slot, &q) in p.iter_mut().zip(b.controls()) {
+                    *slot = q;
+                }
+                Self::Bernstein {
+                    n: b.degree(),
+                    p,
+                    mid: 1.0,
+                }
+            }
         }
     }
 
@@ -203,6 +280,11 @@ impl Param {
                     .add(p[2].scale(w[2]))
                     .add(p[3].scale(w[3]))
             }
+            Self::Bernstein { n, p, mid } => {
+                let terms = bernstein_terms(n, &p, mid);
+                let (num, den) = bernstein(n, s, &terms);
+                num.scale(Iv::exact(1.0).div(den))
+            }
         }
     }
 
@@ -228,6 +310,37 @@ impl Param {
                     .add(d[1].scale(two * t * s))
                     .add(d[2].scale(s * s))
                     .scale(Iv::exact(3.0))
+            }
+            Self::Bernstein { n, p, mid } => {
+                // P = N / D: P' = (N' - P D') / D, with N' and D' the degree n - 1 forms of
+                // the differences of `w_i p_i` and of `w_i`, times n
+                let terms = bernstein_terms(n, &p, mid);
+                let (num, den) = bernstein(n, s, &terms);
+                let one = Iv::exact(1.0);
+                let zero = Iv::exact(0.0);
+                let point = num.scale(one.div(den));
+                let mut diffs = [(point, one); MAX_BEZIER_CTRL];
+                let mut wd = [(point, one); MAX_BEZIER_CTRL];
+                for (k, pair) in terms.windows(2).enumerate().take(n) {
+                    if let ([(a, wa), (b, wb)], Some(d), Some(e)) =
+                        (pair, diffs.get_mut(k), wd.get_mut(k))
+                    {
+                        *d = (b.scale(*wb).sub(a.scale(*wa)), one);
+                        *e = (
+                            IP {
+                                x: *wb - *wa,
+                                y: zero,
+                            },
+                            one,
+                        );
+                    }
+                }
+                let m = n.saturating_sub(1);
+                let (dn, _) = bernstein(m, s, &diffs);
+                let (dd, _) = bernstein(m, s, &wd);
+                #[allow(clippy::cast_precision_loss)]
+                let k = Iv::exact(n as f64);
+                dn.sub(point.scale(dd.x)).scale(k.div(den))
             }
         }
     }
@@ -522,6 +635,68 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
             }
             (0.5 * sum, 0.5 * mag)
         }
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => {
+            // The chord's term plus the region between the arc and its chord: the triangle
+            // `start, apex, end` times `f(w) = w (w - acosh(w) / sqrt(w^2 - 1)) / (w^2 - 1)`
+            // (2/3 at w = 1, a parabola's segment), signed as the triangle runs.
+            let (a, b) = (start - o, end - o);
+            let chord = 0.5 * (a.x * b.y - a.y * b.x);
+            let (u, v) = (apex - start, end - start);
+            let tri = 0.5 * (u.x * v.y - u.y * v.x);
+            let w = weight;
+            let r2 = (w - 1.0) * (w + 1.0);
+            let f = if r2 < 1e-2 {
+                // near a parabola the closed form cancels: with `r^2 = w^2 - 1`,
+                // `(w - asinh(r) / r) / r^2 = 1 / (w + 1) - sum_(k>=1) (-1)^k c_k r^(2k-2)`,
+                // `c_k = (2k)! / (4^k k!^2 (2k + 1))`; the first term left out is below 1e-11
+                let series = 1.0 / 6.0
+                    - r2 * (3.0 / 40.0
+                        - r2 * (5.0 / 112.0 - r2 * (35.0 / 1152.0 - r2 * 63.0 / 2816.0)));
+                w * (1.0 / (w + 1.0) + series)
+            } else {
+                let root = r2.sqrt();
+                w * (w - fmath::ln(w + root) / root) / r2
+            };
+            let mag = 0.5 * (a.x * b.y).abs() + 0.5 * (a.y * b.x).abs() + 4.0 * tri.abs();
+            (chord + f * tri, mag)
+        }
+        Segment::Bezier(bz) => {
+            // `int (P - o) x P' ds / 2` in closed form: `P' = n sum d_k B^(n-1)_k` and
+            // `int B^n_i B^(n-1)_k = C(n, i) C(n-1, k) / (C(2n-1, i+k) 2n)`.
+            let q: Vec<Point2> = bz
+                .controls()
+                .iter()
+                .map(|&c| Point2::new(c.x - o.x, c.y - o.y))
+                .collect();
+            let n = bz.degree();
+            let binom = |m: usize, k: usize| {
+                (0..k).fold(1.0_f64, |acc, j| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let r = acc * (m - j) as f64 / (j + 1) as f64;
+                    r
+                })
+            };
+            let (mut sum, mut mag) = (0.0, 0.0);
+            for (i, qi) in q.iter().enumerate() {
+                for (k, pair) in q.windows(2).enumerate() {
+                    let [a, b] = pair else { continue };
+                    let d = (b.x - a.x, b.y - a.y);
+                    #[allow(clippy::cast_precision_loss)]
+                    let c =
+                        binom(n, i) * binom(n - 1, k) / (binom(2 * n - 1, i + k) * (2 * n) as f64);
+                    sum += c * (qi.x * d.1 - qi.y * d.0);
+                    mag += c * ((qi.x * d.1).abs() + (qi.y * d.0).abs());
+                }
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let nf = n as f64;
+            (0.5 * nf * sum, 0.5 * nf * mag)
+        }
         _ => (0.0, 0.0),
     }
 }
@@ -529,24 +704,48 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
 /// A cubic's tangent keeps within an open half turn: its control legs' directions are all
 /// proved on the positive side of the bisector of its end legs (both non-zero).
 pub(crate) fn cubic_turns_less_than_half(seg: &Segment) -> bool {
-    let Segment::Cubic { start, c1, c2, end } = *seg else {
-        return true;
+    match *seg {
+        Segment::Cubic { start, c1, c2, end } => legs_turn_less_than_half(&[start, c1, c2, end]),
+        // a hyperbola arc lies in its triangle: its tangent turns from the first leg to the
+        // second, less than a half turn where the legs are proved to turn
+        Segment::Hyperbola {
+            start, apex, end, ..
+        } => {
+            let d0 = IP::exact(apex).sub(IP::exact(start));
+            let d1 = IP::exact(end).sub(IP::exact(apex));
+            d0.cross(d1).pos() == Verdict::Yes || d0.cross(d1).neg_sign() == Verdict::Yes
+        }
+        Segment::Bezier(b) => legs_turn_less_than_half(b.controls()),
+        _ => true,
+    }
+}
+
+/// A Bézier's tangent keeps within an open half turn: its control legs' directions are all
+/// proved on the positive side of the bisector of its end legs (both non-zero); an inner leg
+/// of zero length is no direction.
+fn legs_turn_less_than_half(controls: &[Point2]) -> bool {
+    let legs: Vec<(IP, bool)> = controls
+        .windows(2)
+        .map(|w| match w {
+            [a, b] => (IP::exact(*b).sub(IP::exact(*a)), a == b),
+            _ => (IP::exact(Point2::new(0.0, 0.0)), true),
+        })
+        .collect();
+    let (Some(&(d0, _)), Some(&(dn, _))) = (legs.first(), legs.last()) else {
+        return false;
     };
-    let d0 = IP::exact(c1).sub(IP::exact(start));
-    let d1 = IP::exact(c2).sub(IP::exact(c1));
-    let d2 = IP::exact(end).sub(IP::exact(c2));
     let n0 = d0.norm2();
-    let n2 = d2.norm2();
-    if n0.pos() != Verdict::Yes || n2.pos() != Verdict::Yes {
+    let nn = dn.norm2();
+    if n0.pos() != Verdict::Yes || nn.pos() != Verdict::Yes {
         return false;
     }
     let u = d0
         .scale(Iv::exact(1.0).div(n0.sqrt()))
-        .add(d2.scale(Iv::exact(1.0).div(n2.sqrt())));
-    let zero1 = c1 == c2;
-    u.dot(d0).pos() == Verdict::Yes
-        && u.dot(d2).pos() == Verdict::Yes
-        && (zero1 || u.dot(d1).pos() == Verdict::Yes)
+        .add(dn.scale(Iv::exact(1.0).div(nn.sqrt())));
+    let last = legs.len() - 1;
+    legs.iter()
+        .enumerate()
+        .all(|(i, &(d, zero))| (zero && i != 0 && i != last) || u.dot(d).pos() == Verdict::Yes)
 }
 
 /// Why a general segment is degenerate at resolution `res`, if it is: an ellipse whose
@@ -581,7 +780,9 @@ pub(crate) fn degenerate(seg: &Segment, res: f64) -> Option<crate::error::Degene
             }
             None
         }
-        Segment::Cubic { .. } => (!cubic_turns_less_than_half(seg)).then_some(Degenerate::Turns),
+        Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+            (!cubic_turns_less_than_half(seg)).then_some(Degenerate::Turns)
+        }
         _ => None,
     }
 }
@@ -908,7 +1109,53 @@ fn tangent_cone(par: &Param, s0: f64, s1: f64, out: &mut Vec<(f64, f64)>) {
             out.push(blossom(s0, s1));
             out.push(blossom(s1, s1));
         }
+        Param::Bernstein { n: 2, .. } => {
+            // a conic arc in its triangle turns one way, less than a half turn: the cone of
+            // its end tangents holds every tangent between
+            out.push(mid(par.deriv(Iv::exact(s0))));
+            out.push(mid(par.deriv(Iv::exact(s1))));
+        }
+        Param::Bernstein { n, p, .. } => {
+            // a polynomial Bézier (weights 1): the piece's control legs, by de Casteljau
+            // at `s0` then at the rest of the way to `s1`, hold its hodograph
+            let piece = sub_bezier(p.get(..=n).unwrap_or(&p), s0, s1);
+            for w in piece.windows(2) {
+                if let [a, b] = w {
+                    out.push((b.x - a.x, b.y - a.y));
+                }
+            }
+        }
     }
+}
+
+/// The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by
+/// de Casteljau's algorithm (split at `s0`, keep the right; split that at the remaining
+/// fraction, keep the left).
+pub(crate) fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
+    let split = |q: &[Point2], t: f64| -> (Vec<Point2>, Vec<Point2>) {
+        let mut row = q.to_vec();
+        let (mut left, mut right) = (Vec::with_capacity(q.len()), Vec::with_capacity(q.len()));
+        while let (Some(&f), Some(&l)) = (row.first(), row.last()) {
+            left.push(f);
+            right.push(l);
+            row = row
+                .windows(2)
+                .map(|w| match w {
+                    [a, b] => Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)),
+                    _ => f,
+                })
+                .collect();
+        }
+        right.reverse();
+        (left, right)
+    };
+    let (_, right) = split(pts, s0);
+    let rest = if s0 < 1.0 {
+        (s1 - s0) / (1.0 - s0)
+    } else {
+        1.0
+    };
+    split(&right, rest).0
 }
 
 /// The directions, each within a half turn of the one before, keep within an open half

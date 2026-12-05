@@ -2818,11 +2818,17 @@ fn others_then_trimmed(
         size: ask.size.clone(),
         section: ask.section,
     }];
-    let faces: Vec<FaceId> = first
+    // the first pass's faces, each with the edge whose blend made it (none for a fill)
+    let faces: Vec<(FaceId, Option<EdgeId>)> = first
         .made
         .iter()
-        .map(|m| m.face)
-        .chain(first.fills.iter().flat_map(|m| m.faces.iter().copied()))
+        .map(|m| (m.face, Some(m.edge)))
+        .chain(
+            first
+                .fills
+                .iter()
+                .flat_map(|m| m.faces.iter().map(|&f| (f, None))),
+        )
         .collect();
     let Some((out, changes, made, fills)) = unroomed(
         &first.done.body,
@@ -2842,7 +2848,7 @@ fn others_then_trimmed(
             || changes.faces.removed.contains(&f)
             || changes.faces.split_of(f).is_some()
     };
-    if faces.iter().any(|&f| gone(f)) {
+    if faces.iter().any(|&(f, _)| gone(f)) {
         return Ok(None);
     }
     crate::room::room(&out, &changes, &made, &fills, budget, cx.stop)?;
@@ -2895,12 +2901,13 @@ fn trimmed(
     Ok(Some(made))
 }
 
-/// [`trimmed`] before its room check ([`crate::room::room`]), not taken where it cuts a face
-/// of `kept` ([`crate::crease_trim`]).
+/// [`trimmed`] before its room check ([`crate::room::room`]), refused
+/// [`InsertError::BandsCross`] where it is proved to cut a face of `kept` that another edge's
+/// blend made (row `PF831`, [`crate::crease_trim`]).
 fn unroomed(
     body: &Brep,
     asks: &[BlendAsk],
-    kept: &[FaceId],
+    kept: &[(FaceId, Option<EdgeId>)],
     tolerance: Length,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -3115,22 +3122,24 @@ fn passes(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
+        // where the re-plan's note (PF1204) begins: settled on whichever result follows it
+        let mark = cx.scratch.owed_mark();
         // whether the blend was tried again on another plan, whose chains `plan` does not hold
         let mut replanned = false;
         let tried = match once(body, plan, asks, routes, opts, budget, cx) {
             // row BL23: a rail leaving past its planar end face whose roll or crease is
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
-            // retry: PF1204. A home retry, not the pin's: the pin decides the end face's trim
-            // from the corner up front. On a refused roll or crease of a leave past the end
-            // face this re-plans with that leave run out and runs the pass again (a second
-            // plan and pass). Running every such leave out up front breaks seven blend tests
-            // whose overflow builds (the #19502 full round, a pocket rim's mitres), so the
-            // up-front rule needs a test of when the overflow builds (research 88,
-            // area-blend-roll4 slice 3).
+            // Retry, declared (row PF1204, RD2, Owed::ScxRetry, recorded on the result when it
+            // runs): an scx re-plan, not the pin's, which decides the end face's trim from the
+            // corner up front. On a refused roll or crease of a leave past the end face this
+            // re-plans with that leave run out and passes again. The up-front rule (a beyond
+            // leave runs out where its end cut would gap or run on past the end face, research 88
+            // area-blend-roll5) is not built yet.
             // perf: the second plan and pass are paid by every blend that reaches here (PF1204)
             Err(e) if past_end_face(plan, &e) => {
                 replanned = true;
+                cx.scratch.owe(Owed::ScxRetry, None);
                 let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
                     .map_err(InsertError::Plan)?;
                 let routes = route(body, &plan, asks, opts);
@@ -3160,7 +3169,7 @@ fn passes(
                 // first, then the round is trimmed on that body
                 if let Some(off) = off_among(body, plan, asks, &e) {
                     return match others_then_trimmed(body, plan, asks, off, opts, cx, budget)? {
-                        Some(b) => Ok(b),
+                        Some(b) => Ok(settled(b, cx, mark)),
                         None => Err(e),
                     };
                 }
@@ -3175,7 +3184,7 @@ fn passes(
                         crate::flat::run_out_flats(body, *edge, *face, budget, cx)?
                     && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
                 {
-                    return Ok(done);
+                    return Ok(settled(done, cx, mark));
                 }
                 // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
                 // chain: refused as too large where one of its Ends passes over its end face
@@ -3189,6 +3198,8 @@ fn passes(
             }
             Ok(made) => made,
         };
+        let mut out = out;
+        let _ = record_owed(&mut out, cx.scratch, mark);
         return Ok(Blended {
             done: {
                 let report = reported(&out, budget.used());
@@ -3310,6 +3321,22 @@ fn passes(
         made,
         fills,
     })
+}
+
+/// `b` with the notes made since `mark` (a re-plan's, PF1204) settled on its body, its report's
+/// warnings read again where any was. Costs nothing where none was made.
+fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended {
+    let Blended { done, made, fills } = b;
+    let (mut body, changes, report) = (done.body, done.changes, done.report);
+    let report = match record_owed(&mut body, cx.scratch, mark) {
+        Some(_) => reported(&body, report.work),
+        None => report,
+    };
+    Blended {
+        done: Done::new(body, changes, report),
+        made,
+        fills,
+    }
 }
 
 /// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
@@ -3554,17 +3581,14 @@ fn once(
         rolled = rolls;
     }
     // two rounds whose rails run out on one planar end face from either side (row PF978):
-    // the body less each region where the crease trim's test takes them, decided here once;
-    // otherwise the routed path, its answer as before (where the crease refused them, row
-    // PF1219's retry: `crease::Met::Refused`)
-    if two.is_none() && built {
-        match crate::crease::meet(body, plan, asks, budget, cx)? {
-            crate::crease::Met::Made(made) => {
-                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
-                return Ok(*made);
-            }
-            crate::crease::Met::Apart | crate::crease::Met::Refused => {}
-        }
+    // the body less each region, the crease trim's route decided here once by the meeting
+    // ends, its refusal the answer (row PF1219); otherwise the routed path, as before
+    if two.is_none()
+        && built
+        && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row

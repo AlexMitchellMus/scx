@@ -2666,6 +2666,78 @@ impl Work<'_, '_> {
         Ok(best)
     }
 
+    /// Two traced pieces of a closed section joined end to end where the edge's ends `ends`
+    /// lie one on each, across the point the trace split the loop at (a cylinder and a cone
+    /// with parallel axes, a lens of the cone cut off the cylinder's rim: the section is split
+    /// at its lowest point, which the edge runs through). The joint is C0 at the shared point;
+    /// the joined curve's deviation is the larger of the two pieces' where they were sampled.
+    /// `None` where no such pair holds both ends.
+    fn across_joint(
+        &mut self,
+        pieces: &[IntersectionCurve],
+        ends: [Point3; 2],
+    ) -> Option<(Curve, Option<f64>)> {
+        let tol = self.tol;
+        // A clamped NURBS piece whose span is its whole domain, and its two end points.
+        let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
+            let Curve::Nurbs(n) = &pc.curve else {
+                return None;
+            };
+            let d = n.domain();
+            ((d.min() - pc.span.min()).abs() <= f64::EPSILON * (1.0 + d.min().abs())
+                && (d.max() - pc.span.max()).abs() <= f64::EPSILON * (1.0 + d.max().abs()))
+            .then(|| Arc::clone(n))
+        };
+        let holds = |w: &mut Self, c: &Curve, p: Point3| -> bool {
+            w.feet
+                .invert(c, p, None, w.budget, w.stop)
+                .is_ok_and(|i| i.foot().distance <= tol)
+        };
+        for (i, a) in pieces.iter().enumerate() {
+            for (j, b) in pieces.iter().enumerate() {
+                if i == j || !holds(self, &a.curve, ends[0]) || !holds(self, &b.curve, ends[1]) {
+                    continue;
+                }
+                let (Some(na), Some(nb)) = (whole(a), whole(b)) else {
+                    continue;
+                };
+                // The pair in the order that runs a's end into b's start, or b's end into a's.
+                let ab = |x: &IntersectionCurve, y: &IntersectionCurve| {
+                    x.curve
+                        .point(x.span.max())
+                        .distance(y.curve.point(y.span.min()))
+                        <= tol
+                };
+                let one = if ab(a, b) {
+                    na.joined(&nb, tol)
+                } else if ab(b, a) {
+                    nb.joined(&na, tol)
+                } else {
+                    continue;
+                };
+                let Ok(one) = one else { continue };
+                let joint = Curve::Nurbs(Arc::new(one));
+                if !(holds(self, &joint, ends[0]) && holds(self, &joint, ends[1])) {
+                    continue;
+                }
+                let dev = self.sampled.as_ref().and_then(|s| {
+                    let of = |n: &Arc<NurbsCurve<3>>| {
+                        s.curves
+                            .iter()
+                            .find(|(c, _)| Arc::ptr_eq(c, n))
+                            .map(|&(_, d)| d)
+                    };
+                    match (of(&na), of(&nb)) {
+                        (None, None) => None,
+                        (x, y) => Some(x.unwrap_or(0.0).max(y.unwrap_or(0.0))),
+                    }
+                });
+                return Some((joint, dev));
+            }
+        }
+        None
+    }
+
     /// The new curve and interval of edge `e`.
     pub(crate) fn edge(
         &mut self,
@@ -2724,20 +2796,31 @@ impl Work<'_, '_> {
                         })
                     })
                     .collect();
-                let Some(pc) = through.first() else {
+                let found = if let Some(pc) = through.first() {
+                    if let (Some(sampled), Curve::Nurbs(n)) = (self.sampled.as_mut(), &pc.curve)
+                        && let Some(&(_, dev)) =
+                            sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
+                    {
+                        sampled.edges.insert(e, dev);
+                    }
+                    Some(pc.curve.clone())
+                } else if let Some((joint, dev)) = self.across_joint(ps, [p0, p1]) {
+                    if let (Some(sampled), Some(dev)) = (self.sampled.as_mut(), dev) {
+                        sampled.edges.insert(e, dev);
+                    }
+                    Some(joint)
+                } else {
+                    None
+                };
+                let Some(curve) = found else {
                     if closed && *only_points {
                         return Err(ReplaceRefusal::ClosesBand { faces }.into());
                     }
                     return Err(gap(faces).into());
                 };
-                if let (Some(sampled), Curve::Nurbs(n)) = (self.sampled.as_mut(), &pc.curve)
-                    && let Some(&(_, dev)) = sampled.curves.iter().find(|(c, _)| Arc::ptr_eq(c, n))
-                {
-                    sampled.edges.insert(e, dev);
-                }
                 // A tangent meet's piece is its edge's curve as a crossing's is: its vertices
                 // were placed by a crossing where one was found (`vertex`).
-                (pc.curve.clone(), true)
+                (curve, true)
             }
         };
         let old_dir = old.jet::<1>(old_ivl.min(), Approach::Above).d[0];

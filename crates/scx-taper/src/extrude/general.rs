@@ -303,7 +303,8 @@ impl Build<'_> {
     /// between the ends of its axes as the ellipse over its whole quarter turns (the wall's
     /// fit is many times cheaper on the conic than on its rational image); any other
     /// ellipse arc as rational quadratic pieces over `[0, n]`, each at most a quarter of its
-    /// parameter; a cubic as its Bézier over `[0, 1]`.
+    /// parameter; a cubic, a hyperbola arc (its rational quadratic) or a Bézier as its
+    /// Bézier over `[0, 1]`.
     fn generator(&self, s: &Segment) -> Result<(Curve, Extent1d), TaperError> {
         if let Some(conic) = self.quarter_ellipse(s) {
             return Ok(conic);
@@ -353,6 +354,28 @@ impl Build<'_> {
                 1.0,
                 3,
             ),
+            Segment::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => (
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                vec![lift(start), lift(apex), lift(end)],
+                Some(vec![1.0, weight, 1.0]),
+                1.0,
+                2,
+            ),
+            Segment::Bezier(b) => {
+                let n = b.degree();
+                (
+                    [vec![0.0; n + 1], vec![1.0; n + 1]].concat(),
+                    b.controls().iter().map(|&p| lift(p)).collect(),
+                    None,
+                    1.0,
+                    n,
+                )
+            }
             _ => return Err(defect()),
         };
         let k = KnotVector::new(degree, knots).map_err(CurveError::Nurbs)?;

@@ -10,7 +10,7 @@
 1080-fillet-equal-slope-basin-1-mm-rim-loop-4#3 built truth pin=built -
 1080-fillet-notched-block-top-outline-r7#3 built truth pin=built -
 1080-fillet-notched-block-top-outline-r8#3 built truth pin=built -
-1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 built truth pin=built -
+1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 built sampled pin=built owed=ScxRetry
 1080-fillet-sloped-basin-1-mm-rim-r0-5#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 built truth pin=built -
@@ -71,16 +71,16 @@
 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
-18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
-18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
-18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
-18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
+18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 refused truth pin=refused blend_bands_cross
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=CreaseTrim
 190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
 190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
@@ -176,9 +176,9 @@
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
 556-fillet-edge-ending-on-curved-boss#3 built truth pin=built -
 5747-round-plate-top-and-cove-round-a-standing-cylinder#5 built truth pin=built -
-5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built truth pin=built -
+5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built sampled pin=built owed=ScxRetry
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 built truth pin=built -
-5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built truth pin=built -
+5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built sampled pin=built owed=ScxRetry
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 built - pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built truth pin=built -
 814-chamfer-hex-hole-corners#3 built truth pin=built -
