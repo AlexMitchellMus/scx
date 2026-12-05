@@ -528,10 +528,12 @@ fn a_three_two_mixed_corner_is_the_pin_s_three_sided_patch() {
         // the fillet adds its section along the full height and the round takes its
         // section off past x = 5 + r; the plane x + z = 5 + h would cut the round's wedge
         // before x = 5 + r and the fillet's above its top (their moments sum to r · section).
-        // The pin's patch (PF1104) bulges past that plane by the same share of r · section
-        // at every radius (the corner scales with r)
+        // The pin's patch (PF1104), refined and its side rows projected as the pin's WR-547
+        // (PF1119), bulges past that plane by the same share of r · section at every radius
+        // (the corner scales with r). The pin's own reads 8.016e-3 to 8.021e-3 (r 0.5 to 2):
+        // its patch interpolates non-rational approximations of the sides
         let plane = before + section(r) * (h - 5.0);
-        close(vol(b), plane + 1.349_417_008_15e-2 * section(r) * r);
+        close(vol(b), plane + 1.348_048_978_59e-2 * section(r) * r);
         // the fillet's rail on the wall x = 5 meets the unblended edge (fv0), the rails
         // cross on the wall y = 5 (fv1), the round's top rail meets the edge's line past
         // the vertex (fv2); the round's far end stays

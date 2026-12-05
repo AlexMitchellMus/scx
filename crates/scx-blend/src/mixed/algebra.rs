@@ -1175,6 +1175,12 @@ fn srf_common(srf: &Srf, ub: &[f64], du: usize, vb: &[f64], dv: usize) -> Result
     srf_map_v(&r, &|c| elevate(&refine(c, vb)?, dv))
 }
 
+/// The patch refined to the breaks `ub` and `vb` (merged with its own), at its degrees: the
+/// same surface, its homogeneous Bezier pieces split exactly.
+pub fn srf_refine(srf: &Srf, ub: &[f64], vb: &[f64]) -> Result<Srf> {
+    srf_common(srf, ub, srf.du, vb, srf.dv)
+}
+
 /// `sm_MxTensorU`: the sum over k of `curves[k](u)` times the cubic Bernstein row
 /// `h[k](v)`.
 fn tensor_u(mut curves: Vec<Crv>, h: &[[f64; 4]; 4]) -> Result<Srf> {
