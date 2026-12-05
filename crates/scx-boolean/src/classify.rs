@@ -79,6 +79,9 @@ pub(crate) struct Classes {
     pub(crate) owner: BTreeMap<FaceId, (Side, FaceId)>,
     /// Each draft face's class.
     pub(crate) class: BTreeMap<FaceId, Class>,
+    /// Each lone piece [`lies_on`] found [`Class::On`] a face of the other operand (no
+    /// section bounds it, so the imprint drew no copy of it in that face): that face.
+    pub(crate) lying: BTreeMap<FaceId, FaceId>,
 }
 
 /// How many edges' middles the fallback tries before a point inside the face.
@@ -202,6 +205,7 @@ pub(crate) fn classify(
         comps.entry(set.root(f)).or_default().push(f);
     }
     let mut answer: BTreeMap<FaceId, Class> = BTreeMap::new();
+    let mut lying: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for (&p, &c) in &on {
         put(&mut answer, &owner, &mut set, p, c)?;
     }
@@ -282,7 +286,10 @@ pub(crate) fn classify(
             continue;
         };
         stop.check()?;
-        let c = by_point(ops, m, side, faces, &met, budget, stop)?;
+        let (c, on) = by_point(ops, m, side, faces, &met, budget, stop)?;
+        if let Some(g) = on {
+            lying.insert(root, g);
+        }
         put(&mut answer, &owner, &mut set, root, c)?;
     }
     let mut class = BTreeMap::new();
@@ -293,7 +300,11 @@ pub(crate) fn classify(
             .ok_or_else(|| seeds(&owner, f))?;
         class.insert(f, c);
     }
-    Ok(Classes { owner, class })
+    Ok(Classes {
+        owner,
+        class,
+        lying,
+    })
 }
 
 /// Gives the component of `f` the class `c`: [`BooleanDefect::Seeds`] if it has another.
@@ -315,7 +326,7 @@ fn put(
 }
 
 /// The class of a component of `side` with `faces`, by [`classify_point`] against the
-/// other operand.
+/// other operand, with the face of the other it lies on where [`lies_on`] placed it.
 fn by_point(
     ops: Operands<'_>,
     m: &Imprint,
@@ -324,7 +335,7 @@ fn by_point(
     met: &BTreeSet<EdgeId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Class, BooleanError> {
+) -> Result<(Class, Option<FaceId>), BooleanError> {
     let first = *faces
         .first()
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
@@ -367,8 +378,9 @@ pub(crate) fn check_seed(
 }
 
 /// The class of a component of `side` with `faces` by one point in a region of the other
-/// operand: by [`by_middles`], else a point inside its first face. `None` when every point
-/// tried is on the other operand.
+/// operand: by [`by_middles`], else a point inside its first face, with the face of the
+/// other it lies on where [`lies_on`] placed it. `None` when every point tried is on the
+/// other operand.
 fn point_class(
     ops: Operands<'_>,
     m: &Imprint,
@@ -377,9 +389,9 @@ fn point_class(
     met: &BTreeSet<EdgeId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Class>, BooleanError> {
+) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
     if let Some(c) = by_middles(ops, m, side, faces, met, budget, stop)? {
-        return Ok(Some(c));
+        return Ok(Some((c, None)));
     }
     let first = *faces
         .first()
@@ -388,7 +400,7 @@ fn point_class(
     let q = inside(ops, m, side, first)?;
     let pc = classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, first))?;
     let g = match pc {
-        PointClass::In(r) => return Ok(Some(class_of(other, r))),
+        PointClass::In(r) => return Ok(Some((class_of(other, r), None))),
         PointClass::On(Entity::Face(g)) => g,
         _ => return Ok(None),
     };
@@ -404,10 +416,10 @@ fn point_class(
     if faces.len() == 1
         && let Some(c) = lies_on(ops, m, side, mine, first, g, budget, stop)?
     {
-        return Ok(Some(c));
+        return Ok(Some((c, Some(g))));
     }
     match across(ops, m, side, first, budget, stop)? {
-        Some(c) => Ok(Some(c)),
+        Some(c) => Ok(Some((c, None))),
         None => Err(BooleanError::Refused(BooleanRefusal::ThinWall {
             operand: side.operand(),
             face: mine,

@@ -35877,6 +35877,43 @@ Removed: none. Sampled: none. Solidcore bugs: none (scx main was wrong on the tw
 
 **Search cost (12-05, second commit).** The first cut of this slice ended the asked search grid at the reach's scale. The pin's `grow_curved` keeps its grid to twice the setbacks (`hi_scale` 2 for a curved corner) and holds every trial at its `most`, so a scale past the reach tries the fill held at the reach. The shorter grid put more bisection probes just under the answer. A fill that fails there runs the pin's degree loop (3 to 9) with each degree's dual QP run to its proof of infeasibility (6-26 s at degree 9), so dd25 cost +107% and dd2758 +73%. `grown_fill` now keeps the pin's grid and tries each set of setbacks once, keyed by its distances: scales held at the same setbacks reuse the first answer. The answers are unchanged. Op cost, instructions:u, one pinned core, branch vs main: box14 175.3G vs 176.1G, box16 182.3G vs 182.5G, dd25 779.6G vs 786.8G, dd2758 1492.5G vs 1541.3G, dd278 837.1G vs 1521.8G, auto 2188.9G vs 2183.6G (+0.2%). A failed fill is still the pin's whole degree loop. An early proof of failure across degrees would be new design, beyond the pin.
 
+## boolean-finish3 port slice 1 as built (12-05): the kept patch beside its partner
+
+**Case.** Pin #22878 / #21931, wedges 0-2 of `a_wedge_less_a_grooved_target`. In each wedge's thin edge lies a sliver of a groove round: a cylinder piece within 6.07e-6 (`turned_far`) of the wedge's plane `g`, touching `g` along one straight edge. Its two curved edges are on the wedge's other face, near the thin edge. No section bounds the sliver in `g`, so `g` has no piece that stands for it. `classify::lies_on` already classed it `On` (boolean-finish2 slice 2). `cells::sides` then dropped it as "b's piece of a coincident pair". That left its curved edges with one face, and the build refused with `Defect(Build)`, reported as `Unsupported(Nurbs)` at the wedge's edge 2.
+
+**Route (coordinator 12-05): the pin's `resolve_tangent_patch` and `kept_patch_region`, in cells form, not an imprint of the sliver's edges onto `g`.**
+- `Classes::lying` records each lone piece `lies_on` placed: the piece and the other operand's face it lies on.
+- `build::partner` finds the piece's partner, the pin's face found at the common edge: the one piece of `g` across an edge of the sliver that is not itself a coincident piece. It is read before the selection removes dropped pieces.
+- A lone piece of `b` is selected after every other piece, so its partner's selection is known (the pin's pending loop: partners are never lone, so one pass settles all).
+- `Labels::kept_patch` is the rule:
+  - The pair keeps one copy or none, `pick` over `g`'s cells with the tool added as for `a`'s coincident piece (the pin's `coincident_keep`).
+  - The piece is kept iff that differs from whether the partner is kept (the pin's `keep_source = keep_copy != partner_kept`).
+  - A kept piece lies in the one of `g`'s two cells where the rule keeps a face of `b`, with the tool on its material side (the pin's `region_keep` side).
+  - Where both or neither of those cells qualify, the piece goes, as before (the pin then places it as any other face).
+- No partner, or more than one: as before (dropped).
+- Faces of the same analytic kind (two planes, two cylinders) or a NURBS or procedural face: as before. The pin takes only faces of other analytic kinds (`Surface::is_other_analytic_kind`, ported as `build::other_kinds`) for a tangent patch; without this gate the NURBS strip cubes (`strip_cubes_with_nurbs_straight_edges_union_to_one_solid`) and corpus case 21687 #7 refused `Defect(Build)`.
+
+**Results.**
+- The cut builds in all three wedges, with two leftovers of five faces each: three of the wedge, plus the round and the sliver. Counts are [10, 18, 12], the pin's.
+- Volume 6.67565305e-5. Pin 6.67565307e-5; scx is 1.9e-13 below, 3e-9 of the leftover. The pin's own cut and wedge-less-intersect differ by up to 3e-13.
+- Cut + `w & t` = wedge within 3e-15 relative. No independent closed form exists for the leftover; the truth used is the split of the wedge, whose volume comes from its own faces.
+- `scx_check`, Import scope: no finding, nothing undecided. Full scope: no finding, and four `SsiRefused` undecided per wedge. These are face pairs of the thin leftover meeting at grazing angles (FacesCross), one of them the wedge's other face against the sliver. The film pair (`g` and the sliver) is not among them. Contract passes (`Contacts::Refused`).
+- The film between the sliver and `g` is at most 6.07e-6 (`turned_far` bound), under the resolution of 1e-5. So the body is a valid solid at the resolution.
+- `w & t` (wedge first) now builds too: the sliver is kept as the copy of `g`, as in the pin.
+- `t & w` (target first) and wedges 3-9 still refuse `SsiPair Cylinder-Cylinder Unresolved` (PF1148, ssi3's).
+
+**Ledger.**
+- `resolve_tangent_patches`: ported (`build::selected`, lone pieces last).
+- `kept_patch_region`: ported (`Labels::kept_patch`).
+- `resolve_tangent_patch`: partial. The pin's reverse case (b's patch) is ported. Open: a's lone piece beside a kept partner keeps the cells' coincident rule. The pin keeps it iff no copy is kept. No case reaches it.
+
+**Tests.**
+- New `a_wedge_less_a_grooved_target_keeps_the_groove_sliver` (scx-difftest), wedges 0-2. It holds the pin's two tests' facts that scx can reach today: the pin's counts [10, 18, 12], two solids, cut + `w & t` = wedge within 1e-9, Import check clean, Full check with no finding, and the contract.
+- `a_wedge_less_a_grooved_target_keeps_its_volume` stays ignored, now for PF1148 alone (wedges 3-9's cut, and `t & w` for 0-2).
+- New unit tests in `scx-boolean/src/tests/kept_patch.rs`, the rule worked by hand: the cut (kept beside a kept partner, in a's cell), the intersection (kept as the copy of a partner that goes), and the union (kept only for a partner that goes).
+- Pin tests: `each_traced_wedge_less_the_grooved_target_leaves_the_part_of_the_wedge_outside_it` is ported for wedges 0-2. `each_traced_wedge_intersected_with_the_grooved_target_is_the_intersect_either_way_round` is partly ported: `w & t` builds and is checked by volume; `t & w` waits on PF1148. No test removed.
+
+sampled: none. solidcore bugs: none.
 ## STEP assembly port slice 11 as built (12-05): slit edges of any curve kind
 
 Branch `area-step-asm3-3` (step-asm3).
