@@ -77,6 +77,27 @@ pub(crate) struct RolledOver {
     pub(crate) far: EdgeId,
 }
 
+/// The support face `x` stands for at an end vertex of `edge`, among the run's `supports`:
+/// `x` itself, or (row `PF1186`) the support beyond, where `x` is the face `edge`'s round
+/// rolled off ([`RolledOver::off`]). A face rolled off is consumed, so at the vertex it
+/// stands for the support its side rolled onto, which is not at the vertex. `None` for a
+/// face that is no support.
+pub(crate) fn support_of(
+    rolled: &[RolledOver],
+    edge: EdgeId,
+    supports: &[FaceId],
+    x: FaceId,
+) -> Option<FaceId> {
+    if supports.contains(&x) {
+        return Some(x);
+    }
+    rolled
+        .iter()
+        .find(|r| r.edge == edge && r.off == x)
+        .map(|r| r.onto)
+        .filter(|o| supports.contains(o))
+}
+
 /// [`decide`]'s answer: the sides that roll over, and those whose ball is off its face past
 /// a smooth far edge but whose face beyond is not proved to carry it (its offset by the ball
 /// folds, or is not proved unfolded): no ball of the asked size rolls on there (the pin

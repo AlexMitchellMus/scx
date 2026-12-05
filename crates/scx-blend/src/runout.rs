@@ -123,9 +123,13 @@ fn shape(
         let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
         fs.try_into().ok()
     };
+    // row PF1186: a face the round rolled off stands at the vertex for the support it
+    // rolled onto ([`crate::tangent_roll::support_of`])
     let off = |fs: [FaceId; 2]| -> Option<(FaceId, FaceId)> {
-        match fs {
-            [s, f] | [f, s] if supports.contains(&s) && !supports.contains(&f) => Some((s, f)),
+        let support = |x| crate::tangent_roll::support_of(plan.rolled_over(), e, &supports, x);
+        match fs.map(support) {
+            [Some(s), None] => Some((s, fs[1])),
+            [None, Some(s)] => Some((s, fs[0])),
             _ => None,
         }
     };

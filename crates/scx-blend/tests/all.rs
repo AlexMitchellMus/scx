@@ -38,6 +38,7 @@ mod corner;
 mod crease_pieces;
 mod crowded_ball;
 mod curved_apex;
+mod curved_end_face;
 mod curved_setback;
 mod cusp_chain;
 mod cut_bar_chamfer;
