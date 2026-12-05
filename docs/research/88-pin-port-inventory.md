@@ -30076,3 +30076,27 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+## blend-solver port slice 15 as built (2026-12-05): bands between the same two faces (#24995)
+
+The #24995 notch through a rounded rim was refused as TooLarge 0.13 for any chamfer or
+round along it. The two side edges of the notch lie between the same two faces, the drum and
+the notch's wall, with the ball on the same side of each. For such a pair the other blend's
+ball through this blend's foot is this blend's own ball, so `fit::bands_meet_at`'s gap is
+zero at every station and every radius. In exact arithmetic the pin's halving never finds a
+radius at which they clear, so it names none. scx read the sections' residue and named a size
+from it.
+
+- `fit::bands_meet_at` names no size for such a pair. The test is topological only: the same
+  two faces, the same side of each. It does not read a measured gap.
+- Tests:
+  - `the_notchs_side_edges_alone_build`: the side edges, chamfered or rounded 1, build to a
+    solid.
+  - `facing_sides_of_two_notches_are_still_checked`: two notches 1.22 apart round the drum.
+    Their facing sides share the drum but not their walls, and are still refused as too large
+    (0.627 for the round, 0.665 for the chamfer in its own size).
+- The chain chamfer itself stays ignored. It now stops at `Rib` at the vertex where the chain
+  passes from the top plane onto the rim round. There, the round-over edge's section is
+  solved on the torus beyond its face: the rail should leave the torus across the top's
+  tangent circle onto the top plane, the next link's face.
+- Cost: across the fillet corpus and blend replay, `bands_meet_at` runs 4 times and the
+  skip 0 times.
