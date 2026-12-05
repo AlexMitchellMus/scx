@@ -540,6 +540,37 @@ mod tests {
         .unwrap()
     }
 
+    /// The pin's `assembly::clamped_lines`: a surface unclamped at both ends of both directions
+    /// (a periodic one written with uniform knots, and a quadratic one on knots spread past
+    /// its domain), rational or not, is clamped on the same domain and is the same surface
+    /// there; a clamped surface comes back as it is.
+    #[test]
+    fn clamping_keeps_the_surface_on_its_domain() {
+        let u = KnotVector::new(3, (-3..8).map(f64::from).collect()).unwrap();
+        let v = KnotVector::new(2, vec![-1.0, -0.5, 0.0, 1.0, 1.5, 2.0]).unwrap();
+        let (rows, cols) = (u.point_count(), v.point_count());
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..rows {
+            for j in 0..cols {
+                let (x, y) = (i as f64, j as f64);
+                points.push([x + 0.3 * y, 0.1 * x * y + y, 0.05 * x * x - 0.2 * y]);
+                weights.push(1.0 + 0.25 * ((i + 2 * j) % 3) as f64);
+            }
+        }
+        let net = Net::new(rows, cols, points).unwrap();
+        for w in [None, Some(Net::new(rows, cols, weights).unwrap())] {
+            let s = NurbsSurface::new(u.clone(), v.clone(), net.clone(), w).unwrap();
+            let c = s.clamped().unwrap();
+            for axis in AXES {
+                assert!(c.knot_vector(axis).is_clamped());
+                assert_eq!(c.knot_vector(axis).ends(), s.knot_vector(axis).ends());
+            }
+            same_surface(&c, &exact(&s), 1e-12, "clamped");
+            assert_eq!(c.clamped().unwrap(), c);
+        }
+    }
+
     #[test]
     fn insertion_is_the_exact_insertion() {
         let mut edits = 0;

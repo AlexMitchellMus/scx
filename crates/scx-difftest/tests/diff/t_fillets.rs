@@ -799,7 +799,9 @@ fn landed(e: &InsertError) -> Land {
         }
         InsertError::Plan(PlanError::IntoThePart { fits, .. }) => format!(" fits {fits:.7}"),
         InsertError::Geom {
-            cause: scx_blend::GeomError::PastSideEdge { fits, .. },
+            cause:
+                scx_blend::GeomError::PastSideEdge { fits, .. }
+                | scx_blend::GeomError::PassesOverEndFace { fits, .. },
             ..
         } => format!(" fits {fits:.7}"),
         InsertError::Corner { kind, .. } => format!(" {kind:?}"),

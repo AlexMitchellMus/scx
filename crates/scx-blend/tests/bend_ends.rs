@@ -303,7 +303,8 @@ fn a_slots_rim_runs_out_with_the_post_in_two_halves() {
 
 /// A blend is run on as far past the vertex as its edge is long. A size of 1 meets the round
 /// end's rim `sqrt(19) = 4.3589` past it, so an edge of 4.37 is long enough and one of 4.35
-/// is not. The pin builds down to 4.5 and refuses 4.3.
+/// is not: a chamfer runs out, a round is refused naming the size whose rail still ends on
+/// the end face. The pin builds down to 4.5 and refuses 4.3.
 #[test]
 fn a_rim_runs_on_at_most_its_own_length() {
     for k in KINDS {
@@ -315,7 +316,21 @@ fn a_rim_runs_on_at_most_its_own_length() {
         }
         for length in [4.35, 3.0] {
             let at = Point3::new(0.5 * length - 25.0, R, R);
-            assert!(runs_out(&bar(length), at, k, 1.0), "{length} {k:?}");
+            let got = blend(&bar(length), at, k, 1.0);
+            // a round is refused naming the largest whose rail still ends on the end face
+            // (the pin's `largest_ball_ending_on_end_face`), below the size asked
+            let fits = match &got {
+                Err(InsertError::Geom {
+                    cause: GeomError::PassesOverEndFace { fits, .. },
+                    ..
+                }) => Some(*fits),
+                _ => None,
+            };
+            assert!(
+                runs_out(&bar(length), at, k, 1.0) || fits.is_some_and(|f| f > 0.0 && f < 1.0),
+                "{length} {k:?} {:?}",
+                got.err()
+            );
         }
     }
 }

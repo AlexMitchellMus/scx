@@ -2103,6 +2103,23 @@ fn march_run<R: Reach>(
             });
         }
     }
+    // past the ball's regularity, a rail on the far side of its arc's axis is no blend of
+    // the edge (the pin's `RailPastAxis`, #2546)
+    if let Some(rail) = crate::meridian::rail_below_resolution(
+        tracer.body,
+        e,
+        &tracer.blend,
+        tm,
+        tracer.tol,
+        budget,
+        stop,
+    )? && rail.past_axis
+    {
+        return Err(TraceError::RailPastAxis {
+            edge: e,
+            fits: rail.fits,
+        });
+    }
     // the contact read before it is told against the faces (row `PF996`)
     if let Some(out) = R::solved(reading.faces, first) {
         return Ok(out);

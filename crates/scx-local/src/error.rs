@@ -492,6 +492,10 @@ impl fmt::Display for DeleteRefusal {
                 "the reach given a ring's supports does not close its gap"
             }
             Self::BadReach { .. } => "a reach is not a length of zero or more",
+            Self::LoopNotPlanar { .. } => "a gap cycle a planar cap is asked for lies in no plane",
+            Self::LoopDoesNotSplit { .. } => {
+                "a feature's loop edge does not part its faces from the rest of the body"
+            }
         })
     }
 }
@@ -536,6 +540,9 @@ impl fmt::Display for DeleteUnsupported {
             }
             Self::Reach { .. } => {
                 f.write_str("a reach is given a face whose growth this closure does not measure")
+            }
+            Self::PlanarCap { .. } => {
+                f.write_str("a planar cap would be a new face, which this build does not make")
             }
         }
     }
