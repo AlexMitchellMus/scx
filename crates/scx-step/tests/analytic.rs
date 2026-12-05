@@ -2280,3 +2280,153 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
     let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
+
+// ---- replicas (the pin's `CURVE_REPLICA` and `SURFACE_REPLICA`) ----
+
+/// Whether the build turned a face, an edge or a shell of the file (its sense was wrong).
+fn turned(b: &Built) -> bool {
+    b.notes.iter().any(|n| {
+        matches!(
+            n,
+            Note::TurnedFace { .. } | Note::TurnedEdge { .. } | Note::TurnedShell { .. }
+        )
+    })
+}
+
+/// The closed cylinder of `cylinder` `c` (radius 5 about (1, 2), 0 to 10 high) with its side
+/// on `c.surface`, the face's sense `same_sense` and its loop run about the outward normal.
+fn cylinder_solid(mut w: W, c: &Cyl, same_sense: bool) -> Exchange {
+    let [b, t] = c.circles;
+    let ring = [(b, true), (c.seam, true), (t, false), (c.seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side_face = w.face(&[bound], c.surface, same_sense);
+    let ob = w.oe(b, false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(t, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` written `('', '', axis1, axis2, origin, scale,
+/// axis3)`, each axis `None` for `$`.
+fn operator(w: &mut W, axes: [Option<V>; 3], origin: V, scale: Option<f64>) -> u64 {
+    let mut dir = |d: Option<V>| d.map_or_else(|| "$".to_owned(), |d| format!("#{}", w.dir(d)));
+    let (a1, a2, a3) = (dir(axes[0]), dir(axes[1]), dir(axes[2]));
+    let o = w.pt(origin);
+    let k = scale.map_or_else(|| "$".to_owned(), real);
+    w.add(format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',{a1},{a2},#{o},{k},{a3})"
+    ))
+}
+
+/// The pin's `a_face_on_a_surface_replica_is_the_moved_surface`: the side of the cylinder on
+/// a `SURFACE_REPLICA` of the cylinder 7 mm lower, moved up by an operator written with every
+/// attribute, without its description, or with only its origin. The same solid each time.
+#[test]
+fn a_face_on_a_surface_replica_is_the_moved_surface() {
+    let up = [1.0, 0.0, 0.0];
+    for form in 0..3 {
+        let mut w = W::default();
+        let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+        let a = w.axis([1.0, 2.0, -7.0], [0.0, 0.0, 1.0], up);
+        let parent = w.add(format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+        let op = match form {
+            0 => operator(
+                &mut w,
+                [Some(up), Some([0.0, 1.0, 0.0]), Some([0.0, 0.0, 1.0])],
+                [0.0, 0.0, 7.0],
+                Some(1.0),
+            ),
+            1 => {
+                let (x, y, z) = (w.dir(up), w.dir([0.0, 1.0, 0.0]), w.dir([0.0, 0.0, 1.0]));
+                let o = w.pt([0.0, 0.0, 7.0]);
+                w.add(format!(
+                    "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#{x},#{y},#{o},1.,#{z})"
+                ))
+            }
+            _ => operator(&mut w, [None; 3], [0.0, 0.0, 7.0], None),
+        };
+        c.surface = w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"));
+        let s = built(&cylinder_solid(w, &c, true));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{form}");
+        assert!(!turned(&s), "{:?}", s.notes);
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// A `SURFACE_REPLICA` that mirrors: the cylinder about (1, 2) mirrored in the plane x = 1
+/// is the same cylinder, but its `S_u x S_v` points into it (the map's determinant is
+/// negative). So the side is written against it, and the solid is the cylinder. A replica
+/// that scales (radius 2.5 about (0.5, 1), doubled about the origin) is the same cylinder
+/// too, as the face's own normal. The pin refuses both.
+#[test]
+fn a_surface_replica_that_mirrors_or_scales_is_its_image() {
+    for (mirror, same_sense) in [(true, false), (false, true)] {
+        let mut w = W::default();
+        let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+        let (parent, op) = if mirror {
+            let a = w.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let parent = w.add(format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+            let axes = [
+                Some([-1.0, 0.0, 0.0]),
+                Some([0.0, 1.0, 0.0]),
+                Some([0.0, 0.0, 1.0]),
+            ];
+            (parent, operator(&mut w, axes, [2.0, 0.0, 0.0], None))
+        } else {
+            let a = w.axis([0.5, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let parent = w.add(format!("CYLINDRICAL_SURFACE('',#{a},2.5)"));
+            (parent, operator(&mut w, [None; 3], [0.0; 3], Some(2.0)))
+        };
+        c.surface = w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"));
+        let s = built(&cylinder_solid(w, &c, same_sense));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "mirror {mirror}");
+        assert!(!turned(&s), "mirror {mirror}: {:?}", s.notes);
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// The pin's `an_edge_on_a_curve_replica_is_the_moved_curve`: the cylinder's top rim on a
+/// `CURVE_REPLICA` of its circle 7 mm lower, moved up; and, which the pin refuses, its bottom
+/// rim on the mirror image of the circle about (1, 2) in the plane x = 1. That image runs the
+/// other way round, so the edge is written against it. The same solid.
+#[test]
+fn an_edge_on_a_curve_replica_is_the_moved_curve() {
+    let mut w = W::default();
+    let p = |h: f64| [6.0, 2.0, h];
+    let (v0, v1) = (w.vertex(p(0.0)), w.vertex(p(10.0)));
+    let low = w.circle([1.0, 2.0, 3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let up = operator(&mut w, [None; 3], [0.0, 0.0, 7.0], None);
+    let top = w.add(format!("CURVE_REPLICA('',#{low},#{up})"));
+    let base = w.circle([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let axes = [
+        Some([-1.0, 0.0, 0.0]),
+        Some([0.0, 1.0, 0.0]),
+        Some([0.0, 0.0, 1.0]),
+    ];
+    let mirror = operator(&mut w, axes, [2.0, 0.0, 0.0], None);
+    let bottom = w.add(format!("CURVE_REPLICA('',#{base},#{mirror})"));
+    let circles = [
+        w.add(format!("EDGE_CURVE('',#{v0},#{v0},#{bottom},.F.)")),
+        w.add(format!("EDGE_CURVE('',#{v1},#{v1},#{top},.T.)")),
+    ];
+    let seam = w.line_edge((v0, p(0.0)), (v1, p(10.0)), true);
+    let a = w.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+    let c = Cyl {
+        circles,
+        seam,
+        surface,
+    };
+    let s = built(&cylinder_solid(w, &c, true));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    assert!(!turned(&s), "{:?}", s.notes);
+    near(vol(&s), PI * 25.0 * 10.0);
+}

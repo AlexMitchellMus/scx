@@ -169,6 +169,7 @@ pub fn find_profiles(
                 line @ Geo::Line => line,
             },
             faces: edge.faces.clone(),
+            srcs: Vec::new(),
         });
     }
     let near = SAMPLED_NEAR * tol;
@@ -387,7 +388,7 @@ enum Item {
 /// between where it meets its neighbours (the pin's "sample, cut, restore exact":
 /// `restore_exact`, `refine_crossing`, `exact_between`); `faces` are the flat pieces on it.
 /// [`Region::new`] checks the result.
-fn exact_loop(segs: &[Segment], faces: &[usize], origins: &[Origin], zone: f64) -> Vec<Segment> {
+fn exact_loop(segs: &[Segment], faces: &[usize], origins: &[Origin], zone: f64) -> Restored {
     let chords: Vec<Origin> = faces
         .iter()
         .filter_map(|&f| origins.get(f).copied())
@@ -398,9 +399,15 @@ fn exact_loop(segs: &[Segment], faces: &[usize], origins: &[Origin], zone: f64) 
 
 /// [`exact_loop`] against `chords` (all `Origin::Chord`) that the loop may lie on, however
 /// they were gathered: a region Boolean gives every chord of both operands.
-pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> Vec<Segment> {
+///
+/// With the segments, for each, the traced segments it was made from ([`Restored::from`]).
+pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> Restored {
+    let as_traced = || Restored {
+        segs: segs.to_vec(),
+        from: None,
+    };
     if chords.is_empty() {
-        return segs.to_vec();
+        return as_traced();
     }
     let tags: Vec<Option<Run>> = segs.iter().map(|s| on_chords(s, chords, zone)).collect();
     let n = segs.len();
@@ -412,18 +419,31 @@ pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> V
     // A loop all of one piece has no place to start a run; it is left as chords, which a
     // general piece (a cubic within a half turn, an ellipse arc short of a turn) never is.
     let Some(first) = (0..n).find(|&i| !joins(i)) else {
-        return segs.to_vec();
+        return as_traced();
     };
     let mut items: Vec<Item> = Vec::new();
+    // For each item, the first traced segment it holds and how many.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     for k in 0..n {
         let i = (first + k) % n;
         let (Some(seg), tag) = (segs.get(i), tags.get(i).copied().flatten()) else {
             continue;
         };
         match (tag, items.last_mut()) {
-            (Some(t), Some(Item::Run(r))) if r.continues(&t) => r.b = t.b,
-            (Some(t), _) => items.push(Item::Run(t)),
-            (None, _) => items.push(Item::Plain(*seg)),
+            (Some(t), Some(Item::Run(r))) if r.continues(&t) => {
+                r.b = t.b;
+                if let Some(span) = spans.last_mut() {
+                    span.1 += 1;
+                }
+            }
+            (Some(t), _) => {
+                items.push(Item::Run(t));
+                spans.push((i, 1));
+            }
+            (None, _) => {
+                items.push(Item::Plain(*seg));
+                spans.push((i, 1));
+            }
         }
     }
     let m = items.len();
@@ -442,13 +462,43 @@ pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> V
         }
     }
     let mut out = Vec::with_capacity(items.len());
-    for it in &items {
+    let mut from = Vec::with_capacity(items.len());
+    for (it, &(first, count)) in items.iter().zip(&spans) {
+        let before = out.len();
         match *it {
             Item::Plain(s) => out.push(s),
             Item::Run(r) => halves(part(&r.seg, r.a, r.b), HALVINGS, &mut out),
         }
+        let made = out.len() - before;
+        from.extend((0..made).map(|_| Made {
+            first,
+            count,
+            part: made > 1,
+        }));
     }
-    out
+    Restored {
+        segs: out,
+        from: Some(from),
+    }
+}
+
+/// A traced loop with its exact curves put back ([`exact_loop_on`]).
+pub(crate) struct Restored {
+    /// The loop's segments.
+    pub(crate) segs: Vec<Segment>,
+    /// For each segment, the traced segments it was made from; `None` where they are the
+    /// traced segments themselves, one each in order.
+    pub(crate) from: Option<Vec<Made>>,
+}
+
+/// The traced segments one restored segment was made from: `count` of them from `first`,
+/// round the loop.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Made {
+    pub(crate) first: usize,
+    pub(crate) count: usize,
+    /// Whether it is one of several parts the run was cut into (a cubic halved).
+    pub(crate) part: bool,
 }
 
 /// Times a restored cubic is halved at most to bring each part's tangent within an open
@@ -778,6 +828,7 @@ fn edges_of(groups: &[Vec<Sub>]) -> Vec<Kept> {
                 to: rep.to,
                 geo: rep.geo,
                 faces: Pair { a, b: Vec::new() },
+                srcs: Vec::new(),
             })
         })
         .collect()

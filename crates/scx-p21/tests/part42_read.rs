@@ -473,6 +473,52 @@ fn offset_curve() {
     );
 }
 
+/// The pin's replica reading: a `CURVE_REPLICA` and a `SURFACE_REPLICA` are their parent and
+/// its `CARTESIAN_TRANSFORMATION_OPERATOR_3D`, the operator's origin a length.
+#[test]
+fn replicas_are_their_parent_and_operator() {
+    let c = curve(
+        "#10=CIRCLE('',#4,10.);#11=CARTESIAN_POINT('',(0.,0.,7.));\
+         #12=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',#3,$,#11,2.,$);#13=CURVE_REPLICA('',#10,#12);",
+        13,
+        INCH_DEG,
+    );
+    let Curve::Replica {
+        parent,
+        transformation,
+    } = &*c
+    else {
+        panic!("{c:?}")
+    };
+    assert!(matches!(**parent, Curve::Circle { radius, .. } if radius == 254.0));
+    assert_eq!(transformation.origin, [0.0, 0.0, 7.0 * 25.4]);
+    assert_eq!(
+        (
+            transformation.axis1,
+            transformation.axis2,
+            transformation.scale
+        ),
+        (Some([1.0, 0.0, 0.0]), None, Some(2.0))
+    );
+    let s = surface(
+        "#10=PLANE('',#4);#11=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#1,$,#5);\
+         #12=SURFACE_REPLICA('',#10,#11);",
+        12,
+        MM,
+    );
+    let Surface::Replica {
+        parent,
+        transformation,
+    } = &*s
+    else {
+        panic!("{s:?}")
+    };
+    assert!(matches!(**parent, Surface::Plane { .. }));
+    assert_eq!(transformation.axis3, Some([0.0, 1.0, 0.0]));
+    // A placement is not an operator.
+    assert!(surface_err("#10=PLANE('',#4);#11=SURFACE_REPLICA('',#10,#4);", 11, MM).is_err());
+}
+
 #[test]
 fn units_scale_lengths_not_directions() {
     let c = curve(

@@ -1771,17 +1771,49 @@ fn ready(
     // a rail that ends past its side edge's far end, where the end face stops (the pin's
     // #15767): it ends where it crosses that edge's line, on the end face's surface beyond
     // the face, and the end face cuts the round there ([`crate::turned_back`])
-    let turned = [(0, verts.0), (1, verts.1)].map(|(end, v)| {
+    // A rail rolled onto the face beyond its support whose end face's edge there turns back
+    // (the pin's `rolled_rail_turns_back`, #15767 case 1) ends where it crosses the end
+    // face's surface, inside the face it rolled onto, read first: its end face is the
+    // rolled-off face's neighbour, which [`end_face`] does not name
+    let mut turned = [None, None];
+    for (slot, (end, v)) in turned.iter_mut().zip([(0, verts.0), (1, verts.1)]) {
         if kinds.get(end).copied().flatten() != Some(CornerKind::End(EndKind::OnEndFace))
             || capped.get(end).copied().unwrap_or(true)
             || seams.get(end).is_some_and(Option::is_some)
         {
-            return None;
+            continue;
         }
-        let f = end_face(body, plan, v, run.faces())?;
-        let others = plan.corner(v)?.others();
-        crate::turned_back::turned_back(body, run, v, f, others, tol)
-    });
+        for (k, (r, face)) in runs.iter().zip(run.faces()).enumerate() {
+            let (Some(&to), Some(&from)) = (r.get(end), r.get(1 - end)) else {
+                continue;
+            };
+            let rolled = crate::turned_back::rolled_turned_back(
+                body,
+                plan.rolled_over(),
+                run,
+                k,
+                v,
+                [from, to],
+                budget,
+                stop,
+            )
+            .map_err(|m| fit_missed(m, GeomError::EndPlane { edge: e, face }))?;
+            if rolled.is_some() {
+                *slot = rolled;
+                break;
+            }
+        }
+        if slot.is_some() {
+            continue;
+        }
+        let Some(f) = end_face(body, plan, v, run.faces()) else {
+            continue;
+        };
+        let Some(c) = plan.corner(v) else {
+            continue;
+        };
+        *slot = crate::turned_back::turned_back(body, run, v, f, c.others(), tol);
+    }
     for (end, tb) in turned.iter().enumerate() {
         if let Some(tb) = tb {
             if let Some(slot) = runs.get_mut(tb.rail).and_then(|r| r.get_mut(end)) {

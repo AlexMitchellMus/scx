@@ -106,6 +106,21 @@ pub struct Offset {
     poles: Arc<[PoleFactor]>,
 }
 
+/// What a record states of an [`Offset`] beside its base, distance and net
+/// ([`Offset::from_written`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OffsetWritten {
+    /// The affine map applied after the offset ([`Offset::place`]).
+    pub place: Affine,
+    /// The aim the net was fitted within ([`Offset::aim`]).
+    pub aim: f64,
+    /// The bound the net is said to be within ([`Offset::bound`]).
+    pub stated: f64,
+    /// Why the fit that made the net stopped ([`OffsetProof::Unproven`]'s `ended`, or
+    /// [`Ended::Within`] for a certified offset).
+    pub ended: Ended,
+}
+
 /// What [`Offset::new`] proved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OffsetProof {
@@ -276,8 +291,47 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
+        let written = OffsetWritten {
+            place: Affine::IDENTITY,
+            aim: stated,
+            stated,
+            ended: Ended::Within,
+        };
+        Self::from_written(base, distance, net, written, budget, stop)
+    }
+
+    /// The offset a record holds (pin `OffsetDefinition::to_record` and its reader): `base`
+    /// moved by `distance` along its normal and then by `written.place`, its net the one given
+    /// at the base's own parameters (already placed), fitted within `written.aim` and said to
+    /// be within `written.stated` of the definition. As [`Offset::from_net`], whose statement
+    /// is proved again here against the placed definition, with the fold check over the net's
+    /// box. The offset is [`OffsetProof::Certified`] only where the statement is proved, the
+    /// box has no fold and the fit is said to have ended within its aim (`written.ended`): what
+    /// is written can only take a certificate away, never give one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Offset::from_net`]; also [`ProceduralError::NotFinite`] for an aim not
+    /// finite and positive, or a place not finite.
+    pub fn from_written(
+        base: Surface,
+        distance: Length,
+        net: NurbsSurface<3>,
+        written: OffsetWritten,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
+        let OffsetWritten {
+            place,
+            aim,
+            stated,
+            ended,
+        } = written;
         let d = distance.mm();
         if !(d.is_finite() && stated.is_finite() && stated >= 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        if !(aim.is_finite() && aim >= 0.0 && place.is_finite()) {
             return Err(ProceduralError::NotFinite);
         }
         check_nesting(&base, 1)?;
@@ -299,7 +353,7 @@ impl Offset {
         let def = Def {
             base: &base,
             distance: d,
-            place: &Affine::IDENTITY,
+            place: &place,
             flip: [false, false],
             poles: &poles,
         };
@@ -317,21 +371,22 @@ impl Offset {
             });
         }
         let within = bound <= stated;
-        let proof = if within && fold == Fold::Clear {
+        let bound = if within { stated } else { bound };
+        let ended = if within { ended } else { Ended::Floor };
+        let proof = if ended == Ended::Within && fold == Fold::Clear {
             OffsetProof::Certified
         } else {
-            let ended = if within { Ended::Within } else { Ended::Floor };
             OffsetProof::Unproven { ended, fold }
         };
         Ok(Self {
             base: closed(base, &over),
             distance: d,
-            place: Affine::IDENTITY,
+            place,
             flip: [false, false],
             over,
-            aim: stated,
+            aim,
             net: Arc::new(net),
-            bound: if within { stated } else { bound },
+            bound,
             proof,
             poles,
         })

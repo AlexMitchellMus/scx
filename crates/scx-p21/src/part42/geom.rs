@@ -34,6 +34,8 @@
 
 use std::sync::Arc;
 
+use crate::product::Operator;
+
 /// A point or vector: `[x, y, z]` (z = 0 in a 2D parameter space).
 pub type P3 = [f64; 3];
 
@@ -352,6 +354,13 @@ pub enum Curve {
         /// `ref_direction` as the file gives it (not normalised).
         ref_direction: P3,
     },
+    /// `CURVE_REPLICA`: `parent` moved by `transformation`, with the parent's parameter.
+    Replica {
+        /// `parent_curve`.
+        parent: Arc<Curve>,
+        /// `transformation`.
+        transformation: Operator,
+    },
 }
 
 /// A STEP surface.
@@ -448,5 +457,12 @@ pub enum Surface {
         u_sense: bool,
         /// `vsense`.
         v_sense: bool,
+    },
+    /// `SURFACE_REPLICA`: `parent` moved by `transformation`, with the parent's parameters.
+    Replica {
+        /// `parent_surface`.
+        parent: Arc<Surface>,
+        /// `transformation`.
+        transformation: Operator,
     },
 }
