@@ -81,7 +81,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -162,7 +162,8 @@ impl BlendFace {
 
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
     /// out whose certificate stopped at the bisection floor (row `MR1z`,
-    /// `Owed::FarNetSpan`), a run across its face's seam built by the pin's sampled fit
+    /// `Owed::FarNetSpan`), or one in place that stopped there with its sampled distance within
+    /// the fit tolerance (the pin's #2406, `Owed::NetSpanFloor`), a run across its face's seam built by the pin's sampled fit
     /// (research 80 `SE1j`, `Owed::TraceAtSeam`) or traced sampled where its box test held
     /// the march (row `BB1b`, `Owed::TraceContraction`), or a run beside a mitre of two net rounds
     /// built so (row `BL61b`, `Owed::MitreNet`), as the [`Basis::Sampled`] the rails' uses
@@ -263,8 +264,9 @@ pub struct Rib {
     pub(crate) over: Extent1d,
     pub(crate) on_blend: Curve2,
     pub(crate) on_face: Option<Curve2>,
-    /// The record of a rib built by a ported method not yet certified (row `BL7r`): its
-    /// sampled accuracy, Sampled with the proof it owes; `None` for a certified rib.
+    /// The record of a marched rib (row `BL7r`): its sampled accuracy, Sampled with the proof
+    /// it owes, or, for a tangent end's rib whose gaps from both surfaces are proved, its
+    /// certified [`Claim::CurveOnSurfaces`] (row `PF1001`); `None` for a cut rib.
     pub(crate) sampled: Option<Arc<Recorded>>,
     /// The box the end face's surface is continued over where the cut ran past the face
     /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
@@ -2019,6 +2021,23 @@ fn kept_bound(
     along: Extent1d,
     cut: Option<Extent1d>,
 ) -> Option<f64> {
+    let over = kept(wide, along, cut)?;
+    net.bound_over(over, false)
+        .or_else(|| net.backward().and_then(|_| net.bound_over(over, true)))
+}
+
+/// [`kept_bound`]'s part of the net, sampled where its certificate stops at the bisection
+/// floor within the fit tolerance `tol` ([`BlendNet::floor_sampled_over`]).
+fn kept_floor(net: &BlendNet, wide: Extent1d, along: Extent1d, tol: f64) -> Option<f64> {
+    let over = kept(wide, along, None)?;
+    net.floor_sampled_over(over, false, tol).or_else(|| {
+        net.backward()
+            .and_then(|_| net.floor_sampled_over(over, true, tol))
+    })
+}
+
+/// The span of the net a face on it keeps ([`kept_bound`]).
+fn kept(wide: Extent1d, along: Extent1d, cut: Option<Extent1d>) -> Option<Extent1d> {
     let mut lo = if wide.min() < along.min() {
         along.min()
     } else {
@@ -2032,9 +2051,7 @@ fn kept_bound(
     if let Some(c) = cut {
         (lo, hi) = (lo.min(c.min()), hi.max(c.max()));
     }
-    let over = Extent1d::new(lo, hi)?;
-    net.bound_over(over, false)
-        .or_else(|| net.backward().and_then(|_| net.bound_over(over, true)))
+    Extent1d::new(lo, hi)
 }
 
 /// The span of spine parameters the end faces' cuts of a net face reach (on the net, `u` is
@@ -3762,15 +3779,26 @@ impl Ctx<'_> {
                     return Ok(None);
                 }
                 let [on_blend, on_face] = m.on;
-                let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
-                Ok(Some(Rib {
-                    grown: None,
-                    curve: m.curve,
-                    over: m.over,
-                    on_blend,
-                    on_face: Some(on_face),
-                    sampled: Some(Arc::new(Recorded {
-                        acc,
+                // a tangent end's rib (row PF1001): certified where its gaps from both
+                // surfaces are proved within the tolerance, the claim a tangent section
+                // makes (on both surfaces, nothing of where they cross)
+                let on_both = if m.tangent_end && march.owed.is_none() {
+                    on_surfaces(
+                        [surface, fs],
+                        [&on_blend, &on_face],
+                        &m.curve,
+                        m.over,
+                        tol,
+                        budget,
+                        self.stop,
+                    )?
+                } else {
+                    None
+                };
+                let record = match on_both {
+                    Some(rec) => rec,
+                    None => Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO),
                         basis: Basis::Sampled {
                             owed: march.owed.unwrap_or(if m.tangent_end {
                                 Owed::RibTangentEnd
@@ -3778,7 +3806,15 @@ impl Ctx<'_> {
                                 Owed::RibTrace
                             }),
                         },
-                    })),
+                    }),
+                };
+                Ok(Some(Rib {
+                    grown: None,
+                    curve: m.curve,
+                    over: m.over,
+                    on_blend,
+                    on_face: Some(on_face),
+                    sampled: Some(record),
                 }))
             }
             Err(Miss::Exhausted(x)) => Err(GeomError::Exhausted(x)),
@@ -4398,6 +4434,16 @@ impl Ctx<'_> {
                 )
             }),
         };
+        // in place, a net whose certificate stops at the bisection floor with sampled
+        // distances within the fit tolerance: a rail no other reading bounds is kept with
+        // that distance, the face then sampled (the pin's #2406 r 1.9, near a focal offset,
+        // `Owed::NetSpanFloor`)
+        let floor = if net_bound.is_none() {
+            kept_floor(&net, wide, along, self.tol)
+        } else {
+            None
+        };
+        let mut sampled = sampled;
         let [o0, _] = overs;
         let p = self.oriented(net, along, o0.mid())?;
         let proof = p.proof();
@@ -4424,8 +4470,20 @@ impl Ctx<'_> {
             let on_blend = Curve2::Line(
                 Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?,
             );
-            let (on_support, closed_form, bound) =
+            let (mut on_support, mut closed_form, mut bound) =
                 self.on_support(s, face, &curve, over, traced, sampled.is_some(), budget)?;
+            if bound.is_none()
+                && let Some(f) = floor
+            {
+                let at = Some(f + self.run.bound());
+                (on_support, closed_form, bound) =
+                    self.on_support(s, face, &curve, over, at, true, budget)?;
+                if bound.is_some() {
+                    sampled = Some(Basis::Sampled {
+                        owed: Owed::NetSpanFloor,
+                    });
+                }
+            }
             rails.push(FaceRail {
                 face,
                 curve,
@@ -4635,6 +4693,49 @@ enum Off {
     Exhausted(Exhausted),
     /// The search was stopped.
     Stopped,
+}
+
+/// The record of a rib `curve` over `over` proved within `tol` of both `surfaces` at its
+/// pcurves `pcs` there ([`pcurve_edge_gap`]): [`Claim::CurveOnSurfaces`], the claim a tangent
+/// section makes, bounded by the larger gap (row `PF1001`, a tangent end's rib). `None` where
+/// either gap is not proved within `tol`.
+fn on_surfaces(
+    surfaces: [&Surface; 2],
+    pcs: [&Curve2; 2],
+    curve: &Curve,
+    over: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<Recorded>>, GeomError> {
+    let mut most = 0.0_f64;
+    for (s, pc) in surfaces.into_iter().zip(pcs) {
+        match pcurve_edge_gap(s, pc, curve, &over, Aim::Against(tol), budget, stop) {
+            Ok(b) if b.exceeds(tol) == Some(false) => most = most.max(b.upper()),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(GeomError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(GeomError::Stopped),
+            _ => return Ok(None),
+        }
+    }
+    let bound = Length::from_mm(most);
+    let Some(acc) = Accuracy::new(bound) else {
+        return Ok(None);
+    };
+    Ok(Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Bernstein,
+            reads: Reads::NONE,
+        }),
+    })))
 }
 
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`

@@ -10,7 +10,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -123,7 +123,11 @@ fn blended(b: &Brep, asks: &[BlendAsk]) -> Result<Brep, String> {
 }
 
 fn vol(b: &Brep) -> f64 {
-    let rel = RelAccuracy::new(1e-12).unwrap();
+    vol_within(b, 1e-12)
+}
+
+fn vol_within(b: &Brep, rel: f64) -> f64 {
+    let rel = RelAccuracy::new(rel).unwrap();
     let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
     volume(b, rel, &mut scratch, &mut budget, &Stop::new())
         .unwrap()
@@ -285,6 +289,114 @@ fn rails_that_run_together_in_the_middle_of_a_face() {
                 }
                 edges.reverse();
             }
+        }
+    }
+}
+
+/// The outer and inner ellipses' semi-axes along y, against those along x.
+const RATIO: f64 = 0.8;
+
+/// The ring sector between the ellipses of semi-axes 20 and 30 along x, `RATIO` of that along
+/// y, from parameter `a` to `b`.
+fn elliptic_sector(a: f64, b: f64, z0: f64, z1: f64) -> Brep {
+    let at = |r: f64, t: f64| Point2::new(r * fmath::cos(t), RATIO * r * fmath::sin(t));
+    let arc = |r: f64, s, e, sense| Segment::Ellipse {
+        centre: Point2::new(0.0, 0.0),
+        major: scx_num::vector2d::Vec2::new(r, 0.0),
+        ratio: RATIO,
+        start: at(r, s),
+        end: at(r, e),
+        sense,
+    };
+    made(
+        vec![
+            arc(OUTER, a, b, Sense::Forward),
+            Segment::line(at(OUTER, b), at(INNER, b)),
+            arc(INNER, b, a, Sense::Reversed),
+            Segment::line(at(INNER, a), at(OUTER, a)),
+        ],
+        z0,
+        z1,
+    )
+}
+
+/// The length of the outer ellipse from parameter `a` to `b`, and the angle its normal
+/// turns through, both for `-π/2 <= a < b <= π/2`.
+fn outer_run(a: f64, b: f64) -> (f64, f64) {
+    let speed = |t: f64| OUTER * fmath::hypot(fmath::sin(t), RATIO * fmath::cos(t));
+    let n = 20_000;
+    let h = (b - a) / f64::from(n);
+    let simpson: f64 = (0..=n)
+        .map(|i| {
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * speed(a + h * f64::from(i))
+        })
+        .sum();
+    let normal = |t: f64| fmath::atan2(fmath::sin(t) / RATIO, fmath::cos(t));
+    (simpson * h / 3.0, normal(b) - normal(a))
+}
+
+/// The wall bent on an ellipse (row `PF959`): the blends' rails are arcs of one ellipse on its
+/// outer elliptic cylinder, and the longer is split where the shorter ends, as for arcs of one
+/// circle. The body is one extrusion with a step cut from under the wall, so the front is one
+/// face: a union of the wall and the plate would leave two spline faces of one surface apart,
+/// as the pin's Boolean does. The ends lie on the ellipse's axes, square to it, and a section
+/// of area `A` and moment `M` takes `A L - M φ` along a run of length `L` whose normal turns
+/// by `φ`.
+#[test]
+fn the_longer_of_two_elliptic_arcs_is_split_where_the_shorter_ends() {
+    let (plate, wall) = (FRAC_PI_2, FRAC_PI_2);
+    // the step under the wall: the quarter x, y >= 0 (parameters 0 to π/2) below 9
+    let quarter =
+        [[-1.0, 0.0], [40.0, 0.0], [40.0, 40.0], [-1.0, 40.0]].map(|[x, y]| Point2::new(x, y));
+    let step = made(
+        (0..4)
+            .map(|i| Segment::line(quarter[i], quarter[(i + 1) % 4]))
+            .collect(),
+        -1.0,
+        9.0,
+    );
+    let body = with_cx(|cx| {
+        boolean(
+            &elliptic_sector(-plate, wall, 0.0, 10.0),
+            &step,
+            BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    // the edge at 9 is the cut's intersection spline, a little off the ellipse
+    let mut edges = picks(&body, |p| {
+        (fmath::hypot(p.x / OUTER, p.y / (RATIO * OUTER)) - 1.0).abs() < 1e-8
+    });
+    let flat = 0.5 * RATIO * (OUTER * OUTER - INNER * INNER);
+    let ((l_plate, t_plate), (l_wall, t_wall)) = (outer_run(-plate, 0.0), outer_run(0.0, wall));
+    for section in [Section::Circle, Section::Chord] {
+        let (a, m) = corner(section, 0.5);
+        let want = flat * (wall + 10.0 * plate) - a * (2.0 * l_wall + l_plate)
+            + m * (2.0 * t_wall + t_plate);
+        for order in ["upper first", "lower first"] {
+            let case = format!("{section:?}, {order}");
+            let b = blended(&body, &[ask(&edges, 0.5, section)]).unwrap();
+            // the rounds are procedural, which the check leaves undecided against the rest
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert!(report.list.is_empty(), "{case}: {report:?}");
+            assert_eq!(report.class, scx_check::Class::Solid, "{case}");
+            with_cx(|cx| scx_check::contract(&b, cx, Contacts::Refused)).unwrap();
+            let got = vol_within(&b, 1e-10);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{case}: {got}, not {want}"
+            );
+            assert_lengths(&case, &b, [l_plate, l_wall]);
+            edges.reverse();
         }
     }
 }

@@ -51,7 +51,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Budget;
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Cert, Claim, Owed, Recorded};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -141,6 +141,9 @@ struct Case {
     /// Where the build may be Sampled, the proof it owes and the band its volume then keeps
     /// (`None`: nothing in it may be).
     sampled: Option<(Owed, f64)>,
+    /// The band its volume keeps where a rib from a tangent end is marched, its edge certified
+    /// on both surfaces and nothing claimed of where they cross (`None`: none may be).
+    marched: Option<f64>,
     /// Faces, edges and vertices.
     counts: (usize, usize, usize),
     balls: Vec<Point3>,
@@ -212,7 +215,22 @@ impl Case {
             self.volume
         );
         assert_eq!(got, self.counts, "{name}");
+        let marched = body.edges().any(|e| {
+            matches!(
+                e.accuracy(),
+                Some(Recorded {
+                    basis: Basis::Certified(Cert {
+                        claim: Claim::CurveOnSurfaces,
+                        ..
+                    }),
+                    ..
+                })
+            )
+        });
         let within = match self.sampled {
+            _ if owed.is_empty() && marched => self
+                .marched
+                .unwrap_or_else(|| panic!("{name}: a rib marched")),
             _ if owed.is_empty() => self.within,
             Some((o, band)) if owed.iter().all(|&w| w == o) => band,
             _ => panic!("{name}: sampled, owing {owed:?}"),
@@ -288,6 +306,7 @@ fn d_prism(big: f64, a: f64, h: f64, r: f64) -> Case {
         ),
         within: 1e-10,
         sampled: None,
+        marched: None,
         counts: (14, 24, 12),
         balls: [yc, -yc]
             .iter()
@@ -328,6 +347,7 @@ fn half_frustum(beta: f64, h: f64, r: f64) -> Case {
         volume: steiner(v, s, m, r),
         within: 1e-10,
         sampled: None,
+        marched: None,
         counts: (14, 24, 12),
         balls: [1.0, -1.0]
             .iter()
@@ -364,6 +384,7 @@ fn quarter_sphere(r: f64) -> Case {
         ),
         within: 1e-10,
         sampled: None,
+        marched: None,
         counts: (8, 12, 6),
         balls: vec![p([0.0, rho, 0.0]), p([0.0, -rho, 0.0])],
     }
@@ -399,6 +420,7 @@ fn d_pocket() -> Case {
         volume: 32000.0 - void,
         within: 1e-10,
         sampled: None,
+        marched: None,
         counts: (15, 30, 18),
         balls: [yc, -yc]
             .iter()
@@ -444,6 +466,7 @@ fn boss(big: f64, r: f64) -> Case {
         volume: 2.0 * l * ((d + c + 10.0) * 5.0 + 10.0 * h + (d + c) * h) - left,
         within: 1e-10,
         sampled: None,
+        marched: None,
         counts: (17, 39, 24),
         balls: vec![p([xc, yc, r]), p([-xc, yc, r])],
     }
@@ -485,6 +508,7 @@ fn drum() -> Case {
         volume: drum_volume(),
         within: 1e-10,
         sampled: None,
+        marched: None,
         counts: (20, 36, 18),
         balls: [1.0, -1.0]
             .iter()
@@ -583,10 +607,11 @@ fn knife() -> Case {
         r,
         volume: 8.0 * area(r) + integral(top, 0.0, FRAC_PI_2),
         within: 1e-10,
+        sampled: None,
         // moved off the axes, the certified cut of the arc's round by the plate's end face
         // leaves its tangent end unresolved and the rib is marched, as in the import (88
-        // PF898): 4.4e-10 of the volume mirrored
-        sampled: Some((Owed::RibTangentEnd, 1e-9)),
+        // PF898), certified on both surfaces (PF1001): 4.4e-10 of the volume mirrored
+        marched: Some(1e-9),
         counts: (10, 21, 13),
         balls: vec![p([cx, -19.0, 8.0])],
     }

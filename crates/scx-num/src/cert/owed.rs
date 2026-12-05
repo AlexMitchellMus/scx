@@ -65,4 +65,5 @@ owed_kinds! {
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces";
     SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type";
     SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants";
+    NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing";
 }
