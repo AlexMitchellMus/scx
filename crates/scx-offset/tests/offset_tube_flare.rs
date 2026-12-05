@@ -8,10 +8,14 @@
 //! offsets of the tube's round and the flare's are tangent where both touch the side
 //! x = 100's offset: that end of their section is a proved touch end of the march (row
 //! PF1102). The pin's volume oracle is ported whole ([`erosion_wedge`]); it runs on each
-//! thickness that builds. Neither builds yet: at 2 the corner where the tube's top, its
-//! round and the flare's top and round meet splits (the pin's `curved_corner_split`, not
-//! ported), and at 6 the section of the two rounds runs on from its touch end nearly
-//! tangent, which the survey cannot resolve.
+//! thickness that builds. At 2 the two corners where the tube's top or side, its round and
+//! the flare's top or side and round meet split, each into two vertices joined by an edge
+//! on the tube round's and the flare round's offsets (the pin's `curved_corner_split`
+//! topology, `scx_local` replace's `split`). The result is the pin's (volume 124206.875)
+//! and a solid by the full check, but the offset gate's face-crossing check leaves two face
+//! pairs that meet only at a shared corner undecided (row PF1213, scx-check), so that
+//! thickness is ignored until then. At 6 the section of the two rounds runs on from its
+//! touch end nearly tangent, which the survey cannot resolve.
 #![allow(
     clippy::disallowed_methods,
     clippy::unwrap_used,
@@ -257,15 +261,14 @@ fn erosion_wedge(t: f64) -> f64 {
         / 3.0
 }
 
-/// #21215 shelled `t` inward, open at both ends (y = 0 and y = -150), is a solid of the
-/// pin's volume: the tube's shell (open at y = 0, with a wall `t` thick at y = -80) and the
-/// flare's (open at both ends), less that wall (`t` times the tube's inset section) and
-/// less the part of the tube's erosion past y = -80 outside the flare's
-/// ([`erosion_wedge`]). The pin's `a_tube_joined_to_a_flared_loft_shells_open_at_both_ends`.
-/// Until it builds, each thickness refuses where the module docs say.
-#[test]
-fn a_tube_joined_to_a_flared_loft_shells_open_at_both_ends() {
-    let inset = |t: f64| (100.0 - 2.0 * t).powi(2) - (4.0 - PI) * (8.0 - t).powi(2);
+/// The tube's inset section's area at thickness `t`: the square `100 - 2t` less its four
+/// corners rounded at radius `8 - t`.
+fn inset(t: f64) -> f64 {
+    (100.0 - 2.0 * t).powi(2) - (4.0 - PI) * (8.0 - t).powi(2)
+}
+
+/// #21215, the tube unioned with the flare, and its two open ends (y = 0 and y = -150).
+fn joined() -> (Brep, [FaceId; 2]) {
     let f = flare();
     let t = tube();
     let b = with_cx(|cx| boolean(&t, &f, BooleanOp::Union, cx))
@@ -273,30 +276,83 @@ fn a_tube_joined_to_a_flared_loft_shells_open_at_both_ends() {
         .body;
     assert!((vol(&b) - vol(&f) - vol(&t)).abs() < 1e-6 * vol(&b));
     let ends = [plane_through(&b, 0.0), plane_through(&b, -150.0)];
-    let flare_ends = [plane_through(&f, -80.0), plane_through(&f, -150.0)];
-    for (th, refusal) in [
-        (
-            2.0,
-            "TopologyChanges { faces: [FaceId(4), FaceId(5), FaceId(14), FaceId(15)] }",
-        ),
-        (6.0, "Replace(Section { edge: EdgeId(16), cause: Unresolved"),
+    (b, ends)
+}
+
+/// #21215 shelled 2 inward, open at both ends (y = 0 and y = -150), is a solid of the
+/// pin's volume: the tube's shell (open at y = 0, with a wall `t` thick at y = -80) and the
+/// flare's (open at both ends), less that wall (`t` times the tube's inset section) and
+/// less the part of the tube's erosion past y = -80 outside the flare's
+/// ([`erosion_wedge`]). The pin's `a_tube_joined_to_a_flared_loft_shells_open_at_both_ends`
+/// at t 2: 124206.8753 there, scx 124206.8759 (relative 5e-12). The pin's body has 28
+/// faces, 74 edges and 48 vertices, scx's 30, 78 and 50: scx keeps the tube's and the
+/// flare's rounds at x = 100, z = 0 as two faces (the flare's is its loft's ruled face; the
+/// pin's union merges it into the tube's cylinder), 2 faces, 6 edges and 4 vertices more
+/// over the outer and inner walls; the pin's split leaves a 2-valent point on one edge at
+/// each split corner, which scx does not make, 2 edges and 2 vertices fewer.
+#[test]
+#[ignore = "PF1213: the offset gate leaves face pairs (3, 13) and (7, 17), which meet only at a shared corner, undecided (Exhausted)"]
+fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
+    let th = 2.0;
+    let (b, ends) = joined();
+    let s = with_cx(|cx| scx_offset::shell(&b, &ends, mm(-th), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("t {th}: {e:?}"))
+        .body;
+    let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    assert_eq!(
+        (s.faces().count(), s.edges().count(), s.vertices().count()),
+        (30, 78, 50)
+    );
+    // The split corner on the tube's top: the two vertices the pin makes there.
+    for p in [
+        Point3::new(8.0, -80.389_402_913_704_66, 98.0),
+        Point3::new(8.143_046_407_239_108, -80.385_164_807_134_54, 98.0),
     ] {
-        let s = match with_cx(|cx| scx_offset::shell(&b, &ends, mm(-th), Join::Extend, cx)) {
-            Ok(done) => done.body,
-            Err(e) => {
-                let e = format!("{e:?}");
-                assert!(e.contains(refusal), "t {th}: {e}");
-                continue;
-            }
-        };
-        let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap().class);
-        assert_eq!(class, Class::Solid, "t {th}");
-        let alone = with_cx(|cx| scx_offset::shell(&f, &flare_ends, mm(-th), Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("flare t {th}: {e:?}"))
-            .body;
-        let tube = 80.0 * inset(0.0) - (80.0 - th) * inset(th);
-        let want = tube + vol(&alone) - th * inset(th) - erosion_wedge(th);
-        let got = vol(&s);
-        assert!((got - want).abs() < 1e-7 * want, "t {th}: {got} vs {want}");
+        assert!(
+            s.vertices().any(|v| v.point().distance(p) <= 1e-6),
+            "no corner at {p:?}"
+        );
     }
+    let f = flare();
+    let flare_ends = [plane_through(&f, -80.0), plane_through(&f, -150.0)];
+    let alone = with_cx(|cx| scx_offset::shell(&f, &flare_ends, mm(-th), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("flare t {th}: {e:?}"))
+        .body;
+    let tube = 80.0 * inset(0.0) - (80.0 - th) * inset(th);
+    let want = tube + vol(&alone) - th * inset(th) - erosion_wedge(th);
+    let got = vol(&s);
+    assert!((got - want).abs() < 1e-7 * want, "{got} vs {want}");
+    assert!(
+        (got - 124_206.875_307_543).abs() < 1e-6 * got,
+        "{got} vs the pin's"
+    );
+}
+
+/// #21215 shelled 6 inward refuses: the section of the tube's and the flare's round offsets
+/// runs on from its touch end nearly tangent (edge 16), which the survey cannot resolve. The
+/// pin builds it (360745.920).
+#[test]
+fn a_tube_joined_to_a_flared_loft_shelled_six_thick_refuses_at_the_rounds_section() {
+    let (b, ends) = joined();
+    let e = with_cx(|cx| scx_offset::shell(&b, &ends, mm(-6.0), Join::Extend, cx))
+        .err()
+        .map_or_else(String::new, |e| format!("{e:?}"));
+    assert!(
+        e.contains("Replace(Section { edge: EdgeId(16), cause: Unresolved"),
+        "{e}"
+    );
+}
+
+/// #21215 shelled 2 inward, until PF1213: the corners split as the pin does (the test
+/// above, ignored), then the offset gate refuses `Exhausted`, its face-crossing check
+/// leaving the pairs that meet only at a shared corner undecided. When PF1213 lands this
+/// test goes and the one above runs.
+#[test]
+fn a_tube_joined_to_a_flared_loft_shelled_two_thick_stops_at_the_gate_until_pf1213() {
+    let (b, ends) = joined();
+    let e = with_cx(|cx| scx_offset::shell(&b, &ends, mm(-2.0), Join::Extend, cx))
+        .err()
+        .map_or_else(String::new, |e| format!("{e:?}"));
+    assert_eq!(e, "Exhausted");
 }

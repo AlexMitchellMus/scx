@@ -36921,3 +36921,54 @@ retries: none. The new check is `.is_some()` on a proof inside a `matches!` guar
   - Against: it is not the pin's shape. The second plan and pass are paid on every case that reaches it, and a refusal steers the route.
   - Follow-up: port the up-front decision (PF1204 stays open). For now the site carries a `// retry: PF1204` and a `// perf:` comment. These are interim: it becomes `Owed::ScxRetry` (code 144), recorded when the path runs, once that kind merges.
 - sampled: none added. retries: `insert.rs` `passes()`, the BL23 re-plan, which is pre-existing, now commented as a home retry (PF1204); no new retry. slow-downs: not measured, because only a comment changed in code. The re-plan's known cost is a second plan and pass, noted with a `// perf:` comment. solidcore bugs: the chamfer case is added to `partial-roll-over-refused-between-built-sizes`.
+
+## offset-gaps port slice 14 as built (2026-12-05): curved corner splits (PF1102 part 3)
+
+Branch `area-offset-gaps13-1` (offset-gaps12's work, finished by offset-gaps13).
+
+- **Pin trace, #21215 at t 2 (tube top 4, flare top 14, flare round 15, tube round 5).** The pin's
+  `curved_corner_split` declines at the corner (one triple point missing for one pair, `inside_surf` false for the
+  other) and builds it through `close_loop_gap`'s #21215 steps: two vertices A = (8, -80.3894, 98) on 4', 5', 15'
+  and B = (8.1430, -80.3852, 98) on 4', 14', 15', joined by an edge on 4' and 15'. The same happens at the side
+  corner, (2, -80.3894, 92) and (2, -80.3852, 91.857). Each split also leaves a 2-valent point C on one edge,
+  (8, -80.3852, 98) and (2, -80.3852, 92), a by-product of that route. Measured on the pin (an external probe
+  crate on the pin's ops API): volume 124206.87530754, counts [28, 74, 48]; its union has [15, 35, 22].
+- **What scx does.** `scx_local::replace::split` takes four faces of which any may be curved.
+  - Corners (the pin's `triple_point`): the edges' new sections crossing the third face; of the hits held on all
+    three surfaces within the tolerance, the nearest the old vertex, as the pin keeps the nearest candidate. Not
+    the pin's fitted-section three-surface solve: a plane meets a round's offset tangent to it in a root as wide
+    as the square root of the zone.
+  - A curved ridge pair's new edge is the two faces' section (replace's own, over the corners' box) between the
+    corners.
+  - Inside (the pin's `inside_surf`): below every face's outward normal at the corner's foot, except that a face
+    continued past an edge at the vertex across which it is tangent to its neighbour (proved all along within
+    `TANGENT_ANGLE`) does not count there. The face's side comes from its old normal and old edge directions at
+    the vertex, the corner's from its foot on the edge's new curve; within the tolerance it is not proved and the
+    pair is not taken. At #21215's corners only one pair passes: the pin's topology, without C.
+  - Honesty pass: every section, foot and tangency refusal in the split propagates as a typed error; tangency
+    Undecided/Exhausted is a typed "not proved" answer that leaves the pair untaken (no swallowed refusal).
+- **Result at t 2** (with the offset gate's face-crossing verdict bypassed locally): a solid by the full check,
+  volume 124206.87590523, relative 4.8e-12 from the pin and within 1e-7 of the closed-form oracle. Counts
+  [30, 78, 50] against the pin's [28, 74, 48]: scx's union keeps the tube's cylinder round and the flare's ruled
+  loft face at x = 100, z = 0 as two faces where the pin merges them ([16, 38, 24] against [15, 35, 22]), so the
+  outer and inner walls carry 2 faces, 6 edges and 4 vertices more; scx makes no C, 2 edges and 2 vertices fewer.
+- **Blocker.** Without the bypass the gate refuses `Exhausted`: `faces_cross` leaves pairs (3, 13) and (7, 17),
+  which meet only at the shared corner, undecided. Ruled 12-05 as PF1213 (scx-check, ssi7). The t 2 build test
+  is ignored with that reason, and a live test pins the `Exhausted` refusal until then (it was
+  `TopologyChanges` on main). t 6 still refuses at edge 16 (`Replace(Section { .. Unresolved })`, before the
+  corners), as on main; the pin builds it (360745.920).
+- **Tests.** scx-local `a_pyramid_side_moved_out_as_a_nurbs_plane_splits_the_apex_as_the_plane_does` (curved
+  side faces, plane ridge pair; flat-only splits stay covered by
+  `a_pyramid_side_moved_past_its_apex_splits_the_apex_with_a_ridge`). scx-offset `offset_tube_flare`:
+  `a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends` (ignored, PF1213: solid, counts, the two
+  corner vertices, volume against the oracle and the pin),
+  `a_tube_joined_to_a_flared_loft_shelled_two_thick_stops_at_the_gate_until_pf1213`,
+  `a_tube_joined_to_a_flared_loft_shelled_six_thick_refuses_at_the_rounds_section`. These replace the one
+  loop test `a_tube_joined_to_a_flared_loft_shells_open_at_both_ends` on purpose (same case, split per thickness
+  so the t 2 build can be ignored by itself). The pin's test is ported (its t 2 half ignored, its t 6 half not
+  portable until edge 16 resolves).
+- **Ledger.** `curved_corner_split` ported (`Work::split`); `close_loop_gap` stays partial, its note naming the
+  #21215 corners.
+- sampled: none. retries: none (the diff was checked for swallowed refusals and fallbacks; the two corner
+  candidates are both read and the nearest held on all three surfaces is kept, which is the pin's own rule, not a
+  fallback). solidcore bugs: none (the pin's 2-valent C is a by-product, not a wrong result).
