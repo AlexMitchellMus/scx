@@ -24571,6 +24571,48 @@ seam straddle rows move not-ported -> replaced.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
 
+## boolean port slice 14 as built (12-05): the crossing of two planar faces inside a coincident pair is no section
+
+**Mapping.** `solidcore::boolean::topology_intersector::coincident_strip`:
+`crossing_inside_coincident_pair` -> `scx_boolean::strip_crossing::inside_coincident_pair`;
+`plane_pos` (and `boundary_hulls`, `boundary_slack` for lines only) -> `Polygon::of`;
+`crosses_plane`, `beside` -> `Polygon::crosses`; `hull_within_band_on_side` -> `Polygon::within`;
+`PlanePos::signed_distance` -> `Plane::signed_distance`. Called from
+`scx_boolean::faceface::sections` for a line section.
+
+**Pin route.** Two planar faces crossing at a small angle, each lying on one side of the
+crossing within the tolerance of the other's plane, are one coincident pair there: their
+crossing line, fixed only to the tolerance over the sine, is no feature, so the face pair makes
+no curve (#15718, replacing WR-614's removal, solidcore#1794). The test is a certificate over
+the whole face: the signed distance is affine, so its largest value over a face is at its
+boundary's hull points.
+
+**As built.** The pin's rule, for faces whose edges are all lines at the body resolution
+(their corners are the hull points). The sides are the signs of the distance above the other
+plane, with the pin's rounding bound; each face must have a corner strictly on both sides. The
+reach is scx's coincidence (half the pin's intersection tolerance). Before this the pin's strip
+cubes were refused with `Defect(Trace)`: the crossing's ends merged into points of the
+strip's lying edges on one end and not the other, so A's face y = 20 had a cut it could not
+walk. Not yet ported: B-spline edges (the pin's hull points) and edges with a grown tolerance
+(the pin's slack), which never qualify here; and `strip_contacts`, which makes the crossing's
+ends and the strip's bounding edge ends one contact where the crossing stays. Without it the
+pin's wider box (A 12 along x) is still refused with `Defect(Trace)` at every offset. The pin's
+offset 1e-5 equals scx's reach, so the corners are not proved within it and the case is still
+refused. So are the narrow box's 8e-7 and 5e-7 (`Defect(Classify)`, `Defect(Loops)`).
+
+**Tests.** Added: `scx-boolean strip_cubes::a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets`
+(the narrow box at the pin's offsets 9e-6 to 1.2e-6: the union one valid solid, the
+intersection empty and A less B box A, each volume to 1e-6 of its closed form) and
+`below_the_collapse_offsets_the_union_is_two_touching_solids` (the wide box at 5e-7, the narrow
+at 3e-7 and 1e-7: two solids). None removed.
+
+**Ledger.** Five rows (`crossing_inside_coincident_pair`, `plane_pos`, `crosses_plane`,
+`beside`, `hull_within_band_on_side`) move partial -> ported; `boundary_hulls` and
+`boundary_slack` stay partial (lines only); `PlanePos::signed_distance` is retargeted. The
+`strip_contacts` rows stay partial with the measured refusal.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
