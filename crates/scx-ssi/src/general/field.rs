@@ -154,6 +154,7 @@ use std::sync::Arc;
 use scx_algo::bernstein::Bounded;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -2091,12 +2092,24 @@ impl Cubic {
     }
 }
 
+/// What [`proved`] made of a crossing run.
+enum Proof {
+    /// The march's branch, proved within the bar.
+    Proved(Branch),
+    /// Not for the march (an end at a crossing node or a pole): the dense cubic's, chosen up
+    /// front.
+    Cubic,
+    /// The march could not solve or prove it, or its bounds passed the bar.
+    Refused,
+}
+
 /// The branch through a crossing run's vertices `vs` (oriented, with `ends`: [`prepared`]) as
 /// the march writes its own (module docs, "Proved branches"): the vertices thinned to the
 /// march's step and proved span by span by its certificate at an eighth of the bar
-/// ([`super::march::through`]). `None` where a run ends at a crossing node or a pole (of
-/// `nodes`), where the march cannot solve or prove it, or where its bounds pass the bar:
-/// [`branch`] writes it then.
+/// ([`super::march::through`]). [`Proof::Cubic`] where a run ends at a crossing node or a
+/// pole (of `nodes`): that route is chosen up front, and [`branch`] writes it.
+/// [`Proof::Refused`] where the march cannot solve or prove it, or where its bounds pass the
+/// bar: [`branch`] writes it then too, scx's own fallback (PF1216, [`Owed::ScxRetry`]).
 fn proved(
     out: &Out<'_>,
     vs: &[Placed],
@@ -2105,7 +2118,7 @@ fn proved(
     nodes: &[Node],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Branch>, SsiError> {
+) -> Result<Proof, SsiError> {
     // An end at a seam node is a point of the curve on the seam line, solved there as on
     // the rim; at a crossing or a pole the run stays the cubic's.
     let seam = |e: &End| match e {
@@ -2113,7 +2126,7 @@ fn proved(
         End::Rim(_) => true,
     };
     if !ends.iter().all(seam) {
-        return Ok(None);
+        return Ok(Proof::Cubic);
     }
     let (surfaces, extents) = if out.nside == 0 {
         ([out.ns, out.fs], [out.ne, out.fe])
@@ -2139,18 +2152,18 @@ fn proved(
         surfaces, extents, &pts, looped, tol, out.floor, budget, stop,
     )?
     else {
-        return Ok(None);
+        return Ok(Proof::Refused);
     };
     let within = |o: &OnSurface| matches!(o, OnSurface::Within(l) if l.mm() <= out.bar);
     let near = matches!(b.certificate.curve, CurveBound::ToIntersection(l) if l.mm() <= out.bar);
     if !(near && b.certificate.on_surface.iter().all(within)) {
-        return Ok(None);
+        return Ok(Proof::Refused);
     }
     b.ends = match ends {
         [a, e] if closed && matches!((a, e), (End::Rim(_), End::Rim(_))) => Ends::Closed,
         [start, end] => Ends::Open { start, end },
     };
-    Ok(Some(b))
+    Ok(Proof::Proved(b))
 }
 
 /// A run's vertices as a branch reads them (module docs), oriented along `n_a x n_b`, and its
@@ -3149,12 +3162,24 @@ pub(super) fn traced(
                 continue;
             };
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
-            if let Some(b) = proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
-                traced.branches.push(b);
-                hulls.push(hull);
-            } else if let Some(b) =
-                branch(&out, vs, ends, closed, chain, CurveBound::ToIntersection)?
-            {
+            let refused = match proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
+                Proof::Proved(b) => {
+                    traced.branches.push(b);
+                    hulls.push(hull);
+                    continue;
+                }
+                Proof::Cubic => false,
+                Proof::Refused => true,
+            };
+            if let Some(b) = branch(&out, vs, ends, closed, chain, CurveBound::ToIntersection)? {
+                if refused {
+                    // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's
+                    // proof of this run refused (a vertex it could not solve, `Uncertified`)
+                    // or its bounds missed the bar, and the dense cubic writes the branch
+                    // instead (PF968 B). The branch stands on its own certificate; the answer
+                    // owes the retry, and the caller holding `cx` notes it.
+                    traced.owed = Some(Owed::ScxRetry);
+                }
                 traced.branches.push(b);
                 hulls.push(hull);
             }
