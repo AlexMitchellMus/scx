@@ -19,7 +19,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -224,15 +224,16 @@ fn a_round_within_its_strip_is_not_rolled_over() {
 #[test]
 fn a_convex_round_larger_than_the_rim_beyond_is_refused_by_name() {
     // the rim's offset by the ball folds, so the strip is not rolled over (the pin's
-    // `offset_folds` and `carried`) and the ball, off the strip, is refused as asked
-    for (w, r1, r) in [(3.0, 1.0, 2.5), (3.0, 2.0, 2.4)] {
+    // `offset_folds` and `carried`) and the ball, off the strip, is refused as too large at
+    // its fit on its own faces, the strip's width less the fit margin (the pin's
+    // `refuse_rollover_past_its_fit`, `RailLeavesFace`, row `PF1143`): the pin's sizes
+    for (w, r1, r, fits) in [(3.0, 1.0, 2.5, 1.99), (3.0, 2.0, 2.4, 0.99)] {
         let (got, _, _) = block(w, r1, r);
         let err = got.unwrap_err();
-        let InsertError::Unrolled { overflow, why } = &err else {
+        let InsertError::TooLarge { fits: named, .. } = &err else {
             panic!("{err:?}");
         };
-        assert!(matches!(**overflow, Overflow::Off { .. }), "{err:?}");
-        assert!(matches!(why, RollWhy::Folds { .. }), "{err:?}");
+        assert!((named - fits).abs() <= 1e-9, "{err:?}");
         assert_eq!(err.kind(), ErrorKind::Refused);
     }
 }

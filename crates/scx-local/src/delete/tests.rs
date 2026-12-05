@@ -1,0 +1,148 @@
+// Written for solidcorex. Apache-2.0.
+//! A ring's reach in pieces ([`super::surface_pieces`], test-gaps BRM19a): the grouping past
+//! [`super::RING_PIECES`] patches and the one-box fallback.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scx_brep::Document;
+use scx_brep::op::PlainCx;
+use scx_curve::Circle;
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::{Plane, Surface, Torus};
+
+use super::{RING_PIECES, surface_pieces};
+use crate::replace::Work;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn upright() -> Frame {
+    Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// The pieces of `s` over `over` against the circle of radius 10 about the z axis.
+fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
+    let doc = Document::default();
+    let body = scx_make::block(
+        &upright(),
+        [mm(1.0), mm(1.0), mm(1.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = Work {
+        body: &body,
+        new: BTreeMap::new(),
+        res,
+        tol: res.xsect().mm(),
+        budget: &mut budget,
+        stop: &stop,
+        calls: 0,
+        carry: None,
+        given: BTreeMap::new(),
+        wide: BTreeMap::new(),
+        no_wide: false,
+        feet: crate::feet::Feet::default(),
+        sampled: None,
+        noded: Vec::new(),
+    };
+    let curve = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
+    let period = curve.domain().period().unwrap();
+    let ivl = Extent1d::new(0.0, period).unwrap();
+    surface_pieces(&mut work, s, over, 0.0, (&curve, ivl)).unwrap()
+}
+
+/// The torus of the ring: tube radius 1 about the circle of radius 10, its inner quarter
+/// (`v` from a quarter to a half turn), as an exact NURBS net with `extra` knots inserted
+/// along the tube.
+fn ring_net(extra: usize) -> (Surface, Extent2d) {
+    let torus = Torus::new(upright(), mm(10.0), mm(1.0), Sense::Forward).unwrap();
+    let over = Extent2d::from_intervals(
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Extent1d::new(0.25, 0.5).unwrap(),
+    );
+    let mut net = Surface::Torus(torus).to_nurbs(&over).unwrap();
+    for k in 1..=extra {
+        let d = net.domain().y_interval();
+        let t = d.min() + d.length() * k as f64 / (extra + 1) as f64;
+        net = net.insert_knot(ParamAxis::V, t, 1).unwrap();
+    }
+    let dom = net.domain();
+    (Surface::Nurbs(Arc::new(net)), dom)
+}
+
+/// Every piece holds the points of the surface it stands for: the corners and middle of
+/// each knot span.
+fn holds_surface(s: &Surface, over: Extent2d, pieces: &[Extent3d]) {
+    for i in 0..=40 {
+        for j in 0..=8 {
+            let u = over.x_interval().min() + over.x_interval().length() * f64::from(i) / 40.0;
+            let v = over.y_interval().min() + over.y_interval().length() * f64::from(j) / 8.0;
+            let p = s.point(Point2::new(u, v));
+            assert!(
+                pieces.iter().any(|b| b.contains_point(p, 1e-9)),
+                "{p:?} in no piece"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ring_face_with_few_patches_gives_one_piece_each() {
+    let (s, over) = ring_net(0);
+    let got = pieces(&s, over).unwrap();
+    // Four quarter arcs round the axis, one span along the tube.
+    assert_eq!(got.len(), 4);
+    holds_surface(&s, over, &got);
+}
+
+#[test]
+fn past_the_cap_consecutive_patches_share_a_piece() {
+    // Four quarters times 20 spans along the tube: 80 patches, over the cap.
+    let (s, over) = ring_net(19);
+    let got = pieces(&s, over).unwrap();
+    assert!(got.len() <= RING_PIECES, "{} pieces", got.len());
+    assert_eq!(got.len(), 80usize.div_ceil(80usize.div_ceil(RING_PIECES)));
+    holds_surface(&s, over, &got);
+    // Grouped, each piece is still a part of the ring: consecutive patches along the tube
+    // within one quarter turn, so no piece is wider than a quarter's box (the tube's outer
+    // radius, 11).
+    for b in &got {
+        let (lo, hi) = (b.min(), b.max());
+        assert!(
+            hi.x - lo.x <= 11.0 + 1e-9 && hi.y - lo.y <= 11.0 + 1e-9,
+            "{b:?}"
+        );
+    }
+}
+
+#[test]
+fn a_piece_whose_feet_span_half_the_edge_falls_back_to_one_box() {
+    // A square across the axis: its corners' feet lie a quarter turn apart round the
+    // circle, its one patch spans three quarters of it.
+    let plane = Surface::Plane(Plane::new(upright()));
+    let over = Extent2d::from_intervals(
+        Extent1d::new(-1.0, 1.0).unwrap(),
+        Extent1d::new(-1.0, 1.0).unwrap(),
+    );
+    assert!(pieces(&plane, over).is_none());
+}

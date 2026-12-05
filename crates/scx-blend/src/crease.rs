@@ -2835,29 +2835,39 @@ fn region(
             }
         }
     }
-    // the start cut keeps what is past it along the edge, the end cut what is before it
-    for t in &ts {
-        let [t0, t1] = *t;
-        if (t1 - t0).partial_cmp(&eps) != Some(std::cmp::Ordering::Greater) {
-            return Ok(Err(RollWhy::Short { edge: r.edge }));
+    // the start cut keeps what is past it along the edge, the end cut what is before it.
+    // Where the two cross within the parallelogram (row `PF1151`: an edge shorter than its
+    // round, whose end mitre meets its start face inside the section, the neighbour's round
+    // taking the rest), the slab is the part where the end is past the start
+    let clear = ts
+        .iter()
+        .all(|t| (t[1] - t[0]).partial_cmp(&eps) == Some(std::cmp::Ordering::Greater));
+    let rings = if clear {
+        for k in 0..2 {
+            for (q, t) in quad.iter().zip(&ts) {
+                corners.push(r.start + *q + r.dir * t.get(k).copied().unwrap_or(0.0));
+            }
         }
-    }
-    for k in 0..2 {
-        for (q, t) in quad.iter().zip(&ts) {
-            corners.push(r.start + *q + r.dir * t.get(k).copied().unwrap_or(0.0));
+        oriented(
+            &corners,
+            vec![
+                vec![0, 1, 2, 3],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ],
+        )
+    } else {
+        match crossed_slab(r, &quad, &ts, doc.resolution().zone().mm()) {
+            Some((c, rings)) => {
+                corners = c;
+                rings
+            }
+            None => return Ok(Err(RollWhy::Short { edge: r.edge })),
         }
-    }
-    let rings = oriented(
-        &corners,
-        vec![
-            vec![0, 1, 2, 3],
-            vec![4, 5, 6, 7],
-            vec![0, 1, 5, 4],
-            vec![1, 2, 6, 5],
-            vec![2, 3, 7, 6],
-            vec![3, 0, 4, 7],
-        ],
-    );
+    };
     let slab = polyhedron(&corners, &rings, cx)
         .map_err(CreaseError::Make)?
         .body;
@@ -3063,6 +3073,83 @@ fn cone_region(
     };
     let id = round.id();
     Ok(Ok((w_body, id)))
+}
+
+/// [`region`]'s slab where its two cuts cross within the parallelogram `quad` (offsets
+/// from `r.start`, `ts` each corner's parameters along the edge on the start and end cuts,
+/// row `PF1151`): the parallelogram clipped to where the end is past the start, a prism
+/// between the cuts whose two caps share the crossing line. Its corners and rings, or `None`
+/// when no part of it is more than `tol` long along the edge.
+fn crossed_slab(
+    r: &Round,
+    quad: &[Vec3; 4],
+    ts: &[[f64; 2]; 4],
+    tol: f64,
+) -> Option<(Vec<Point3>, Vec<Vec<usize>>)> {
+    // the clipped polygon: each corner's offset and parameters on the two cuts (`t` is
+    // affine over the plane of the parallelogram, so the crossing is where it changes sign)
+    let mut poly: Vec<(Vec3, [f64; 2])> = Vec::with_capacity(6);
+    let next = quad.iter().zip(ts).cycle().skip(1);
+    for ((q, t), (qn, tn)) in quad.iter().zip(ts).zip(next) {
+        let (d, dn) = (t[1] - t[0], tn[1] - tn[0]);
+        if d >= 0.0 {
+            poly.push((*q, *t));
+        }
+        if (d > 0.0 && dn < 0.0) || (d < 0.0 && dn > 0.0) {
+            let s = d / (d - dn);
+            let at = |a: f64, b: f64| a + (b - a) * s;
+            let tm = 0.5 * (at(t[0], tn[0]) + at(t[1], tn[1]));
+            poly.push((*q + (*qn - *q) * s, [tm, tm]));
+        }
+    }
+    // a crossing within `tol` of a corner is that corner
+    let mut kept: Vec<(Vec3, [f64; 2])> = Vec::with_capacity(poly.len());
+    for v in poly {
+        if kept.last().is_none_or(|l| (l.0 - v.0).length() > tol) {
+            kept.push(v);
+        }
+    }
+    if kept.len() > 1
+        && let (Some(f), Some(l)) = (kept.first(), kept.last())
+        && (f.0 - l.0).length() <= tol
+    {
+        kept.pop();
+    }
+    let longest = kept.iter().map(|v| v.1[1] - v.1[0]).fold(0.0_f64, f64::max);
+    if kept.len() < 3 || longest.partial_cmp(&tol) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // each corner on the start cut and on the end cut, one point where the two meet
+    let mut corners = Vec::with_capacity(2 * kept.len());
+    let mut ends: Vec<[usize; 2]> = Vec::with_capacity(kept.len());
+    for (q, [t0, t1]) in &kept {
+        let lo = corners.len();
+        if t1 - t0 > tol {
+            corners.push(r.start + *q + r.dir * *t0);
+            corners.push(r.start + *q + r.dir * *t1);
+            ends.push([lo, lo + 1]);
+        } else {
+            corners.push(r.start + *q + r.dir * (0.5 * (t0 + t1)));
+            ends.push([lo, lo]);
+        }
+    }
+    let mut rings = vec![
+        ends.iter().map(|e| e[0]).collect::<Vec<_>>(),
+        ends.iter().map(|e| e[1]).collect::<Vec<_>>(),
+    ];
+    for (e, en) in ends.iter().zip(ends.iter().cycle().skip(1)) {
+        let mut side: Vec<usize> = Vec::with_capacity(4);
+        for i in [e[0], en[0], en[1], e[1]] {
+            if side.last() != Some(&i) && side.first() != Some(&i) {
+                side.push(i);
+            }
+        }
+        if side.len() >= 3 {
+            rings.push(side);
+        }
+    }
+    let rings = oriented(&corners, rings);
+    Some((corners, rings))
 }
 
 /// The turned round `r`'s region (module docs): its section, in the plane through the axis

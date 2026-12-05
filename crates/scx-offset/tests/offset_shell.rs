@@ -724,7 +724,7 @@ fn the_pin_vase_with_a_cone_bottom_shells_closed() {
         .map(scx_brep::Face::id)
         .collect();
     assert_eq!(open.len(), 1);
-    let cos_a = r / r.hypot(h);
+    let cos_a = r / scx_num::fmath::hypot(r, h);
     let y0 = 2.0 / cos_a;
     let y1 = h / r * (r - 2.0) + y0;
     let want = PI * r * r * (h / 3.0 + top - h)
