@@ -21,7 +21,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
 use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, block, cylinder, extrude, revolve, screw};
-use scx_mass::RelAccuracy;
+use scx_mass::{MassUnsupported, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -416,8 +416,10 @@ fn coil_and_rod() -> (Brep, Brep) {
 }
 
 /// The coil unites with the rod into a valid body that keeps its screw walls. The common part
-/// is not built yet: a cut wall's trimming curve has no certified pcurve, refused as `Pcurve`
-/// by name. The volumes are checked by the ignored test below (their integrals are slow).
+/// is not built yet: its trimming curves now take pcurves (a curve on both end rows of a
+/// screw wall's net is the seam row, its period read from the procedural domain), and the shell placement
+/// then needs the volume sign of a shell with a screw wall, refused by scx-mass as
+/// `ProceduralGap` by name. The volumes are checked by the ignored test below (their integrals are slow).
 #[test]
 fn the_coil_unites_with_a_leaning_rod() {
     let (coil, rod) = coil_and_rod();
@@ -440,7 +442,9 @@ fn the_coil_unites_with_a_leaning_rod() {
     assert!(
         matches!(
             common,
-            Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve { .. }))
+            Err(BooleanError::Unsupported(BooleanUnsupported::Mass(
+                MassUnsupported::ProceduralGap { .. }
+            )))
         ),
         "{common:?}"
     );
