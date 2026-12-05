@@ -168,9 +168,6 @@ pub enum NetUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// The face's surface is rational: a refit's bound against it would be too loose to use
-    /// ([`rebuild_face`]).
-    Rational(FaceId),
     /// A moved edge bounds `face`, neither planar nor a net face that moved with it.
     Neighbour {
         /// The face.
@@ -204,10 +201,6 @@ impl fmt::Display for NetUnsupported {
             Self::LeavesPlane { face, edge } => {
                 write!(f, "edge {edge}: the moved edge leaves the plane of {face}")
             }
-            Self::Rational(face) => write!(
-                f,
-                "{face}: a rational surface, whose refit has no usable bound"
-            ),
             Self::Neighbour { face } => write!(
                 f,
                 "{face}: a moved edge bounds a face that is not planar, which is not rebuilt yet"
@@ -578,15 +571,14 @@ pub struct Rebuilt {
 /// onto `[0, 1]²`), so the face's pcurves stay exact and it stays on its body; a corner the
 /// refit leaves within the zone keeps its vertex, so a planar neighbour stays as it was; the
 /// pin's record limits (three to 4096 control points each way, the record's most degree) are
-/// not kept, only the sample count. A rational surface is refused as the pin refuses it:
-/// [`NurbsSurface::distance`] bounds a rational surface against a polynomial one through
-/// their weights' difference, far above the true gap (a quarter cylinder's cubic refit, off
-/// by about `1e-3`, is bounded by `4.6`).
+/// not kept, only the sample count. A rational surface is refitted too (the pin refuses it for
+/// want of a bound): [`NurbsSurface::distance`] bounds a polynomial refit of a rational
+/// surface through their cross form, near the true gap (a quarter cylinder's cubic refit on
+/// four spans, off by about `8e-4` where sampled, is bounded by `1.6e-3`).
 ///
 /// # Errors
 ///
-/// As [`face_net`]; [`NetUnsupported::Rational`] for a rational surface;
-/// [`NetRefusal::Rebuild`] for degrees, spans or a tolerance it refuses;
+/// As [`face_net`]; [`NetRefusal::Rebuild`] for degrees, spans or a tolerance it refuses;
 /// [`NetRefusal::PastTolerance`] with the bound when the refit is past `tol`; the
 /// [`NetUnsupported`] causes [`move_face_cvs`] gives for neighbours; [`LocalError::Stopped`].
 pub fn rebuild_face(
@@ -602,9 +594,6 @@ pub fn rebuild_face(
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let net = read_net(body, face)?;
-    if net.surface.is_rational() {
-        return Err(NetUnsupported::Rational(face).into());
-    }
     let fit = refit(&net.surface, degrees, spans, tol)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let bound = fit.distance(&net.surface).map_err(NetEditError::Surface)?;

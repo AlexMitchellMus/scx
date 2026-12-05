@@ -11,14 +11,16 @@
 //!   with its pole at the slit's start, as any frame about its centre is the same sphere;
 //! - on a procedural revolution closed at both ends of its generator (two poles), the same
 //!   along the meridian the slit lies on, its edges' exact pcurves a line along `v` at one `u`;
-//! - on a ring torus, the circle the slit lies along (round the tube or round the axis) is
-//!   closed from the slit's end round to its start, and the other circle through the start is
-//!   the second seam.
+//! - on a torus (a ring or a horn), the circle the slit lies along (round the tube or round
+//!   the axis) is closed from the slit's end round to its start, and the other circle through
+//!   the start is the second seam.
 //!
-//! The slit is read from its edges' closed forms: each must be a circle that is the seam line
-//! within the allowance, its centre, plane and radius compared in closed form (the pin reads
-//! 16 samples of any curve). A slit on another kind, or off the seam lines, waits
-//! ([`Waits::Seamless`]), never a body of no volume.
+//! The slit is read from its edges: a circle must be the seam line within the allowance, its
+//! centre, plane and radius compared in closed form; any other curve must lie on it within the
+//! allowance by the certified one-sided distance from the edge to the seam line's circle
+//! ([`curve_curve_gap`]; on a sphere, to the half meridian from pole to pole, so no pole lies
+//! inside it). The pin reads 16 samples of any curve. A slit off the seam lines, or one whose
+//! distance does not decide, waits ([`Waits::Seamless`]), never a body of no volume.
 
 use core::f64::consts::TAU;
 
@@ -30,9 +32,11 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Pole, Sphere, Surface, pcurve_of};
+use scx_surface::{Aim, Pole, Sphere, Surface, curve_curve_gap, pcurve_of};
 
-use super::{Assembler, EdgeIn, Result, STEPS, poles, reversed, revolution, seam_curve, with};
+use super::{
+    Assembler, EdgeIn, Result, STEPS, Work, poles, reversed, revolution, seam_curve, with,
+};
 use crate::import::{BuildError, Waits};
 
 /// The path a slit runs out along (the pin's `slit_path`): a loop that runs out along a chain
@@ -81,14 +85,21 @@ impl Ring {
         let off = (c - self.centre).length();
         off + r * n.cross(self.normal).length() <= reach && off + (r - self.radius).abs() <= reach
     }
+
+    /// This circle started at `from` (a point off its centre), run about its normal.
+    fn circle(&self, from: Point3) -> Option<Circle> {
+        let x = (from - self.centre).normalized()?.as_vec();
+        let frame = Frame::new(self.centre, self.normal, x)?;
+        Circle::new(frame, Length::from_mm(self.radius), Sense::Forward).ok()
+    }
 }
 
 impl Assembler<'_> {
-    /// Completes face `fi` where its one loop is a slit alone on a sphere, a ring torus or a
+    /// Completes face `fi` where its one loop is a slit alone on a sphere, a torus or a
     /// revolution with two poles:
     /// `Ok(true)` when done, `Ok(false)` when the face is not such a face, and
     /// [`Waits::Seamless`] when the slit is off its surface's seam lines.
-    pub(super) fn complete_slit(&mut self, fi: usize) -> Result<bool> {
+    pub(super) fn complete_slit(&mut self, fi: usize, work: &mut Work<'_>) -> Result<bool> {
         let Some(f) = self.faces.get(fi) else {
             return Ok(false);
         };
@@ -100,14 +111,25 @@ impl Assembler<'_> {
         };
         let (entity, surface) = (f.entity, f.surface.clone());
         let (merged, seated) = match &surface {
-            Surface::Torus(t) if t.pole().is_none() => {
-                (self.torus_slit(entity, &path, &surface)?, None)
+            Surface::Torus(t) => {
+                // A horn torus's slit from its pinch has no circle round the axis through its
+                // start: the seam pass takes it, pole to pole.
+                let from_pole = t.pole().is_some_and(|pole| {
+                    path.first()
+                        .and_then(|&f| self.start_of(f))
+                        .and_then(|v| self.point_of(v))
+                        .is_some_and(|p| (p - pole.point).length() <= self.allowance())
+                });
+                if from_pole {
+                    return Ok(false);
+                }
+                (self.torus_slit(entity, &path, &surface, work)?, None)
             }
-            Surface::Sphere(s) => match self.meridian_slit(entity, &path, s)? {
+            Surface::Sphere(s) => match self.meridian_slit(entity, &path, s, work)? {
                 Some(m) => (Some(m), None),
-                None => match self.seated(&path, s) {
+                None => match self.seated(&path, s, work) {
                     Some(seat) => (
-                        self.meridian_slit(entity, &path, &seat)?,
+                        self.meridian_slit(entity, &path, &seat, work)?,
                         Some(Surface::Sphere(seat)),
                     ),
                     None => (None, None),
@@ -147,6 +169,26 @@ impl Assembler<'_> {
             f.loops = vec![merged];
         }
         Ok(true)
+    }
+
+    /// Whether edge `x`, not a circle, lies on `circle` over `[0, over]` within the
+    /// allowance: certified, by the one-sided distance from it to that arc
+    /// ([`curve_curve_gap`]). A distance that does not decide is not on it.
+    fn lies_on(&self, x: &EdgeIn, circle: &Circle, over: f64, work: &mut Work<'_>) -> bool {
+        let Some(arc) = Extent1d::new(0.0, over) else {
+            return false;
+        };
+        let reach = self.allowance();
+        curve_curve_gap(
+            &x.curve,
+            &x.interval,
+            &Curve::Circle(*circle),
+            &arc,
+            Aim::Against(reach),
+            work.budget,
+            work.stop,
+        )
+        .is_ok_and(|b| b.exceeds(reach) == Some(false))
     }
 
     /// Whether the vertex `v` is at `p`, within the allowance.
@@ -222,9 +264,9 @@ impl Assembler<'_> {
         Some(end - e.curve.point(t))
     }
 
-    /// A slit along a circle of a ring torus (the pin's `torus_slit`): that circle closed
-    /// from the slit's end round to its start, the way the slit runs, and the other circle
-    /// through the start; the loop runs round the first, the second, the first back and the
+    /// A slit along a circle of a torus, ring or horn (the pin's `torus_slit`): that circle
+    /// closed from the slit's end round to its start, the way the slit runs, and the other
+    /// circle through the start; the loop runs round the first, the second, the first back and the
     /// second back, turned to run counter-clockwise about the natural normal (the certified
     /// sign of its exact pcurves). `None` when the slit is off both circles.
     fn torus_slit(
@@ -232,6 +274,7 @@ impl Assembler<'_> {
         entity: u64,
         path: &[(EdgeId, Sense)],
         surface: &Surface,
+        work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let Surface::Torus(t) = surface else {
             return Ok(None);
@@ -266,13 +309,18 @@ impl Assembler<'_> {
             radius: (pa - (o + z * h)).length(),
         };
         let reach = self.allowance();
-        let along = |s: &Self, k: &Ring| {
-            path.iter()
-                .all(|&(e, _)| s.edge_in(e).is_some_and(|x| k.holds(&x.curve, reach)))
+        // Each edge on the circle: a circle in closed form, another curve certified.
+        let along = |s: &Self, k: &Ring, work: &mut Work<'_>| {
+            path.iter().all(|&(e, _)| {
+                s.edge_in(e).is_some_and(|x| match &x.curve {
+                    Curve::Circle(_) => k.holds(&x.curve, reach),
+                    _ => k.circle(pa).is_some_and(|c| s.lies_on(x, &c, TAU, work)),
+                })
+            })
         };
-        let (circle, other) = if along(self, &tube) {
+        let (circle, other) = if along(self, &tube, work) {
             (tube, ring)
-        } else if along(self, &ring) {
+        } else if along(self, &ring, work) {
             (ring, tube)
         } else {
             return Ok(None);
@@ -334,18 +382,36 @@ impl Assembler<'_> {
         entity: u64,
         path: &[(EdgeId, Sense)],
         s: &Sphere,
+        work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let (c, z, r) = (s.frame().origin(), s.frame().z().as_vec(), s.radius().mm());
         let [south, north] = s.poles().map(|p| p.point);
         let reach = self.allowance();
         // Each edge a circle about the centre of the sphere's radius, in a plane through the
-        // axis, no pole inside its arc.
+        // axis, no pole inside its arc; or another curve on the half meridian through its
+        // middle, from pole to pole (certified).
         for &(e, _) in path {
             let Some(x) = self.edge_in(e) else {
                 return Ok(None);
             };
             let Curve::Circle(k) = &x.curve else {
-                return Ok(None);
+                let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
+                let Some(radial) = (mid - z * mid.dot(z)).normalized() else {
+                    return Ok(None);
+                };
+                // Started at the south pole, its normal turning it toward the middle.
+                let half = Ring {
+                    centre: c,
+                    normal: radial.as_vec().cross(z),
+                    radius: r,
+                };
+                if !half
+                    .circle(south)
+                    .is_some_and(|k| self.lies_on(x, &k, core::f64::consts::PI, work))
+                {
+                    return Ok(None);
+                }
+                continue;
             };
             let n = k.frame().z().as_vec();
             let meridian = Ring {
@@ -557,22 +623,33 @@ impl Assembler<'_> {
     /// Sphere `s` seated on a slit along a great circle off its meridians (the pin's
     /// `seated`): the same sphere with its north pole at the slit's start, its x axis through
     /// the slit's middle, so the great circle is a meridian. `None` when an edge is no great circle of the sphere.
-    fn seated(&self, path: &[(EdgeId, Sense)], s: &Sphere) -> Option<Sphere> {
+    fn seated(&self, path: &[(EdgeId, Sense)], s: &Sphere, work: &mut Work<'_>) -> Option<Sphere> {
         let (c, r) = (s.frame().origin(), s.radius().mm());
         let reach = self.allowance();
         let &(e, _) = path.first()?;
-        let Curve::Circle(k) = &self.edge_in(e)?.curve else {
-            return None;
+        let first = self.edge_in(e)?;
+        let (lo, hi) = (first.interval.min(), first.interval.max());
+        let start = first.curve.point(lo);
+        let n = match &first.curve {
+            Curve::Circle(k) => k.frame().z().as_vec(),
+            // Another curve: the plane through the centre, its start and its middle.
+            other => (start - c)
+                .cross(other.point(0.5 * (lo + hi)) - c)
+                .normalized()?
+                .as_vec(),
         };
-        let n = k.frame().z().as_vec();
         let great = Ring {
             centre: c,
             normal: n,
             radius: r,
         };
         if !path.iter().all(|&(e, _)| {
-            self.edge_in(e)
-                .is_some_and(|x| great.holds(&x.curve, reach))
+            self.edge_in(e).is_some_and(|x| match &x.curve {
+                Curve::Circle(_) => great.holds(&x.curve, reach),
+                _ => great
+                    .circle(start)
+                    .is_some_and(|k| self.lies_on(x, &k, TAU, work)),
+            })
         }) {
             return None;
         }

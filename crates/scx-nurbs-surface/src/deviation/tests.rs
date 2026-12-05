@@ -121,8 +121,10 @@ fn the_bound_follows_the_surfaces_size_not_their_place() {
 fn rational_surfaces_are_bounded_through_their_homogeneous_forms() {
     let s = hill();
     let unit = surface(hill_points(), Some(vec![1.0; 20]), 1.0);
+    // within the rounding of the cross form's products (it counts more steps than the
+    // homogeneous form did)
     let d = s.distance(&refined(&unit)).unwrap();
-    assert!(d < 1e-12, "{d}");
+    assert!(d < 1e-11, "{d}");
     let mut w = vec![1.0; 20];
     w[2 * 4 + 1] = 2.0;
     let heavy = surface(hill_points(), Some(w), 1.0);
@@ -149,4 +151,102 @@ fn surfaces_on_different_domains_are_refused_by_direction() {
         ),
         "{e:?}"
     );
+}
+
+/// A quarter cylinder of radius 5 and height 10 (rational quadratic across, a line along).
+fn quarter() -> S {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(
+            3,
+            2,
+            vec![
+                [5.0, 0.0, 0.0],
+                [5.0, 0.0, 10.0],
+                [5.0, 5.0, 0.0],
+                [5.0, 5.0, 10.0],
+                [0.0, 5.0, 0.0],
+                [0.0, 5.0, 10.0],
+            ],
+        )
+        .unwrap(),
+        Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap()
+}
+
+/// The quarter cylinder fitted by a polynomial cubic on `spans` uniform spans across (the
+/// line along kept), by least squares through 4 samples a control point plus one.
+fn cubic_refit(spans: usize) -> S {
+    let q = quarter();
+    let n = spans + 3;
+    let m = 4 * n + 1;
+    let ku = KnotVector::new(3, clamped_uniform(n, 3)).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let u: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let v = vec![0.0, 0.5, 1.0];
+    let mut grid = Vec::new();
+    for &s in &u {
+        for &t in &v {
+            let a = if s == 0.0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let b = if t == 0.0 {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            grid.push(q.point([s, t], [a, b]).unwrap());
+        }
+    }
+    let grid = Net::new(m, 3, grid).unwrap();
+    crate::fit::least_squares_on(&grid, &ku, &kv, &u, &v).unwrap()
+}
+
+/// A polynomial refit of a rational surface is bounded near its true gap through the cross
+/// form, where the homogeneous bound (the weights' difference over the least weight) is
+/// many times the gap; the bound holds every sampled gap, either way round.
+#[test]
+fn a_polynomial_refit_of_a_rational_surface_is_bounded_near_its_gap() {
+    let q = quarter();
+    for spans in [1, 4] {
+        let fit = cubic_refit(spans);
+        let seen = sampled(&q, &fit);
+        let d = fit.distance(&q).unwrap();
+        let back = q.distance(&fit).unwrap();
+        assert!(seen <= d && seen <= back, "{seen} past {d} or {back}");
+        assert!(
+            d <= 10.0 * seen && back <= 10.0 * seen,
+            "{spans}: {d} {back} against {seen}"
+        );
+        // the homogeneous bound for the same pair, as distance_along gives it
+        let loose = fit.distance_along(&q, ParamAxis::U).unwrap();
+        assert!(loose > 10.0 * d, "{spans}: {loose} against {d}");
+    }
+}
+
+/// One rational surface with its weights scaled is the same surface: the cross form is zero
+/// there up to rounding, where the homogeneous bound sees the weights' difference.
+#[test]
+fn a_rational_surface_with_its_weights_scaled_is_no_distance_from_itself() {
+    let q = quarter();
+    let w = q.weights().unwrap().map(|x| 3.0 * x);
+    let scaled = NurbsSurface::new(
+        q.knot_vector(ParamAxis::U).clone(),
+        q.knot_vector(ParamAxis::V).clone(),
+        q.points().clone(),
+        Some(w),
+    )
+    .unwrap();
+    let d = q.distance(&scaled).unwrap();
+    assert!(d < 1e-10, "{d}");
+    let loose = q.distance_along(&scaled, ParamAxis::U).unwrap();
+    assert!(loose > 1.0, "{loose}");
+    let r = refined(&scaled);
+    let d = q.distance(&r).unwrap();
+    assert!(d < 1e-10, "{d}");
 }

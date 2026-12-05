@@ -36,10 +36,13 @@
 //! The vertex's other edges then re-end at the rails' ends and `F` takes the cut, as for any
 //! cut by an end face ([`crate::insert`]): nothing new is written there.
 
+use std::borrow::Cow;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -341,8 +344,8 @@ pub(crate) fn crossing(
     // continued past the face, within the reach of the vertex (as TB16's past a bounded
     // side edge)
     let Some(ek) = ek else {
-        let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
-        let t = on_surface(s, fs, [start, reached], budget, stop)?;
+        let fs = continued(body, f)?;
+        let t = on_surface(s, &fs, [start, reached], budget, stop)?;
         let q = s.surface().point(s.rail().point(t));
         // within the round's section there of the vertex: the rails' chord at the vertex
         let chord = {
@@ -387,8 +390,13 @@ pub(crate) fn crossing(
     }
     // a side nearest the edge where the scan starts, short of the rail's other end: the
     // crossing lies further inside the vertex than the trace ran past it (an end face slanted
-    // back over the run), the first one met going back from there toward that end
-    if hi.is_none() && near.0 == 0 && start != inner {
+    // back over the run), the first one met going back from there toward that end. So too
+    // for a rail traced on its support continued past its face (row PF1160, [`Run::past`]),
+    // wherever its side is nearest: it ran on past where it left its face across `e_k`, the
+    // crossing the trace did not stop at (a cap rail past a cusp's plane, its side falling
+    // back toward the plane as the round turns past the cusp)
+    let past = run.past().get(k).copied().unwrap_or(false);
+    if hi.is_none() && (near.0 == 0 || past) && start != inner {
         lo = first;
         for i in 1..=SCAN {
             let t = start + (inner - start) * (i as f64 / SCAN as f64);
@@ -472,6 +480,16 @@ pub(crate) fn crossing(
                     budget,
                     stop,
                 );
+            } else if run.past().contains(&true)
+                && foot.distance <= reach
+                && tangent_seam(body, ek.id(), v, budget, stop)?
+            {
+                // row PF1160: a rail of a run traced past a face ([`Run::past`]), on a
+                // tangent seam's own curve continued past the vertex (the pin's
+                // `run_tangent_seam_on_in_its_surface`), where the end face only touches
+                // the support: the rail ends past the end face, whose cut runs on its surface
+                // beyond the face to the touching point (row TB16's extended cut)
+                return Ok((t, true));
             } else {
                 (foot.distance, None)
             }
@@ -488,6 +506,22 @@ pub(crate) fn crossing(
         // away from the rail, and the end is capped past the vertex there
         None if touches => Err(Missed::Crest(t)),
         _ => Err(Missed::NoCrossing),
+    }
+}
+
+/// Whether side edge `x`'s faces meet tangentially at `v` ([`crate::corner::tangent_at`]).
+fn tangent_seam(
+    body: &Brep,
+    x: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    match crate::corner::tangent_at(body, x, v, budget, stop) {
+        Ok(t) => Ok(t),
+        Err(TraceError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(Missed::Stopped),
+        Err(_) => Ok(false),
     }
 }
 
@@ -600,10 +634,10 @@ pub(crate) fn end_surface_crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
-    let (Some(s), Some(face)) = (run.blend().supports().get(k), body.face(f)) else {
+    let (Some(s), Ok(fs)) = (run.blend().supports().get(k), continued(body, f)) else {
         return Ok(None);
     };
-    match on_surface(s, face.surface(), [a, b], budget, stop) {
+    match on_surface(s, &fs, [a, b], budget, stop) {
         Ok(t) => Ok(Some(t)),
         Err(Missed::NoCrossing) => Ok(None),
         Err(m) => Err(m),
@@ -642,7 +676,7 @@ fn beyond(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         Ok(Inversion::Outside(_)) | Err(_) => return Err(Missed::NoCrossing),
     };
-    let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+    let fs = continued(body, f)?;
     let off = match fs.invert(p, None, None, budget, stop) {
         Ok(i) => (p - i.into_foot().point).length(),
         Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
@@ -711,9 +745,9 @@ fn past_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Missed> {
-    let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+    let fs = continued(body, f)?;
     let vertex = curve.point(near);
-    let t = nearest_on_surface(s, fs, span, vertex, budget, stop)?;
+    let t = nearest_on_surface(s, &fs, span, vertex, budget, stop)?;
     let off = s.surface().point(s.rail().point(t)) - vertex;
     if off.length() <= reach {
         return Ok(t);
@@ -739,6 +773,39 @@ fn past_vertex(
     } else {
         Err(Missed::NoCrossing)
     }
+}
+
+/// End face `f`'s surface continued past the face: the one continuation the rib is cut on
+/// and the face takes on ([`scx_surface::extend`], as geom's end box), so a rail end found
+/// on it lies on the surface the cut runs over. A NURBS or procedural surface is carried on
+/// by its own end pieces over the face's uv box grown by its own size on every side (the
+/// same surface bit for bit on its domain); an analytic kind is its own continuation, and a
+/// continuation refused leaves the surface as it is. A foot on the face's bounded surface
+/// alone stops at the domain's edge, so the side read past it was the tangent plane's
+/// there, which no surface carries (blend-corner-ends slice 20: a cubic end face's rail end
+/// 0.24 off the cut's continuation, its rib refused).
+fn continued(body: &Brep, f: FaceId) -> Result<Cow<'_, Surface>, Missed> {
+    let face = body.face(f).ok_or(Missed::NoCrossing)?;
+    let fs = face.surface();
+    if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Ok(Cow::Borrowed(fs));
+    }
+    let Some(b) = face.uv_box() else {
+        return Ok(Cow::Borrowed(fs));
+    };
+    let (x, y) = (b.x_interval(), b.y_interval());
+    let Some(to) = Extent2d::from_bounds(
+        x.min() - x.length(),
+        y.min() - y.length(),
+        x.max() + x.length(),
+        y.max() + y.length(),
+    ) else {
+        return Ok(Cow::Borrowed(fs));
+    };
+    Ok(match scx_surface::extend(fs, to) {
+        Ok(e) => Cow::Owned(e.surface),
+        Err(_) => Cow::Borrowed(fs),
+    })
 }
 
 /// The parameter in `[a, b]` where support `s`'s rail crosses the surface `fs` nearest

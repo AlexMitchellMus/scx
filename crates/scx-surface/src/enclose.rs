@@ -220,8 +220,8 @@ impl Surface {
     ///
     /// A procedural surface that is exactly its net
     /// ([`Procedural::exact_net`](crate::Procedural::exact_net), a blend's) reads the net; a
-    /// revolution its definition: a line or conic generator's closed form, a NURBS
-    /// generator's interval jet turned about the axis.
+    /// revolution or an extrusion its definition: a line or conic generator's closed form,
+    /// a NURBS generator's interval jet turned about the axis or moved along the direction.
     ///
     /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for any other
     /// procedural surface, whose partials have no enclosure yet.
@@ -391,38 +391,65 @@ fn normal_parts(
 }
 
 /// `S_u x S_v` of a procedural surface over `uv` ([`Surface::normal_over`]): its exact net's,
-/// or a revolution's from its definition. The turn's arcs cut `u` as a torus's do. A line or
+/// or a revolution's or an extrusion's from its definition. A revolution's turn cuts `u` as
+/// a torus's does; an extrusion's generator runs along `u` and `v` is straight. A line or
 /// conic generator is its closed form in [`Grad`], cut at its own arcs; a NURBS generator's
-/// point and first derivative over each `v` part are enclosed by the curve's interval jet
+/// point and first derivative over each part are enclosed by the curve's interval jet
 /// ([`NurbsCurve::jet_over`](scx_nurbs::NurbsCurve::jet_over), the hull of both sides across
-/// a knot), lifted to [`Grad`] with `G_u = 0` and `G_v = G'`, and turned: the product rule
-/// in [`Grad`] gives `S_u = theta'(u) Z x (S - O)` and `S_v = Rot(u) G'(v)`.
+/// a knot) and lifted to [`Grad`]:
+///
+/// - a revolution's with `G_u = 0` and `G_v = G'`, then turned: the product rule in [`Grad`]
+///   gives `S_u = theta'(u) Z x (S - O)` and `S_v = Rot(u) G'(v)`;
+/// - an extrusion's with `G_u = G'` and `G_v = 0`, then moved by `v` along its direction:
+///   `S_u = G'(u)` and `S_v = along`.
 fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     if let Some(n) = p.exact_net() {
         return nurbs_normal(n, uv);
     }
-    let Definition::Revolution(r) = p.definition() else {
+    if !matches!(
+        p.definition(),
+        Definition::Revolution(_) | Definition::Extrusion(_)
+    ) {
         return None;
-    };
+    }
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);
     let (cu, cv) = p.cuts(1);
     if let Some(c) = p.closed_form() {
         return normal_parts(u, v, cu, cv, |a, b, n| c.eval(a, b, n));
     }
-    let Generator::Nurbs(g) = r.generator() else {
-        return None;
-    };
     let zero = Ivl::from(0.0);
-    normal_parts(u, v, cu, cv, |a, b, n| {
-        let ([px, py, pz], [[dx, dy, dz]]) = g.jet_over::<Ivl, 1>(b.f, Approach::Above);
-        let at = |f: Ivl, dv: Ivl| Grad {
-            f,
-            u: zero,
-            v: dv * b.v,
-        };
-        r.turned(a, n.x, Point3::new(at(px, dx), at(py, dy), at(pz, dz)))
-    })
+    match p.definition() {
+        Definition::Revolution(r) => {
+            let Generator::Nurbs(g) = r.generator() else {
+                return None;
+            };
+            normal_parts(u, v, cu, cv, |a, b, n| {
+                let ([px, py, pz], [[dx, dy, dz]]) = g.jet_over::<Ivl, 1>(b.f, Approach::Above);
+                let at = |f: Ivl, dv: Ivl| Grad {
+                    f,
+                    u: zero,
+                    v: dv * b.v,
+                };
+                r.turned(a, n.x, Point3::new(at(px, dx), at(py, dy), at(pz, dz)))
+            })
+        }
+        Definition::Extrusion(e) => {
+            let Generator::Nurbs(g) = e.generator() else {
+                return None;
+            };
+            normal_parts(u, v, cu, cv, |a, b, _| {
+                let ([px, py, pz], [[dx, dy, dz]]) = g.jet_over::<Ivl, 1>(a.f, Approach::Above);
+                let at = |f: Ivl, du: Ivl| Grad {
+                    f,
+                    u: du * a.u,
+                    v: zero,
+                };
+                e.at(b, Point3::new(at(px, dx), at(py, dy), at(pz, dz)))
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The hull of `S_u x S_v` of a NURBS surface over its knot-span parts of `uv`.
@@ -1285,6 +1312,61 @@ mod tests {
                 uv(0.0, mid, 1.0, v1),
                 uv(0.8, v0, 1.15, v1),
                 uv(0.3, mid, 0.3, mid),
+            ] {
+                normal_holds(&s, b);
+            }
+        }
+    }
+
+    /// A procedural extrusion's normal box (its closed form for a line or conic generator,
+    /// the interval jet of a NURBS one, the direction along `v`) holds its normal: a line, an
+    /// circle arc and a non-planar cubic, each along a slanted direction, over
+    /// boxes inside, across the whole range and over a point.
+    #[test]
+    fn procedural_extrusion_normal_boxes_hold_the_normal() {
+        use crate::Extrusion;
+        use scx_curve::{Circle, Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| panic!("range"));
+        let line = Curve::Line(
+            Line::through(Point3::new(1.0, -1.0, 0.0), Point3::new(2.0, 1.0, 0.5))
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let circle = Curve::Circle(
+            Circle::new(frame(), mm(2.0), Sense::Reversed).unwrap_or_else(|e| panic!("{e}")),
+        );
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let pts = vec![
+            [2.0, 0.0, 0.0],
+            [2.5, 0.4, 0.5],
+            [3.2, -0.2, 1.7],
+            [2.9, 1.1, 2.2],
+            [2.7, 0.3, 3.0],
+        ];
+        let cubic = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(k, pts, None).unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let along = Vec3::new(0.3, 0.9, -0.4);
+        for (g, range) in [
+            (&line, ext(0.0, 1.0)),
+            (
+                &circle,
+                ext(-core::f64::consts::FRAC_PI_2, core::f64::consts::PI),
+            ),
+            (&cubic, ext(0.0, 1.0)),
+        ] {
+            let e =
+                Extrusion::new(g, range, along, ext(-1.0, 2.0)).unwrap_or_else(|e| panic!("{e}"));
+            let s: Surface = Procedural::new(e).unwrap_or_else(|e| panic!("{e}")).into();
+            let (u0, u1) = (range.min(), range.max());
+            let mid = 0.5 * (u0 + u1);
+            for b in [
+                uv(u0, -1.0, mid, 0.5),
+                uv(u0, -1.0, u1, 2.0),
+                uv(0.3 * u0 + 0.7 * u1, 0.25, u1, 1.0),
+                uv(mid, 0.5, mid, 0.5),
             ] {
                 normal_holds(&s, b);
             }

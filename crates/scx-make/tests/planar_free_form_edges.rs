@@ -5,17 +5,15 @@
 //!
 //! Truths: an extruded cubic profile's caps are its region on their planes (the region's own
 //! exact area, a cubic segment kept as the cubic it is), with outward normals; a planar
-//! Boolean of two sheets still refuses the cubic edge by name (it cuts lines and circles
-//! only); the section across the wall is the profile again. No answer is read from the pin.
+//! Boolean of the section sheet with a square sheet keeps the closed-form areas, its cubic
+//! stretch carried as the operand's NURBS curve; the section across the wall is the profile again. No answer is read from the pin.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_boolean::{
-    BooleanError, BooleanOp, BooleanUnsupported, planar, planar_faces_on, plane_section_regions,
-    section,
-};
+use scx_boolean::{BooleanOp, planar, planar_faces_on, plane_section_regions, section};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -104,10 +102,13 @@ fn a_cubic_capped_prism_s_section_is_its_region() {
     near(got[0].area(), 100.0 + BULGE, 1e-12);
 }
 
-/// The planar Boolean cuts lines and circles only: a section sheet with the cubic edge,
-/// against a coplanar square sheet, stays refused by name at that edge.
+/// The planar Boolean of a section sheet with the cubic side and a coplanar square sheet
+/// over [5, 15]^2: the cubic is cut by its chords and put back exact, its result edges the
+/// operand's own NURBS curve over a stretch of it. The square covers the bulged square's
+/// corner [5, 10]^2 and the half of the bulge over x in [5, 10] (it is symmetric about
+/// x = 5 and below y = 15), so the overlap is 25 + 153/20.
 #[test]
-fn a_planar_boolean_still_refuses_a_cubic_edge_by_name() {
+fn a_planar_boolean_carries_the_cubic_edge() {
     let doc = Document::default();
     let at = Surface::Plane(Plane::new(frame_at(2.5)));
     let cut = |b: &Brep| section(b, &at, &mut PlainCx::new().cx(&doc)).unwrap().body;
@@ -124,19 +125,36 @@ fn a_planar_boolean_still_refuses_a_cubic_edge_by_name() {
     )
     .unwrap();
     let square = cut(&prism(&square, [0.0, 5.0]));
-    let got = planar(
-        &bulged,
-        &square,
-        BooleanOp::Union,
-        &mut PlainCx::new().cx(&doc),
-    );
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Unsupported(
-                BooleanUnsupported::PlanarEdge { .. }
-            ))
-        ),
-        "{got:?}"
-    );
+    let overlap = 25.0 + BULGE / 2.0;
+    for (op, want) in [
+        (BooleanOp::Union, 100.0 + BULGE + 100.0 - overlap),
+        (BooleanOp::Intersect, overlap),
+        (BooleanOp::Subtract, 100.0 + BULGE - overlap),
+    ] {
+        let done = planar(&bulged, &square, op, &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+        let on = planar_faces_on(&done.body, &Plane::new(frame_at(2.5))).unwrap();
+        let area: f64 = on.iter().map(|f| f.region.area()).sum();
+        near(area, want, 1e-9);
+        // the cubic's stretch is an edge on the operand's NURBS curve, owing the chords
+        let free: Vec<_> = done
+            .body
+            .edges()
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(_),
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(free.len(), 1, "{op:?}");
+        assert_eq!(
+            free[0].accuracy().map(|r| r.basis),
+            Some(scx_planar::CHORDED),
+            "{op:?}"
+        );
+    }
 }

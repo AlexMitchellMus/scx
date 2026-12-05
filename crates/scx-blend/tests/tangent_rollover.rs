@@ -635,3 +635,25 @@ fn the_whole_length_roll_owes_its_sections_proof() {
             .ends_with("tangent_rollover::sides_wholly_off")
     );
 }
+
+/// Row `PF1171`: the part of a partial roll that runs between the two planes is their exact
+/// cylinder of the ball's radius, not a net. The pin traces the centre curve from the end on
+/// the faces; between two planes along a straight edge that curve is the edge's line moved,
+/// so the run on the edge's own spine is the closed form (about 6x cheaper at r 2).
+#[test]
+fn a_partial_roll_between_two_planes_is_their_exact_cylinder() {
+    use scx_surface::Surface;
+    for (w0, w1) in [(2.0, 4.0), (2.5, 3.5)] {
+        let rim = slanted_step(w0, w1);
+        let got = run(&rim, edge_at(&rim, 0.0, 0.0), 2.0).unwrap();
+        let cylinders = got
+            .done
+            .body
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 2.0).abs() < 1e-12)
+            })
+            .count();
+        assert_eq!(cylinders, 1, "{w0}->{w1}: the round between the planes");
+    }
+}
