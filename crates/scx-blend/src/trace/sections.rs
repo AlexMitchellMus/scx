@@ -230,7 +230,6 @@ impl Rolling<'_> {
             unrolled: [None, None],
             swapped: [None, None],
             sampled: None,
-            kept: None,
         };
         let face = pick(self.faces, first);
         let other = pick(self.faces, !first);

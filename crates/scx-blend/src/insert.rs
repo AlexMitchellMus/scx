@@ -2309,8 +2309,7 @@ fn across_seams(
     if !unsettled(&plan) {
         return Ok(plan);
     }
-    let again =
-        crate::plan::plan_across_seams_after(body, asks, tolerance, None, &plan, budget, stop);
+    let again = crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) => Ok(p),
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
@@ -2401,8 +2400,8 @@ fn blend_metered(
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let plan = crate::plan::plan_kept(body, asks, tolerance, None, budget, cx.stop)
-        .map_err(InsertError::Plan)?;
+    let plan =
+        crate::plan::plan(body, asks, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
     let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
     let routes = route(body, &plan, asks, opts);
     choice.note_routes(&routes);
@@ -2509,9 +2508,8 @@ fn passes(
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
             Err(e) if past_end_face(plan, &e) => {
-                let plan =
-                    crate::plan::plan_run_out(body, asks, tolerance, None, plan, budget, cx.stop)
-                        .map_err(InsertError::Plan)?;
+                let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
+                    .map_err(InsertError::Plan)?;
                 let routes = route(body, &plan, asks, opts);
                 choice.note_routes(&routes);
                 if routes
@@ -2600,8 +2598,8 @@ fn passes(
             continue;
         }
         let mut part = part;
-        let mut p = crate::plan::plan_kept(&at, &part, tolerance, None, budget, cx.stop)
-            .map_err(InsertError::Plan)?;
+        let mut p =
+            crate::plan::plan(&at, &part, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -2628,7 +2626,7 @@ fn passes(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan_kept(&at, &part, tolerance, None, budget, cx.stop)
+            p = crate::plan::plan(&at, &part, tolerance, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
         }
         let r = route(&at, &p, &part, opts);
