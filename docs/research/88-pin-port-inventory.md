@@ -28998,3 +28998,28 @@ Tests: 7 new in scx-planar tests/offset.rs, all closed forms: a chamfer vanishin
 Cost: the work added is the same few dot products in the cylinder's branch. The scx-offset suite on the base made 1469 `lens::empty` calls, 11.7 ms in all, at most 0.062 ms each, with 38 convex reads. With the change it made 1477 calls (the new test's 8), 12.2 ms, at most 0.050 ms each, with 42 convex reads (the new test's 4). A repeat of the base run gave 12.7 ms, so the difference is within run-to-run noise.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## offset port slice 20 as built (2026-12-05): an empty lens on a mitred cone
+
+**Before.** Slice 19 gave the cylinder's ellipse with a slanted plane a closed form. A cone still needed the plane across its axis. The lens cut from a mitred frustum's rim was not decided up front, and the face-by-face offset refused it with `TopologyChanges`.
+
+**Built.** `scx_offset::lens::section_top` gives one closed form for the surface of radius `a + k w` at height `w` along the axis `z` through `o`: the cylinder (`k = 0`) and the cone.
+- For `u` square to `z`, the section's point over `u` has radius `ρ = R / (m·z + k (m·u))`, with `R = a (m·z) + k L` and `L = level - m·o`.
+- Its height along `n` less `n·o` is `(A + b·u) / (D + e·u)`, where `A = (n·z) L`, `b = R n⊥ - (n·z) a m⊥`, `D = m·z` and `e = k m⊥`.
+- Take the signs so that `D > 0`. With `D > |e|` the section is an ellipse, and `R > 0` puts it on the surface's side of the apex. The least radius `R / (D + |e|)` must exceed the tolerance.
+- A height `λ` is reached where `(A - λD)² <= |b - λe|²`. That quadratic opens upward, so the greatest height is its larger root.
+- For `k = 0` the root is slice 19's `n·c + a |n - m (n·z)/(m·z)|`, and across the axis it is the circle's. The cylinder and the cone now share this one path.
+- The sphere keeps its circle.
+
+**Mapping.**
+- `solidcore::offset::offset_executive::empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty (partial: a cylinder or cone and any plane not along its axis, giving an ellipse)`
+
+**Tests.**
+- `scx-offset` `offset_topology.rs`: `a_mitred_frustum_rim_cut_lens_moved_in_past_its_offset_goes`. The body is a frustum from radius 10 at `z = 0` to 6 at `z = 20`, mitred by `z = 14 + x/4`, with its low rim cut by `z - x = 19.4`. The lens empties between `d = 1` and 1.5.
+  - At `d` = 2 and 3 the truth is the moved cone from its apex to `z = d`, less the moved cone from its apex to the moved mitre. The volume of a cone of half-angle `atan t` up to the plane `c + s x` is `π t² c³ / (3 (1 - t² s²)^{3/2})`, checked against a slice integral offline. The result has three faces, Solid and equal bytes.
+  - At `d = 0.5` the lens stays (four faces, Solid). Without the change the test fails with `TopologyChanges`.
+- No tests removed.
+
+Cost: the work added per call is a few dot products and one square root in the cylinder and cone branches. In single-threaded runs of the scx-offset suite, the slice 19 base made 1478 `lens::empty` calls, 10.9 ms in all, at most 0.059 ms each, with 42 convex reads. With the change it made 1486 calls (the new test's), 9.6 ms, at most 0.049 ms each, with 46 convex reads (the new test's 4). The difference is within run-to-run noise.
+
+**Sampled.** None. **Solidcore bugs.** None.

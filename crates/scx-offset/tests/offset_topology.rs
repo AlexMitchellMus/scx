@@ -489,6 +489,59 @@ fn a_mitred_rim_cut_lens_moved_in_past_its_offset_goes() {
     assert_eq!(class(&done.body), Class::Solid);
 }
 
+/// A frustum from radius 10 at `z = 0` to 6 at `z = 20`, mitred by the plane
+/// `z = 14 + x / 4`, its rim at the low side cut by the plane `z - x = 19.4`: a lens of a line
+/// on the mitre and an arc on the cone, whose neighbours meet in an ellipse.
+fn mitred_frustum_cut() -> Brep {
+    let frustum = scx_make::cone(
+        &plain(),
+        [mm(10.0), mm(6.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let m = Vec3::new(-0.25, 0.0, 1.0) * (1.0 / 1.0625_f64.sqrt());
+    let mu = Vec3::new(1.0, 0.0, 0.25) * (1.0 / 1.0625_f64.sqrt());
+    let mitred = subtract(&frustum, &beyond(Point3::new(0.0, 0.0, 14.0), m, mu));
+    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    subtract(&mitred, &beyond(Point3::new(-9.7, 0.0, 9.7), n, u))
+}
+
+/// The volume of a right circular cone of half-angle `atan t`, from its apex to a plane
+/// whose height over the apex along the axis is `c + s x` (`x` across the axis):
+/// `π t² c³ / (3 (1 - t² s²)^(3/2))`, the ellipse's area times a third of the apex's
+/// distance from the plane.
+fn cone_to_plane(t: f64, c: f64, s: f64) -> f64 {
+    let g = 1.0 - t * t * s * s;
+    core::f64::consts::PI * t * t * c * c * c / (3.0 * g * g.sqrt())
+}
+
+/// The mitred frustum moved in by `d`. The cone moves to radius `10 - 0.2 z - √1.04 d`, its
+/// apex at `H = (10 - √1.04 d) / 0.2`, and the mitre to `z = 14 + x / 4 - √1.0625 d`. Their
+/// ellipse's greatest `z - x` falls below the moved lens's `19.4 - √2 d` between `d = 1` and
+/// `1.5` (the lens's neighbours reach 18.01 against 17.99 at `d = 1`). Past it the lens goes,
+/// and the offset is the cone from its apex down to `z = d` less the cone from its apex down
+/// to the moved mitre, three faces. Short of it, at `d = 0.5`, the lens stays (four faces).
+/// Before, the cone's ellipse had no closed form and the offset was refused.
+#[test]
+fn a_mitred_frustum_rim_cut_lens_moved_in_past_its_offset_goes() {
+    let b = mitred_frustum_cut();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    for d in [2.0, 3.0] {
+        let apex = (10.0 - 1.04_f64.sqrt() * d) / 0.2;
+        let want = cone_to_plane(0.2, apex - d, 0.0)
+            - cone_to_plane(0.2, apex - 14.0 + 1.0625_f64.sqrt() * d, 0.25);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+    let done = off(&b, &all(&faces, -0.5)).unwrap();
+    assert_eq!(done.body.faces().len(), 4);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
 /// A frustum from radius 10 at `z = 0` to 6 at `z = 20` whose top rim is cut by the plane
 /// `z - x = 25`: a lens of a line on the top and an arc on the cone.
 fn frustum_cut() -> Brep {
