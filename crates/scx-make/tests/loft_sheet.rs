@@ -18,7 +18,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
     Loft, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section, SectionCurve, loft,
@@ -339,13 +339,7 @@ fn bad_sections_are_refused() {
         refused(&[drop([1.0; 4], 0.0), drop([1.0, 1.0, 1.0, 2.0], 5.0)], 1),
         LoftRefusal::Seam { section: 1 }
     );
-    // Two sections that cross at their middles, and one that runs against the other.
-    let vee = open(&[[0.0, 0.0, 5.0], [5.0, 0.0, 0.0], [10.0, 0.0, 5.0]]);
-    assert!(matches!(
-        refused(&[two([0.0; 3], 0.0), vee], 1),
-        LoftRefusal::SectionsMeet { .. }
-    ));
-    // The pin builds the second (bug:loft-sheet-crosses-itself).
+    // A section that runs against the other: the pin builds it (bug:loft-sheet-crosses-itself).
     let back = vec![line([10.0, 0.0, 5.0], [0.0, 0.0, 5.0])];
     let forward = vec![line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0])];
     assert!(matches!(
@@ -444,6 +438,61 @@ fn a_sheet_closes_on_a_point() {
         65.0 * PI,
     );
     held(&[apex, circle], 1, ([1, 2, 2], 1), 0, 65.0 * PI);
+}
+
+/// Sections that all pass through one point where their curves join: the sheet is split there
+/// into faces that meet at that vertex only, as the pin builds it (PF946; the pin's probe gives
+/// two faces, six edges and five vertices, and four faces, ten edges, seven vertices through
+/// three sections at degree 1). A body touching itself at a vertex with no shared edge is
+/// what the contract admits under `Contacts::Refused` (CF1); the check reports it as one
+/// `VertexNotManifold` finding of two pieces at the point. (The contract itself proves solids
+/// only, so a sheet is checked, as every sheet here is.)
+#[test]
+fn sections_meeting_at_a_joint_split_the_sheet() {
+    #[track_caller]
+    fn pinched(
+        sections: &[Vec<PatchSide>],
+        degree: usize,
+        want: ([usize; 3], usize),
+    ) -> Made<LoftSheet> {
+        let m = loft_sheet(
+            sections,
+            degree,
+            [scx_make::loft::Leave::default(); 2],
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        let d = Document::default();
+        // `Scope::Import`, as `offset_round` checks its point contact: under `Scope::Full` the
+        // face pairs meeting at the point are intersected too, and two curved faces touching
+        // at one point is not resolved there (`SsiRefused`, `Unresolved` at the point; the
+        // degree 2 case, test-gaps)
+        let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&d), Scope::Import).unwrap();
+        assert_eq!(found.class, Class::Sheet);
+        let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list[..] else {
+            panic!("{:?}", found.list);
+        };
+        let at = m.body.vertex(vertex).unwrap().point();
+        assert!(at.distance(p([5.0, 0.0, 0.0])) < 1e-9, "{at:?}");
+        assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+        assert_eq!(counts(&m.body), want);
+        m
+    }
+    let flat = two([0.0; 3], 0.0);
+    let vee = open(&[[0.0, 0.0, 5.0], [5.0, 0.0, 0.0], [10.0, 0.0, 5.0]]);
+    let vee2 = open(&[[0.0, 3.0, 8.0], [5.0, 0.0, 0.0], [10.0, 3.0, 8.0]]);
+    let m = pinched(&[flat.clone(), vee.clone()], 1, ([2, 6, 5], 6));
+    assert_eq!(planes(&m.body), 2);
+    near(area_of(&m.body), 25.0, 1e-9);
+    assert_eq!(traced(&m, 2), [[0, 2], [1, 3]]);
+    // Each wall from vee to vee2 is the triangle with sides (-5, 0, 5) and (-5, 3, 8).
+    let tri = 0.5 * (3.0f64 * 15.0 * 15.0).sqrt();
+    let three = [flat, vee, vee2];
+    let m = pinched(&three, 1, ([4, 10, 7], 8));
+    assert_eq!(planes(&m.body), 4);
+    near(area_of(&m.body), 25.0 + 2.0 * tri, 1e-9);
+    let m = pinched(&three, 2, ([2, 6, 5], 6));
+    assert_eq!(traced(&m, 2), [[0, 2, 4], [1, 3, 5]]);
 }
 
 /// Sections of arcs: cones and cylinders, whatever the arcs they are drawn in.

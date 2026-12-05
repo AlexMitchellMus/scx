@@ -125,8 +125,9 @@ struct Row {
 /// ([`LoftRefusal::Count`], [`LoftRefusal::TooManyCurves`]), a curve with no exact NURBS form
 /// ([`LoftRefusal::Form`]), not finite or of no length, a [`LoftRefusal::Gap`], open and closed
 /// sections together ([`LoftRefusal::Mixed`]), neighbouring sections that are one
-/// ([`LoftRefusal::SectionsTogether`]), sections that meet at a point which is not a whole end
-/// of the sheet ([`LoftRefusal::SectionsMeet`]), and a flat wall that crosses itself or has no
+/// ([`LoftRefusal::SectionsTogether`]), sections that meet at a point which is neither a whole
+/// end of the sheet nor a joint of their curves, where the sheet is split into faces meeting at
+/// that vertex only, as the pin's ([`LoftRefusal::SectionsMeet`]), and a flat wall that crosses itself or has no
 /// area ([`LoftRefusal::Folded`]); for `leaves`, those of [`Leave`] (a strength or an angle out
 /// of range, [`LoftRefusal::LeaveBesideSquare`] aside), an angle at a section that does not lie
 /// in a plane ([`LoftRefusal::LeaveOffPlane`]) or that turns the sheet into it
@@ -819,8 +820,8 @@ fn written(
             made = left(&wires, &v, &made.surface, leaves)?;
         }
         let points = points(&made.surface, [round, across], zone);
-        met_inside(&made.surface, rows, zone)?;
-        skins.push((made, points, across));
+        let met = met_inside(&made.surface, rows, round, zone)?;
+        skins.push((made, points, across, met));
     }
     let doc = *cx.doc;
     let mut asm = match caps {
@@ -829,7 +830,7 @@ fn written(
     };
     let mut walls = Vec::with_capacity(loops.len());
     let mut edges = Vec::with_capacity(loops.len());
-    for (&(rows, round), (made, points, across)) in loops.iter().zip(skins) {
+    for (&(rows, round), (made, mut points, across, met)) in loops.iter().zip(skins) {
         let Skinned {
             surface, through, ..
         } = made;
@@ -840,7 +841,15 @@ fn written(
                 .chain(core::iter::once(b))
                 .collect()
         };
-        let us = bounds(domain.x_min(), ParamAxis::U, domain.x_max());
+        let mut us = bounds(domain.x_min(), ParamAxis::U, domain.x_max());
+        // the sheet is cut at each joint where the sections meet, smooth there or not
+        us.extend(met.iter().map(|&(u, _)| u));
+        us.sort_by(f64::total_cmp);
+        us.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        points.inner = met
+            .iter()
+            .filter_map(|&(u, p)| Some((us.iter().position(|x| x.total_cmp(&u).is_eq())?, p)))
+            .collect();
         let vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
         let cells = Grid {
             skin: &surface,
@@ -1374,20 +1383,29 @@ fn points(s: &NurbsSurface<3>, [round, across]: [bool; 2], zone: f64) -> Points 
     Points {
         rows: [end(0), end(net.ncols() - 1)],
         columns: [open(0), open(net.nrows() - 1)],
+        inner: Vec::new(),
     }
 }
 
-/// Refuses a skin that is collapsed on a point where two of the sections' curves meet: the
-/// sheet's two parts would touch there only.
-fn met_inside(s: &NurbsSurface<3>, rows: &[Row], zone: f64) -> Result<(), LoftError> {
+/// The joints of the sections' curves where every section passes through one point, as `u`
+/// with the point: the skin is collapsed on a point there, and the sheet is split there into
+/// faces that meet at that vertex only, as the pin's skin splits it (PF946). A closed skin's
+/// seam is a joint too; an open skin's ends are [`points`]'.
+fn met_inside(
+    s: &NurbsSurface<3>,
+    rows: &[Row],
+    round: bool,
+    zone: f64,
+) -> Result<Vec<(f64, Point3)>, LoftError> {
     let pieces = rows.first().map_or(0, |r| r.sources.len());
-    for j in 1..pieces {
-        let u = j as f64;
-        if one_point(&points_of(&s.iso(ParamAxis::U, u)?), zone) {
-            return Err(LoftError::Refused(LoftRefusal::SectionsMeet {
-                at: [u, s.domain().y_min()],
-            }));
+    let first = usize::from(!round);
+    let mut met = Vec::new();
+    for j in first..pieces {
+        let u = s.domain().x_min() + j as f64;
+        let at = points_of(&s.iso(ParamAxis::U, u)?);
+        if one_point(&at, zone) {
+            met.push((u, mean(&at)));
         }
     }
-    Ok(())
+    Ok(met)
 }

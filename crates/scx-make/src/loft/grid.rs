@@ -48,10 +48,14 @@ pub(super) struct Grid<'a> {
 }
 
 /// The sides of a skin that are collapsed on a point, and the point: its first and last row
-/// (across), and an open skin's first and last column.
+/// (across), an open skin's first and last column, and the inner columns where every section
+/// passes through one point (`inner`: each an index into the grid's `us` and the point; index 0
+/// of a closed skin is its seam). The pin's skin splits the sheet at such a column, its faces
+/// there meeting at the one vertex (PF946).
 pub(super) struct Points {
     pub(super) rows: [Option<Point3>; 2],
     pub(super) columns: [Option<Point3>; 2],
+    pub(super) inner: Vec<(usize, Point3)>,
 }
 
 /// A [`Grid`]'s faces, and the edges along its first and last row.
@@ -152,17 +156,29 @@ impl Grid<'_> {
         let mut at = |p: Option<Point3>| p.map(|p| asm.vertex(p)).transpose();
         let [low, high] = self.points.rows;
         let [left, right] = self.points.columns;
-        let (row_points, column_points) = ([at(low)?, at(high)?], [at(left)?, at(right)?]);
+        let row_points = [at(low)?, at(high)?];
+        // Each column line's vertex where it is a point: an open skin's ends, and the joints
+        // where the sections meet (a closed skin's seam is its first line and its last).
+        let mut column_points = vec![None; n + 1];
+        if let Some(first) = column_points.first_mut() {
+            *first = at(left)?;
+        }
+        if let Some(last) = column_points.last_mut() {
+            *last = at(right)?;
+        }
+        for &(j, p) in &self.points.inner {
+            let v = at(Some(p))?;
+            *column_points.get_mut(j).ok_or(bad())? = v;
+            if j == 0 && self.round {
+                *column_points.last_mut().ok_or(bad())? = v;
+            }
+        }
         let row_point = |i: usize| match i {
             0 => row_points[0],
             i if i == bands => row_points[1],
             _ => None,
         };
-        let column_point = |j: usize| match j {
-            0 => column_points[0],
-            j if j == n => column_points[1],
-            _ => None,
-        };
+        let column_point = |j: usize| column_points.get(j).copied().flatten();
         let levels = if self.across { bands } else { bands + 1 };
         let rows = self
             .vs
@@ -344,6 +360,16 @@ impl Grid<'_> {
         })
     }
 
+    /// Whether column line `j` (an index into `us`) is collapsed on a point.
+    fn column_is_point(&self, j: usize) -> bool {
+        let n = self.us.len().saturating_sub(1);
+        let inner = |j: usize| self.points.inner.iter().any(|&(k, _)| k == j);
+        (j == 0 && self.points.columns[0].is_some())
+            || (j == n && self.points.columns[1].is_some())
+            || inner(j)
+            || (j == n && self.round && inner(0))
+    }
+
     /// The cells, column after column, each from the first band to the last.
     fn walls(&self) -> Result<Vec<Wall>, MakeError> {
         let mut out = Vec::new();
@@ -368,9 +394,9 @@ impl Grid<'_> {
                     let sides = wall.sides();
                     let declared = [
                         i == 0 && self.points.rows[0].is_some(),
-                        j + 2 == self.us.len() && self.points.columns[1].is_some(),
+                        self.column_is_point(j + 1),
                         i + 2 == self.vs.len() && self.points.rows[1].is_some(),
-                        j == 0 && self.points.columns[0].is_some(),
+                        self.column_is_point(j),
                     ];
                     let met = |(side, &declared): (&Vec<Point3>, &bool)| {
                         !declared && one_point(side, zone)
