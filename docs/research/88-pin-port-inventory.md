@@ -32162,3 +32162,25 @@ PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded c
 - PF57's second half (#24203, a network cross curve) is local-make's PF1056.
 - sampled: none.
 - solidcore bugs: none.
+
+## blend-cliff port slice 1 as built (12-05): cliff overflow helpers decided, section ends, the ball wider than a cylinder or a revolution
+
+Area blend cliff overflow (pin `blend/fillet_cliff_overflow.rs`, `fillet_executive/session/cliff_overflow.rs`, `blend/fillet_exact.rs`). Survey of the open rows and the first decisions.
+
+- **Section ends (WR-674, WR-706; `section_end`, `section_edge`, `section_end_face`, `on_section_plane`, `face_of_loop`).** The pin ends a round whose edge runs on tangentially into an edge not asked at its section through the vertex, square to the edge, and closes it with a flat face from the round's section to the vertex. In scx this is the End at a smooth vertex (`EndKind::AtSmooth`), which the pin's own files say ends the round on the same plane first (smlib#124). The pin's tests `issue_2223_section_end_trim_at_creases.rs` and `issue_2314_tab_corner_arcs.rs` are ported as `scx-blend all section_ends::` (the tabbed plate, its R2 corner arcs alone, both together, with the R25 rim, either order). They pass on main's code: each corner wedge is the Pappus closed form to 1e-9 (the pin's bar is 1e-7), and the face counts are the pin's (11, 12, 14, 15). The rim alone matches the pin's 7.958672926831696 to 1e-7 (no closed form; the pin's own body measures 1.5e-8 less). Left: an AtSmooth end inside a crease-trimmed overflow, where the pin's section end is the open end its cliff overflow notes; the crease trim refuses it (`RollWhy::Corner`). `section_end` and `section_end_face` stay partial for that (slice 2).
+- **The ball wider than a face (`narrower_than_the_ball_by_definition`).** `trace::wider_than_a_face` now reads its face through `round_of`:
+  - a cylinder, as the pin does (its `Cone` kind, `BlendQuadric` `Cylinder`), the radius named being the bore's;
+  - a procedural revolution that is a sphere, torus or cylinder by its definition: an axial circle revolved (the sphere where its centre is on the axis, else the torus), or a line along the axis. Each test is to the tolerance: the generator lies within it of that circle or line over its range. The pin reads a surface of revolution through the recognisers of its net. scx reads the definition instead: exact, and no fit.
+  - Tests: `ball_wider::a_ball_wider_than_a_bore_is_refused_naming_the_bore_s_radius` (a blind bore of radius 3, the floor circle rounded 3.5 and 5: `TooTight`, fits 3) and the unit test `trace::tests::a_revolution_is_read_as_its_sphere_torus_or_cylinder`.
+- **Helpers decided:**
+  - `Refusal::no_room` and `refuse`: replaced by the crease trim's typed `RollWhy`;
+  - `input_missing`: not needed (scx faces always have a surface, edges a curve);
+  - `defect_caused_by`: not needed (no Defect mapping);
+  - `curve_ends`, `add_curve` and `samples`: not needed (scx makes these faces with the region Boolean, not a loop of curves);
+  - `edge_curve`: replaced by `EdgeShape::Curve`;
+  - `distance_to_surface`: replaced by `Surface::invert` on the unbounded surface;
+  - `face_over_uv_loop`: replaced on the cliff side by the region Boolean; the foot blend's side is scx-weld's (LP1a).
+- **`holds_its_law`** stays partial. It checks a law round traced on its faces' continuations. scx refuses a law round's overflow up front (`SizeError::LawNotMapped` -> `RollWhy::Section`), so there is nothing to check yet. Left: the law round's crease region (a variable section swept along the edge).
+- **Not touched:** `continued_surface` and the crease walls (blend-feet's slice in flight), `cut_fillet_at_open_end`, and the two other `fillet_exact` rows (`ball_zone_open_at_an_end`: the sphere point offset and the B-spline focal curve; `ball_on_face_along_arc`).
+- sampled: none.
+- solidcore bugs: none.
