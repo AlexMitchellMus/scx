@@ -33983,3 +33983,25 @@ sampled: none. solidcore bugs: none.
   - a quadrature in the test (`coil_in_rod`): `dV = rho drho dh dtheta` over the screw (the rise lies in the meridian plane). At fixed `theta, h` the chord meets the rod in one interval (the wall's quadratic, the caps' slab, the disc), where `int rho drho` is exact. The rest is the midpoint rule over `theta` and `h = 0.75 + 0.5 sin phi`. At (4000, 1000) it is 2.3230197736, 3.1e-6 from the oracle; at (16000, 4000), 2.3230229681. Bound used: 1e-4.
 - **scx:** 2.3230229247, 8.9e-9 from the oracle. The test now asserts it against both truths, within the walls' read bound times the part's area (1e-5 x 15; the area is 14.75) plus each truth's bound. The test takes 1.6 s.
 - Tests: `the_coil_unites_with_a_leaning_rod` tightened; none removed. No ledger keys (test-only). Sampled: none. Solidcore bugs: none (the pin is within its wall tolerance of the truth).
+
+## brepmake4 port slice 1 as built (12-05): PF75 #24571, #24481 and PF92 #24647 checked; the curve sweep rows decided
+
+Tests and ledger only; no kernel code changes.
+
+**PF75 #24571 (a circle touching a profile's side from inside is cut out).** The pin's fix orders the loose ends round a vertex (`trimming_tools::next_round_the_vertex`), so an end leaving along the arriving curve comes first or a whole turn later. scx orders no ends round a vertex: `find_profiles` walks the arrangement. On the pin's profile, the circles are holes touching the frame's side, so the material narrows to the touch point. All 12 variants (both circles / right / left, either sense, list starting at the frame or a circle) are refused by type, `RegionBooleanError::Pinched`. Coordinator 12-05: keep (c), the typed refusal; (b), the pin's coincident edges, is rejected; (a), Region holding pinched loops with a 4-fin edge on the touch line, is PF1155 and waits on Brett. Test `scx-make prism::a_loop_round_circles_touching_its_sides_from_inside_is_pinched` asserts the refusal and is written to flip.
+Truth for the flip (the pin's answer, extruded 20):
+- both circles: volume 58650.2606358 (20 x the area by Green's theorem), counts 18 faces, 48 edges, 28 vertices, one shell;
+- one circle: 60221.0569626, counts 16, 42, 26.
+The pin's body has two vertical edges lying on top of each other on each touch line (one where the side meets the circle's start, one at the circle's end), and its checker passes it.
+
+**PF75 #24481 (a coil profile crossing the axis is refused).** Already refused in scx: a segment's reach past the axis is `ScrewFault::Axis` (`screw.rs`, exact for lines, arcs and circles). Ported `scx-make screw::a_section_across_the_axis_is_refused`, all with both wall cuts:
+- the issue's 4 x 2 rectangle across the axis at pitch 8, -8 and 1.5, and for an eighth of a turn;
+- the triangle and the circle across the axis;
+- the rectangle 5e-4 past the axis.
+Not portable: the pin's dip (a quadratic past the axis for 1/64 of its parameter) and bulge (a rational quadratic whose control point crosses while the curve keeps clear, built by the pin). scx profiles have no quadratic or conic segment that the screw sweeps (`Unsupported::Segment`), which is PF1045. The pin's `holds_axis` half of the test has no public scx counterpart: the check runs inside `screw`.
+
+**PF92 #24647 (a joint just past an arc-length table sample).** Not needed. The pin places each network curve by an arc-length table, and a sample left beside a joint made a singular or ill-conditioned cell. scx's loft (`scx_make::loft_curves`, through `boundary_surface`) keeps each curve exact in its own parameter and has no table. Ported as `scx-surfacing bridge::a_fillet_with_a_joint_anywhere_lofts_to_its_ruled_surface`: the pin's fillet with its joint 2e-9 and 2e-8 past sample 104/256, plus the 17 + R5 + 17 and 500 + R10 + 500 fillets of `fillets_between_lines_are_lofted`, each lofted with its copy 10 up. Every one is built and proved, and its sides lie on the curves at the joints, at the arc's middle and at mid height. The pin's steady-speed assertion is about the table: not portable.
+
+**Ledger.** Moved to ported: `srf_adv::p6::create_sweep_scale_traced`, and the API wrappers `api_brep::create_curve_sweep` and `create_curve_sweep_with_placements`. Each is `scx_paths::sweep_point_path`, Sampled `PathSkin`. The pin's sweep is sampled too and carries no bound, so for parity no certified frame or skin bound is owed (Brett 12-04, rule 4). The `PathSkin` tag stays for the proof. Notes updated: `next_round_the_vertex`, `screw::refuse_crossing`, `reaches_past`, `network::Track::new`.
+
+Tests added: the three above. None removed. sampled: none new (PathSkin sites unchanged). solidcore bugs: none.
