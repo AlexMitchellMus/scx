@@ -30407,3 +30407,39 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+
+## boolean port slice 1 as built (12-05): a piece's run along a boundary edge (curve_class p3)
+
+**Built.**
+- `scx_boolean::faceface::runs_along` gives the run-along certificate behind the pin's `classify_edge_interval` (WR-305, #18065). When `judge` reads a section piece as `Along` a face's boundary edge, it now tries to prove that the piece runs within the coincidence of the edge's stretch between the piece's end feet.
+  - Two straight pieces use `straight_run_on_line`: both ends within the tolerance of the edge's line, a convex distance with its rounding counted (gamma(16), as in the pin).
+  - Everything else uses `scx_curve::Curve::proved_along`, the pin's paired-path certificate (`curves_stay_within`). The coordinator chose it over the pin's set-against-set `curve_runs_along` because it is tighter and implies that claim.
+  - A closed edge is tried round its whole period. Its seam route (the pin's `runs_through_seam`) takes a foot within the coincidence of the seam's point at either end of the interval, or else cuts the piece at the seam's foot and proves each part.
+  - When the proof does not close, the verdict stands. The pin falls back to a midpoint face classification here, and scx reads the piece by its samples, so the edges the piece makes owe `Owed::RunAlongSampled` (135, new).
+- Verdicts are unchanged: the certificate only decides whether a piece owes. Across the scx-boolean tests 3969 pieces proved and 94 did not. Every unproved one was a hair case: a cylinder overlapping by about the tolerance, `boxes_a_hair_apart`, slivers about 1e-5 long, arcs of 2e-15, NURBS against a circle at the tolerance, and the sunk-seam circle against a line.
+
+**No √3-ulp allowance.** The pin's coplanar-circle certificate (`CoplanarCircles::arcs_within`, #18065) accepts a gap up to √3 ulp of the coordinate past the band, its `coordinate_resolution`. scx's `hausdorff_about_circle` has no such allowance. A run whose gap is over the band by under that much is proved by the pin and owes `RunAlongSampled` in scx. None of the counted cases is of that kind.
+
+**Mapping.**
+- `solidcore::intersect::curve_class::p3::curve_piece_runs_along_edge -> scx_boolean::faceface::runs_along (whole)`
+- `solidcore::intersect::curve_class::p3::straight_run_on_line -> scx_boolean::faceface::straight_run_on_line (whole)`
+- `solidcore::intersect::curve_class::p3::runs_through_seam -> scx_boolean::faceface::runs_along (whole: the seam route)`
+- `solidcore::intersect::curve_class::p3::curve_runs_along -> scx_curve::proximity::Curve::proved_along (duplicate: the paired path, tighter)`
+- `solidcore::intersect::curve_class::p3::{pieces_apart_bound, piece_tube} -> scx_curve::proximity (duplicate of proved_near and its tube)`
+- `solidcore::intersect::curve_class::p3::piece_within_band -> scx_boolean::faceface::runs_along (duplicate)`
+- `solidcore::intersect::curve_class::p3::{bernstein_range, radial_deviation, circle_arcs_within, CircleNurbSegments::{prepare, compute_segment_bounds, radial_deviation}, CoplanarCircles::{prepare, arcs_within}} -> scx_nurbs::circle_deviation::hausdorff_about_circle (duplicate, reached through scx_curve proximity about_circle; no √3-ulp allowance, above)`
+- `solidcore::intersect::curve_class::p3::{CurveClassification::end_exits_face_domain, point_exits_surface_domain} -> scx_boolean::faceface::left_at_rim (replaced by: an open end is where the uv window closed, and left_at_rim judges it; there is no padded domain to exit, #22137)`
+- `solidcore::intersect::curve_class::p3::tangent_to_edge_at_ends -> scx_boolean::contact (replaced by: every crossing of a face's boundary is a stage-2 contact that cuts the piece, so a piece end is never an unclassified crossing)`
+- `solidcore::intersect::curve_class::p3::{tail_gap_within_vertex_ball, run_along_gap_bound} -> scx_boolean::faceface::runs_along (partial: the pin raises the edge tolerance to the certified tail gap in a vertex ball; scx does not raise it, and the run owes RunAlongSampled)`
+
+**Tests.**
+- `scx-boolean` `run_along.rs`:
+  - `a_cylinder_grazing_a_column_edge_cuts_one_solid` (#1057): one solid of the closed-form volume, with no 3e-8 sliver, and the arc's run is proved (nothing owes).
+  - `a_cylinder_sunk_the_coincidence_into_a_block_owes_its_run_along`: the closed-form union volume, and the body owes `RunAlongSampled`.
+- `faceface` unit tests: `straight_run_on_line` within, past, and on a line of no length.
+- The pin's p3 unit tests for the vertex-ball raise and the padded domain are not ported, because their code is not ported (test-gaps).
+- No tests removed.
+
+**Sampled.** `scx_boolean::faceface::judge` (Along, unproved) leads to `Imprint::record_sampled`, which records `Owed::RunAlongSampled` (pin method `curve_class::p7::classify_face_interval`). Difftest count lines whose build owes it read `built sampled owed=RunAlongSampled`.
+
+**Solidcore bugs.** None.
