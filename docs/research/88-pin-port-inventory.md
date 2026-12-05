@@ -30948,6 +30948,39 @@ No tests removed. Cost: no library code changed.
 No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see the case-cost line in the hand-back).
 
 **Sampled.** None. **Solidcore bugs.** None.
+## ops port slice 12 as built (2026-12-05): a prism unites the regions that meet (the pin's `extrude_planar_regions`)
+
+**What.** `scx_make::prism` used to refuse regions that overlap, touch or cross (`Unsupported::RegionsMeet`). It now does what the pin's `extrude_planar_regions` does: it unites the regions in the plane first, then extrudes each piece of the union as a solid of its own.
+
+**The route is decided up front.** The pairwise meet test (the old check) runs first.
+- If no two regions meet, the route is the one from before, with nothing added. Region `i` is solid `i`.
+- If any two meet, all the regions are united by `scx_planar::boolean_chorded` (`RegionOp::Union`, second operand empty). This is exact for lines and arcs. With an ellipse arc or a cubic the union is `CHORDED`, and that basis is reported in `PrismFaces::basis`.
+- The union's pieces are then put through the same meet test. If two pieces still touch (at a point, or along boundary without sharing area), one solid each would share an edge or a vertex. This is refused as `Unsupported::RegionsTouch { first, second }`, naming the least input region of each piece. This is the pin's "planar material pieces touch at a boundary".
+
+**Other boolean results.**
+- A stop is `MakeError::Stopped`.
+- A boolean defect is `Defect::RegionUnion`.
+- Any other undecided union is `Unsupported::RegionUnion(cause)`.
+
+**New field.** `PrismFaces::regions` gives each solid the input regions it holds. A region lying wholly in another's material bounds nothing, so it is placed by a point of its boundary.
+
+**Unchanged.** `sheet` still refuses regions that meet with `RegionsMeet`, because the pin's sheet maker does not unite them. The pin's working-sheet recipe (sheets united in balanced rounds, holes subtracted, loops proved apart made at once) is replaced by the planar arrangement, which takes many regions per operand in one pass.
+
+**Difference from the pin.** The pin refuses two circles tangent at one point as touching pieces. The planar union cannot certify a tangency of two circles, so scx refuses it earlier, as `RegionUnion(Undecided)`. Both refuse.
+
+**Callers.** In scx-mesh, the extrusion recogniser's match on `RegionsMeet` also takes `RegionsTouch`, so it stays "not an extrusion" and does not become a hard error. That is a one-arm edit in the mesh builder's file.
+
+**Tests.**
+- The pin's `compound_planar_extrusion_normalizes_overlap_and_retains_islands` is ported whole. Its overlap half (union volume 300) and its disc in the plate's material (200) had been removed on purpose before; they are now restored. The test is `a_prism_unites_regions_that_meet_and_keeps_islands`, with the island in a hole, a third region joining the ring, and two squares sharing an edge added.
+- `a_prism_refuses_pieces_that_touch_after_the_union` covers the pin's touching corner, the tangent circles, and a corner touch that survives an overlapping third region.
+- `regions_that_overlap_touch_or_cross_are_refused_by_index` now tests `sheet` only, renamed `sheet_regions_...`. The prism half no longer applies on purpose, because the prism now unites.
+- `prism_faces_record_is_by_region` checks the new fields.
+
+**Cost.** Regions that do not meet run the same code as before. Regions that meet used to stop at the meet test and now build. That is the parity gain, and the boolean is added only on that route.
+
+**Left in prism.** `planar_regions_boolean`, `_with_history` and `_impl` (source history as an option of `scx_planar::boolean`'s one path) are the next slice.
+
+**Sampled:** the CHORDED union, only where regions with an ellipse arc or a cubic meet. It owes `Owed::ChordArrangement` (existing) and is reported in `PrismFaces::basis`. **Solidcore bugs:** none.
 ## tess port slice 6 as built (2026-12-05): PT28 leftover, boundary welding, PT2 decided
 
 - **PT28 leftover (from bodyq's wip slice 13, 40ef88d5c).** Main's iso (area-tess-2) already has every line test bodyq's wip had. bodyq's `Mesh::uv` field is not taken: main keeps the corners' `uv` in the side record `Written`, only when isoparms asks, so plain display meshes pay nothing (bodyq measured +0.4 to +1.0% for the field).
