@@ -31539,6 +31539,24 @@ Branch `area-ssi-14`, on `area-ssi-13`. Scorer only (`scx-ssi` `tests/corpus/sco
 **Cost.** None in the kernel. The scorer adds two inversions per sample of a touch branch.
 
 Sampled: none new. Solidcore bugs: none.
+
+## ssi port slice 16 as built (12-05): a curve traced against a fitted form claims its distance from the patch
+
+Branch `area-ssi-16`, on `area-ssi-14`. `scx-ssi` `general::algebraic::trace` (Sampled tier, Owed FittedForm 137). No ledger rows.
+
+**Was.** The field path bounds a branch against the form's zero set and the field side. For an analytic form that zero set is the surface, so the bound holds of both surfaces. A fitted form's zero set holds the patch but runs on past its extent: the whole ellipsoid for a spheroid patch. In the corpus's `y23_t6_ex2_tangential_arc`, two spheroid patches tangent along the equator, the contact's curve wanders up to 3e-3 past the fitted patch's equator side, as far as the square root of the tolerance allows. It still claimed `ToSurfaces` 1.5e-6, while lying 3e-3 from that patch. Its pcurve on the patch claimed 3e-3, honestly. The corpus scored it `BAD CERT`: a claim smaller than the truth.
+
+**Built.** After the trace, each branch's curve bound is raised to its pcurve's claim on the fitted side where that is the larger. It is then a `ToSurfaces` claim: the pcurve's image lies on the patch, within that claim of the curve. So the claim is never smaller than the curve's distance from either patch. Where the curve stays on the patch, the pcurve's claim is the smaller and nothing changes (the crossing NURBS tubes keep their bounds).
+
+**Corpus.** Sampled: `y23_t6_ex2_tangential_arc` is no longer `BAD CERT`. Bad certificates: 0. Certified: unchanged (the step is Sampled only).
+
+**Not covered.** Touches (isolated points) from a fitted trace carry the same gap between the form and the patch. They are not checked yet (handoff).
+
+**Tests.** `a_curve_traced_against_a_fitted_form_claims_its_distance_from_the_patch` (`tests/corpus/main.rs`): the corpus case inline, its truth thinned to 41 points. It is answered owing FittedForm, and every one of 65 samples per branch lies within the branch's claim of both patches (inversions within each extent). It failed before (3e-3 seen against 1.5e-6). A sphere zone inside a tube of its radius did not wander past the side and was not kept. None removed.
+
+**Cost.** One comparison per branch.
+
+Sampled: FittedForm (137), no new site. Solidcore bugs: none.
 ## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
 
 **Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.
