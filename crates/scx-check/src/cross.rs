@@ -1131,7 +1131,7 @@ fn unbounded(
             let [a, b] = *n else {
                 continue;
             };
-            follow.piece(a, b, 0, &mut runs);
+            follow.pieces(a, b, &mut runs);
         }
     }
     runs
@@ -1146,6 +1146,18 @@ fn join(runs: &mut Vec<(f64, f64)>, lo: f64, hi: f64) {
         Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
         _ => runs.push((lo, hi)),
     }
+}
+
+/// The first knot of a NURBS `x` strictly inside `(lo, hi)` (the first of [`knots_in`],
+/// with nothing collected); none for another kind.
+fn first_knot_in(x: &Curve, lo: f64, hi: f64) -> Option<f64> {
+    let Curve::Nurbs(n) = x else {
+        return None;
+    };
+    let k = n.knots();
+    k.get(k.partition_point(|&v| v <= lo))
+        .copied()
+        .filter(|&v| v < hi)
 }
 
 /// The distinct knots of a NURBS `x` strictly inside `(lo, hi)`; none for another kind.
@@ -1202,42 +1214,47 @@ impl Follow<'_> {
 
     /// The piece from `(ta, sa)` to `(tb, sb)`, `s` linear over it: cut at `on`'s knots,
     /// bounded, and halved while its bound is above `tol`; what stays above it is a run.
-    fn piece(
-        &self,
-        (ta, sa): (f64, f64),
-        (tb, sb): (f64, f64),
-        depth: u32,
-        runs: &mut Vec<(f64, f64)>,
-    ) {
-        if ta >= tb || ta.is_nan() || tb.is_nan() {
-            return;
-        }
-        let sigma = (sb - sa) / (tb - ta);
-        if sigma != 0.0
-            && let Some(&k) = knots_in(self.on, sa.min(sb), sa.max(sb)).first()
-        {
-            let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
-            if ta < tk && tk < tb {
-                self.piece((ta, sa), (tk, k), depth, runs);
-                self.piece((tk, k), (tb, sb), depth, runs);
-                return;
+    ///
+    /// The pieces wait on a stack, each with its halving depth, the left one on top, so the
+    /// runs are met (and [`join`]ed) in order of `t`. Neither the knot cuts (one per knot of
+    /// `on` the piece crosses, with no bound on their number) nor the halvings (up to
+    /// [`FOLLOW_SPLITS`]) nest calls, so a knot-dense `on` cannot run out of the thread's
+    /// stack (PF1242: a 94-face union's check overflowed the default stack when this
+    /// recursed once per knot).
+    fn pieces(&self, from: (f64, f64), to: (f64, f64), runs: &mut Vec<(f64, f64)>) {
+        let mut stack = vec![(from, to, 0)];
+        while let Some(((ta, sa), (tb, sb), depth)) = stack.pop() {
+            if ta >= tb || ta.is_nan() || tb.is_nan() {
+                continue;
             }
+            let sigma = (sb - sa) / (tb - ta);
+            if sigma != 0.0
+                && let Some(k) = first_knot_in(self.on, sa.min(sb), sa.max(sb))
+            {
+                let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
+                if ta < tk && tk < tb {
+                    stack.push(((tk, k), (tb, sb), depth));
+                    stack.push(((ta, sa), (tk, k), depth));
+                    continue;
+                }
+            }
+            let bound =
+                self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
+            if matches!(
+                bound.partial_cmp(&self.tol),
+                Some(Ordering::Less | Ordering::Equal)
+            ) {
+                continue;
+            }
+            let tm = ta + (tb - ta) / 2.0;
+            if depth >= FOLLOW_SPLITS || !(ta < tm && tm < tb) {
+                join(runs, ta, tb);
+                continue;
+            }
+            let sm = toward(self.on, self.c.point(tm), sa + sigma * (tm - ta));
+            stack.push(((tm, sm), (tb, sb), depth + 1));
+            stack.push(((ta, sa), (tm, sm), depth + 1));
         }
-        let bound = self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
-        if matches!(
-            bound.partial_cmp(&self.tol),
-            Some(Ordering::Less | Ordering::Equal)
-        ) {
-            return;
-        }
-        let tm = ta + (tb - ta) / 2.0;
-        if depth >= FOLLOW_SPLITS || !(ta < tm && tm < tb) {
-            join(runs, ta, tb);
-            return;
-        }
-        let sm = toward(self.on, self.c.point(tm), sa + sigma * (tm - ta));
-        self.piece((ta, sa), (tm, sm), depth + 1, runs);
-        self.piece((tm, sm), (tb, sb), depth + 1, runs);
     }
 
     /// `(b - a)^2 / 8 sup |c'' - sigma^2 on''|` over the piece, rounded up; infinite where an
@@ -2358,6 +2375,37 @@ mod tests {
             "{runs:?}"
         );
         assert!(runs.iter().any(|r| r.0 <= 0.5 && 0.5 <= r.1), "{runs:?}");
+    }
+
+    /// A curve followed along one with tens of thousands of knots is cut at each of them
+    /// without nesting a call per knot, so it is bounded on a thread with a small stack and
+    /// leaves no run (PF1242: the cuts recursed once per knot, and a 94-face union's check
+    /// overflowed the default stack).
+    #[test]
+    fn a_knot_dense_curve_is_followed_on_a_small_stack() {
+        const SPANS: usize = 50_000;
+        let line = |spans: usize| {
+            let mut knots = vec![0.0; 2];
+            knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+            knots.extend([1.0; 2]);
+            let pts = (0..=spans)
+                .map(|i| [8.0 * i as f64 / spans as f64, 0.0, 0.0])
+                .collect();
+            let k = KnotVector::new(1, knots).unwrap();
+            Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
+        };
+        let (c, on) = (line(1), line(SPANS));
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|t| (t, t))
+            .collect();
+        let runs = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || unbounded(&c, &on, &pairs, false, 1e-7))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(runs.is_empty(), "{runs:?}");
     }
 
     /// What of `c` follows none of `rim`.
