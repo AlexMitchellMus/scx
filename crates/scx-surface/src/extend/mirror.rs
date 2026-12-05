@@ -48,6 +48,7 @@
 use core::cmp::Ordering;
 use std::sync::Arc;
 
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::{
@@ -545,6 +546,7 @@ pub(super) fn by_distance(
         bound: (length.upper - distance).max(distance - length.lower),
         extension: Some(extension),
         source: grown.source,
+        retried: None,
     })
 }
 
@@ -614,17 +616,23 @@ pub(super) fn blend_by_distance(
         .ok_or(SurfaceError::NotReached { distance })?;
         Ok(Extent2d::from_intervals(u, section))
     };
+    // whether an ask was refused and `solve` backed off (the pin's retry, RD4)
+    let backed_off = std::sync::OnceLock::new();
     let made = |e: f64| -> Result<Option<Made<(Extended, NurbsSurface<3>)>>> {
         let to = box_at(e)?;
         // perf: every probe re-solves and re-certifies each added span from the side; the pin
         // caches marched spans across probes (`MarchCache`); SD6, PF1209. Not measured: no corpus case.
         let grown = match super::extend(surface, to) {
             Ok(x) => x,
-            // Retry, declared (RD4, PF1208; Owed::PinRetry once it is in the tree): an ask whose
-            // net is refused (a station or section not solved at the new end) is taken as
-            // one that does not work, and `solve` backs off to a shorter ask, as the pin's
-            // `surface::extend::blend::along` does (`span_of_ask`, `feet_on` answering None).
-            Err(SurfaceError::Procedural(crate::ProceduralError::BlendNet(_))) => return Ok(None),
+            // The pin's retry (RD4, PF1208): an ask whose net is refused (a station or section
+            // not solved at the new end) is taken as one that does not work, and `solve` backs
+            // off to a shorter ask, as the pin's `surface::extend::blend::along` does
+            // (`span_of_ask`, `feet_on` answering None). It comes back as
+            // `ByDistance::retried` (Owed::PinRetry) for the caller to note.
+            Err(SurfaceError::Procedural(crate::ProceduralError::BlendNet(_))) => {
+                backed_off.get_or_init(|| ());
+                return Ok(None);
+            }
             Err(err) => return Err(err),
         };
         let Some(n) = net_of(&grown.surface) else {
@@ -674,6 +682,7 @@ pub(super) fn blend_by_distance(
         bound: (length.upper - distance).max(distance - length.lower),
         extension: Some(extension),
         source: 0.0,
+        retried: backed_off.get().map(|()| Owed::PinRetry),
     })
 }
 

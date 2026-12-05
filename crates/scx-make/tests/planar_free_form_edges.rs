@@ -224,3 +224,189 @@ fn crossing_cuts_over_a_cubic_boundary_cut_the_cap_in_four() {
     near(got[0], 25.0, 1e-9);
     near(got[3], 25.0 + BULGE / 2.0, 1e-9);
 }
+
+/// The pin's `read_pieces` with `each_span` (sheet regions): the bulged prism with its top
+/// cap's cubic edge held as two spans (a knot inserted at its middle, the same curve) is
+/// read span by span, so the top face slid up 3 is the prism on the same region beside it.
+/// Volume: the region's closed-form area times 5 + 3.
+#[test]
+fn a_cap_whose_free_form_edge_has_two_spans_slides_to_its_prism() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{EdgeGeom, FaceId};
+    use scx_make::{Motion, Selection, sweep_selected};
+    use scx_num::budget::{Budget, Stop};
+    use std::sync::Arc;
+    let doc = Document::default();
+    let b = prism(&bulged(), [0.0, 5.0]);
+    let top = b
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => c.points().iter().all(|q| (q[2] - 5.0).abs() < 1e-12),
+            _ => false,
+        })
+        .unwrap();
+    let EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        interval,
+    } = top.shape()
+    else {
+        panic!()
+    };
+    let mid = 0.5 * (interval.min() + interval.max());
+    let split = c.insert_knot(mid, c.degree()).unwrap();
+    assert_eq!(split.knot_vector().breakpoints().count(), 3, "two spans");
+    let mut draft = b.clone().into_draft();
+    let ends = top.ends();
+    *draft.edge_mut(top.id()).unwrap() = EdgeGeom::new(
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(split)),
+            interval: *interval,
+        },
+        ends,
+    );
+    let (b, _) = draft.finish(&doc).unwrap();
+    let cap: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(pl) if (pl.frame().origin().z - 5.0).abs() < 1e-12)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(cap.len(), 1);
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let sel = Selection {
+        faces: &cap,
+        ..Selection::default()
+    };
+    let done = sweep_selected(
+        &b,
+        &sel,
+        &Motion::Translate(Vec3::new(0.0, 0.0, 3.0)),
+        &mut cx,
+    )
+    .unwrap();
+    // the read span by span is the pin's retry (RD3): the result records it and warns of it
+    let retried = scx_brep::op::WarningKind::Sampled {
+        owed: scx_num::cert::Owed::PinRetry,
+    };
+    assert!(
+        done.report.warnings.iter().any(|w| w.kind == retried),
+        "{:?}",
+        done.report.warnings
+    );
+    let out = done.body;
+    let v = scx_mass::volume(
+        &out,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    near(v, (100.0 + BULGE) * 8.0, 1e-8);
+}
+
+/// The pin's `read_pieces` reads a rational quadratic span that is no circle by `free_form`, as
+/// its conic (area-sweep-surf2 slice 1): the quarter of the ellipse `x^2 / 9 + y^2 = 1` closed by
+/// the axes, extruded 5, with its top cap's elliptic edge held as the rational quadratic it is
+/// (control points (3, 0), (3, 1), (0, 1), middle weight `1 / sqrt 2`, the same curve), is read
+/// as that ellipse arc, so the top face slid up 3 is the prism on the same region. Volume: the
+/// quarter ellipse's area `3 pi / 4` times 5 + 3.
+#[test]
+fn a_cap_whose_edge_is_a_rational_ellipse_arc_slides_to_its_prism() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{EdgeGeom, FaceId};
+    use scx_make::{Motion, Selection, sweep_selected};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Sense;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::f64::consts::{FRAC_1_SQRT_2, PI};
+    use std::sync::Arc;
+    let doc = Document::default();
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(3.0, 0.0)),
+        Segment::ellipse(
+            p(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(3.0, 0.0),
+            1.0 / 3.0,
+            [p(3.0, 0.0), p(0.0, 1.0)],
+            Sense::Forward,
+        ),
+        Segment::line(p(0.0, 1.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(outer, vec![], doc.resolution()).unwrap();
+    let b = prism(&region, [0.0, 5.0]);
+    let top = b
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                !matches!(curve, Curve::Line(_))
+                    && (curve.point(interval.min()).z - 5.0).abs() < 1e-12
+                    && (curve.point(interval.max()).z - 5.0).abs() < 1e-12
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap();
+    let EdgeShape::Curve { curve, interval } = top.shape() else {
+        panic!()
+    };
+    let start = curve.point(interval.min());
+    let mut pts = vec![[3.0, 0.0, 5.0], [3.0, 1.0, 5.0], [0.0, 1.0, 5.0]];
+    if start.distance(Point3::new(3.0, 0.0, 5.0)) > 1e-9 {
+        pts.reverse();
+    }
+    let rational = NurbsCurve::new(
+        KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+        pts,
+        Some(vec![1.0, FRAC_1_SQRT_2, 1.0]),
+    )
+    .unwrap();
+    let domain = rational.domain();
+    let mut draft = b.clone().into_draft();
+    let ends = top.ends();
+    *draft.edge_mut(top.id()).unwrap() = EdgeGeom::new(
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(rational)),
+            interval: domain,
+        },
+        ends,
+    );
+    let (b, _) = draft.finish(&doc).unwrap();
+    let cap: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(pl) if (pl.frame().origin().z - 5.0).abs() < 1e-12)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(cap.len(), 1);
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let sel = Selection {
+        faces: &cap,
+        ..Selection::default()
+    };
+    let out = sweep_selected(
+        &b,
+        &sel,
+        &Motion::Translate(Vec3::new(0.0, 0.0, 3.0)),
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let v = scx_mass::volume(
+        &out,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    near(v, 3.0 * PI / 4.0 * 8.0, 1e-8);
+}

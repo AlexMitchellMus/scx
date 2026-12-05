@@ -73,7 +73,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
+use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
@@ -1037,6 +1037,10 @@ fn blend_asked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
+    // before anything reads it (row `PF1211`)
+    let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
+    let body = straight.as_ref().unwrap_or(body);
     crate::law_split::zero_ends(body, asks)?;
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
@@ -1373,6 +1377,7 @@ fn full_round_in_turns(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
     let Some((radius, shorts)) = full_round_shorts(body, asks, opts, cx)? else {
         return Ok(None);
     };
@@ -1460,9 +1465,16 @@ fn full_round_in_turns(
         .done
         .changes
         .then(done.done.changes, &done.done.body, |o| o);
-    let report = reported(&done.done.body, work);
+    // the pin's full round in turns, tried after the blend's refusal (RD10, PF1205)
+    let mut body = done.done.body;
+    for m in &made {
+        cx.scratch
+            .owe(Owed::PinRetry, Some(scx_brep::Entity::Face(m.face)));
+    }
+    let _ = record_owed(&mut body, cx.scratch, mark);
+    let report = reported(&body, work);
     Ok(Some(Blended {
-        done: Done::new(done.done.body, changes, report),
+        done: Done::new(body, changes, report),
         made,
         fills,
     }))
@@ -3507,13 +3519,16 @@ fn once(
     }
     // two rounds whose rails run out on one planar end face from either side (row PF978):
     // the body less each region where the crease trim's test takes them, decided here once;
-    // otherwise the routed path, its answer as before
-    if two.is_none()
-        && built
-        && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
-    {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
-        return Ok(made);
+    // otherwise the routed path, its answer as before (where the crease refused them, row
+    // PF1219's retry: `crease::Met::Refused`)
+    if two.is_none() && built {
+        match crate::crease::meet(body, plan, asks, budget, cx)? {
+            crate::crease::Met::Made(made) => {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                return Ok(*made);
+            }
+            crate::crease::Met::Apart | crate::crease::Met::Refused => {}
+        }
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
@@ -3702,7 +3717,7 @@ fn once_routed(
                     // rows BL14g, PF1005)
                     // a join of unequal radii no fill takes names the smaller as the size
                     // that builds (row PF1137, the pin's `join::unequal_blends`)
-                    let via = match unequal_join_fit(plan, asks, c, *why) {
+                    let via = match unequal_join_fit(body, plan, asks, c, *why) {
                         Some((edge, fits)) => InsertError::too_large(edge, fits),
                         None => InsertError::ViaSetback {
                             vertex: *vertex,
@@ -4016,14 +4031,21 @@ struct SetbackCorner {
     ends: Vec<At>,
 }
 
-/// A join of two rounds of unequal radii (row `PF1137`, the pin's `join::unequal_blends`,
-/// solidcore-blend `fillet_corner/topology/join.rs`): each round is on its own radius, so no
-/// section ends both at the join. Where the setback fill does not take it, the round of the
-/// larger radius is too large and the smaller is the size that builds: the join is then a
-/// plain one. The larger edge and the smaller radius; `None` for any other corner, other
-/// sizes (a chamfer, a chord, a law) or radii the plan did not part (`why` not
-/// [`SetbackWhy::UnequalSizes`]).
+/// A join of two blends of unequal sizes (row `PF1137`, the pin's `join::unequal_blends`,
+/// solidcore-blend `fillet_corner/topology/join.rs`): each blend is on its own offsets, so no
+/// section ends both at the join. Where the setback fill does not take it, the blend of the
+/// larger size is too large and the smaller is the size that builds: the join is then a
+/// plain one. The larger edge and the smaller size; `None` for any other corner, other sizes
+/// (a law, a chord width, unequal distances or a distance and angle) or sizes the plan did
+/// not part (`why` not [`SetbackWhy::UnequalSizes`]).
+///
+/// The pin compares, side by side, the two blends' offsets from each face. A circular round's
+/// offset from either face is its radius, so the comparison is the radii's. Equal chamfers
+/// (the pin's constant-distance blends) compare their distances, and only at a tangent cliff
+/// join (row `FC12-2`, the pin's `cliff_join`, [`crate::cliff::tangent`]); elsewhere the
+/// pin's comparison leaves them alone.
 fn unequal_join_fit(
+    body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     c: &crate::plan::Corner,
@@ -4035,19 +4057,27 @@ fn unequal_join_fit(
     let [a, b] = c.blended() else {
         return None;
     };
-    let radius = |e: EdgeId| match corner::ask_of(plan, asks, e)? {
+    let size = |e: EdgeId| match corner::ask_of(plan, asks, e)? {
         BlendAsk {
             size: crate::Size::Radius(r),
             section: scx_surface::blend::Section::Circle,
             ..
-        } => Some(r.mm()),
+        } => Some((r.mm(), false)),
+        BlendAsk {
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(d)),
+            section: scx_surface::blend::Section::Chord,
+            ..
+        } => Some((d.mm(), true)),
         _ => None,
     };
-    let (ra, rb) = (radius(*a)?, radius(*b)?);
-    if ra > rb {
-        Some((*a, rb))
-    } else if rb > ra {
-        Some((*b, ra))
+    let ((sa, chord_a), (sb, chord_b)) = (size(*a)?, size(*b)?);
+    if chord_a != chord_b || (chord_a && !crate::cliff::tangent(body, plan, c)) {
+        return None;
+    }
+    if sa > sb {
+        Some((*a, sb))
+    } else if sb > sa {
+        Some((*b, sa))
     } else {
         None
     }

@@ -167,7 +167,8 @@ pub(crate) fn cut(
 /// # Errors
 ///
 /// [`SizeError::LawNotPositive`], naming the law's edge: at a vertex shared with a round of
-/// some width, on a closed chain (its ends are one vertex), and under a [`Section::Smooth`]
+/// some width other than a turn (row `PF712`, whose mitre [`crate::law_turn`] takes), on a
+/// closed chain (its ends are one vertex), and under a [`Section::Smooth`]
 /// (its control points are read over the wedge of its size, which is not one at no width).
 /// [`TraceError::Blend`] for a curved rolling-ball law of another section, and [`InsertError::ViaSetback`] for
 /// two rounds whose rails cross at once from the vertex (the rest is [`apart_at_zeros`]'s).
@@ -219,7 +220,9 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
                 .iter()
                 .any(|&e| ends(e).is_some_and(|x| x.contains(&v)) && !zeros.contains(&(j, e, v)))
         });
-        if beside {
+        // a turn (row PF712): the vertex's third edge stays sharp, and the corner's route
+        // (`law_turn`) mitres the zero round with the other, or refuses it typed
+        if beside && !turn_at(body, asks, v) {
             return Err(not_positive(i, edge));
         }
     }
@@ -366,6 +369,28 @@ fn cross_at(body: &Brep, v: VertexId, [f, g]: [(&BlendAsk, EdgeId); 2]) -> Optio
     let (a, b) = (leaving(body, f.1, v)?, leaving(body, g.1, v)?);
     let between = fmath::atan2(a.cross(b).length(), a.dot(b));
     Some(leaves_at(body, f.0, v)? + leaves_at(body, g.0, v)? > between)
+}
+
+/// Whether `v` is a turn of the plan's ([`crate::CornerKind::Turn`]) that the law turn's
+/// mitre builds with a round run to zero ([`crate::law_turn`]): a vertex of three edges, two
+/// of them asked in separate asks, both analytic rounds
+/// ([`crate::law_turn::analytic_round`]), and the third sharp. A net beside it reaches the
+/// sharp edge apart from the zero end, which no mitre of nets builds, so it stays refused
+/// here, as cheaply as before.
+fn turn_at(body: &Brep, asks: &[BlendAsk], v: VertexId) -> bool {
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    let edges: Vec<EdgeId> = vertex.edges().map(scx_brep::Edge::id).collect();
+    let asked: Vec<usize> = edges
+        .iter()
+        .filter_map(|e| asks.iter().position(|a| a.edges.contains(e)))
+        .collect();
+    edges.len() == 3
+        && matches!(asked.as_slice(), [i, j] if i != j)
+        && asked
+            .iter()
+            .all(|&i| asks.get(i).is_some_and(crate::law_turn::analytic_round))
 }
 
 /// The corner of two rounds of laws at `v`, which is not built.

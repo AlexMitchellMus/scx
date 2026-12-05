@@ -806,6 +806,77 @@ fn pyramid_side_moved(b: &Brep, nets: bool) {
     }
 }
 
+/// The pin's `curved_corner_split` (#24317, row PF1102 part 3): the same pyramid side moved
+/// out by 1, given as a degree-1 NURBS patch on the moved plane, which the split reads as a
+/// curved face: the corners come from the edges' sections on the ridge planes (`y = 0` and
+/// `z = 10`, both still planes), and the body is the plane split's, its volume
+/// `25 a - 500 / 3` with `a = 20 + sqrt 5`, its top corners `(0, 0, 10)` and
+/// `(sqrt 5 / 2, 0, 10)`.
+#[test]
+fn a_pyramid_side_moved_out_as_a_nurbs_plane_splits_the_apex_as_the_plane_does() {
+    let b = pyramid(false);
+    let n = Vec3::new(2.0, 0.0, 1.0) * (1.0 / 5.0_f64.sqrt());
+    let side = b
+        .faces()
+        .find(|f| {
+            f.uses().all(|u| {
+                (u.start().point() - Point3::new(5.0, 0.0, 0.0))
+                    .dot(n)
+                    .abs()
+                    <= 1e-12
+            })
+        })
+        .unwrap()
+        .id();
+    // The moved plane `2x + z = 10 + sqrt 5`, spanned by `y` and `(1, 0, -2) / sqrt 5`,
+    // over 40 mm each way about its point on the x axis.
+    let o = Point3::new(5.0, 0.0, 0.0) + n;
+    let (e1, e2) = (
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, -2.0) * (1.0 / 5.0_f64.sqrt()),
+    );
+    let at = |s: f64, t: f64| {
+        let q = o + e1 * s + e2 * t;
+        [q.x, q.y, q.z]
+    };
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        // u along `e2`, v along `y`: the normal `e2 x y` is the side's outward `n`.
+        vec![
+            at(-40.0, -40.0),
+            at(40.0, -40.0),
+            at(-40.0, 40.0),
+            at(40.0, 40.0),
+        ],
+    )
+    .unwrap();
+    let flat = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+    let done = replace(&b, &[(side, flat)]).unwrap();
+    let out = &done.body;
+    assert_eq!(
+        (
+            out.faces().count(),
+            out.edges().count(),
+            out.vertices().count()
+        ),
+        (5, 9, 6)
+    );
+    assert_eq!(class(out), Class::Solid);
+    let a = 20.0 + 5.0_f64.sqrt();
+    close(vol(out), 25.0 * a - 500.0 / 3.0);
+    for p in [
+        Point3::new(0.0, 0.0, 10.0),
+        Point3::new(5.0_f64.sqrt() / 2.0, 0.0, 10.0),
+    ] {
+        assert!(
+            out.vertices().any(|v| v.point().distance(p) <= 1e-9),
+            "no corner at {p:?}"
+        );
+    }
+}
+
 /// The pin's gen0044 (`local_operation`'s
 /// `a_pyramid_side_given_the_plane_through_its_edges_stays_sound`): a net pyramid's side
 /// given the plane through its old edges moves nothing; its neighbours, nets with their

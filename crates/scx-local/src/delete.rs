@@ -101,7 +101,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_ssi::analytic::Contact;
-use scx_surface::{Plane, Surface};
+use scx_surface::{Plane, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
@@ -418,6 +418,7 @@ pub(crate) fn delete_by(
         calls: 0,
         carry: None,
         given: BTreeMap::new(),
+        images: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),
@@ -4419,7 +4420,15 @@ fn band_try(
     let meet =
         |work: &mut Work<'_, '_>, i: usize, s: &Surface| -> Result<Option<Point3>, LocalError> {
             let j = nth(runs, i)?.junction;
-            work.hit(&nth(&spokes, i)?.1, s, point(j)?, &corners)
+            match work.hit(&nth(&spokes, i)?.1, s, point(j)?, &corners) {
+                // A meet the intersector does not decide (a spoke lying along a continued
+                // neighbour's crease, tangent to it): unsupported, as `Work` reads an undecided
+                // hit at a vertex; not a defect, and never a lost meet.
+                Err(LocalError::Defect(LocalDefect::Surface(
+                    SurfaceError::NurbsIntersection | SurfaceError::Undecided { .. },
+                ))) => Err(ReplaceUnsupported::Undecided { vertex: j }.into()),
+                r => r,
+            }
         };
     let mut merges = BTreeMap::new();
     let mut places = BTreeMap::new();

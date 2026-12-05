@@ -601,8 +601,12 @@ struct Ready {
 /// edge the other end trims, which the insert does not build ([`InsertError::PastFace`]).
 /// Where every chain is the crease trim's (straight circular rounds and chords of line edges
 /// between planes) and every two regions are proved apart or meet back to back on that face,
-/// the body less each region, as [`crease`]. `None`, and nothing charged past the plan's
-/// corners, where the test fails: the insert then answers as before.
+/// the body less each region, as [`crease`] ([`Met::Made`]). [`Met::Apart`], and nothing
+/// charged past the plan's corners, where no two such ends meet: the insert then answers as
+/// before. [`Met::Refused`] where they meet but the crease's checks refuse them: the insert
+/// falls back to its routed path (row `PF1219`, a retry scx added: the crease's refusal is
+/// dropped for the routed path's answer; kept, docs/research/88 blend-exec9 slice 2), and the
+/// result is to owe `Owed::ScxRetry` once the shared sink records it.
 ///
 /// # Errors
 ///
@@ -615,18 +619,29 @@ pub(crate) fn meet(
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Creased>, InsertError> {
+) -> Result<Met, InsertError> {
     let Some(overflow) = met_ends(body, plan) else {
-        return Ok(None);
+        return Ok(Met::Apart);
     };
     match prepare(body, plan, asks, overflow, Entry::Meet, budget, cx) {
-        Ok(ready) => take(body, plan, ready, budget, cx).map(Some),
+        Ok(ready) => take(body, plan, ready, budget, cx).map(|made| Met::Made(Box::new(made))),
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         // retry: PF1219: any refusal of the crease's checks (`prepare`) falls back to the
-        // insert's routed path for the met ends, which answers as it did before this route;
-        // the crease's own refusal is dropped (kept, docs/research/88 blend-exec9 slice 2)
-        Err(_) => Ok(None),
+        // insert's routed path for the met ends (`Met::Refused`); the crease's own refusal is
+        // dropped (kept, docs/research/88 blend-exec9 slice 2)
+        Err(_) => Ok(Met::Refused),
     }
+}
+
+/// What [`meet`] answers.
+pub(crate) enum Met {
+    /// The body less each met end's region.
+    Made(Box<Creased>),
+    /// No two run-out ends of different chains meet on one planar end face.
+    Apart,
+    /// They meet, but the crease's checks refuse them: the insert's routed path answers
+    /// instead (row `PF1219`).
+    Refused,
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face

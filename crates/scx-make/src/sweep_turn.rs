@@ -144,7 +144,7 @@ pub(crate) fn sweep_turn(
         let cut = section(body, &Surface::Plane(Plane::new(at)), cx)?;
         let mut regions = Vec::new();
         for face in cut.body.faces() {
-            regions.push(face_region(face, &at, res)?);
+            regions.push(face_region(face, &at, res, cx.scratch)?);
         }
         if regions.is_empty() {
             return Err(SweepSolidError::Defect {
@@ -187,9 +187,7 @@ pub(crate) fn sweep_turn(
 
 /// The frame at `origin` whose z is `k`, with its x as near `hint` as the axes allow.
 fn axis_frame(origin: Point3, k: Vec3, hint: Vec3) -> Option<Frame> {
-    Frame::new(origin, k, hint)
-        .or_else(|| Frame::new(origin, k, Vec3::Y))
-        .or_else(|| Frame::new(origin, k, Vec3::Z))
+    Frame::toward_first(origin, k, &[hint, Vec3::Y, Vec3::Z])
 }
 
 /// The regions `regions` sweep turning by `angle` (below a whole turn) about the origin.
