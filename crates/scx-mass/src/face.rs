@@ -35,8 +35,9 @@
 //!   height under the trims is integrated once along `u`, not at every sample above it.
 
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, OnChart};
 use scx_num::frame::Sense;
+use scx_num::jet::CurveJet;
 use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -674,7 +675,7 @@ pub(crate) const EVAL_ROUNDINGS: u32 = 10;
 /// numerator and weight derivatives are bounded alike, and the quotient adds the point's
 /// rounding times the weight's derivative: each over the least weight. The largest over
 /// the spans `[a, b]` meets.
-fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
+fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> f64 {
     let p = curve.degree();
     let knots = curve.knots();
     let points = curve.points();
@@ -709,7 +710,7 @@ fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
         let reach = 2.0 * p as f64 / gap;
         let size = near
             .iter()
-            .fold(0.0_f64, |m, q| m.max(q[0].abs()).max(q[1].abs()));
+            .fold(0.0_f64, |m, q| q.iter().fold(m, |m, x| m.max(x.abs())));
         let bound = match weights.and_then(|w| w.get(s - p..=s)) {
             None => reach * size,
             Some(w) => {
@@ -717,7 +718,7 @@ fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
                     .iter()
                     .fold((f64::INFINITY, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
                 let weighted = near.iter().zip(w).fold(0.0_f64, |m, (q, x)| {
-                    m.max((q[0] * x).abs()).max((q[1] * x).abs())
+                    q.iter().fold(m, |m, c| m.max((c * x).abs()))
                 });
                 reach * (weighted + size * largest) * (1.0 + largest / least) / least
             }
@@ -725,6 +726,60 @@ fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
         most = most.max(bound);
     }
     gamma(rounds) * most
+}
+
+/// The rounding of an exact pcurve's `u` derivative ([`OnChart`]: a 3-D curve through an
+/// analytic surface's chart inverse) over one window of the trim, where its 3-D curve is a
+/// NURBS curve (88 `PF1140`).
+///
+/// The chart is exact, but the 3-D curve's derivative carries its polygon's rounding
+/// ([`derivative_rounding`]): a fitted edge curve whose knots are close together has
+/// derivatives far below its terms, and their rounding, taken through the chart, makes the
+/// pcurve's `u` derivative noisy far above its own size (a trimmed torus face's edges at
+/// 1e-12, the trim's derivative noisy at 1e-11 of itself). At a point the chart's first
+/// derivative is linear in the 3-D curve's, so a derivative off by up to `r` on each axis
+/// moves `u'` by up to `r` times the sum of `|u'|` the chart gives each axis's unit vector:
+/// the inverse Jacobian's `u` row, read at the sample. A NURBS pcurve's own polygon
+/// rounding is [`derivative_rounding`] alone; any other 3-D curve's derivative is a closed
+/// form's, and none is added.
+struct ChartNoise<'c> {
+    curve: &'c OnChart,
+    /// [`derivative_rounding`] of the 3-D curve over the window, at its own parameter.
+    rounding: f64,
+}
+
+impl<'c> ChartNoise<'c> {
+    /// `None` where the 3-D curve is not a NURBS curve or its bound is not finite.
+    fn of(curve: &'c OnChart, a: f64, b: f64) -> Option<Self> {
+        let Curve::Nurbs(c) = curve.curve() else {
+            return None;
+        };
+        let shift = curve.shift();
+        let (ca, cb) = (shift.unapply(a), shift.unapply(b));
+        let rounding = derivative_rounding(c, ca.min(cb), ca.max(cb));
+        (rounding.is_finite() && rounding > 0.0).then_some(Self { curve, rounding })
+    }
+
+    /// The bound of `u'`'s rounding at the pcurve's `t`; `0` where the chart's map is not
+    /// finite there (on a turn's axis), which adds nothing.
+    fn at(&self, t: f64) -> f64 {
+        let mut point = None;
+        let mut reach = 0.0;
+        for e in [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ] {
+            let j = self.curve.jet_through::<f64, 1>(t, Approach::Above, |at| {
+                let p = *point.get_or_insert_with(|| self.curve.curve().point(at));
+                CurveJet { point: p, d: [e] }
+            });
+            let [d] = j.d;
+            reach += d.x.abs();
+        }
+        let r = reach * self.rounding;
+        if r.is_finite() { r } else { 0.0 }
+    }
 }
 
 /// A bound of the rounding of a net's first derivative along `axis`, on every axis, over
@@ -1403,6 +1458,13 @@ fn attempt(
                 } => derivative_rounding(c, a, b),
                 _ => 0.0,
             };
+            let chart = match p.path {
+                Path::Curve {
+                    curve: Curve2::OnChart(c),
+                    ..
+                } => ChartNoise::of(c, a, b),
+                _ => None,
+            };
             let (from, to) = (p.point(a), p.point(b));
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
@@ -1458,6 +1520,12 @@ fn attempt(
                     }
                     // A NURBS pcurve's derivative also carries its polygon's rounding, which
                     // may be far above its own size: a rounding, as the step control reads it.
+                    // So does an exact pcurve's, its 3-D curve's polygon rounding carried
+                    // through the chart (88 `PF1140`).
+                    let noise = match &chart {
+                        Some(c) if out.rounds => noise + c.at(t),
+                        _ => noise,
+                    };
                     for (r, gv) in out.rounding.iter_mut().zip(&g) {
                         *r = gv.abs() * noise;
                     }
@@ -1706,6 +1774,71 @@ mod tests {
         assert!(worst <= bound + placed, "{worst} against {bound}");
         assert!(worst > gamma(PCURVE_ROUNDINGS) * d[0], "{worst}");
         assert!(bound > 1000.0 * gamma(PCURVE_ROUNDINGS) * d[0], "{bound}");
+    }
+
+    /// An exact pcurve on a torus over a short cubic edge curve beside the tube (88 `PF1140`):
+    /// the 3-D derivative is a difference of polygon points of the tube's size, rounding far
+    /// above its own size, and the chart carries that into the pcurve's `u'`. The bound
+    /// covers what the evaluation misses by, where the pcurve's own size (all a non-NURBS
+    /// pcurve had before) does not.
+    #[test]
+    fn an_exact_pcurve_carries_its_curves_polygon_rounding() {
+        use scx_curve::{Chart, ChartKind};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        let frame = Frame::from_axes(
+            Point3::new(10.0, -1.0, 7.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let chart = Chart::new(
+            frame,
+            Sense::Forward,
+            ChartKind::Torus {
+                major: Length::from_mm(7.0),
+            },
+        )
+        .unwrap();
+        let (a, d) = ([16.3, 2.1, 7.6], [-3e-4, 7e-4, 1e-4]);
+        let points: Vec<[f64; 3]> = (0..4)
+            .map(|i| {
+                let s = f64::from(i) / 3.0;
+                [a[0] + d[0] * s, a[1] + d[1] * s, a[2] + d[2] * s]
+            })
+            .collect();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let q = OnChart::new(curve, chart, over, [Point2::new(0.0, 0.0); 2]).unwrap();
+        let reference =
+            OnChart::new(q.curve().clone(), chart, over, [q.point(0.0), q.point(1.0)]).unwrap();
+        let noise = ChartNoise::of(&reference, 0.0, 1.0).unwrap();
+        let exact = Vec3::new(d[0], d[1], d[2]);
+        let mut worst = 0.0_f64;
+        let mut size = 0.0_f64;
+        for i in 1..1000 {
+            let t = f64::from(i) / 1000.0;
+            let [got] = reference.jet::<1>(t, Approach::Above).d;
+            let [want] = reference
+                .jet_through::<f64, 1>(t, Approach::Above, |at| CurveJet {
+                    point: reference.curve().point(at),
+                    d: [exact],
+                })
+                .d;
+            let off = (got.x - want.x).abs();
+            assert!(
+                off <= noise.at(t) + 4.0 * f64::EPSILON * want.x.abs(),
+                "{t}: {off}"
+            );
+            worst = worst.max(off);
+            size = size.max(want.x.abs());
+        }
+        assert!(
+            worst > gamma(PCURVE_ROUNDINGS) * size,
+            "{worst} against {size}"
+        );
     }
 
     /// A line read at or past either end of a net is evaluated on the end span, and the
