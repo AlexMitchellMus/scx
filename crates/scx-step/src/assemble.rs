@@ -22,12 +22,15 @@
 //!    and each vertex against each edge end, is enclosed: within the zone it is `None`;
 //!    beyond, the entity records the certified upper bound, and where that is past the
 //!    source's stated uncertainty (or the zone when it states none) a [`Raise`] is recorded.
-//!    A gap the budget leaves straddling is [`BuildError::Undecided`]: never a guess.
+//!    A gap the budget leaves straddling is [`BuildError::Undecided`]: never a guess. A gap
+//!    past the pin's largest tolerance (1 mm) is built and recorded, not refused: the body
+//!    carries it as the entity's accuracy, and the import check names an entity that
+//!    accuracy swallows.
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
-//!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]); one whose
-//!    edge is off the face past the zone waits ([`Waits::PcurveFit`], 74 §67). A face
+//!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]), an edge off
+//!    the face past the zone too; a fit that fails waits ([`Waits::PcurveFit`]). A face
 //!    with an outer bound, or on a plane, whose loops prove to bound the region from inside
 //!    is turned ([`Note::TurnedFace`]). Where no bound is marked outer, the loop that alone
 //!    bounds a region is put first.
@@ -46,8 +49,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
-    FaceSide, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked,
-    UseProof, VertexId, VertexRecord, Written,
+    FaceSide, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    Tracked, UseProof, VertexId, VertexRecord, Written,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
@@ -253,6 +256,9 @@ pub struct Assembler<'a> {
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
     proofs: Vec<UseProof>,
+    /// The first edge past its patch ([`BuildError::PastPatch`]): the body's refusal once
+    /// its records finish.
+    held: Option<BuildError>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -303,6 +309,7 @@ impl<'a> Assembler<'a> {
             local: Vec::new(),
             near: BTreeMap::new(),
             proofs: Vec::new(),
+            held: None,
         }
     }
 
@@ -548,6 +555,9 @@ impl<'a> Assembler<'a> {
         )?;
         self.orient(&shells)?;
         let body = self.finish_draft(&shells, &mut budget, cx.stop)?;
+        if let Some(e) = self.held.take() {
+            return Err(e);
+        }
         let parts = Assembled {
             recognized: self.recognized,
             raised: self.raised,
@@ -677,7 +687,7 @@ impl<'a> Assembler<'a> {
         let mut off: BTreeMap<usize, Vec<extend::Off>> = BTreeMap::new();
         for ((entity, id, curve, interval, _), per) in edges.iter().zip(&found) {
             for &(fi, g) in per {
-                if g.is_some()
+                if let Some(g) = g
                     && matches!(
                         self.faces.get(fi).map(|f| &f.surface),
                         Some(Surface::Nurbs(_))
@@ -685,12 +695,19 @@ impl<'a> Assembler<'a> {
                 {
                     off.entry(fi)
                         .or_default()
-                        .push((*entity, *id, curve.clone(), *interval));
+                        .push((*entity, *id, curve.clone(), *interval, g));
                 }
             }
         }
         for (fi, list) in off {
-            if let Some(s) = self.continued_patch(fi, &list, budget, stop)? {
+            let continued = match self.continued_patch(fi, &list, budget, stop) {
+                Err(e @ BuildError::PastPatch { .. }) => {
+                    self.held.get_or_insert(e);
+                    None
+                }
+                r => r?,
+            };
+            if let Some(s) = continued {
                 if let Some(f) = self.faces.get_mut(fi) {
                     f.surface = s;
                 }
@@ -835,7 +852,6 @@ impl<'a> Assembler<'a> {
         doc: Document,
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
         face: &mut FaceIn,
-        entity: &BTreeMap<EdgeId, u64>,
         near: &[OnSurface],
         fit: &mut Fit<'_>,
     ) -> Result<Written> {
@@ -858,7 +874,7 @@ impl<'a> Assembler<'a> {
                 face.loops.iter().map(|l| reversed(l)).collect()
             };
             let written = if fitting {
-                let given = Self::givens(draft, doc, &face.surface, &about, entity, fit)?;
+                let given = Self::givens(draft, doc, &face.surface, &about, fit);
                 draft.fitted_loops_proved(
                     &face.surface,
                     &about,
@@ -915,6 +931,14 @@ impl<'a> Assembler<'a> {
                             entity: face.entity,
                             waits: Waits::PcurveFit,
                         },
+                        // A fit that fails waits for the fitter, as the pin's fit refusal
+                        // does; a stop stays the caller's.
+                        PcurveWriteError::Fit { cause, .. } if cause != FitCause::Stopped => {
+                            BuildError::Pending {
+                                entity: face.entity,
+                                waits: Waits::PcurveFit,
+                            }
+                        }
                         cause => BuildError::Pcurve {
                             face: face.entity,
                             cause,
@@ -928,22 +952,15 @@ impl<'a> Assembler<'a> {
     /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
     /// face, the uv line a use's curve lies along where one is certified within the zone
     /// (an iso line of a loft's or a skin's net, whose edge shares the surface's parameter);
-    /// the rest are fitted.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Pending`] ([`Waits::PcurveFit`]) for a use left to the fitter whose edge
-    /// is off the face past the zone (its accuracy recorded by the gaps): the fitter's
-    /// certificate aims at the zone plus that accuracy, which no fit of an off-surface edge
-    /// has been seen to reach (74 §67), so it is not run.
+    /// the rest are fitted, an edge off the face past the zone too, as the pin fits it (its
+    /// gap, past what the pin takes, was refused by the gaps).
     fn givens(
         draft: &Draft,
         doc: Document,
         surface: &Surface,
         about: &[Vec<(EdgeId, Sense)>],
-        entity: &BTreeMap<EdgeId, u64>,
         fit: &mut Fit<'_>,
-    ) -> Result<Vec<Given>> {
+    ) -> Vec<Given> {
         let res = doc.resolution();
         let zone = res.zone().mm();
         let mut out: Vec<Given> = Vec::new();
@@ -974,20 +991,13 @@ impl<'a> Assembler<'a> {
                     interval: *interval,
                     bound: None,
                 });
-                continue;
-            }
-            if view.accuracy().is_some() {
-                return Err(BuildError::Pending {
-                    entity: entity.get(&e).copied().unwrap_or(0),
-                    waits: Waits::PcurveFit,
-                });
             }
         }
         if let Surface::Nurbs(n) = surface {
             let segments = pole_segments(draft, n, about, &out);
             out.extend(segments);
         }
-        Ok(out)
+        out
     }
 
     /// The first joint of loop `lp` (index of the use after it, and its vertex) at a pole of
@@ -1043,15 +1053,7 @@ impl<'a> Assembler<'a> {
                 mut records,
                 mut fitted,
                 mut proofs,
-            } = Self::records(
-                &mut self.draft,
-                *self.doc,
-                &ends,
-                f,
-                &entity,
-                near,
-                &mut fit,
-            )?;
+            } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
             if f.bounded
                 && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
                     == Some(false)
@@ -1061,15 +1063,7 @@ impl<'a> Assembler<'a> {
                     records,
                     fitted,
                     proofs,
-                } = Self::records(
-                    &mut self.draft,
-                    *self.doc,
-                    &ends,
-                    f,
-                    &entity,
-                    near,
-                    &mut fit,
-                )?;
+                } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
             }
             self.proofs.append(&mut proofs);

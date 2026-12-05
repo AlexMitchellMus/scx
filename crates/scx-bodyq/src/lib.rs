@@ -186,7 +186,8 @@ pub use measure::{
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use one_surface::{
-    NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, faces_on_one_surface,
+    NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, face_covers_grown,
+    faces_on_one_surface,
 };
 pub use outline_cuts::outline_cuts;
 pub use pick::{RayPicked, pick};
