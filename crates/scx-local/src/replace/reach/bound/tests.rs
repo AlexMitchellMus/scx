@@ -126,3 +126,17 @@ fn a_line_is_one_piece() {
     let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
     assert!(matches!(spans(&line, 0.0, 1.0).as_slice(), [(0.0, 1.0, 0)]));
 }
+
+/// A fillet corpus edge: a slanted straight edge on the plane it stays on is bounded at the
+/// rounding, not by halving.
+#[test]
+fn a_slanted_edge_on_its_plane_moves_nothing() {
+    let on = class(&Surface::Plane(Plane::new(frame(
+        Point3::new(75.0, 27.75, 20.0),
+        Vec3::new(-2.0, 0.0, 1.0),
+    ))));
+    let line =
+        Curve::Line(Line::new(Point3::new(70.0, 40.0, 10.0), Vec3::new(10.0, 10.0, 20.0)).unwrap());
+    let found = edge_maximum(&on, &line, 0.0, 1.0, 2e-5).unwrap();
+    assert!(found < 1e-12, "{found}");
+}

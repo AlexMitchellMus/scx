@@ -14,9 +14,10 @@
 //! the largest bound halved while that bound exceeds the largest middle value found by more
 //! than the tolerance. The answer is the largest bound left, which bounds every piece. The
 //! pin's control-point hull bound for a plane (`edge_maximum`, `edge_pieces`, `euclidean`)
-//! is the same branch and bound here on the curve's point enclosure
-//! ([`scx_curve::Curve::enclose_derivs_over`], the NURBS hull where it is one): a plane's
-//! distance is convex, so its largest over the box is at a corner.
+//! is the same branch and bound here on the curve's jets
+//! ([`scx_curve::Curve::enclose_derivs_over`]): the plane's signed height is linear in the
+//! point, so its second-order form is exact on a straight edge, as the hull of a line's two
+//! control points is.
 
 use scx_curve::Curve;
 use scx_num::certified::{gamma, unit_error};
@@ -150,25 +151,25 @@ enum Piece {
 }
 
 /// The farthest the surface of `c` lies from points of the piece `over` (the pin's
-/// `quadric_distance_piece` for a quadric, by its mean-value form about `mid`; a plane's on
-/// the corners of `over`'s point box).
+/// `quadric_distance_piece` for a quadric, `plane_distance` for a plane), each by its
+/// second-order form about `mid` ([`second_order`]).
 fn distance_piece(c: &Class, over: Vec3<Jet2>, mid: Vec3<Jet2>, dt: Ivl) -> Piece {
     match c {
         Class::Plane(t) => {
-            let [x, y, z] = [over.x.f, over.y.f, over.z.f];
-            let mut upper = 0.0_f64;
-            for i in 0..8 {
-                let pick = |v: Ivl, bit: usize| if i & bit == 0 { v.lo } else { v.hi };
-                let d = plane_distance(Vec3::new(pick(x, 1), pick(y, 2), pick(z, 4)), *t);
-                if !d.is_finite() {
-                    return Piece::Unknown;
-                }
-                upper = upper.max(d);
+            // the signed height `n.(p - o)` by its second-order form, then the rounding of
+            // the normal and the product as `plane_distance` counts it
+            let n = fixed(t.normal);
+            let (d, dm) = (over - fixed(t.point), mid - fixed(t.point));
+            let enclosed = second_order(d.dot(n), dm.dot(n), dt);
+            let far = (d.x.f * d.x.f + d.y.f * d.y.f + d.z.f * d.z.f).sqrt().hi;
+            let upper =
+                round_up(round_up(enclosed.mag() + height_rounding() * far) + f64::from_bits(1));
+            if !(enclosed.is_finite() && upper.is_finite()) {
+                return Piece::Unknown;
             }
-            let m = Vec3::new(mid.x.f.mid(), mid.y.f.mid(), mid.z.f.mid()) - t.point;
             Piece::Value {
                 upper,
-                lower: m.dot(t.normal).abs(),
+                lower: dm.dot(n).f.mig(),
             }
         }
         Class::Quadric(q, form) => {
