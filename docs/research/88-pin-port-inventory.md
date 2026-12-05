@@ -28110,3 +28110,31 @@ shape.
 - sampled: none new (the NURBS cases keep their existing Owed tags: CoincidentPatches,
   CoincidentRange).
 - solidcore bugs: none.
+
+## surface port slice 20 as built (12-05)
+
+Row `surface::extend::offset_extended` (with the offset arm of `extended_by_distance_at`):
+ported as `scx_surface::extend_offset_by_distance`.
+
+- **What it does.** An offset surface grown past a side by a distance is the offset of its base
+  grown past the same side by that distance. The base is continued by `extend_by_distance`,
+  over the base's uv: each direction is negated, and the side swapped, where the offset runs
+  against its base (`Offset::flip`). Then it is offset again by the same distance over the
+  grown box, fitted within the offset's own aim, reversed and placed as the original was.
+- **Bounds, as the pin's.** The bounds are the base's: the length across is measured on the base,
+  and `extension` and `source` are the base's construction bounds. The new net carries its own
+  certified bound and proof (`Offset::bound`, `Offset::proof`). The joints are the base's, in
+  the offset's uv.
+- **API.** It is a separate function, because the refit needs the caller's `Budget` and `Stop`,
+  which `extend_by_distance` does not take. A surface that is not an offset is
+  `SurfaceError::NotExtendable`. `extend` (to a parameter box) still refuses an offset, as
+  before.
+- **Left on `extended_by_distance_at`:** the procedural blend arm (`blend_extended`, blend
+  area); an analytic kind through its B-spline form (scx grows an analytic face by its closed
+  form); and measuring the length at `at`'s side rather than `dom`'s.
+- **Tests** (`tests/extend.rs`): `an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended`.
+  The offset of the parabola sheet is grown past either end and again with `u` reversed. The
+  grown part is checked against the closed-form offset of the continued parabola, the new end
+  against the base's arc length, and the joint is checked; a non-offset is refused.
+- sampled: none (the refit is certified; an unproven fit is reported by `Offset::proof`).
+- solidcore bugs: none.
