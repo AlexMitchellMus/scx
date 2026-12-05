@@ -36591,3 +36591,20 @@ The cylinder holds the plane's side edge, the line x = 10, y = 0. The truth is t
 - `finish_nx1_end` stays partial, with its note extended.
 
 **Tests.** tests/curved_end_face.rs, three tests, 18 bodies. No pin test exists for this; none was removed.
+
+## fillet-corner port slice FC10-2 as built (12-05): two end faces, neither holding
+
+**The pin.** `finish_nx1_end`, where both side edges are cliffs between two end faces and neither end face holds the other side edge, picks one: the end face the side edge leaves into (`edge_leaves_in_face`), then the squarest (`squarest_end_face`), and closes the round on it (`rail_ends_on_end_face`).
+
+**The constructed case.** FC10-1's two-end-face body with the low block's front leaning back 1 in 4 (`tests/curved_end_face.rs`, `End::Leaning`). The front side edge then runs down the plane `x = 10`, off the cylinder, and the top side edge lies on the cylinder, off the plane. The truth is the cut by both end faces: at each angle round the round's axis, the section from the leaning front to the arc, run in `x` to the plane in front of `y = 0` and to the cylinder behind. The inner integral is closed and the outer one is Simpson with 200000 steps.
+
+**Pin vs truth.** At `r` = 0.5, 1 and 2, bulging out and in, the pin builds bodies its own `check(All)` calls invalid, and each takes off 3.2e-4 less than the truth. Logged as `leaning-two-end-face-round-invalid` in docs/12.
+
+**scx.** It already cuts by both end faces here and builds all six to the truth within 1e-10 of the body (worst 4e-11, at `r = 2`). The cut by the cylinder is fitted, as at FC10-1's plain end. No code change: the pin's pick is not ported, because the truth wants the cut.
+
+**Ledger.**
+- `squarest_end_face` and `rail_ends_on_end_face` become `replaced`: plane end faces as before (`end_plane`, PF922), curved ones by the cut.
+- `edge_leaves_in_face` stays partial, because its pole and degenerate-edge arms are not ported.
+- The `finish_nx1_end` note is extended.
+
+**Tests.** One added: `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`, 6 bodies. None removed.

@@ -1493,6 +1493,16 @@ Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 1
 
 **An edge turned about an axis whose meridian image crosses itself is swept into a surface that passes through itself.** The meridian image is the curve's (distance from the axis, height along it). Before revolving a curve, the pin's `RotationalSweepGeometry::edge_sweep_higher` only checks (`check_curve_sweep`) that the curve does not cross the axis inside its interval. If two points of the curve share a distance and a height, they sweep the same circle, so the swept face meets itself along that circle. If the image only turns back (its distance and height turning together), the face folds there. The pin builds `create_rot_srf`'s surface either way. scx turns such an edge only when its image is certified one-to-one and regular (`scx_make::sweep_selected`, `meridian::one_to_one`). Otherwise it refuses with `TurnedEdge`. Needed: a run of the pin on such an edge, with the result's self-intersection or validity check. Evidence: research 88, "brepmake5 port slice 1", by reading. Current pin.
 
+### `leaning-two-end-face-round-invalid`
+
+**A round that ends on two end faces, a plane and a cylinder, where neither holds the other's side edge, fails the pin's own check and takes off too little.** The body is `tests/curved_end_face.rs`'s leaning one: a low block whose front leans back from `y = -1` to `y = 0` over its height 4, against a tall part whose wall is a cylinder of radius `sqrt 18` (bulging out or in) with the plane `x = 10` in front of it. The front top edge is rounded 0.5, 1 and 2.
+- The pin builds all six bodies, but `check(CheckLevel::All)` calls each invalid, and each takes off 3.2e-4 less than the truth (0.29697 against 0.29665 at `r = 0.5`, `c = 7`).
+- The truth is the cut by both end faces: the round's sections, from `x = 0` to the plane in front of `y = 0` and to the cylinder behind, a closed inner integral and Simpson outside.
+- The pin's `finish_nx1_end` picks one end face where neither holds the other side edge (`edge_leaves_in_face`, then `squarest_end_face`) and closes the round on it.
+- scx cuts by both end faces and builds every body to the truth within 1e-10 of the body (`crates/scx-blend/tests/curved_end_face.rs`, `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`).
+
+Evidence: a run of the pin on that body, research 88, "fillet-corner port slice FC10-2 as built". Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
