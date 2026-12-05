@@ -37308,6 +37308,38 @@ Branch `area-offset-gaps13-2`. Ruled 12-05 (coordinator): fix at the source, in 
 - **Ledger.** No pin function: the pin keeps the faces apart, so there is no pin code to map; this is scx's own
   merge.
 - sampled: none. retries: none (a loop rewrite chosen from the topology, no refusal caught). solidcore bugs: none.
+- slow-downs: none (case-cost 980 cases 4543.5 -> 4543.6 Ginstr, no case over 1.2x, no status change).
+
+## offset-gaps port slice 16 as built (2026-12-05): the bridge decided first, and a concave round bridged (PF771, part 3)
+
+Branch `area-offset-gaps13-3` (offset-gaps13), on slice 15.
+
+- **Case.** The L of the block 20 x 10 x 5 and the upright 5 x 10 x 15, its inside edge at x = 5, z = 5 rounded
+  r 3, shelled inward open at the base's top z = 5. The round (about x = 8, z = 8) touches the open plane from in
+  front, and its offset comes back through the plane. The pin (an external probe crate on the pin's ops API)
+  builds it at 731.845130 (t 1) and 1211.123890 (t 2), [18, 46, 30] both: the wall ends flat at the round's edge
+  x = 8 and the cavity steps square up from the round's offset to the opening. The closed form (the cavity's
+  section across y, under the upright's top's offset, the round's offset and the opening) matches both to 1e-12.
+  scx refused it, `Unsupported(Blend { why: Distance })`.
+- **Route (ruled 12-05).** The shell decides the bridge before building anything, as the pin does: where
+  `bridged` finds a flat open face with a kept neighbour that crests at its plane, `shell` goes to
+  `shell_bridged`, and its steps' refusals are the shell's, typed: `ShellWhy::Opening { face }` where the ceiling
+  to bridge from is not there (not one plane face at the wall's depth facing away, or its sheet not keeping its
+  loops), `OffsetError::Ceiling` (the ceiling's `offset_sheets` refusal, a context frame), and each step's own.
+  Before, the bridge ran only after `hollow` refused (Unsupported or a topology change) and swallowed its own
+  steps' refusals so the first refusal stood: the fallback chain PF1221 lists as G4, which this removes.
+- **Crest rule.** `crests` takes a cylinder, sphere or torus touching the open plane from either side: behind it
+  (a convex round under the open face, as before) or in front of it (a concave round beside it). Rounds through
+  the plane and other surfaces stay unbridged.
+- **Tests.** `a_concave_round_beside_a_flat_open_face_ends_the_wall_flat` (t 1 and 2 against the closed form,
+  which is the pin's result). Every `shell_open_smooth` case still builds, the convex bridged ones by the new
+  route; scx-offset 483/483. None removed.
+- **Cost.** Per test, instructions, base (slice 15) to head: the convex bridged cases 0.20 -> 0.20 G (block),
+  0.40 -> 0.37 G (capsule open at dome and bottom: `hollow`'s refusal is no longer built first), the rest
+  unchanged; the concave case is new (0.12 G, refused before).
+- **Ledger.** No pin function moved (the pin's `reach::opening` rows already map to `shell_bridged`).
+- sampled: none. retries: none added; one removed (PF1221 G4). solidcore bugs: none.
+- slow-downs: none (the shell_open_smooth tests per test above; case-cost 980 cases 4543.9 -> 4543.6 Ginstr, no case over 1.2x, no status change, so no corpus case changes route).
 ## fillet-corner port slice FC12-2 as built (12-05): unequal chamfers at a tangent cliff join
 
 **Pin.** `join::unequal_blends` (fillet_corner/topology/join.rs) compares the two blends' offsets at a Join, face by face, for two constant-radius rounds. At a cliff join (`BlendCorner::is_cliff_join`, the `CliffJoin` event that `tangent_cliff_join` makes) it also compares two constant-distance chamfers (with no station setback) by their distances. Where they differ, the join answers `RefusedUnequalOffsets`, with the smaller size as the fit. Its unit test is `cliff_join_requires_equal_chord_lengths`.
@@ -37562,3 +37594,62 @@ sampled: none. solidcore bugs: none. retries: none (diff checked for retry shape
 For scale, the same two ring-torus splits through the quadric route (`a_box_by_a_ring_torus`) take 742M, so the NURBS image costs about 91 times as much. The cost is in the boolean's NURBS-on-plane and NURBS-on-NURBS face pairs, not in split code. The pin's op was not measured: the pin has no NURBS-tube or NURBS-torus split case, and its recorder would need a new pin test. None of the case-cost corpora (fillets, blend_replay, booleans) reach `iso_tool` (their only split route is `split_faces` by a sheet, through `trim`), so case-cost was not run.
 
 Sampled: none. Retries: none (the diff adds no fallback; the tool's kind decides the face's surface up front). Slow-downs: the newly built NURBS closed tools are expensive, as measured above (torus 67.7G, a tube across a face 204G); pin not measured. Solidcore bugs: none.
+## blend-setback8 slice 1 as built (12-05): a march gap that is not an accuracy refuses; fill_hole_with's rest not-needed
+- `Accuracy::new(Length::from_mm(gap)).unwrap_or(Accuracy::ZERO)` claimed an exact record where a march's gap is not an accuracy (NaN, infinite or negative). It now refuses: `CornerError::Shape` in `corner.rs` `side_turn` and in `turn.rs` `net_side_turn`, `marched_mitre`, `march_on` and `exact_side_turn`'s two records; `GeomError::Tolerance` (its doc widened) in `geom.rs`'s marched rib. No built input reaches the refusal: a march's gap is finite and non-negative on every case run, so results are unchanged.
+- `solidcore::blend::blend_setback::fill_hole_with` -> `scx_blend::fill::setback_fill` (whole for every pin caller). The open part, a fill of lower order at its faces than at its rounds (`FillOrders { faces < rounds }`), is not needed: every production caller passes equal orders (`fill_hole_counted` with `rounds = faces = order`, from `procedural_blend/corner.rs` and `blend_setback/scale.rs`; `fill_hole_probe` and `graph.rs` with G1). Only `fill_hole_to` in the pin's own tests (`blend_setback.rs`, `blend_setback/saddle.rs`, `tests/fork_870c970_blend_setback.rs`) asks for it. Ledger: partial -> ported, the note saying so.
+- Tests: none added. The refusal cannot be reached from a built input, and the paths it sits on are covered by `torus_corner`, `turn` and the side-turn tests already on main. None removed.
+- sampled: none new. retries: none (the diff removes a swallowed non-accuracy). slow-downs: none (one comparison per record); case-cost not run: no result changes.
+- solidcore bugs: none.
+## boolean-finish4 port slice 2 as built (12-05): PF1187, a thin plane face far from its frame's origin
+
+**Case.** The #23690 boss over the block's outer edge by `over` = 1e-3 (pin_fix_pf44.rs) unions and shells, but `scx_mass` volume refused `Defect(StepControl)` on the shell. The face is the cavity's plane face under the overhang, 1e-3 wide and 0.123 long. Its frame origin is about 400 away, because scx-offset `terms::side_solid` makes it from a large half-space block with far corners.
+
+**Cause.** `reachable_on` read the coordinates' rounding (8 eps x the far distance) over the face's largest extent, 0.123, which gave 4.3e-12. A plane's `uv` are distances from the frame's origin along its two axes, so the inner integral's ends cancel down to the face's width across the narrower axis, and the noise is about 120 times that. Every attempt was held below the noise and failed step control.
+
+**Route.** On a plane, `reachable_on` reads the rounding over the box's extent across the narrower of the frame's two axes (no wider than before). Other surfaces are unchanged.
+
+**Results.** Every overhang builds, and the volume matches the closed form plus `2t * lens(r - t, over)` to 6e-12: the side's inset plane, extended up to `25 + t`, trims that lens from the cavity.
+- wall 0.5: 1e-4 gives 4808.421238784168, 1e-3 gives 4808.421318370744, 1e-2 gives 4808.423833277287.
+- wall 1: 9365.302654463616, 9365.302791093096, 9365.307107404313.
+
+**Tests.**
+- New: scx-mass `a_thin_plane_face_far_from_its_frames_origin_reads_its_rounding_over_its_width` (unit test).
+- New: scx-offset `a_boss_overhanging_the_outer_edge_past_the_resolution_shells` (1e-4, 1e-3 and 1e-2, against the lens-corrected closed form).
+- Changed: `boss_overhang_fails`'s closed form gains the lens term.
+- Removed: none.
+
+sampled: none. solidcore bugs: none. retries: none added. The integrator's existing StepControl fallbacks in `scx_mass::face::integrate` (the bounded first attempt, then held at the noise, then `InnerError::Noise`) are not declared `Owed::PinRetry` on main. This slice does not touch them, but a thin plane face whose frame's origin is far off now reads a larger noise. If that noise is over `accuracy/10`, the face goes through that path (first attempt capped at FIRST_WORK). Reported to main. slow-downs: case-cost a5bd55f7 vs a58a8c93, 980 cases, total 4544.1 -> 4544.2 Ginstr (1.000), no case over 1.2x. The pf44 shells are not in the corpora: they refused before, so there is no before cost.
+## RA2 slice 1 as built (12-05): the shared retry sink
+
+- `scx_brep::op::Scratch::owe(Owed, Option<Entity>)` notes a retry where its branch runs. An
+  operation takes `owed_mark()` at its start and calls `op::settle(&mut body, cx.scratch, mark)`
+  at its finish. A note on an edge or vertex of the result records `Basis::Sampled { owed }`
+  (accuracy kept); a face note records on the first of its edges that owes nothing; an entity
+  that already owes a proof keeps it (one owed proof per entity, as the boolean's imprint); a
+  note naming no entity, or a gone one, is the whole body's and records on its first edge that
+  owes nothing (as imprint's `record_pair`), so results with no report (`Swept`) carry it too.
+  Only a body with no edge gets a `WarningKind::Sampled` warning on the outside region. Marks
+  keep an operation inside another to its own notes; `end_pass` drops the notes of operations
+  that refused. `op::owing` is now the one helper for joining a Sampled basis to a record (the
+  boolean's imprint uses it).
+- Ledger: a kind bound to a name and nothing else (`let _retry = Owed::PinRetry;`) is now a lint
+  fault: it reaches no result. Sites count as before (`cx.scratch.owe(Owed::X, ..)`, a
+  `Basis::Sampled`, a returned flag); the ledger test names the `owe` form.
+- Sites on the sink:
+  - `scx_blend::carry_on::carry_on`: the pin's run-out tried after the blend's refusal (pin
+    `solidcore_ops::blend::blend` calling `blend_running_out` on NoRoom / TooLarge / Status /
+    BlendFailed, its error swallowed). Each made face owes `Owed::PinRetry` (RD47, PF1234).
+  - RD3 `scx_planar::edge_segments`: returns `EdgeRead { segments, retried }`; scx-make's
+    `face_region` notes it (no entity: the input face is not the result's), and `sweep_solid`
+    and `sweep_selected` settle it.
+  - RD4 `scx_surface::extend::mirror::blend_by_distance`: `ByDistance::retried` is set when a
+    refused ask made `solve` back off; scx-local `extend_sheet` notes it on the grown face and
+    settles it into its report (the report was empty before).
+- faceface `runs_along` (RD1) stays on the imprint's own per-piece record: it names draft edge
+  pieces, which the sink cannot, so routing it through the sink would lose precision.
+- Tests: scx-brep `sampled::a_retry_noted_in_the_scratch_is_settled_on_the_result`; scx-blend
+  `carry_on::a_run_out_records_the_pin_retry_that_built_it`; scx-planar edge_segment
+  (span-by-span read reports `retried`); xtask ledger (bare binding is an error, `owe` is a site).
+- retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
+  slow-downs: none on paths that took no retry. A retry path copies the result's edge table
+  once if it is shared, and a whole-body note collects the edge ids once.

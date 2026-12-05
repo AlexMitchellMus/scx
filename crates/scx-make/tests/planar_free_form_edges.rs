@@ -282,14 +282,23 @@ fn a_cap_whose_free_form_edge_has_two_spans_slides_to_its_prism() {
         faces: &cap,
         ..Selection::default()
     };
-    let out = sweep_selected(
+    let done = sweep_selected(
         &b,
         &sel,
         &Motion::Translate(Vec3::new(0.0, 0.0, 3.0)),
         &mut cx,
     )
-    .unwrap()
-    .body;
+    .unwrap();
+    // the read span by span is the pin's retry (RD3): the result records it and warns of it
+    let retried = scx_brep::op::WarningKind::Sampled {
+        owed: scx_num::cert::Owed::PinRetry,
+    };
+    assert!(
+        done.report.warnings.iter().any(|w| w.kind == retried),
+        "{:?}",
+        done.report.warnings
+    );
+    let out = done.body;
     let v = scx_mass::volume(
         &out,
         scx_mass::RelAccuracy::new(1e-10).unwrap(),

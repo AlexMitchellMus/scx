@@ -356,8 +356,25 @@ pub(crate) fn reachable(min: Point3, max: Point3, size: f64) -> f64 {
 /// box's corners' distance from it. A flat face of a huge cylinder is small and near the
 /// world's origin, but its points are a radius from the cylinder's own, and carry that
 /// radius's rounding; so the answer does not depend on where the body sits.
+///
+/// On a plane the face's `uv` are its points' distances from the frame's origin along the
+/// frame's two axes, so a pcurve's coordinates round at that distance, and an inner
+/// integral's ends at a `v` (or `u`) between two of them cancel down to the face's width
+/// across that axis, not its largest extent. Over a thin face whose plane's origin lies far
+/// off, the coordinates' rounding is read over that width: the box's extent across the
+/// narrower of the two axes (PF1187: a shell's cavity face 1e-3 wide, its plane's origin
+/// 400 away, made by a far half-space block).
 fn reachable_on(surface: &Surface, pcurve_far: f64, min: Point3, max: Point3, size: f64) -> f64 {
     let plain = reachable(min, max, size);
+    let size = match surface {
+        Surface::Plane(p) => {
+            let d = max - min;
+            let across = |a: Vec3| a.x.abs() * d.x + a.y.abs() * d.y + a.z.abs() * d.z;
+            let (x, y) = (p.frame().x().as_vec(), p.frame().y().as_vec());
+            size.min(across(x).min(across(y)))
+        }
+        _ => size,
+    };
     let mut far = pcurve_far;
     let Terms::Frame { origin, .. } = Terms::of(surface) else {
         return plain.max(far_noise(far, size));
@@ -1779,6 +1796,43 @@ mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+
+    /// PF1187: a plane face 1e-3 wide and 0.12 long whose frame's origin lies 400 away. Its
+    /// pcurves' coordinates round at 400 and an inner integral's ends cancel down to its
+    /// width, so the reachable accuracy is read over the 1e-3, not over the 0.12: eight
+    /// roundings of 400 over 1e-3, above the 1e-13 a piece is held to, so the integration
+    /// takes the rounding's floor rather than failing to meet the 1e-13.
+    #[test]
+    fn a_thin_plane_face_far_from_its_frames_origin_reads_its_rounding_over_its_width() {
+        use scx_num::frame::Frame;
+        let frame = Frame::new(
+            Point3::new(-264.0, -294.0, 25.5),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(scx_surface::Plane::new(frame));
+        let (min, max) = (
+            Point3::new(29.5, -0.06, 25.5),
+            Point3::new(29.501, 0.06, 25.5),
+        );
+        // The largest coordinate from the origin: y, from -294 out to 0.06.
+        let far = 294.06;
+        let got = reachable_on(&plane, 0.0, min, max, 0.12);
+        let want = COORD_ROUNDINGS * f64::EPSILON * far / 1e-3;
+        assert!(
+            (got - want).abs() <= 1e-3 * want,
+            "{got:e} against {want:e}"
+        );
+        assert!(got > 1e-13);
+        // Square to the frame's axes the face is as wide as it is long: its extent stands.
+        let square = (
+            Point3::new(29.5, -0.06, 25.5),
+            Point3::new(29.62, 0.06, 25.5),
+        );
+        let wide = reachable_on(&plane, 0.0, square.0, square.1, 0.12);
+        assert!(wide <= 1e-3 / 0.12 * got * (1.0 + 1e-9), "{wide:e}");
+    }
 
     /// A cubic Bezier pcurve `A + D t` far from the origin and short: its derivative is the
     /// difference of points of the polygon's size, and its rounding is that size's, far above

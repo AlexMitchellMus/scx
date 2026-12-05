@@ -111,9 +111,9 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Owing, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, UseGeom, VertexId, VertexRecord,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
@@ -302,6 +302,7 @@ pub fn extend_sheet(
             return Err(ExtendRefusal::NotBoundary(e).into());
         }
     }
+    let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let mut x = Grow::new(sheet, res, &mut budget, cx.stop, d, None);
     x.corners = x.corners()?;
@@ -313,9 +314,21 @@ pub fn extend_sheet(
         x.plan(picked)?
     };
     let calls = x.work.calls;
-    let (made, changes) = build(sheet, &plan, cx)?;
+    let owed = core::mem::take(&mut x.owed);
+    let (mut made, changes) = build(sheet, &plan, cx)?;
     check_loops(&made, &plan.faces)?;
-    Ok(Done::new(made, changes, Report::empty(calls)))
+    for o in owed {
+        cx.scratch.owe(o.owed, o.at);
+    }
+    // a retry taken (a face grown by a shorter ask, RD4) is recorded and warned of
+    let report = match record_owed(&mut made, cx.scratch, mark) {
+        Some(mut warnings) => {
+            warnings.extend(sampled_warnings(&made));
+            Report::new(warnings, Vec::new(), Vec::new(), calls)
+        }
+        None => Report::empty(calls),
+    };
+    Ok(Done::new(made, changes, report))
 }
 
 /// `sheet`'s boundary edge `edge` moved onto `mating` (the pin's `MateLaminaEdgeToSurface`,
@@ -375,6 +388,9 @@ struct Grow<'a, 'b> {
     /// The surface a mate moves the edges onto ([`mate_sheet_edge`]); `None` for an
     /// extension.
     mating: Option<Surface>,
+    /// The retries taken (a surface grown by a shorter ask, RD4), each with the face it grew:
+    /// noted on the operation when it finishes (`Scratch::owe`).
+    owed: Vec<Owing>,
 }
 
 /// An edge's middle and the directions across it there ([`Grow::outward`]).
@@ -450,6 +466,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             lines: BTreeMap::new(),
             through: BTreeMap::new(),
             mating,
+            owed: Vec::new(),
         }
     }
 }
@@ -1765,6 +1782,12 @@ impl Grow<'_, '_> {
             }
             other => LocalError::from(other),
         })?;
+        if let Some(owed) = by.retried {
+            self.owed.push(Owing {
+                owed,
+                at: Some(Entity::Face(face)),
+            });
+        }
         let Surface::Nurbs(grown) = &by.extended.surface else {
             return Err(ExtendUnsupported::Surface(face).into());
         };
