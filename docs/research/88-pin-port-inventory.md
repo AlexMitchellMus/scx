@@ -24864,6 +24864,28 @@ at the radial order of an edge with more than two fins (`Defect(Build)`). It is 
 
 **Sampled.** No new site. **Solidcore bugs:** none.
 
+## boolean port slice 18 as built (12-05): a partly coincident extrusion/plane answer is regions and sections (PF1071)
+
+Surface slice 18 (PT64c) answers a plane along an extrusion's sweep as `Intersection::Mixed`
+when one stretch of the generator lies in the plane and another crosses it (the pin's
+`plane_patch`). Stage 4 used to drop such an answer. It now reads both parts of it, for the
+one face pair:
+
+- `faceface::Found::closed`: the overlaps are coincident regions (`SharedRegion::Polygon`),
+  as for `Coincident`; the curves and points are sections and touches, as for `Pieces`. The
+  closed flag and the tangent branch points are shared helpers (`closed_curves`,
+  `tangent_points`).
+- `reading`: the overlaps go into the faces' own uv by `own_uv`, as for `Coincident`. An
+  answer with a NURBS curve goes to the general method, as for `Pieces`.
+
+Tests: `faceface::mixed_tests::a_partly_coincident_answer_is_a_region_and_a_section` (the
+surface port's ruled net against `z = 0`: one open section and polygon regions). Also
+`scx-make mixed_split::a_sheet_partly_on_the_face_it_cuts_splits_off_the_pocket`, ignored for
+PF1075: a block split by a ruled polyline sheet whose first stretch lies on the face `x = 0`
+(truth 775/7). The pair is read there, but the sheet's section with the bottom face runs along
+that face's rim over the coincident stretch, and the imprint stops at it. The same sheet moved
+off the face splits as its closed form.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
