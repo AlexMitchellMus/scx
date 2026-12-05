@@ -38437,3 +38437,13 @@ Branch `area-pf17-2`. The four 18823 `-bands-overlap-refused` rows: the pin refu
 retries: none. slow-downs: see the slice report (case-cost). sampled: none. solidcore bugs: none.
 
 Left in PF1076: polynomial NURBS footprints, law sizes (blocked on the Boolean's NURBS faces), widening bosses.
+
+## blend-session7 port slice 2 as built (12-05): PF1076 polynomial NURBS footprints
+
+**Gap.** A footprint on a plane with a polynomial NURBS edge (a spline pocket or boss) was read only where every edge could be a planar segment (lines, circles, ellipses and the Boolean's rational quadratic ellipse arcs); any other NURBS took the blend as it is and refused as `Consumed`. The pin's sections keep any footprint.
+
+**Route.** `footprint` now reads the reach of every NURBS of positive weights from its control polygon (as `reaches` does since slice 1) and returns the segments only where every use is a segment (`Option<Vec<Segment>>`). A cut needs no segments (it is kept by `R0 ∩ B`), so a cut with any such footprint is kept. A boss still needs its segments for its column. A polynomial footprint's segments exist (its Bezier spans, as `scx_local::loops::nurbs_spans` reads them), but the column built from them is refused by the Boolean: `R ∪ (B ∩ C)` fails with `SsiPair { kinds: [Nurbs, Nurbs], cause: Singular { kind: DegenerateForm } }` at a span joint (20, 2, 20.6), where a boss wall face and the adjacent column wall face meet tangentially along the joint (tried 12-05). So a polynomial boss is not read (no segments) and takes the blend as it is, refusing `Consumed` at main's cost; keeping it waits on the Boolean (reported to the coordinator). `mirror_y` now turns ellipse and cubic segments too (it passed them through unturned, which would have put a boss's elliptic column on the wrong side where the support's frame faces into the material; no test reached it).
+
+**Tests** (`tests/keep_features.rs`): `a_spline_hole_in_the_band_is_kept` (a hole on a smooth convex loop of four cubic Bezier spans about (20, 4), 6 deep from z 15, in the round r 8's band: one sound solid, volume = the rounded block less the hole's area x 5 less the depth the round takes over it, both by Green's theorem along the spans with the round's depth integrated in closed form; 23403.86930183088, faces 12); `a_spline_boss_in_the_band_takes_the_blend_as_it_is` (`Consumed`, as on main). Pin not probed on these (no spline-extrude in the probe); the hole is checked against its truth.
+
+retries: none. slow-downs: not measured by case-cost yet (see the slice report). sampled: none. solidcore bugs: none.
