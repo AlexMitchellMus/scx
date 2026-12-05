@@ -33446,3 +33446,29 @@ Sampled: none. Solidcore bugs: none.
 **Ledger.** `continued_surface` stays partial. Its note drops sphere and torus; the cone remains.
 - Cost: case-cost (980 cases) slice 4 against slice 5: 4848.2 / 4848.3 Ginstr, ratio 1.000, no case over threshold.
 - Sampled: none. Solidcore bugs: none.
+
+## brepmake port slice 5 as built (12-05): edge_sweep_higher's B-spline revolution, and the edge blends checked
+
+**Built** (`scx-make/src/sweep_selected.rs`, `revolved`). The pin's `edge_sweep_higher` turns an edge to `CreateSurfOfRevolution` of its B-spline. Here the edge turns to the exact procedural `Revolution`:
+- a line skew to the axis (a hyperboloid's patch), refused where the segment passes within the zone of the axis;
+- any other curve in a plane through the axis: the Revolution of its exact NURBS form over the edge's interval. Every control point must lie within the zone of the half-plane and farther than the zone from the axis (positive weights, so the curve lies in their hull). It is refused where an end or the middle lies past the axis, and otherwise not built (`TurnedEdge`: an end on the axis, or a hull reaching it).
+Lines and circular arcs in a plane through the axis keep their analytic surfaces. The face's loops take exact pcurves: the rims and skew lines by PF1135 (slice 4), the NURBS generator by its net row.
+
+**Also in scx-surface.** A NURBS curve on a procedural surface's net row now reads the surface's periods. A revolution's net is clamped over its turn, so the generator matched both the `u = 0` and `u = 1` rows. With no period that was "left to the fit", which refuses procedural faces. `iso_line`/`nurbs_iso` take the periods from the caller: the NURBS surface's own, or the procedural domain's. This also reaches the screw: the coil's common part with a leaning rod now takes its trimming curves' pcurves and goes on to shell placement, where scx-mass refuses the screw wall's volume sign (`ProceduralGap`) by name instead of the earlier `Pcurve` refusal (`screw_boolean::the_coil_unites_with_a_leaning_rod` updated).
+
+**Meridian arm (coordinator, for io4).** `scx_surface::pcurve::meridians`: a copy of the revolution's own generator turned to a fixed angle (the seam at the period's end among them). A NURBS copy is a `Line2` at fixed `u`, with `v` affine in `t`: its own parameter, or its interval run over the generator's range either way, as a STEP seam written over its own domain is. A circle or ellipse copy of a conic generator is an `AngleLine2` along `v` (the turn parameter of the generator's angle). Each is checked by the lifting check and by `v` staying in the generator's range, since past the range the closed form runs on, and a turned copy of an inside point would otherwise pass.
+
+**Departure.** A curve that no plane through the axis holds stays `TurnedEdge`. The pin revolves it. Here its meridian image `(h(t), rho(t))` would first have to be proved one-to-one, or the surface folds onto itself. That proof is left with ledger key `RotationalSweepGeometry::edge_sweep_higher` (partial). A spindle torus is left too.
+
+**Test fix.** The WIP's hyperboloid closed form used Pappus, which holds only for a generator in a plane through the axis. The truth is `pi/2 * 2 * int_5^10 sqrt(50 + 2 w^2) dw` (the area element `rho |D_perp|`). It agrees with a midpoint quadrature of `|S_u x S_v|` to 2e-8, and scx's face area matches it to 1e-13.
+
+**Edge blends checked against the pin** (item 3 of the queue):
+- `brep::p1::create_edge_edge_blend` -> replaced by `scx_make::sheet_blend::blend_edges` (blend flags 1-3) and `scx_make::ruled::ruled` (flag 0). It is the pin's curve-to-curve G1/G2/G3 surface blend between two face edges (`Surface::create_blend_surface`, already mapped to `section_blend`, PT68), not a rolling-ball blend. Each side leaves its face outward toward the other, which is the pin's binormal rule. The stations pair end to nearer end, which is the pin's flag-0 guess (flags 1 and 2 force the pairing, an app option). Not needed: the `BlendEndType` cusps, which no pin caller sets (`DerivSurfDefinition` defaults to `NoCusp`), and the ruled rails' knot dampening (SMLib conditioning; scx's ruled is exact).
+- `brep::p1::create_corner_blend` -> replaced by `scx_make::patch::coons` / `n_sided_tangent` (PT47) over ordered `PatchSide`s (`chain_side`). The pin's walk of an unordered chain grows the match tolerance up to a hundredfold, a tolerance raise that is not ported. Its one non-test pin caller, the offset's gap fill, is replaced in scx-offset.
+
+**Tests.**
+- scx-make `sweep_selected`: `an_edge_skew_to_the_axis_sweeps_a_hyperboloid_patch` (area against the corrected closed form, volume 1000); `an_ellipse_turned_about_a_line_in_its_plane_sweeps_its_revolution` (area by Pappus quadrature, volume kept); `what_is_not_swept_yet_is_named` (a half ellipse about an upright axis beside it is `TurnedEdge`).
+- scx-surface: `a_nurbs_generator_on_its_revolution_is_the_line_at_u_zero` (the generator and its quarter-turn copy).
+- The pin has no test of `edge_sweep_higher`'s B-spline branch (test-gaps line).
+
+sampled: none. solidcore bugs: none.
