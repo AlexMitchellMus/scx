@@ -24192,6 +24192,7 @@ arc names the disc's circle only, the plate's top kept x 0..6 names the top). No
 **Ledger.** The 41 rows noting solidcraft#23414 move not-ported -> replaced.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
+
 ## boolean port slice 10 as built (12-05): a plane section through NURBS faces, tested against truth
 
 **Mapping.** `solidcore::topology::brep::planar_section` (`create_planar_section_curves`,
@@ -24215,6 +24216,37 @@ circle at centre x 0.1 z, radius 5 - 0.2 z (within 8e-8 measured). None removed.
 **Ledger.** The ten `planar_section` rows move partial -> replaced.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
+## boolean port slice 11 as built (12-05): a pole goes to the fan only where the surface has no proved normal (PF1066)
+
+**Mapping.** `solidcore::topology::vertexuse::uv_sector_in` (its singularity test) and
+`surface::surface::p7::Surface::is_singularity` -> `scx_surface::Surface::pole_lines`,
+`scx_surface::Surface::normal_cone_over` and `scx_boolean::imprint::pole_normal`.
+
+**Pin route.** The pin treats every vertex on a surface singularity by uv sector, a sphere's
+pole included.
+
+**As built.** Slice 8 sent a face pole to the `Fan` unless the surface was a sphere, a kind
+match. Now a vertex at a pole takes the normal the surface proves over the pole line, if it
+has one: `pole_normal` finds the nearest of `pole_lines` (a sphere's two, a cone's apex, a
+torus's pole) and asks `normal_cone_over` for one certified cone of normals over the whole line.
+A sphere's pole line is one smooth point, so the cone has no width and its axis orders the
+half-edges as before; a cone's apex or a torus's pole has normals all round, so there is no
+cone and the vertex goes to the `Fan`. `normal_cone_over` is the single-piece bound
+`normal_angle_over` starts from, without its splitting: split up to `ANGLE_SPLITS`, a cone's
+apex cost about 511 units of work for a refusal the single piece already gives.
+
+**Result changes.** None in the count files; the sphere difftests (`t_slice7`, `t_slice`) and
+the slice 6 cone rim tests pass unchanged.
+
+**Tests.** Added: `scx-surface normal_angle::tests::a_pole_line_has_a_proved_normal_on_a_sphere_and_none_at_a_cones_apex`
+(both senses: a sphere's poles have a cone of no width along the outward normal; cones of three
+slopes have no pole line at the base and no cone at the apex; a plane has no pole lines). None
+removed.
+
+**Ledger.** No key moves.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
