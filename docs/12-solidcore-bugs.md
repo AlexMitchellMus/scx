@@ -1406,6 +1406,16 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 **The least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.** `solve_min_signed_angle` (`curve/curve/p9.rs`, `global_curve_solve` with `SignedAngleMinimize`) takes the least signed angle from a direction to the line from a point of one curve to a point of the other, seen along a view, over two kinds of candidate: the projected tangencies, and at each break of either curve the least directed angle to the other. Those are the stationary pairs and the edges of the pairs, so the least is among them only where the angle is smooth over all the pairs. Where the curves cross in view the line from one to the other near the crossing takes every direction, and where it passes `±π` the angle jumps; there the least is near `−π` and the pin gives a larger stationary value. Two segments crossing in view (the x axis from 0 to 4, and a segment over x = 1 from y = −1 to 1): past the crossing the line back to the other runs just under −x, so the least is within the tolerance of −π (closed form); scx finds it (`crates/scx-curve/tests/pair_least_truth.rs`, `a_crossing_in_view_turns_the_bearing_almost_half_round`), and the pin's candidates are only the break ends and the tangencies, none near −π. No caller passes `SignedAngleMinimize`. Needed: a run of the pin on that pair. Evidence: by reading, and research 88, "curve port slice 18 as built". Current pin.
 
+### `corner-round-past-w-fails`
+
+**The #15767 corner round fails (status 1001, "Corner Geometry Computation Failure") when its rail on the side ends between 1.5e-3 and 2e-2 past W.** This is the body of `tangent_rollover.rs` `arm_boss_foot_only`: the arm and the 20-tall boss, with the boss's foot rounded 5. The arm's inner corner is then rounded `r4 = 25 - sqrt 205 + d`, with the corpus's fixes, under `Contract::Proved` as in the pin's `a_corner_round_whose_rail_meets_the_top_next_to_w_builds_where_the_rounds_meet`.
+- The pin builds at `d` = 1e-4, 3e-4 and 1e-3 (its test checks 1e-3), and again at 5e-2, 0.1 and its own 0.12.
+- It fails at 1.5e-3, 2e-3, 3e-3, 1e-2 and 2e-2.
+- The closed forms are smooth across that window (the rails on the planes, the volume the input's plus `5 r4^2 (1 - pi/4)`).
+- scx builds every `d` from 1e-4 to 1e-2 to those closed forms (`crates/scx-blend/tests/arm_foot_corner.rs`, `a_corner_round_whose_rail_ends_just_past_w_builds`).
+
+Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 5 as built". Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
