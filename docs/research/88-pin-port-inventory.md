@@ -26316,6 +26316,60 @@ A feature given no reach now takes the pin's automatic distance (`extension_dist
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
 
+### blend-feet port slice 21 as built (12-05): a stalled march runs out at an End the plan rolls on to (#2406)
+
+Slice 20 builds the #2406 middle edge up to r 1.75. From about r 1.8 the march of that run
+stalls (`TraceError::Stalled` after `MAX_SPANS` spans) toward the top End. The rail on the
+R2 round has already left its face there, before the End's plane, as at the smaller sizes.
+But past the rollover the ball on the support it left turns back short of the edge's end, so
+the march toward the end never reaches it. The pin's trace goes on without the end's section,
+and its End is built from the rollover.
+
+The decision comes first, in the plan:
+
+- Before tracing, the plan lists the ends of its asked edges that it settles by the roll-on
+  to an End (row PF1002): an End at a smooth vertex, read as the corner reads it
+  (`at_smooth_end`). It gives the list to the trace with the rims (`Rims::to_ends`), as the
+  sides that roll over are given (row PF80). `onto_ends` reads the same list; it does not
+  read the corner again.
+- A march toward such an end that stalls after a rail has already left its face runs out
+  there (`Run::stall`). Every other march is refused `Stalled` as before. That covers the
+  ends not on the list, the plan's traces with neighbours (which have no roll-on to an End),
+  the public `trace`, `trace_across_seams` and `trace_past` (their rims list no ends), and
+  the sub-marches of the roll-on and past-end pieces.
+- The plan refuses the run `Stalled` where the roll-on it decided then does not build for
+  that end. The stall is never excused after the fact: it can only run out where the plan
+  said, before the march, that the end is the roll-on's.
+
+r 42/23 - 1e-3 builds to the pin's closed forms, checked by `check_top_end` at 1e-8: the
+rolled rail on the top face, the cap's edges, the end rib and the rollover seam. The wall
+rail runs out at t 3.91. The rail on the R2 round leaves at 2.938, where the roll-on piece
+starts.
+
+**Not yet: r 1.9 and r 1.99.** r 1.9 traces and plans. The insert refuses it `Unbounded`
+on the wall rail (edge 15, face 1): 3018 of the 46477 spans that the face keeps
+(t 2.53 to 2.62) stop at the bisection floor (`Undecided::Floor`), with sampled distances
+of at most 6e-14. That stretch is where the ball of r 1.9 inside the R2 round has an offset
+of 0.1, close to focal. It is a certification limit, not the stall: the kept part ends at the
+R2 rail's crossing, t 2.644, before the run-out at 3.11. The pin samples there.
+`Owed::FarNetSpan` (row MR1z) records floor spans only for a net far out. In-place floor
+spans would need their own Owed tag, which is a separate slice and needs a ruling.
+r 1.99 is refused earlier: the station at t 2.326 is `Undecided`.
+
+**Cost.** `case-cost` main 1877d527 against the branch: total 4613.8G against 4613.7G. Three
+refused-both fillet cases rose 2 to 6 percent (6 to 15 M instructions each). The plan now reads
+the corner at every End at a smooth vertex before the trace, where it used to read it only for
+a run left unsettled. No built case rose. The stall costs what the old refusal did: the
+march still takes `MAX_SPANS` spans to stall.
+
+**Tests.** `tests/end_rail_rollover.rs` adds the pin's r 42/23 - 1e-3 test. The pin's r 1.9
+test and its test of the size the refusal names are not ported (above;
+coord/test-gaps.md). No test removed.
+
+**Ledger.** No rows move (the pin's route is in blend_corner/end.rs, not this area's keys).
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).

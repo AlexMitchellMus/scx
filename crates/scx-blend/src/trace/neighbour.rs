@@ -187,6 +187,7 @@ pub(super) fn on_neighbour(
             entry: tracer.entry,
             vanish: tracer.vanish,
             zeros: tracer.zeros,
+            runs_out: [false; 2],
             // the swapped rail is on its face; the other keeps its continued support
             past: {
                 let mut past = tracer.past;
