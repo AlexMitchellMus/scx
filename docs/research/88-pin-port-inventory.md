@@ -28997,4 +28997,16 @@ Tests: 7 new in scx-planar tests/offset.rs, all closed forms: a chamfer vanishin
 
 Cost: the work added is the same few dot products in the cylinder's branch. The scx-offset suite on the base made 1469 `lens::empty` calls, 11.7 ms in all, at most 0.062 ms each, with 38 convex reads. With the change it made 1477 calls (the new test's 8), 12.2 ms, at most 0.050 ms each, with 42 convex reads (the new test's 4). A repeat of the base run gave 12.7 ms, so the difference is within run-to-run noise.
 
+## curve port slice 25 as built (12-05): a span in a plane but for rounding lies along it
+
+**Before.** `Curve::property_zeros` tested for a monotone piece (its slope's enclosure not holding 0) before testing whether it was within the tolerance. Take a straight degree-2 span in the plane `x = 55` that is off only by rounding: its height falls from 5.7e-14 to 0 along it. That span was read as monotone and answered `At(start)`, one crossing, where the answer is `Along` the whole span. It broke the surface area's extrusion-and-plane case (reported by the surface builder, who also proposed the fix).
+
+**Built.** In `Search::piece`, a monotone piece whose plain enclosure of `f` lies inside `[-tol, tol]` is a `Zero::Along`. A piece with a touch enclosure is not affected. The module docs' case order now puts within the tolerance before monotone. A monotone sub-piece wholly within the tolerance is a stretch within it, as case (c) already says for any other piece. The ruling is to keep that, not to restrict the check to whole break pieces.
+
+**Mapping.** No ledger change (a bug fix in the ported `property_zeros`).
+
+**Tests.** `scx-curve` `property_truth.rs`: `a_span_in_a_plane_but_for_rounding_lies_along_it` (the reported span: `[Along(2..3)]`, which was `[At(2.0)]`); `a_steep_crossing_at_a_coarse_tolerance_stays_a_point` (the risk case: a circle and a slanted line crossing a plane at tolerances 1e-3, 1e-6 and 1e-9 still cross at proved points). No tests removed.
+
+Cost: one interval comparison on each monotone piece.
+
 **Sampled.** None. **Solidcore bugs.** None.
