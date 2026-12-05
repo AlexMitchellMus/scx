@@ -26785,6 +26785,26 @@ No test removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-removal port slice 10 as built (2026-12-05): the corner and the fused pair measure their growth
+
+Slice 9 measured a collapse's growth against its neighbours' reach. The same measure (`grown_reach`: each face given a reach, the old edges it grows from, the parts it grows to, through `farthest`) now covers two more closures:
+- **Corner** (`corner`, the pin's `remove_round_junction` ball corner). Each run's face grows from its run to the two new edges at its ends, the sections of its surface with its neighbours' to the meet point. These are curved parts, so `farthest` halves them by their boxes.
+- **Fused pair** (`fuse_pair`, LO12). Each side face grows from its run to its new straight edge. The pair is one face once fused, so each of the two grows from either run to both new edges.
+
+Either way, a face whose growth is beyond its reach is `InsufficientReach`, before anything goes into the plan. The banded, mouth ring, round ends and cap rim closures still refuse a given reach (`DeleteUnsupported::Reach`).
+
+**Mapping.**
+- `extension_distance`: still ported. Its note names the corner and the fused pair.
+
+**Tests.** `scx-local` `delete_reach`:
+- `a_fused_pair_and_its_sides_grow_within_their_reach`: a 40 × 20 × 10 block with a V notch 6 deep, its walls deleted.
+  - Reach 6.5 on the front and 6/√2 + 0.5 on a cap builds the block (8000).
+  - Front reach 5.5 is `InsufficientReach`, needing 6 (the notch's middle).
+  - Cap reach 6/√2 − 0.5 needs 6/√2 (the V's apex to the front's line).
+- Corner: no unit test with a reach. The ball corner is built only in the difftest replay (`rounded_housing#ball_corner`), with no reach (test-gaps row).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## offset port slice 13 as built (2026-12-05): the winding route reads a turned face's loops round its outward normal
 
 **Scope.** This fixes a bug in scx's own winding route (research 80 `OF3b`, `planar.rs`); it is not a pin port. The route builds the raw offset's polygon of each face from its loops in use order. A loop runs round its surface's normal. A face whose material lies on the normal's side runs the other way round its outward normal. Every pocket face a Boolean subtract leaves is such a face, because its plane is the tool's. On such a face the polygon ran the wrong way round. Its rim edges then met the neighbouring face's edges running the same way, so the raw offset "did not close" and was refused `TopologyChanges`.
