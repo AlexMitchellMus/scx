@@ -4134,7 +4134,9 @@ impl Ctx<'_> {
                     })
                     .collect())
             }
-            Closed::Solved(Intersection::Empty | Intersection::Coincident(_)) => Err(general),
+            Closed::Solved(
+                Intersection::Empty | Intersection::Coincident(_) | Intersection::Mixed { .. },
+            ) => Err(general),
             _ => {
                 let within = self.res.approx();
                 let traced = scx_ssi::general::intersect(
