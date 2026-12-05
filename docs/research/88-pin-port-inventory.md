@@ -20039,6 +20039,36 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 8 as built (12-05): a run ends on the next link's join at the crossing (PF1029)
+
+Area builder blend-exec, branch `area-blend-exec-8`, on slice 7.
+
+**The ruling** (coordinator 12-05). A roll-on piece is redundant, and is not built, when the next link's join section is the crossing itself. Its march would start on the ball that already touches all three faces, within coincidence, on ground a link already covers. This is decided at plan time from the links' join sections. Nothing is built and then dropped, and nothing is retried.
+
+**How.**
+- `roll_on::joins_at_crossing` compares the run's two feet at the crossing with the next link's rail feet at its `Join` end (in either order), within the plan's tolerance.
+- When they coincide, `plan::roll_on` records the crossing in `Planned::joined` and plans no piece.
+- `Planned::seam_ends` reports that end as a `SeamEnd` with `joined` set. `geom` then ends the run at the crossing parameter as an ordinary `EndAt::Join`, so the run and the next link share one rib there.
+- The open joins then close as ordinary joins.
+
+**The open centre spine.** An open link whose own stations fold is traced along a spine of the ball's centres (`trace::open_centre_spine`, described under slice 7). It lands here with the splice.
+
+**PF1029.** `ladder_021_round_runs_on_into_the_earlier_round` (blend_replay, issue_2656) builds.
+- The third round's three links make three faces, with no roll-on piece.
+- The end arc's run ends on the rib the intersection link starts from.
+
+**Tests.** `ladder_fold::a_round_running_on_into_an_earlier_one_traces_past_its_fold` is replaced, on purpose, by `ladder_fold::a_round_running_on_into_an_earlier_one_builds_past_its_fold`:
+- The old test proved that the link plans past its fold, and pinned the insert's `Loop` refusal as the row's remainder.
+- The new test keeps the plan check. It then requires the third round to build:
+  - sound (`Class::Solid`, contacts refused);
+  - six plus two plus three faces;
+  - a removed volume between the upright's closed-form sliver over its 15 mm and that sliver plus twice it over the other two links' lengths;
+  - the same body bit for bit on a second run.
+
+**Rows.** blend_replay: `ladder_021_round_runs_on_into_the_earlier_round` goes from `unsupported plan_trace_trace_folds` to `built truth`. No other row in either corpus changes. `scx-blend`: 680 integration and 130 unit tests pass.
+
+**Sampled.** None added. **Solidcore bugs.** None.
+
 ## blend-exec port slice 7 as built (12-05): the kept-choice plumbing gone; PF1029's trace and what is left
 
 Area builder blend-exec, branch `area-blend-exec-7`.
