@@ -752,3 +752,42 @@ fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
     let (before, v) = (vol(&rim), chamfer(&rim, 1.5));
     assert!(before < v && v < 1665.83, "d 1.5: {before} < {v} < 1665.83");
 }
+
+/// `body` with its rim's round (the cylinder of radius 1) written as the NURBS image of its
+/// cylinder over its uv box: the same point set, a NURBS face beyond.
+fn rim_as_nurbs(body: &Brep) -> Brep {
+    use scx_surface::Surface;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 1.0).abs() < 1e-12))
+        .unwrap();
+    let (id, over) = (face.id(), face.uv_box().unwrap());
+    let image = face.surface().to_nurbs(&over).unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(image));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Row `PF1157`'s test gap, a NURBS face beyond: [`slanted_step`] with its rim round written
+/// as NURBS. The wall's foot rounded 2 rolls part way onto it as onto the cylinder
+/// ([`a_round_past_a_slanted_strip_rolls_onto_the_rim_part_way`]): sound, its volume the same
+/// independent truth [`partial_roll_truth`].
+#[test]
+fn a_round_past_a_slanted_strip_rolls_part_way_onto_a_nurbs_rim() {
+    for (w0, w1) in [(2.0, 4.0), (2.5, 3.5)] {
+        let rim = rim_as_nurbs(&slanted_step(w0, w1));
+        let got =
+            run(&rim, edge_at(&rim, 0.0, 0.0), 2.0).unwrap_or_else(|e| panic!("{w0}->{w1}: {e:?}"));
+        sound(&got.done.body);
+        let truth = partial_roll_truth(w0, w1, 2.0);
+        let v = vol(&got.done.body);
+        assert!(
+            (v - truth).abs() <= 1e-7 * truth,
+            "{w0}->{w1}: {v} vs truth {truth}"
+        );
+    }
+}

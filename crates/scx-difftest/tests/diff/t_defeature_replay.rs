@@ -2758,7 +2758,51 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
             ..Want::default()
         }
     };
-    Ok(judge(r.map(|(body, _)| body), &want))
+    match judge(r.map(|(body, _)| body), &want) {
+        Out::MatchPin(note) if truth.is_none() && kept == 0 => Ok(Out::MatchPin(format!(
+            "{note}+features_{}",
+            feature_volumes(&b, &fs, &pin["feature_volumes"])
+        ))),
+        out => Ok(out),
+    }
+}
+
+/// The pin's feature bodies (`into_feature_breps`, recorded as `feature_volumes`) against
+/// scx's, as a note on a case whose base matches: each feature taken off in turn by
+/// [`scx_local::separate`], its body the material the closure filled and the material it stood
+/// out with. `match` when every recorded volume matches within [`REL`] (a feature the pin
+/// recorded no volume for is not compared); otherwise the first feature that does not:
+/// `unsupported_<i>_<cause>` where scx does not make its body (the Booleans `separate` runs),
+/// `differ_<i>_<rel>` or `volume_<i>_<why>` where it does.
+fn feature_volumes(b: &Brep, fs: &[Feature], pin: &serde_json::Value) -> String {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut body = b.clone();
+    for (i, f) in fs.iter().enumerate() {
+        let sep = match scx_local::separate(&body, f, &mut cx) {
+            Ok(s) => s,
+            Err(e) => return format!("unsupported_{i}_{}", err_name(&e)),
+        };
+        if let Some(want) = pin.get(i).and_then(serde_json::Value::as_f64) {
+            let mut got = 0.0;
+            for part in [&sep.filled, &sep.stood] {
+                if part.faces().len() == 0 {
+                    continue;
+                }
+                match volume(part) {
+                    Ok(v) => got += v.abs(),
+                    Err(e) => return format!("volume_{i}_{e}").replace(' ', "_"),
+                }
+            }
+            let rel = (got - want).abs() / want.abs().max(1.0);
+            if rel > REL {
+                return format!("differ_{i}_{rel:.0e}");
+            }
+        }
+        body = sep.base.body;
+    }
+    "match".to_owned()
 }
 
 fn all_cases() -> Vec<Case> {

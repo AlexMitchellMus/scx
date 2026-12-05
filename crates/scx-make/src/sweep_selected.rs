@@ -7,7 +7,10 @@
 //!
 //! - **A face** sweeps a solid. Under a slide it is the oblique prism of the face (the
 //!   [`sweep_solid`](crate::sweep_solid) planar route's prism); under a turn it is the
-//!   revolve of the face's region about the axis, which must lie in the face's plane.
+//!   revolve of the face's region about the axis where the axis lies in the face's plane,
+//!   and otherwise the solid between the face and its turned copy walled by its edges'
+//!   surfaces of revolution, where the turn crosses the plane one way over the whole face
+//!   and is short of a whole turn (its walls proved apart by construction, `turn_piece`).
 //! - **An edge** sweeps a face between the edge and its moved copy, bounded by the edge
 //!   itself, the paths of its ends and the moved copy. Under a slide it is a plane for a line
 //!   and a cylinder for a circle slid along its axis; under a turn, for a line or a circular
@@ -36,14 +39,15 @@
 //! axis past its ends is refused, as the pin's `RotOnCurve`
 //! ([`SweepSolidRefusal::MeetsAxis`]). An edge slid other than as a line or a circle along
 //! its axis, an edge turned other than as a line or arc in a plane through the axis (or to a
-//! spindle torus), and a face turned about an axis off its plane are not built yet, by name.
+//! spindle torus), and a face turned about an axis off its plane that the turn does not
+//! carry across it one way, or by a whole turn, are not built yet, by name.
 
 use core::f64::consts::TAU;
 use scx_boolean::{Faces, Membership, NoItems, Rule, merge, order_fins};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide,
-    Operand, ShellId, VertexId, VertexRecord,
+    Operand, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use std::sync::Arc;
 
@@ -105,7 +109,9 @@ enum Move {
 /// - For a face: [`SweepSolidRefusal::IntoBody`], [`SweepSolidRefusal::InItsPlane`],
 ///   [`SweepSolidUnsupported::Surface`] for one not planar,
 ///   [`SweepSolidUnsupported::OffMeridian`] for one turned about an axis outside its
-///   plane, [`SweepSolidUnsupported::Edge`] for an edge neither a line nor a circle, and
+///   plane by a whole turn or that some point of its box crosses the other way or no faster
+///   than the resolution per radian (its edges then refused as an edge's turn is),
+///   [`SweepSolidUnsupported::Edge`] for an edge neither a line nor a circle, and
 ///   the prism's or the revolve's errors ([`SweepSolidError::Make`]).
 /// - For an edge: [`SweepSolidRefusal::OntoBody`], [`SweepSolidRefusal::MeetsAxis`],
 ///   [`SweepSolidUnsupported::SlidEdge`] for one slid other than as a line, a circle along
@@ -121,6 +127,27 @@ enum Move {
 /// - The merge's errors ([`SweepSolidError::Boolean`]), and [`SweepSolidError::Finish`]
 ///   when the body with the edges' faces and the vertices' edges written does not finish.
 pub fn sweep_selected(
+    body: &Brep,
+    selection: &Selection<'_>,
+    motion: &Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, SweepSolidError> {
+    let mark = cx.scratch.owed_mark();
+    let mut done = selected(body, selection, motion, cx)?;
+    // a retry taken on the way (an edge read span by span, RD3) is recorded on the result
+    if let Some(mut warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+        warnings.extend(sampled_warnings(&done.body));
+        warnings.extend(core::mem::take(&mut done.report.warnings));
+        warnings.sort();
+        warnings.dedup();
+        let r = core::mem::replace(&mut done.report, Report::empty(0));
+        done.report = Report::new(warnings, r.skipped, r.raised, r.work);
+    }
+    Ok(done)
+}
+
+/// [`sweep_selected`] before the retries it took are recorded on its result.
+fn selected(
     body: &Brep,
     selection: &Selection<'_>,
     motion: &Motion,
@@ -344,19 +371,12 @@ fn check_face(face: Face<'_>, step: Move, zone: f64) -> Result<(), SweepSolidErr
                 }));
             }
         }
-        Move::Turn { origin, axis, .. } => {
-            let corners = face
-                .bounding_box()
-                .ok_or(SweepSolidError::Defect {
-                    why: "a selected face has no box",
-                })?
-                .corners();
-            // The farthest the face reaches from the axis: distance to a line is convex, so
-            // a box's corners bound it over the box.
-            let reach = corners
-                .iter()
-                .map(|&c| off_axis(c, origin, axis))
-                .fold(0.0_f64, f64::max);
+        Move::Turn {
+            origin,
+            axis,
+            angle,
+        } => {
+            let (corners, reach, holds) = meridian(face, n, origin, axis, zone)?;
             // A turn moves a point at distance `r` by a vector square to the axis and at
             // most `2 r` long, whose part along `n` is at most `2 r |n x a|` (the pin's bound).
             let drift = 2.0 * reach * n.cross(axis).length();
@@ -366,20 +386,102 @@ fn check_face(face: Face<'_>, step: Move, zone: f64) -> Result<(), SweepSolidErr
                     drift,
                 }));
             }
-            let Surface::Plane(plane) = face.surface() else {
-                return Err(SweepSolidError::Defect {
-                    why: "a checked face is not planar",
-                });
-            };
-            let height = (origin - plane.frame().origin()).dot(n).abs();
-            if height > zone || n.dot(axis).abs() * reach > zone {
-                return Err(SweepSolidError::Unsupported(
-                    SweepSolidUnsupported::OffMeridian { face: id },
-                ));
+            if !holds {
+                // Off the meridian: built where the turn crosses the face's plane one way
+                // over the whole face, short of a whole turn ([`turn_piece`]), with every
+                // edge's surface of revolution.
+                if angle.abs() >= TAU || transverse(&corners, n, origin, axis, zone).is_none() {
+                    return Err(SweepSolidError::Unsupported(
+                        SweepSolidUnsupported::OffMeridian { face: id },
+                    ));
+                }
+                for u in face.uses() {
+                    wall(u.edge(), origin, axis, zone)?;
+                }
             }
         }
     }
     Ok(())
+}
+
+/// A planar face's box corners, the farthest it reaches from the axis (distance to a line
+/// is convex, so the box's corners bound it over the box), and whether its plane holds the
+/// axis.
+fn meridian(
+    face: Face<'_>,
+    n: Vec3,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Result<([Point3; 8], f64, bool), SweepSolidError> {
+    let corners = face
+        .bounding_box()
+        .ok_or(SweepSolidError::Defect {
+            why: "a selected face has no box",
+        })?
+        .corners();
+    let reach = corners
+        .iter()
+        .map(|&c| off_axis(c, origin, axis))
+        .fold(0.0_f64, f64::max);
+    let Surface::Plane(plane) = face.surface() else {
+        return Err(SweepSolidError::Defect {
+            why: "a checked face is not planar",
+        });
+    };
+    let height = (origin - plane.frame().origin()).dot(n).abs();
+    Ok((
+        corners,
+        reach,
+        height <= zone && n.dot(axis).abs() * reach <= zone,
+    ))
+}
+
+/// The sense in which a turn about `axis` carries a face across its plane (normal `n`),
+/// proved one way over the face: `+1` towards `n`, `-1` away, for a positive angle; `None`
+/// where some point of the face's box crosses no faster than the resolution per radian, or
+/// the other way. A point `p` crosses at `f(p) = n . (axis x (p - origin)) = (p - origin) .
+/// (n x axis)` per radian, linear in `p`, so its least and largest over the box are at
+/// corners, and the face lies in its box.
+fn transverse(
+    corners: &[Point3; 8],
+    n: Vec3,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Option<f64> {
+    let m = n.cross(axis);
+    let (lo, hi) = corners
+        .iter()
+        .map(|&c| (c - origin).dot(m))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), f| {
+            (lo.min(f), hi.max(f))
+        });
+    if lo > zone {
+        Some(1.0)
+    } else if hi < -zone {
+        Some(-1.0)
+    } else {
+        None
+    }
+}
+
+/// The curve of a face's edge turned off the meridian, its interval, and the surface of
+/// revolution it sweeps ([`turned_surface`]).
+fn wall(
+    edge: Edge<'_>,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Result<(Curve, Extent1d, Surface), SweepSolidError> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Err(SweepSolidError::Defect {
+            why: "a selected face's edge is collapsed",
+        });
+    };
+    let ends = [edge.start().point(), edge.end().point()];
+    let surface = turned_surface(edge.id(), curve, *interval, ends, origin, axis, zone)?;
+    Ok((curve.clone(), *interval, surface))
 }
 
 /// A selected edge's sweep, checked: its curve and interval, and the surface it sweeps.
@@ -545,6 +647,22 @@ fn turned_surface(
     };
     let skew = matches!(curve, Curve::Line(_))
         && ((p - origin).dot(across).abs() > zone || (q - origin).dot(across).abs() > zone);
+    let (hp, hq) = ((p - origin).dot(axis), (q - origin).dot(axis));
+    if skew && (hp - hq).abs() <= zone {
+        // A skew line square to the axis sweeps the plane square to it at its height (a
+        // sector of an annulus), refused where it passes within the zone of the axis.
+        let h = 0.5 * (hp + hq);
+        let centre = origin + axis * h;
+        let d = q - p;
+        let s = ((centre - p).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+        if (p + d * s - centre).length() <= zone {
+            return Err(meets);
+        }
+        let frame = Frame::new(centre, axis, radial).ok_or(SweepSolidError::Defect {
+            why: "a meridian frame has parallel axes",
+        })?;
+        return Ok(Surface::Plane(Plane::new(frame)));
+    }
     if skew || !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
         return revolved(
             e,
@@ -900,12 +1018,22 @@ fn face_piece(face: Face<'_>, step: Move, cx: &mut Cx<'_>) -> Result<Brep, Sweep
             angle,
         } => {
             let (n, _) = normals(face)?;
+            let zone = cx.doc.resolution().zone().mm();
+            let (corners, _, holds) = meridian(face, n, origin, axis, zone)?;
+            if !holds {
+                let sign = transverse(&corners, n, origin, axis, zone).ok_or_else(|| {
+                    SweepSolidError::Unsupported(SweepSolidUnsupported::OffMeridian {
+                        face: face.id(),
+                    })
+                })?;
+                return turn_piece(face, origin, axis, angle, sign, cx);
+            }
             // The region in the meridian plane: the frame's y the axis, its z the face's
             // normal, so its x runs out from the axis in the face's plane.
             let frame = Frame::new(origin, n, axis.cross(n)).ok_or(SweepSolidError::Defect {
                 why: "a meridian frame has parallel axes",
             })?;
-            let region = face_region(face, &frame, cx.doc.resolution())?;
+            let region = face_region(face, &frame, cx.doc.resolution(), cx.scratch)?;
             let turn = if angle.abs() >= TAU {
                 Turn::Full
             } else if angle > 0.0 {
@@ -922,6 +1050,208 @@ fn face_piece(face: Face<'_>, step: Move, cx: &mut Cx<'_>) -> Result<Brep, Sweep
             Ok(revolve(&region, &frame, turn, cx)?.body)
         }
     }
+}
+
+/// The solid a planar face sweeps turned by `angle` (short of a whole turn) about an axis
+/// its plane does not hold, crossing the plane in the sense `sign` ([`transverse`]): the
+/// pin's `non_manifold_sweep_with` of a face under a rotation, the face, its turned copy and
+/// the surface of revolution each edge sweeps ([`turned_surface`]), joined along the arcs
+/// its vertices turn on.
+///
+/// **Its faces meet only where they are built to.** `Phi(p, t) = R(t) p`, `p` in the face
+/// and `t` between `0` and `angle`, is one to one: two points of one orbit circle on the
+/// plane cross it in opposite senses, so at most one of them is in the face (which crosses
+/// one way, [`transverse`]), and a point comes back to itself only after a whole turn. Its
+/// `t` derivative leaves the plane, so it is regular. The solid is its image, bounded by
+/// the face's images at both ends and its edges' images between: the walls meet only on
+/// their vertices' arcs, and the caps only on their own edges. A face off the axis keeps
+/// every vertex off it (on the axis `f = 0`). The volume is `|angle| |f(c)| A`, `c` the
+/// face's centroid and `A` its area (`f` linear and one-signed).
+fn turn_piece(
+    face: Face<'_>,
+    origin: Point3,
+    axis: Vec3,
+    angle: f64,
+    sign: f64,
+    cx: &Cx<'_>,
+) -> Result<Brep, SweepSolidError> {
+    let doc = cx.doc;
+    let zone = doc.resolution().zone().mm();
+    let s = sign * angle.signum(); // positive: the face moves to its front
+    let mut draft = Draft::new();
+    let outside = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .map_err(MakeError::from)?;
+    let region = draft.add_region(true).map_err(MakeError::from)?;
+    let solid = draft
+        .add_shell(ShellRecord::new(region))
+        .map_err(MakeError::from)?;
+    let sides = |front_out: bool| {
+        if front_out {
+            [outside, solid]
+        } else {
+            [solid, outside]
+        }
+    };
+    let affine = Affine::rotation(origin, axis, angle).map_err(|_| SweepSolidError::Defect {
+        why: "a checked turn has no map",
+    })?;
+    let off = || SweepSolidError::Defect {
+        why: "a face off the axis has a vertex on it",
+    };
+    let mut paths = Paths::new(Move::Turn {
+        origin,
+        axis,
+        angle,
+    });
+    let mut copies: Vec<(VertexId, VertexId)> = Vec::new();
+    let mut seen: Vec<EdgeId> = Vec::new();
+    let (mut near_loops, mut far_loops) = (Vec::new(), Vec::new());
+    for lp in face.loops() {
+        let (mut near_loop, mut far_loop) = (Vec::new(), Vec::new());
+        for u in lp.uses() {
+            cx.stop.check().map_err(MakeError::from)?;
+            let edge = u.edge();
+            if seen.contains(&edge.id()) {
+                // an edge used twice by the face (a slit) would sweep two walls on one surface
+                return Err(SweepSolidError::Unsupported(
+                    SweepSolidUnsupported::OffMeridian { face: face.id() },
+                ));
+            }
+            seen.push(edge.id());
+            let (curve, interval, surface) = wall(edge, origin, axis, zone)?;
+            let [a, b] = edge.ends();
+            let (p, q) = (edge.start().point(), edge.end().point());
+            let va = copied(&mut draft, &mut copies, a, p)?;
+            let vb = copied(&mut draft, &mut copies, b, q)?;
+            let near = draft
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: curve.clone(),
+                        interval,
+                    },
+                    [va, vb],
+                ))
+                .map_err(MakeError::from)?;
+            let pa = paths.of(&mut draft, va, p, zone)?.0.ok_or_else(off)?;
+            let pb = if a == b {
+                pa
+            } else {
+                paths.of(&mut draft, vb, q, zone)?.0.ok_or_else(off)?
+            };
+            let (turned, shift) = curve.transformed(&affine).map_err(MakeError::from)?;
+            let far_interval = shift.extent(interval).ok_or(SweepSolidError::Defect {
+                why: "a turned edge's interval overflows",
+            })?;
+            let far = draft
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: turned,
+                        interval: far_interval,
+                    },
+                    [pa.far, pb.far],
+                ))
+                .map_err(MakeError::from)?;
+            near_loop.push((near, u.sense()));
+            far_loop.push((far, u.sense()));
+            // The wall's loop, counter-clockwise about `t x w` (`t` the edge's direction, `w`
+            // the motion's at its middle), turned to run counter-clockwise about its front.
+            let mut uses = vec![
+                (near, Sense::Forward),
+                (pb.edge, pb.sense),
+                (far, Sense::Reversed),
+                (pa.edge, pa.sense.reversed()),
+            ];
+            let mid = 0.5 * (interval.min() + interval.max());
+            let x = curve.point(mid);
+            let t = curve
+                .tangent_dir(mid, Approach::Above)
+                .ok_or(SweepSolidError::Defect {
+                    why: "a turned edge has no direction at its middle",
+                })?
+                .as_vec();
+            let w = axis.cross(x - origin) * angle.signum();
+            let uv = surface
+                .invert(x, None, None, &mut Budget::unlimited(), cx.stop)
+                .map_err(MakeError::from)?
+                .into_foot()
+                .at;
+            let front = surface
+                .normal(uv, [Approach::Above; 2])
+                .ok_or(SweepSolidError::Defect {
+                    why: "a turned edge's surface has no normal at its middle",
+                })?
+                .as_vec();
+            let along = front.dot(t.cross(w));
+            if along < 0.0 {
+                uses.reverse();
+                for u in &mut uses {
+                    u.1 = u.1.reversed();
+                }
+            }
+            // `t x w` points out of the solid where the use runs with the edge and the face
+            // moves to its front, or neither: the face lies left of its use seen from its
+            // front `n`, so its outward side there is `t_use x n`, and `(t x w) . (t x n) =
+            // |t|^2 (w . n)`.
+            let with = if u.sense() == Sense::Forward {
+                1.0
+            } else {
+                -1.0
+            };
+            let records = draft
+                .exact_loops(&surface, &[uses], doc)
+                .map_err(MakeError::from)?;
+            draft
+                .add_face(FaceRecord::new(
+                    surface,
+                    sides(along * with * s > 0.0),
+                    records,
+                ))
+                .map_err(MakeError::from)?;
+        }
+        near_loops.push(near_loop);
+        far_loops.push(far_loop);
+    }
+    // The face moves to its front (`s > 0`): its own copy faces into the solid, the turned
+    // one out of it.
+    let base = face.surface().clone();
+    let records = draft
+        .exact_loops(&base, &near_loops, doc)
+        .map_err(MakeError::from)?;
+    draft
+        .add_face(FaceRecord::new(base, sides(s < 0.0), records))
+        .map_err(MakeError::from)?;
+    let (end, _) = face
+        .surface()
+        .transformed(&affine)
+        .map_err(MakeError::from)?;
+    let records = draft
+        .exact_loops(&end, &far_loops, doc)
+        .map_err(MakeError::from)?;
+    draft
+        .add_face(FaceRecord::new(end, sides(s > 0.0), records))
+        .map_err(MakeError::from)?;
+    let (body, _) = draft
+        .finish(doc)
+        .map_err(|un| SweepSolidError::Finish(un.cause))?;
+    Ok(body)
+}
+
+/// The draft's copy of the face's vertex `v` at `p`, made the first time.
+fn copied(
+    draft: &mut Draft,
+    made: &mut Vec<(VertexId, VertexId)>,
+    v: VertexId,
+    p: Point3,
+) -> Result<VertexId, SweepSolidError> {
+    if let Some(&(_, w)) = made.iter().find(|(u, _)| *u == v) {
+        return Ok(w);
+    }
+    let w = draft
+        .add_vertex(VertexRecord::new(p))
+        .map_err(MakeError::from)?;
+    made.push((v, w));
+    Ok(w)
 }
 
 /// The shell of the outside next to `face`, if either side of it is outside.

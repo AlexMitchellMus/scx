@@ -67,7 +67,7 @@ pub(crate) fn cone_wall(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    fold: Option<f64>,
+    fold: Option<(f64, Point3)>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
@@ -88,14 +88,27 @@ pub(crate) fn cone_wall(
         return Ok(None);
     };
     let [v0, v1] = e.ends();
-    let EdgeShape::Curve { interval, .. } = e.shape() else {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
         return Ok(None);
     };
     let (ts, te) = (interval.min(), interval.max());
     // centres that fold back on the edge itself leave part of it with no ball: refused
-    if fold.is_some_and(|t| ts <= t && t <= te) {
+    if fold.is_some_and(|(t, _)| ts <= t && t <= te) {
         return Ok(None);
     }
+    // centres that fold back past an end, but before their ball has left the body through
+    // that end's face (the fold's centre on the edge's side of the end face's plane): the
+    // body by that face has no ball, so there is no round to build; refused at once, before
+    // any trace (decided from the centre in closed form, no tolerance)
+    if let Some((t, centre)) = fold {
+        let (v, chain_faces) = (if t < ts { v0 } else { v1 }, [fa, fb]);
+        let keep = curve.point(0.5 * (ts + te));
+        match end_plane(body, v, &chain_faces, keep) {
+            Some(c) if (centre - c.at).dot(c.normal) < 0.0 => {}
+            _ => return Ok(None),
+        }
+    }
+    let fold = fold.map(|(t, _)| t);
     // centres that fold back past an end (in the reach the trace runs past it): the band
     // ends at the fold, so the march past that end stops short of it, as far as the caps
     // stand short of the trace's end
@@ -267,7 +280,7 @@ pub(crate) fn cone_wall(
     cx.stop.check()?;
     // perf: this Boolean is nearly all of the op's cost, 6-10 s (59-190 G) on the cone-wall
     // cases against the pin's whole op at 1.5-4.9 G, refused ones included (docs/13 "The
-    // cone-wall round's Boolean B \ W"; post-parity row to come)
+    // cone-wall round's Boolean B \ W"; SD8, PF1231)
     let Ok(done) = boolean(body, &cut.body, BooleanOp::Subtract, cx) else {
         return Ok(None);
     };
