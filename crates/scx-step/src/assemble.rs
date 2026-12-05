@@ -15,7 +15,9 @@
 //!    puts first, over the parameters of the vertices' feet on the curve; on a closed curve the
 //!    end is taken past the start, a whole turn when the vertices are one. A closed B-spline
 //!    (no period, its ends within the allowance) is whole from one vertex, and a piece of it
-//!    through its closing point runs forward to the domain's end or from its start. On an open
+//!    through its closing point runs forward to the domain's end or from its start. One vertex
+//!    on a curve whose ends do not meet (a turn written as a spline that runs on past it) is
+//!    the loop between the curve's two certified passes through it. On an open
 //!    curve whose feet run against `same_sense`, the vertices are believed: the edge is turned
 //!    and [`Note::TurnedEdge`] says so.
 //! 2. **Gaps** (09 §6, R3). Each edge's curve against each face's surface that uses it,
@@ -73,6 +75,7 @@ use scx_surface::{
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
+mod passes;
 mod seam;
 mod touching;
 
@@ -412,6 +415,44 @@ impl<'a> Assembler<'a> {
             })
     }
 
+    /// A closed edge (its one vertex `p` at both ends) on a curve over `whole` whose ends do
+    /// not meet: a full turn written as a curve that runs on past it (a periodic curve
+    /// unrolled, as a record keeps a turn whose seam moved), so the curve passes the vertex
+    /// twice. The edge is the loop between those two passes, each at its nearest point to
+    /// the vertex; the passes are the stretches of the curve proved within the allowance of
+    /// the vertex ([`passes::passes`]). `[edge, curve]` are the entities named.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Degenerate`] where the curve passes the vertex once, or three times or
+    /// more (which loop is the edge is not said), [`BuildError::Pending`] where the passes
+    /// are not settled, [`BuildError::Geometry`] for the nearest-point search's refusal.
+    fn loop_on_open_curve(
+        &self,
+        curve: &Curve,
+        whole: Extent1d,
+        p: Point3,
+        [edge, entity]: [u64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(f64, f64)> {
+        let found =
+            passes::passes(curve, whole, p, self.allowance(), budget, stop).map_err(|e| {
+                BuildError::Geometry {
+                    entity,
+                    cause: GeomCause::Curve(e),
+                }
+            })?;
+        match found.as_deref() {
+            Some(&[x, y]) if x < y => Ok((x, y)),
+            Some(_) => Err(BuildError::Degenerate { edge }),
+            None => Err(BuildError::Pending {
+                entity: edge,
+                waits: Waits::BSplineCurve,
+            }),
+        }
+    }
+
     /// The edge `spec` gives, made now (step 1), and whether it runs the source's way. The
     /// vertices' feet are charged to `budget`.
     ///
@@ -450,47 +491,51 @@ impl<'a> Assembler<'a> {
         } else if s.0 == t.0 {
             // One vertex on a curve with no period: the edge is the whole of a curve whose
             // ends meet within the allowance (a closed B-spline), from its start to its end;
-            // the vertex's gap to both ends is enclosed with the others. Any other curve
-            // gives an edge of no length.
+            // the vertex's gap to both ends is enclosed with the others. On a curve whose ends
+            // do not meet it is the loop between the curve's two passes through the vertex.
             let ParamDomain::Bounded(whole) = curve.domain() else {
                 return Err(BuildError::Degenerate { edge: id });
             };
             let closes =
                 (curve.point(whole.max()) - curve.point(whole.min())).length() <= self.allowance();
-            if !closes {
-                return Err(BuildError::Degenerate { edge: id });
-            }
-            // A vertex off the curve's closing point (a thread's end loop as some writers
-            // give it): the edge is the whole curve started at its vertex, the curve restarted
-            // there (the pin's `open_or_closed`).
-            let off = (s.1 - curve.point(whole.min())).length() > self.allowance()
-                && (s.1 - curve.point(whole.max())).length() > self.allowance();
-            // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
-            // the knot, not a rounding beside it, whose span would be a rounding long: only a
-            // knot whose point is the vertex within the allowance (the pin's rule).
-            let eps = 1e-9 * whole.length();
-            if let Curve::Nurbs(n) = &curve
-                && let Some(k) = n
-                    .knots()
-                    .iter()
-                    .copied()
-                    .filter(|&k| (k - t0).abs() <= eps)
-                    .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
-                    .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
-            {
-                t0 = k;
-            }
-            if off
-                && t0 - whole.min() > eps
-                && whole.max() - t0 > eps
-                && let Curve::Nurbs(n) = &curve
-                && let Some(r) = restarted(n, t0, self.allowance())
-            {
-                let d = r.domain();
-                (t0, t1) = (d.min(), d.max());
-                curve = Curve::Nurbs(Arc::new(r));
+            if closes {
+                // A vertex off the curve's closing point (a thread's end loop as some writers
+                // give it): the edge is the whole curve started at its vertex, the curve restarted
+                // there (the pin's `open_or_closed`).
+                let off = (s.1 - curve.point(whole.min())).length() > self.allowance()
+                    && (s.1 - curve.point(whole.max())).length() > self.allowance();
+                // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
+                // the knot, not a rounding beside it, whose span would be a rounding long: only a
+                // knot whose point is the vertex within the allowance (the pin's rule).
+                let eps = 1e-9 * whole.length();
+                if let Curve::Nurbs(n) = &curve
+                    && let Some(k) = n
+                        .knots()
+                        .iter()
+                        .copied()
+                        .filter(|&k| (k - t0).abs() <= eps)
+                        .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
+                        .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
+                {
+                    t0 = k;
+                }
+                if off
+                    && t0 - whole.min() > eps
+                    && whole.max() - t0 > eps
+                    && let Curve::Nurbs(n) = &curve
+                    && let Some(r) = restarted(n, t0, self.allowance())
+                {
+                    let d = r.domain();
+                    (t0, t1) = (d.min(), d.max());
+                    curve = Curve::Nurbs(Arc::new(r));
+                } else {
+                    (t0, t1) = (whole.min(), whole.max());
+                }
             } else {
-                (t0, t1) = (whole.min(), whole.max());
+                // One vertex on a curve that runs on past it (a turn written as a spline
+                // that goes round more than once): the edge is the loop between the curve's
+                // two passes through the vertex (the pin's `loop_on_open_curve`).
+                (t0, t1) = self.loop_on_open_curve(&curve, whole, s.1, [id, g], budget, stop)?;
             }
         } else if let ParamDomain::Bounded(whole) = curve.domain()
             && t1 < t0
@@ -567,6 +612,15 @@ impl<'a> Assembler<'a> {
             core::mem::swap(&mut t0, &mut t1);
             flipped = !flipped;
             self.notes.push(Note::TurnedEdge { edge: id });
+        }
+        // A control polygon that turns back on itself within the allowance is a wiggle of the
+        // file's, taken out before anything is measured on the curve (the pin's
+        // `unfolded_curve`). Its ends and knots stay, so the interval does too.
+        if let Curve::Nurbs(n) = &curve
+            && let Some(u) = crate::geom::unfold::curve(n, Length::from_mm(self.allowance()))
+                .map_err(|n| n.at(g))?
+        {
+            curve = Curve::Nurbs(Arc::new(u));
         }
         let interval = Extent1d::new(t0, t1)
             .filter(|_| t1 > t0)

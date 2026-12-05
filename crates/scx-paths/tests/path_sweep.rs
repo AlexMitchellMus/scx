@@ -23,7 +23,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{
-    Caused, PathPiece, PathSeg, PathSweepCause, PointPath, SpaceBezier, sweep_point_path,
+    Caused, PathPiece, PathSeg, PathSweepCause, PathSwept, PointPath, SpaceBezier, sweep_point_path,
 };
 use scx_planar::{Region, Segment};
 
@@ -886,4 +886,153 @@ fn a_closed_path_closing_on_a_corner_mitres_there() {
     let (body, _, _) = sweep(&sq, &at_corner, &square_loop, Shape::PLAIN).unwrap();
     solid(&body);
     near(volume(&body), 40.0, 1e-6, "square loop");
+}
+
+/// The issue's path (#1450): 10 along x, then a quarter circle of radius 10 about
+/// (10, 10, 0) turning to +y, ending at (20, 10, 0); its length is 10 + 5 pi.
+fn line_then_quarter() -> PointPath {
+    PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            PathSeg::Line {
+                a: Point3::ORIGIN,
+                b: p3(10.0, 0.0, 0.0),
+            },
+            PathSeg::Arc {
+                a: p3(10.0, 0.0, 0.0),
+                centre: p3(10.0, 10.0, 0.0),
+                axis: Vec3::Z,
+                angle: PI / 2.0,
+            },
+        ])],
+    }
+}
+
+/// A disc of radius 1 centred on the path's start (the origin), drawn in a plane square to
+/// +x whose own origin is `origin`, off the path: the sketch profile of #1450.
+fn disc_off_origin(origin: Point3) -> (Region, Frame) {
+    let plane = Frame::new(origin, Vec3::X, Vec3::Y).unwrap();
+    let d = Point3::ORIGIN - plane.origin();
+    let centre = Point2::new(d.dot(plane.x().as_vec()), d.dot(plane.y().as_vec()));
+    let region = Region::new(
+        vec![Segment::circle(centre, 1.0, Sense::Forward)],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    (region, plane)
+}
+
+fn swept(region: &Region, plane: &Frame, path: &PointPath) -> (Brep, PathSwept) {
+    run(|cx| {
+        sweep_point_path(
+            region,
+            plane,
+            path,
+            &PathFrame::Shaped(Shape::PLAIN),
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|m| (m.body, m.faces))
+        .unwrap()
+    })
+}
+
+fn close_to(got: Point3, want: Point3, tol: f64, what: &str) {
+    assert!(
+        got.distance(want) <= tol,
+        "{what}: got {got:?}, want {want:?}"
+    );
+}
+
+/// A profile whose plane holds the path's start but whose plane origin lies elsewhere keeps
+/// its place (the pin's `profile_at_path_start`, #1450): the tube is centred on the path,
+/// pi (10 + 5 pi) by Pappus, exact along lines and arcs. The placements carry the profile
+/// as given: none at the start, a quarter turn about the arc's axis onto (20, 10, 0) at
+/// the end, half way along the path's length on the arc.
+#[test]
+fn a_profile_off_its_plane_origin_keeps_its_place() {
+    let (region, plane) = disc_off_origin(p3(0.0, 3.0, 0.0));
+    let (b, s) = swept(&region, &plane, &line_then_quarter());
+    assert_eq!((s.basis, s.stations), (None, 0));
+    let tube = PI * (10.0 + 5.0 * PI);
+    near(volume(&b), tube, 1e-9, "tube round the path");
+    let [first, middle, last] = s.placed;
+    for q in [Point3::ORIGIN, p3(0.0, 1.0, 0.0), p3(0.0, 3.0, 2.0)] {
+        close_to(first.place(q), q, 1e-12, "start");
+    }
+    close_to(last.place(Point3::ORIGIN), p3(20.0, 10.0, 0.0), 1e-9, "end");
+    close_to(
+        last.place(p3(0.0, 1.0, 0.0)),
+        p3(19.0, 10.0, 0.0),
+        1e-9,
+        "end rim",
+    );
+    close_to(
+        last.place(p3(0.0, 0.0, 1.0)),
+        p3(20.0, 10.0, 1.0),
+        1e-9,
+        "end up",
+    );
+    assert!((s.middle - 0.5).abs() < 1e-15);
+    // half of 10 + 5 pi is 5 + 2.5 pi: 2.5 pi - 5 along the arc of radius 10
+    let (sin, cos) = fmath::sin_cos((2.5 * PI - 5.0) / 10.0);
+    let mid = p3(10.0 + 10.0 * sin, 10.0 - 10.0 * cos, 0.0);
+    close_to(middle.place(Point3::ORIGIN), mid, 1e-9, "middle");
+}
+
+/// The same along a free-form span: a straight cubic of length 10 along x, the disc off its
+/// plane's origin swept centred on it (pi 10, the loft's fit), its last placement the path's
+/// end.
+#[test]
+fn a_free_form_sweep_reports_its_placements() {
+    let (region, plane) = disc_off_origin(p3(0.0, -2.0, 1.0));
+    let span = SpaceBezier::cubic([
+        Point3::ORIGIN,
+        p3(10.0 / 3.0, 0.0, 0.0),
+        p3(20.0 / 3.0, 0.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    let (b, s) = swept(&region, &plane, &segs(vec![span]));
+    assert_eq!(s.basis, SAMPLED);
+    near(volume(&b), PI * 10.0, 1e-6, "cylinder");
+    let [first, middle, last] = s.placed;
+    close_to(
+        first.place(p3(0.0, 1.0, 0.0)),
+        p3(0.0, 1.0, 0.0),
+        1e-12,
+        "start",
+    );
+    close_to(
+        last.place(p3(0.0, 1.0, 0.0)),
+        p3(10.0, 1.0, 0.0),
+        1e-9,
+        "end",
+    );
+    close_to(
+        middle.place(Point3::ORIGIN),
+        p3(10.0 * s.middle, 0.0, 0.0),
+        1e-9,
+        "middle",
+    );
+    assert!((s.middle - 0.5).abs() <= 0.5 / 16.0, "middle {}", s.middle);
+}
+
+/// A path that starts off the profile's plane is still refused: the pin would carry the
+/// profile rigidly from where it lies; here it must lie on the path's start.
+#[test]
+fn a_path_starting_off_the_profile_plane_is_refused() {
+    let (region, plane) = disc_off_origin(p3(1.0, 3.0, 0.0));
+    let e = run(|cx| {
+        sweep_point_path(
+            &region,
+            &plane,
+            &line_then_quarter(),
+            &PathFrame::Shaped(Shape::PLAIN),
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .unwrap_err()
+    });
+    assert_eq!(e.name(), "placement", "{e:?}");
 }
