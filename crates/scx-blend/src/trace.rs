@@ -1405,6 +1405,14 @@ pub(crate) fn side_on(
     Ok(face.contains_uv(p).unwrap_or(UvSide::Near))
 }
 
+/// Where the whole of the uv box `cell` of `face`'s surface lies against the face's region
+/// ([`scx_brep::Face::side_of_cell`]), moved by whole periods of the surface toward the
+/// face's uv box first; [`UvSide::Near`] where the region cannot tell.
+pub(crate) fn cell_on(face: scx_brep::Face<'_>, cell: Extent2d) -> UvSide {
+    face.side_of_cell(wrapped(face, cell, None))
+        .unwrap_or(UvSide::Near)
+}
+
 /// `cell` moved by whole periods of `face`'s surface (or of the length `unrolled` names)
 /// towards the face's uv box.
 fn wrapped(

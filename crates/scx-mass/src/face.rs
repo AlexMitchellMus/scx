@@ -1446,8 +1446,16 @@ fn attempt(
         ends.extend(p.breaks());
         let us: Vec<(f64, f64)> = pts.iter().map(|(t, q)| (*t, q.x)).collect();
         let vs: Vec<(f64, f64)> = pts.iter().map(|(t, q)| (*t, q.y)).collect();
-        ends.extend(crossings(&us, &u_lines, |t| p.point(t).x));
-        ends.extend(crossings(&vs, &inner.v_breaks, |t| p.point(t).y));
+        ends.extend(
+            crossings(&us, &u_lines, |t| p.point(t).x)
+                .iter()
+                .map(|c| c.at),
+        );
+        ends.extend(
+            crossings(&vs, &inner.v_breaks, |t| p.point(t).y)
+                .iter()
+                .map(|c| c.at),
+        );
         ends.sort_by(f64::total_cmp);
         ends.dedup();
         let width = p.hi - p.lo;

@@ -16,7 +16,7 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, Blended, CornerKind, EndKind, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -446,24 +446,26 @@ fn ring_and_wedge() -> Brep {
 }
 
 /// A round on the short edge where the wedge's end cap meets the ring's torus band, the arc
-/// from 180 to 210 degrees of the generating circle in the cap's half-plane at 28 degrees
-/// (tangency-labs/solidcraft#17715, the pin's
-/// `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`). The cap lies between that
-/// arc and the plane line x = -5, which leaves the arc's 180 degree end along it: the cap
-/// closes to a cusp there, and the round's rail on it lies past x = -5 near that end. The pin
-/// builds it (adding 0.0360 to 0.0381 by its Monte Carlo band): it trims the round flush with
-/// the plane x = -5 continued, the band's rail ending on the band's tangent seam with that
-/// plane. scx does not trace a rail whose first foot is off its face here (the trace's
-/// `StartsOutside`), so the chain has no run and the End at the smooth 210 degree vertex is
-/// refused (row PF1160). The 210 degree end's cap itself is the pin's `end_cap` exemption,
-/// `corner::held`: the ring's rim circle there leans over the round only by rounding.
+/// from 180 to 210 degrees of the generating circle in the cap's half-plane at 28 degrees,
+/// builds (tangency-labs/solidcraft#17715, the pin's
+/// `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`, row PF1160). The cap lies
+/// between that arc and the plane line x = -5, which leaves the arc's 180 degree end along
+/// it: the cap closes to a cusp there, and the round's rail on it lies past x = -5 within
+/// acos(5 / 5.3) (19.4 degrees) of that end, so the chain is traced with the cap's plane
+/// continued. The band's rail ends on the band's tangent seam with the plane x = -5 continued
+/// past the cusp (the pin's `run_tangent_seam_on_in_its_surface`), and the round is cut
+/// flush with that plane continued. At the 210 degree end the cap is the pin's `end_cap`
+/// exemption, `corner::held`: the ring's rim circle there leans over the round only by
+/// rounding; its spoke on the torus is the cap plane's section of it. The pin's test bounds
+/// the added volume by 0.0360 to 0.0381 (Monte Carlo); its commit reports 0.03695 built
+/// against 0.0367 to 0.0374 integrated independently, the bounds held here (scx adds
+/// 0.036962).
 #[test]
-fn a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_is_refused_at_its_smooth_end() {
+fn a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds() {
     let b = ring_and_wedge();
     let theta = 28.0_f64.to_radians();
     let on_cap = |x: f64, rho: f64| p(x, rho * fmath::sin(theta), -rho * fmath::cos(theta));
-    let at210 = on_cap(-2.5 * 3.0_f64.sqrt(), 37.5);
-    let want = [at210, on_cap(-5.0, 40.0)];
+    let want = [on_cap(-2.5 * 3.0_f64.sqrt(), 37.5), on_cap(-5.0, 40.0)];
     let e = b
         .edges()
         .find(|e| {
@@ -473,14 +475,9 @@ fn a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_is_refused_at_its_smooth_
         })
         .map(scx_brep::Edge::id)
         .expect("the cap's arc");
-    let err = round(&b, e, 0.3).unwrap_err();
-    let InsertError::Corner { vertex, kind } = &err else {
-        panic!("{err:?}");
-    };
-    assert!(
-        matches!(kind, CornerKind::End(EndKind::AtSmooth { .. })),
-        "{kind:?}"
-    );
-    let v = b.vertex(*vertex).unwrap().point();
-    assert!((v - at210).length() < 1e-9, "{v:?}");
+    let made = round(&b, e, 0.3).unwrap_or_else(|e| panic!("{e:?}"));
+    let body = made.done.body;
+    sound(&body);
+    let added = vol(&body) - vol(&b);
+    assert!((0.0367..=0.0374).contains(&added), "{added}");
 }

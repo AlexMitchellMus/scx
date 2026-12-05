@@ -1636,8 +1636,31 @@ fn plan_body(
             }
             t => t,
         };
+        // row PF1160: a concave round of one link off a plane face from the start, its other
+        // support curved (a revolved end cap closing to a cusp against a plane end face, beside
+        // a ring's round band), is traced with that face's plane continued: the pin's rail past
+        // the face, which the end face then cuts. A round between two planes stays with the
+        // analytic roll and the crease trim (`crate::overflow`, `crate::crease`)
+        let plane = |f: FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        let off_plane = |face: FaceId| {
+            bend == Bend::Concave
+                && !neighbours
+                && same.is_none()
+                && !chain.is_closed()
+                && plane(face)
+                && match chain.links() {
+                    [l] => body.edge(l.edge()).is_some_and(|x| {
+                        x.fins().any(|fin| fin.face != face && !plane(fin.face))
+                            && closes_to_a_cusp(body, x, face)
+                    }),
+                    _ => false,
+                }
+        };
         let traced = match traced {
-            Err(TraceError::StartsOutside { face, .. }) if past => traced_past(
+            Err(TraceError::StartsOutside { face, .. }) if past || off_plane(face) => traced_past(
                 body,
                 &chain,
                 &a.size,
@@ -1725,19 +1748,24 @@ fn plan_body(
                         });
                     }
                     // row BL23: a rail that leaves only past its end face's plane, the end
-                    // face cutting it first, runs out there (row BL35's end) on the retry
+                    // face cutting it first, runs out there (row BL35's end) on the retry;
+                    // row PF1160: one past a tangent seam's continuation at once, as no roll
+                    // or crease reaches past a face that only touches its support
                     ls.retain(|l| {
                         let v = ev.get(l.end()).copied();
-                        let past = !l.smooth()
-                            && v.is_some_and(|v| {
-                                !face_holds(body, l.onto(), v)
-                                    && past_end_face(body, run, l, v, tolerance.mm())
-                            });
-                        if !past {
+                        let past = if l.smooth() {
+                            None
+                        } else {
+                            v.filter(|&v| !face_holds(body, l.onto(), v))
+                                .and_then(|v| past_end_face(body, run, l, v, tolerance.mm()))
+                        };
+                        let Some(past) = past else {
                             return true;
+                        };
+                        if past == Past::Plane {
+                            beyond.push((index, k, *l));
                         }
-                        beyond.push((index, k, *l));
-                        if !run_out {
+                        if !run_out && past == Past::Plane {
                             return true;
                         }
                         // the last parameter on the face: the bracket's end nearer the edge
@@ -2802,13 +2830,13 @@ fn cut_at_seam(
 /// face `F` that is no support, the same for both. `F` is a plane: the leave's point is past it
 /// (on the side away from the edge's middle) by more than its bound and `tol`, and the edge's
 /// middle is off it by more than `tol`, so the rail, on its face from the vertex to the leave,
-/// crosses the plane first. Closed form; no solve.
-fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bool {
-    let Some(edge) = body.edge(run.edge()) else {
-        return false;
-    };
+/// crosses the plane first. Closed form; no solve. Else, row `PF1160`, where it lies past
+/// the continuation of a tangent seam between its support and `F` ([`past_tangent_seam`]).
+/// `None` where neither.
+fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> Option<Past> {
+    let edge = body.edge(run.edge())?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return false;
+        return None;
     };
     // past the vertex along the spine
     let [lo, hi] = l.t();
@@ -2817,11 +2845,9 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
         _ => lo > interval.max(),
     };
     if !past {
-        return false;
+        return None;
     }
-    let Some(vertex) = body.vertex(v) else {
-        return false;
-    };
+    let vertex = body.vertex(v)?;
     let others: Vec<EdgeId> = vertex
         .edges()
         .map(scx_brep::Edge::id)
@@ -2836,23 +2862,167 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bo
         }
     };
     let [a, b] = others.as_slice() else {
-        return false;
+        return None;
     };
     let (Some((sa, f)), Some((sb, g))) = (off(*a), off(*b)) else {
-        return false;
+        return None;
     };
     if f != g || sa == sb {
-        return false;
+        return None;
     }
-    let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) else {
+    let plane_first = match body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(plane)) => {
+            let n = Vec3::from(plane.normal(Point2::ORIGIN));
+            let at = vertex.point();
+            let side = |p: Point3| n.dot(p - at);
+            let mid = side(curve.point(interval.mid()));
+            let out = side(l.point());
+            mid.abs() > tol && out.abs() > l.bound() + tol && (mid > 0.0) != (out > 0.0)
+        }
+        _ => false,
+    };
+    if plane_first {
+        Some(Past::Plane)
+    } else {
+        past_tangent_seam(body, run, l, (v, interval.mid()), [(sa, *a), (sb, *b)], tol)
+            .then_some(Past::Seam)
+    }
+}
+
+/// How a leave lies past its end face ([`past_end_face`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Past {
+    /// Past the end face's plane (row `BL23`).
+    Plane,
+    /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
+    Seam,
+}
+
+/// Whether plane face `face` closes to a cusp at an end of edge `x`: another of its edges
+/// leaves that vertex along `x`, so the face's angle there is zero, as the revolved end cap's
+/// line x = -5 leaves the cap's arc at 180 degrees (row PF1160). The two exact end tangents
+/// agree within the model's resolution over the edges: the sine of their angle times the
+/// longer edge's chord is within the resolution zone, so neither edge leaves the other's line
+/// by more than the zone. A concave arc meeting the plane's other edges at an angle (the
+/// peg's) has no cusp and keeps the route it had. Decided from the edges' tangents before
+/// any route is picked.
+fn closes_to_a_cusp(body: &Brep, x: scx_brep::Edge<'_>, face: FaceId) -> bool {
+    let zone = body.resolution().zone().mm();
+    let chord = |e: scx_brep::Edge<'_>| (e.start().point() - e.end().point()).length();
+    [x.start(), x.end()].into_iter().any(|w| {
+        let Some(along) = crate::runout::leaving(body, x.id(), w.id()) else {
+            return false;
+        };
+        w.edges().any(|y| {
+            y.id() != x.id()
+                && y.fins().any(|fin| fin.face == face)
+                && crate::runout::leaving(body, y.id(), w.id()).is_some_and(|d| {
+                    d.dot(along) > 0.0 && d.cross(along).length() * chord(x).max(chord(y)) <= zone
+                })
+        })
+    })
+}
+
+/// The most work [`past_tangent_seam`] takes to prove a seam's continuation on its support.
+const SEAM_WORK: u64 = 4096;
+
+/// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's
+/// `run_tangent_seam_on_in_its_surface`): whether leave `l` lies past the continuation of its
+/// support's side edge at `v`, so its end face cuts the rail there first. That side edge `x`
+/// (of `sides`, each a support and its edge on the end face) is a tangent seam: its faces
+/// meet at `v` within the pin's tangency ([`crate::corner::tangent_at`]), so the end face's
+/// surface touches the support along it and never crosses the rail (the plane test of
+/// [`past_end_face`] does not hold). Its curve continues as itself (a line, a circle or an
+/// ellipse), and that continuation from `v` to the leave's foot is certified on the support
+/// within the approximation tolerance, as the pin's run-on lies on the surface itself. The
+/// rail's point at the run's edge's middle (`mid`) and the leave's point lie on opposite sides of it on
+/// the support, by more than `tol` and the leave's bound past `tol`. A concave round between
+/// a revolved end cap and a ring's round band, the cap closing to a cusp against a flat side
+/// running tangent into the band: the band's rail crosses the seam's circle continued at the
+/// cusp and would run on over the band to its rim.
+fn past_tangent_seam(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    (v, mid): (VertexId, f64),
+    sides: [(FaceId, EdgeId); 2],
+    tol: f64,
+) -> bool {
+    let j = l.rail();
+    let (Some(&s), Some(support)) = (run.faces().get(j), run.blend().supports().get(j)) else {
         return false;
     };
-    let n = Vec3::from(plane.normal(Point2::ORIGIN));
-    let at = vertex.point();
-    let side = |p: Point3| n.dot(p - at);
-    let mid = side(curve.point(interval.mid()));
+    let Some(&(_, x)) = sides.iter().find(|(t, _)| *t == s) else {
+        return false;
+    };
+    let (mut budget, stop) = (Budget::new(SEAM_WORK), Stop::new());
+    if !crate::corner::tangent_at(body, x, v, &mut budget, &stop).unwrap_or(false) {
+        return false;
+    }
+    let Some(edge) = body.edge(x) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    let periodic = match curve {
+        Curve::Line(_) => false,
+        Curve::Circle(_) | Curve::Ellipse(_) => true,
+        _ => return false,
+    };
+    let near = if edge.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let Ok(found) = curve.invert_within(l.point(), None, &mut budget, &stop) else {
+        return false;
+    };
+    let mut to = found.foot().at;
+    if periodic {
+        let tau = core::f64::consts::TAU;
+        to += tau * ((near - to) / tau).round();
+    }
+    // the foot past the vertex end, off the edge itself
+    if interval.contains_value(to, 0.0) {
+        return false;
+    }
+    let surface = support.surface();
+    let approx = body.resolution().approx();
+    let Some(over) = scx_num::extent1d::Extent1d::new(near.min(to), near.max(to)) else {
+        return false;
+    };
+    let on = scx_surface::curve_surface_gap(
+        curve,
+        &over,
+        surface,
+        scx_surface::Aim::Against(approx.mm()),
+        &mut budget,
+        &stop,
+    )
+    .is_ok_and(|g| g.upper() <= approx.mm());
+    if !on {
+        return false;
+    }
+    let mut side = |p: Point3| -> Option<f64> {
+        let uv = surface
+            .invert(p, None, None, &mut budget, &stop)
+            .ok()?
+            .into_foot()
+            .at;
+        let n = Vec3::from(surface.normal(uv, [Approach::Above; 2])?);
+        let at = curve
+            .invert_within(p, None, &mut budget, &stop)
+            .ok()?
+            .foot()
+            .at;
+        let tau = Vec3::from(curve.tangent_dir(at, Approach::Above)?);
+        Some((p - curve.point(at)).dot(n.cross(tau)))
+    };
+    let mid = side(surface.point(support.rail().point(mid)));
     let out = side(l.point());
-    mid.abs() > tol && out.abs() > l.bound() + tol && (mid > 0.0) != (out > 0.0)
+    matches!((mid, out), (Some(m), Some(o))
+        if m.abs() > tol && o.abs() > l.bound() + tol && (m > 0.0) != (o > 0.0))
 }
 
 /// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past
