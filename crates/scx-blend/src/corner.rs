@@ -572,7 +572,8 @@ pub fn classify(
         // asked alone, else the turn's other routes (the pin's Auto)
         CornerKind::Turn => match (
             opts.turn,
-            (opts.turn != TurnChoice::Mitre).then(|| swept::classify(body, plan, asks, corner)),
+            (opts.turn != TurnChoice::Mitre)
+                .then(|| swept::classify(body, plan, asks, corner, opts.turn == TurnChoice::Auto)),
         ) {
             (_, Some(Ok(()))) => CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)),
             (TurnChoice::Swept, Some(Err(why))) => CornerRoute::TurnRefused(why),
