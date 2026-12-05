@@ -1177,3 +1177,85 @@ fn a_round_past_a_ring_rolls_onto_its_torus_all_along() {
         );
     }
 }
+
+/// The bar `3 x 3` in section, its edges at `(3, 0)` and `(0, 3)` rounded `r1 = 2`: each
+/// face beside the corner edge at the origin is a strip `1` wide that runs on tangent into a
+/// rim round.
+fn rimmed_bar() -> Brep {
+    let bar = prism(&[[0.0, 0.0], [3.0, 0.0], [3.0, 3.0], [0.0, 3.0]]);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![edge_at(&bar, 3.0, 0.0), edge_at(&bar, 0.0, 3.0)],
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    }];
+    blend(&bar, &asks, &mut cx).unwrap().done.body
+}
+
+/// The section [`rimmed_bar`]'s corner round `r` takes away when its ball rolls over both
+/// strips at once, inside both rims (centres `(1, 2)` and `(2, 1)`, radius 2): the ball's
+/// centre is `2 - r` from both rim axes, on `y = x` nearer the corner, and the region is the
+/// corner, the strips, each rim's arc to its contact and the ball's arc between the contacts
+/// (Green's theorem, closed form). `None` where no such ball exists (`r` above
+/// `2 - sqrt(2) / 2`): the two rolled sides carry no ball together.
+fn both_rolled(r: f64) -> Option<f64> {
+    let (c1, c2, q) = ((1.0, 2.0), (2.0, 1.0), 2.0 - r);
+    // (t - 1)^2 + (t - 2)^2 = q^2, the root nearer the corner
+    let disc = 9.0 - 2.0 * (5.0 - q * q);
+    if disc < 0.0 {
+        return None;
+    }
+    let t = (3.0 - disc.sqrt()) / 2.0;
+    let ball = (t, t);
+    let t1 = fmath::atan2(t - c1.1, t - c1.0);
+    let t2 = fmath::atan2(t - c2.1, t - c2.0);
+    let total = line((0.0, 0.0), (1.0, 0.0))
+        + arc(c1, 2.0, -PI / 2.0, t1)
+        + arc(ball, r, t1, t2 - 2.0 * PI)
+        + arc(c2, 2.0, t2, PI)
+        + line((0.0, 1.0), (0.0, 0.0));
+    Some(total)
+}
+
+/// The pin's `carried` (the joint test of `rails_wholly_past`) and its closed form
+/// (`tangent_rollover_supports`) on a lone straight round: both sides of the corner edge of
+/// [`rimmed_bar`] roll over at once. At `r = 1.2` the ball rolls inside both rims together:
+/// the round and the chamfer build at the pin's volumes (pin probe, area-blend-partials1
+/// slice 1: 68.849033180594 and 59.190913877720), the round also at its closed form
+/// ([`both_rolled`]). From `r = 1.3` (past `2 - sqrt(2) / 2`) each side alone would roll but
+/// no ball touches both rims: the pin refuses (a fillet surface failure) and so does scx, at
+/// the trace's first station.
+#[test]
+fn a_round_rolls_over_both_strips_at_once_inside_both_rims() {
+    let bar = rimmed_bar();
+    let base = vol(&bar);
+    assert!((base - L * (1.0 + 2.0 * PI)).abs() < 1e-9, "base {base}");
+    let e = edge_at(&bar, 0.0, 0.0);
+    let got = run(&bar, e, 1.2).unwrap();
+    sound(&got.done.body);
+    let v = vol(&got.done.body);
+    let truth = base - L * both_rolled(1.2).unwrap();
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs truth {truth}");
+    assert!((v - 68.849_033_180_594).abs() <= 1e-9 * v, "{v} vs the pin");
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(mm(1.2))),
+        section: Section::Chord,
+    }];
+    let chamfered = blend(&bar, &asks, &mut cx).unwrap();
+    sound(&chamfered.done.body);
+    let v = vol(&chamfered.done.body);
+    assert!(
+        (v - 59.190_913_877_720).abs() <= 1e-9 * v,
+        "chamfer {v} vs the pin"
+    );
+    for r in [1.3, 1.4, 1.6] {
+        assert!(both_rolled(r).is_none(), "r {r}");
+        assert!(run(&bar, e, r).is_err(), "r {r}");
+    }
+}

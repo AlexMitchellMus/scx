@@ -328,6 +328,10 @@ pub(crate) fn crossed_on(
     let Ok(measured) = volume(&body, accuracy, cx.scratch, budget, cx.stop) else {
         return not(NotCrossed::Volume);
     };
+    if let Some(owed) = measured.owed {
+        // scx's own integration retry made part of the measure (PF1222).
+        cx.scratch.owe(owed, None);
+    }
     let gap = measured.value - original;
     if gap.abs() > allowed {
         return not(NotCrossed::Volume);

@@ -37939,6 +37939,71 @@ retries: none (the thin route's existing `kept` fold is not extended: a cap refu
 The horn split costs about 60 times the quadric ring-torus split, from the boolean's NURBS face pairs (as SD13 / PF1243). The pin's op was not measured: the pin has no horn-torus split case. None of the case-cost corpora reach `iso_tool`, so case-cost was not run.
 
 Sampled: none. Retries: none (the route is chosen from the surface's kind; the diff adds no fallback). Slow-downs: the newly built horn torus split, 44.5G for two splits, about 60x the quadric ring torus; the pin was not measured. Solidcore bugs: none.
+
+
+## brepmake8 port slice 2 as built (12-05): curved faces slid (sweep_selected)
+
+- What: `sweep_selected` refused every face not planar (`SweepSolidUnsupported::Surface`).
+  A face on a cylinder, a cone or a sphere now slides where the slide carries it across
+  itself one way: the piece is the face, its slid copy and its edges' slid surfaces
+  (`slid_surface`: planes, cylinders along a circle's axis, the exact NURBS extrusion
+  where proved), joined along the vertices' paths. A seam adds no wall (its sweep lies
+  inside the piece). `turn_piece` became `moved_piece`, one builder for both motions.
+- Proof (`slid_across`): `Surface::normal_angle_over` bounds the angle between the slide
+  and the face's normal over the face's own pieces; `|v| cos` of both ends must clear the
+  resolution on one side. On a quadric a line meets the surface at the roots of a
+  quadratic, where `grad f . v` has opposite signs, so a line along `v` meets the face once
+  while `v . n` keeps its sign: the sweep map is one to one and regular. A torus (a line
+  meets it four times), a NURBS or procedural face stays `Surface`; a face with a pole or
+  not proved one way is the new `SweepSolidUnsupported::CurvedSlide`.
+- Fix in scx-surface: `normal_angle_over` on a cylinder or a cone read the normal box over
+  the whole piece, which mixes the normal's lengths along `v` (a cone's radius): a frustum
+  wall whose normal makes a constant 1.107 rad with z was bounded to `[0.56, 1.65]`. The
+  box is now read on an end's iso line (the direction is constant along `v`; a cone's
+  domain stops at its apex, where the other end is used): the bound is tight. scx-surface
+  and scx-bodyq tests unchanged and passing.
+- Pin route: the pin's `non_manifold_sweep` sweeps the face with its topology sweep, with no
+  check that the slide crosses it one way (its planar-face refusal is #21673's). Its
+  frustum wall slid 5 up: 7 faces, 8 edges, volume `3010.6929...`; scx gives the same
+  volume and edges with 6 faces: the pin also keeps its seam's slid plane, a face inside
+  the piece with the piece on both sides, which scx does not build.
+- Ledger: `non_manifold_sweep` and `non_manifold_sweep_with` stay partial (curved faces under
+  a turn, poles, faces not crossed one way); notes extended.
+- Tests: scx-make `sweep_selected::a_cone_wall_slid_up_its_axis_fills_the_sweep_beside_it`
+  (valid, 6 faces, 8 edges, 2 solids, volume to 1e-8 against the closed form) and
+  `a_curved_face_slid_not_one_way_is_named` (a cone wall slid across its axis and a
+  cylinder wall slid along it: `CurvedSlide`; a torus: `Surface`). Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, op less skip): the frustum wall slid 5
+  up, pin 343.0M, scx 381.8M (1.11x; refused before). The one-way proof reads the face's
+  trim per piece; it runs once (the check hands its sense to the build).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's inner
+  seam face is noted above as a difference, not filed).
+
+## brepmake8: faces straddling the turn and whole turns, truth (12-05)
+
+- Asked: the pin's `non_manifold_rotational_sweep` builds a planar face turned about an
+  axis off its plane where the turn carries part of it across the plane one way and part
+  the other, and a whole turn, with no check; scx refuses both (`OffMeridian`). Is the
+  pin's result valid?
+- Probe (the pin at the pin commit, a 10-cube, the face turned about x): through
+  `(0, 5, -3)` by -1 rad, and through `(0, -1, -3)` by a whole turn; the truth is the
+  area each face's section sweeps in the yz plane (a dense grid over the rotated segment,
+  closed form per radius) times 10. Without the pin's merge (the API's `do_merge` false):
+  - straddling the turn (the cube's z faces): one refused (`MergeOfTwoSweptEntities`),
+    one built with loop-orientation failures in the pin's own check and volume
+    `-3e-13` (truth: union `1125` or `1170`).
+  - whole turns: every face builds 10 faces, 16 edges, volume `0.0` (truth: the ring
+    `3770` to `5025` plus the cube, less their overlap): the ring passes through the cube
+    with no merge, so two cells overlap; one also fails the pin's check (a bad sector).
+  - with `do_merge` true the pin refuses the straddling faces (`RelateConflict`,
+    `NotOneFoot`) or reports the cube's volume alone (1000) for every face, including the
+    leaning case slice 1 builds (truth 1702.48): its volume does not read a merged body.
+- Verdict: the pin's results there are not valid bodies (overlapping cells, failed checks,
+  wrong volumes); scx keeps refusing by name. The valid solids are known: a whole turn is
+  the full revolve of the face's meridian image `(a . (p - o), |p - o| off the axis)`, and a
+  straddling face's sweep is bounded also by the envelope where the turn runs along the
+  face (a cylinder about the axis through the foot line, for a plane parallel to it).
+  Building them goes past the pin; it is left for a row.
 ## boolean-finish5 slice 2 as built (12-05): the pin's #18065 circle band tests
 
 - The pin's three `curve_class::p3` tests of `curve_runs_along` over the half-torus seam's circles (a boss's top circle of radius 0.07 about `(2.33002, 0, 0)` overhanging a closed circular edge of radius 2.4 by the band 2e-5) are ported in `crates/scx-curve/tests/circle_band.rs` against `Curve::proved_along`. That is the paired path `scx_boolean::faceface::runs_along` takes for these circles: their centres are 2.33 apart, so the closed form `circles_run_along` (two circles near each other) is not the route, and a test against it would test nothing of #18065.
@@ -38020,6 +38085,20 @@ In each of the first three, a boundary vertex lies on the ruling: a rim circle e
 
 sampled: none. retries: none. solidcore bugs: none.
 
+## blend-partials1 port slice 1 as built (2026-12-05)
+
+Rows from the blend partials 1 worklist (owner list approved by the coordinator 12-05).
+
+- `tangent_rollover::carried -> scx_blend::tangent_roll::decide` (partial). The pin tries each side's tangent far edges alone, then both rolled sides together, and rolls neither where they don't carry the ball together (`rails_wholly_past`). A lone straight round between prismatic faces is decided by the closed form instead (`tangent_rollover_supports`), which rolls each side on its own with no joint test. scx decides each side on its own on both paths, and the trace proves the rails.
+  - New test `tangent_rollover::a_round_rolls_over_both_strips_at_once_inside_both_rims`: a 3 x 3 bar, its two far edges rounded 2, the corner edge rounded. At 1.2 both sides roll inside both rims. The round builds at 68.849033180594, the pin's volume and its closed form (Green's theorem on the corner, strips, rim arcs and ball arc). The chamfer builds at 59.190913877720, the pin's volume. At 1.3, 1.4 and 1.6 (past 2 - sqrt(2)/2), each side alone would roll but no ball touches both rims. The pin refuses (Fillet Surface Computation Failure), and scx refuses at the trace's first station (Station Undecided).
+  - Left: the sampled path's joint fallback. On a ring (outer radius 10, inner 7, height 3, inner top and outer bottom rims rounded 2, the outer top edge rounded 1.2 to 1.45) the pin refuses every size (corner geometry failure, or TooLarge RailLeavesFace naming 0.99). scx refuses too (Unrolled, or Station). No case is known where the pin builds after the joint fallback rolls neither side.
+- `tangent_rollover::end_inset_clear_of -> scx_blend::trace::Tracer::exit + crate::leave + the plan's overflow refusal` (replaced). The pin proves the rolled rail inside the face beyond after the trace. scx classifies the rail's span cells against that face as it marches, and refuses a rail that leaves it as an overflow. No constructed case reaches the refusal side (test-gaps.md).
+- `join::largest_ball_on_side_edge`, `join::far_end_on_face`, `join::FilletCorner::join_rail_misses_side_edge` (ported; truth over pin, coordinator 12-05). The pin refuses #17224 at r 6 with JoinRailMissesSideEdge, naming about 3.72, the largest ball touching the cylinder's seam. That seam is no edge of the solid. The round exists, and scx builds it at the opening's independent volume (`knife_tip_loop::a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`). The refusal is not ported.
+- `certified_line::shared_memo`, `<NetMemo as Clone>::clone`, `LineNet::partials`: post-parity (perf). The ledger target says so.
+- PF1157's chamfer rolling part way is already tested: `tangent_rollover::a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way` (area-blend-roll4 slice 3, merged), with the pin's volumes.
+- Pin probe: a scratch binary on the pin's ops API (`make_box`, `blend`, `make_cylinder`, `boolean`).
+- Tests added: 1. Tests removed: none.
+- sampled: none. retries: none. slow-downs: none (test and ledger only; no corpus code changed). solidcore bugs: none.
 ## offset-exec3 (second run) port slice 2 as built (12-05): two planes and a curved face at a junction
 
 The pin's `edgeuse_across_collapsed_face` (`offset_executive/p1.rs`, `offset_geometry_creation.rs`) mates the neighbours of a collapsed face and trims each extended edge where it crosses the face across. `scx_local::delete::rebuild` closed a deleted piece only where every whole loop was a plane's and every junction was three planes or a spoke's end. It now also closes:
@@ -38066,3 +38145,25 @@ retries: none. slow-downs: none (new shapes only; the plane-only paths do the sa
   run only when an end lies on the axis, and every edge built before takes the same path.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs:
   meridian-crossing-turned-into-a-folded-surface (already catalogued).
+
+## PF fixes 17 slice 1 as built (12-05): PF1244 part 1, a constant radius law is its radius
+
+Branch `area-pf17-1` (pf16's WIP finished). Ruled 12-05: three constant-law rounds at a corner take the ball corner.
+
+- **What.** `EdgeLaw::constant` (scx-blend `size.rs`) gives a law's one value where every Bernstein value of every piece is that value, compared exactly (a polynomial is constant exactly when its Bernstein values are equal). `Size::law` returns `Size::Radius(r)` for a radius law that is constant, finite and above zero, whichever `LawRound` is asked: balls of one radius make one round, each station's section being the ball's great circle. A constant chord-width law, and a constant law at or below zero (refused as the law's), stay laws. So a constant law takes every radius route, its corners among them.
+- **Pin mapping.** `solidcore::blend::fillet_corner::p2::FilletCorner::analytic_corner_surface` stays not-needed (row 112); its note now says a constant law takes scx's ball corner where the pin's `MakeAnalyticCornerSurface` returns false for a variable-radius solver and fills the corner with a Coons patch. The pin has no constant-law reading in its kernel. The truth is the closed form `27 (1 - pi/4) + 1 - pi/6` = 6.270650813 taken; the pin's patch takes 6.291339894 (`bug:constant-law-corner-coons-patch`).
+- **Moved.** `law_turn::three_constant_laws_at_a_corner_are_the_radius_corner` (was refused `blend_via_setback`): the radius corner's body, its face count and the closed form to 1e-6. `near_straight::a_constant_law_round_at_a_near_straight_corner_is_the_radius_round` (was refused `Mitre { Unresolved }`, as the pin refuses it in `find_fillet_brep_edge`): the closed form `90 a - 2 m tan(kink / 2)` to 1e-11. Both more correct than the pin (truth over pin).
+- **Tests changed.** `law_turn::three_law_rounds_at_a_corner_are_refused_by_name` split into the build above and `a_zero_end_beside_two_law_rounds_at_a_corner_is_refused_by_name` (`plan_trace`, as the pin's `NoCenterLineTraced`). `law::a_linear_radius_law_removes_its_closed_form`'s 1.5 to 1.5 case now asserts the law is `Size::Radius(1.5)`, its face a cylinder of radius 1.5 and the volume's closed form (the net-section sampler does not apply to a cylinder). `bands_cross::issue_1073_rounds_past_half_the_posts_end_are_refused`'s law of 3.5 all along is refused `TooLarge` fitting 3 as the radius 3.5 is (was `blend_trim`). None removed. scx-bench's law ask goes through `Size::law`.
+- **Cost.** case-cost 51e38df0 vs 1d9dfce8 (fillets, booleans, blend_replay; 980 cases): total 4559.7 G both sides, ratio 1.000, no case over threshold. The two newly built cases are constructed inputs with no pin case file; their op is the radius asks' own route (the corner test asserts the same body as the three radius asks). Pin op not measured.
+- **sampled:** none. **retries:** none (checked the diff: no fallback; the law/radius choice is made up front from the law's values). **slow-downs:** none measured (case-cost ratio 1.000). **solidcore bugs:** `constant-law-corner-coons-patch`.
+
+## retry-fix2 slice 1 as built (12-05): scx-mass integration retry recorded (PF1222 G5)
+
+Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the pin holds each piece to the face's scale up front) stays, as ruled after retry-fix1, and now reports itself.
+- `scx_mass::face::integrate`: an integral made by the second attempt (held to the rounding) or the third (`InnerError::Noise`) carries `owed: Some(Owed::ScxRetry)` (`retried`); `FaceIntegral` gained the field, so a memo hit reports the same tag as the recompute.
+- `scx_mass::edge_length`: the second attempt (held to the rounding) sets the same tag.
+- `Estimate` and `Mass` gained `owed: Option<Owed>`, the first tag of the faces that made them (`volume`, `area`, `face_area`, `mass`).
+- Callers: scx-mesh `crossed_on` and scx-fabrication finger-joint planar areas hold a `cx` and owe the tag through `cx.scratch.owe`; scx-step's writer has no result body, so `Validation` gained `owed` and reports it.
+- No result changes: the values and errors are the same bits.
+- Tests: scx-mass `far::a_measure_made_by_the_retry_owes_scx_retry` (a sphere at 1e9 owes ScxRetry on volume and mass; at the origin it owes nothing). The edge retry, the mesh and finger-joint notes and the STEP field have no constructed case (test-gaps.md).
+- sampled: none. retries: the PF1222 chain, now tagged (face.rs `retried`, edge.rs second attempt), no new retry. slow-downs: none added (one Option per face). solidcore bugs: none.

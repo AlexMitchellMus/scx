@@ -303,7 +303,7 @@ fn ask(size: &Size, section: Section) -> BlendAsk {
 #[test]
 fn a_linear_radius_law_removes_its_closed_form() {
     let v0 = top_front(&block()).1;
-    for (r0, r1) in [(1.0, 2.0), (2.0, 1.0), (1.5, 1.5)] {
+    for (r0, r1) in [(1.0, 2.0), (2.0, 1.0)] {
         let m = made_face(ask(&law(Measure::Radius, &[r0, r1], v0), Section::Circle));
         let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
         m.holds(
@@ -311,6 +311,17 @@ fn a_linear_radius_law_removes_its_closed_form() {
             CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
         );
     }
+    // a law from 1.5 to 1.5 does not vary: it is the radius (`Size::law`, row PF1244), whose
+    // face is the cylinder of radius 1.5, removing the same closed form `10 r^2 (1 - pi/4)`
+    let r = 1.5;
+    let size = law(Measure::Radius, &[r, r], v0);
+    assert_eq!(size, Size::Radius(Length::from_mm(r)));
+    let m = made_face(ask(&size, Section::Circle));
+    let Surface::Cylinder(c) = &m.surface else {
+        panic!("not a cylinder: {:?}", m.surface);
+    };
+    assert!((c.radius().mm() - r).abs() < 1e-12, "{c:?}");
+    m.mass(CIRCLE * 10.0 * r * r);
 }
 
 #[test]

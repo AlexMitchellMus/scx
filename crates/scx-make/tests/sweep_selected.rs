@@ -21,8 +21,8 @@ use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::{
-    Motion, Selection, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, block, cylinder,
-    sweep_selected,
+    Motion, Selection, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, block, cone,
+    cylinder, sweep_selected, torus,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -441,6 +441,75 @@ fn a_face_turned_about_an_axis_off_its_plane_fills_its_sweep() {
     close(
         volume(&out),
         1000.0 + FRAC_PI_4 * 100.0 * 20.0 / 5.0_f64.sqrt(),
+    );
+}
+
+/// A frustum about z from `radii[0]` at `z = 0` to `radii[1]` at `z = 10`, and its wall.
+fn frustum(radii: [f64; 2]) -> (Brep, FaceId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let made = cone(
+        &frame,
+        radii.map(Length::from_mm),
+        Length::from_mm(10.0),
+        &mut cx,
+    )
+    .unwrap();
+    let wall = made.faces.wall;
+    (made.body, wall)
+}
+
+/// A frustum's conical wall slid up its axis: every point of it rises out of the body (its
+/// normal leans up), so it sweeps the solid between the wall and its slid copy, walled by
+/// the cylinders its rims slide along; its seam sweeps inside the piece and adds no face.
+/// The pin gives the same solid (8 edges, the same volume) with a seventh face, its seam's
+/// slid plane inside the piece (the piece on both sides). The volume is the frustum's,
+/// `pi h (R^2 + R r + r^2) / 3`, and the piece's, `5` times the annulus the wall covers seen
+/// along z, `pi (10^2 - 5^2)`.
+#[test]
+fn a_cone_wall_slid_up_its_axis_fills_the_sweep_beside_it() {
+    let (b, wall) = frustum([10.0, 5.0]);
+    let up = Motion::Translate(Vec3::new(0.0, 0.0, 5.0));
+    let out = run(&b, &faces(&[wall]), &up).unwrap();
+    let bad = scx_testkit::bodies::check::violations(
+        &out.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(out.faces().len(), 6);
+    assert_eq!(out.edges().len(), 8);
+    assert_eq!(solid_regions(&out), 2);
+    close(volume(&out), PI * 10.0 * 175.0 / 3.0 + 5.0 * PI * 75.0);
+}
+
+/// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
+/// along it), a cone's wall slid across its axis (it crosses one way on one side, the other
+/// way on the other), and a torus (a line meets it four times).
+#[test]
+fn a_curved_face_slid_not_one_way_is_named() {
+    let (b, wall) = frustum([10.0, 5.0]);
+    let across = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
+    assert_eq!(
+        unsupported(run(&b, &faces(&[wall]), &across)),
+        SweepSolidUnsupported::CurvedSlide { face: wall }
+    );
+    let (c, side) = frustum([5.0, 5.0]);
+    let up = Motion::Translate(Vec3::new(0.0, 0.0, 5.0));
+    assert_eq!(
+        unsupported(run(&c, &faces(&[side]), &up)),
+        SweepSolidUnsupported::CurvedSlide { face: side }
+    );
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let t = torus(&frame, Length::from_mm(10.0), Length::from_mm(2.0), &mut cx).unwrap();
+    let ring = t.faces.face;
+    assert_eq!(
+        unsupported(run(&t.body, &faces(&[ring]), &up)),
+        SweepSolidUnsupported::Surface { face: ring }
     );
 }
 
