@@ -465,7 +465,9 @@ fn slid_form(
     let chord = q - p;
     let across = chord - v * (chord.dot(v) / v.dot(v));
     let len = across.length();
-    if !(len > zone) || !monotone_along(&form, across * (1.0 / len), Point3::ORIGIN) {
+    if !scx_num::certified::above(len, zone)
+        || !monotone_along(&form, across * (1.0 / len), Point3::ORIGIN)
+    {
         return None;
     }
     let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;

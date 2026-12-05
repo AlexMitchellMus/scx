@@ -2409,7 +2409,8 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         // Through the chart (no other closed form here): a plane's section of a cone (an
         // ellipse), one of its hyperbolas, a small circle of a sphere tilted off its axis.
-        // A curve on a NURBS surface has none.
+        // A curve on a NURBS surface has none, but for a row of the net's own (a line that
+        // is a straight iso curve is that iso line).
         let y = *f.y();
         let (r, m) = (1.0, 0.5);
         let cone = Cone::new(f, mm(r), 0.4, Sense::Forward).unwrap();
@@ -2447,7 +2448,10 @@ mod tests {
                 .to_nurbs(&scx_num::extent2d::Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap())
                 .unwrap(),
         ));
-        let e = pcurve_of(&on, &nurbs, span(0.0, 1.0), tol).unwrap_err();
+        let iso = pcurve_of(&on, &nurbs, span(0.0, 1.0), tol);
+        assert!(matches!(iso, Ok(Curve2::Line(_))), "{iso:?}");
+        let across = Curve::Line(Line::new(o, x + y).unwrap());
+        let e = pcurve_of(&across, &nurbs, span(0.0, 1.0), tol).unwrap_err();
         assert_eq!(
             e,
             PcurveError::NoClosedForm {
