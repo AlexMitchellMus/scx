@@ -34717,3 +34717,12 @@ Ledger:
 - `face_sweep_same`: replaced by `revolve`'s end face.
 
 Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
+
+## STEP assembly port slice 8 as built (12-05): patch_beside reads the shell side
+
+Branch `area-step-asm2-8`. Test and ledger only: no code changes.
+
+- **`patch_beside` with `sides`.** The pin's `complete_outsides` builds a map from each face to its side in the shell (`sides`, from the shell's `ORIENTED_FACE`s). `patch_beside` reads it so that a plane beside the face runs every shared edge against it. scx already folds the wrapper in at the read. The face plan's `natural` is `same_sense != reversed`, and the bounds of a reversed oriented face are `conditional_reverse`d (`build.rs`). So `FaceIn::natural` and the loop senses that `Assembler::patch_beside` compares are the shell sides, and the ledger's "an oriented face taking its other side in its shell is not read" was stale.
+- **One difference, more correct in scx.** For the same-surface neighbour, the pin compares raw `same_sense` (`g.forward == forward`), which an `ORIENTED_FACE .F.` can turn without turning the face in its shell. scx compares shell sides, which is the geometric way the two faces face.
+- **Test (tp_step).** New: `a_neighbour_taking_its_other_side_through_an_oriented_face_settles_the_sphere_face`. The ball cut flat (the plane neighbour) and the ball as a cap and the rest round it (the same-sphere neighbour) are built in the frame whose axis the circle does not wind round. The neighbour, the sphere face, or both are written inside out under an `ORIENTED_FACE .F.`. Each builds as unwrapped: the ball less its cap, or the whole ball, within 1e-6, with no findings and no turned face or shell. Removed: none.
+- Ledger: `patch_beside` -> ported. Costs: no code changed, so no case-cost run. Sampled: none. Solidcore bugs: none (the raw `same_sense` comparison is noted above; no case found where it changes a pin result).
