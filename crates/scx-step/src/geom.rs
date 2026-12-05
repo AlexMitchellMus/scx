@@ -40,6 +40,7 @@ use crate::import::{GeomCause, Waits};
 mod swept;
 #[cfg(test)]
 mod swept_truth;
+pub(crate) mod unfold;
 
 /// Why a curve or surface entity is not built: a kind a later task reads, or one whose
 /// numbers do not make the kind.
@@ -552,10 +553,16 @@ pub(crate) fn cornered(
             let (n, closed) = closed_within(nurbs(b)?, rec.accuracy)?;
             // A side only close to a point is an exact pole before anything is measured on it.
             let (n, poled) = poles_within(n, rec.accuracy, corners)?;
-            let closed = match (closed, poled) {
-                (Some(a), Some(b)) => Some(a + b),
-                (a, b) => a.or(b),
+            // A net that turns back on itself within the allowance is unfolded (the pin's
+            // `unfolded_surface`), so the check reads no fold the file's wiggle made.
+            let (n, unfolded) = match unfold::surface(&n, rec.accuracy.length())? {
+                Some((u, by)) => (u, Some(by)),
+                None => (n, None),
             };
+            let closed = [closed, poled, unfolded]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| a + b);
             let over = n.domain();
             let given = Surface::Nurbs(std::sync::Arc::new(n));
             // A quadric where one is proved within the allowance (SP2b); otherwise the

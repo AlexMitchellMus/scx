@@ -104,7 +104,7 @@ fn margin(body: &Brep) -> f64 {
 fn fits(edges: &[EdgeId], e: &InsertError) -> f64 {
     assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
     match e {
-        InsertError::TooLarge { edge, fits } => {
+        InsertError::TooLarge { edge, fits, .. } => {
             assert!(edges.contains(edge), "{edge:?}");
             *fits
         }

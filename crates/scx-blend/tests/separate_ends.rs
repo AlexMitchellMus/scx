@@ -199,7 +199,7 @@ fn assert_vol(b: &Brep, want: f64, what: &str) {
 fn too_large(e: &InsertError) -> (EdgeId, f64) {
     assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
     match e {
-        InsertError::TooLarge { edge, fits } => (*edge, *fits),
+        InsertError::TooLarge { edge, fits, .. } => (*edge, *fits),
         other => panic!("{other}"),
     }
 }
