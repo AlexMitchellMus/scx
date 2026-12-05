@@ -24207,6 +24207,41 @@ removed.
 **Ledger.** No key moves.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
+## boolean port slice 9 as built (12-05): a 2-D Boolean's result edges name the operand edges they run along
+
+**Mapping.** `solidcore::boolean::edge_history` (`run`, `Collector`, `BoundaryHistory`,
+`Pending`), `boolean::api_brep::boolean_2d_with_edge_history` and `boolean_2d_observed`,
+`topology::proto_topology::p2::ProtoBrep::report_constructed_edge_dependency`,
+`boolean::merge::p4::arena_pair::<ArenaPair as ProtoBrep>::report_constructed_edge_dependency`
+and `primitive::primitive_creation::p1::boolean::proved_full_current_pair` /
+`proved_current_alias` -> `scx_boolean::planar::planar` (`sources`, `along`, and
+`face_region_edges` reading each use's edge with its segment).
+
+**Pin route.** The pin watches the planar Boolean's notify events (split, join, alias, copy)
+and keeps, for each live edge, a certificate naming the original input boundary edges it holds,
+each whole or in part, carried across recipe rounds by one operation-owned arena with its own
+work allowance (solidcraft#23414).
+
+**As built.** No events: every stretch of a 2-D Boolean's result boundary is a stretch of the
+operands' boundaries, cut where they meet and joined where nothing else does. So each result
+edge derives, in the draft's lineage (`Changes::edges`), from every operand edge it runs along:
+the same line or circle within the zone, sharing more than the zone of length. An edge touched
+only at an end is not named. Rounds chain as any edits do, by composing their `Changes`; an
+operand edge kept whole is the one whose only result piece has its ends. The arena, the
+collector and the work counter have no counterpart.
+
+**Cost.** One `along` test per result segment per operand edge use, constant work each (two
+point-line distances, or a centre and radius check and three span overlaps); nothing else
+changes. The count files are unchanged.
+
+**Tests.** Added: `scx-boolean planar::tests::each_result_edge_names_the_operand_edges_it_runs_along`
+(two overlapping strips' union: the bottom names both bottoms where it runs along each, the ends
+one each, the inner ends nothing) and `a_disc_cut_from_a_plate_leaves_an_arc_of_the_disc` (the
+arc names the disc's circle only, the plate's top kept x 0..6 names the top). None removed.
+
+**Ledger.** The 41 rows noting solidcraft#23414 move not-ported -> replaced.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
