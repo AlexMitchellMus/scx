@@ -29665,3 +29665,25 @@ The second half of the staged taper (coordinator ruling 12-05): where walls meet
 - Not supported yet (typed): a whole circle split at an event, a loop pinched at a point (from `past`).
 
 Tests: scx-taper `walls_that_meet_go_on_in_stages` (the dumbbell at five spans: closed-form volume, end caps, joined walls on the [0, 0.4] build's exact plane, the record's encode/decode round trip with equal bytes, a tilted frame) and `the_shape_changes_on_the_way_up` (a chamfer that vanishes, a V notch that splits the section with the base one face, a rounded corner with two events in one span), all closed forms; the horn test now expects `Unsupported(CornerParts)`. Difftest `t_taper`: five new cases, each run on the pin too (`dumbbell-past-the-neck`, `dumbbell-to-the-apexes`, `chamfer-vanishes`, `v-notch-splits`, `rounded-corner-two-events`); the faces-by-construction check counts distinct faces; `t_taper_refusals` keeps the angle refusals, and the dumbbell over [0, 2] is a built case. The pin refuses three (`DraftCornerRefused { WallCloses }`), fails one (`NotSolid`) and gives the V notch 21.6516 against the truth 22.4957 (`bug:drafted-notch-split-low-volume`, new); all five are `pin_defects::taper` entries. The pin's own tests of this path (`hang_taper_extrude_past_centre`) check the fallback's face deletions stop on cancel; scx has no fallback, and a stop inside a staged build has no test yet (coord test gaps). Sampled: none. Solidcore bugs: `drafted-notch-split-low-volume`. Cost: the scx-taper extrude tests that build no event (the unchanged cases, one thread, `perf stat -e instructions:u`, three runs each) went from 690,076,000 to 690,656,000 instructions, +0.08%: the route plan and the face log on every build.
+
+## blend-corner-ends port slice 2 as built (2026-12-05): a rail stopped on a real edge past its side edge (PF1095)
+
+**Before.** The #2358 boss tilted 40 degrees, seam at 125.13, has its wall split by a real edge at 120 and 240 degrees (the pin's `wall_split`). Past r120 - 1e-5 = 0.583942733779 the wall's rail stops on the split's edge (`TraceEnd::Boundary`, no leave), past the side edge's far end. `runout::shape` took only rails that leave onto the end face or run out, so the End had no route and was refused as `Corner End(RunsOut)`. The pin refuses it as `OverflowsSideEdge` naming 0.583942733779: it does not continue a side edge across a real edge (63c7962).
+
+**Built.**
+- `runout::overflows_real_edge` decides this up front, from topology and the trace's end alone. The rail must:
+  - end at the face's boundary without leaving;
+  - have its side edge (support | end face) end at a far vertex that holds a real edge of the support to a third face.
+- `runout::shape` takes such a rail as a run-out rail.
+- geom's run-out loop refuses that rail first through `end_fit`, before any crossing is searched. `overflow_fit` names the radius whose rail ends at the side edge's far end. No retry: nothing is built and then refused.
+- `runout/past_side.rs`'s inline walk across seams' vertices now uses `chain::side_chain`, the one walk left. The other caller of `across_seam_vertex` is `across_seam_vertices`.
+
+**Mapping.**
+- `solidcore::blend::blend_corner::end::refuse_end_overflowing_side_edge -> scx_blend::runout::overflow_fit + runout::overflows_real_edge (ported; note extended)`
+
+**Tests.** `mixed_end_overflow.rs` `tilt_40_wall_split_short_of_the_rail_end_refused`:
+- It builds at r120 - 1e-5 with a clean check.
+- At r120 + 1e-4 and at 1.5 it is refused as `OverflowsSideEdge`, fits 0.58394273377778 (within 1.3e-12 of the pin's 0.583942733779).
+- No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
