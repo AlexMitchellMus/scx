@@ -36116,7 +36116,8 @@ Branch `area-step-asm4-2` (step-asm4).
 
 **Built (`scx_step::assemble::seam::slit`).**
 - `complete_slit` takes a NURBS surface whose `seam::poles` are two: closed round `u` alone, both `v` ends collapsed (`nurbs_poles`). It keeps the same "both poles one point and the slit a loop" exception as revolutions.
-- `column_slit`: every edge must lie within the allowance of the column's iso curve (`NurbsSurface::iso(U, first knot)`). This is checked by the certified one-sided distance `lies_along` (`curve_curve_gap`), which is now shared with `lies_on`. The slit's end heights are the column's `v` at each end's certified foot (`Curve::invert_within`, charged to the build's budget, within the allowance), as the pin projects them.
+- `column_slit`: the meridian is the iso line at the `u` of the first edge's middle (its foot on the surface, brought into the knots). Every edge must lie within the allowance of it (`NurbsSurface::iso(U, u)`). This is checked by the certified one-sided distance `lies_along` (`curve_curve_gap`), which is now shared with `lies_on`.
+- **Departure from the pin.** The pin takes only the column at the first `u` knot. Any meridian serves as the seam line once the iso curve is cut there (`nurbs_seam` inserts the knot), so a slit on another meridian builds. The case is `write::a_spindle_torus_part_is_written_as_its_degenerate_torus` (lemon): scx writes the lemon in closed form (DEGENERATE_TOROIDAL_SURFACE), and the reader takes it back as its NURBS form, with the seam slit at the far meridian from the column. On main the seam pass built it. A column-only port waited `Seamless` (found by CI on the first tip, 87c34b0e3). The pin writes the NURBS form, so it never meets this. Truth: the face is the whole closed surface either way. The slit's end heights are the column's `v` at each end's certified foot (`Curve::invert_within`, charged to the build's budget, within the allowance), as the pin projects them.
 - `run_to_poles`: the run-on from `revolution_slit`, now shared by both arms. Each end not at its pole gets the meridian to the pole (`seam_curve`, which is the spline's own iso curve here) through a new pole vertex, out and back.
 - Certified, not sampled: no Owed tag.
 
@@ -36130,7 +36131,7 @@ Branch `area-step-asm4-2` (step-asm4).
 
 **Tests (`scx-step/tests/analytic.rs`).**
 - New: `a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`. A whole ellipsoid is written as the exact rational B-spline of a stretched sphere. Its slit is an ellipse arc on the column, three ways: between two inside points, from one to a pole, and pole to pole. Both senses build to `4/3 pi a b c` within 1e-6, nothing recognised, no findings. On main it waited `Seamless`.
-- New: `a_closed_spline_ellipsoid_slit_off_its_column_waits_for_a_seam`. A meridian a quarter turn off the column waits `Seamless`, as the pin refuses it. On main it was `SignUndecided`.
+- New: `a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_meridian_waits`. On the meridian a quarter turn off the column, the face is whole (on main: `SignUndecided` after 172 G). An equator arc waits `Seamless`, as the pin refuses it.
 - Removed: none.
 
 **Cost** (analytic test binary, instructions:u, one pinned core, best of 3, same host; main = this branch's tests with main's `slit.rs`):
@@ -36138,9 +36139,19 @@ Branch `area-step-asm4-2` (step-asm4).
 | test | main | branch |
 |---|---|---|
 | ellipsoid column slit (6 builds) | 151.2G, Seamless at the first | 7.28G, all built |
-| ellipsoid slit off the column | 172.4G, SignUndecided | 0.019G, Seamless |
+| ellipsoid slit a quarter turn off the column | 172.4G, SignUndecided | see the second tip's row below |
 | spline spindle slit | 1.180G | 1.180G |
 
 No case-cost corpus reaches the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness.
+
+Second tip (the meridian taken at the first edge's middle; instructions:u, best of 3, main = the branch's tests with main's slit.rs):
+
+| test | main | branch |
+|---|---|---|
+| ellipsoid column slit | 121.7G | 6.94G |
+| ellipsoid slit on another meridian, then off every meridian | 122.0G (SignUndecided) | 1.45G (built, then Seamless) |
+| write lemon (spindle torus read back as NURBS) | 6.31G (seam pass) | 7.77G (slit) |
+
+The lemon is 1.23x: the slit's certified `curve_curve_gap` against the iso line costs more than the seam pass it replaces. It is an SD row (slow-downs no longer hold a merge).
 
 retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.

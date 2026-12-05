@@ -559,15 +559,21 @@ impl Assembler<'_> {
         self.run_to_poles(entity, path, surface, [south, north], u, [va, vb])
     }
 
-    /// A slit along the column of a NURBS surface closed round `u` alone with a pole at each
-    /// end of `v` (the pin's `meridian_slit` on `Kind::Iso`, its `on_meridian_at` the column at
-    /// the first `u` knot, the seam line every seam of the surface runs on): every edge within
-    /// the allowance of that column's iso curve, by the certified one-sided distance
-    /// ([`Self::lies_along`], where the pin takes 16 samples); the heights the column's `v` at
-    /// the slit's two ends (each end's foot on the column, within the allowance, as the pin
-    /// projects them); then run on to the poles along the column ([`Self::run_to_poles`]: the
-    /// surface's own iso curve, [`seam_curve`]). `None` when an edge is off the column or an
-    /// end's foot is not on it.
+    /// A slit along a meridian of a NURBS surface closed round `u` alone with a pole at each
+    /// end of `v` (the pin's `meridian_slit` on `Kind::Iso`, its `on_meridian_at`): the
+    /// meridian is the iso line at the `u` of the first edge's middle (its foot on the
+    /// surface), and every edge must lie within the allowance of it, by the certified one-sided
+    /// distance ([`Self::lies_along`], where the pin takes 16 samples); the heights the
+    /// meridian's `v` at the slit's two ends (each end's foot on it, within the allowance, as
+    /// the pin projects them); then run on to the poles along it ([`Self::run_to_poles`]: the
+    /// surface's own iso curve there, [`seam_curve`]). `None` when an edge is off that
+    /// meridian or an end's foot is not on it.
+    ///
+    /// The pin takes only the column at the first `u` knot. Any meridian serves as the seam
+    /// line once the iso curve is cut there ([`seam_curve`] inserts the knot), so a slit on
+    /// another one builds rather than waiting. A degenerate torus that scx writes in closed form
+    /// is read back as its NURBS form with its seam slit off that column (the pin writes the
+    /// NURBS form itself, so it never meets this).
     fn column_slit(
         &mut self,
         entity: u64,
@@ -578,8 +584,28 @@ impl Assembler<'_> {
         work: &mut Work<'_>,
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let reach = self.allowance();
-        let u = n.knot_vector(ParamAxis::U).ends().0;
+        let (ulo, uhi) = n.knot_vector(ParamAxis::U).ends();
         let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+        // The meridian's `u`: the first edge's middle's foot, brought into the knots.
+        let Some(&(e0, _)) = path.first() else {
+            return Ok(None);
+        };
+        let Some(x0) = self.edge_in(e0) else {
+            return Ok(None);
+        };
+        let mid = x0
+            .curve
+            .point(0.5 * (x0.interval.min() + x0.interval.max()));
+        let Ok(foot) = surface.invert(mid, None, None, work.budget, work.stop) else {
+            return Ok(None);
+        };
+        let mut u = foot.into_foot().at.x;
+        if let Some(period) = n.period(ParamAxis::U) {
+            u = ulo + (u - ulo).rem_euclid(period);
+            if u >= uhi {
+                u = ulo;
+            }
+        }
         let (Ok(column), Some(over)) = (n.iso(ParamAxis::U, u), Extent1d::new(lo, hi)) else {
             return Ok(None);
         };
