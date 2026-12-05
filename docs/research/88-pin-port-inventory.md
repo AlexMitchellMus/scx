@@ -32312,4 +32312,6 @@ Branch `area-offset-exec-1`. The margin a face's surface is continued by (`scx_s
 
 The three rises are in tests where the survey found a margin no longer asked again (attributed by test output, not traced further); a narrower continuation changes the nets fitted on it. They are small, built cases; no refused case is touched.
 
+**Departure from the pin (deliberate, ruled 12-05 by the coordinator): the continuation.** The pin's `extended_by_margin` extends each side by a ruled continuation (`extended_sides_keeping_parameters`, Ruled). scx's `extend_by_margin` keeps its natural continuation: the end span's own polynomial, which continues the surface's shape and is at least as correct. Switching would change every continued surface in blend, replace and offset for parity's sake alone. `reach::extended_by_margin` stays partial for this reason only. Revisit only if a case builds with ruled sides and fails with natural ones; such a case goes to the coordinator for a PF number.
+
 **Sampled.** One site fewer in effect: the length across is no longer read at stations (the tag stays for the local reach). **Solidcore bugs.** None.
