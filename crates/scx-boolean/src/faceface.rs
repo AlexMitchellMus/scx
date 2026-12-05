@@ -1674,6 +1674,40 @@ struct Found {
     coincident: Vec<SharedRegion>,
 }
 
+/// Each closed form's curve with whether it is closed: a whole circle or ellipse, or a
+/// nodal pair's lobe over its whole domain, its ends one point to the bit.
+fn closed_curves(curves: Vec<IntersectionCurve>) -> Vec<(IntersectionCurve, bool)> {
+    curves
+        .into_iter()
+        .map(|c| {
+            let closed = match &c.curve {
+                Curve::Circle(_) | Curve::Ellipse(_) => c.span.length() >= FULL_TURN,
+                // A loop through a node (a nodal pair's lobe): over its whole
+                // domain, its ends the same point to the bit.
+                Curve::Nurbs(n) => {
+                    let d = n.domain();
+                    c.span == d
+                        && matches!(
+                            (n.point(d.min(), Approach::Above), n.point(d.max(), Approach::Below)),
+                            (Ok(p), Ok(q)) if p == q
+                        )
+                }
+                _ => false,
+            };
+            (c, closed)
+        })
+        .collect()
+}
+
+/// The points where the surfaces are tangent: a branch point the curves are cut at.
+fn tangent_points(points: &[analytic::IntersectionPoint]) -> Vec<Point3> {
+    points
+        .iter()
+        .filter(|p| p.contact == Contact::Tangent)
+        .map(|p| p.point)
+        .collect()
+}
+
 impl Found {
     /// The closed forms' answer; `None` for a kind of answer this stage does not read.
     fn closed(answer: Intersection) -> Option<Self> {
@@ -1684,36 +1718,25 @@ impl Found {
                 (Vec::new(), Vec::new(), Vec::new(), shared)
             }
             Intersection::Pieces { curves, points } => (
-                curves
-                    .into_iter()
-                    .map(|c| {
-                        let closed = match &c.curve {
-                            Curve::Circle(_) | Curve::Ellipse(_) => c.span.length() >= FULL_TURN,
-                            // A loop through a node (a nodal pair's lobe): over its whole
-                            // domain, its ends the same point to the bit.
-                            Curve::Nurbs(n) => {
-                                let d = n.domain();
-                                c.span == d
-                                    && matches!(
-                                        (n.point(d.min(), Approach::Above), n.point(d.max(), Approach::Below)),
-                                        (Ok(p), Ok(q)) if p == q
-                                    )
-                            }
-                            _ => false,
-                        };
-                        (c, closed)
-                    })
-                    .collect(),
+                closed_curves(curves),
                 points.iter().map(|p| p.point).collect(),
-                points
-                    .iter()
-                    .filter(|p| p.contact == Contact::Tangent)
-                    .map(|p| p.point)
-                    .collect(),
+                tangent_points(&points),
                 Vec::new(),
             ),
-            // Among the rest, `Intersection::Mixed` (an extrusion partly in a plane) is not
-            // read yet (PF1071).
+            // An extrusion partly in a plane (the pin's `plane_patch`, PT64c): the pieces
+            // where the surfaces are one are coincident regions, as for
+            // `Intersection::Coincident`, and the curves and points elsewhere sections and
+            // touches, as for `Intersection::Pieces`; stage 4 reads both of one pair.
+            Intersection::Mixed {
+                overlaps,
+                curves,
+                points,
+            } => (
+                closed_curves(curves),
+                points.iter().map(|p| p.point).collect(),
+                tangent_points(&points),
+                overlaps.into_iter().map(SharedRegion::Polygon).collect(),
+            ),
             _ => return None,
         };
         Some(Self {
@@ -3690,5 +3713,76 @@ mod past_end_tests {
         assert_eq!(cuts.past_end(1.0, Point3::new(1.0, 2e-5, 0.0)), 0.0);
         assert_eq!(cuts.past_end(1.0, Point3::new(1.0 - 1e-3, 2e-5, 0.0)), 0.0);
         assert_eq!(cuts.past_end(0.5, Point3::new(5.0, 0.0, 0.0)), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod mixed_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use std::sync::Arc;
+
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_ssi::analytic::{Intersection, intersect};
+    use scx_ssi::general::SharedRegion;
+    use scx_surface::{Closed, Plane, Surface};
+
+    use super::Found;
+
+    /// The surface ports' partly coincident net (PF1071): the polyline (0, 0), (1, 0),
+    /// (1, 1), (2, -1) in `x, z` swept 10 along `y`, against the plane `z = 0`. Its first
+    /// stretch lies in the plane and its last crosses it at `x = 1.5`: stage 4 reads the
+    /// strip as one coincident region and the directrix as one open section.
+    #[test]
+    fn a_partly_coincident_answer_is_a_region_and_a_section() {
+        let pts = [
+            [0.0, -5.0, 0.0],
+            [1.0, -5.0, 0.0],
+            [1.0, -5.0, 1.0],
+            [2.0, -5.0, -1.0],
+        ];
+        let net: Vec<[f64; 3]> = pts
+            .iter()
+            .flat_map(|p| [*p, [p[0], p[1] + 10.0, p[2]]])
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap(),
+            KnotVector::new(1, vec![2.0, 2.0, 3.0, 3.0]).unwrap(),
+            Net::new(4, 2, net).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(s));
+        let ground = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let tol = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let got = intersect(
+            &s,
+            &Extent2d::from_bounds(0.0, 2.0, 3.0, 3.0).unwrap(),
+            &ground,
+            &Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap(),
+            [tol, tol],
+            Resolution::new(Length::from_mm(1e-9)).unwrap(),
+        );
+        let Closed::Solved(answer @ Intersection::Mixed { .. }) = got else {
+            panic!("{got:?}");
+        };
+        let found = Found::closed(answer).unwrap();
+        assert_eq!(found.curves.len(), 1);
+        assert!(!found.curves[0].1, "the directrix is open");
+        assert!(found.branches.is_empty());
+        assert!(!found.coincident.is_empty());
+        assert!(
+            found
+                .coincident
+                .iter()
+                .all(|c| matches!(c, SharedRegion::Polygon(_)))
+        );
     }
 }

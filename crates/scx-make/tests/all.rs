@@ -38,6 +38,7 @@ mod loft_slab_tp;
 mod loft_spirals;
 mod loft_to_point;
 mod loft_walls;
+mod mixed_split;
 mod nurbs_sheet_stitch;
 mod pair;
 mod patch;
