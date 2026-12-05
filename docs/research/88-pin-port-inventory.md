@@ -25910,6 +25910,41 @@ The pin's `planar_cap_rebuild` makes a plane face on each gap cycle (`CreatePlan
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+### blend-feet port slice 19 as built (12-05): a leave root on a knot line (PF1065)
+
+`roll_over_narrow::a_lone_curved_round_rolls_over_a_narrow_face_onto_the_smooth_face_beyond`
+went red when record-small slice 12 moved the blend certificate onto scx-algo's scaled
+contraction and radii, and its revert brought it back. The first round is a NURBS whose net
+starts at the narrow face's end, with a triple interior knot there, extended back past it.
+The new arithmetic ends that round's backward march at -6e-16, so the knot sits on the end
+edge; the old arithmetic ended it at -2.4e-7. The second round's feet search
+(`leave::by_forms`) then halves toward a root exactly on the knot line, and the window's
+Krawczyk box, from a station 3.4e-11 above the line, crossed it: `Miss::KnotLine`, refused
+as Rail KnotLine. One ulp of the march decided whether the round was built.
+
+- The root search in `scx_blend::leave` reads a window that crosses a support's knot line
+  as two windows, one on each side. It takes the rail joint at the crossed line
+  (`Blend::crossed_line`, `Blend::rail_joint`) and builds a leaver on each piece blend
+  (`Leaver::on_piece`). The side whose sign differs from the window's start carries the
+  root, and the root is read on that piece by the same Newton step. When the joint itself
+  is the root (its sign undecided), both pieces are read and the root is their hull, its
+  bound covering both points. A KnotLine miss from the window's slope no longer ends the
+  search; it falls to the joint read, and a window with no line in it halves as before.
+- The Newton step and the window slope are now their own functions (`newton`,
+  `window_slope`), shared by the plain search and the joint read; `reach` takes the root's
+  parameter and station rather than a root, and `Root` carries its point and bound.
+- Record-small slice 12's net.rs and station.rs (the certificate calls
+  `scaled_contraction` and `radii_in` from scx-algo) are re-landed in the same branch.
+  `roll_over_narrow` passes with either arithmetic.
+- The fallen-back `cylinder_rollover_supports` row is replaced: the face beyond on another
+  surface rolls on by `tangent_roll` (blend-solver slice 7).
+
+Costs (instructions:u, before / fix / fix with slice 12): the lone curved round
+62.906G / 62.906G / 62.980G (+0.1%, slice 12's arithmetic), still_ball 8.910G / 8.910G /
+8.907G, hole_rim, pole_rim and the other roll_over_narrow test within 0.1%.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
 ### The separated feature body (same slice)
 
 The pin's executive parts each feature from the base into a B-rep of its own (`partition_feature`), and gives those to its caller (`into_feature_breps`) (coordinator ruling 12-05: port it). `separate(body, feature, cx)` takes one feature off, as `defeature` does, and returns `Separated`:
