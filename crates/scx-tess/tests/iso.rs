@@ -10,8 +10,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::{IsoLine, MAX_ISOPARMS, TessError, TessRefusal, TessSpec, isoparms};
-use scx_testkit::bodies::made::{Hole, block, cylinder, plate, sphere};
+use scx_tess::{IsoLine, MAX_ISOPARMS, TessError, TessRefusal, TessSpec, isoparms, plan};
+use scx_testkit::bodies::made::{Hole, block, cylinder, plate, sphere, torus};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -175,4 +175,40 @@ fn too_many_lines_are_refused() {
     ));
     assert!(ask(0, 0).unwrap().is_empty());
     assert!(ask(MAX_ISOPARMS, 0).is_ok());
+}
+
+/// A torus's inner neck is concave: its lines lie on the display triangles, not behind them
+/// where the surface curves away from the chords (the pin's `a_concave_necks_lines_lie_on_its_triangles`,
+/// ported from bodyq's version).
+#[test]
+fn a_concave_necks_lines_lie_on_its_triangles() {
+    let doc = Document::default();
+    let b = torus(&Frame::WORLD, mm(22.0), mm(4.0), &doc).unwrap().body;
+    let all = lines(&b, 0.05, 6, 6);
+    assert!(all.len() >= 12, "{}", all.len());
+    let spec = TessSpec::new(mm(0.05), b.resolution()).unwrap();
+    let (mesh, _) = plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let on_mesh = |p: Point3| {
+        mesh.triangles.iter().any(|t| {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            let (ab, ac, ap) = (b - a, c - a, p - a);
+            let n = ab.cross(ac);
+            let area = n.length();
+            if area == 0.0 || ap.dot(n).abs() > 1e-9 * area {
+                return false;
+            }
+            let (d00, d01, d11) = (ab.dot(ab), ab.dot(ac), ac.dot(ac));
+            let (d20, d21) = (ap.dot(ab), ap.dot(ac));
+            let den = d00 * d11 - d01 * d01;
+            let v = (d11 * d20 - d01 * d21) / den;
+            let w = (d00 * d21 - d01 * d20) / den;
+            let slack = 1e-9 * d00.max(d11).sqrt() / area;
+            v >= -slack && w >= -slack && v + w <= 1.0 + slack
+        })
+    };
+    for l in &all {
+        for p in &l.points {
+            assert!(on_mesh(*p), "{p:?} off the mesh");
+        }
+    }
 }
