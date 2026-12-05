@@ -485,7 +485,7 @@ fn rails_meet_sections_on_their_runs() {
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
-        clean(&m.body, Scope::Import);
+        clean(&m.body, Scope::Full);
         assert_eq!(m.faces.walls.len(), 1);
         near(volume_of(&m.body), want, 1e-9);
     }
@@ -515,7 +515,7 @@ fn open_sections_are_matched_by_their_runs() {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
-    clean(&m.body, Scope::Import);
+    clean(&m.body, Scope::Full);
     let sources: Vec<Vec<(usize, usize)>> = m
         .faces
         .faces
@@ -618,7 +618,7 @@ fn a_spline_circle_to_a_spline_ellipse_is_one_smooth_wall_from_any_start() {
             drawn(-30.0, fitted(&ROUND, 0)),
             drawn(30.0, fitted(&OVAL, start)),
         ];
-        let m = made(&sections, Scope::Import);
+        let m = made(&sections, Scope::Full);
         assert_eq!(m.faces.walls.len(), 1, "start {start}");
         let worst = crease(&m);
         assert!(worst < 1e-3, "start {start}: {worst}");
@@ -668,7 +668,7 @@ fn a_spline_an_ellipse_and_a_spline_are_one_smooth_wall() {
         drawn(0.0, ellipse),
         drawn(30.0, fitted(&OVAL, 0)),
     ];
-    let m = made(&sections, Scope::Import);
+    let m = made(&sections, Scope::Full);
     assert_eq!(m.faces.walls.len(), 1);
     let worst = crease(&m);
     assert!(worst < 1e-3, "{worst}");
@@ -775,7 +775,7 @@ fn a_sheet_through_one_spline_a_section_is_one_smooth_face() {
         station(10000.0, &HULL_STERN),
     ];
     let m = loft_open(&sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
-    clean(&m.body, Scope::Import);
+    clean(&m.body, Scope::Full);
     let walls: Vec<FaceId> = m.faces.faces.iter().map(|f| f.face).collect();
     assert_eq!(walls.len(), 1);
     let worst = knot_crease(&m.body, &walls);

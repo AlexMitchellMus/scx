@@ -1136,3 +1136,226 @@ fn a_legs_outer_edge_is_unsupported() {
         "{err:?}"
     );
 }
+
+/// A side for [`loft`]: the line from `a` to `b`.
+fn side_line(a: [f64; 3], b: [f64; 3]) -> scx_make::PatchSide {
+    let (a, b) = (Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]));
+    let c = scx_curve::Line::new(a, b - a).unwrap();
+    scx_make::PatchSide::new(scx_curve::Curve::Line(c), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// A side for [`loft`]: the quarter circle at height `z` from `p0` to `p2` about the corner
+/// `p1`, one rational quadratic span (weights 1, 1/√2, 1).
+fn side_quarter(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], z: f64) -> scx_make::PatchSide {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(
+        knots,
+        vec![[p0[0], p0[1], z], [p1[0], p1[1], z], [p2[0], p2[1], z]],
+        Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]),
+    )
+    .unwrap();
+    scx_make::PatchSide::new(
+        scx_curve::Curve::Nurbs(c.into()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// The skin through `sections`, degree 1.
+fn loft(sections: &[Vec<scx_make::PatchSide>]) -> Brep {
+    with_cx(|cx| scx_make::loft::loft_sheet(sections, 1, [scx_make::loft::Leave::default(); 2], cx))
+        .unwrap()
+        .body
+}
+
+/// The pin's compound arch (`extend_split_sheet.rs`), 10 high: the quarter circle of radius 5
+/// about the origin from (5, 0) to (0, 5) running on, tangent, into the quarter circle of
+/// radius 3 about (0, 2) to (-3, 2). The skin splits the wall at the join: two NURBS faces,
+/// the pieces of one surface.
+fn compound_arch() -> Brep {
+    let section = |z: f64| {
+        vec![
+            side_quarter([5.0, 0.0], [5.0, 5.0], [0.0, 5.0], z),
+            side_quarter([0.0, 5.0], [-3.0, 5.0], [-3.0, 2.0], z),
+        ]
+    };
+    loft(&[section(0.0), section(10.0)])
+}
+
+fn has_vertex(b: &Brep, p: [f64; 3]) -> bool {
+    b.vertices().any(|v| {
+        let q = v.point();
+        (q.x - p[0]).abs() < 1e-6 && (q.y - p[1]).abs() < 1e-6 && (q.z - p[2]).abs() < 1e-6
+    })
+}
+
+/// Ported from the pin (`the_arch_top_grows_whole_from_either_face`,
+/// `pieces_of_one_surface_are_extended_as_that_surface`; ops `pieces_extended`): the arch's
+/// top extended 5 from either face grows the whole top to z = 15, the faces stay two, split
+/// where they were, and the seam stays one edge, grown with the top. The wall is
+/// `(5π/2 + 3π/2)` long, so its area goes from `40π` to `60π`. The input is unchanged.
+#[test]
+fn the_pieces_of_one_surface_grow_as_that_surface_from_either_face() {
+    use core::f64::consts::FRAC_1_SQRT_2 as W;
+    let b = compound_arch();
+    assert_eq!(counts(&b), (2, 7, 6));
+    let before = b.content_hash();
+    for through in [[5.0 * W, 5.0 * W, 10.0], [-3.0 * W, 2.0 + 3.0 * W, 10.0]] {
+        let e = edge_through(&b, through);
+        for how in [
+            Continuation::Natural,
+            Continuation::Tangent,
+            Continuation::Curvature,
+        ] {
+            let out = run(&b, &[e], 5.0, how)
+                .unwrap_or_else(|err| panic!("{through:?} {how:?}: {err}"))
+                .body;
+            assert_eq!(counts(&out), (2, 7, 6), "{through:?} {how:?}");
+            assert_eq!(class(&out), Class::Sheet, "{through:?} {how:?}");
+            assert!(
+                rel(total_area(&out), 60.0 * PI) < 1e-9,
+                "{through:?} {how:?}: {}",
+                total_area(&out)
+            );
+            for p in [[5.0, 0.0], [0.0, 5.0], [-3.0, 2.0]] {
+                assert!(has_vertex(&out, [p[0], p[1], 15.0]), "{p:?} {how:?}");
+                assert!(has_vertex(&out, [p[0], p[1], 0.0]), "{p:?} {how:?}");
+                assert!(!has_vertex(&out, [p[0], p[1], 10.0]), "{p:?} {how:?}");
+            }
+            edge_through(&out, [0.0, 5.0, 12.5]);
+            edge_through(&out, [5.0 * W, 5.0 * W, 15.0]);
+            edge_through(&out, [-3.0 * W, 2.0 + 3.0 * W, 15.0]);
+        }
+    }
+    assert_eq!(b.content_hash(), before);
+}
+
+/// The pin's `pieces_extended` grows a side of the whole box only: an end edge of the arch
+/// (its side at u = 0, which no piece but the first is on) grows that end along the circle,
+/// the length across met at the first face; the second face is left as it was.
+#[test]
+fn an_end_of_the_pieces_grows_its_own_piece() {
+    let b = compound_arch();
+    let e = edge_through(&b, [5.0, 0.0, 5.0]);
+    let out = natural(&b, e, 1.0);
+    assert_eq!(counts(&out), (2, 7, 6));
+    assert_eq!(class(&out), Class::Sheet);
+    // The radius-5 quarter runs on along its circle by 1: 10 more of area.
+    assert!(
+        rel(total_area(&out), 40.0 * PI + 10.0) < 1e-7,
+        "{}",
+        total_area(&out)
+    );
+}
+
+/// NURBS faces that are not the pieces of one surface (a biquadratic patch stitched beside a
+/// bilinear one, each on its own `[0, 1]²`) are refused as not pieces, with the edge.
+#[test]
+fn nurbs_faces_that_are_not_one_surfaces_pieces_are_refused() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let patch = |d: usize, pts: Vec<[f64; 3]>| {
+        let n = d + 1;
+        let k = || {
+            let mut v = vec![0.0; n];
+            v.extend(vec![1.0; n]);
+            KnotVector::new(d, v).unwrap()
+        };
+        let s = NurbsSurface::new(k(), k(), Net::new(n, n, pts).unwrap(), None).unwrap();
+        scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let mut bump = Vec::new();
+    for i in 0..3_u8 {
+        for j in 0..3_u8 {
+            let z = if i == 1 && j == 1 { 2.0 } else { 0.0 };
+            bump.push([5.0 * f64::from(i), 5.0 * f64::from(j), z]);
+        }
+    }
+    let a = patch(2, bump);
+    let b = patch(
+        1,
+        vec![
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 10.0, 0.0],
+        ],
+    );
+    let body = with_cx(|cx| scx_stitch::stitch(&[&a, &b], scx_stitch::Want::Sheets, cx).unwrap())
+        .done
+        .body;
+    assert_eq!(body.faces().count(), 2);
+    let e = edge_through(&body, [0.0, 5.0, 0.0]);
+    let err = run(&body, &[e], 5.0, Continuation::Natural).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::NotPieces(x))) if x == e
+        ),
+        "{err:?}"
+    );
+}
+
+/// The pin's flat arch (`coplanar_faces_are_extended_as_one_plane_face`, ops
+/// `merged_extended`): the line from (10, 0) to (0, 0) skinned to the half circle about
+/// (5, 5) of radius 5, two plane faces of one plane with their seam at x = 5. Its bottom,
+/// picked on either half, moves 5 out with the straight sides carried along, 10 by 5 more of
+/// area. The pin merges the two faces into one first; here each keeps its face and the seam
+/// runs on to the new bottom (the pin's result has one face of four edges).
+#[test]
+fn coplanar_plane_faces_grow_together_on_either_half() {
+    let half = {
+        let fr = scx_num::frame::Frame::new(
+            Point3::new(5.0, 5.0, 0.0),
+            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let c = scx_curve::Circle::new(fr, mm(5.0), Sense::Forward).unwrap();
+        scx_make::PatchSide::new(scx_curve::Curve::Circle(c), Extent1d::new(0.0, PI).unwrap())
+    };
+    let b = loft(&[
+        vec![side_line([10.0, 0.0, 0.0], [0.0, 0.0, 0.0])],
+        vec![half],
+    ]);
+    assert_eq!(counts(&b), (2, 7, 6));
+    for through in [[2.5, 0.0, 0.0], [7.5, 0.0, 0.0]] {
+        let e = edge_through(&b, through);
+        let out = natural(&b, e, 5.0);
+        assert_eq!(counts(&out), (2, 7, 6), "{through:?}");
+        assert_eq!(class(&out), Class::Sheet, "{through:?}");
+        for p in [[0.0, -5.0, 0.0], [10.0, -5.0, 0.0], [5.0, -5.0, 0.0]] {
+            assert!(has_vertex(&out, p), "{through:?}: {p:?}");
+        }
+        assert!(!has_vertex(&out, [0.0, 0.0, 0.0]), "{through:?}");
+        let grown = total_area(&out) - total_area(&b);
+        assert!((grown - 50.0).abs() < 1e-9, "{through:?}: grew {grown}");
+    }
+}
+
+/// The pin refuses two plane walls at a right angle (a skin of an L) as plane faces that do
+/// not merge into one (`a_sheet_no_route_fits_is_refused_with_its_reason`). Here their top
+/// rises whole from either wall's top edge, the seam running on: `5·5` more on each wall.
+#[test]
+fn an_l_of_walls_rises_whole() {
+    let b = loft(&[
+        vec![
+            side_line([0.0, 0.0, 0.0], [5.0, 0.0, 0.0]),
+            side_line([5.0, 0.0, 0.0], [5.0, 5.0, 0.0]),
+        ],
+        vec![
+            side_line([0.0, 0.0, 10.0], [5.0, 0.0, 10.0]),
+            side_line([5.0, 0.0, 10.0], [5.0, 5.0, 10.0]),
+        ],
+    ]);
+    assert_eq!(b.faces().count(), 2);
+    for through in [[2.5, 0.0, 10.0], [5.0, 2.5, 10.0]] {
+        let e = edge_through(&b, through);
+        let out = natural(&b, e, 5.0);
+        assert_eq!(counts(&out), (2, 7, 6), "{through:?}");
+        assert!((total_area(&out) - 150.0).abs() < 1e-9, "{through:?}");
+        assert!(near_box(vbox(&out), [0.0, 0.0, 0.0, 5.0, 5.0, 15.0]));
+    }
+}

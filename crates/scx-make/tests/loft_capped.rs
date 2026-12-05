@@ -79,8 +79,7 @@ fn cx_doc() -> Document {
 #[track_caller]
 fn built(sections: &[Vec<PatchSide>], degree: usize) -> Made<LoftCapped> {
     let m = loft_capped(sections, degree, &mut PlainCx::new().cx(&cx_doc())).unwrap();
-    let found =
-        scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Import).unwrap();
+    let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(found.class, Class::Solid);
     m
@@ -273,8 +272,7 @@ fn square_at(h: f64, z: f64) -> Vec<PatchSide> {
 #[track_caller]
 fn built_loops(sections: &[Vec<Vec<PatchSide>>], degree: usize) -> Made<LoftCapped> {
     let m = loft_capped_loops(sections, degree, &mut PlainCx::new().cx(&cx_doc())).unwrap();
-    let found =
-        scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Import).unwrap();
+    let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(found.class, Class::Solid);
     m

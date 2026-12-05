@@ -433,6 +433,27 @@ pub fn extend_by_distance(
     distance: f64,
     how: ContinueAs,
 ) -> Result<ByDistance> {
+    extend_by_distance_at(surface, dom, dom, side, distance, how)
+}
+
+/// [`extend_by_distance`] with the length across measured at the middle of `at`'s side
+/// rather than `dom`'s (the pin's `Surface::extended_by_distance_at`): `at` is one face's box
+/// on a surface that several faces are the pieces of, its side on `dom`'s side, so the
+/// distance is met at that face, not at the middle of the whole surface's side. `dom`'s side
+/// is the one grown; only the place the length is measured moves.
+///
+/// # Errors
+///
+/// Those of [`extend_by_distance`]; [`SurfaceError::NotReached`] also where `at`'s side is not
+/// on `dom`'s or `at` does not lie within `dom` along the side.
+pub fn extend_by_distance_at(
+    surface: &Surface,
+    dom: Extent2d,
+    at: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+) -> Result<ByDistance> {
     let across = match side {
         Boundary::UMin | Boundary::UMax => ParamAxis::U,
         Boundary::VMin | Boundary::VMax => ParamAxis::V,
@@ -446,16 +467,38 @@ pub fn extend_by_distance(
             kind: "surface other than a NURBS one, by a distance",
         });
     };
+    // `at`'s side is `dom`'s, and `at` runs within `dom` along it.
+    let (fixed, inside) = match side {
+        Boundary::UMin => (
+            at.x_min() == dom.x_min(),
+            inside(at.y_interval(), dom.y_interval()),
+        ),
+        Boundary::UMax => (
+            at.x_max() == dom.x_max(),
+            inside(at.y_interval(), dom.y_interval()),
+        ),
+        Boundary::VMin => (
+            at.y_min() == dom.y_min(),
+            inside(at.x_interval(), dom.x_interval()),
+        ),
+        Boundary::VMax => (
+            at.y_max() == dom.y_max(),
+            inside(at.x_interval(), dom.x_interval()),
+        ),
+    };
+    if !(fixed && inside) {
+        return Err(SurfaceError::NotReached { distance });
+    }
     if how != ContinueAs::Natural {
-        return mirror::by_distance(n, dom, side, distance, how);
+        return mirror::by_distance(n, dom, at, side, distance, how);
     }
     let (row, span) = match across {
         ParamAxis::U => (
-            n.iso(ParamAxis::V, dom.y_interval().mid())?,
+            n.iso(ParamAxis::V, at.y_interval().mid())?,
             dom.x_interval(),
         ),
         ParamAxis::V => (
-            n.iso(ParamAxis::U, dom.x_interval().mid())?,
+            n.iso(ParamAxis::U, at.x_interval().mid())?,
             dom.y_interval(),
         ),
     };
@@ -466,7 +509,12 @@ pub fn extend_by_distance(
         (span.min(), -distance)
     };
     let have = row.domain();
-    let mut e = span.length();
+    // The first bracket is `at`'s own width across: a joined surface's whole span can reach
+    // past where its end piece's continuation stays defined (a rational end's weight).
+    let mut e = match across {
+        ParamAxis::U => at.x_interval().length(),
+        ParamAxis::V => at.y_interval().length(),
+    };
     for _ in 0..BRACKET_TRIES {
         let reach = if high {
             Extent1d::new(have.min(), (b + e).max(have.max()))
@@ -507,6 +555,11 @@ pub fn extend_by_distance(
         }
     }
     Err(SurfaceError::NotReached { distance })
+}
+
+/// Whether `a` lies within `b`.
+fn inside(a: Extent1d, b: Extent1d) -> bool {
+    a.min() >= b.min() && a.max() <= b.max()
 }
 
 /// An offset surface continued past side `side` of its face box `dom` by `distance` (the

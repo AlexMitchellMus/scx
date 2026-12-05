@@ -125,6 +125,18 @@ pub struct NurbsSurface<const D: usize> {
     patch_tree: OnceLock<Arc<PatchTree<D>>>,
 }
 
+/// A knot line of one direction as a range reads it ([`NurbsSurface::knot_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KnotLine {
+    /// Where the line lies, on the copy the range is on.
+    pub at: f64,
+    /// The knot it is a copy of, on the net's own knots (the domain's end for the place one
+    /// copy meets the next).
+    pub own: f64,
+    /// The knot's multiplicity.
+    pub times: usize,
+}
+
 impl<const D: usize> PartialEq for NurbsSurface<D> {
     fn eq(&self, other: &Self) -> bool {
         self.u == other.u
@@ -360,6 +372,46 @@ impl<const D: usize> NurbsSurface<D> {
             _ => x.clamp(a, b),
         };
         (x, side)
+    }
+
+    /// The distinct knots of `axis` strictly inside `(lo, hi)`, lowest first, as a range on
+    /// any copy of the surface reads them (PF826). Without a period, the knot vector's own
+    /// breakpoints. Along a direction with a period, each copy's too, a whole number of
+    /// periods from the net's own: the inner knots of every copy the range meets, and each
+    /// place one copy meets the next (the domain's end, which a closed net need not cross
+    /// smoothly). The two ends of the net's own copy are given as its knots, bit for bit.
+    ///
+    /// The range is a face's or a box's, a few periods at most: the iterator walks every
+    /// copy from `lo`'s to `hi`'s.
+    pub fn knot_lines(
+        &self,
+        axis: ParamAxis,
+        lo: f64,
+        hi: f64,
+    ) -> impl Iterator<Item = KnotLine> + '_ {
+        let kv = self.knot_vector(axis);
+        let (a, b) = kv.ends();
+        let period = self
+            .period(axis)
+            .filter(|p| *p > 0.0 && lo.is_finite() && hi.is_finite());
+        let (first, last) = period.map_or((0.0, 0.0), |p| {
+            (((lo - a) / p).floor(), ((hi - a) / p).floor())
+        });
+        let copies = core::iter::successors(Some(first), move |&m| (m < last).then_some(m + 1.0));
+        copies.flat_map(move |m| {
+            kv.breakpoints().filter_map(move |(own, times)| {
+                let at = match period {
+                    None => own,
+                    // A copy's start is the one below's end, listed there.
+                    Some(_) if own == a => return None,
+                    Some(_) if m == 0.0 => own,
+                    Some(_) if own == b && m == -1.0 => a,
+                    Some(p) if own == b => a + (m + 1.0) * p,
+                    Some(p) => own + m * p,
+                };
+                (lo < at && at < hi).then_some(KnotLine { at, own, times })
+            })
+        })
     }
 
     /// The control points `P[i][j]`.
@@ -719,5 +771,50 @@ mod tests {
                 }
             })
         );
+    }
+
+    /// The knot lines a range reads (PF826): a net without a period gives its own knots
+    /// inside the range; a closed one gives every copy's inner knots and the places one copy
+    /// meets the next, the net's own ends bit for bit.
+    #[test]
+    fn knot_lines_are_read_on_every_copy() {
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let open = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+        let closed = open.clone().with_period(ParamAxis::U).unwrap();
+        let at = |s: &NurbsSurface<3>, lo: f64, hi: f64| -> Vec<(f64, f64)> {
+            s.knot_lines(ParamAxis::U, lo, hi)
+                .map(|k| (k.at, k.own))
+                .collect()
+        };
+        // On the net's own copy, the same with or without the period.
+        assert_eq!(at(&open, 0.5, 2.5), vec![(1.0, 1.0), (2.0, 2.0)]);
+        assert_eq!(at(&closed, 0.5, 2.5), at(&open, 0.5, 2.5));
+        assert_eq!(at(&closed, 0.0, 3.0), vec![(1.0, 1.0), (2.0, 2.0)]);
+        // Without a period there is nothing past the knots.
+        assert_eq!(at(&open, -2.5, -0.5), vec![]);
+        // A copy below, across the start, across the end and two copies on.
+        assert_eq!(at(&closed, -2.5, -0.5), vec![(-2.0, 1.0), (-1.0, 2.0)]);
+        assert_eq!(
+            at(&closed, -1.5, 1.5),
+            vec![(-1.0, 2.0), (0.0, 3.0), (1.0, 1.0)]
+        );
+        assert_eq!(at(&closed, 2.5, 3.5), vec![(3.0, 3.0)]);
+        assert_eq!(
+            at(&closed, 5.5, 9.5),
+            vec![(6.0, 3.0), (7.0, 1.0), (8.0, 2.0), (9.0, 3.0)]
+        );
+        // The multiplicity: an inner knot once, a copy's end its degree and one.
+        let times: Vec<usize> = closed
+            .knot_lines(ParamAxis::U, -1.5, 1.5)
+            .map(|k| k.times)
+            .collect();
+        assert_eq!(times, vec![1, 3, 1]);
+        assert_eq!(closed.knot_lines(ParamAxis::U, f64::NAN, 1.0).count(), 0);
     }
 }

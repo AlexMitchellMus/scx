@@ -755,6 +755,40 @@ fn a_joint_at_an_end_of_the_box_is_not_cut_at() {
     }
 }
 
+/// A box on another copy of a closed base is cut at that copy's joints and knots, read on the
+/// net's own (PF826): the box a period below the net's own listed none, as the knots it held
+/// were those inside the box as given. Across the cut, the place one copy meets the next is a
+/// break for the fit's cells.
+#[test]
+fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
+    let base = Surface::Nurbs(Arc::new(
+        ring_of_pieces(8).with_period(ParamAxis::U).unwrap(),
+    ));
+    for turn in [-8.0, 16.0] {
+        let over = boxed(3.0 + turn, 0.0, 5.0 + turn, 1.0);
+        assert_eq!(
+            joints(&base, ParamAxis::U, over.x_interval()),
+            vec![4.0 + turn]
+        );
+        assert_eq!(
+            breaks(&base, ParamAxis::U, over.x_interval()),
+            vec![4.0 + turn]
+        );
+        let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
+        assert!(o.proof().is_certified(), "{:?}", o.proof());
+        assert!(o.bound() <= 1e-5);
+    }
+    let across = boxed(6.5, 0.0, 9.5, 1.0);
+    assert_eq!(
+        joints(&base, ParamAxis::U, across.x_interval()),
+        vec![7.0, 9.0]
+    );
+    assert_eq!(
+        breaks(&base, ParamAxis::U, across.x_interval()),
+        vec![7.0, 8.0, 9.0]
+    );
+}
+
 /// A base continued past an end has a knot there of its degree's multiplicity, with the same
 /// polynomial on both sides: no joint, so the net has no knot on the old edge, where the
 /// sections with the face's neighbours run. The step of the arc's own inner knot is a joint.
