@@ -128,6 +128,27 @@ impl Bezier {
         })
     }
 
+    /// The part between parameters `lo` and `hi` (de Casteljau,
+    /// [`crate::general::sub_bezier`]): the same number of controls, so the same degree,
+    /// which needs no check again.
+    pub(crate) fn part(&self, lo: f64, hi: f64) -> Self {
+        let mut controls = [Point2::new(0.0, 0.0); MAX_BEZIER_CTRL];
+        let mut end = self.end;
+        for (slot, &c) in
+            controls
+                .iter_mut()
+                .zip(&crate::general::sub_bezier(self.controls(), lo, hi))
+        {
+            *slot = c;
+            end = c;
+        }
+        Self {
+            degree: self.degree,
+            controls,
+            end,
+        }
+    }
+
     /// The degree.
     #[must_use]
     pub const fn degree(&self) -> usize {

@@ -165,6 +165,15 @@ impl Segment {
         Self::Cubic { start, c1, c2, end }
     }
 
+    /// The parabola arc from `start` through the control point `apex` to `end` (a rational
+    /// quadratic of weights 1, 1, 1, so the polynomial quadratic of those control points),
+    /// raised exactly to its [`Segment::Cubic`]: one form per curve.
+    #[must_use]
+    pub(crate) fn parabola(start: Point2, apex: Point2, end: Point2) -> Self {
+        let third = |p: Point2, q: Point2| p + (q - p) * (2.0 / 3.0);
+        Self::cubic(start, third(start, apex), third(end, apex), end)
+    }
+
     /// The hyperbola arc from `start` through the control point `apex` to `end` of middle
     /// weight `weight` ([`Segment::Hyperbola`]); `None` unless the weight is finite and
     /// above 1 (below 1 it is an ellipse arc, at 1 a parabola, which a cubic holds exactly)
