@@ -2155,10 +2155,7 @@ fn a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam() {
             s.findings.list
         );
         assert!(
-            s.findings
-                .undecided
-                .iter()
-                .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+            s.findings.undecided.is_empty(),
             "line {line}: {:?}",
             s.findings.undecided
         );
@@ -2969,6 +2966,125 @@ fn a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole() {
     let owed = seams[0].accuracy().and_then(|r| r.basis.owed());
     assert_eq!(owed, Some(Owed::SeamWinding));
     near(vol(&s), 2.0 / 3.0 * PI * a * r * r);
+}
+
+/// A whole ellipsoid (semi-axes 7.5 along x, 5 along y and z about (1, 2, 0)), the exact
+/// rational B-spline of the stretched sphere closed round its axis with both ends of `v` one
+/// point, its one face bounded by a slit alone along the spline's column at its first `u` knot
+/// (an ellipse arc in the plane y = 2): the pin's `closed_at_poles` and `meridian_slit` on a
+/// `Kind::Iso` face. The slit is run on along the column to both poles, out and back, and the
+/// face is the whole closed surface: `4/3 pi a b c`, both face senses, no findings. The slit
+/// lies between two inside points, from one to a pole, and from pole to pole. Before, the
+/// seam pass took the face and it waited for a seam.
+#[test]
+fn a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole() {
+    let (a, r) = (7.5, 5.0);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let want = 4.0 / 3.0 * PI * a * r * r;
+    let half = 0.5 * PI;
+    for (t0, t1) in [(-0.6, 0.9), (0.3, half), (-half, half)] {
+        for same_sense in [true, false] {
+            let mut w = W::default();
+            let ellipsoid = stretched_rational(&mut w, &n, a / r);
+            let at = |t: f64| [1.0 + a * fmath::cos(t), 2.0, r * fmath::sin(t)];
+            let (va, vb) = (w.vertex(at(t0)), w.vertex(at(t1)));
+            // In the plane y = 2, from +x (t = 0) up toward +z.
+            let ax = w.axis([1.0, 2.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            let k = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(r)));
+            let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
+            let (o1, o2) = (w.oe(e, true), w.oe(e, false));
+            let bound = w.bound(&[o1, o2], true, true);
+            let face = w.face(&[bound], ellipsoid, same_sense);
+            let shell = closed_shell(&mut w, &[face]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let s = try_built(&w.file(&[solid]))
+                .unwrap_or_else(|e| panic!("{t0} {t1} {same_sense}: {e} ({})", e.name()));
+            assert!(s.recognized.is_empty(), "{:?}", s.recognized);
+            assert!(
+                s.findings.list.is_empty(),
+                "{t0} {t1} {same_sense}: {:?}",
+                s.findings.list
+            );
+            let v = vol(&s);
+            assert!(
+                (v - want).abs() <= 1e-6 * want,
+                "{t0} {t1} {same_sense}: {v} vs {want}"
+            );
+        }
+    }
+}
+
+/// The ellipsoid of [`a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`]
+/// with its slit on another meridian, the circle arc in the plane x = 1, a quarter turn from
+/// the column. The pin takes only the column; scx runs the slit on along the iso line through
+/// it, cut there, and the face is whole (`4/3 pi a b c`). A slit on the equator, which is no
+/// meridian, waits for a seam (`step_waits_seamless`) as the pin refuses it.
+#[test]
+fn a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_meridian_waits() {
+    let (a, r) = (7.5, 5.0);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let slit = |meridian: bool| {
+        let mut w = W::default();
+        let ellipsoid = stretched_rational(&mut w, &n, a / r);
+        let (at, k): (Box<dyn Fn(f64) -> V>, u64) = if meridian {
+            // The circle of radius r about (1, 2, 0) in the plane x = 1, from +y up to +z.
+            let k = w.circle([1.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r);
+            (
+                Box::new(move |t: f64| [1.0, 2.0 + r * fmath::cos(t), r * fmath::sin(t)]),
+                k,
+            )
+        } else {
+            // The equator: the ellipse in z = 0.
+            let ax = w.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let k = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(r)));
+            (
+                Box::new(move |t: f64| [1.0 + a * fmath::cos(t), 2.0 + r * fmath::sin(t), 0.0]),
+                k,
+            )
+        };
+        let (va, vb) = (w.vertex(at(-0.6)), w.vertex(at(0.9)));
+        let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
+        let (o1, o2) = (w.oe(e, true), w.oe(e, false));
+        let bound = w.bound(&[o1, o2], true, true);
+        let face = w.face(&[bound], ellipsoid, true);
+        let shell = closed_shell(&mut w, &[face]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        try_built(&w.file(&[solid]))
+    };
+    let want = 4.0 / 3.0 * PI * a * r * r;
+    let s = slit(true).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    let v = vol(&s);
+    assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want}");
+    let e = slit(false).map(|_| ()).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Seamless,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }
 
 /// A patch of the elliptic tube of [`stretched_rational`] (semi-axes 7.5 along x and 5 along

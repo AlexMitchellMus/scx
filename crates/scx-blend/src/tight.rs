@@ -32,19 +32,24 @@
 //! edge between the base and a plane wall square to it) and one vertical edge (a line between
 //! the wall and `Cr`) meet it; each wall touches `Cr` on the ball's side; and the room proofs
 //! (the base's setback inside both flanks, the pole `P` inside the base face, the vertical
-//! edges longer than `R` and leaving along `n_F`, and the arc the minor one).
+//! edges longer than `R` and leaving along `n_F`, and the arc the minor one). The faces are
+//! read as the quadrics they stand for (the pin's `classify_base_quadric`): a NURBS or offset
+//! face proved a plane or a cylinder ([`crate::stand_in`]) counts as one. The pin's three
+//! `contact_in_face` proofs are kept: each rail end `U_i` on its wall, the pole `P` strictly
+//! inside the base, and the arc's middle at height `R` on the corner cylinder.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Surface, pcurve_of};
+use scx_surface::{PcurveAim, PcurveFitError, Surface, fit_pcurve, pcurve_of};
 
 use crate::corner::{self, Contact, CornerError, CornerFace, SidesFrom};
 use crate::geom::{BlendFace, FaceEnd};
@@ -249,6 +254,8 @@ pub(crate) fn solve(
     b: &Bridge,
     reach: f64,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<CornerFace, CornerError> {
     let t = &b.tight;
     let p = t.apex().ok_or(CornerError::Shape)?;
@@ -297,7 +304,7 @@ pub(crate) fn solve(
     let contact = Contact {
         face: b.cylinder,
         on_corner: pcurve_of(&arc, &patch, over, res).map_err(CornerError::Pcurve)?,
-        on_face: pcurve_of(&arc, cylinder, over, res).map_err(CornerError::Pcurve)?,
+        on_face: on_cylinder(&arc, cylinder, over, res, budget, stop)?,
         curve: arc,
         over,
     };
@@ -313,6 +320,26 @@ pub(crate) fn solve(
     })
 }
 
+/// The pcurve of the arc `arc` on the corner cylinder's face `cylinder`: its closed form, or
+/// on a NURBS face standing for the cylinder ([`crate::stand_in`]) a fit certified within the
+/// approximation tolerance, the bound an exact pcurve is held to ([`pcurve_of`]).
+fn on_cylinder(
+    arc: &Curve,
+    cylinder: &Surface,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Curve2, CornerError> {
+    let aim = PcurveAim::within(res.approx().mm());
+    match fit_pcurve(arc, cylinder, over, aim, res, budget, stop) {
+        Ok(fit) => Ok(fit.curve()),
+        Err(PcurveFitError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(PcurveFitError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Patch),
+    }
+}
+
 /// The two faces of edge `e`.
 pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
@@ -322,12 +349,52 @@ pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     (a != b).then_some([*a, *b])
 }
 
-/// The plane of face `f`: a point and its unit normal.
-fn plane(body: &Brep, f: FaceId) -> Option<(Point3, Vec3)> {
-    match body.face(f)?.surface() {
+/// The analytic surface face `f` stands for: its entry in `stands` (a NURBS or offset face
+/// read as the quadric it is, [`crate::stand_in`]), else its own surface (the pin's
+/// `classify_base_quadric`).
+fn standing<'a>(
+    body: &'a Brep,
+    stands: &'a BTreeMap<FaceId, Arc<Surface>>,
+    f: FaceId,
+) -> Option<&'a Surface> {
+    match stands.get(&f) {
+        Some(s) => Some(s),
+        None => Some(body.face(f)?.surface()),
+    }
+}
+
+/// The plane face `f` stands for: a point and its unit normal.
+fn plane(
+    body: &Brep,
+    stands: &BTreeMap<FaceId, Arc<Surface>>,
+    f: FaceId,
+) -> Option<(Point3, Vec3)> {
+    match standing(body, stands, f)? {
         Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
         _ => None,
     }
+}
+
+/// Whether `point` lies on face `f` within `tol` and inside its bounds: strictly inside
+/// (`strict`), or inside or on its boundary (the pin's `contact_in_face`, which classifies the
+/// point against the trimmed face). The face's own surface is read, so the foot's uv is the
+/// face's.
+fn on_face(body: &Brep, f: FaceId, point: Point3, tol: f64, strict: bool) -> Option<bool> {
+    let face = body.face(f)?;
+    let at = face
+        .surface()
+        .invert(point, None, None, &mut Budget::unlimited(), &Stop::new())
+        .ok()?
+        .foot()
+        .at;
+    if exceeds(face.surface().point(at).distance(point), tol) {
+        return Some(false);
+    }
+    Some(match face.contains_uv(at)? {
+        UvSide::Inside => true,
+        UvSide::Near => !strict,
+        UvSide::Outside => false,
+    })
 }
 
 /// The length of line edge `e` and its unit direction leaving `v`.
@@ -356,7 +423,13 @@ fn line_leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(f64, Vec3)> {
 /// The bridge across arc edge `edge` for a round of radius `big`, where every check holds
 /// (the module docs), `tol` the edge tolerance; `None` otherwise. It reads only the body:
 /// whether the flanks are asked with the arc is the plan's.
-pub(crate) fn bridge_at(body: &Brep, edge: EdgeId, big: f64, tol: f64) -> Option<Bridge> {
+pub(crate) fn bridge_at(
+    body: &Brep,
+    stands: &BTreeMap<FaceId, Arc<Surface>>,
+    edge: EdgeId,
+    big: f64,
+    tol: f64,
+) -> Option<Bridge> {
     let e = body.edge(edge)?;
     let EdgeShape::Curve {
         curve: Curve::Circle(circle),
@@ -377,13 +450,13 @@ pub(crate) fn bridge_at(body: &Brep, edge: EdgeId, big: f64, tol: f64) -> Option
     let mid = circle.point(interval.mid());
     // the base plane and the corner cylinder, its axis square to the base
     let [fa, fb] = faces_of(body, edge)?;
-    let (base, cylinder) = match (body.face(fa)?.surface(), body.face(fb)?.surface()) {
+    let (base, cylinder) = match (standing(body, stands, fa)?, standing(body, stands, fb)?) {
         (Surface::Plane(_), Surface::Cylinder(_)) => (fa, fb),
         (Surface::Cylinder(_), Surface::Plane(_)) => (fb, fa),
         _ => return None,
     };
-    let (origin, normal) = plane(body, base)?;
-    let Surface::Cylinder(cyl) = body.face(cylinder)?.surface() else {
+    let (origin, normal) = plane(body, stands, base)?;
+    let Surface::Cylinder(cyl) = standing(body, stands, cylinder)? else {
         return None;
     };
     if exceeds((cyl.radius().mm() - r).abs(), tol) {
@@ -430,7 +503,7 @@ pub(crate) fn bridge_at(body: &Brep, edge: EdgeId, big: f64, tol: f64) -> Option
         if !(up_faces.contains(&wall) && up_faces.contains(&cylinder)) {
             return None;
         }
-        let (w0, wn) = plane(body, wall)?;
+        let (w0, wn) = plane(body, stands, wall)?;
         if exceeds(wn.dot(normal).abs(), ORTHO_TOL) {
             return None;
         }
@@ -492,16 +565,19 @@ pub(crate) fn bridge_at(body: &Brep, edge: EdgeId, big: f64, tol: f64) -> Option
     if !(setback > 0.0 && lengths.iter().all(|&l| setback < l - tol)) {
         return None;
     }
-    // room: the pole `P` inside the base face (the pin's strict `contact_in_face`)
-    let pole = tight.apex()?;
-    let base_face = body.face(base)?;
-    let foot = base_face
-        .surface()
-        .invert(pole, None, None, &mut Budget::unlimited(), &Stop::new())
-        .ok()?
-        .foot()
-        .at;
-    if base_face.contains_uv(foot) != Some(UvSide::Inside) {
+    // room (the pin's `contact_in_face`): each rail end `U_i` on its wall, inside or on its
+    // bounds; the pole `P` strictly inside the base face; the arc's middle at height `R` on
+    // the corner cylinder, inside or on its bounds
+    for (w, u) in walls.into_iter().zip(tight.rail_ends()) {
+        if !on_face(body, w, u, tol, false)? {
+            return None;
+        }
+    }
+    if !on_face(body, base, tight.apex()?, tol, true)? {
+        return None;
+    }
+    let top = tight.axis - tight.bisector()? * tight.r + tight.up * tight.big;
+    if !on_face(body, cylinder, top, tol, false)? {
         return None;
     }
     Some(Bridge {

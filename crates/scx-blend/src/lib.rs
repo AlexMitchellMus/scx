@@ -112,6 +112,9 @@ mod plan;
 mod planar_bands;
 mod planar_fill;
 mod query;
+// the cone wall's region and the curved-law region at a cliff are written by it next
+#[cfg_attr(not(test), allow(dead_code))]
+mod region_writer;
 mod rib_march;
 mod rollover;
 mod room;

@@ -711,7 +711,7 @@ pub(crate) fn seam_in_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> O
 /// Whether edge `x` runs on into edge `y` at their common vertex `v`: they leave `v`
 /// opposite ways, within the kernel's angle (`PARALLEL_ANGLE_RAD`, the pin's
 /// `SM_ANG_TOL_RAD`).
-fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
+pub(crate) fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
     match (leaving(body, x, v), leaving(body, y, v)) {
         (Some(a), Some(b)) => a.dot(b) <= -fmath::cos(PARALLEL_ANGLE_RAD),
         _ => false,
