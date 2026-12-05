@@ -1173,8 +1173,10 @@ impl March<'_, '_> {
     /// those two points and the vertices each third needs in turn. A third is not cut again
     /// where its arc is no nearer the curve than the whole one's was (the miss is then not the
     /// arc's to mend: cutting in three takes an arc's error to about an eightieth), nor a span
-    /// no longer than the resolution; the certificate bounds each either way. `None` where a
-    /// point will not solve.
+    /// no longer than the resolution; the certificate bounds each either way. A third that
+    /// will not solve leaves its span uncut, as the step bound sized it: the measure only
+    /// adds vertices, and a span it cannot read is proved as it stands (a refusal here sent
+    /// the branch to the field path's dense fallback, bulge 48.05 and 2708 #3).
     fn through_thirds(
         &mut self,
         a: Vert,
@@ -1192,7 +1194,7 @@ impl March<'_, '_> {
             self.stop.check()?;
             let x0 = arc.point(s);
             let Some(d) = arc.derivs(s).0.normalized() else {
-                return Ok(None);
+                return Ok(Some(Vec::new()));
             };
             let [aa, ab] = a.uv;
             let [ba, bb] = b.uv;
@@ -1204,11 +1206,11 @@ impl March<'_, '_> {
             // Solved to the share of the coincidence it is measured against, so the
             // corrector's own stop does not read as the arc's error.
             let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol) else {
-                return Ok(None);
+                return Ok(Some(Vec::new()));
             };
             off = off.max((st.p - x0).length());
             let Some(fr) = frame(&st) else {
-                return Ok(None);
+                return Ok(Some(Vec::new()));
             };
             let sign = if fr.t.dot(a.t) >= 0.0 { 1.0 } else { -1.0 };
             if let Some(v) = at.get_mut(k) {
