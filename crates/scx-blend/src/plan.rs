@@ -1953,7 +1953,11 @@ fn plan_body(
                             rolls.push((k, *l));
                         }
                     }
-                    for l in &ls {
+                    for slot in 0..ls.len() {
+                        let Some(&l) = ls.get(slot) else {
+                            continue;
+                        };
+                        let l = &l;
                         // row BL16-cove: a rail run past its end face onto the face beyond
                         // ends on that face, the end faces' cut crossing it too
                         // row PF1157: a rail rolled on part way along to the end (its
@@ -1966,6 +1970,23 @@ fn plan_body(
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
+                                    || match beyond_end_section(body, run, l, v, budget, stop)? {
+                                        // row PF1144: the End trims the rail where it meets
+                                        // its side edge past the section, where no face past
+                                        // the end takes it
+                                        // (a meeting at the leave itself is no trim: the
+                                        // leave stays an overflow, as on main)
+                                        Some(met)
+                                            if (met.point() - l.point()).length()
+                                                > tolerance.mm() =>
+                                        {
+                                            if let Some(s) = ls.get_mut(slot) {
+                                                *s = met;
+                                            }
+                                            true
+                                        }
+                                        Some(_) | None => false,
+                                    }
                             }
                             None => false,
                         };
@@ -3204,6 +3225,196 @@ fn past_tangent_seam(
     let out = side(l.point());
     matches!((mid, out), (Some(m), Some(o))
         if m.abs() > tol && o.abs() > l.bound() + tol && (m > 0.0) != (o > 0.0))
+}
+
+/// The pin's second test of `leaves_past_an_end` (`beyond_end_section`,
+/// `fillet_solver/p5/rails_fit.rs`) and the End's rail vertex after it (`calc_rail_int_edgeuse`,
+/// `fillet_geom/p2.rs`): where leave `l` of `run`'s rail lies on or beyond the cross section
+/// of the edge at its end vertex `v` (the edge point nearest the leave is that end: its foot
+/// within the approximation tolerance of the end, or the end nearer the leave than the foot
+/// by more than it, the pin's #16654 guard), the End trims the rail where it meets its face's
+/// side edge at `v`, not where it leaves the face. That meeting, found on the rail past the
+/// section, is the leave returned: across the side edge onto the face beyond it, which holds
+/// `v`. `None` where the leave is not past the section, or the rail past it never comes
+/// within the tolerance of the side edge (the pin's side-edge solve fails there too): the
+/// leave stays an overflow and refuses.
+///
+/// Row `PF1144`: the box ∩ torus's single round at 0.1, whose rail on the x plane touches the
+/// bottom edge past the end (the ball's centre path dips to z = r - 0.1 there) and runs on
+/// above it to leave across the face's far side.
+///
+/// Sampled, owed [`scx_num::cert::Owed::RailEnd`] (the pin's `calc_rail_x_edge_with_ops`): the meeting is the
+/// least of the rail's distances to the side edge at samples past the section, refined by
+/// golden section, within the tolerance; a tangent meeting has no change of side to bisect,
+/// and no proof that it is the only one is made.
+/// Bisections of a stretch of the rail: to the spine's rounding from any start.
+const BISECTIONS: u32 = 60;
+
+/// Samples of the rail's distance from a side edge past an end's section, before the golden
+/// section refines the least.
+const TOUCH_SAMPLES: usize = 32;
+
+/// The golden section's ratio, for the least distance to the side edge.
+const PHI: f64 = 0.618_033_988_749_894_8;
+
+fn beyond_end_section(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Leave>, PlanError> {
+    let (Some(edge), Some(vertex)) = (body.edge(run.edge()), body.vertex(v)) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let tol = body.resolution().approx().mm();
+    let end = vertex.point();
+    // the edge's end whose cross section `p` lies on or beyond, if any
+    let past_end = |p: Point3, budget: &mut Budget| -> Result<Option<f64>, PlanError> {
+        let foot = match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(scx_curve::Inversion::Inside(f) | scx_curve::Inversion::Outside(f)) => f,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(PlanError::Stopped),
+            // no foot on the edge: the pin refuses (`LeavePointDoesNotDropOnEdge`); here
+            // the leave stays an overflow, which refuses too
+            Err(_) => return Ok(None),
+        };
+        let at = curve.point(foot.at);
+        let reach = (at - p).length();
+        let [e0, e1] = [interval.min(), interval.max()].map(|t| (curve.point(t) - p).length());
+        let nearer = |away: f64| away < reach - tol;
+        Ok(if nearer(e0) || nearer(e1) {
+            Some(if e0 <= e1 {
+                interval.min()
+            } else {
+                interval.max()
+            })
+        } else if (at - curve.point(interval.min())).length() <= tol {
+            Some(interval.min())
+        } else if (at - curve.point(interval.max())).length() <= tol {
+            Some(interval.max())
+        } else {
+            None
+        })
+    };
+    let at_v = |t: Option<f64>| t.is_some_and(|t| (curve.point(t) - end).length() <= tol);
+    if !at_v(past_end(l.point(), budget)?) {
+        return Ok(None);
+    }
+    // the side edge: the rail's face's other edge at `v`, and the face across it
+    let Some(face) = run.faces().get(l.rail()).copied() else {
+        return Ok(None);
+    };
+    let side = vertex.edges().find_map(|x| {
+        if x.id() == run.edge() || !x.fins().any(|f| f.face == face) {
+            return None;
+        }
+        let onto = x.fins().map(|f| f.face).find(|&f| f != face)?;
+        let EdgeShape::Curve { curve, interval } = x.shape() else {
+            return None;
+        };
+        Some((x.id(), curve.clone(), *interval, onto))
+    });
+    let Some((side, side_curve, side_interval, onto)) = side else {
+        return Ok(None);
+    };
+    let Some(support) = run.blend().supports().get(l.rail()) else {
+        return Ok(None);
+    };
+    let rail = |t: f64| support.surface().point(support.rail().point(t));
+    // the rail's stretch past the section: from where its nearest edge point becomes the end
+    // (bisected from the rail's other end) to the leave
+    let [lo, hi] = run.rails().get(l.rail()).copied().unwrap_or([0.0; 2]);
+    let [a, b] = l.t();
+    let out = 0.5 * (a + b);
+    let mut inside = if l.end() == 0 { hi } else { lo };
+    let mut past = out;
+    if at_v(past_end(rail(inside), budget)?) {
+        return Ok(None);
+    }
+    for _ in 0..BISECTIONS {
+        budget.charge(1)?;
+        let mid = 0.5 * (inside + past);
+        if at_v(past_end(rail(mid), budget)?) {
+            past = mid;
+        } else {
+            inside = mid;
+        }
+    }
+    // the rail's least distance from the side edge over that stretch
+    let gap = |t: f64, budget: &mut Budget| -> Result<Option<(f64, f64, Point3)>, PlanError> {
+        let p = rail(t);
+        match side_curve.invert_within(p, Some(&side_interval), budget, stop) {
+            Ok(scx_curve::Inversion::Inside(f) | scx_curve::Inversion::Outside(f)) => {
+                let q = side_curve.point(f.at);
+                Ok(Some(((q - p).length(), f.at, q)))
+            }
+            Err(scx_curve::CurveError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => Err(PlanError::Stopped),
+            Err(_) => Ok(None),
+        }
+    };
+    let ts: Vec<f64> = (0..=TOUCH_SAMPLES)
+        .map(|i| past + (out - past) * i as f64 / TOUCH_SAMPLES as f64)
+        .collect();
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &t) in ts.iter().enumerate() {
+        budget.charge(1)?;
+        if let Some((d, ..)) = gap(t, budget)?
+            && best.is_none_or(|(_, b)| d < b)
+        {
+            best = Some((i, d));
+        }
+    }
+    let Some((i, _)) = best else {
+        return Ok(None);
+    };
+    // golden section on the bracket about the least sample
+    let (Some(&lo), Some(&hi)) = (
+        ts.get(i.saturating_sub(1)),
+        ts.get(i + 1).or_else(|| ts.last()),
+    ) else {
+        return Ok(None);
+    };
+    let (mut x0, mut x1) = (lo, hi);
+    for _ in 0..BISECTIONS {
+        budget.charge(1)?;
+        let m0 = x1 - PHI * (x1 - x0);
+        let m1 = x0 + PHI * (x1 - x0);
+        let d0 = gap(m0, budget)?.map_or(f64::INFINITY, |g| g.0);
+        let d1 = gap(m1, budget)?.map_or(f64::INFINITY, |g| g.0);
+        if d0 <= d1 {
+            x1 = m1;
+        } else {
+            x0 = m0;
+        }
+    }
+    let t = 0.5 * (x0 + x1);
+    let Some((d, at, on_edge)) = gap(t, budget)? else {
+        return Ok(None);
+    };
+    if d.is_nan() || d > tol {
+        return Ok(None);
+    }
+    Ok(Some(Leave {
+        rail: l.rail(),
+        end: l.end(),
+        t: [t, t],
+        point: rail(t),
+        bound: d,
+        edge: side,
+        at,
+        on_edge,
+        gap: d,
+        onto,
+        vertex: None,
+        smooth: false,
+        owed: Some(scx_num::cert::Owed::RailEnd),
+    }))
 }
 
 /// Rows `BL16-cove` and `PF953`: whether leave `l`, at end vertex `v`, is its rail's run past

@@ -171,19 +171,50 @@ fn cross_section_laws_at_a_turn_mitre_where_their_side_rails_meet() {
     }
 }
 
-/// Three law rounds at the block's corner meet in the vertex blend's corner, which is not
-/// built for laws: refused by name (a zero end beside two rounds of some width by the law,
-/// before any trace). The pin builds three constant laws with its Coons patch
+/// Three constant rolling-ball laws at the block's corner are three rounds of radius 1
+/// (`Size::law` reads a constant radius law as its radius, row `PF1244`), so they meet in the
+/// radius's corner: the same body as the three radius asks, a solid of the block's six faces,
+/// the three rounds and the corner's ball. The pin builds them with its Coons patch
 /// (`MakeAnalyticCornerSurface` returns false for a variable-radius solver; 10 faces,
-/// removing 6.291339894) and refuses [0,2], [1,2], [1,2] (`NoCenterLineTraced`).
+/// removing 6.291339894); the ball's corner removes the closed form
+/// `3 (10 - 1)(1 - pi/4) + 1 - pi/6` (each round's section `1 - pi/4` along the 9 mm past the
+/// corner's cube, and the unit cube less its ball's eighth), about 0.3% less.
 #[test]
-fn three_law_rounds_at_a_corner_are_refused_by_name() {
-    for (laws, name) in [
-        ([[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]], "blend_via_setback"),
-        ([[0.0, 2.0], [1.0, 2.0], [1.0, 2.0]], "plan_trace"),
-    ] {
-        let (_, out) = rounded(&laws, LawRound::RollingBall);
-        let err = out.unwrap_err();
-        assert_eq!(err.name(), name, "{laws:?}: {err:?}");
-    }
+fn three_constant_laws_at_a_corner_are_the_radius_corner() {
+    let (body, out) = rounded(&[[1.0, 1.0]; 3], LawRound::RollingBall);
+    let out = out.unwrap().done.body;
+    let (_, by_radius) = {
+        let body = block();
+        let (_, edges) = corner(&body);
+        let asks: Vec<BlendAsk> = edges
+            .iter()
+            .map(|&e| BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            })
+            .collect();
+        let out = run(&body, &asks);
+        (body, out)
+    };
+    let by_radius = by_radius.unwrap().done.body;
+    assert_eq!(class(&out), Class::Solid);
+    assert_eq!(out.faces().count(), by_radius.faces().count());
+    let [got, radius] = [&out, &by_radius].map(|b| removed(&body, b));
+    assert!((got - radius).abs() <= 1e-9 * radius, "{got} {radius}");
+    let pi = core::f64::consts::PI;
+    let ball = 27.0 * (1.0 - pi / 4.0) + 1.0 - pi / 6.0;
+    assert!(
+        (got - ball).abs() <= 1e-6 * ball,
+        "removed {got}, the ball corner {ball}"
+    );
+}
+
+/// A zero end beside two rounds of some width at the corner is refused by the law before
+/// any trace (`plan_trace`), as the pin refuses it (`NoCenterLineTraced`).
+#[test]
+fn a_zero_end_beside_two_law_rounds_at_a_corner_is_refused_by_name() {
+    let (_, out) = rounded(&[[0.0, 2.0], [1.0, 2.0], [1.0, 2.0]], LawRound::RollingBall);
+    let err = out.unwrap_err();
+    assert_eq!(err.name(), "plan_trace", "{err:?}");
 }

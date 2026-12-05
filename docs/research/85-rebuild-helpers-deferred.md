@@ -270,3 +270,11 @@ The offset, shell and thicken refusals (row 29) are already filed as CO11-CO21 a
 own order there. Items 1-4 are about 18 h and remove almost all of the glue a case builder
 would hold; with item 6, a runner for either suite is thin glue over public API plus that
 suite's own grading.
+
+## Planar regions touching each other at a point (deferred 12-05)
+
+Two separate profile regions that meet only at a point (two squares corner to corner) extrude to
+one solid touching itself along a line, the same four-fin form PF1155 builds for a pinched region.
+The pin refuses this (`RegionsTouch`), so it is beyond parity. Ruled 12-05 with PF1155: recorded
+here, not as a row. When revisited: reuse PF1155's pinched type and shared touch predicate, and
+build through the same writer.

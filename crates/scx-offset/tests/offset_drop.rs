@@ -365,3 +365,72 @@ fn an_l_block_rounded_all_round_shelled_open_at_its_top_past_its_rounds() {
         assert_eq!(class(&made.body), Class::Solid);
     }
 }
+
+/// A disc of radius 10 and height 10 cut flat at x = 5, every edge rounded by 1: its top,
+/// bottom and flat meet the side at the vertical lines x = 5, y = +-sqrt 75, so at each corner
+/// two planes meet the cylinder (the pin's `edgeuse_across_collapsed_face`: the extended
+/// edges are trimmed where the planes' line crosses the cylinder).
+fn d_disc() -> Brep {
+    let disc = with_cx(|cx| scx_make::cylinder(&at([0.0; 3]), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let cut =
+        with_cx(|cx| scx_make::block(&at([-11.0, -11.0, -1.0]), [16.0, 22.0, 12.0].map(mm), cx))
+            .unwrap()
+            .body;
+    let d = with_cx(|cx| boolean(&disc, &cut, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    // Every edge between two faces (not the side's seam, if it kept one).
+    let edges = d
+        .edges()
+        .filter(|e| {
+            let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+            faces.len() == 2
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&d, &[ask], cx)).unwrap().done.body
+}
+
+/// The D-disc's bottom: the plane at z = 0 facing along z.
+fn d_bottom(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().origin().z.abs() < 1e-9 && p.frame().z().z.abs() > 0.5)
+        })
+        .unwrap()
+        .id()
+}
+
+/// The area of the disc of radius `r` cut flat `d` from its centre.
+fn d_area(r: f64, d: f64) -> f64 {
+    PI * r * r - (r * r * scx_num::fmath::acos(d / r) - d * (r * r - d * d).sqrt())
+}
+
+#[test]
+fn a_d_shaped_disc_rounded_all_round_drops_its_rounds() {
+    // Inward by 2 past the rounds: the cavity is the sharp D's offset, radius 8 cut at x = 3,
+    // from z = 2 to 8 closed, and down through the bottom when it is open. The pin builds
+    // 1617.193852351 and 1322.431944463.
+    let b = d_disc();
+    let body = vol(&b);
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - 6.0 * d_area(8.0, 3.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert!((got - 1617.193852351).abs() <= 1e-8 * want, "the pin's");
+    assert_eq!(class(&made.body), Class::Solid);
+    let made = with_cx(|cx| shell(&b, &[d_bottom(&b)], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - 8.0 * d_area(8.0, 3.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert!((got - 1322.431944463).abs() <= 1e-8 * want, "the pin's");
+    assert_eq!(class(&made.body), Class::Solid);
+}

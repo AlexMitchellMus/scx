@@ -28,9 +28,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{
-    BlendAsk, Chamfer, CornerEvent, CornerKind, EndKind, InsertError, SetbackWhy, Size, blend,
-};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -535,49 +533,40 @@ fn concave_volume(h: impl Fn(f64) -> f64) -> f64 {
         })
 }
 
-/// The pin's `front_chamfer_ends_at_its_tangent_end` and `front_round_ends_at_its_tangent_end`:
-/// the pin builds both. The truth is the blend's section along the edge (the chamfer's
-/// triangle of legs 2, the round's `4 - pi`), cut past `x = 40 - sqrt(28)` by the disc's
-/// cylinder, outside which only `y < c(u) = 8 - sqrt(64 - u^2)` (`u = 40 - x`) is outside the
-/// cylinder. scx refuses both at the tangent end, `ViaSetback End(OnEndFace) Crowded` (row
-/// `PF1167`, open); this holds today's refusal until that row builds them.
+/// The pin's `front_chamfer_ends_at_its_tangent_end` and `front_round_ends_at_its_tangent_end`.
+/// The truth is the blend's section along the edge, area `a(m)` where the top is `m` wide
+/// (the chamfer's triangle of legs 2, the round's `4 - pi` at `m = 2`), narrowed past
+/// `x = 40 - sqrt(28)` by the disc's cylinder, outside which only `y < c(u) = 8 - sqrt(64 - u^2)`
+/// (`u = 40 - x`) is the top. Refused `ViaSetback End(OnEndFace) Crowded` while the union
+/// left a cut edge inside the merged cylinder (row `PF1167`).
 #[test]
-fn a_front_blend_at_its_tangent_end_is_refused_today() {
-    for kind in [chamfer(2.0), round(2.0)] {
-        let got = peg_blend(true, kind);
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::ViaSetback {
-                    event: CornerEvent::End(EndKind::OnEndFace),
-                    why: SetbackWhy::Crowded,
-                    ..
-                })
-            ),
-            "{got:?}"
-        );
+fn a_front_blend_ends_at_its_tangent_end() {
+    let c = |u: f64| 8.0 - (64.0 - u * u).sqrt();
+    // The round's corner area to width m: the integral of 2 - sqrt(4 - (2 - y)^2) over [0, m].
+    let quarter = |w: f64| 0.5 * (w * (4.0 - w * w).max(0.0).sqrt() + 4.0 * fmath::asin(w / 2.0));
+    let chamfer_area = |m: f64| 2.0 * m - 0.5 * m * m;
+    let round_area = |m: f64| 2.0 * m - (quarter(2.0) - quarter(2.0 - m));
+    let reach = 28.0_f64.sqrt();
+    for (kind, area) in [
+        (chamfer(2.0), &chamfer_area as &dyn Fn(f64) -> f64),
+        (round(2.0), &round_area),
+    ] {
+        let want = peg_volume()
+            - area(2.0) * (40.0 - reach)
+            - simpson(20_000, 0.0, reach, |u| area(c(u).min(2.0)));
+        let v = peg_blend(true, kind).unwrap();
+        assert!((v - want).abs() < 1e-5, "V {v} vs {want}");
     }
 }
 
 /// The pin's `concave_chamfer_ends_at_its_tangent_ends`: the pin builds it to
-/// `concave_volume(|r| 10 - r)`. scx refuses it (row `PF1168`, open; the round of the same arc
-/// builds, below); this holds today's refusal until that row builds it. The peg's seam runs on
-/// from the chamfer's edge at its end, so it is turned away before the blend (row `PF915`), and
-/// the chamfer's end at the smooth vertex is then refused as `AtSmooth`. Before the turn was
-/// decided up front it was refused `FaceClosesToPoint` with the seam in place.
+/// `concave_volume(|r| 10 - r)`. Refused while the union left a cut edge inside the merged
+/// cylinder (row `PF1168`).
 #[test]
-fn a_concave_chamfer_at_its_tangent_ends_is_refused_today() {
-    let got = peg_blend(false, chamfer(2.0));
-    assert!(
-        matches!(
-            got,
-            Err(InsertError::Corner {
-                kind: CornerKind::End(EndKind::AtSmooth { .. }),
-                ..
-            })
-        ),
-        "{got:?}"
-    );
+fn a_concave_chamfer_ends_at_its_tangent_ends() {
+    let want = concave_volume(|r| 10.0 - r);
+    let v = peg_blend(false, chamfer(2.0)).unwrap();
+    assert!((v - want).abs() < 1e-5, "V {v} vs {want}");
 }
 
 /// The pin's `concave_round_ends_at_its_tangent_ends`.
@@ -666,5 +655,55 @@ fn a_taper_closing_to_a_point_rounds_the_wedge() {
         out.vertices()
             .any(|v| (v.point() - Point3::new(40.0, 0.0, 15.0)).length() <= 1e-9),
         "no tip vertex"
+    );
+}
+
+/// The peg's union completes the merged cylinder's seam as the pin's
+/// `complete_merged_face_seam` does (`PF1167`): the disc's seam is run on down across the
+/// bar's round end, which is split where it crosses, so the cylinder has one seam from z 0 to
+/// 20 at (48, 8) and no cut edge is left inside it from the front vertex (40, 0, 10). The
+/// pin's `wr599_full_turn_wall_takes_in_the_half_round` (fork 16bf1cb): 7 faces, the volume,
+/// the bottom arc split where the seam crosses it.
+#[test]
+fn the_pegs_union_runs_the_disc_seam_down_the_whole_cylinder() {
+    let body = peg();
+    assert_eq!(
+        body.faces().len(),
+        7,
+        "the disc's wall takes in the bar's round end"
+    );
+    let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Import)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!((vol(&body) - peg_volume()).abs() < 1e-6 * peg_volume());
+    let front = Point3::new(40.0, 0.0, 10.0);
+    let at_front = body
+        .edges()
+        .filter(|e| e.start().point() == front || e.end().point() == front)
+        .count();
+    assert_eq!(
+        at_front, 3,
+        "the bar's front top edge, its upright and its back arc"
+    );
+    let cylinder = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap();
+    let mut seams: Vec<EdgeId> = cylinder.uses().map(|u| u.edge().id()).collect();
+    seams.sort_unstable();
+    let twice: Vec<EdgeId> = seams
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0])
+        .collect();
+    let [seam] = twice.as_slice() else {
+        panic!("one seam: {twice:?}");
+    };
+    let e = body.edge(*seam).unwrap();
+    let (a, b) = (e.start().point(), e.end().point());
+    let (lo, hi) = if a.z < b.z { (a, b) } else { (b, a) };
+    let near = |p: Point3, q: Point3| p.distance(q) < 1e-9;
+    assert!(
+        near(lo, Point3::new(48.0, 8.0, 0.0)) && near(hi, Point3::new(48.0, 8.0, 20.0)),
+        "{lo:?} {hi:?}"
     );
 }

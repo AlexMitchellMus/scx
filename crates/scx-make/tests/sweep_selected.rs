@@ -21,8 +21,8 @@ use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::{
-    Motion, Selection, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, block, cylinder,
-    sweep_selected,
+    Motion, Selection, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, block, cone,
+    cylinder, sweep_selected, torus,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -441,6 +441,75 @@ fn a_face_turned_about_an_axis_off_its_plane_fills_its_sweep() {
     close(
         volume(&out),
         1000.0 + FRAC_PI_4 * 100.0 * 20.0 / 5.0_f64.sqrt(),
+    );
+}
+
+/// A frustum about z from `radii[0]` at `z = 0` to `radii[1]` at `z = 10`, and its wall.
+fn frustum(radii: [f64; 2]) -> (Brep, FaceId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let made = cone(
+        &frame,
+        radii.map(Length::from_mm),
+        Length::from_mm(10.0),
+        &mut cx,
+    )
+    .unwrap();
+    let wall = made.faces.wall;
+    (made.body, wall)
+}
+
+/// A frustum's conical wall slid up its axis: every point of it rises out of the body (its
+/// normal leans up), so it sweeps the solid between the wall and its slid copy, walled by
+/// the cylinders its rims slide along; its seam sweeps inside the piece and adds no face.
+/// The pin gives the same solid (8 edges, the same volume) with a seventh face, its seam's
+/// slid plane inside the piece (the piece on both sides). The volume is the frustum's,
+/// `pi h (R^2 + R r + r^2) / 3`, and the piece's, `5` times the annulus the wall covers seen
+/// along z, `pi (10^2 - 5^2)`.
+#[test]
+fn a_cone_wall_slid_up_its_axis_fills_the_sweep_beside_it() {
+    let (b, wall) = frustum([10.0, 5.0]);
+    let up = Motion::Translate(Vec3::new(0.0, 0.0, 5.0));
+    let out = run(&b, &faces(&[wall]), &up).unwrap();
+    let bad = scx_testkit::bodies::check::violations(
+        &out.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(out.faces().len(), 6);
+    assert_eq!(out.edges().len(), 8);
+    assert_eq!(solid_regions(&out), 2);
+    close(volume(&out), PI * 10.0 * 175.0 / 3.0 + 5.0 * PI * 75.0);
+}
+
+/// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
+/// along it), a cone's wall slid across its axis (it crosses one way on one side, the other
+/// way on the other), and a torus (a line meets it four times).
+#[test]
+fn a_curved_face_slid_not_one_way_is_named() {
+    let (b, wall) = frustum([10.0, 5.0]);
+    let across = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
+    assert_eq!(
+        unsupported(run(&b, &faces(&[wall]), &across)),
+        SweepSolidUnsupported::CurvedSlide { face: wall }
+    );
+    let (c, side) = frustum([5.0, 5.0]);
+    let up = Motion::Translate(Vec3::new(0.0, 0.0, 5.0));
+    assert_eq!(
+        unsupported(run(&c, &faces(&[side]), &up)),
+        SweepSolidUnsupported::CurvedSlide { face: side }
+    );
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let t = torus(&frame, Length::from_mm(10.0), Length::from_mm(2.0), &mut cx).unwrap();
+    let ring = t.faces.face;
+    assert_eq!(
+        unsupported(run(&t.body, &faces(&[ring]), &up)),
+        SweepSolidUnsupported::Surface { face: ring }
     );
 }
 
@@ -950,20 +1019,40 @@ fn an_ellipse_the_axis_crosses_inside_is_refused() {
 }
 
 /// The same edge turned about the line x = 3 of its plane, which it leaves tangent at its
-/// end `(3, 0, 4)`: a tangent touch at the pole is not built, by name.
+/// end `(3, 0, 4)`: the pin's `edge_sweep_higher` turns it as any end on the axis
+/// (`check_curve_sweep` finds the axis only at that end), a pole where the face closes to a
+/// spike. The point at `t` lies `3 - 3 cos t` from the axis, so the face's area is the angle
+/// times the integral of that times `|c'(t)|` (Pappus, by quadrature).
 #[test]
-fn an_ellipse_tangent_to_the_axis_at_its_end_is_named() {
+fn an_ellipse_tangent_to_the_axis_at_its_end_turns_to_a_pole() {
     let b = half_ellipse_prism();
     let e = [top_arc(&b)];
+    let before = face_areas(&b);
     let turn = Motion::Turn {
         origin: Point3::new(3.0, 0.0, 4.0),
         axis: Vec3::Y,
         angle: FRAC_PI_2,
     };
-    assert!(matches!(
-        unsupported(run(&b, &edges(&e), &turn)),
-        SweepSolidUnsupported::TurnedEdge { .. }
-    ));
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    let bad = scx_testkit::bodies::check::violations(
+        &out.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let speed = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        (9.0 * s * s + 4.0 * c * c).sqrt()
+    };
+    let swept = FRAC_PI_2
+        * simpson(
+            |t| (3.0 - 3.0 * scx_num::fmath::sin_cos(t).1) * speed(t),
+            0.0,
+            PI,
+            20_000,
+        );
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
 }
 
 /// A line skew to the axis sweeps a patch of a hyperboloid: the box's upright edge at
@@ -1093,6 +1182,48 @@ fn a_curve_off_every_meridian_plane_whose_height_turns_back_turns_where_its_imag
     let swept = 0.5 * simpson(element, 0.0, FRAC_PI_2, 20_000);
     close(face_areas(&out), before + swept);
     close(volume(&out), volume(&b));
+}
+
+/// The pin's `edge_sweep_higher` for a curve no plane through the axis holds with an end on
+/// the axis (`check_curve_sweep` refuses only a crossing inside the curve): the quarter
+/// ellipse `(3 cos t, 2 sin t, 4)` turned half a radian about the line through its end
+/// `(3, 0, 4)` along `a = (1, -1, 1) / sqrt 3`. That end is a pole; the curve leaves it with
+/// its height `(3 cos t - 3 - 2 sin t) / sqrt 3` falling (not square to the axis), and the
+/// height falls strictly over `[0, pi/2]`, so the surface passes each parallel once. Area by
+/// quadrature of `|(a x r) x r'|`, `r` from the axis's point at the pole.
+#[test]
+fn a_curve_off_every_meridian_plane_with_an_end_on_the_axis_turns_to_a_pole() {
+    let b = quarter_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let s3 = 3.0_f64.sqrt();
+    let a = Vec3::new(1.0 / s3, -1.0 / s3, 1.0 / s3);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let r = Vec3::new(3.0 * c - 3.0, 2.0 * s, 0.0);
+        let dr = Vec3::new(-3.0 * s, 2.0 * c, 0.0);
+        a.cross(r).cross(dr).length()
+    };
+    for angle in [0.5, -0.5] {
+        let turn = Motion::Turn {
+            origin: Point3::new(3.0, 0.0, 4.0),
+            axis: a,
+            angle,
+        };
+        let out = match run(&b, &edges(&e), &turn) {
+            Ok(out) => out,
+            Err(err) => panic!("{angle}: {err:?}"),
+        };
+        let bad = scx_testkit::bodies::check::violations(
+            &out.edit(),
+            scx_testkit::bodies::check::Tolerance::default(),
+        );
+        assert!(bad.is_empty(), "{angle}: {bad:?}");
+        assert_eq!(out.faces().len(), b.faces().len() + 1);
+        let swept = 0.5 * simpson(element, 0.0, FRAC_PI_2, 20_000);
+        close(face_areas(&out), before + swept);
+        close(volume(&out), volume(&b));
+    }
 }
 
 /// The pin's `VertexSweepSame` (`SweepTooShort`): a turn that carries a vertex of the

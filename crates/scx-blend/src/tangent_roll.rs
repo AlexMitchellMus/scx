@@ -539,9 +539,12 @@ fn cells_on(face: scx_brep::Face<'_>, cells: &[Extent2d]) -> UvSide {
 /// resolution over the radius and `v` grown by them, cut where a whole period from the
 /// face's uv box falls inside it, so each part is read in one copy of the period.
 ///
-/// `None` for another pair, a side rolling off the plane (whose foot runs a circle, which
-/// boxes square to the plane's uv cover only coarsely: the sections decide it as before), or
-/// an edge or a contact off the circle.
+/// A side rolling off the plane runs a circle about the axis, which boxes square to the
+/// plane's uv cover only coarsely: where no edge of the plane's face comes near that circle,
+/// [`plane_turned_off`] decides it from the foot alone.
+///
+/// `None` for another pair, an edge or a contact off the circle, or a plane side
+/// [`plane_turned_off`] leaves to the sections.
 ///
 /// # Errors
 ///
@@ -564,15 +567,9 @@ fn revolved_off(
     let Some(cylinder) = a.zip(b).and_then(|(a, b)| revolved_axis(a, b)) else {
         return Ok(None);
     };
-    // the side rolls off the cylinder
-    let (Surface::Cylinder(own), Some(edge), Some(&uv)) =
-        (face.surface(), body.edge(e), contact.station.uv().get(k))
-    else {
+    let (Some(edge), Some(&uv)) = (body.edge(e), contact.station.uv().get(k)) else {
         return Ok(None);
     };
-    if own != cylinder {
-        return Ok(None);
-    }
     let res = tolerance.mm();
     let frame = cylinder.frame();
     let (o, x, y) = (frame.origin(), *frame.x(), *frame.y());
@@ -585,8 +582,6 @@ fn revolved_off(
     };
     let period = TAU * radius;
     let arcs = Arcs::turn(period);
-    // the foot's angle, the section's: its `u` read back
-    let am = arcs.angle(uv.x);
     let (curve, [ca, cz]) = curve_of(body, e).map_err(|cause| match cause {
         TraceError::Exhausted(x) => PlanError::Exhausted(x),
         TraceError::Stopped => PlanError::Stopped,
@@ -601,6 +596,23 @@ fn revolved_off(
     {
         return Ok(None);
     }
+    let grow = contact.station.bound() + res;
+    match face.surface() {
+        Surface::Plane(_) => {
+            return Ok(plane_turned_off(
+                face,
+                face.surface().point(uv),
+                uv,
+                grow,
+                o,
+                *frame.z(),
+            ));
+        }
+        Surface::Cylinder(own) if own == cylinder => {}
+        _ => return Ok(None),
+    }
+    // the foot's angle, the section's: its `u` read back
+    let am = arcs.angle(uv.x);
     // the edge's turn about the axis, as angles from the contact's: the way round from its
     // start to its end that holds its middle (a closed edge, the whole turn)
     let wrap = |t: f64| t.rem_euclid(TAU);
@@ -639,7 +651,6 @@ fn revolved_off(
             )
         })
         .collect();
-    let grow = contact.station.bound() + res;
     let v = uv.y;
     let widen = grow / radius;
     let window = face.uv_box().map(|w| w.x_min());
@@ -669,6 +680,73 @@ fn revolved_off(
         budget,
         stop,
     )
+}
+
+/// [`revolved_off`]'s side rolling off the plane: the foot at `foot` (`uv` on `face`'s
+/// plane) turns about the axis through `o` along `axis` with the section, so it runs on the
+/// circle about the axis through `foot`, of radius `rho`. Where no edge of the face's loops
+/// comes within `grow` (the station's certified bound and the resolution) of that circle,
+/// the whole circle lies on one side of the face, the side of the foot's box. Each edge is
+/// held by its distances from the axis, in closed form: a line's from its nearest point to
+/// its farther end, a circle's about the axis its radius, another circle's in the plane its
+/// centre's distance less and plus its radius, a collapsed edge's its point's. So the foot
+/// alone decides the whole turn: `Some(true)` outside, `Some(false)` inside. The pin samples
+/// this side as it does the other (`sides_wholly_off`). `None` (the sections decide) for a
+/// face with another kind of edge, an edge within `grow` of the circle, or a box beside
+/// the boundary.
+fn plane_turned_off(
+    face: scx_brep::Face<'_>,
+    foot: Point3,
+    uv: scx_num::vector2d::Point2,
+    grow: f64,
+    o: Point3,
+    axis: Vec3,
+) -> Option<bool> {
+    // a point's offset from the axis, square to it
+    let square = |p: Point3| {
+        let d = p - o;
+        d - axis * d.dot(axis)
+    };
+    let rho = square(foot).length();
+    for u in face.uses() {
+        let edge = u.edge();
+        let (near, far) = match edge.shape() {
+            scx_brep::EdgeShape::Collapsed => {
+                let d = square(edge.start().point()).length();
+                (d, d)
+            }
+            scx_brep::EdgeShape::Curve { curve, .. } => match curve {
+                scx_curve::Curve::Line(_) => {
+                    let (a, b) = (square(edge.start().point()), square(edge.end().point()));
+                    let ab = b - a;
+                    let len2 = ab.dot(ab);
+                    let s = if len2 > 0.0 {
+                        (-a.dot(ab) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    ((a + ab * s).length(), a.length().max(b.length()))
+                }
+                scx_curve::Curve::Circle(c) => {
+                    if c.frame().z().cross(axis).length() > ROUNDING {
+                        return None;
+                    }
+                    let (d, r) = (square(c.frame().origin()).length(), c.radius().mm());
+                    ((d - r).max(0.0), d + r)
+                }
+                _ => return None,
+            },
+        };
+        if near - grow <= rho && rho <= far + grow {
+            return None;
+        }
+    }
+    let cell = Extent2d::from_bounds(uv.x - grow, uv.y - grow, uv.x + grow, uv.y + grow)?;
+    match crate::trace::cell_on(face, cell) {
+        UvSide::Outside => Some(true),
+        UvSide::Inside => Some(false),
+        UvSide::Near => None,
+    }
 }
 
 /// The cylinder of a revolved pair ([`revolved_off`]): a plane and a cylinder whose axis is
@@ -1206,6 +1284,61 @@ mod tests {
         }
         // the contact 1 down is on the band: nothing rolls
         let d = decided(&rim, top, 1.0);
+        assert!(d.rolled.is_empty() && d.sampled.is_empty(), "{d:?}");
+    }
+
+    /// [`plane_turned_off`]: a quarter boss of radius 3 on a quarter ring 2.5 wide (both
+    /// from `z = 5` up), the ring's rim rounded 1, then the boss's foot rounded `r`. The ball
+    /// rolls off the ring's plane: its foot there runs the circle about the axis through the
+    /// middle's, which no edge of the ring comes near, so the foot off the flat at the middle
+    /// is off it all along, without the pin's sections (no sampled side); at 1 the foot is on
+    /// the flat all along, and nothing rolls.
+    #[test]
+    fn a_roll_off_a_ring_about_its_boss_is_proved_without_the_sections() {
+        use scx_boolean::{BooleanOp, boolean};
+        let p = Point2::new;
+        let quarter = extruded(
+            vec![
+                Segment::line(p(0.0, 0.0), p(5.5, 0.0)),
+                Segment::arc(p(0.0, 0.0), p(5.5, 0.0), p(0.0, 5.5), Sense::Forward),
+                Segment::line(p(0.0, 5.5), p(0.0, 0.0)),
+            ],
+            vec![],
+        );
+        let circle = |r: f64| {
+            vec![
+                Segment::arc(p(0.0, 0.0), p(r, 0.0), p(-r, 0.0), Sense::Forward),
+                Segment::arc(p(0.0, 0.0), p(-r, 0.0), p(r, 0.0), Sense::Forward),
+            ]
+        };
+        let doc = Document::default();
+        let ring = Region::new(circle(20.0), vec![circle(3.0)], doc.resolution()).unwrap();
+        let ring = made::extrude(
+            &ring,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(5.0), Length::from_mm(20.0)),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(&quarter, &ring, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let rim = round(
+            &body,
+            edge_through(&body, Point3::new(5.5 * h, 5.5 * h, 5.0)),
+            1.0,
+        );
+        let foot = edge_through(&rim, Point3::new(3.0 * h, 3.0 * h, 5.0));
+        for r in [2.0, 2.5] {
+            let d = decided(&rim, foot, r);
+            assert_eq!(d.rolled.len(), 1, "r {r}: {d:?}");
+            assert!(d.sampled.is_empty(), "r {r}: {d:?}");
+        }
+        let d = decided(&rim, foot, 1.0);
         assert!(d.rolled.is_empty() && d.sampled.is_empty(), "{d:?}");
     }
 }
