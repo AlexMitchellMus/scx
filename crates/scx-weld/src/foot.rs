@@ -482,7 +482,21 @@ impl<'a> Joint<'a> {
                     *slot = use_into(*u, j.point, tangent, budget, cx)?.ok_or_else(station)?;
                 }
             }
-            for u in edge.uses() {
+            // read after the corner is found inside, as the pin's `bead_pair` reads them: a
+            // pair round material is left to the inside-corner refusal of the toes
+            let mut inside = true;
+            for (k, s) in [&first, &second].into_iter().enumerate() {
+                let n = dropped(s.surface, j.point, None, budget, cx)?
+                    .and_then(|uv| normal_at(s.surface, uv))
+                    .ok_or_else(station)?;
+                let towards = into.get(1 - k).copied().unwrap_or(n);
+                inside &= match pair.get(k).map(|u| Material::of(u.face())) {
+                    Some(Material::Front) => -n.dot(towards) > EFF_ZERO_RAD,
+                    Some(Material::Back) => n.dot(towards) > EFF_ZERO_RAD,
+                    _ => true,
+                };
+            }
+            for u in edge.uses().filter(|_| inside) {
                 let face = u.face();
                 if face.id() == first.face
                     || face.id() == second.face
@@ -1004,8 +1018,11 @@ impl Joint<'_> {
                 let out = if s.solid_front { -n } else { n };
                 *f = (into, out);
             }
-            let [(_, out1), (into2, _)] = frames;
-            if out1.dot(into2) <= EFF_ZERO_RAD * into2.length() {
+            // each face rising on the other's air side, as the pin's `bead_pair` reads both
+            let [(into1, out1), (into2, out2)] = frames;
+            if out1.dot(into2) <= EFF_ZERO_RAD * into2.length()
+                || out2.dot(into1) <= EFF_ZERO_RAD * into1.length()
+            {
                 return Err(BeadError::Refused(BeadRefusal::NotInsideCorner { edge }));
             }
         }

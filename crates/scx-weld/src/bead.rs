@@ -356,7 +356,14 @@ pub(crate) fn bead_cut(
                 .ok_or_else(|| refused(BeadRefusal::NotInsideCorner { edge: id }))?;
         }
     }
-    // no other face of the edge stands in the corner, read at the middle
+    // An inside corner: each face rises on the other one's air side (the pin's `bead_pair`
+    // reads both: faces of two parts meeting at an edge need not agree). `out1 · into2` is
+    // the sine of that rise; at or below the angle zero the edge is outside or tangent.
+    if first.out.dot(second.into) <= EFF_ZERO_RAD || second.out.dot(first.into) <= EFF_ZERO_RAD {
+        return Err(refused(BeadRefusal::NotInsideCorner { edge: id }));
+    }
+    // no other face of the edge stands in the corner, read at the middle (after the
+    // corner is found inside, as the pin's `bead_pair` reads them)
     for u in edge.uses() {
         let face = u.face();
         if face.id() == first.face
@@ -373,11 +380,6 @@ pub(crate) fn bead_cut(
                 face: face.id(),
             }));
         }
-    }
-    // An inside corner: the second face rises on the first one's air side. `out1 · into2`
-    // is the sine of that rise; at or below the angle zero the edge is outside or tangent.
-    if first.out.dot(second.into) <= EFF_ZERO_RAD {
-        return Err(refused(BeadRefusal::NotInsideCorner { edge: id }));
     }
     let wedge = fmath::atan2(
         first.into.cross(second.into).length(),

@@ -32864,22 +32864,32 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
   - one or neither named: the edge's two such faces, the named one in its place, otherwise in fin order;
   - a face named that is not one of them, or the same face named twice: `AlongNotOnEdge`;
   - a seam, fewer than two faces, or more than two with the pair not named: `NotTwoFaces`.
-- A face of the edge whose direction from the edge lies strictly inside the pair's corner (each sine above the angle zero) is refused as the new `BeadRefusal::FaceInCorner { edge, face }`. The pin's "another face of the edge stands in the corner".
+- The inside-corner test now reads both faces, as the pin's does: each must rise on the other's air side. Before, only the first face was read. For two faces of one solid the two readings agree. Two parts meeting at an edge can disagree, and there the one-sided test passed a pair round material. This applies to the planar path and the toes alike.
+- After that test, any other face of the edge whose direction lies strictly inside the pair's corner (each sine above the angle zero) is refused as the new `BeadRefusal::FaceInCorner { edge, face }`. This is the pin's "another face of the edge stands in the corner", in the pin's order. In the toes it is read at the joint's middle and only on a corner found inside there.
 - The planar path (`bead.rs`), the toes (`foot.rs` `of_edge`) and the multi-joint reading (`beads.rs`) all take the pair from `pair_uses`. The direction into a face is `foot::use_into`, `n × t` times the use's sense.
+- Kept from scx, unlike the pin:
+  - a face that uses the edge twice (a seam) stays `NotTwoFaces`;
+  - the faces of an inner cavity count as void-side. The pin reads only the infinite region.
 
-**Test body.** scx's stitch does not build edges of more than two fins yet (`StitchPending::Radial`), so the pin's stitched sheet T and three-ray sheets cannot be made. Instead: a union of a square block and a block turned 30 degrees, touching only along the z axis. Its edge has four faces, going into them at 30, 120, 180 and 270 degrees.
+**Test bodies.** scx's stitch does not build edges of more than two fins yet (`StitchPending::Radial`), so the pin's stitched sheet T and three-ray sheets cannot be made. Instead, unions of blocks touching only along the z axis:
+- a square block and a block turned 30 degrees: four faces, going in at 30, 120, 180 and 270 degrees;
+- the same with a third block turned 285 degrees: six faces.
+
+A pin probe (ops `beads` with `faces`) checked both bodies.
 
 **Tests** (scx-weld `bead.rs`):
 - `beads_on_an_edge_of_four_faces_take_a_named_pair`:
-  - the two air corners (270/30, 120/180) build in either order; each flat bead's volume is `2 sin(angle) · length` to 1e-9;
+  - the two air corners (270/30, 120/180) build in either order. Each flat bead of legs 2 is `2 sin(angle) · length`, 51.961524227066, as in the pin;
   - unequal legs (an obtuse toe, built by the toes) build;
-  - 270/120 and 180/30 (both orders) are refused `FaceInCorner`, naming the face between;
-  - a pair round one block's material is `NotInsideCorner`;
+  - pairs round material (270/120, 180/30 both ways, 270/180, 30/120) are `NotInsideCorner`, as in the pin;
   - no pair, or `along` alone, is `NotTwoFaces`.
+- `a_bead_whose_corner_holds_another_face_is_refused`:
+  - 270/30 holds the third block and is `FaceInCorner` both ways, naming one of its faces. The pin refuses it the same way;
+  - 270/285 builds as `2 sin 15° · length`, 15.529142706151, as in the pin.
 - `the_second_face_may_be_named_instead_of_the_first`: `across` alone gives the same bead as `along` alone. A face named twice, or off the edge, is refused.
 - 18 struct literals in the scx-weld tests gained `across: None`.
 - None removed.
 
 **Mapping.** `bead_pair` is now ported: `bead::pair_uses` + `bead::in_corner` + `bead::sheet_side` + `foot::sheet_sides`. **Sampled.** None. **Solidcore bugs.** None.
 
-**Thin.** The toes' `FaceInCorner` branch is not reached by a test: the planar path refuses first. It would need a curved joint between more than two faces, which no scx builder makes yet. Sheet bodies of more than two faces also wait on the stitch's radial order.
+**Thin.** No test reaches the toes' `FaceInCorner` branch, because the planar path refuses first. It needs a curved joint between more than two faces, which no scx builder makes yet. Sheet bodies of more than two faces also wait on the stitch's radial order.
