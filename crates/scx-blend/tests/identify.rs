@@ -219,6 +219,60 @@ fn a_ball_corner_is_one_chain_from_each_of_its_four_faces() {
     not_yet(out, &chain);
 }
 
+/// Row `PF1097`: a tangency left undecided (here by a budget that runs out part way) is
+/// never read as "not tangent". At every budget the ball corner is either its whole chain
+/// of four, or not recognised as undecided; never a shorter chain that stops at the ball, as
+/// it did when the ball's undecided edge read as off its round. The scan holds budgets that
+/// run out at the ball's edges (seen below).
+#[test]
+fn a_ball_corner_is_never_a_shorter_chain_when_a_tangency_is_undecided() {
+    use scx_local::blend::NotAFillet;
+    let body = block();
+    let corner =
+        [p(5.0, 10.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 10.0, 5.0)].map(|q| edge_at(&body, q));
+    let got = rounded(&body, corner.to_vec(), 1.0);
+    let out = &got.done.body;
+    let all = faces_of(&got);
+    let ball = out
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .unwrap();
+    let ball_edges: Vec<EdgeId> = out
+        .face(ball)
+        .unwrap()
+        .uses()
+        .map(|u| u.record().edge)
+        .collect();
+    let seed = *all.iter().find(|&&f| f != ball).unwrap();
+    let (mut undecided_at_ball, mut whole) = (0, 0);
+    let mut limit = 1u64;
+    while limit < 1 << 24 {
+        let d = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        match identify(out, seed, &mut cx) {
+            Ok(Recognised::Found(c)) => {
+                assert_eq!(c.faces(), &all[..], "budget {limit}: a shorter chain");
+                whole += 1;
+            }
+            Ok(Recognised::NotRecognised {
+                why: NotAFillet::TangencyUndecided { edge },
+            }) => {
+                undecided_at_ball += usize::from(ball_edges.contains(&edge));
+            }
+            Ok(Recognised::NotRecognised { why }) => panic!("budget {limit}: {why:?}"),
+            Err(e) => panic!("budget {limit}: {e:?}"),
+        }
+        limit = limit + 1 + limit / 16;
+    }
+    assert!(
+        undecided_at_ball > 0 && whole > 0,
+        "{undecided_at_ball} {whole}"
+    );
+}
+
 #[test]
 fn every_edge_of_a_block_rounded_is_one_closed_chain_of_twenty() {
     let body = block();

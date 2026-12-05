@@ -61,6 +61,7 @@ use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
@@ -387,6 +388,22 @@ impl<'a> Assembler<'a> {
         let mut points = vec![e.curve.point(e.interval.mid())];
         points.extend(e.ends.iter().filter_map(|&v| self.vertex_point(v)));
         points
+    }
+
+    /// A box certified to hold every point of the edge: its curve's enclosure over its
+    /// interval ([`Curve::enclose_over`]). `None` for an edge it does not hold or a box that
+    /// is not finite.
+    pub fn edge_box(&self, edge: EdgeId) -> Option<Extent3d> {
+        let e = self.edges.iter().find(|e| e.id == edge)?;
+        let (a, b) = (e.interval.min(), e.interval.max());
+        if a >= b {
+            return Extent3d::from_point(e.curve.point(a));
+        }
+        let p = e.curve.enclose_over(a, b);
+        Extent3d::from_corners(
+            Point3::new(p.x.lo, p.y.lo, p.z.lo),
+            Point3::new(p.x.hi, p.y.hi, p.z.hi),
+        )
     }
 
     /// Where the vertex is.

@@ -5304,6 +5304,21 @@ fn a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_toler
         near(vol(&s), 6000.0);
     }
 }
+/// The pin's `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit`: a
+/// strip between two rational helices of 24 turns (pitch 1.25 mm, 96 quarters), 0.5 mm apart,
+/// under a coarse 0.1 mm uncertainty. The pin splits each helix so its Hermite pcurve fit holds
+/// at its construction tolerance (`split_long_wound_edges`). scx needs no split: each pcurve is
+/// the helix's exact chart on the cylinder, and the body check follows it through its 24 turns
+/// (PF1132), so the face keeps the file's four edges and the strip's area, the gap times the
+/// helix unrolled.
+#[test]
+fn a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit() {
+    let s = built(&wound_strip(4.2, 0.0, 0.5, 1.25 / 4.0, 96, 0.1));
+    assert_eq!(s.findings.class, scx_check::Class::Sheet);
+    assert_eq!(counts(&s)[2..], [1, 4, 4]);
+    near(sheet_area(&s), 0.5 * 96.0 * PI / 2.0 * 4.2);
+}
+
 /// The corners of the box from the origin to (10, 20, 30): bit 0 x, bit 1 y, bit 2 z.
 fn box_corner(c: usize) -> V {
     [

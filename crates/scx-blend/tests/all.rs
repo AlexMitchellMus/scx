@@ -146,5 +146,6 @@ mod turn_nets;
 mod turn_setback;
 mod turned_over_sides;
 mod two_end_faces;
+mod unequal_join_chain;
 mod unequal_turn;
 mod vertex_chamfer;
