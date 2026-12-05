@@ -2095,7 +2095,7 @@ impl Cubic {
 /// What [`proved`] made of a crossing run.
 enum Proof {
     /// The march's branch, proved within the bar.
-    Proved(Branch),
+    Proved(Box<Branch>),
     /// Not for the march (an end at a crossing node or a pole): the dense cubic's, chosen up
     /// front.
     Cubic,
@@ -2163,7 +2163,7 @@ fn proved(
         [a, e] if closed && matches!((a, e), (End::Rim(_), End::Rim(_))) => Ends::Closed,
         [start, end] => Ends::Open { start, end },
     };
-    Ok(Proof::Proved(b))
+    Ok(Proof::Proved(Box::new(b)))
 }
 
 /// A run's vertices as a branch reads them (module docs), oriented along `n_a x n_b`, and its
@@ -3164,7 +3164,7 @@ pub(super) fn traced(
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             let refused = match proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
                 Proof::Proved(b) => {
-                    traced.branches.push(b);
+                    traced.branches.push(*b);
                     hulls.push(hull);
                     continue;
                 }

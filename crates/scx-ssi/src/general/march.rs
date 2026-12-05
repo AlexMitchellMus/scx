@@ -822,6 +822,9 @@ fn through_in(
     let b = match m.branch(run, 0, false) {
         Ok(Some(b)) => b,
         Err(e @ (SsiError::Stopped | SsiError::Budget(_))) => return Err(e),
+        // The proof's refusal is handed up as `None`: the field path then writes its dense
+        // cubic, scx's own fallback, and its answer owes `Owed::ScxRetry` (PF1216, tagged at
+        // `field::proved`'s caller).
         Ok(None) | Err(_) => return Ok(None),
     };
     // The march orients a branch as the points are oriented; where it turned an open one
