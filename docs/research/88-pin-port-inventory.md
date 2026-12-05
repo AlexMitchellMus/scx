@@ -28110,3 +28110,23 @@ shape.
 - sampled: none new (the NURBS cases keep their existing Owed tags: CoincidentPatches,
   CoincidentRange).
 - solidcore bugs: none.
+## offset port slice 16 as built (2026-12-05): empty lenses on a cone's and a sphere's rim
+
+**Built** (`scx_offset::lens::meet_top`). The closed-form meet of slice 14 now covers a lens's curved neighbour beside its plane one in three cases. In each, `C'` is a circle in the moved plane (normal `m`): centre `c`, radius `r'`, greatest height `n·c + r' |n − (n·m)m|`.
+- **A cylinder** across its axis, as before.
+- **A cone** across its axis. The cone's radii are read at two of its points (`v = 0, 1`), which gives the slope `k` along the frame's axis whatever its sense. The moved radius at the plane's height is that radius plus the move times `√(1 + k²)` (the move over `cos α`). The side the move goes is the natural normal's side of the axis, turned out of the material.
+- **A sphere** and any plane. `c` is the centre's foot on the moved plane, and `r' = √(R'² − e²)` for the moved radius `R'` at distance `e`. A plane the moved ball misses is not routed.
+- The rest is slice 14's and 15's: the meet must be cut off by the lens before the move and lie at or below its moved plane after; the lens is deleted, the rest offset and the result checked inside.
+
+**Mapping.** `solidcore::offset::offset_executive::empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty (partial: a plane with a cylinder or a cone across its axis, or with a sphere; plane strips)`
+
+**Tests** (`scx-offset` `offset_topology.rs`):
+- `a_frustum_rim_cut_lens_moved_in_past_its_offset_goes`, new. The body is the frustum from radius 10 at `z = 0` to 6 at `z = 20`, its top rim cut by `z − x = 25`. Every face is moved in by `d` = 3 and 4, past `≈ 2.47`. The test checks the volume of the frustum from `10 − d/5 − d√1.04` at `z = d` to `6 + d/5 − d√1.04` at `z = 20 − d`, three faces, Solid and equal bytes. At `d = 1` the result has four faces and is Solid.
+- `a_dome_rim_cut_lens_its_neighbours_move_past_goes`, new. The body is the half ball of radius 10 above `z = 0`, its rim cut by `z − 2x = 19`, clear of the ball's seam. The ball and base are moved in by `d` = 2 and 4 and the lens is kept. The test checks the cap of the ball of radius `10 − d` above `z = d`, `π h² (3(10 − d) − h)/3` with `h = 10 − 2d`, two faces, Solid and equal bytes.
+- No test removed.
+
+**Cost** (measured locally, `scx-offset` suite single-threaded, side-channel timing). `lens::empty` ran 1419 times: 5.8 ms in all, at most 0.049 ms per call. 24 faces read convexity and all 24 took the route; the 8 new ones are the new tests' offsets, each run twice. Every other offset is unchanged. The added closed forms are a few dot products and two surface points per lens candidate.
+
+**Not built.** Other curved neighbours (a torus, a NURBS face), a cone or cylinder whose axis the plane does not cross square, lenses across a neighbour's seam (a dome's lens through its seam meridian is refused as before, `TopologyChanges` naming the lens).
+
+**Sampled.** None. **Solidcore bugs.** None.
