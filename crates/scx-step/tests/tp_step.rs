@@ -3861,3 +3861,72 @@ fn a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder
         vol(&s)
     );
 }
+
+/// The pin's `a_face_bounded_by_an_unclamped_periodic_spline_reads` (`assembly::spline_curve`):
+/// a disk bounded by a closed quadratic B-spline written unclamped (uniform knots from -2 to
+/// 6, its first two points repeated at its end, as periodic writers give one). The curve is
+/// read clamped on its domain `[0, 4]`, so it starts and ends at its end control points, the
+/// middle of its first two corners where its vertex is; the face reads, a sheet whose area is
+/// the square's less the four corner pieces the quadratic cuts off (each a third of the
+/// corner's triangle), 400 - 4 * 50 / 3.
+#[test]
+fn a_face_bounded_by_an_unclamped_periodic_spline_reads() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let mut w = W::default();
+    let corners = [
+        [-10.0, -10.0, 0.0],
+        [10.0, -10.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [-10.0, 10.0, 0.0],
+    ];
+    let p: Vec<u64> = corners.iter().map(|c| w.pt(*c)).collect();
+    let curve = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{},#{},#{},#{}),.UNSPECIFIED.,.T.,.U.,(1,1,1,1,1,1,1,1,1),(-2.,-1.,0.,1.,2.,3.,4.,5.,6.),.UNSPECIFIED.)",
+        p[0], p[1], p[2], p[3], p[0], p[1]
+    ));
+    let v = w.vertex([0.0, -10.0, 0.0]);
+    let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{curve},.T.)"));
+    let oe = w.oe(e, true);
+    let bound = w.bound(&[oe], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    let s = try_built(&w.file_in(&[model], 1e-6, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let nurbs: Vec<_> = s
+        .body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                ..
+            } => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    let [n] = &nurbs[..] else {
+        panic!("one spline edge: {nurbs:?}")
+    };
+    let knots = n.knots();
+    assert_eq!(
+        (knots[..3].to_vec(), knots[knots.len() - 3..].to_vec()),
+        (vec![0.0; 3], vec![4.0; 3])
+    );
+    let start = n.points()[0];
+    assert!(
+        start
+            .iter()
+            .zip([0.0, -10.0, 0.0])
+            .all(|(a, b)| (a - b).abs() <= 1e-12),
+        "{start:?}"
+    );
+    let want = 400.0 - 4.0 * 50.0 / 3.0;
+    assert!(
+        (sheet_area(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        sheet_area(&s)
+    );
+}

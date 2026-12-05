@@ -30462,3 +30462,25 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+
+## io-2 port slice 3 as built (12-05): read spline curves clamped (`assembly::spline_curve`)
+
+**The pin.** `assembly::spline_curve` clamps a curve written on unclamped knots (a periodic curve on uniform knots, its first points repeated at its end) on the same domain, by knot insertion at the domain's ends (`assembly::clamped`, `pcurve::segment`). Surfaces were already clamped so in scx (area-io-15, PF11).
+
+**Before.** `geom::nurbs_curve` kept a curve's written knots. The curve was the same on its domain, but its polygon's ends were not its own ends. So the unfold of slice 1 (which keeps a polygon's ends still and mirrors a run out through the first point) acted on points off the curve, where the pin's acts on the clamped polygon.
+
+**Built.** `geom::nurbs_curve` clamps every curve it reads with `NurbsCurve::clamped`, which returns a clamped curve unchanged. An unclamped end piece is continued one span past the domain and cut at the old end: the same curve on the domain, up to the rounding of its new points. The pin inserts the end knot exactly, so the two differ by rounding only.
+- Departure: a rational end piece whose weight is not positive one span past the domain cannot be continued (`NurbsError::Weight`). That curve keeps its written knots: the same curve, unclamped at that end. The pin clamps it. No such curve is known; the pin's exact clamp would need an end insertion `scx-nurbs` does not offer (`KnotVector::check_insertion` takes only knots strictly inside the domain).
+
+**Mapping.**
+- `solidcore_step::assembly::spline_curve -> scx_step::geom::nurbs_curve (whole; clamp by continuation and cut, not end insertion)`
+- `solidcore_step::assembly::clamped -> scx_nurbs_surface::NurbsSurface::clamped + scx_nurbs::NurbsCurve::clamped`
+
+**Tests.**
+- `tp_step` `a_face_bounded_by_an_unclamped_periodic_spline_reads` (pin, same name): a disk bounded by a closed quadratic spline on uniform knots -2..6. Its edge curve's knots are clamped on `[0, 4]`, its first point is the vertex (0, -10, 0), and the sheet's area is 400 - 200/3. The knots check fails on main.
+- `geom` unit `a_rational_circle_written_unclamped_is_read_clamped_on_its_domain` (from the pin's `a_circle_written_with_unclamped_knots_is_a_circle`, solidcore#3401): the nine-point rational circle on knots -0.25..1.25 is read clamped on `[0, 1]`, its end points at the circle's start, on its circle to 1e-12 at 65 samples.
+- No tests removed.
+
+**Cost.** One continuation and cut per unclamped curve end as it is read (a few blossoms per end); a clamped curve costs one check of its end knots and nothing else.
+
+**Sampled.** None. **Solidcore bugs.** None.
