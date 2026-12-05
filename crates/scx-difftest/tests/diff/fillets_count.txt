@@ -10,7 +10,7 @@
 1080-fillet-equal-slope-basin-1-mm-rim-loop-4#3 built truth pin=built -
 1080-fillet-notched-block-top-outline-r7#3 built truth pin=built -
 1080-fillet-notched-block-top-outline-r8#3 built truth pin=built -
-1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 built truth pin=built -
+1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 built sampled pin=built owed=ScxRetry
 1080-fillet-sloped-basin-1-mm-rim-r0-5#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 built truth pin=built -
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 built truth pin=built -
@@ -176,9 +176,9 @@
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
 556-fillet-edge-ending-on-curved-boss#3 built truth pin=built -
 5747-round-plate-top-and-cove-round-a-standing-cylinder#5 built truth pin=built -
-5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built truth pin=built -
+5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 built sampled pin=built owed=ScxRetry
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 built truth pin=built -
-5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built truth pin=built -
+5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 built sampled pin=built owed=ScxRetry
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 built - pin=built -
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 built truth pin=built -
 814-chamfer-hex-hole-corners#3 built truth pin=built -

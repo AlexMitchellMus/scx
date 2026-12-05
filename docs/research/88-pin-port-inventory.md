@@ -38446,3 +38446,21 @@ the build, the pin workspace's debug test profile) 609.2 Ginstr; on main it refu
 
 retries: none (meet's fallback removed; the fence and the cap are routes chosen from the geometry before any build).
 slow-downs: see the slice report (case-cost). sampled: none. solidcore bugs: none.
+
+## blend-exec10 port slice 2 as built (12-05): the BL23 re-plan owes Owed::ScxRetry (PF1204, RD2)
+
+`insert.rs` `passes()` re-plans a blend whose first pass is refused at a leave past its planar end face, with that leave
+run out, and passes again (row BL23). The pin decides the end face's trim from the corner up front, so this is scx's
+retry. It now records `Owed::ScxRetry` through the shared sink (`Scratch::owe`) when it runs, settled on whichever result
+follows (the routed pass, the BL63d others-then-trimmed body, or the PF835 flattened body) by `record_owed`; the report's
+Sampled warnings are read after. The `// retry: PF1204` comment is replaced by the declared form; the `// perf:` stays.
+
+The up-front decider (`crease::beyond_runs_out`, area-blend-roll5's design: run a beyond leave out where its end cut would
+gap at an uneven turn or run on past the end face) is not built in this slice; the touching_rails Concave case is still to
+be classified. PF1204 stays open for it.
+
+Tests: `basin_walls::rounds_run_out_at_uneven_corners_by_a_re_plan_record_the_retry` (the 1080 basin r0.5 four rims: the
+result and its report owe ScxRetry; one straight rim owes nothing). Removed: none.
+
+retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
+reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
