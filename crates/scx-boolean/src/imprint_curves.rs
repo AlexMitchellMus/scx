@@ -29,7 +29,6 @@ use scx_planar::{Atom, Bbox, CrossError, Place, Region, Segment, Which, crossing
 use scx_surface::{OnSurface, Surface, curve_on_surface};
 
 use crate::boolean::{Interference, NoItems};
-use crate::classify::inner_uv_of;
 use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, Section};
@@ -341,7 +340,7 @@ pub(crate) fn imprint_kept(
             .body
             .face(id)
             .ok_or(BooleanError::Defect(crate::error::BooleanDefect::Draft))?;
-        let uv = inner_uv_of(f.record()).ok_or(BooleanError::Defect(
+        let uv = f.record().inner_uv().ok_or(BooleanError::Defect(
             crate::error::BooleanDefect::Trace {
                 operand: Side::A.operand(),
                 face: id,

@@ -339,7 +339,8 @@ pub enum BlendWhy {
     /// The supports no longer meet in one edge after the offset.
     NoEdge,
     /// Something stands over the blend on its flat support (a boss past a rounded edge), and
-    /// it does not come off the body, or go back on the drafted one, whole.
+    /// it does not come off the body, move with a moved support, or go back on the drafted
+    /// or moved one, whole.
     Standing,
 }
 

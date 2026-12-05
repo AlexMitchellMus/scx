@@ -91,8 +91,9 @@ pub enum RollWhy {
     Partway,
     /// The chain is more than one edge.
     Chain,
-    /// The chain is concave: the crease trim takes a convex round's region away from the
-    /// body, and a concave one's would be added (row `BL36d`, Open).
+    /// The chain's bend is not one the crease trim takes: a mix of convex and concave chains,
+    /// or a concave chain cut other than at end planes and mitres (the crease trim adds a
+    /// concave round's region, row `BL36d`).
     Concave,
     /// A face the roll changes is not a plane.
     NotPlane {

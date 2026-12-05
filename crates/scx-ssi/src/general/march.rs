@@ -58,7 +58,10 @@
 //!
 //! - at the extents' rim: the step whose prediction leaves an extent is solved on that edge
 //!   (the fourth equation fixing the coordinate) and must meet a seed there, or the march is
-//!   `Stalled` (it has left the curve it was on);
+//!   `Stalled` (it has left the curve it was on). A curve the answer already holds along the
+//!   rim ([`Along`], a stretch of one patch's side on the other) is as certain as a seed: an
+//!   exit within four coincidences of it, at its own parameters on both surfaces, ends there
+//!   at a [`NodeKind::Stretch`] node, where the caller splits the stretch;
 //! - at a periodic seam (an extent edge whose two sides are one curve of points): the arc is
 //!   cut at a [`NodeKind::Seam`] node and continues from the other side;
 //! - at a node ([`CriticalKind::Node`](super::CriticalKind::Node)): when the node is within
@@ -137,9 +140,10 @@
 
 use std::sync::Arc;
 
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -605,6 +609,14 @@ struct Run {
     end: Cut,
 }
 
+/// A curve the answer already holds along the extents' rim: a stretch of one patch's side
+/// on the other, over `over` of its parameter, with its pcurves in the march's order.
+pub(super) struct Along<'c> {
+    pub(super) curve: &'c Curve,
+    pub(super) over: Extent1d,
+    pub(super) pcurves: &'c [Curve2; 2],
+}
+
 /// A seed as the march uses it.
 struct SeedRec {
     point: Point3,
@@ -632,8 +644,10 @@ struct March<'a, 'b> {
     /// Seed indices by x.
     by_x: Vec<usize>,
     nodes: Vec<NodeRec>,
-    /// Seam nodes made, after the crossing nodes.
-    seams: Vec<Node>,
+    /// The nodes made on the way (seams, stretches), after the crossing nodes.
+    made: Vec<Node>,
+    /// The curves an exit may end on ([`Along`]).
+    along: &'b [Along<'b>],
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -647,6 +661,7 @@ impl<'a, 'b> March<'a, 'b> {
     fn new(
         surfaces: [&'a Surface; 2],
         extents: [&Extent2d; 2],
+        along: &'b [Along<'b>],
         tol: f64,
         res: f64,
         budget: &'b mut Budget,
@@ -663,7 +678,8 @@ impl<'a, 'b> March<'a, 'b> {
             seeds: Vec::new(),
             by_x: Vec::new(),
             nodes: Vec::new(),
-            seams: Vec::new(),
+            made: Vec::new(),
+            along,
             budget,
             stop,
             tries: 0,
@@ -720,7 +736,7 @@ fn through_in(
     stop: &Stop,
 ) -> Result<Option<Branch>, SsiError> {
     let n = pts.len();
-    let mut m = March::new(surfaces, extents, tol, res, budget, stop);
+    let mut m = March::new(surfaces, extents, &[], tol, res, budget, stop);
     let Some((first, mut fr)) = m.through_vert(pts, 0, closed)? else {
         return Ok(None);
     };
@@ -803,6 +819,7 @@ pub(crate) fn march(
     extents: [&Extent2d; 2],
     seeds: &[Seed],
     nodes: &[&Critical],
+    along: &[Along<'_>],
     tol: f64,
     res: f64,
     swap: bool,
@@ -811,7 +828,7 @@ pub(crate) fn march(
 ) -> Result<Marched, SsiError> {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let mut m = March::new([sa, sb], [ea, eb], tol, res, budget, stop);
+    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, budget, stop);
     for s in seeds {
         let st = m.state(s.uv).ok_or_else(|| stalled(s.point, 0.0))?;
         let rim = m.rim_of(&st);
@@ -906,7 +923,7 @@ pub(crate) fn march(
         })
         .collect();
     let crossing = out_nodes.len();
-    out_nodes.extend(m.seams.iter().copied());
+    out_nodes.extend(m.made.iter().copied());
     let mut branches = Vec::with_capacity(runs.len());
     for r in runs {
         if let Some(b) = m.branch(r, crossing, swap)? {
@@ -1499,22 +1516,78 @@ impl March<'_, '_> {
         out
     }
 
-    /// The seam node at `p`, made if new.
-    fn seam_node(&mut self, st: &State) -> usize {
+    /// The node of `kind` at `st`, made if new.
+    fn made_node(&mut self, st: &State, kind: NodeKind) -> usize {
         let at = self.nodes.len();
         if let Some(i) = self
-            .seams
+            .made
             .iter()
-            .position(|n| (n.point - st.p).length() <= NEAR * self.tol)
+            .position(|n| n.kind == kind && (n.point - st.p).length() <= NEAR * self.tol)
         {
             return at + i;
         }
-        self.seams.push(Node {
+        self.made.push(Node {
             point: st.p,
             uv: st.uv,
-            kind: NodeKind::Seam,
+            kind,
         });
-        at + self.seams.len() - 1
+        at + self.made.len() - 1
+    }
+
+    /// The last vertex of an arc whose exit `e` lands on a curve of [`Self::along`], arriving
+    /// along the unit `d`, with its node: within [`NEAR`] coincidences of the curve and at its
+    /// own parameters on both surfaces. The node is made if new; the vertex is a node's, whose
+    /// distance to the intersection is its distance to the curve, or the coincidence.
+    fn along_end(&mut self, e: &State, d: Vec3) -> Result<Option<(Vert, usize)>, SsiError> {
+        let Some((n, off)) = self.along_node(e)? else {
+            return Ok(None);
+        };
+        let [ja, jb] = &e.j;
+        let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+            return Ok(None);
+        };
+        let v = Vert {
+            p: e.p,
+            uv: e.uv,
+            t: d,
+            vel: [va, vb],
+            node: Some(self.tol.max(off)),
+            arrive: None,
+            sided: false,
+        };
+        Ok(Some((v, n)))
+    }
+
+    /// The node where the exit `e` lands on a curve of [`Self::along`] (see
+    /// [`Self::along_end`]), made if new, with the exit's distance to the curve.
+    fn along_node(&mut self, e: &State) -> Result<Option<(usize, f64)>, SsiError> {
+        for a in self.along {
+            let f = match a
+                .curve
+                .invert_within(e.p, Some(&a.over), self.budget, self.stop)
+            {
+                Ok(f) => f.into_foot(),
+                Err(CurveError::Exhausted(x)) => return Err(x.into()),
+                Err(CurveError::Stopped) => return Err(SsiError::Stopped),
+                Err(_) => continue,
+            };
+            if f.distance > NEAR * self.tol {
+                continue;
+            }
+            let sheet = a
+                .pcurves
+                .iter()
+                .zip(&e.uv)
+                .enumerate()
+                .all(|(k, (pc, uv))| {
+                    let d = pc.point(f.at) - *uv;
+                    d.x.abs() <= self.uv_tol(e, k, 0) && d.y.abs() <= self.uv_tol(e, k, 1)
+                });
+            if sheet {
+                return Ok(Some((self.made_node(e, NodeKind::Stretch), f.distance)));
+            }
+        }
+        Ok(None)
     }
 
     /// The arcs from node `n` along `d`.
@@ -1685,7 +1758,22 @@ impl March<'_, '_> {
                     _ => h *= 0.5,
                 }
             };
-            let nfr = frame(&next).ok_or_else(|| stalled(next.p, h))?;
+            let Some(nfr) = frame(&next) else {
+                // A curve that runs into a stretch meets it where the normals agree (two curves
+                // of the intersection meet): no tangent there, and the arc ends at the node.
+                if exit.is_some()
+                    && let Some((v, n)) = self.along_end(&next, fr.t * sign)?
+                {
+                    verts.push(v);
+                    runs.push(Run {
+                        verts,
+                        start: run_start,
+                        end: Cut::Node(n),
+                    });
+                    return Ok(runs);
+                }
+                return Err(stalled(next.p, h));
+            };
             // The seeds on the span, in order.
             for (_, i) in self.seeds_on(&st, &fr, &next, &nfr, sign) {
                 let Some(s) = self.seeds.get(i) else { continue };
@@ -1732,7 +1820,7 @@ impl March<'_, '_> {
                     }
                     if seam {
                         verts.push(Self::vert(&next, &nfr, sign));
-                        let n = self.seam_node(&next);
+                        let n = self.made_node(&next, NodeKind::Seam);
                         runs.push(Run {
                             verts: std::mem::take(&mut verts),
                             start: run_start,
@@ -1757,9 +1845,18 @@ impl March<'_, '_> {
                         crossed = Some((k, axis));
                         continue;
                     }
-                    // The rim: the exit must be at a seed.
+                    // The rim: the exit must be at a seed, or on a curve the answer holds there.
                     let Some(i) = self.seed_at(&next) else {
-                        return Err(stalled(next.p, h));
+                        let (v, n) = self
+                            .along_end(&next, nfr.t * sign)?
+                            .ok_or_else(|| stalled(next.p, h))?;
+                        verts.push(v);
+                        runs.push(Run {
+                            verts,
+                            start: run_start,
+                            end: Cut::Node(n),
+                        });
+                        return Ok(runs);
                     };
                     let Some(s) = self.seeds.get(i) else {
                         return Err(stalled(next.p, h));
