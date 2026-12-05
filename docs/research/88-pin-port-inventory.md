@@ -24072,6 +24072,14 @@ case ruled 11-30 until merged points record a spread; the pin builds it.
 **Tests.** `an_edge_waits_on_an_unknown_outline_only_inside_its_box` (`tests/drawings.rs`): a box's near-face edges behind the T-pipe, whose NURBS edges have no exact image: outside the pipe's box every span is visible, inside every span is hidden or waits. The pin's `shadow_cuts` many-boxes cancellation test has no counterpart (scx polls its stop per crossing). None removed.
 
 **Sampled.** None. **Solidcore bugs:** none found.
+
+## record-small port slice 12 as built (12-05): the blend certificate uses the algo pieces
+
+**Callers.** `scx_surface::blend::station` and `net` held their own copy of the scaled contraction (`scaled_norm`) and of the feet series' radii. They now call `scx_algo::krawczyk::{scaled_contraction, radii_in}` (the pin's `contraction_in`/`radii_in` arithmetic, ported in slice 1); `scaled_norm` and the local radius closure are gone. `foot_scales` returns the weights in the algo's convention (`|x|_d = max |x_i| / d_i`, the reciprocal of the feet's motion per unit). The norm itself is scx's: weights from the feet's motion (it sizes the trace's steps), not `contraction_in`'s Jacobian-column scales, so `contraction_in` stays without a caller here.
+**Curve `evaluate_continuity` / `third_join`:** scx has no curve-level continuity entry that would call it (the pin's callers are the SM_API entry and the blend's `measured`, which scx does not keep, see `scx_curve::blend` docs): nothing to wire; `closure::{join, third_join}` stay as the judgement.
+**Cost / result.** Same arithmetic up to the rounding direction of one division (`radii_in` rounds up each product); scx-surface suite 511 + 362 pass unchanged.
+**Tests.** `the_scaled_contraction_does_not_depend_on_a_parameters_unit` now calls the algo function. None removed.
+**Sampled.** None. **Solidcore bugs:** none found.
 ## brep port slice 12 as built (2026-12-05): continuity across a NURBS or blend face (PT400b, part 2)
 
 `scx_bodyq::continuity` proves G0, G1 and G2 across an edge with a face that has no closed-form field (a NURBS face, a blend on its placed net), reading that face through the edge's use on it as slice 11's tangency does (`net_use::NetUse`). This is the pin's G2 route (`query::tangent_edge::g2_within`, `Use::bend_on`, `across`): the normal section's curvature across the edge, from the net's partials to second order and the pcurve's direction. Along a piece, the partials are Taylor sums in one knot cell (order `N + 2`) or the cells' hull; at a point they are enclosures over the pcurve's box. G0 compares the two faces' feet: a field's foot of the curve's point, or a net's point at its pcurve's.
