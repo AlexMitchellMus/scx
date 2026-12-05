@@ -70,6 +70,7 @@ mod reading;
 mod section;
 mod split;
 mod split_faces;
+mod strip_crossing;
 mod trim;
 mod trim_dropped;
 mod wires;

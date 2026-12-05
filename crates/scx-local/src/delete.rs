@@ -172,8 +172,9 @@ pub enum DeleteRefusal {
     InsufficientReach {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
-        /// The two supports, ascending by face.
-        supports: [SupportReach; 2],
+        /// The supports given a reach (a ring's two; a collapse's run faces), ascending by
+        /// face.
+        supports: Vec<SupportReach>,
     },
     /// A reach that is not a length of zero or more.
     BadReach {
@@ -265,7 +266,7 @@ pub enum DeleteUnsupported {
         edge: EdgeId,
     },
     /// A reach is given a face whose growth this closure does not measure: other than a
-    /// ring of coaxial cylinders and cones meeting inside the gap (`PT39`).
+    /// ring of coaxial cylinders and cones meeting inside the gap, or a collapse (`PT39`).
     Reach {
         /// The face.
         face: FaceId,
@@ -1625,39 +1626,52 @@ fn close(
             return ring(work, faces, [*b0, *b1], [r0, r1], plan).map(Reach::whole);
         }
     }
-    // No other closure measures how far its neighbours grow: a strict reach refuses it, any
-    // other is not for it.
-    if let Some(b) = cycles
-        .iter()
-        .flatten()
-        .find(|b| strict && reach.contains_key(&b.face))
-    {
-        return Err(DeleteUnsupported::Reach { face: b.face }.into());
-    }
-    if let Some(reach) = mouths::ring(work, faces, cycles, &rails, plan)? {
-        return Ok(reach);
+    // The closures below other than the collapse do not measure how far their neighbours
+    // grow: a strict reach refuses them, any other is not for them.
+    let faces_of = cycles.iter().flatten().map(|b| b.face);
+    let unmeasured: Vec<FaceId> = faces_of.collect();
+    let unmeasured = || unmeasured_reach(&unmeasured, (reach, strict));
+    if let Some(r) = mouths::ring(work, faces, cycles, &rails, plan)? {
+        unmeasured()?;
+        return Ok(r);
     }
     let [c] = cycles else {
+        unmeasured()?;
         let mixed = DeleteUnsupported::MixedLoops {
             faces: faces.to_vec(),
         };
         return banded(work, faces, cycles, plan, mixed.into());
     };
     if let Some(patch) = round_ends(work, faces, c, plan)? {
+        unmeasured()?;
         return Ok(Reach::whole(patch));
     }
     if let Some(patch) = cap_rim(work, faces, c, plan)? {
+        unmeasured()?;
         return Ok(Reach::whole(patch));
     }
-    match collapse(work, faces, c, plan) {
+    match collapse(work, faces, c, (reach, strict), plan) {
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
             count,
         }))) if count >= 5 => {
+            unmeasured()?;
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             banded(work, faces, cycles, plan, e.into())
         }
         r => r.map(Reach::whole),
+    }
+}
+
+/// [`DeleteUnsupported::Reach`] for the first of `faces` a strict reach is given: the closure
+/// does not measure its neighbours' growth.
+fn unmeasured_reach(
+    faces: &[FaceId],
+    (reach, strict): (&BTreeMap<FaceId, Length>, bool),
+) -> Result<(), LocalError> {
+    match faces.iter().find(|f| strict && reach.contains_key(f)) {
+        Some(&face) => Err(DeleteUnsupported::Reach { face }.into()),
+        None => Ok(()),
     }
 }
 
@@ -2812,6 +2826,7 @@ fn collapse(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     c: &[Bound],
+    given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
@@ -2939,7 +2954,9 @@ fn collapse(
     {
         return Err(junction_at(&carried, c.vertex));
     }
+    let run_faces: Vec<FaceId> = runs.iter().map(|r| r.face).collect();
     if kept == k {
+        unmeasured_reach(&run_faces, given)?;
         return corner(work, faces, &runs, plan);
     }
     if kept > 0 {
@@ -2991,7 +3008,10 @@ fn collapse(
         return Err(junction_at(&carried, c.vertex));
     }
     let cand = match found.len() {
-        0 => return fuse_pair(work, faces, &runs, &spokes, plan)?.ok_or_else(refuse),
+        0 => {
+            unmeasured_reach(&run_faces, given)?;
+            return fuse_pair(work, faces, &runs, &spokes, plan)?.ok_or_else(refuse);
+        }
         1 => found.remove(0),
         _ => {
             return Err(DeleteUnsupported::Ambiguous {
@@ -3012,6 +3032,8 @@ fn collapse(
         plan.points.insert(*v, *p);
     }
     let mut cand = cand;
+    // Each spoke's added parts: how far its two faces grow along it.
+    let mut grown: Vec<(EdgeId, Curve, f64, f64)> = Vec::new();
     if !riders.is_empty() {
         let moved: BTreeMap<VertexId, Point3> = cand
             .survivor
@@ -3053,19 +3075,13 @@ fn collapse(
             }
             None => ivl,
         };
-        // A growth within the tolerance adds nothing: an end that stays, its parameter read
-        // back a rounding past the old one, would otherwise stretch the box to that far end.
-        let (a, b) = (near.min().min(old.min()), near.max().max(old.max()));
-        for (lo, hi) in [(a, old.min()), (old.max(), b)] {
-            if lo < hi {
-                let part = enclose(&curve, lo, hi)?;
-                if part.max_length() > work.tol {
-                    patch = patch.union(part);
-                }
-            }
+        for (lo, hi, part) in growth(work, &curve, near, *old)? {
+            patch = patch.union(part);
+            grown.push((e, curve.clone(), lo, hi));
         }
         plan.spokes.insert(e, (curve, ivl));
     }
+    collapse_reach(work, faces, &runs, &grown, cand.edge.as_ref(), given.0)?;
     for r in &runs {
         plan.touched.insert(r.face);
         if let Some(x) = work.wide.get(&r.face) {
@@ -3080,6 +3096,180 @@ fn collapse(
         patch = patch.union(new.write(&runs, plan)?);
     }
     Ok(patch)
+}
+
+/// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a
+/// reach grows over its spokes' added parts and the new edge between its runs, and must keep
+/// each point of them within its reach of the gap edges it had ([`farthest`]): a distance in
+/// space, from the old edges rather than the whole old face, so never less than the face's own
+/// growth. Where one does not, [`DeleteRefusal::InsufficientReach`] names every run face with
+/// a reach, each with an upper bound of how far it grows (its own reach where that is enough).
+fn collapse_reach(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    grown: &[(EdgeId, Curve, f64, f64)],
+    edge: Option<&NewEdge>,
+    reach: &BTreeMap<FaceId, Length>,
+) -> Result<(), LocalError> {
+    if !runs.iter().any(|r| reach.contains_key(&r.face)) {
+        return Ok(());
+    }
+    let body = work.body;
+    let mut supports = Vec::new();
+    let mut short = false;
+    for (i, r) in runs.iter().enumerate() {
+        let Some(&available) = reach.get(&r.face) else {
+            continue;
+        };
+        let mut old = Vec::with_capacity(r.bounds.len());
+        for b in &r.bounds {
+            let u = bound_use(body, b)?;
+            let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            if let EdgeShape::Curve {
+                curve, interval, ..
+            } = &e.geometry().shape
+            {
+                old.push((curve.clone(), *interval));
+            }
+        }
+        let mut pieces: Vec<(Curve, f64, f64)> = Vec::new();
+        for (e, curve, lo, hi) in grown {
+            if work.fins(*e)?.contains(&r.face) {
+                pieces.push((curve.clone(), *lo, *hi));
+            }
+        }
+        if let Some(ne) = edge
+            && ne.runs.contains(&i)
+        {
+            for cut in &ne.cuts {
+                pieces.push((ne.curve.clone(), cut.ivl.min(), cut.ivl.max()));
+            }
+        }
+        let need = farthest(work, &pieces, &old, available.mm())?;
+        short |= need.is_some();
+        supports.push(SupportReach {
+            face: r.face,
+            available: Some(available),
+            sufficient: need.map_or(available, Length::from_mm),
+        });
+    }
+    if !short {
+        return Ok(());
+    }
+    supports.sort_by_key(|s| s.face);
+    Err(DeleteRefusal::InsufficientReach {
+        faces: faces.to_vec(),
+        supports,
+    }
+    .into())
+}
+
+/// How far the points of `pieces` (each a curve between two parameters) lie from the nearest
+/// of the curve runs `old`, against `cap`: `None` when every point is within `cap` to the
+/// intersection tolerance, else an upper bound of the farthest, within the tolerance of it.
+///
+/// Branch and bound on the pieces' parameters: a span's middle point gives its distance
+/// exactly (the certified foot on each old run, [`Curve::invert_within`]), and every point of
+/// the span lies within its box's diagonal of that point, so the distance plus the diagonal
+/// bounds the span. The span with the greatest bound is halved until the bounds decide; a
+/// span whose box is within the tolerance is not halved (its bound is its middle's distance).
+/// A straight piece against a straight run is bounded by its ends instead (distance to a
+/// convex set is convex along a line), so a piece that keeps its distance, as a collapse's new
+/// edge beside the old one does, is decided at once rather than halved to the tolerance.
+///
+/// [`Curve::invert_within`]: scx_curve::Curve::invert_within
+fn farthest(
+    work: &mut Work<'_, '_>,
+    pieces: &[(Curve, f64, f64)],
+    old: &[(Curve, Extent1d)],
+    cap: f64,
+) -> Result<Option<f64>, LocalError> {
+    struct Span {
+        piece: usize,
+        lo: f64,
+        hi: f64,
+        far: f64,
+        bound: f64,
+        whole: bool,
+    }
+    let tol = work.tol;
+    // The distance from `p` to each old run, in `old`'s order.
+    let feet = |work: &mut Work<'_, '_>, p: Point3| {
+        let mut d = Vec::with_capacity(old.len());
+        for (c, ivl) in old {
+            work.calls += 1;
+            let foot = work.foot_within(c, p, Some(ivl))?;
+            d.push(foot.foot().distance);
+        }
+        Ok::<_, LocalError>(d)
+    };
+    let nearest = |d: &[f64]| d.iter().copied().fold(f64::INFINITY, f64::min);
+    let straight = old.iter().any(|(c, _)| matches!(c, Curve::Line(_)));
+    let span = |work: &mut Work<'_, '_>, piece: usize, lo: f64, hi: f64| {
+        let (curve, _, _) = nth(pieces, piece)?;
+        let mid = 0.5 * (lo + hi);
+        let mut far = nearest(&feet(work, curve.point(mid))?);
+        if !far.is_finite() {
+            return Err::<Span, LocalError>(LocalDefect::Boundary.into());
+        }
+        let size = enclose(curve, lo, hi)?.size().length();
+        let mut bound = far + size;
+        // A line's distance to a straight run (a convex set) is convex along it, so the
+        // greater of its ends' distances to any one straight run bounds the span.
+        if straight && matches!(curve, Curve::Line(_)) {
+            let a = feet(work, curve.point(lo))?;
+            let b = feet(work, curve.point(hi))?;
+            far = far.max(nearest(&a)).max(nearest(&b));
+            let ends = old
+                .iter()
+                .zip(a.iter().zip(&b))
+                .filter(|((c, _), _)| matches!(c, Curve::Line(_)))
+                .map(|(_, (x, y))| x.max(*y))
+                .fold(f64::INFINITY, f64::min);
+            bound = bound.min(ends);
+        }
+        let tiny = size <= tol || !(lo < mid && mid < hi);
+        if tiny {
+            bound = far;
+        }
+        Ok(Span {
+            piece,
+            lo,
+            hi,
+            far,
+            bound,
+            whole: tiny || bound - far <= tol,
+        })
+    };
+    let mut open = Vec::with_capacity(pieces.len());
+    for (i, (_, lo, hi)) in pieces.iter().enumerate() {
+        open.push(span(work, i, *lo, *hi)?);
+    }
+    let mut least = 0.0_f64;
+    loop {
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        least = open.iter().fold(least, |m, s| m.max(s.far));
+        let Some((at, worst)) = open
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.bound.total_cmp(&b.1.bound))
+        else {
+            return Ok(None);
+        };
+        let top = worst.bound;
+        if least > cap + tol {
+            if top - least <= tol || worst.whole {
+                return Ok(Some(top));
+            }
+        } else if top <= cap + tol || worst.whole {
+            return Ok(None);
+        }
+        let s = open.swap_remove(at);
+        let mid = 0.5 * (s.lo + s.hi);
+        open.push(span(work, s.piece, s.lo, mid)?);
+        open.push(span(work, s.piece, mid, s.hi)?);
+    }
 }
 
 /// A round strip deleted with its ball corners ([`round_junction`]; the pin's
@@ -3630,16 +3820,18 @@ fn band(
         let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
             return Err(absent(e.into()));
         };
-        if ivl.min() < old.min() {
-            parts.push(enclose(&curve, ivl.min(), old.min())?);
-        }
-        if ivl.max() > old.max() {
-            parts.push(enclose(&curve, old.max(), ivl.max())?);
-        }
+        parts.extend(
+            growth(work, &curve, ivl, *old)?
+                .into_iter()
+                .map(|(_, _, b)| b),
+        );
         plan.spokes.insert(e, (curve, ivl));
     }
     for (face, bounds) in found.out.iter().chain([&found.cap]) {
         plan.touched.insert(*face);
+        if let Some(x) = work.wide.get(face) {
+            plan.wide.insert(*face, x.clone());
+        }
         for b in bounds {
             plan.edits
                 .entry((*face, b.lp))
@@ -3723,8 +3915,12 @@ fn band_try(
     }
     for f in &seen {
         let s = work.surface_of(*f)?;
-        if !is_analytic(s) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
+        let nurbs = matches!(s, Surface::Nurbs(_));
+        if !(nurbs || is_analytic(s)) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
             return Ok(None);
+        }
+        if nurbs {
+            continue_nurbs(work, *f)?;
         }
     }
     let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
@@ -3811,7 +4007,7 @@ fn band_try(
             let Some(p) = meet(work, a, &sx)? else {
                 return Ok(None);
             };
-            if nth(&spokes, b)?.1.invert(p, None)?.foot().distance > tol {
+            if work.foot_on(&nth(&spokes, b)?.1, p)?.foot().distance > tol {
                 return Ok(None);
             }
             let (ja, jb) = (nth(runs, a)?.junction, nth(runs, b)?.junction);
@@ -3865,14 +4061,20 @@ fn band_try(
         let NewCurve::Pieces(pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
             return Ok(None);
         };
-        let through = pieces.iter().find(|pc| {
-            pc.contact != Contact::Tangent
-                && [pa, pb].iter().all(|&p| {
-                    pc.curve
-                        .invert(p, None)
-                        .is_ok_and(|x| x.foot().distance <= tol)
-                })
-        });
+        // Feet by the operation's inversion, which a traced (NURBS) piece needs.
+        let mut through = None;
+        for pc in &pieces {
+            if pc.contact == Contact::Tangent {
+                continue;
+            }
+            let on = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
+                Ok(work.foot_on(&pc.curve, p)?.foot().distance <= tol)
+            };
+            if on(work, pa)? && on(work, pb)? {
+                through = Some(pc);
+                break;
+            }
+        }
         let Some(pc) = through else {
             return Ok(None);
         };
@@ -4675,6 +4877,28 @@ fn arc(
         }
     }
     Ok(best.map(|(_, c, i)| (c, i)))
+}
+
+/// What a spoke gains on `curve` running `new` past its `old` run, at either end: each part's
+/// parameters and box. A growth within the tolerance adds nothing: an end that stays, its
+/// parameter read back a rounding past the old one, would otherwise stretch a box to that far
+/// end (and count as growth against a reach).
+fn growth(
+    work: &Work<'_, '_>,
+    curve: &Curve,
+    new: Extent1d,
+    old: Extent1d,
+) -> Result<Vec<(f64, f64, Extent3d)>, LocalError> {
+    let mut out = Vec::new();
+    for (lo, hi) in [(new.min(), old.min()), (old.max(), new.max())] {
+        if lo < hi {
+            let part = enclose(curve, lo, hi)?;
+            if part.max_length() > work.tol {
+                out.push((lo, hi, part));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn enclose(c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {

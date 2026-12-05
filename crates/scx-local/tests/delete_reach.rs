@@ -25,8 +25,7 @@ use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
-    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalError, LocalRefusal, NoClosure,
-    SupportReach, delete_faces_within,
+    DeleteRefusal, Deleted, LocalError, LocalRefusal, NoClosure, SupportReach, delete_faces_within,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -261,8 +260,9 @@ fn parallel_supports_never_meet_and_a_bad_reach_is_refused() {
 }
 
 #[test]
-fn a_reach_on_a_closure_that_does_not_measure_it_is_unsupported() {
+fn a_collapse_s_neighbours_grow_within_their_reach() {
     // A block with a chamfered vertical edge: the two walls meet at the corner, a collapse.
+    // Each wall runs on 2 from its old edge to the corner.
     let p = |x: f64, y: f64| Point2::new(x, y);
     let pts = [
         p(0.0, 0.0),
@@ -284,11 +284,25 @@ fn a_reach_on_a_closure_that_does_not_measure_it_is_unsupported() {
     .unwrap();
     let chamfer = m.faces.walls[0][2];
     let wall = m.faces.walls[0][1];
-    let err = within(&m.body, &[chamfer], &[(wall, 5.0)]).unwrap_err();
-    assert_eq!(
-        err,
-        LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::Reach { face: wall }))
-    );
+    let done = within(&m.body, &[chamfer], &[(wall, 5.0)]).unwrap();
+    close(vol(&done.body), 1000.0);
+    let done = within(&m.body, &[chamfer], &[(wall, 2.0)]).unwrap();
+    close(vol(&done.body), 1000.0);
+    let err = within(&m.body, &[chamfer], &[(wall, 1.5)]).unwrap_err();
+    let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+        supports,
+        ..
+    })) = err
+    else {
+        panic!("{err:?}");
+    };
+    let [s] = supports.as_slice() else {
+        panic!("{supports:?}")
+    };
+    assert_eq!(s.face, wall);
+    assert_eq!(s.available, Some(mm(1.5)));
+    let need = s.sufficient.mm();
+    assert!((2.0..=2.0 + 1e-4).contains(&need), "{need}");
     // A reach on a face the closure does not touch changes nothing.
     let far = m.faces.walls[0][4];
     let done = within(&m.body, &[chamfer], &[(far, 0.0)]).unwrap();

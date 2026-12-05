@@ -15,9 +15,12 @@
 //!    are, under the caller's budget. Each place left is one meeting at the curves' nearest
 //!    approach there.
 //!
-//! Steps 2 and 3 are found, not proved. Two ways they can be wrong are known: an overlap could
-//! part by more than the reach between two samples, and a run within the reach that no break
-//! of either curve bounds (a touch, or two fits of one curve) is given as one point.
+//! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
+//! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
+//! pin's WR-647 touch and conic certificates): each place then holds one meeting. Two ways
+//! they can be wrong are known: an overlap could part by more than the reach between two
+//! samples, and a run within the reach that no break of either curve bounds (a touch, or two
+//! fits of one curve) is given as one point.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -77,8 +80,9 @@ impl Meeting {
 pub struct Meetings {
     /// The meetings, in the order of the curve asked.
     pub meets: Vec<Meeting>,
-    /// Whether these are proved to be all of them. `false` when the curves touch, run
-    /// together or cross at a small angle: they were then searched for.
+    /// Whether these are proved to be all of them. `false` when the curves run together, or
+    /// touch or cross at a small angle where neither is proved to come near the other in one
+    /// run ([`Curve::one_run`]): they were then searched for.
     pub proved: bool,
 }
 
@@ -473,9 +477,14 @@ impl Curve {
             for part in search.outside(&overlaps) {
                 places.extend(search.places(part)?);
             }
-            // hulls that part everywhere prove that there is no meeting
-            let none = overlaps.is_empty() && places.is_empty();
-            (places, overlaps, none)
+            // hulls that part everywhere prove that there is no meeting; without overlaps,
+            // places where one curve is proved to come near the other in one run hold one
+            // meeting each (`Curve::one_run`)
+            let one_each = overlaps.is_empty()
+                && places
+                    .iter()
+                    .all(|at| self.one_run(other, at[1]) || other.one_run(self, at[0]));
+            (places, overlaps, one_each)
         };
         let mut points: Vec<Pair> = Vec::new();
         for at in places {
