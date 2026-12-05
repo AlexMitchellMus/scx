@@ -33967,6 +33967,16 @@ Anything else is not read: several free-form spans, a degree past 3, a rational 
 
 sampled: none. solidcore bugs: none.
 
+## PF fixes 3 slice 2 as built (12-05): PF59 narrow bend relief
+
+Branch `area-pf3-2`. Row: PF59, the kernel half of #24302.
+
+- **Fix.** `scx-sheetmetal` `develop.rs`, the band of a kept tail (`add_zone`'s `narrow` in the pin). Suppose a panel runs on past a bend's end by less than that end's slot or obround relief is wide. Before this fix, its band stopped at the zone's end, so the strip left beside it lay against the zone's end, face on face. Now the band runs on past the panel, so the strip is cut back to the bend's tangent line, as the pin does. A relief no wider than 0 never counts as narrow. A wider run-on still takes its slot, as before.
+- **Test.** `tests/develop.rs`, `a_bend_relief_narrower_than_the_run_on_is_cut_and_a_wider_one_cuts_the_band_back` (the pin's `a_bend_relief_is_cut_where_the_base_runs_on_past_the_end` with its new band assertion). It fails on main, where the band stops at x 20.
+- **Not ported: the app half of #24302.** It makes the set-backs and extensions of a flange feature over several edges apply only at free ends (`doc` `sheet_eval`, the engine's flange command). This is app-level code. scx has no edge-flange feature layer, so there is nothing for it to apply to.
+- **Cost.** One comparison per kept band end. No corpus case runs sheet-metal development.
+
+sampled: none. solidcore bugs: none.
 ## io5 port slice 1 as built (12-05): the coil and leaning rod's common part against truth
 
 - **The case.** scx-make `screw_boolean::the_coil_unites_with_a_leaning_rod`: brep-bench `sweep/coil-united-with-a-leaning-rod`, the coil (the disc of radius 0.5 about (7, 0, 0.75) screwed two turns about z at pitch 2.5) and the rod (radius 2, from (2.5, -6.5, 0.5) 15 along (-1, 2.5, 1)). io4 slice 3 made their intersection build; its volume was asserted only within (0, 7 pi^2].
