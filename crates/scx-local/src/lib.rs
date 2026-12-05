@@ -5,7 +5,8 @@
 //!
 //! Built so far:
 //!
-//! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
+//! - [`remove_faces`] (LO2): faces taken away with the gap left open, the regions they parted
+//!   merged.
 //! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
 //!   around them with its topology kept.
 //! - [`move_faces`] (LO4): analytic faces moved by a rigid motion or offset along their
@@ -13,6 +14,8 @@
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
 //!   hole loop dropped, or the neighbours extended to their closed-form meet;
 //!   [`delete_faces_within`] (PT39) bounds how far each neighbour grows.
+//! - [`defeature`] (PT1700): features taken off in turn by the deletion's closure, a gap
+//!   closed by the neighbours or capped by its plane, the features that do not come off kept.
 //! - [`blend::identify`] and [`blend::remove`] (LO6): the chain of analytic rounds through a
 //!   face read by exact predicates, and chains deleted with the gap closed by their supports.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
@@ -32,6 +35,7 @@
 pub mod blend;
 mod crossing;
 mod cvs;
+mod defeature;
 mod delete;
 pub mod dome;
 mod draft;
@@ -58,8 +62,10 @@ pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
     move_face_net, tied_points,
 };
+pub use defeature::{Feature, defeature};
 pub use delete::{
-    DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces, delete_faces_within,
+    DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
+    delete_faces_within,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
@@ -80,7 +86,7 @@ pub use project_trim::{
     project_and_trim,
 };
 pub use reach::SupportReach;
-pub use remove::{NoItems, Removal, remove_faces};
+pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
     ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
     touching_loops_hold,

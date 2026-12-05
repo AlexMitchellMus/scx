@@ -2161,7 +2161,7 @@ fn two_bound_coil_wire(pitch: f64, spans: usize, scale: f64, z_cut: f64) -> Exch
 /// iso line; where the surface lies off the loops' vertices by more than the uncertainty the
 /// seam still starts at each vertex's foot on the surface.
 #[test]
-#[ignore = "Open #23038: the closed spline surface's trims wait for the pcurve fit (step_waits_pcurve_fit)"]
+#[ignore = "Open #23038: the ring and cut lie off the closed spline surface, and an edge off its face waits for the pcurve fit (74 67.2 #2, step_waits_pcurve_fit)"]
 fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
     let mut failed = Vec::new();
     for (pitch, spans, scale, z_cut) in [
@@ -2534,4 +2534,98 @@ fn a_ring_rest_with_no_patch_is_left_as_read() {
     let s = built(&ring_patch(0.0, 0.0, false));
     assert_eq!(s.kind, SolidOrSheet::Sheet);
     near(sheet_area(&s), PI * (5.0 * PI + 2.0));
+}
+
+/// A corner of the square sheet [`touching_holes`] writes, or a point of its own.
+#[derive(Clone, Copy)]
+enum Pt {
+    Corner(usize),
+    At(V),
+}
+
+/// A square sheet, 10 on a side in z = 0, with triangular holes, each written as a bound of
+/// its own, clockwise about +z, through the corners it names: such a hole touches the outer
+/// loop there.
+fn touching_holes(holes: &[[Pt; 3]]) -> Exchange {
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let v: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
+    let outer: Vec<u64> = (0..4)
+        .map(|k| {
+            let e = w.line_edge(v[k], v[(k + 1) % 4], true);
+            w.oe(e, true)
+        })
+        .collect();
+    let mut bounds = vec![w.bound(&outer, true, true)];
+    for hole in holes {
+        let at: Vec<(u64, V)> = hole
+            .iter()
+            .map(|pt| match *pt {
+                Pt::Corner(k) => v[k],
+                Pt::At(q) => (w.vertex(q), q),
+            })
+            .collect();
+        let oes: Vec<u64> = (0..3)
+            .map(|k| {
+                let e = w.line_edge(at[k], at[(k + 1) % 3], true);
+                w.oe(e, true)
+            })
+            .collect();
+        bounds.push(w.bound(&oes, false, true));
+    }
+    let plane = w.plane([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&bounds, plane, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    w.file(&[model])
+}
+
+/// Holes written as bounds of their own that touch the outer loop at one corner each (one,
+/// then two at two corners) are one loop through each corner twice, as ISO 10303-42 and the
+/// kernel have such a face: the sheet is the square less the holes (21/2 and 9), and says so.
+#[test]
+fn holes_that_touch_the_outer_loop_at_a_vertex_are_one_loop_with_it() {
+    let first = [
+        Pt::Corner(0),
+        Pt::At([2.0, 5.0, 0.0]),
+        Pt::At([5.0, 2.0, 0.0]),
+    ];
+    let second = [
+        Pt::Corner(1),
+        Pt::At([6.0, 2.0, 0.0]),
+        Pt::At([9.0, 5.0, 0.0]),
+    ];
+    for holes in [vec![first], vec![first, second]] {
+        let s = try_built(&touching_holes(&holes)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+        assert_eq!(s.kind, SolidOrSheet::Sheet);
+        let n = holes.len();
+        assert_eq!(counts(&s), [1, 1, 1, 4 + 3 * n, 4 + 2 * n]);
+        let face = s.body.faces().next().unwrap();
+        assert_eq!(face.loops().count(), 1);
+        let want = 100.0 - [10.5, 9.0].iter().take(n).sum::<f64>();
+        let got = sheet_area(&s);
+        assert!((got - want).abs() < 1e-9 * want, "{got} against {want}");
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::LoopsJoined { .. }))
+        );
+    }
+}
+
+/// A hole that touches the outer loop at two corners cuts the face in two, which is two faces
+/// and not one loop: it is left as written, and the face is refused as before.
+#[test]
+fn a_hole_touching_the_outer_loop_twice_is_left_as_written() {
+    let hole = [Pt::Corner(0), Pt::At([5.0, 3.0, 0.0]), Pt::Corner(1)];
+    let got = try_built(&touching_holes(&[hole])).map(|b| b.notes);
+    assert!(
+        matches!(&got, Err(e) if e.name() == "vertex_on_two_loops"),
+        "{got:?}"
+    );
 }

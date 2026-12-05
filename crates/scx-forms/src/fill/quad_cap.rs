@@ -6,8 +6,8 @@
 // scx-nurbs' `NurbsCurve::embed` on `NurbsCurve<4>` (homogeneous coordinates as a polynomial
 // curve), the same exact operators rounded their way; the result is a
 // `NurbsSurface<3>` straight from the Coons net (the pin rounded Cartesian points back through
-// their weights); the plane of a planar rim is the private `planar_frame`, the pin's
-// `eval::planar_tensor::PlanarTensor::of` on this net.
+// their weights); the plane of a planar rim is the pin's `eval::planar_tensor::PlanarTensor::of`
+// on this net, `scx_nurbs_surface::planar_chart::PlanarTensor::of`.
 //! Exact directed side normalisation and compatible tensor preparation for quad caps. Joins
 //! keep the preceding endpoint within the fill's 1e-9 corner tolerance; bottom and top own
 //! tolerated tensor corner joins. No side is sampled or refitted.
@@ -18,12 +18,13 @@
 //! | `construct`, `support` | [`construct`], [`support`] (ops' wrappers fold in) |
 //! | private `project`, `valid`, `join`, `interior`, `compatible`, `simple_planar_rim` | private, same names (`project` is the fill's `usable`) |
 //! | `spline_space::{Space, embed}` | `KnotVector`, `NurbsCurve::embed` (through a private adapter) |
-//! | `eval::planar_tensor::PlanarTensor::of` | private `planar_frame` |
+//! | `eval::planar_tensor::PlanarTensor::of` | [`scx_nurbs_surface::planar_chart::PlanarTensor::of`] |
 
-use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::coons::{Homogeneous, Rows};
 use scx_nurbs_surface::parameter_line::{homogeneous_net, homogeneous_points};
+use scx_nurbs_surface::planar_chart::PlanarTensor;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::{FormsError, Result, invalid};
@@ -35,9 +36,6 @@ pub const MAX_PIECES: usize = 64;
 pub const MAX_AXIS_CONTROLS: usize = 256;
 /// The highest degree of a side (the pin's `eval::plan::MAX_SPLINE_DEGREE`).
 const MAX_DEGREE: usize = 16;
-/// A planar control hull's thickness, relative to its size (the pin's `PlanarTensor::of`,
-/// `64 eps`).
-const PLANAR_HULL: f64 = 64.0 * f64::EPSILON;
 /// A planar rim's angular and advance margin, relative to its squared size (the pin's
 /// `128 eps`).
 const RIM_MARGIN: f64 = 128.0 * f64::EPSILON;
@@ -328,41 +326,19 @@ pub fn support(sides: [&[Piece<'_>]; 4]) -> Result<CapSupport<NurbsSurface<3>>> 
     }
 }
 
-/// The plane of a net whose whole control hull lies in it within [`PLANAR_HULL`] of its
-/// size: the point at the domain's middle and two unit directions, `S_u` and `n x S_u`.
-fn planar_frame(surface: &NurbsSurface<3>) -> Option<(Point3, Vec3, Vec3)> {
-    let mid = [ParamAxis::U, ParamAxis::V].map(|axis| {
-        let d = surface.knot_vector(axis).domain();
-        (d.min() + d.max()) * 0.5
-    });
-    let jet = surface.jet::<1>(mid, [Approach::Above; 2]).ok()?;
-    let origin = Point3::from_array(jet.get(0, 0)?);
-    let u = Vec3::from_array(jet.get(1, 0)?).normalized()?.as_vec();
-    let dv = Vec3::from_array(jet.get(0, 1)?).normalized()?.as_vec();
-    let normal = u.cross(dv).normalized()?.as_vec();
-    let controls = homogeneous_net(surface);
-    let anchor = project(*controls.first()?)?;
-    let mut scale: f64 = 0.0;
-    let mut distance = (origin - anchor).dot(normal).abs();
-    for &control in &controls {
-        let offset = project(control)? - anchor;
-        scale = scale.max(offset.length());
-        distance = distance.max(offset.dot(normal).abs());
-    }
-    if !scale.is_finite() || distance > PLANAR_HULL * scale {
-        return None;
-    }
-    Some((origin, u, normal.cross(u)))
-}
-
 // A positive-weight side stays inside its control hull. Each side advances along its chord
 // and stays in its own open angular sector about the centre. This proves the four trimmed
 // curves form one simple wire even where a Coons chart of the interior folds at a nearly
 // tangent corner.
 fn simple_planar_rim(tensor: &NurbsSurface<3>) -> bool {
-    let Some((origin, pu, pv)) = planar_frame(tensor) else {
+    let domain = [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let d = tensor.knot_vector(axis).domain();
+        [d.min(), d.max()]
+    });
+    let Some(PlanarTensor { origin, u, v }) = PlanarTensor::of(tensor, domain) else {
         return false;
     };
+    let (pu, pv) = (u.as_vec(), v.as_vec());
     let nu = tensor.knot_vector(ParamAxis::U).point_count();
     let nv = tensor.knot_vector(ParamAxis::V).point_count();
     let controls = homogeneous_net(tensor);
@@ -417,6 +393,7 @@ fn simple_planar_rim(tensor: &NurbsSurface<3>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_nurbs::Approach;
     type OwnedPiece = ([f64; 2], usize, Vec<f64>, Vec<[f64; 4]>);
     type Sides = [Vec<([f64; 2], NurbsCurve<3>)>; 4];
     const ABOVE: [Approach; 2] = [Approach::Above; 2];
