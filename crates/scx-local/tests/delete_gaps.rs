@@ -2,7 +2,8 @@
 //! `delete_faces` where the neighbours on both sides of the gap lie on one surface (research 74
 //! CO28): ring, V and round grooves on a shaft, a bore and a frustum, a countersink, a side
 //! notch, an open slot, one and two flats and a half ring's rim rounds, each healed and held to the closed-form volume of the
-//! solid without the feature, to the check and to a second run's bytes.
+//! solid without the feature, to the check and to a second run's bytes. Also a lens cut off a
+//! shaft's rim, whose two neighbours meet along the rim's own circle.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
@@ -349,4 +350,52 @@ fn a_hub_keyway_deleted_gives_the_hub() {
     let g = faces_in(&b, [-1.0, 3.0, 0.0], [1.0, 5.5, 10.0]);
     assert_eq!(g.len(), 3);
     healed(&b, &g, 4000.0 - PI * 160.0);
+}
+
+/// A shaft of radius 10 and height 20 whose top rim is cut by a plane at 45°, `±x + z = 29`
+/// (`side` the sign): a lens of a line on the top and an ellipse arc on the side.
+fn rim_cut(side: f64) -> (Brep, Vec<FaceId>) {
+    let shaft = cylinder_at([0.0; 3], 10.0, 20.0);
+    let n = Vec3::new(side, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, -side) * core::f64::consts::FRAC_1_SQRT_2;
+    let corner = Point3::new(14.5 * side, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
+    let cutter = scx_make::block(
+        &Frame::new(corner, n, u).unwrap(),
+        [mm(100.0), mm(100.0), mm(50.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let b = minus(&shaft, &cutter);
+    let (lo, hi) = if side > 0.0 {
+        (9.0, 10.0)
+    } else {
+        (-10.0, -9.0)
+    };
+    let g = faces_in(&b, [lo, -5.0, 19.0], [hi, 5.0, 20.0]);
+    assert_eq!(g.len(), 1);
+    (b, g)
+}
+
+/// A lens away from the shaft's seam: its two neighbours' spokes are the two arcs of the
+/// rim, split at the seam's vertex; one runs on to the other's junction and the shaft's
+/// sharp rim is back, `pi 10^2 20`, three faces.
+#[test]
+fn a_rim_cut_lens_deleted_gives_the_shaft() {
+    let (b, g) = rim_cut(-1.0);
+    let done = healed(&b, &g, PI * 100.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// A lens across the shaft's seam holds the seam's top vertex inside its side run: not built,
+/// refused for its two neighbours as before.
+#[test]
+fn a_rim_cut_lens_across_the_seam_is_refused() {
+    let (b, g) = rim_cut(1.0);
+    assert!(matches!(
+        delete(&b, &g),
+        Err(LocalError::Unsupported(scx_local::LocalCause::Delete(
+            scx_local::DeleteUnsupported::NeighbourCount { count: 2, .. }
+        )))
+    ));
 }

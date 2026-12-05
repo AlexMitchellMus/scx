@@ -642,3 +642,30 @@ fn an_edge_square_to_the_axis_turned_whole_is_a_disc() {
     assert_eq!(out.faces().len(), 7);
     close(face_areas(&out), 600.0 + 100.0 * PI);
 }
+
+/// The pin's `precise_area_holds_its_accuracy` turns box 5's bottom edges a quarter about z:
+/// the edge along x from the axis sweeps the quarter disc that lies over the bottom face, in
+/// its plane. The pin writes the two faces overlapping (`bug:edge-sweep-overlaps-its-own-face`);
+/// here the sector cannot be ordered against the face it lies on, by name.
+#[test]
+fn an_edge_turned_over_its_own_face_is_refused() {
+    let b = cube(5.0);
+    let e = [edge_at(&b, Point3::new(2.5, 0.0, 0.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        axis: Vec3::Z,
+        angle: FRAC_PI_2,
+    };
+    let r = run(&b, &edges(&e), &turn);
+    assert!(
+        matches!(
+            r,
+            Err(SweepSolidError::Boolean(
+                scx_boolean::BooleanError::Unsupported(
+                    scx_boolean::BooleanUnsupported::NonManifold { .. }
+                )
+            ))
+        ),
+        "{r:?}"
+    );
+}

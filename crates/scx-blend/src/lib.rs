@@ -96,6 +96,7 @@ mod geom;
 mod handoff;
 mod insert;
 pub mod keep_edge;
+mod keep_features;
 mod law_corner;
 mod law_split;
 mod leave;
@@ -141,6 +142,7 @@ pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
 pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
+pub use keep_features::KeepError;
 pub use leave::{Leave, leaves};
 pub use mixed::{
     ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
@@ -156,9 +158,9 @@ pub use planar_fill::PlanarFillRefusal;
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
-    HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
-    ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, open_scale, scaled_options,
-    search_scale, setback_hole,
+    CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,
+    ScaleSearch, ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, SpringWhy, open_scale,
+    scaled_options, search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
