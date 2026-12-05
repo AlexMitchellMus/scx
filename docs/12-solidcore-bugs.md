@@ -59,6 +59,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`oblique-section-drops-to-constant-height`](#oblique-section-drops-to-constant-height): an oblique section of a cylinder can be projected onto it as a flat circle.
 - [`plane-cone-touch-off-the-cone`](#plane-cone-touch-off-the-cone): a plane section near a cone's apex reports a touch point that is not on the cone.
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
+- [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -148,6 +149,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`unbounded-cylinder-height-precision`](#unbounded-cylinder-height-precision): heights on an unbounded cylinder or cone.
 - [`polygon-cell-pitch`](#polygon-cell-pitch): the pitch of a grid of odd-sided polygon cells.
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
+- [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
+- [`fin-top-round-refused-at-seam-section`](#fin-top-round-refused-at-seam-section): a fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.
 
 **Suspected**
 
@@ -482,7 +485,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth, three squares: the walls dip to z = −0.0304, below the first square's plane, and come back up through that square. Every slice of the body is one or two squares, whose corners are polynomials. In all 39 slices taken between z = −0.030 and 0 the two outlines cross. scx's full check of the same body proves three walls through the end face, at least 0.374, 0.374 and 2.396 deep.
 - Truth, four squares: scx's full check of the same body proves three walls through the first end face, at least 0.924, 0.924 and 3.827 deep, and two opposite walls through each other, at least 1.478 deep; four pairs of walls next to each other it leaves undecided. The slices agree, as samples: outlines cross in 39 of 39 below the first plane (down to z = −0.4605) and in 31 of 39 above the last (up to z = 13.884, the last square being at 11).
 - Cause: `SectionPlanes::reach` keeps the chord-length skin when the skin at the planes' heights has control points farther out sideways, whether or not the first crosses itself.
-- scx: makes both at the planes' heights, where every slice is one square: 635.4167 and 848.1536. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_take_the_heights`. Current pin.
+- scx: refuses both (`LoftRefusal::BackThroughEnd`). At the planes' heights every slice is one square (635.4167 and 848.1536), but that skin swings past the sections' box, which the pin's #24030 says no loft may do. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `lofts_that_would_cross_their_own_ends_are_refused`. Current pin. The same proof refuses the #15863 ovals at 4 off centre, which the pin builds through their first end face.
 
 **Lofts whose sections go back down** (row PF964) cross their own ends the same way, and two come out inside out.
 
@@ -604,6 +607,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: right.
 - Evidence: `pin_defects::ssi_coaxial`; research 63 §5.7.
 - Seen: current pin (counts from an earlier one).
+
+### `boundary-range-ratio-drops-shared-edge`
+
+**A side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.**
+
+- Input: the two toe faces of the PF1035 tee beads at leg 22 (`crates/scx-weld/tests/beads.rs`, `pf1035_branch_beads_leg_22_unite`). The first face's min-u side is the second's max-u side: the straight toe edge from (39.32, 10, 0) to (14.98, 13.25, 0).
+- Truth: the edge lies on both patches, within 4e-11 at every station sampled (v = 0 to 1), by an independent evaluation of the two nets. It is a tangent curve of the intersection.
+- solidcore: `find_boundary_start_points_under` (`surface_intersector/p3.rs`) solves the second face's max-u side against the first face and gets the whole side as one range, with deviations 1.692e-10 and 8.769e-14 at its ends. Each is clamped to at least `EFF_ZERO` (1e-12), so the ratio is 169. That is over the rule's 100 ("deviation changes too much"), and the side is skipped. Only the touch at (14.98, 13.25) is left, and the trace of a crossing curve runs along the edge within about 1e-4 from 38.84 to 35.51, where it ends at the boundary.
+- scx: the edge is a `Tangent` stretch, with each pcurve's distance computed. Crossing curves that run into it end at a node there, and the stretch is split. Both end deviations are at rounding, and the rule reads them as even. The pair as a whole is still refused (row PF1053): the crossing curve's span at (38.845, 10.035), where the normals are 0.025° apart, does not certify.
+- Evidence: research 88, "PF1053 step 2 as built"; the pin's solve of that side, run directly from a dump of the two faces.
+- Seen: current pin.
 
 ### `antiparallel-planes-called-coincident`
 
@@ -1223,6 +1237,14 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `edge-tolerance-depends-on-routine`
 
 **An edge's tolerance depends on which routine made its trim.** The same edge gets 3.8597e-5 or 4.1805e-5. Both cover the gap. Evidence: [issues-as-filed/g-trim-raise-depends-on-caller.md](research/issues-as-filed/g-trim-raise-depends-on-caller.md). Earlier pin.
+
+### `cliff-overflow-round-into-wall-refused`
+
+**A convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.** The stepped bar of WR-631 is the profile (0,0) (10,0) (10,5) (7,5) (7,10) (0,10) swept 20. Its convex edge at (10, 5) rounded by 4 runs past the 3 wide step, and its rail there would run on under the wall at x = 7. solidcore refuses it (`RoundIntoMaterial`). Its cliff overflow builds the same kind of round where the rail stays clear (radius 6 at (10, 0), radius 2 here): the body less the corner region outside the ball's circle, clipped to the faces. scx applies that rule here too and builds the body less the region `{0 <= u <= 3, 0 <= v <= 4}` outside the circle, trimmed at the wall: volume `1700 - 20 * 3.3915630998811643 = 1632.1687380023768`, the closed form of the pin's own `removed_area`. The concave round of 8 at the step's foot (7, 5) is refused by both: the ball rolled on the step's rim has its foot above the wall's top (scx `RollWhy::OffFace`). Evidence: `crates/scx-blend/tests/rails_off_faces.rs` (`the_stepped_bar_overflows_as_the_pin_builds`, `a_concave_round_past_both_rims_is_refused`); research 88, "blend-solver port slice 1 as built" and "slice 2". Current pin.
+
+### `fin-top-round-refused-at-seam-section`
+
+**A fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.** The part is #19476's tube of radius 10 with a fin 0.62 thick at y = -0.62 to 0, rooted by rounds of 1. Its fin top's edge against the tube is rounded. solidcore builds radii 0.5, 0.85 and 1, but refuses 0.93 (`TooLarge`, `RailLeavesFace`). Its own test says why: the rail leaves the fin's top at the section through the vertex where the tube's seam splits the edge, and solidcore's closed-rail check then reads the off-face run as wrapping past both ends. The seam is a choice of representation, not of shape. scx's tube has no seam edge there, so scx builds the round. Its volume meets the test's closed form (`fin_top_round_volume`, the ball's section integrated over the fin's top between the root rounds) to 1e-6 relative. A refusal by solidcore is not a bug where it does not claim the input. This one is listed because scx answers differently on purpose. Evidence: `crates/scx-difftest/tests/diff/t_blend_replay.rs` (`tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93`, judged against the closed form); pin `solidcore-ops/tests/tangent_rollover.rs`; row PF1054, closed as not needed. Current pin.
 
 ## Suspected
 

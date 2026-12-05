@@ -929,8 +929,9 @@ fn the_fitting_writer_fits_a_circle_on_a_nurbs_disk() {
 }
 
 /// A given pcurve with no bound (01 §2.1): one on its edge to rounding keeps none, one off it
-/// inside its edge's reach records its certified distance, and one past the reach is refused
-/// with the gap: no smaller figure is written for it.
+/// inside its edge's tube (the edge's reach and the face's zone, the pin's Edge test 13)
+/// records its certified distance, and one past the tube is refused with the gap: no smaller
+/// figure is written for it.
 #[test]
 fn a_given_pcurve_with_no_bound_records_its_distance() {
     let f = frames()[1];
@@ -972,6 +973,12 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
         assert!(matches!(r.basis, Basis::Certified(_)), "{off}: {r:?}");
         assert!(got >= off * (1.0 - 1e-6) && got <= zone, "{off}: {got}");
     }
+    // past the edge's own reach, inside its tube
+    let off = 1.5 * zone;
+    let r = written(&d, off).unwrap().unwrap();
+    let got = r.acc.length().mm();
+    assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+    assert!(off * (1.0 - 1e-6) <= got && got <= 2.0 * zone, "{got}");
     let off = 3.0 * zone;
     let got = written(&d, off).unwrap_err();
     assert!(
@@ -1478,8 +1485,9 @@ fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
 
 /// A given pcurve on an offset held by its definition, whose net is known to within a bound
 /// past the width asked of a gap: the bracket is no narrower than that bound, so its upper end
-/// is recorded where it is inside the edge's reach, and refused where it is past it, though the
-/// gap itself is inside. No reach is stretched by the net's bound.
+/// is recorded where it is inside the edge's tube (its reach and the face's zone), and refused
+/// where it is past it, though the gap itself is inside. No tube is stretched by the net's
+/// bound.
 #[test]
 fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
     let f = frames()[1];
@@ -1527,14 +1535,14 @@ fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
     // on it: recorded, and no less than the gap
     let got = written(&d, 1e-3 * zone).unwrap().unwrap();
     assert!(got >= 1e-3 * zone && got <= zone, "{got}");
-    // a gap past the zone: its upper end just inside the reach, and just past it
+    // a gap past the zone: its upper end just inside the tube, and just past it
     let gap = 4.0 * zone;
     reach(&mut d, 8.0 * zone);
     let top = written(&d, gap).unwrap().unwrap();
     assert!(gap < top && top <= gap + 2.0 * bound + zone / 32.0, "{top}");
-    reach(&mut d, top * (1.0 + 1e-9));
+    reach(&mut d, (top - zone) * (1.0 + 1e-9));
     assert_eq!(written(&d, gap), Ok(Some(top)));
-    reach(&mut d, top * (1.0 - 1e-9));
+    reach(&mut d, (top - zone) * (1.0 - 1e-9));
     let refused = written(&d, gap).unwrap_err();
     assert!(
         matches!(refused, PcurveWriteError::PastReach { edge, gap: g }

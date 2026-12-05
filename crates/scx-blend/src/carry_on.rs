@@ -176,7 +176,7 @@ struct Wedge {
 
 /// What stops the route with a cause of its own: the budget or the stop. Anything else a
 /// step gives is the route not taken.
-fn stops(kind: ErrorKind) -> bool {
+pub(crate) fn stops(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
 
@@ -615,7 +615,7 @@ fn band_inside(
 }
 
 /// The route's own cause for a stop or a spent budget.
-fn stopped(kind: ErrorKind, cx: &Cx<'_>) -> InsertError {
+pub(crate) fn stopped(kind: ErrorKind, cx: &Cx<'_>) -> InsertError {
     match kind {
         ErrorKind::Cancelled => InsertError::Stopped,
         _ => InsertError::Exhausted(scx_num::budget::Exhausted {

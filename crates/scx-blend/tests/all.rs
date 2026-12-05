@@ -3,11 +3,13 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod arc_upright_turn;
+mod ball_wider;
 mod bands_cross;
 mod basin_walls;
 mod bend_ends;
 mod cap_at_cliff;
 mod cap_on_end_face;
+mod carried;
 mod carry_on;
 mod centre_conic;
 mod chain_beside_a_window;
@@ -16,6 +18,8 @@ mod chamfer_angle;
 mod chamfer_apex;
 mod chamfer_corner;
 mod chamfer_notched_loop;
+mod chamfer_on_arc;
+mod chamfer_sides_chain;
 mod chamfer_turn;
 mod cliff;
 mod cliff_joins;
@@ -81,6 +85,9 @@ mod remove_nurbs;
 mod rim_full_width;
 mod ring_end;
 mod roll_on;
+mod roll_over_narrow;
+mod round_tangency;
+mod rounded_foot_volume;
 mod run_on;
 mod run_out;
 mod seam_band;

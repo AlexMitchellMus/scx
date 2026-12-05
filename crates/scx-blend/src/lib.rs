@@ -77,6 +77,7 @@
 
 mod angle;
 mod apart;
+mod carried;
 mod carry_on;
 mod chain;
 mod cliff;
@@ -95,14 +96,17 @@ mod geom;
 mod handoff;
 mod insert;
 pub mod keep_edge;
+mod law_corner;
 mod law_split;
 mod leave;
+mod meridian;
 mod mixed;
 mod on_edge;
 mod open_corners;
 mod overflow;
 mod own_splits;
 mod plan;
+mod planar_bands;
 mod planar_fill;
 mod query;
 mod rib_march;
@@ -113,7 +117,9 @@ mod seam_pieces;
 mod setback;
 mod size;
 mod split_support;
+mod tangent_roll;
 mod tight;
+mod too_small;
 mod touch;
 mod trace;
 mod turn;
@@ -121,6 +127,9 @@ mod unroll;
 mod vertex_chamfer;
 mod wedge;
 
+pub use carried::{
+    CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, slab_outline,
+};
 pub use chain::{Chain, Link, sides};
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
@@ -129,6 +138,7 @@ pub use corner::{
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
@@ -143,7 +153,7 @@ pub use plan::{
     plan_across_seams,
 };
 pub use planar_fill::PlanarFillRefusal;
-pub use query::edge_faces_along;
+pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
