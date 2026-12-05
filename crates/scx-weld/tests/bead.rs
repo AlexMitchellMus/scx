@@ -790,7 +790,10 @@ fn a_rod_bead_moved_or_read_back_keeps_its_faces() {
 fn rod_bead_sagitta_past_its_bound_names_the_fit() {
     let (body, edge, plate) = rod_on_plate();
     // the chord (-3, 4) in (r, z): the toe angles atan(4/3) on the plate and atan(3/4) on
-    // the rod, both bounds (c / 2) tan(atan(3/4) / 2) = 2.5 / 3
+    // the rod, both bounds (c / 2) tan(atan(3/4) / 2) = 2.5 / 3; the fit is the lower end
+    // enclosed over the joint (the pin's `bound_over`), below the bound and within 2e-4 of
+    // it (the pin's share, 1e-4, where no limit runs out: the concave bound reaches the
+    // parts' limit 1.5e-4 below), and a bead at it builds
     let bound = 2.5 / 3.0;
     for crown in [Crown::Convex as fn(Length) -> Crown, Crown::Concave] {
         let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
@@ -799,8 +802,11 @@ fn rod_bead_sagitta_past_its_bound_names_the_fit() {
             panic!("{err:?}")
         };
         close(asked.mm(), bound + 0.01, 1e-15);
-        assert!(fit.mm() < bound + 1e-12);
-        close(fit.mm(), bound, 1e-9);
+        assert!(fit.mm() < bound, "{}", fit.mm());
+        close(fit.mm(), bound, 2e-4);
+        let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let b = run(&body, j, crown(fit)).unwrap_or_else(|e| panic!("{} fits: {e:?}", fit.mm()));
+        assert_solid(&b.done.body);
     }
 }
 
