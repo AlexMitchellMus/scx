@@ -21,7 +21,9 @@
 //! - **Closed sections** (each one's end at its start, within the resolution) give a sheet that
 //!   runs round, with a seam where a section is one smooth curve. A plane section that faces
 //!   back against the one before is turned round, and one turned round or not parallel to it is
-//!   started at the joint (or the knot of a section that is one curve) where it lies nearest it.
+//!   started at the joint (or the knot of a section that is one curve) where it lies nearest it,
+//!   except under leaves: there the leaves state how the sections match, and each keeps its
+//!   start as given (the pin's `skinned_sheet` with `matched`; its end frames read that sheet).
 //! - **Faces.** The skin is cut where its direction jumps, along the sections and across them:
 //!   columns that run on into each other are one face. A face is traced to the curves of every
 //!   section its column covers.
@@ -139,7 +141,12 @@ pub fn loft_sheet(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let (chains, leaves) = chains(sections, degree, leaves, cx)?;
-    let (rows, round) = rows(chains, cx.doc.resolution().zone().mm())?;
+    let starts = if leaves.is_some() {
+        Starts::Kept
+    } else {
+        Starts::Nearest
+    };
+    let (rows, round) = rows(chains, starts, cx.doc.resolution().zone().mm())?;
     sheet(&rows, round, degree, leaves, cx)
 }
 
@@ -188,8 +195,18 @@ fn chains<S: AsRef<[PatchSide]>>(
     Ok((chains, leaves))
 }
 
-/// The chains as the rows of a skin, and whether they close round.
-fn rows(mut chains: Vec<Chain>, zone: f64) -> Result<(Vec<Row>, bool), MakeError> {
+/// Where a closed section after the first starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Starts {
+    /// Where it lies nearest the one before, if turned ([module](self)).
+    Nearest,
+    /// As given: the caller matched the sections (leaves).
+    Kept,
+}
+
+/// The chains as the rows of a skin, closed ones started by `starts`, and whether they close
+/// round.
+fn rows(mut chains: Vec<Chain>, starts: Starts, zone: f64) -> Result<(Vec<Row>, bool), MakeError> {
     let refused = |r| MakeError::from(LoftError::Refused(r));
     // A section that is a point is closed or open as the others are.
     let mut round = None;
@@ -201,7 +218,7 @@ fn rows(mut chains: Vec<Chain>, zone: f64) -> Result<(Vec<Row>, bool), MakeError
     }
     let round = round.unwrap_or(false);
     if round {
-        turn(&mut chains, zone)?;
+        turn(&mut chains, starts, zone)?;
     }
     let rows = chains
         .into_iter()
@@ -730,8 +747,9 @@ fn spans(c: &NurbsCurve<3>) -> Vec<(f64, f64)> {
     at.iter().copied().zip(at.iter().copied().skip(1)).collect()
 }
 
-/// Turns and restarts each closed plane section to follow the one before it ([module](self)).
-fn turn(chains: &mut [Chain], zone: f64) -> Result<(), LoftError> {
+/// Turns each closed plane section to follow the one before it, and restarts it where `starts`
+/// says ([module](self)).
+fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError> {
     for c in chains.iter_mut().filter(|c| c.point.is_none()) {
         c.plane = c.area(zone)?;
     }
@@ -747,7 +765,7 @@ fn turn(chains: &mut [Chain], zone: f64) -> Result<(), LoftError> {
         if back {
             now.reverse();
         }
-        if back || n0.cross(n).length() > PARALLEL {
+        if starts == Starts::Nearest && (back || n0.cross(n).length() > PARALLEL) {
             let mut best = now.apart(before)?;
             for other in now.starts(zone)? {
                 let d = other.apart(before)?;
@@ -989,7 +1007,7 @@ pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
                 c.reverse();
             }
         }
-        loops.push(rows(chains, zone)?);
+        loops.push(rows(chains, Starts::Nearest, zone)?);
     }
     let outer = loops.first().map_or(&[][..], |(r, _)| r.as_slice());
     let caps = cap_planes(outer)?;
@@ -1186,7 +1204,8 @@ pub(super) fn free_sheet_of(
     };
     let feet = [foot(at[0])?, foot(at[1])?];
     let zone = cx.doc.resolution().zone().mm();
-    let (rows, round) = rows(chains, zone)?;
+    // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
+    let (rows, round) = rows(chains, Starts::Kept, zone)?;
     Ok((free_sheet(&rows, round, degree, zone, cx.stop)?, feet))
 }
 

@@ -86,12 +86,6 @@ fn spline(degree: usize, knots: &[f64], at: &[P]) -> PatchSide {
     PatchSide::new(Curve::Nurbs(c.into()), on)
 }
 
-/// The contract without the search for faces that cross, where neighbouring walls meet with
-/// no band along their edge (docs/13, "The full check of twisted walls"): the halved zigzag's
-/// two lower faces meet flat at the edge's ends and that search leaves the pair undecided; the
-/// three rings' cones meet at a ring that is not a side of their boxes and it takes 15-50 s.
-const UNBANDED: Scope = Scope::Import;
-
 #[track_caller]
 fn made(sections: &[Vec<PatchSide>], degree: usize, scope: Scope) -> Made<LoftSheet> {
     let m = loft_sheet(
@@ -178,19 +172,7 @@ fn held(
     flat: usize,
     a: f64,
 ) -> Made<LoftSheet> {
-    held_in(Scope::Full, sections, degree, want, flat, a)
-}
-
-#[track_caller]
-fn held_in(
-    scope: Scope,
-    sections: &[Vec<PatchSide>],
-    degree: usize,
-    want: ([usize; 3], usize),
-    flat: usize,
-    a: f64,
-) -> Made<LoftSheet> {
-    let m = made(sections, degree, scope);
+    let m = made(sections, degree, Scope::Full);
     assert_eq!(counts(&m.body), want);
     assert_eq!(planes(&m.body), flat);
     near(area_of(&m.body), a, 1e-9);
@@ -478,7 +460,7 @@ fn sheets_through_circles_are_cones() {
     assert_eq!(traced(&m, 1), [[0, 1]]);
     let cones = PI * (8.0 * 104f64.sqrt() + 9.0 * 109f64.sqrt());
     let three = [ring(5.0, 0.0), ring(3.0, 10.0), ring(6.0, 20.0)];
-    held_in(UNBANDED, &three, 1, ([2, 5, 3], 2), 0, cones);
+    held(&three, 1, ([2, 5, 3], 2), 0, cones);
     for split in [FRAC_PI_2, PI / 3.0] {
         let half = |r: f64, z: f64| vec![arc(r, z, 0.0, split), arc(r, z, split, PI)];
         let m = held(
@@ -724,13 +706,8 @@ fn level(z: f64, points: &[[f64; 2]]) -> Section {
 
 #[track_caller]
 fn opened(sections: &[Section]) -> Made<LoftSheet> {
-    opened_in(Scope::Full, sections)
-}
-
-#[track_caller]
-fn opened_in(scope: Scope, sections: &[Section]) -> Made<LoftSheet> {
     let m = loft_open(sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
-    clean(&m.body, scope);
+    clean(&m.body, Scope::Full);
     m
 }
 
@@ -783,7 +760,7 @@ fn open_sections_with_fewer_segments_are_halved() {
     let zigzag = level(12.0, &[[0.0, 0.0], [4.0, 3.0], [6.0, -3.0], [10.0, 0.0]]);
     for (bend, halved) in [([7.0, 2.0], 0), ([5.0, 2.0], 1)] {
         let low = level(0.0, &[[0.0, 0.0], bend, [10.0, 0.0]]);
-        let m = opened_in(UNBANDED, &[low, zigzag.clone()]);
+        let m = opened(&[low, zigzag.clone()]);
         let first: Vec<_> = m.faces.faces.iter().map(|f| f.sources[0].curve).collect();
         assert_eq!(first, if halved == 0 { [0, 0, 1] } else { [0, 1, 1] });
     }

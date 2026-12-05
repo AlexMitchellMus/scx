@@ -130,13 +130,8 @@ fn made(sections: &[Section], connectors: &[Vec<SectionPoint>]) -> Made<LoftFace
 
 #[track_caller]
 fn clean(b: &Brep) {
-    clean_in(b, Scope::Import);
-}
-
-#[track_caller]
-fn clean_in(b: &Brep, scope: Scope) {
     let cx = &mut PlainCx::new();
-    let found = scx_check::check(b, &mut cx.cx(&Document::default()), scope).unwrap();
+    let found = scx_check::check(b, &mut cx.cx(&Document::default()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
 }
 
@@ -482,7 +477,7 @@ fn connectors_inside_sides_pair() {
         assert!(near(at[k][0], want[0]) && near(at[k][1], want[1]), "{at:?}");
     }
     let m = made(&given, &connectors);
-    clean_in(&m.body, Scope::Full);
+    clean(&m.body);
     same(volume_of(&m.body), ruled(&at, 40.0), 1e-12);
 }
 
@@ -547,7 +542,7 @@ fn connectors_turn_circles_alone() {
     assert_eq!(edges[0].given, Some(0));
     let m = made(&given[..2], &[one[0][..2].to_vec()]);
     let twisted = |h: f64, r: f64, s: f64, by: f64| h * PI / 3.0 * (r * r + s * s + r * s * by);
-    clean_in(&m.body, Scope::Full);
+    clean(&m.body);
     // A quarter turn between them leaves the mixed area none.
     same(volume_of(&m.body), twisted(40.0, 30.0, 20.0, 0.0), 1e-9);
     let two = [vec![on(0, 0.25), on(0, 0.5)], vec![on(0, 0.75), on(0, 0.0)]];
@@ -671,7 +666,7 @@ fn a_connector_on_a_smooth_runs_vertex_is_an_edge() {
         let one = [connector.clone()];
         assert_eq!(shown(&given, &one).len(), 1);
         let m = made(&given, &one);
-        clean_in(&m.body, Scope::Full);
+        clean(&m.body);
         same(volume_of(&m.body), volume, 1e-12);
         let two = [vec![on(0, 0.0), on(0, 0.0)], connector];
         let edges = shown(&given, &two);
