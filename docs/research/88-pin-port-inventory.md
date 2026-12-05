@@ -34280,6 +34280,15 @@ sampled: none new (`bend_side` is certified). solidcore bugs: none.
 
 sampled: FittedForm (137), no new site. solidcore bugs: none.
 
+## PF fixes 4 slice 2 as built (12-05): PF1015, the blend reader's split surface through scx_surface::same_surface
+
+**Was.** `scx-local` `blend.rs` had its own `same_surface`: one cylinder, torus or sphere within the zone, the axes' tilt measured at the radius. It is used twice: an edge along a round's spine whose other face is the same surface is a split of the round, not a rail; and BL4's certificate holds when the rebuilt blend's exact surface is the face's own.
+
+**Now.** `Reader::one_surface` calls `scx_surface::same_surface` over the two faces' boxes at the body's resolution, as `scx-offset` `blends.rs` does. Without a box only the same record counts. Cones are still never taken as one here (the old rule, kept). `scx-bodyq` `tight.rs`'s `same_surface` is record equality for a cache key (shared `Arc` or equal), a different relation, and stays.
+
+**Tests.** `blend::a_round_hole_wall_is_not_a_fillet` gains the same plate turned about an oblique axis: each quarter's cylinder on its own turned frame, still no rails. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## boolean-finish port slice 2 as built (12-05): PT62 chains split at their vertices
 
 **What the pin does.** When the regions of proto vertices overlap, `combine_proto_vertices_with_incidence` merges them, transitively, into one proto vertex at their mean (`combine_proto_vertex`, `which_pv_to_combine`, `combine_proto_vertices_if`, `proto_vertex_not_apart_from`, `find_proto_vertex_within[_if]`). It skips the merge only where `proto_vertex_incidence_conflicts` (#20780) holds: a native vertex lies outside the opposite face's analytic surface by more than its zone. A contact then goes to the nearest compatible proto vertex (`find_proto_vertex_holding`, `closest_vertex_definition`). So a chain of contacts that joins two vertices of one operand, farther apart than coincidence, becomes one vertex.
