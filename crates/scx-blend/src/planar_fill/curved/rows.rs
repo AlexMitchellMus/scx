@@ -6,7 +6,7 @@
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_algo::bernstein::{Bernstein2, Nonneg};
+use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 
 use super::super::{HomNet, algebra};
@@ -299,29 +299,32 @@ pub(crate) fn round_row_k(
     let (a0, am, a1) = (at(0.0)?, at(0.5)?, at(1.0)?);
     let c = circumcentre(a0, am, a1).ok_or_else(not_arc)?;
     let r = (a0 - c).length();
-    let h = comps(&net)?;
+    let h = comps(&net)?.map(Bounded::exact);
     let w = &h[3];
-    let su: [Bernstein2; 3] = [
+    let su: [Bounded; 3] = [
         h[0].add_scaled(w, -c.x).map_err(algebra)?,
         h[1].add_scaled(w, -c.y).map_err(algebra)?,
         h[2].add_scaled(w, -c.z).map_err(algebra)?,
     ];
-    // the restriction to u = 0
-    let row = |t: &Bernstein2| -> Result<Bernstein2, FillError> {
-        let (_, dv) = t.degrees();
-        let c = t.coefficients().get(..=dv).ok_or(defect("a row"))?;
-        Bernstein2::new(0, dv, c.to_vec()).map_err(algebra)
+    // the restriction to u = 0: its first coefficients, within the same bound
+    let row = |t: &Bounded| -> Result<Bounded, FillError> {
+        let (_, dv) = t.f.degrees();
+        let c = t.f.coefficients().get(..=dv).ok_or(defect("a row"))?;
+        let f = Bernstein2::new(0, dv, c.to_vec()).map_err(algebra)?;
+        Ok(Bounded { f, err: t.err })
     };
-    let mul = |a: &Bernstein2, b: &Bernstein2| a.mul(b).map_err(algebra);
+    let mul = |a: &Bounded, b: &Bounded| a.mul(b).map_err(algebra);
     {
         // on the sphere about C of radius r along the row (the section a circular arc)
         let mut sq = Bernstein2::constant(0.0);
         for u in &su {
-            let ru = row(u)?;
-            sq = sq.add_scaled(&mul(&ru, &ru)?, 1.0).map_err(algebra)?;
+            let ru = row(u)?.f;
+            sq = sq
+                .add_scaled(&ru.mul(&ru).map_err(algebra)?, 1.0)
+                .map_err(algebra)?;
         }
-        let rw = row(w)?;
-        let r2 = mul(&rw, &rw)?;
+        let rw = row(w)?.f;
+        let r2 = rw.mul(&rw).map_err(algebra)?;
         let scale = sq.max_abs_coefficient() + r * r * r2.max_abs_coefficient();
         sq = sq.add_scaled(&r2, -r * r).map_err(algebra)?;
         if sq.max_abs_coefficient() > 1.0e-11 * scale {
@@ -346,10 +349,10 @@ pub(crate) fn round_row_k(
     }
     // an end on a PLANE face: the round is G1 to the plane along its rail, so its (rail,
     // rail) and (rail, across) entries are 0 at that end exactly (Meusnier); a line spine's
-    // round, a cylinder, has them 0 all along
-    let zeroed = |t: &Bernstein2| -> Result<Bernstein2, FillError> {
-        let (du, dv) = t.degrees();
-        let mut c = t.coefficients().to_vec();
+    // round, a cylinder, has them 0 all along (0 exactly: the bound still holds)
+    let zeroed = |t: &Bounded| -> Result<Bounded, FillError> {
+        let (du, dv) = t.f.degrees();
+        let mut c = t.f.coefficients().to_vec();
         if line_spine {
             c.fill(0.0);
         } else {
@@ -364,7 +367,8 @@ pub(crate) fn round_row_k(
                 *x = 0.0;
             }
         }
-        Bernstein2::new(du, dv, c).map_err(algebra)
+        let f = Bernstein2::new(du, dv, c).map_err(algebra)?;
+        Ok(Bounded { f, err: t.err })
     };
     for sak in sa.iter_mut().take(2) {
         *sak = zeroed(sak)?;
@@ -375,7 +379,7 @@ pub(crate) fn round_row_k(
         let mut dt = [0.0; 3];
         for ((a, b), d) in sa.iter().zip(&sb).zip(&mut dt) {
             cm.push(a.add_scaled(b, -k).map_err(algebra)?);
-            *d = a.max_abs_coefficient() + k.abs() * b.max_abs_coefficient();
+            *d = a.f.max_abs_coefficient() + k.abs() * b.f.max_abs_coefficient();
         }
         let [c11, c12, c22] = cm.as_slice() else {
             return Err(defect("a curvature"));

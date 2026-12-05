@@ -30418,9 +30418,12 @@ of `corner_fill`'s curved path are left for 4c-2b.
 - **Wide products (scx-algo).** `no_more_concave` on a setback patch of degree (12, 9)
   reaches C11 at (223, 170) and the discriminant at (448, 338), past `MAX_DEGREE` = 128.
   - `bernstein::MAX_WIDE_DEGREE` = 512 is the largest degree whose binomials C(2n, k) stay
-    finite in f64. `Bernstein2::new` and `elevate` check it.
-  - `Bernstein2::mul_wide` and `Bounded::mul_wide` are opt-in products bounded by it. `mul`
-    keeps `MAX_DEGREE` for every other caller. Both share one body (`mul_within`).
+    finite in f64.
+  - `Bernstein2::new_wide`, `mul_wide` and `elevate_wide`, and `Bounded::mul_wide`, are
+    opt-in forms bounded by it. `new`, `mul` and `elevate` keep the pin's `MAX_DEGREE`
+    guard (the difftest `t_bern::bern_new_extreme` holds them to the pin's refusals). A sum
+    takes its terms' degrees, so `add_scaled` elevates wide. One body each (`new_within`,
+    `mul_within`, `elevate_within`).
   - The binomial table keeps rows 0..=256. Rows 257..=1024 are built on the first wide
     binomial only.
   - `no_more_concave` takes its products wide.
@@ -30430,17 +30433,31 @@ of `corner_fill`'s curved path are left for 4c-2b.
   the plane, and two parallel cylinders that are not coaxial. Every one is decided at the
   pin's angle tolerance, `tol / reach`. A cylinder whose offset through the ball's centre
   collapses (the pin's `Line` quadric), a cone and a sphere are never a line, as in the pin.
-- **Rounding at degree about 450.** The certificate's decision is the pin's: plain f64 with
-  a slack of `1e-12 factor scale`. The Higham running bound
-  (`scx_algo::bernstein::Bounded`, taken from exact inputs, so a lower bound of the error)
-  over the wide stage alone is 13 to 28 times that slack on the bore and countersink
-  patches. So the decision does not enclose its own rounding. It is kept for parity, and
-  reported to the coordinator.
-- **Cost.** One `no_more_concave` at (12, 9) takes 0.9 to 1.4 s in the test build. The
-  fill calls it once for each setback patch with k < 0, at each degree tried.
+- **Rounding: every sign decided outside its own rounding (coordinator's ruling (b),
+  12-05).** The pin decides each sign in plain f64 at a slack of `1e-12` of the quantity's
+  scale (times `factor` in the curved fill). Measured with Higham's running bound
+  (`scx_algo::bernstein::Bounded`) from the net's exact coefficients:
+  - curved fill, (12, 9) bore and countersink patches: s C11, s C22 and disc are 21 to 37
+    times the slack;
+  - planar graph fill, the box-corner fills of degree 5 (convex and concave, three
+    corners): o 0.4 to 0.5, l 3.6 to 5.2, n 0.7 to 0.8 and the discriminant 20 to 22 times
+    the slack.
+  So the pin's decisions sit inside their own rounding at both. Now the certificate's
+  polynomials are `Bounded` from the net on (`fundamentals`, `first_form`, `det_with`,
+  `normal_field`, `no_more_concave`, `round_row_k` and `certified_convex`). Each sign is
+  decided by `Bounded::nonneg`, at the pin's slack or the bound where that is larger. The
+  bound covers the products, the sums and the halvings of the decision itself. The
+  polynomials are the pin's bit for bit (the same operations in the same order:
+  `Bounded::det3`, `det4_minors` and `det4_along` share one generic body with
+  `Bernstein2`'s).
+- **Cost.** The bound is a few passes over the coefficients beside each product (O(n)
+  beside an O(n^4) product). One certified `no_more_concave` at (12, 9) takes 0.5 to 1.0 s,
+  against 0.64 to 0.67 s for the plain one in the same build; the spread is load. The fill
+  calls it once for each setback patch with k < 0, at each degree tried.
 - **Tests.** In scx-algo: `wide_products_are_the_same_products_past_the_guard` and
   `wide_binomials_continue_the_triangle`, and on wasm32-wasip1 too. In scx-blend:
   `no_more_concave_at_a_setback_patch_degree` (Proved at k, Refuted at k / 2, with the bound
   over slack printed) and `line_spine_of_the_quadric_pairs`. No tests removed.
 
-**Sampled.** None new. The rounding finding above is reported. **Solidcore bugs.** None.
+**Sampled.** None. **Solidcore bugs.** None recorded. The pin's plain-f64 sign decisions
+sit inside their own rounding (above); scx's do not.

@@ -302,18 +302,17 @@ fn elevated(net: &HomNet, p: usize, q: usize) -> HomNet {
     HomNet { p, q, pts }
 }
 
-/// The wide stage of `no_more_concave` (from `ot`, `g`, `J` and the fundamentals on) with a
-/// running error bound ([`scx_algo::bernstein::Bounded`]), its inputs taken as exact: a lower
-/// bound of the whole certificate's rounding. Returns, per check (`s C11`, `s C22`, `disc`),
-/// the bound over the pin's slack.
+/// `no_more_concave`'s polynomials with their running error bound
+/// ([`scx_algo::bernstein::Bounded`]) from the net on, as the certificate takes them. Returns,
+/// per check (`s C11`, `s C22`, `disc`), the bound over the pin's slack.
 fn wide_rounding(net: &HomNet, face: SpringFace, e: Vec3, k: f64) -> [f64; 3] {
     use scx_algo::bernstein::Bounded;
     let f = fundamentals(net, e).unwrap();
     let (v, g) = normal_field(net, face, face, e).unwrap();
-    let h = comps(net).unwrap();
-    let ot = Bounded::exact(det_with(&h, &v).unwrap());
-    let j = first_form(&h).unwrap().map(Bounded::exact);
-    let (g, w) = (Bounded::exact(g), Bounded::exact(h[3].clone()));
+    let h = comps(net).unwrap().map(Bounded::exact);
+    let ot = det_with(&h, &v).unwrap();
+    let j = first_form(&h).unwrap();
+    let w = h[3].clone();
     let mul = |a: &Bounded, b: &Bounded| a.mul_wide(b).unwrap();
     let w2 = mul(&w, &w);
     let ss = mul(&j[0], &j[2]).sub(&mul(&j[1], &j[1])).unwrap();
@@ -325,7 +324,7 @@ fn wide_rounding(net: &HomNet, face: SpringFace, e: Vec3, k: f64) -> [f64; 3] {
     let mut cm = Vec::new();
     let mut term = [0.0; 3];
     for ((fk, jk), tk) in f.iter().zip(&j).zip(&mut term) {
-        let sa = mul(&dw3, &Bounded::exact(fk.clone()));
+        let sa = mul(&dw3, fk);
         let sb = mul(&lift, jk);
         *tk = sa.f.max_abs_coefficient() + 2.0 * k.abs() * sb.f.max_abs_coefficient();
         cm.push(sa.add_scaled(&sb, -2.0 * k).unwrap());

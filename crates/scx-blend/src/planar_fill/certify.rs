@@ -10,7 +10,8 @@
 //! patch, `s l >= 0`, `s n >= 0` and `l n - m^2 >= 0` make the form semidefinite on the side
 //! of `e`: the patch bends one way, away from `e`. Each is decided from Bernstein coefficients
 //! on pieces halved each way up to [`DEPTH`] times, to `1e-12` of the polynomial's largest
-//! coefficient ([`Bernstein2::nonneg`]).
+//! coefficient or the bound of its own rounding where that is larger ([`Bounded::nonneg`]): a
+//! decision inside its own rounding is no certificate.
 //!
 //! **The axis.** `e` is the faces' outward normals summed, into the material at a convex corner
 //! and out of it at a concave one; a corner whose rounds' sections lie on both sides of their
@@ -26,7 +27,7 @@
 //! of a product past `2^53` are Pascal's sums (scx-algo's one table) where the pin multiplies
 //! them out, so a product of degree above 56 may differ in its last bits.
 
-use scx_algo::bernstein::{Bernstein2, Nonneg, binomial};
+use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg, binomial};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{FillSide, HomNet, Work, algebra};
@@ -110,19 +111,19 @@ pub(crate) fn sides_on_planes(sides: &[FillSide], nets: &[HomNet]) -> Vec<bool> 
 }
 
 /// `l`, `m`, `n` and `o` of a net about `e` (module docs; the pin's `sm_SbFundamentals`): the
-/// minors of `H, Hu, Hv` once, then each determinant along its last row.
-pub(crate) fn fundamentals(net: &HomNet, e: Vec3) -> Result<[Bernstein2; 4], FillError> {
+/// minors of `H, Hu, Hv` once, then each determinant along its last row, each with the bound
+/// of its rounding ([`Bounded`]; the polynomials are the pin's bit for bit).
+pub(crate) fn fundamentals(net: &HomNet, e: Vec3) -> Result<[Bounded; 4], FillError> {
     let (x, w) = net.polynomials()?;
-    let h = [x.x, x.y, x.z, w];
-    let du = |r: &[Bernstein2; 4]| r.each_ref().map(Bernstein2::deriv_u);
-    let dv = |r: &[Bernstein2; 4]| r.each_ref().map(Bernstein2::deriv_v);
+    let h = [x.x, x.y, x.z, w].map(Bounded::exact);
+    let du = |r: &[Bounded; 4]| r.each_ref().map(Bounded::deriv_u);
+    let dv = |r: &[Bounded; 4]| r.each_ref().map(Bounded::deriv_v);
     let (hu, hv) = (du(&h), dv(&h));
     let (huu, huv, hvv) = (du(&hu), dv(&hu), dv(&hv));
-    let one = [e.x, e.y, e.z, 0.0].map(Bernstein2::constant);
-    let minors = Bernstein2::det4_minors([&h, &hu, &hv]).map_err(algebra)?;
-    let along = |[a, b, c, d]: &[Bernstein2; 4]| {
-        Bernstein2::det4_along([a, b, c, d], &minors).map_err(algebra)
-    };
+    let one = [e.x, e.y, e.z, 0.0].map(|c| Bounded::exact(Bernstein2::constant(c)));
+    let minors = Bounded::det4_minors([&h, &hu, &hv]).map_err(algebra)?;
+    let along =
+        |[a, b, c, d]: &[Bounded; 4]| Bounded::det4_along([a, b, c, d], &minors).map_err(algebra);
     Ok([along(&huu)?, along(&huv)?, along(&hvv)?, along(&one)?])
 }
 
@@ -147,7 +148,7 @@ pub(crate) fn certified_convex(
                 *t = zero_column(t, side == 1)?;
             }
         }
-        let scale = o.max_abs_coefficient();
+        let scale = o.f.max_abs_coefficient();
         let sign = if o.nonneg(1.0e-12 * scale, DEPTH) == Nonneg::Proved {
             1.0
         } else if o.scale(-1.0).nonneg(1.0e-12 * scale, DEPTH) == Nonneg::Proved {
@@ -160,7 +161,7 @@ pub(crate) fn certified_convex(
             .and_then(|ln| ln.add_scaled(&m.mul(&m)?, -1.0))
             .map_err(algebra)?;
         for check in [l.scale(sign), n.scale(sign), disc] {
-            let eps = 1.0e-12 * check.max_abs_coefficient();
+            let eps = 1.0e-12 * check.f.max_abs_coefficient();
             if check.nonneg(eps, DEPTH) != Nonneg::Proved {
                 return Ok(false);
             }
@@ -169,10 +170,11 @@ pub(crate) fn certified_convex(
     Ok(true)
 }
 
-/// `f` with its coefficients on the side `v = 0` (or `v = 1` where `last`) set to 0.
-fn zero_column(f: &Bernstein2, last: bool) -> Result<Bernstein2, FillError> {
-    let (p, q) = f.degrees();
-    let mut c = f.coefficients().to_vec();
+/// `f` with its coefficients on the side `v = 0` (or `v = 1` where `last`) set to 0, where
+/// they are 0 exactly: its bound still holds.
+fn zero_column(f: &Bounded, last: bool) -> Result<Bounded, FillError> {
+    let (p, q) = f.f.degrees();
+    let mut c = f.f.coefficients().to_vec();
     for row in c.chunks_mut(q + 1) {
         let slot = if last {
             row.last_mut()
@@ -183,7 +185,11 @@ fn zero_column(f: &Bernstein2, last: bool) -> Result<Bernstein2, FillError> {
             *x = 0.0;
         }
     }
-    Bernstein2::new(p, q, c).map_err(algebra)
+    let zeroed = Bernstein2::new(p, q, c).map_err(algebra)?;
+    Ok(Bounded {
+        f: zeroed,
+        err: f.err,
+    })
 }
 
 #[cfg(test)]

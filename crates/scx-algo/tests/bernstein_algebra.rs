@@ -31,7 +31,7 @@ impl Lcg {
 
     fn poly(&mut self, p: usize, q: usize) -> Bernstein2 {
         let c = (0..(p + 1) * (q + 1)).map(|_| self.next()).collect();
-        Bernstein2::new(p, q, c).unwrap()
+        Bernstein2::new_wide(p, q, c).unwrap()
     }
 }
 
@@ -57,7 +57,7 @@ fn reference_mul(a: &Bernstein2, b: &Bernstein2) -> Bernstein2 {
             out[i * (q + 1) + j] /= binomial(p, i) * binomial(q, j);
         }
     }
-    Bernstein2::new(p, q, out).unwrap()
+    Bernstein2::new_wide(p, q, out).unwrap()
 }
 
 fn same_bits(a: &Bernstein2, b: &Bernstein2) {
@@ -104,8 +104,15 @@ fn wide_products_are_the_same_products_past_the_guard() {
         cd.mul_wide(&Bernstein2::new(1, 0, vec![1.0, 1.0]).unwrap())
             .is_err()
     );
-    assert!(rng.poly(3, 3).elevate(MAX_WIDE_DEGREE, 3).is_ok());
-    assert!(rng.poly(3, 3).elevate(MAX_WIDE_DEGREE + 1, 3).is_err());
+    assert!(rng.poly(3, 3).elevate_wide(MAX_WIDE_DEGREE, 3).is_ok());
+    assert!(rng.poly(3, 3).elevate_wide(MAX_WIDE_DEGREE + 1, 3).is_err());
+    // the plain forms keep the pin's guard, and a sum takes its terms' degrees
+    assert!(rng.poly(3, 3).elevate(MAX_DEGREE + 1, 3).is_err());
+    assert!(Bernstein2::new(MAX_DEGREE + 1, 0, vec![0.0; MAX_DEGREE + 2]).is_err());
+    assert_eq!(
+        cd.add(&rng.poly(3, 3)).unwrap().degrees(),
+        (MAX_WIDE_DEGREE, 3)
+    );
     // the guard still holds for the common product
     let (e, f) = (rng.poly(MAX_DEGREE, 0), rng.poly(1, 0));
     assert!(e.mul(&f).is_err());
