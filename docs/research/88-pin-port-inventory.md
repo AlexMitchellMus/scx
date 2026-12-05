@@ -31297,6 +31297,49 @@ Sampled: none (`seam_sliver` is a certified gap). Tests removed: none.
 - **PF565** (size field seeds) moved post-parity, docs/13 note: no caller of `SizeField` outside scx-tess tests.
 
 Sampled: none. Solidcore bugs: none.
+
+
+## ssi port slice 11 as built (12-05): implicit forms fitted to NURBS patches (PT600)
+
+Branch `area-ssi-11`. Rows PT600 and the pin's `patches::algebraic` (15 functions).
+
+**Was.** Two NURBS patches had no implicit form, so the field path had no field side. `intersect` refused them, and `intersect_sampled` went on to the sides' step (`rim_curves`) and the tangent curve pass. The pin fits an implicit polynomial to a NURBS patch (`Algebraic::of`) and traces the other patch against it, as against an analytic kind's form.
+
+**Built** (`scx-ssi` `general/algebraic.rs`, `general/implicit.rs` `Shape::Fitted`):
+- *The fit is the pin's.* `F` is the null vector of the patch's composition matrix: the Bernstein coefficients of each monomial composed with the patch's Bezier cells, built from the control points (`Powers`, raised a coordinate at a time). A degree is taken only where the least singular value is within `1e-13` of the largest (Householder QR, then inverse iteration). Then `F` composed with every cell must be within `1e-11` of the terms' scale. Degrees run from 1 to 10.
+- *The form is a field side.* `Implicit::fitted` gives the form in the centred, scaled coordinates. Its shift is the fit's residual times the terms' size over the least gradient on a 9 by 9 grid of the patch. Its field over a piece is the monomials composed with the piece (`Implicit::field`); its value and gradient come from `Fitted::value`. The field path then traces it as it traces any form, with the same bounds and certificates.
+- *Where it runs.* It runs on the Sampled tier only, in the pin's sequence. `intersect` comes first. For a pair it refuses, `intersect_sampled` tries the fitted form before `rim_curves` and the tangent pass. A pair `intersect` answers never reaches it. A pair with an analytic side (it has a field side) is never fitted. The two sides are fitted a degree per round, the lower order key first, until one has a form. Degrees 1 and 2 (planes and quadrics) are tried for every such pair. Higher degrees are tried only where `intersect` refused at a tangency (`Untraced`, `Singular`, `Unresolved`, `Stalled`, the set that also gates the tangent pass), as the pin fits quadrics up front and the rest after its `Tangent` refusal. A survey or trace that refuses leaves the pair to the next step. The answer owes `FittedForm` (137). What is owed: an enclosure of the zero set's distance from the patch, and a proof that no other sheet of the zero set lies within reach of the other patch (PF1108).
+- *A patch that wraps is not fitted.* That is, two opposite sides meet with no period stated, as a NURBS image of a whole cylinder, or a side collapses to a pole. The field path cuts its field side's chains at seams and poles from the side's period, and such a patch's domain states none. Its inverse jumps across the closing side, and the pcurve jumps with it. A NURBS bicylinder's branch along the seam was 41 mm off on that side, and the Boolean refused it `Uncertified`. Such pairs go on to `rim_curves`, as before.
+
+**Departures from the pin.**
+- *Fit order.* The pin fits quadrics up front, before its first trace, and orders a collapsed-edge (pole) patch first. scx fits only after `intersect` refuses (the Sampled tier), in order-key order, and does not fit a wrapping or pole patch at all (above). The degree split (quadrics always, higher degrees after a tangency) is the pin's. On the corpus the pin answers `c4n_viviani_nurbs` with a form of degree 8 on one side. scx still refuses it `ssi_unresolved`: the field path refuses at the node where the two curves meet (the trace2d partial rows).
+- *A touch on a rim.* `saddle` (`rim_curves` tests) rests one side of a patch on a flat NURBS floor. The truth there is one touch on the patch's rim. Traced against the floor's fitted plane, the answer has no touch. That is the answer `intersect` gives for the same geometry with an analytic floor (the field path's), now on the NURBS pair too. Before, the sides' step gave the touch. The test now asks for the analytic answer, and asks the sides' step on its own for the touch.
+- `Algebraic::quadric` (a plane against a fitted quadric, met as a conic) is replaced: the plane is a field side, traced against the patch. `Algebraic::foot` is replaced: gaps are the field's value over its least gradient (the form's shift), with no Newton foot.
+
+**Corpus** (`SCX_SSI_SAMPLED=1`): 83 of 113 pass, up from 82. `c2n_cylN_on_planeN` passes (it was refused `ssi_untraced`); no case changed otherwise. Certified path: unchanged (79).
+
+**Tests** (`scx-ssi`):
+- `general/tests/algebraic.rs`: `a_null_vector_of_points_on_a_sphere_is_the_sphere` (the pin's test), `a_cylinder_sphere_and_torus_have_forms_of_their_degrees` (2, 2, 4), and `a_plane_has_a_form_of_degree_one`.
+- `rim_curves::a_refused_pair_with_a_flat_side_owes_the_fitted_form` replaces `a_refused_pair_owes_the_boundary_curve`. For the shared side, the fitted form gives one curve from corner to corner. For the saddle, it gives the analytic floor's answer. The sides' step on its own still gives one curve or touch for each.
+- `rim_curves::a_crossing_along_a_knot_line_is_marched_from_the_corners` and `the_sides_have_no_answer_for_a_line_inside_both` now owe `FittedForm`, since their flat sheet fits first. Their answers are unchanged.
+- `tangent::a_trough_on_a_floor_is_one_tangent_curve`: the call now owes `FittedForm`, and every check on the curve runs on that answer and also on the tangent pass alone (`TangentTrace`).
+
+**Removed on purpose.** `a_refused_pair_owes_the_boundary_curve`. It proved that those pairs owe `BoundaryCurve`; in the pin's order the fitted form now answers them first. It is replaced by the test above, which still asks the sides' step for its answer.
+
+**Cost.** Nothing on `intersect` or on any pair it answers. On a NURBS pair that `intersect_sampled` takes to the Sampled tier, there are two parts:
+- the wrap test, 28 points per side;
+- the fit. Per side per degree, this is the composition matrix (the degree's monomials by the cells' Bernstein coefficients), one QR and inverse iteration. Degrees go to 2, or to 10 after a tangency refusal (286 monomials).
+
+Where a form is found, there is one survey and one trace.
+
+case-cost (slice 10 tip to this tip): total 4655.5 to 4691.6 Ginstr, ratio 1.008. One case is flagged: booleans `1140-loft-hollow-tube-bands-halved-and-joined`, 37.3 to 46.3 G (1.24), built on both. Measured with a local side-channel print:
+- 8 NURBS pairs reach the step, all after a tangency refusal;
+- each fits a form of degree 8 or 9 in 21 to 79 ms, about 0.4 s in all;
+- the trace against each form then refuses, and `rim_curves` answers as before.
+
+The pin does the same work in the same place: it fits the higher degrees after its `Tangent` refusal. So the cost is parity, kept on this branch. Making the fit cheaper (the composition columns and the QR at degrees 8 to 10) is left as a follow-up.
+
+Sampled: FittedForm (137), new; one site (`general::mod::moved`). Solidcore bugs: none.
 ## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
 
 **Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.

@@ -2681,7 +2681,8 @@ pub(crate) fn trace(
 }
 
 /// [`trace`] by the field path, `side` the field side and its form.
-fn traced(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn traced(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],

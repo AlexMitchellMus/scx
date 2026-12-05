@@ -584,6 +584,7 @@ pub fn run_case(case: &Case) -> Row {
     let mut budget = Budget::new(BUDGET);
     let stop = Stop::new();
     let started = Instant::now();
+    let within = scx_num::units::coincident(res, acc[0], acc[1]);
     let answer = intersect(
         &a.surface,
         &a.extent,
@@ -591,10 +592,33 @@ pub fn run_case(case: &Case) -> Row {
         &b.extent,
         acc,
         res,
-        scx_num::units::coincident(res, acc[0], acc[1]),
+        within,
         &mut budget,
         &stop,
     );
+    // With SCX_SSI_SAMPLED, a refusal of the general method is asked again of the sampled
+    // one (`general::intersect_sampled`), as the Boolean asks it.
+    let answer = match answer {
+        Err(e)
+            if std::env::var_os("SCX_SSI_SAMPLED").is_some()
+                && !matches!(e, SsiError::Budget(_) | SsiError::Stopped) =>
+        {
+            let mut budget = Budget::new(BUDGET);
+            scx_ssi::general::intersect_sampled(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                acc,
+                res,
+                within,
+                &mut budget,
+                &stop,
+            )
+            .map(|(t, _)| Answer::Traced(t))
+        }
+        other => other,
+    };
     let ms = started.elapsed().as_secs_f64() * 1e3;
     let mut row = match answer {
         Ok(ans) => judge(case, &output_of(&ans, case)),
