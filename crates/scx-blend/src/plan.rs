@@ -1758,8 +1758,9 @@ fn plan_body(
                         let past = if l.smooth() {
                             None
                         } else {
-                            v.filter(|&v| !face_holds(body, l.onto(), v))
-                                .and_then(|v| past_end_face(body, run, l, v, tolerance.mm()))
+                            v.filter(|&v| !face_holds(body, l.onto(), v)).and_then(|v| {
+                                past_end_face(body, &rolled_over, run, l, v, tolerance.mm())
+                            })
                         };
                         let Some(past) = past else {
                             return true;
@@ -2836,7 +2837,14 @@ fn cut_at_seam(
 /// crosses the plane first. Closed form; no solve. Else, row `PF1160`, where it lies past
 /// the continuation of a tangent seam between its support and `F` ([`past_tangent_seam`]).
 /// `None` where neither.
-fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> Option<Past> {
+fn past_end_face(
+    body: &Brep,
+    rolled: &[crate::tangent_roll::RolledOver],
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    tol: f64,
+) -> Option<Past> {
     let edge = body.edge(run.edge())?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -2857,10 +2865,16 @@ fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> Op
         .filter(|&x| x != run.edge())
         .collect();
     let supports = run.faces();
+    // a face the round rolled off stands for the support beyond (row PF1186)
+    let support = |x| crate::tangent_roll::support_of(rolled, run.edge(), &supports, x);
     let off = |x: EdgeId| -> Option<(FaceId, FaceId)> {
         let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
         match fs.as_slice() {
-            [s, f] | [f, s] if supports.contains(s) && !supports.contains(f) => Some((*s, *f)),
+            [p, q] => match [support(*p), support(*q)] {
+                [Some(s), None] => Some((s, *q)),
+                [None, Some(s)] => Some((s, *p)),
+                _ => None,
+            },
             _ => None,
         }
     };
