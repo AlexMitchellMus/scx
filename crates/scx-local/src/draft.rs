@@ -405,6 +405,7 @@ pub fn draft_faces(
     let known = Known {
         carry: None,
         given: wall::given_edges(body, &leans, &draft),
+        images: BTreeMap::new(),
         finish: Finish::Oriented,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
@@ -997,6 +998,7 @@ fn break_through(
         calls: 0,
         carry: None,
         given: BTreeMap::new(),
+        images: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),
