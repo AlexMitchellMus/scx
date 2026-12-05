@@ -27310,3 +27310,103 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-session port slice 1 as built (2026-12-05): features kept in a round's band (PT202)
+
+**Scope.** The pin's `blend/fillet_executive/session/keep_features.rs` (WR-703, 22 ledger keys). A boss or cut is kept when its footprint is an inner loop of a face a round rolls on and lies in the strip of that face the round takes. Before this slice, scx refused such a footprint as `InsertError::Consumed { loops: 2 }` (`room::swallowed`). A round whose band stops short of the feature already built.
+
+**Built.** `scx_blend::keep_features`, at session level. It is called from `blend_with` right after the rounds-too-small refusal. Plan, roll_on, trace and joins are unchanged.
+
+- `ahead(body, asks, cx)` decides up front, on the pin's step 1. It takes:
+  - an asked straight edge between two planes, convex, of one size (not a law);
+  - on either of the edge's faces, a loop holding no asked edge, whose rim edges are all concave (a boss) or all convex (a cut);
+  - the feature's faces, cut off from the rest of the body by the rim: a flood that never crosses the rim, and gives up if it reaches the support or an asked edge.
+
+  The footprint must be lines and circles in the plane, and must lie strictly inside the band: between the edge's ends, and between the edge and the line of the ball's contact on that face. That contact is read with `trace::contact` at the edge, and only for an edge with such a loop.
+
+  A boss's faces must stay inside its footprint's column. Walls may be planes or cylinders along the normal, or cones about it narrowing away from the face; caps are planes square to it. The tilt allowed is the zone over the footprint's size, so no new constant.
+- `blend_kept` builds the blend `R0` of `B0`, the body with the features' faces deleted (`scx_local::delete_faces`: a loop drop, no geometry).
+  - A cut is kept by `R0 ∩ B`.
+  - Each boss is kept by `R ∪ (B ∩ C)`. `C` is the footprint extruded along the normal, from past the reaching rounds' faces to past the body. The depth follows the pin's sheet-size rule: the depth of the reaching faces' boxes plus their diagonal.
+  - A column whose box meets the face of a round that does not roll on the support is refused as `KeepError::OtherRound`, the pin's #22144 `reaches` rule.
+- Lineage. The changes of the delete, the blend and each Boolean are composed with `then`.
+  - In a Boolean's changes, a tool (operand 1) origin maps to the id it stands for where that id is live in the blend, else to `Free`. For `B ∩ C`, origins map through its own changes back to `B`'s ids.
+  - Coincident lists are cleared, as `crease::own` does.
+  - Made faces and fills are carried: a face that stays is kept, and a piece cut from a made face is made as that face was. This uses `MadeFill::carried`, new and crate-private.
+- New refusal `InsertError::Kept { face, cause: KeepError }`, with `KeepError = Delete | Make | Boolean | OtherRound`, named `blend_kept_feature`.
+
+**The pin's sheet trim and sew, replaced by the Booleans (for review, coordinator 12-05).**
+- **The pin's route:**
+  1. build the round's sheet along the whole edge;
+  2. section each sheet face by each feature wall, sweeping a boss's walls down first;
+  3. drop the pieces bounded by one feature's creases;
+  4. imprint the kept sheet and delete the faces it encloses;
+  5. sew the sheet and the continued walls in.
+
+  The functions are `creases`, `pieces_in_face`, `edge_on_surface`, `edge_along`, `merge_on_face`, `sweep_walls`, `delete` and `domain_from_trims`.
+- **The same solid:**
+  - for a cut, `R0 ∩ B`: the round less the cut's void is exactly the round trimmed at the cut's walls;
+  - for a boss, `R0 ∪ (B ∩ C)`: the boss plus the column under its footprint, which are the pin's continued walls.
+- **Why:** the Boolean already sections, classifies, imprints, deletes and sews. Writing those steps again for the sheet would be a second implementation of one behaviour. This follows the `crease_trim` precedent (BL36c), where a Boolean replaces the pin's sheet trim at creases.
+
+**Departure from the pin (for review): leaning bosses.** The pin refuses a boss whose walls lean past the fillet's angular tolerance. Its `upright` test checks a 5 x 5 grid of normals; its tests keep a 19 degree lean and refuse 30 and 45. A cone narrowing away from the face lies inside its footprint's column at any lean, so the result is the same solid as for an upright boss. The pin's refusal is the tolerance cap of its normal test, not a limit of the result. Here 19, 30 and 45 degrees are all kept, and each is tested against its closed form (`rounded_r8 + frustum + column_under_footprint`).
+
+**Owed.** These cases keep today's route:
+- **A feature astride the contact line, or past an end of the edge.** The blend runs as it was:
+  - a box boss astride the line is built whole, standing over the round: `rounded_r8 + 80`, 13 faces, a sound solid. The pin refuses it.
+  - a pocket astride the line gives the pin's figure, 23371.292358869625 with 12 faces, by the cliff overflow as in the pin.
+- **Geometry outside slice 1**, still refused as `Consumed`:
+  - a curved or non-planar support or edge;
+  - a concave asked edge;
+  - a law size;
+  - a footprint with curves other than lines and circles;
+  - a boss whose faces leave its column (an overhanging or widening boss);
+  - a feature whose faces reach an asked edge.
+- **A leaning boss partly on a rim round's band** (the pin's `a_leaning_boss_on_a_rim_round_is_refused`; a circular edge, so outside slice 1). The blend as it was builds the boss whole over the round: 7 faces, a sound solid, at the closed form of the cylinder less its round plus the frustum. The pin refuses it (`RoundIntoMaterial`).
+
+**Mapping.**
+- `keep_features::FilletSession::keep_features_in_bands`, `keep_features_steps`, `keep_features_on` -> `scx_blend::keep_features::{ahead, blend_kept}` (partial: slice-1 geometry only; astride and other geometry owed)
+- `upright`, `FilletSession::not_upright` -> `keep_features::inside_column` (whole; wider than the pin: any narrowing cone, see the departure)
+- `round_supports`, `reaches` -> `blend_kept`'s `reaching` filter and the `OtherRound` column test (whole)
+- `rolls_on` -> replaced by `ahead`: a support is a plane and a feature's faces never hold an asked edge, so a wall the round rolls on is never a kept feature's wall (`a_cut_whose_wall_the_round_rolls_on_is_left_alone`)
+- `creases`, `pieces_in_face`, `edge_on_surface`, `edge_along`, `merge_on_face`, `sweep_walls`, `delete` -> replaced by `scx_boolean::boolean`, `scx_make::extrude` and `scx_local::delete_faces` (above)
+- `input_missing`, `not_built`, `FilletSession::note_keep_refusal` -> replaced by `InsertError::Kept` / `KeepError` (typed causes)
+- `domain_from_trims`, `curve_ref_of`, `geometry_owners`, `restore_geometry_owners` -> not needed: SMLib face-domain, edit-notification and geometry-owner bookkeeping; scx records lineage in `Changes`
+- `smos_max` (replaced, scx-num) and `null_defect` (duplicate) are unchanged
+
+**Tests.** `scx-blend/tests/keep_features.rs` has 16 tests, all new, ported from the pin's `fork_eb883ad_keep_features.rs` and `issue_2370_keep_features_band_clear_of_boss.rs`. Each test checks a sound solid (`scx_check` Full), the face count, the same result twice, and the volume against its closed form to 1e-9 (the pin's `CLOSED_FORM_REL`):
+- `the_boss_in_the_band_is_kept` and `the_hole_in_the_band_is_kept`: r 8, plus `column_under_footprint`, 9 faces;
+- `a_band_short_of_the_feature_leaves_it` (r 1.9);
+- `prisms_are_kept`: 12 faces each;
+- `cones_are_kept`:
+  - the cone boss has 10 faces where the pin has 11, because here the column's wall is one cylinder face;
+  - the cone pit has 9 faces and is checked against `cone_pit_void`;
+- `a_leaning_boss_is_kept_at_any_lean`: 19, 30 and 45 degrees;
+- `a_pocket_and_a_boss_in_one_band_are_kept`: 17 faces;
+- `a_boss_astride_the_contact_line_stands_whole_over_the_round` and `a_pocket_astride_the_contact_line_matches_the_pin`;
+- the rim round: `a_leaning_boss_clear_of_a_rim_round_is_left_alone`, `an_upright_boss_clear_of_a_rim_round_is_left_alone` and `a_leaning_boss_on_a_rim_round_stands_whole_over_it`;
+- #22144: `a_boss_beside_one_chain_is_not_reached_by_another_chain_s_round` and `a_leaning_boss_beside_one_chain_is_not_reached_by_another_chain_s_round`;
+- `a_cut_whose_wall_the_round_rolls_on_is_left_alone`: 5 faces, within 1e-6 of SolidCraft's measured figure;
+- `a_band_clear_of_a_boss_leaves_it` (#2370, on the primitive bodies; the SMB-named body is `.smb`, not kernel).
+
+Not ported:
+- the pin's work-counter tests (the copy count in `walls_are_read_from_one_copy_per_body`, `crease_pieces_are_classified_on_one_snapshot_per_copy`, and the crease count of the rolls-on cut). They count steps of the sheet trim that this slice replaces.
+- `cone_pit_volume_at_the_default_accuracy_is_converged`, which tests the pin's volume integrator.
+
+No test removed.
+
+**Cost.** - **Blends without a kept feature.** `case-cost` over the fillets, blend_replay and booleans corpora (980 cases, b552f8b3 vs 318da71b) totals 4613.9 Ginstr on both sides, ratio 1.000, with no case over the threshold. `ahead` reads a contact only for an asked straight edge between planes that has a loop on one of its faces holding no asked edge.
+- **Built cases.** Op-only `instructions:u` on one pinned core (the body built with and without the op, the difference taken):
+
+| case (r 8) | pin op | scx op |
+|---|---|---|
+| plain block, no feature (scale) | 51.6M | 2.4M |
+| cylinder boss | 1514.4M | 173.6M |
+| cylinder hole | 319.7M | 124.3M |
+| prism boss | 105.9M | 17.0M |
+
+Before this slice, scx refused these cases with `Consumed`. Most of scx's cost is the Booleans' round/cylinder crossings.
+
+**Sampled.** No new site: the Booleans and the extrusion carry their own records.
+
+**Solidcore bugs.** None. The pin's refusal of 30 and 45 degree leans is a tolerance cap, recorded above as a departure, not a bug.
