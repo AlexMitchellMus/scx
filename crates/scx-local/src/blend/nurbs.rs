@@ -639,7 +639,7 @@ fn centred(
 
 /// `over` with each periodic direction held to one turn: a face's box passes a whole turn
 /// only by the rounding of its ends, which the kind's `to_nurbs` refuses.
-fn one_turn(s: &Surface, over: Extent2d) -> Extent2d {
+pub(crate) fn one_turn(s: &Surface, over: Extent2d) -> Extent2d {
     let d = s.domain();
     let held = |dom: &ParamDomain, e: Extent1d| match *dom {
         ParamDomain::Periodic { period, .. } if e.length() > period => {

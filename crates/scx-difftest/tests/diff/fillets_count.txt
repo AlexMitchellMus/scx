@@ -259,7 +259,7 @@ cov-junction-wedge-135-chamfer#3 built truth pin=built -
 cov-junction-wedge-135-round#3 built truth pin=built -
 cov-junction-wedge-150-chamfer#3 built truth pin=built -
 cov-junction-wedge-150-round#3 built truth pin=built -
-cov-junction-y-junction-120-round#3 setback - pin=refused NotPlanar
+cov-junction-y-junction-120-round#3 refused - pin=refused blend_too_small
 every-block-cylinder-crease-block-top-edge-r2-curvature#3 built sampled pin=built owed=RibTrace
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTrace
 every-block-cylinder-crease-concave-arc-r2#3 built truth pin=built -

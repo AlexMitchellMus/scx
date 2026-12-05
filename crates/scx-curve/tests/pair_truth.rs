@@ -62,7 +62,7 @@ fn cubic(points: [[f64; 3]; 4]) -> Curve {
 }
 
 fn z() -> Seen {
-    Seen::Along(Vec3::new(0.0, 0.0, 1.0).normalized().unwrap())
+    Seen::Along(Vec3::new(0.0, 0.0, 1.0))
 }
 
 fn solve(
@@ -170,18 +170,36 @@ fn a_projected_farthest_pair_at_corners() {
     assert!((r.distance - 2.5f64.sqrt()).abs() <= TOL, "{r:?}");
 }
 
-/// The pin's `projected_pair_maximum_respects_projection_scale_and_trimmed_domains`, its unit
-/// view (the pin's other scales multiply the distance by the view's squared length).
+/// The pin's `projected_pair_maximum_respects_projection_scale_and_trimmed_domains`: the
+/// view's length scales the distance by its square, a nought view gives 0.
 #[test]
 fn a_projected_farthest_pair_over_trimmed_ranges() {
     let a = segment(p(-1.0, 0.0, -8.0), p(1.0, 0.0, 12.0));
     let b = segment(p(-0.5, 0.5, 20.0), p(0.5, 0.5, -40.0));
     let (ia, ib) = (ext(0.25, 0.75), ext(0.1, 0.9));
-    let r = solve(&a, ia, &b, ib, PairGoal::Farthest, z());
-    consistent(&a, ia, &b, ib, &r);
-    let d = r.points[0] - r.points[1];
-    assert!((r.distance - (d.x * d.x + d.y * d.y).sqrt()).abs() <= 1e-15);
-    assert!((r.distance - 1.06f64.sqrt()).abs() <= TOL, "{r:?}");
+    for scale in [0.001_f64, 1.0, 1000.0, 0.0] {
+        let tol = 1e-8 * (scale * scale).max(1.0);
+        let r = a
+            .pair_extreme(
+                ia,
+                &b,
+                ib,
+                PairGoal::Farthest,
+                Seen::Along(Vec3::new(0.0, 0.0, scale)),
+                tol,
+                &mut Budget::new(1 << 20),
+                &Stop::new(),
+            )
+            .unwrap();
+        consistent(&a, ia, &b, ib, &r);
+        let d = r.points[0] - r.points[1];
+        let measured = (d.x * d.x + d.y * d.y).sqrt() * scale * scale;
+        assert!((r.distance - measured).abs() <= tol, "{scale}: {r:?}");
+        assert!(
+            (r.distance - 1.06f64.sqrt() * scale * scale).abs() <= tol,
+            "{scale}: {r:?}"
+        );
+    }
 }
 
 /// The pin's `projected_pair_maximum_retention_does_not_relax_interior_peak`: the Hermite

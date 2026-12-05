@@ -14,6 +14,8 @@
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
 //!   hole loop dropped, or the neighbours extended to their closed-form meet;
 //!   [`delete_faces_within`] (PT39) bounds how far each neighbour grows.
+//! - [`defeature`] (PT1700): features taken off in turn by the deletion's closure, a gap
+//!   closed by the neighbours or capped by its plane, the features that do not come off kept.
 //! - [`blend::identify`] and [`blend::remove`] (LO6): the chain of analytic rounds through a
 //!   face read by exact predicates, and chains deleted with the gap closed by their supports.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
@@ -33,6 +35,7 @@
 pub mod blend;
 mod crossing;
 mod cvs;
+mod defeature;
 mod delete;
 pub mod dome;
 mod draft;
@@ -59,8 +62,10 @@ pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
     move_face_net, tied_points,
 };
+pub use defeature::{Feature, defeature};
 pub use delete::{
-    DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces, delete_faces_within,
+    DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
+    delete_faces_within,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{

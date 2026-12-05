@@ -566,8 +566,9 @@ fn a_rail_resting_with_a_second_blended_edge_is_built() {
 
 /// The inside bend of an L-bracket rounded as wide as its two inside faces uses both up (the
 /// pin's case `every-l-bracket-inside-bend-r35-uses-both-faces`, its volume by hand): that is
-/// no rail resting on an edge. With two zones of each face left over it is refused by name,
-/// with or without the reading of resting rails.
+/// no rail resting on an edge. With two zones of each face left over it builds the same: the
+/// pin names no fit there, and the faces narrower than the reach are consumed, the vertices
+/// at their ends recording the certified gap to the rails they join.
 #[test]
 fn a_round_that_uses_both_faces_up_takes_them_whole() {
     let foot = prismatoid(
@@ -593,8 +594,16 @@ fn a_round_that_uses_both_faces_up_takes_them_whole() {
         let v = measures(&out).0;
         assert!((v - vol).abs() <= 1e-9 * vol, "{zones}: {v} != {vol}");
     }
-    let got = run(&body, vec![bend], 35.0 - 2.0 * zone, Section::Circle);
-    assert_eq!(got.err().map(|e| e.name()), Some("blend_too_large"));
+    let r = 35.0 - 2.0 * zone;
+    let out = run(&body, vec![bend], r, Section::Circle)
+        .unwrap()
+        .done
+        .body;
+    sound(&out);
+    let vol = 7500.0 + 20.0 * (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
+    assert_eq!(counts(&out), [7, 15, 10]);
+    let v = measures(&out).0;
+    assert!((v - vol).abs() <= 1e-9 * vol, "{v} != {vol}");
 }
 
 /// A face whose vertices all lie between the edge and the rail is not used up where an arc

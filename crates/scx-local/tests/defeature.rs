@@ -1,0 +1,225 @@
+// Written for solidcorex. Apache-2.0.
+//! `defeature` (row `PT1700`): features taken off in turn, the gap closed by the neighbours or
+//! capped by its plane, and the features that do not come off kept, as the pin's feature
+//! executive does (`blend/feature_executive.rs`; its tests `issue_3218_defeature_limits.rs`
+//! and `issue_3093_extrusion_defeature.rs`).
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use crate::common;
+
+use common::{class, doc, mm, plain, with_cx};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, FaceId};
+use scx_check::Class;
+use scx_local::{
+    DeleteRefusal, DeleteUnsupported, Feature, LocalCause, LocalError, LocalRefusal, NoClosure,
+    defeature,
+};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_planar::{Region, Segment};
+
+const PI: f64 = core::f64::consts::PI;
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+fn run(b: &Brep, fs: &[Feature]) -> Result<Done<LocalRefusal>, LocalError> {
+    with_cx(|cx| defeature(b, fs, cx))
+}
+
+fn extrude(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    h: f64,
+) -> scx_make::Made<scx_make::ExtrudeFaces> {
+    let region = Region::new(outer, holes, doc().resolution()).unwrap();
+    scx_make::extrude(
+        &region,
+        &plain(),
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+}
+
+fn square(l: f64) -> Vec<Segment> {
+    let p = Point2::new;
+    vec![
+        Segment::line(p(0.0, 0.0), p(l, 0.0)),
+        Segment::line(p(l, 0.0), p(l, l)),
+        Segment::line(p(l, l), p(0.0, l)),
+        Segment::line(p(0.0, l), p(0.0, 0.0)),
+    ]
+}
+
+/// A 20 x 10 x 10 plate with two through holes of radius 2, and the holes' walls.
+fn two_holes() -> (Brep, FaceId, FaceId) {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 10.0)),
+        Segment::line(p(20.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let holes = vec![
+        vec![Segment::circle(p(5.0, 5.0), 2.0, Sense::Reversed)],
+        vec![Segment::circle(p(15.0, 5.0), 2.0, Sense::Reversed)],
+    ];
+    let m = extrude(outer, holes, 10.0);
+    close(vol(&m.body), 2000.0 - 2.0 * PI * 40.0);
+    (m.body.clone(), m.faces.walls[1][0], m.faces.walls[2][0])
+}
+
+#[test]
+fn two_holes_capped_by_their_planes_both_come_off() {
+    let (b, h0, h1) = two_holes();
+    let done = run(&b, &[Feature::capped(vec![h0]), Feature::capped(vec![h1])]).unwrap();
+    close(vol(&done.body), 2000.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().len(), 6);
+    assert!(done.report.skipped.is_empty());
+    // The same by the neighbours running on: one hole and then the other.
+    let done = run(
+        &b,
+        &[Feature::extended(vec![h1]), Feature::extended(vec![h0])],
+    )
+    .unwrap();
+    close(vol(&done.body), 2000.0);
+}
+
+#[test]
+fn a_feature_whose_gap_does_not_close_is_kept_and_the_others_come_off() {
+    let m = extrude(
+        square(10.0),
+        vec![vec![Segment::circle(
+            Point2::new(5.0, 5.0),
+            2.0,
+            Sense::Reversed,
+        )]],
+        10.0,
+    );
+    // a side wall: its neighbours come in parallel pairs and never meet
+    let (hole, side) = (m.faces.walls[1][0], m.faces.walls[0][0]);
+    let done = run(
+        &m.body,
+        &[Feature::extended(vec![side]), Feature::extended(vec![hole])],
+    )
+    .unwrap();
+    close(vol(&done.body), 1000.0);
+    assert_eq!(done.report.skipped.len(), 1);
+    let kept = &done.report.skipped[0];
+    assert_eq!((kept.item, kept.round), (0, 0));
+    assert_eq!(
+        kept.cause,
+        LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            faces: vec![side],
+            why: NoClosure::NoMeet,
+        })
+    );
+    // the kept face is still the body's
+    assert!(done.body.face(side).is_some());
+}
+
+#[test]
+fn when_no_feature_comes_off_the_first_kept_one_refuses_the_call() {
+    let m = extrude(square(10.0), vec![], 10.0);
+    let (top, bottom) = (m.faces.end, m.faces.start);
+    let err = run(
+        &m.body,
+        &[
+            Feature::extended(vec![top]),
+            Feature::extended(vec![bottom]),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            faces: vec![top],
+            why: NoClosure::NoMeet,
+        }))
+    );
+    assert_eq!(
+        run(&m.body, &[]).unwrap_err(),
+        LocalError::Refused(LocalRefusal::NoFaces)
+    );
+}
+
+#[test]
+fn a_set_stop_flag_stops_the_call() {
+    let (b, h0, h1) = two_holes();
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    stop.set();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let fs = [Feature::extended(vec![h0]), Feature::extended(vec![h1])];
+    assert_eq!(
+        defeature(&b, &fs, &mut cx).unwrap_err(),
+        LocalError::Stopped
+    );
+}
+
+#[test]
+fn a_planar_cap_on_a_corner_round_is_refused_as_not_planar() {
+    // The round's cycle runs over both ends' arcs and the two sides' lines: off every plane.
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 8.0)),
+        Segment::arc(p(8.0, 8.0), p(10.0, 8.0), p(8.0, 10.0), Sense::Forward),
+        Segment::line(p(8.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let m = extrude(outer, vec![], 10.0);
+    let round = m.faces.walls[0][2];
+    let err = run(&m.body, &[Feature::capped(vec![round])]).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopNotPlanar {
+            faces: vec![round],
+        }))
+    );
+    // By the neighbours running on, it comes off to the sharp corner.
+    let done = run(&m.body, &[Feature::extended(vec![round])]).unwrap();
+    close(vol(&done.body), 1000.0);
+}
+
+#[test]
+fn a_planar_cap_off_the_neighbours_planes_is_not_made_yet() {
+    // The chamfer's cycle lies in the chamfer's own plane, over four neighbours: the cap would
+    // be a new face.
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 8.0)),
+        Segment::line(p(10.0, 8.0), p(8.0, 10.0)),
+        Segment::line(p(8.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let m = extrude(outer, vec![], 10.0);
+    let chamfer = m.faces.walls[0][2];
+    let err = run(&m.body, &[Feature::capped(vec![chamfer])]).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::PlanarCap {
+            faces: vec![chamfer],
+        }))
+    );
+}

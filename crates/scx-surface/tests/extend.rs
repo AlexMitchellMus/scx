@@ -569,8 +569,8 @@ fn a_circle_mirrors_tangent_and_curvature_continuous() {
 
 /// Ported from the pin (`curvature_is_curvature_continuous_across_interior_knots`): a cubic
 /// row with an interior knot, Curvature by 2 (past more than its last span) is tangent and
-/// curvature continuous at the joint; Tangent past the surface's range mirrors in steps and
-/// stays tangent continuous (at a distance named short of the pin's 30, see the body).
+/// curvature continuous at the joint; Tangent by 30, past the surface's range, mirrors in
+/// steps and stays tangent continuous.
 #[test]
 fn curvature_by_a_distance_is_curvature_continuous_across_interior_knots() {
     let points = [[0.0, 0.0], [1.0, 2.0], [2.0, -1.0], [3.0, 1.0], [4.0, 0.5]]
@@ -594,20 +594,10 @@ fn curvature_by_a_distance_is_curvature_continuous_across_interior_knots() {
         (kl - kr).length() < 1e-9 * kl.length().max(1.0),
         "{kl:?} {kr:?}"
     );
-    // longer than the surface's range, mirrored in steps: the pin meets 30. The iso's
-    // certified length bracket stops at its piece cap short of the stop there, so 30 is
-    // refused naming a distance that is measured to it, and that distance is met.
-    // longer than the surface's range, mirrored in steps: the pin meets 30. The iso's
-    // certified length bracket stops at its piece cap short of the stop there, so 30 is
-    // refused naming a shorter distance measured to it; 7 (an ask past the parameter range)
-    // is met.
-    match extend_by_distance(&s, dom, Boundary::UMax, 30.0, ContinueAs::Tangent) {
-        Err(SurfaceError::NotExact { workable: Some(w) }) => assert!(w > 2.0 && w < 30.0, "{w}"),
-        other => panic!("{other:?}"),
-    }
-    let e = extend_by_distance(&s, dom, Boundary::UMax, 7.0, ContinueAs::Tangent).unwrap();
+    // longer than the surface's range, mirrored in steps: met, as the pin's
+    let e = extend_by_distance(&s, dom, Boundary::UMax, 30.0, ContinueAs::Tangent).unwrap();
     assert!(e.to.x_interval().max() > 2.0, "{:?}", e.to);
-    meets(&e, 7.0);
+    meets(&e, 30.0);
     let [(tl, _), (tr, _)] = jets(&e.extended.surface, 1.0, 0.5);
     assert!((tl - tr).length() < 1e-12, "{tl:?} {tr:?}");
 }

@@ -455,6 +455,50 @@ fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
         panic!("not a cylinder: {:?}", m.surface);
     };
     assert!((c.radius().mm() - r).abs() < 1e-12, "{c:?}");
+    // its axis runs along the edge (x) through the ball's centre (y, z) = (r, 10 - r), and
+    // its face's edges are its feet on the top (z = 10, y = r) and on the front (y = 0,
+    // z = 10 - r), each on the cylinder, and its two ends in the block's sides x = 0, 10
+    let (o, z) = (c.frame().origin(), *c.frame().z());
+    assert!(z.x.abs() > 1.0 - 1e-12, "{z:?}");
+    assert!(
+        (o.y - r).abs() < 1e-9 && (o.z - (10.0 - r)).abs() < 1e-9,
+        "{o:?}"
+    );
+    let face = m
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let mut feet = [0; 2];
+    for e in m.body.edges().filter(|e| e.fins().any(|f| f.face == face)) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("a collapsed edge");
+        };
+        let ps: Vec<Point3> = (0..=8)
+            .map(|i| curve.point(interval.min() + interval.length() * f64::from(i) / 8.0))
+            .collect();
+        for q in &ps {
+            let off = Vec3::new(0.0, q.y - r, q.z - (10.0 - r)).length();
+            assert!(
+                (off - r).abs() < 1e-9,
+                "{q:?} off the cylinder by {}",
+                off - r
+            );
+        }
+        let all = |f: &dyn Fn(&Point3) -> bool| ps.iter().all(f);
+        if all(&|q| (q.z - 10.0).abs() < 1e-9 && (q.y - r).abs() < 1e-9) {
+            feet[0] += 1;
+        } else if all(&|q| q.y.abs() < 1e-9 && (q.z - (10.0 - r)).abs() < 1e-9) {
+            feet[1] += 1;
+        } else {
+            assert!(
+                all(&|q| q.x.abs() < 1e-9) || all(&|q| (q.x - 10.0).abs() < 1e-9),
+                "{ps:?}"
+            );
+        }
+    }
+    assert_eq!(feet, [1, 1]);
     m.mass(CIRCLE * 10.0 * r * r);
 }
 
