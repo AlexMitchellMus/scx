@@ -2052,13 +2052,10 @@ fn a_spline_extruded_builds_its_prism() {
 fn a_spline_revolved_builds_its_solid_of_revolution() {
     let s = try_built(&revolved(false)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    // As the hyperboloid: the radial-order check reads no procedural normal yet.
-    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    // The radial-order check reads the revolution's normal from its definition (the
+    // generator's interval jet turned about the axis), so every edge is decided.
     assert!(
-        s.findings
-            .undecided
-            .iter()
-            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        s.findings.undecided.is_empty(),
         "{:?}",
         s.findings.undecided
     );
@@ -2078,16 +2075,12 @@ fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
     // The side is a hyperboloid of one sheet, r(z)^2 = 16 + 9 (z / 5)^2: the volume is
     // pi (16 * 5 + 9 * 5 / 3) = 95 pi. Its shell's sign is read through the side's net, the
     // enclosure padded by the net's bound (scx_mass::volume_sign).
-    // The radial-order check cannot yet enclose a procedural revolution's normal
-    // (Surface::normal_over reads only an exact net), so its three edges stay undecided.
+    // The radial-order check encloses the revolution's normal from the line's closed form
+    // (Surface::normal_over), so its three edges are decided.
     let s = try_built(&revolved(true)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
     assert!(
-        s.findings
-            .undecided
-            .iter()
-            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        s.findings.undecided.is_empty(),
         "{:?}",
         s.findings.undecided
     );
@@ -2135,19 +2128,273 @@ fn a_parabola_revolved_builds_its_paraboloid_band() {
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('band',#{shell})"));
     let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    // As for the spline revolved: the radial-order check cannot yet enclose a procedural
-    // revolution's normal, so its three edges stay undecided.
-    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    // As for the spline revolved: the radial-order check reads the revolution's normal from
+    // its definition (the parabola's closed form turned about the axis), so every edge is decided.
     assert!(
-        s.findings
-            .undecided
-            .iter()
-            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        s.findings.undecided.is_empty(),
         "{:?}",
         s.findings.undecided
     );
     let v = vol(&s);
     assert!((v - 30.0 * PI).abs() <= 1e-6 * 30.0 * PI, "{v}");
+}
+
+/// [`a_spline_revolved_builds_its_solid_of_revolution`] and
+/// [`a_skew_line_revolved_builds_its_hyperboloid_solid`] with no seam edge, the side bounded by
+/// its two rims alone (the pin's `band_seam` on a `Kind::Revolved` face): the seam is the
+/// profile turned to the first quarter line no other loop reaches, here the profile itself at
+/// `u = 0`, both rims split there. The same solid: two rims and the seam, two vertices.
+#[test]
+fn a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam() {
+    for (line, want) in [(false, spline_revolved_volume()), (true, 95.0 * PI)] {
+        let s = try_built(&revolved_with(line, false))
+            .unwrap_or_else(|e| panic!("line {line}: {e} ({})", e.name()));
+        assert!(
+            s.findings.list.is_empty(),
+            "line {line}: {:?}",
+            s.findings.list
+        );
+        assert!(
+            s.findings
+                .undecided
+                .iter()
+                .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+            "line {line}: {:?}",
+            s.findings.undecided
+        );
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "line {line}");
+        let v = vol(&s);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "line {line}: {v} vs {want}"
+        );
+    }
+}
+
+/// The quadratic B-spline through `ps` (three points, clamped on [0, 1]).
+fn quadratic(w: &mut W, ps: [V; 3]) -> u64 {
+    let ids = ps.map(|p| w.pt(p));
+    w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+        ids[0], ids[1], ids[2]
+    ))
+}
+
+/// `pi int x(t)^2 z'(t) dt` over [0, 1] for the quadratic B-spline profile through `ps` in
+/// the xz plane: the volume it sweeps about z between the heights of its ends. The integrand
+/// is a polynomial of degree 5, exact by three-point Gauss-Legendre.
+fn swept_volume(ps: [V; 3]) -> f64 {
+    let f = |t: f64| {
+        let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+        let x = a * ps[0][0] + b * ps[1][0] + c * ps[2][0];
+        let dz = 2.0 * ((1.0 - t) * (ps[1][2] - ps[0][2]) + t * (ps[2][2] - ps[1][2]));
+        x * x * dz
+    };
+    let r = (0.6_f64).sqrt() / 2.0;
+    PI * (5.0 * f(0.5 - r) + 8.0 * f(0.5) + 5.0 * f(0.5 + r)) / 18.0
+}
+
+/// The profile of [`a_spline_dome_bounded_by_its_rim_alone_gets_a_seam_to_its_pole`]: from
+/// (4, 0, 0) over (6, 0, 3) to the axis at (0, 0, 5).
+const DOME: [V; 3] = [[4.0, 0.0, 0.0], [6.0, 0.0, 3.0], [0.0, 0.0, 5.0]];
+
+/// A dome: [`DOME`] revolved about z, bounded by its rim circle alone, closed by the disc
+/// under it (the pin's `pole_seam` on a `Kind::Revolved` face, the profile's end on the axis
+/// its pole): the seam runs up the profile at `u = 0` from the rim's vertex to a new vertex at
+/// the pole.
+#[test]
+fn a_spline_dome_bounded_by_its_rim_alone_gets_a_seam_to_its_pole() {
+    let mut w = W::default();
+    let vb = w.vertex(DOME[0]);
+    let k = quadratic(&mut w, DOME);
+    let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 4.0);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+    let x = w.oe(cb, true);
+    let bound = w.bound(&[x], true, true);
+    let dome = w.face(&[bound], surface, true);
+    let x = w.oe(cb, false);
+    let bound = w.bound(&[x], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let disc = w.face(&[bound], plane, false);
+    let shell = closed_shell(&mut w, &[dome, disc]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    // The rim, the seam and the collapsed edge at the pole; the rim's vertex and the pole.
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    let (v, want) = (vol(&s), swept_volume(DOME));
+    assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want}");
+}
+
+/// A spindle: the quadratic B-spline from the axis at (0, 0, -5) over (8, 0, 0) to the axis at
+/// (0, 0, 5) revolved about z, its one face bounded by a slit along the profile (the pin's
+/// `closed_at_poles` and `meridian_slit` on a `Kind::Revolved` face): the slit's edge, the
+/// profile from `a` to `b` (heights along it), out and back. The face is the whole closed
+/// surface: the slit run on to both poles along the profile at its own angle.
+#[test]
+#[ignore = "the slit completes, then the build's volume sign holds zero (sign_undecided) for a revolution face closed at both poles; the one-pole dome decides"]
+fn a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole() {
+    let ps = [[0.0, 0.0, -5.0], [8.0, 0.0, 0.0], [0.0, 0.0, 5.0]];
+    let point = |t: f64| {
+        let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+        [0, 1, 2].map(|i| a * ps[0][i] + b * ps[1][i] + c * ps[2][i])
+    };
+    let want = swept_volume(ps);
+    // The whole profile, pole to pole; from a pole to a point inside; between two inside.
+    for (t0, t1) in [(0.0, 1.0), (0.0, 0.6), (0.25, 0.75)] {
+        let mut w = W::default();
+        let (va, vb) = (w.vertex(point(t0)), w.vertex(point(t1)));
+        let k = quadratic(&mut w, ps);
+        let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
+        let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+        let (o1, o2) = (w.oe(e, true), w.oe(e, false));
+        let bound = w.bound(&[o1, o2], true, true);
+        let face = w.face(&[bound], surface, true);
+        let shell = closed_shell(&mut w, &[face]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let s = try_built(&w.file(&[solid]))
+            .unwrap_or_else(|e| panic!("{t0} {t1}: {e} ({})", e.name()));
+        assert!(
+            s.findings.list.is_empty(),
+            "{t0} {t1}: {:?}",
+            s.findings.list
+        );
+        let v = vol(&s);
+        assert!((v - want).abs() <= 1e-6 * want, "{t0} {t1}: {v} vs {want}");
+    }
+}
+
+/// The dome of [`a_spline_dome_bounded_by_its_rim_alone_gets_a_seam_to_its_pole`] with its
+/// profile written from the pole down to the rim: the pole is at the start of `v`, so the seam
+/// runs down from the rim, the turned profile reversed (`v = -t` on the seam's own parameter);
+/// the standard's normal points in, and the face says same_sense .F..
+#[test]
+fn a_spline_dome_written_from_its_pole_gets_a_seam_down_to_it() {
+    let mut w = W::default();
+    let vb = w.vertex(DOME[0]);
+    let k = quadratic(&mut w, [DOME[2], DOME[1], DOME[0]]);
+    let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 4.0);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+    let x = w.oe(cb, true);
+    let bound = w.bound(&[x], true, true);
+    let dome = w.face(&[bound], surface, false);
+    let x = w.oe(cb, false);
+    let bound = w.bound(&[x], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let disc = w.face(&[bound], plane, false);
+    let shell = closed_shell(&mut w, &[dome, disc]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    let (v, want) = (vol(&s), swept_volume(DOME));
+    assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want}");
+}
+
+/// A frustum (radius 5 at z = 0 to 3 at z = 4) whose side is a `SURFACE_OF_REVOLUTION` of its
+/// slanted profile line, with the profile as its seam edge or without one, about +z or, with
+/// `down`, -z (the standard's normal then points in, and the face says same_sense .F.).
+fn frustum(seam: bool, down: bool) -> Exchange {
+    let mut w = W::default();
+    let (pb, pt) = ([5.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    let (vb, vt) = (w.vertex(pb), w.vertex(pt));
+    let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let kt = w.circle([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 3.0);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let (o, d) = (w.pt(pb), w.dir([-2.0, 0.0, 4.0]));
+    let vec = w.add(format!("VECTOR('',#{d},{})", real(20f64.sqrt())));
+    let profile = w.add(format!("LINE('',#{o},#{vec})"));
+    let origin = w.pt([0.0; 3]);
+    let z = w.dir([0.0, 0.0, if down { -1.0 } else { 1.0 }]);
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{origin},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
+    let bounds = if seam {
+        let s = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{profile},.T.)"));
+        let ring = [(cb, true), (s, true), (ct, false), (s, false)];
+        let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        vec![w.bound(&oes, true, true)]
+    } else {
+        let (x, y) = (w.oe(cb, true), w.oe(ct, false));
+        vec![w.bound(&[x], true, true), w.bound(&[y], false, true)]
+    };
+    let side = w.face(&bounds, surface, !down);
+    let x = w.oe(cb, false);
+    let bb = w.bound(&[x], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bb], plane, false);
+    let x = w.oe(ct, true);
+    let tb = w.bound(&[x], true, true);
+    let plane = w.plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[tb], plane, true);
+    let shell = closed_shell(&mut w, &[side, bottom, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('frustum',#{shell})"));
+    w.file(&[solid])
+}
+
+/// The pin's `surfaces_of_revolution_read_as_placed_revolutions`: the [`frustum`] about +z,
+/// with and without its seam edge; and a ball, a half circle from the north pole to the south
+/// revolved, bounded by its seam meridian alone. scx reads the line's revolution as the cone
+/// it sweeps and the half circle's as the sphere (the pin keeps both as placed revolutions);
+/// the volumes are the closed forms. About -z: [`a_frustum_revolved_about_its_axis_reversed_builds_its_cone`].
+#[test]
+fn surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics() {
+    for seam in [true, false] {
+        let s = built(&frustum(seam, false));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "seam {seam}");
+        assert!(
+            s.body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Cone(_))),
+            "seam {seam}"
+        );
+        near(vol(&s), PI * 4.0 / 3.0 * (25.0 + 15.0 + 9.0));
+    }
+    let mut w = W::default();
+    let (vn, vs) = (w.vertex([0.0, 0.0, 5.0]), w.vertex([0.0, 0.0, -5.0]));
+    let k = w.circle([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 5.0);
+    let half = w.add(format!(
+        "TRIMMED_CURVE('',#{k},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({})),.T.,.PARAMETER.)",
+        real(PI)
+    ));
+    let e = w.add(format!("EDGE_CURVE('',#{vn},#{vs},#{k},.T.)"));
+    let (o1, o2) = (w.oe(e, true), w.oe(e, false));
+    let bound = w.bound(&[o1, o2], true, true);
+    let (origin, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{origin},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{half},#{axis})"));
+    let face = w.face(&[bound], surface, false);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert!(
+        s.body
+            .faces()
+            .any(|f| matches!(f.surface(), Surface::Sphere(_)))
+    );
+    near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+}
+
+/// The pin's frustum of `surfaces_of_revolution_read_as_placed_revolutions` about -z: with
+/// its seam edge the cone's seam use gets an accuracy past its length (`edge_too_short`),
+/// without it the rims find no seam (`step_waits_seamless`). Both build about +z
+/// ([`surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics`]).
+#[test]
+#[ignore = "the cone read from a line revolved about -z: seam edge accuracy and rims-only seam"]
+fn a_frustum_revolved_about_its_axis_reversed_builds_its_cone() {
+    for seam in [true, false] {
+        let s = built(&frustum(seam, true));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "seam {seam}");
+        near(vol(&s), PI * 4.0 / 3.0 * (25.0 + 15.0 + 9.0));
+    }
 }
 
 /// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].
@@ -2166,6 +2413,11 @@ fn spline_revolved_volume() -> f64 {
 /// its side the profile from (4, 0, 0) revolved, the profile its seam: the quadratic B-spline
 /// over (6, 0, 2) to (5, 0, 5), or with `line` the line to (4, 3, 5).
 fn revolved(line: bool) -> Exchange {
+    revolved_with(line, true)
+}
+
+/// [`revolved`], the side with its seam edge (`seam`) or bounded by its two rims alone.
+fn revolved_with(line: bool, seam: bool) -> Exchange {
     let mut w = W::default();
     let pb = [4.0, 0.0, 0.0];
     let pt = if line {
@@ -2189,14 +2441,19 @@ fn revolved(line: bool) -> Exchange {
     let kt = w.circle([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
     let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
     let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
-    let seam = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{k},.T.)"));
     let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
     let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
     let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
-    let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
-    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
-    let bound = w.bound(&oes, true, true);
-    let side_face = w.face(&[bound], surface, true);
+    let bounds = if seam {
+        let seam = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{k},.T.)"));
+        let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
+        let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        vec![w.bound(&oes, true, true)]
+    } else {
+        let (x, y) = (w.oe(cb, true), w.oe(ct, false));
+        vec![w.bound(&[x], true, true), w.bound(&[y], false, true)]
+    };
+    let side_face = w.face(&bounds, surface, true);
     let ob = w.oe(cb, false);
     let bottom_bound = w.bound(&[ob], true, true);
     let bottom_plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);

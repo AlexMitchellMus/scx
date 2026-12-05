@@ -35,7 +35,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::Collapse;
-use scx_surface::{Pole, Surface};
+use scx_surface::{Definition, Pole, Surface};
 
 use super::{Sel, each};
 use crate::finish::GeometryCause;
@@ -108,28 +108,27 @@ pub(crate) fn joint_off_pole(surface: &Surface, end: Point2, start: Point2, budg
 /// Whether `p` stands within `budget` of one of the surface's [`poles`].
 fn at_pole(surface: &Surface, p: Point3, budget: f64) -> bool {
     poles(surface)
-        .iter()
-        .filter_map(|&i| pole(surface, i))
+        .into_iter()
+        .flatten()
         .any(|q| dist(q.point, p) <= budget)
 }
 
-/// The surface's poles: a sphere's two, a cone's apex, a horn torus's one. A NURBS surface's collapsed
-/// boundary rows are not found here (an open question in 63 §6.7).
-fn poles(surface: &Surface) -> &'static [usize] {
+/// The surface's poles: a sphere's two, a cone's apex, a horn torus's one, a revolution's
+/// generator ends on its axis. A NURBS surface's collapsed boundary rows are not found here
+/// (an open question in 63 §6.7).
+fn poles(surface: &Surface) -> [Option<Pole>; 2] {
     match surface {
-        Surface::Sphere(_) => &[0, 1],
-        Surface::Cone(_) => &[0],
-        Surface::Torus(t) if t.pole().is_some() => &[0],
-        _ => &[],
-    }
-}
-
-fn pole(surface: &Surface, i: usize) -> Option<Pole> {
-    match surface {
-        Surface::Sphere(s) => s.poles().get(i).copied(),
-        Surface::Cone(c) => (i == 0).then(|| c.pole()),
-        Surface::Torus(t) => t.pole().filter(|_| i == 0),
-        _ => None,
+        Surface::Sphere(s) => s.poles().map(Some),
+        Surface::Cone(c) => [Some(c.pole()), None],
+        Surface::Torus(t) => [t.pole(), None],
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => {
+                let ps = r.poles();
+                [ps.first().copied(), ps.get(1).copied()]
+            }
+            _ => [None, None],
+        },
+        _ => [None, None],
     }
 }
 
@@ -840,10 +839,8 @@ fn use_check(
         });
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
-        for &i in poles(surface) {
-            if let Some(p) = pole(surface, i) {
-                pole_check(surface, p, rb + re, curve, &ts, &uvs, cause)?;
-            }
+        for p in poles(surface).into_iter().flatten() {
+            pole_check(surface, p, rb + re, curve, &ts, &uvs, cause)?;
         }
     }
     match u.sense {
@@ -952,10 +949,8 @@ mod tests {
         let ts = params(Extent1d::new(0.0, 1.0).unwrap());
         let uvs = ts.map(|t| curve.point(t));
         let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
-        for &i in poles(&s) {
-            if let Some(p) = pole(&s, i) {
-                pole_check(&s, p, 2e-5, curve, &ts, &uvs, cause)?;
-            }
+        for p in poles(&s).into_iter().flatten() {
+            pole_check(&s, p, 2e-5, curve, &ts, &uvs, cause)?;
         }
         Ok(())
     }

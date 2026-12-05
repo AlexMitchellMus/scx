@@ -9,6 +9,8 @@
 //! - on a sphere, the meridian the slit lies along is run on from its ends to the poles, out
 //!   and back; a sphere whose meridians miss the slit (a great circle arc off them) is seated
 //!   with its pole at the slit's start, as any frame about its centre is the same sphere;
+//! - on a procedural revolution closed at both ends of its generator (two poles), the same
+//!   along the meridian the slit lies on, its edges' exact pcurves a line along `v` at one `u`;
 //! - on a ring torus, the circle the slit lies along (round the tube or round the axis) is
 //!   closed from the slit's end round to its start, and the other circle through the start is
 //!   the second seam.
@@ -26,10 +28,11 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Sphere, Surface};
+use scx_surface::{Pole, Sphere, Surface, pcurve_of};
 
-use super::{Assembler, EdgeIn, Result, STEPS, reversed};
+use super::{Assembler, EdgeIn, Result, STEPS, poles, reversed, revolution, seam_curve, with};
 use crate::import::{BuildError, Waits};
 
 /// The path a slit runs out along (the pin's `slit_path`): a loop that runs out along a chain
@@ -81,7 +84,8 @@ impl Ring {
 }
 
 impl Assembler<'_> {
-    /// Completes face `fi` where its one loop is a slit alone on a sphere or a ring torus:
+    /// Completes face `fi` where its one loop is a slit alone on a sphere, a ring torus or a
+    /// revolution with two poles:
     /// `Ok(true)` when done, `Ok(false)` when the face is not such a face, and
     /// [`Waits::Seamless`] when the slit is off its surface's seam lines.
     pub(super) fn complete_slit(&mut self, fi: usize) -> Result<bool> {
@@ -109,6 +113,25 @@ impl Assembler<'_> {
                     None => (None, None),
                 },
             },
+            Surface::Procedural(_) if revolution(&surface).is_some() => {
+                // Closed at both poles (the pin's `closed_at_poles`); an open revolution's slit
+                // bounds nothing, and is refused for that later.
+                let [south, north] = poles(&surface)[..] else {
+                    return Ok(false);
+                };
+                // Both poles one point and the slit a loop at it: an open surface too.
+                let closed = matches!(
+                    (path.first(), path.last()),
+                    (Some(&f), Some(&l)) if self.start_of(f) == self.start_of((l.0, l.1.reversed()))
+                );
+                if closed && (south.point - north.point).length() <= self.allowance() {
+                    return Ok(false);
+                }
+                (
+                    self.revolution_slit(entity, &path, &surface, [south, north])?,
+                    None,
+                )
+            }
             _ => return Ok(false),
         };
         let Some(merged) = merged else {
@@ -391,6 +414,119 @@ impl Assembler<'_> {
         let back = reversed(&merged);
         merged.extend(back);
         Ok(Some(merged))
+    }
+
+    /// A slit along a meridian of a revolution closed at both ends of its generator (the pin's
+    /// `meridian_slit` on `Kind::Revolved`, its `on_meridian` read in closed form): every edge's
+    /// pcurve a line along `v` (the generator turned, [`pcurve_of`]) on one meridian `u`, its
+    /// middle within the allowance of that meridian's point there; the slit run on from its
+    /// lower end to the south pole and from its upper end to the north along that meridian
+    /// ([`seam_curve`]: the generator turned, exactly on a quarter line), out and back. `None`
+    /// when an edge is off the meridian or its pcurve is not one, or both ends are at one height.
+    fn revolution_slit(
+        &mut self,
+        entity: u64,
+        path: &[(EdgeId, Sense)],
+        surface: &Surface,
+        [south, north]: [Pole; 2],
+    ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
+        let (res, reach) = (self.doc.resolution(), self.allowance());
+        let mut u0: Option<f64> = None;
+        // The `v` the path leaves its start at and arrives at its end at.
+        let (mut va, mut vb) = (None, None);
+        for (i, &(e, sense)) in path.iter().enumerate() {
+            let Some(x) = self.edge_in(e) else {
+                return Ok(None);
+            };
+            let Ok(pc) = pcurve_of(&x.curve, surface, x.interval, res) else {
+                return Ok(None);
+            };
+            let (lo, hi) = (x.interval.min(), x.interval.max());
+            let (a, b, m) = (pc.point(lo), pc.point(hi), pc.point(0.5 * (lo + hi)));
+            if a.x != b.x || a.x != m.x {
+                return Ok(None);
+            }
+            let u = *u0.get_or_insert(a.x);
+            if (surface.point(with(m, 0, u)) - surface.point(m)).length() > reach {
+                return Ok(None);
+            }
+            let (from, to) = if sense == Sense::Forward {
+                (a.y, b.y)
+            } else {
+                (b.y, a.y)
+            };
+            if i == 0 {
+                va = Some(from);
+            }
+            vb = Some(to);
+        }
+        let (Some(u), Some(va), Some(vb)) = (u0, va, vb) else {
+            return Ok(None);
+        };
+        let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+            return Ok(None);
+        };
+        let (Some(a), Some(b)) = (
+            self.start_of(first),
+            self.start_of((last.0, last.1.reversed())),
+        ) else {
+            return Ok(None);
+        };
+        // How far up the meridian a vertex is: a pole's from its end, else its `v`.
+        let height = |me: &Self, x: VertexId, v: f64| {
+            if me.at(x, south.point) {
+                f64::NEG_INFINITY
+            } else if me.at(x, north.point) {
+                f64::INFINITY
+            } else {
+                v
+            }
+        };
+        let (ha, hb) = (height(self, a, va), height(self, b, vb));
+        if !(ha != hb) {
+            return Ok(None);
+        }
+        let (up, lower, upper, vl, vu) = if ha < hb {
+            (path.to_vec(), a, b, va, vb)
+        } else {
+            (reversed(path), b, a, vb, va)
+        };
+        let mut merged = Vec::with_capacity(2 * up.len() + 4);
+        if !self.at(lower, south.point) {
+            let from = Point2 { x: u, y: vl };
+            let Some(e) = self.meridian_edge(entity, lower, from, south, surface)? else {
+                return Ok(None);
+            };
+            merged.push((e, Sense::Reversed));
+        }
+        merged.extend(up);
+        if !self.at(upper, north.point) {
+            let from = Point2 { x: u, y: vu };
+            let Some(e) = self.meridian_edge(entity, upper, from, north, surface)? else {
+                return Ok(None);
+            };
+            merged.push((e, Sense::Forward));
+        }
+        let back = reversed(&merged);
+        merged.extend(back);
+        Ok(Some(merged))
+    }
+
+    /// The meridian of revolution `surface` from vertex `v` at `from` to `pole`, through a new
+    /// vertex at the pole ([`seam_curve`]).
+    fn meridian_edge(
+        &mut self,
+        entity: u64,
+        v: VertexId,
+        from: Point2,
+        pole: Pole,
+        surface: &Surface,
+    ) -> Result<Option<EdgeId>> {
+        let Some((curve, interval)) = seam_curve(surface, from, with(from, 1, pole.v)) else {
+            return Ok(None);
+        };
+        let w = self.draft.add_vertex(VertexRecord::new(pole.point))?;
+        Ok(Some(self.slit_edge(entity, curve, interval, [v, w])?))
     }
 
     /// The meridian arc from vertex `v` to `pole` of the sphere about `centre`, through a new

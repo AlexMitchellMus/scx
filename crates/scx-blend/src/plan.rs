@@ -2464,7 +2464,7 @@ fn bend_runs_on(
 /// pin's fillet tangency, 10 degrees (`continuing_edges`, the fork's `EndAtSmoothVertex`
 /// test: `leave_e . leave_o < -cos(tangency)`). Two edges leaving the same way meet in a
 /// cusp, which nothing continues; a closed edge or one with no tangent there leaves no way.
-fn continues_at(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId) -> bool {
+pub(crate) fn continues_at(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId) -> bool {
     let closed = |x: EdgeId| body.edge(x).is_none_or(|x| x.start().id() == x.end().id());
     if closed(e) || closed(o) {
         return false;

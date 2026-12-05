@@ -3346,6 +3346,38 @@ fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
     }
 }
 
+/// Where the spline leaves the arc at the vertex more nearly along it (bulge 49.55 to 49.9,
+/// short of the smooth vertex at about 49.92) its side from the rail halves over the trace's
+/// first run past the vertex, and the crossing the secant owes lies further past where the
+/// run stopped than the run went: the trace runs on, within the reach the pin extends the
+/// round over, to the crest, and the round is capped past each vertex as at 49.5. The pin
+/// builds each (3 faces added), taking off the arc's round and its run-on to the nearest
+/// approach ([`run_on_past_vertex`]); scx refused them as a run-out with no crossing.
+/// Measured on the pin: 0.770698814362, 0.779279412964 and 0.786933856783 taken off.
+#[test]
+fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along_the_arc() {
+    let r = 0.5;
+    let theta_mid = 15.0_f64.to_radians();
+    let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
+    for bulge in [49.55, 49.75, 49.9] {
+        let b = lobed_disc(10.0, bulge).ok().unwrap();
+        let e = edge_at(&b, at).ok().unwrap();
+        let (run_on, crosses) = run_on_past_vertex(bulge, r);
+        assert!(!crosses, "bulge {bulge}");
+        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+            .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
+        assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
+        let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
+        let want = capped_round(r) + 2.0 * run_on;
+        // the pin is within 1e-9 of the integral; scx within 1.3e-6, as at 49.5 and 49.525,
+        // which built before
+        assert!(
+            (removed - want).abs() <= 2e-6,
+            "bulge {bulge}: removed {removed} against {want}"
+        );
+    }
+}
+
 /// The pin's `window_plate`: a 240 x 10 x 160 plate with a window through it, its outline two
 /// clamped uniform cubic B-splines in (x, z) whose joins at `x = 0` turn by `atan(d / 25)`
 /// (tangent at `d = 0`). The window's spans as cubic Beziers. With `one`, each half is one
