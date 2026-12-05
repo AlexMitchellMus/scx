@@ -14,6 +14,7 @@ mod draft_roof;
 mod edge_edit;
 mod extend;
 mod fans;
+mod junction;
 mod mate;
 mod move_faces;
 mod net_edit;

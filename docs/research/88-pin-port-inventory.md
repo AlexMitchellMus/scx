@@ -34815,3 +34815,54 @@ scx's crest volumes are within 1.3e-6 of the integral (as at 49.5 and 49.525, wh
 
 On the stair the 3x2 seams turned by 15, 11 and 35 degrees on the bare patch; the 32-span copy is taken and they read under 0.1 degrees at 65 stations (`pin_move_pm1_8c::the_stair_3x2_corner_is_the_pin_s_three_sided_patch`). The L notch's 3x2 share moves from 1.349417e-2 to 1.348049e-2 of r · section (`corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch`); the pin's own is 8.016e-3 to 8.021e-3 (r 0.5 to 2), its patch interpolating non-rational sides. Cost: the 1207 bar-and-boss fillet's corner takes 16 spans and costs 8.8 times its work (0.99 to 8.65 G instructions), almost all in `scx_mass`'s per-span power forms (follow-up PF1161); box_diff_cyl curve-sih r1.0 takes 8 spans, 2.0 times; corpora 1.004 fillets, 1.070 blend_replay, 1.000 booleans, no status flips. The 1207 corner meshes to 1312 triangles (380 bare) at unchanged chord error; the mesh budget in `t_fillets::deviation` is raised to 1650 (test gap BCE18b). The pin's single-knot refinement was tried and is worse here (2710 triangles, stair seams 0.16 to 0.29 degrees). Ledger: `make_coons_patch_tangent_to_sides`, `project_coons_side_rows` ported; `refine_to_spans`, `refinement_new_knots`, `coons_takes`, `SideAngle::{no_worse_than, sup}`, `coons_side_angle`, `coons_common_stations`, `coons_side_normal` replaced. The pin's enclosure pieces (`station_enclosure`, `SideAngle::{verdicts, lowers_sup}`, `coons_side_frames*`, `coons_side_normal_nearest`) stay unbuilt: the certification owed is `MixedCorner`'s.
 
+## surf3 port slice 3 as built (12-05): a certified normal enclosure for procedural revolutions
+
+**Row.** Queued by the coordinator (12-05, ahead of PF52/PF73): `Surface::normal_over` gave `None` for every procedural surface but an exact net, so scx_check's radial-order check left three `RadialOrder` findings undecided on each STEP revolution (the hyperboloid of a skew line, the spline-revolved solid).
+
+**Built.** `scx_surface::enclose::procedural_normal` (the `Procedural` arm of `Surface::normal_over`): an exact net reads the net as before; a revolution reads its definition, certified by outward interval arithmetic, cut at the turn's arcs as a torus is:
+- a line or conic generator: its closed form (`ClosedForm::eval`) in the enclosure's `Grad` ring through `normal_parts`, as the analytic kinds;
+- a NURBS generator: over each `v` part, the curve's interval jet (`NurbsCurve::jet_over::<Ivl, 1>`, the hull of both sides across a knot) gives `G` and `G'`, lifted to `Grad` with `G_u = 0`, `G_v = G'`, and turned by the new `pub(crate) Revolution::turned` (the turn's interval `cos`/`sin` from `TURN`): the product rule gives `S_u = theta'(u) Z x (S - O)` and `S_v = Rot(u) G'(v)`.
+`ClosedForm::eval`'s revolution arm now calls `turned` too (one turn formula). Other procedural kinds stay `None`.
+
+No pin counterpart: the pin's radial-order check samples normals; this is scx's certified check reaching one more surface kind (no ledger key).
+
+**Tests.** `enclose::tests::procedural_revolution_normal_boxes_hold_the_normal`: a skew line (hyperboloid), a circle off the axis (part of a torus, quarter-arc range), a non-planar cubic, each over part of a turn, a whole turn, a box past the seam and a point box: the box holds every sampled normal, along the surface's own normal, same way. scx-step `analytic::a_spline_revolved_builds_its_solid_of_revolution` and `a_skew_line_revolved_builds_its_hyperboloid_solid` and `a_parabola_revolved_builds_its_paraboloid_band`: the 3 undecided `RadialOrder` findings each are now decided (none undecided). No test removed.
+
+**Cost.** `coord/case-cost.sh` slice 2 against this slice (fillets, booleans, blend_replay): the total ratio is 1.000 and no case is over the bar. Before, the radial check gave up on a procedural revolution's edges. Now it pays for one interval normal per box, on those edges only.
+## PF783 as built (12-05)
+
+**Was.** PF744 found that `volume` of a solid with a joined top read differently when the solid was turned. The test is a boss stepped by half a zone whose two tops the union joined into one. Its corners stand off the joined top by up to the step, and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. The same solid (volume 4016) read anywhere from -2.2e-5 to 2.5e-5 off, depending on the turn.
+
+**Now.** On main the turned solid reads as the unturned one. All 12 bodies were checked: steps of a quarter, a half and three quarters of a zone, each with either boss order and either operand order, turned about a skew axis and unturned. The turned reading is within 5e-13 of the unturned one, and each reading is the solid with the tops joined at the height the union kept. No code change: the row is already done on main.
+
+**Tests.** `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall` now also holds each turned solid's volume to the unturned one's within 1e-9. It covers all 11 steps, from half a zone to 10 zones. The doc comment that said the volume depends on the turn is corrected. No test removed.
+
+**Already done on the way (no code, probe only):**
+- PF630: with the display spec at main 4c3f0181e, none of PF515's near-pole `face_kind` faces in the 12-03 fillet bodies is refused. No procedural face has a side collapsed within the zone. The one procedural `face_kind` face left is PF631's (too many cells), not a pole.
+- PF632: `report-drafted-peg-front-round-r2#3` meshes whole with the display spec (32,624 triangles).
+- Neither has a test, because the bodies are 0.5 to 3 MB. Both are listed as test gaps.
+
+sampled: none. solidcore bugs: none.
+
+## surf3 port slice 4 as built (12-05): remove_round_junction / remove_crossing_pair (trim option c)
+
+The pin's `trim::remove_round_junction`, `remove_feature_with_crossing_patches` and `remove_extended_feature`
+(the FeatureExecutive extend-surface route) are now `scx_local::remove_round_junction` and
+`scx_local::remove_crossing_pair`, two entry points over one `remove_extended`. They check the pin's preconditions
+as typed refusals and then make one `delete_faces` call:
+
+- The faces must form one connected group by shared edges. Otherwise `DeleteRefusal::Disconnected { face }` names
+  the least face not reached from the least face. The pin returns `None` here.
+- The group's boundary (edges with a use off the group, joined by shared vertices) must be one loop for a junction
+  and two for a crossing pair. Otherwise `DeleteRefusal::LoopCount { want, got }`. The pin returns `None`.
+- No faces, a face not in the body and a repeated face keep their existing refusals (`NoFaces`, `NoFace`,
+  `RepeatedFace`).
+
+The pin closes the hole with extended neighbour surfaces plus patch rims, and then checks its crossing-patch trims.
+scx has no patch rims. `delete_faces` grows the neighbours in place, and its ring closure takes two rims with
+crossing extended supports at once (PF1112). The face-count tests prove that no rim face is added:
+
+- the junction on a rounded box goes from 10 faces to 9, with volume 2680 + 30 pi;
+- the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
+
+The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).

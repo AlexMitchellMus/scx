@@ -892,6 +892,14 @@ impl Revolution {
         let r = self.radial(g - self.origin.map(T::lift));
         g + r * (c - T::lift(1.0)) + z.cross(r) * s
     }
+
+    /// The generator's point `g` turned to the surface's `u`, on the quarter arc of the turn
+    /// that holds `near_u`: `S(u, v)` for `g = G(v)` in any [`Ring`] (an enclosure carrying
+    /// partials turns them with it).
+    pub(crate) fn turned<T: Ring>(&self, u: T, near_u: f64, g: Point3<T>) -> Point3<T> {
+        let (c, s) = TURN.cos_sin(u, TURN.piece(near_u, Approach::Above));
+        self.at(c, s, g)
+    }
 }
 
 impl Extrusion {
@@ -1425,10 +1433,7 @@ pub(crate) enum ClosedForm<'a> {
 impl ClosedForm<'_> {
     pub(crate) fn eval<T: Ring>(&self, u: T, v: T, near: Point2) -> Point3<T> {
         match *self {
-            Self::Revolution(r, shape) => {
-                let (c, s) = TURN.cos_sin(u, TURN.piece(near.x, Approach::Above));
-                r.at(c, s, shape.point(v, near.y))
-            }
+            Self::Revolution(r, shape) => r.turned(u, near.x, shape.point(v, near.y)),
             Self::Extrusion(e, shape) => e.at(v, shape.point(u, near.x)),
         }
     }

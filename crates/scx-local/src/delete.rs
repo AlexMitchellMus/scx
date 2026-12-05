@@ -203,6 +203,23 @@ pub enum DeleteRefusal {
         /// The edge.
         edge: EdgeId,
     },
+    /// The faces are not one connected group: a removal that takes a feature as one group
+    /// ([`crate::remove_round_junction`], [`crate::remove_crossing_pair`]) does not take some
+    /// of it and leave the rest (the pin's `remove_extended_feature`, which refuses a feature
+    /// its `add_feature` grew from the first face short of the selection).
+    Disconnected {
+        /// The least face not joined to the least face of the selection.
+        face: FaceId,
+    },
+    /// The faces' boundary has other than the loops the removal is for: one for a round
+    /// junction, two for a crossing pair (the pin's `remove_extended_feature`
+    /// `boundary_count`).
+    LoopCount {
+        /// The loops the removal is for.
+        want: usize,
+        /// The loops the faces' boundary has.
+        got: usize,
+    },
 }
 
 /// What a deletion does not heal yet.

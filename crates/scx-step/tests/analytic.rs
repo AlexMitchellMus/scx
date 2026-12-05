@@ -2052,13 +2052,10 @@ fn a_spline_extruded_builds_its_prism() {
 fn a_spline_revolved_builds_its_solid_of_revolution() {
     let s = try_built(&revolved(false)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    // As the hyperboloid: the radial-order check reads no procedural normal yet.
-    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    // The radial-order check reads the revolution's normal from its definition (the
+    // generator's interval jet turned about the axis), so every edge is decided.
     assert!(
-        s.findings
-            .undecided
-            .iter()
-            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        s.findings.undecided.is_empty(),
         "{:?}",
         s.findings.undecided
     );
@@ -2078,16 +2075,12 @@ fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
     // The side is a hyperboloid of one sheet, r(z)^2 = 16 + 9 (z / 5)^2: the volume is
     // pi (16 * 5 + 9 * 5 / 3) = 95 pi. Its shell's sign is read through the side's net, the
     // enclosure padded by the net's bound (scx_mass::volume_sign).
-    // The radial-order check cannot yet enclose a procedural revolution's normal
-    // (Surface::normal_over reads only an exact net), so its three edges stay undecided.
+    // The radial-order check encloses the revolution's normal from the line's closed form
+    // (Surface::normal_over), so its three edges are decided.
     let s = try_built(&revolved(true)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
     assert!(
-        s.findings
-            .undecided
-            .iter()
-            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        s.findings.undecided.is_empty(),
         "{:?}",
         s.findings.undecided
     );
@@ -2135,14 +2128,10 @@ fn a_parabola_revolved_builds_its_paraboloid_band() {
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('band',#{shell})"));
     let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    // As for the spline revolved: the radial-order check cannot yet enclose a procedural
-    // revolution's normal, so its three edges stay undecided.
-    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    // As for the spline revolved: the radial-order check reads the revolution's normal from
+    // its definition (the parabola's closed form turned about the axis), so every edge is decided.
     assert!(
-        s.findings
-            .undecided
-            .iter()
-            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        s.findings.undecided.is_empty(),
         "{:?}",
         s.findings.undecided
     );
