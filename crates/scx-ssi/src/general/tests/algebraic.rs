@@ -1,0 +1,238 @@
+// Written for solidcorex. Apache-2.0.
+//! The implicit forms fitted to patches (row PT600; the pin's `patches::algebraic`).
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
+
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cylinder, Sphere, Surface, Torus};
+
+use super::super::algebraic::{Fitted, monomials, null_vector};
+use super::super::field::periods;
+use super::super::{OnSurface, intersect, intersect_sampled};
+
+fn frame() -> Frame {
+    Frame::new(
+        Point3::new(0.3, -0.2, 0.7),
+        Vec3::new(0.0, 0.6, 0.8),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The pin's test: the null vector of monomials at points of a sphere is the sphere.
+#[test]
+fn a_null_vector_of_points_on_a_sphere_is_the_sphere() {
+    let ms = monomials(2);
+    let points: Vec<[f64; 3]> = (0..40)
+        .map(|k| {
+            let (a, b) = (f64::from(k) * 0.37, f64::from(k) * 0.91);
+            [
+                0.8 * fmath::cos(a) * fmath::sin(b),
+                0.8 * fmath::sin(a) * fmath::sin(b),
+                0.8 * fmath::cos(b),
+            ]
+        })
+        .collect();
+    let columns: Vec<Vec<f64>> = ms
+        .iter()
+        .map(|m| {
+            points
+                .iter()
+                .map(|x| {
+                    fmath::powi(x[0], m[0] as i32)
+                        * fmath::powi(x[1], m[1] as i32)
+                        * fmath::powi(x[2], m[2] as i32)
+                })
+                .collect()
+        })
+        .collect();
+    let (v, ratio) = null_vector(&columns).expect("a sphere");
+    assert!(ratio < 1e-14, "{ratio}");
+    let at = |e: [usize; 3]| v[ms.iter().position(|m| *m == e).unwrap()];
+    let unit = at([0, 0, 0]) / -0.64;
+    for e in [[2, 0, 0], [0, 2, 0], [0, 0, 2]] {
+        assert!((at(e) - unit).abs() < 1e-12, "{e:?}");
+    }
+    for e in [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 1, 0],
+        [1, 0, 1],
+        [0, 1, 1],
+    ] {
+        assert!(at(e).abs() < 1e-12, "{e:?}");
+    }
+}
+
+/// The form fitted to a surface over `e` has `degree`, and is zero to its rounding at points
+/// of the surface and not at points off it.
+fn fits(s: &Surface, e: &Extent2d, degree: usize) -> Fitted {
+    let form = Fitted::of(s, e).unwrap();
+    assert_eq!(form.degree, degree, "{s:?}");
+    assert!(form.residual <= 1e-11, "{}", form.residual);
+    for i in 0..=6 {
+        for j in 0..=6 {
+            let uv = Point2::new(
+                e.x_min() + (e.x_max() - e.x_min()) * f64::from(i) / 6.0,
+                e.y_min() + (e.y_max() - e.y_min()) * f64::from(j) / 6.0,
+            );
+            let p = s.point(uv);
+            let (f, _, size) = form.value([p.x, p.y, p.z]);
+            assert!(f.abs() <= 1e-10 * size.max(1.0), "{uv:?}: {f} of {size}");
+            let n = s.normal(uv, [scx_nurbs::Approach::Above; 2]).unwrap();
+            let q = p + *n * 0.05;
+            let (g, _, size) = form.value([q.x, q.y, q.z]);
+            assert!(g.abs() > 1e-6 * size, "{uv:?} off: {g} of {size}");
+        }
+    }
+    form
+}
+
+#[test]
+fn a_cylinder_sphere_and_torus_have_forms_of_their_degrees() {
+    let f = frame();
+    let cyl = Surface::Cylinder(Cylinder::new(f, mm(1.5), Sense::Forward).unwrap());
+    let e = Extent2d::from_bounds(0.0, -1.0, 3.0, 2.0).unwrap();
+    fits(&cyl, &e, 2);
+    let sph = Surface::Sphere(Sphere::new(f, mm(0.8), Sense::Forward).unwrap());
+    fits(&sph, &Extent2d::from_bounds(0.1, 0.2, 0.9, 0.8).unwrap(), 2);
+    let tor = Surface::Torus(Torus::new(f, mm(3.0), mm(1.25), Sense::Forward).unwrap());
+    fits(
+        &tor,
+        &Extent2d::from_bounds(0.05, 0.1, 0.7, 0.9).unwrap(),
+        4,
+    );
+}
+
+/// A plane's form is of degree 1.
+#[test]
+fn a_plane_has_a_form_of_degree_one() {
+    let p = Surface::Plane(scx_surface::Plane::new(frame()));
+    fits(&p, &Extent2d::from_bounds(-1.0, -2.0, 3.0, 1.0).unwrap(), 1);
+}
+
+/// The NURBS image of the whole turn of a cylinder of radius `r` about `f`'s z axis, from
+/// `z = -h` to `h`, with its extent (the knots').
+fn nurbs_tube(f: Frame, r: f64, h: f64) -> (Surface, Extent2d) {
+    let c = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+    let turn = c.domain().u.period().unwrap();
+    let n = c
+        .to_nurbs(&Extent2d::from_bounds(0.0, -h, turn, h).unwrap())
+        .unwrap();
+    let (u0, u1) = n.knot_vector(scx_nurbs_surface::ParamAxis::U).ends();
+    let (v0, v1) = n.knot_vector(scx_nurbs_surface::ParamAxis::V).ends();
+    (
+        Surface::Nurbs(std::sync::Arc::new(n)),
+        Extent2d::from_bounds(u0, v0, u1, v1).unwrap(),
+    )
+}
+
+/// A NURBS tube closes across `u` over its whole turn: the field path reads its extent's
+/// width there as a period, as it reads an analytic cylinder's; it does not close across
+/// `v`, and a part of the turn does not close.
+#[test]
+fn a_whole_nurbs_tube_has_its_extent_as_a_period() {
+    let (t, e) = nurbs_tube(frame(), 1.5, 2.0);
+    let [pu, pv] = periods(&t, &e, 1e-9);
+    assert_eq!(pu, Some(e.x_max() - e.x_min()));
+    assert_eq!(pv, None);
+    let half = Extent2d::from_bounds(
+        e.x_min(),
+        e.y_min(),
+        0.5 * (e.x_min() + e.x_max()),
+        e.y_max(),
+    )
+    .unwrap();
+    assert_eq!(periods(&t, &half, 1e-9), [None, None]);
+}
+
+/// Two crossing NURBS tubes (the bicylinder of radii 2 and 1.5): `intersect` refuses them,
+/// and `intersect_sampled` traces them against the quadric fitted to one, cut at its seam,
+/// owing `FittedForm`. Every branch's samples lie on both tubes within its bound, and the
+/// image of each pcurve within its side's bound (on the field side too: its uv is read
+/// across the seam, not jumping a turn).
+#[test]
+fn crossing_nurbs_tubes_are_traced_against_a_fitted_quadric() {
+    let pipe = nurbs_tube(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        2.0,
+        6.0,
+    );
+    let branch = nurbs_tube(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+        1.5,
+        6.0,
+    );
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let acc = [scx_num::units::Accuracy::ZERO; 2];
+    let stop = scx_num::budget::Stop::new();
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let (a, b) = (&pipe, &branch);
+    assert!(
+        intersect(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc,
+            res,
+            res.approx(),
+            &mut budget,
+            &stop
+        )
+        .is_err()
+    );
+    let (t, owed) = intersect_sampled(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        acc,
+        res,
+        res.approx(),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(owed, Some(scx_num::cert::Owed::FittedForm));
+    assert!(!t.branches.is_empty(), "{t:?}");
+    for br in &t.branches {
+        let bound = br.certificate.curve.to_surfaces().mm();
+        assert!(bound <= res.approx().mm(), "{bound}");
+        let (lo, hi) = br.curve.knot_vector().ends();
+        for i in 0..=64 {
+            let s = lo + (hi - lo) * f64::from(i) / 64.0;
+            let [x, y, z] = br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            assert!((fmath::hypot(x, y) - 2.0).abs() <= bound + 1e-12, "{s}");
+            assert!((fmath::hypot(y, z) - 1.5).abs() <= bound + 1e-12, "{s}");
+            for (k, side) in [a, b].iter().enumerate() {
+                let OnSurface::Within(reach) = br.certificate.on_surface[k] else {
+                    panic!("{br:?}");
+                };
+                let img = side.0.point(br.pcurves[k].point(s));
+                let d = fmath::hypot(fmath::hypot(img.x - x, img.y - y), img.z - z);
+                assert!(d <= reach.mm() + 1e-12, "{k} {s} {d} {reach:?}");
+            }
+        }
+    }
+}

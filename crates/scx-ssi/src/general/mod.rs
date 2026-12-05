@@ -40,6 +40,7 @@
 //!   `fmath` functions. Each pair's answer depends only on the pair, so the output is
 //!   bit-identical across runs and platforms.
 
+mod algebraic;
 pub mod axial;
 mod coincide;
 mod field;
@@ -191,19 +192,27 @@ fn moved(
         Ok(t) => Ok((t, None)),
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
         Err(e) if sampled => {
-            // The pin's order: the curves along the sides with the marcher's, then its
-            // tangent curve pass where the march refused at a valley, a stall or an
-            // undecided pair.
-            if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
-                return Ok((t, Some(owed)));
-            }
-            if matches!(
+            // The pin's order: two NURBS patches traced against an implicit form fitted to
+            // one of them (`intersect_bodies` with its forms), then the curves along the
+            // sides with the marcher's, then its tangent curve pass where the march refused
+            // at a valley, a stall or an undecided pair.
+            let tangent = matches!(
                 e,
                 SsiError::Untraced { .. }
                     | SsiError::Singular { .. }
                     | SsiError::Unresolved { .. }
                     | SsiError::Stalled { .. }
-            ) && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+            );
+            if let Some(t) =
+                algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?
+            {
+                return Ok((t, Some(Owed::FittedForm)));
+            }
+            if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
+                return Ok((t, Some(owed)));
+            }
+            if tangent
+                && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
             {
                 return Ok((t, Some(owed)));
             }

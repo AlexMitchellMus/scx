@@ -1490,7 +1490,9 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
             let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
                 continue;
             };
-            if !matches!(curve, Curve::Nurbs(_)) {
+            // Each spline circle is read as its circle (the pin's `circle_edge`, PF1123).
+            assert!(!matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+            if !matches!(curve, Curve::Circle(_)) {
                 continue;
             }
             uses += 1;
@@ -1677,6 +1679,151 @@ fn a_torus_swept_by_revolving_its_meridian_builds_as_the_torus() {
     let s = built(&w.file(&[solid]));
     assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
     near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
+}
+
+/// The circle about `o` of radius `r` in the plane of the unit vectors `x` and `y`, written
+/// as the rational quadratic B-spline of nine points from `o + r x` towards `o + r y`.
+fn rational_circle(w: &mut W, o: [f64; 3], x: [f64; 3], y: [f64; 3], r: f64) -> u64 {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let pts: Vec<String> = corners
+        .iter()
+        .map(|&(a, b)| {
+            let p = [0, 1, 2].map(|i| o[i] + r * (a * x[i] + b * y[i]));
+            format!("#{}", w.pt(p))
+        })
+        .collect();
+    let ws: Vec<String> = (0..9)
+        .map(|i| real(if i % 2 == 0 { 1.0 } else { s }))
+        .collect();
+    w.add(format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.CIRCULAR_ARC.,.T.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,0.25,0.5,0.75,1.),.UNSPECIFIED.)\
+         CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+         REPRESENTATION_ITEM(''))",
+        pts.join(","),
+        ws.join(",")
+    ))
+}
+
+/// PF1123 (the pin's `swept::spline_circle`): the cylinder of `swept_cylinder`, its side the
+/// extrusion of its bottom circle written as a rational B-spline. The spline is exactly that
+/// circle, so the side is the cylinder, recognized within the proof's bound.
+#[test]
+fn a_spline_circle_extruded_builds_as_the_cylinder() {
+    let mut w = W::default();
+    let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+    let k = rational_circle(
+        &mut w,
+        [1.0, 2.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        5.0,
+    );
+    let d = w.dir([0.0, 0.0, 1.0]);
+    let v = w.add(format!("VECTOR('',#{d},10.)"));
+    c.surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"));
+    let side_face = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::Recognized { deviation, .. } if *deviation <= 1e-9 * 10.0)),
+        "{:?}",
+        s.notes
+    );
+    near(vol(&s), PI * 25.0 * 10.0);
+}
+
+/// PF1123: the torus of `a_torus_swept_by_revolving_its_meridian_builds_as_the_torus` with its
+/// meridian written as a rational B-spline: the same solid.
+#[test]
+fn a_spline_circle_revolved_builds_as_the_torus() {
+    let mut w = W::default();
+    let v = w.vertex([12.0, 0.0, 0.0]);
+    let equator = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 12.0);
+    let meridian = w.circle([10.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], 2.0);
+    let eu = w.add(format!("EDGE_CURVE('',#{v},#{v},#{equator},.T.)"));
+    let ev = w.add(format!("EDGE_CURVE('',#{v},#{v},#{meridian},.T.)"));
+    let ring = [
+        w.oe(eu, true),
+        w.oe(ev, true),
+        w.oe(eu, false),
+        w.oe(ev, false),
+    ];
+    let bound = w.bound(&ring, true, true);
+    let profile = rational_circle(
+        &mut w,
+        [10.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        2.0,
+    );
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let torus = w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
+    let face = w.face(&[bound], torus, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
+    near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
+}
+
+/// PF1123 (the pin's `circle_edge`): a disc bounded by the two halves of one rational
+/// B-spline circle, one edge run with the spline and one against it: each half reads as an
+/// arc of its circle, and the disc's area is the circle's.
+#[test]
+fn a_spline_circle_edge_reads_as_its_circle() {
+    let mut w = W::default();
+    let k = rational_circle(&mut w, [0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 5.0);
+    let (a, b) = (w.vertex([5.0, 0.0, 0.0]), w.vertex([-5.0, 0.0, 0.0]));
+    // The two halves of the spline, each run its own way.
+    let upper = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+    let lower = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.F.)"));
+    let ring = [w.oe(upper, true), w.oe(lower, false)];
+    let bound = w.bound(&ring, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let s = built(&w.file(&[model]));
+    let circles = s
+        .body
+        .edges()
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(circles, 2);
+    assert!((sheet_area(&s) - PI * 25.0).abs() <= 1e-9 * PI * 25.0);
 }
 
 /// A circle extruded askew sweeps an elliptic cylinder: no quadric the build takes, so the

@@ -48,7 +48,7 @@ pub(super) struct Tangent {
 }
 
 /// A surface class the move is bounded on (module docs).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Class {
     Plane(Tangent),
     /// The quadric and its implicit form, whose zero set lies within

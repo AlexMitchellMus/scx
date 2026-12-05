@@ -628,6 +628,7 @@ impl Stack {
                     a: vec![i],
                     b: Vec::new(),
                 },
+                srcs: Vec::new(),
             });
         }
         let mut outer: Vec<(Vec<Vec<Directed>>, Vec<Segment>)> = Vec::new();

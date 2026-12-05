@@ -35,6 +35,7 @@ use scx_surface::{
     SurfaceError, Torus,
 };
 
+use super::circle::{SplineCircle, spline_circle};
 use super::{NotMade, Recognize, curve, curve_err, default_ref, point, surface_err, vec};
 use crate::import::{GeomCause, Waits};
 
@@ -254,6 +255,26 @@ fn procedural(def: impl Into<scx_surface::Definition>) -> Made {
     Ok((Surface::Procedural(Arc::new(p)), None))
 }
 
+/// The circle a rational spline generator is ([`spline_circle`], charged to `rec`'s budget),
+/// as a generator whose middle is the spline's middle point's angle, and the certified bound
+/// of the spline from that circle, mm. `None` for any other generator.
+fn circle_generator(g: &Generator, rec: &mut Recognize<'_>) -> Option<(Generator, f64)> {
+    let Curve::Nurbs(n) = &g.curve else {
+        return None;
+    };
+    let SplineCircle { circle, bound, .. } = spline_circle(n, rec.budget, rec.stop)?;
+    let k = Curve::Circle(circle);
+    let mid = g.mid.and_then(|t| parameter_of(&k, g.curve.point(t)));
+    Some((Generator { curve: k, mid }, bound))
+}
+
+/// `made` with `bound` (mm) added to its deviation: a surface swept by the circle a spline is
+/// within `bound` of, so the file's surface is within the sum.
+fn with_bound((s, d): (Surface, Option<Length>), bound: f64) -> (Surface, Option<Length>) {
+    let d = d.map_or(bound, |d| d.mm() + bound);
+    (s, Some(Length::from_mm(d)))
+}
+
 /// A `SURFACE_OF_REVOLUTION`: the quadric its generator sweeps where it is one, else the
 /// procedural [`Revolution`], built only where `procedural` gives the box the surface is used
 /// in (a line generator's range is the piece the box needs); with `None` such a surface
@@ -276,9 +297,27 @@ pub(crate) fn revolution(
         Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Revolution)),
         other => other?,
     };
+    // A rational spline that is exactly a circle sweeps what that circle sweeps, where that is
+    // a quadric (the pin's `canonical`, PF1123); otherwise the spline is swept as written.
+    if let Some((k, bound)) = circle_generator(&g, rec)
+        && let Ok(made) = revolve(&k, c, v, rec, None)
+    {
+        return Ok(with_bound(made, bound));
+    }
+    revolve(&g, c, v, rec, procedural_in)
+}
+
+/// [`revolution`] of the generator `g` about the axis through `c` along unit `v`.
+fn revolve(
+    g: &Generator,
+    c: Point3,
+    v: Vec3,
+    rec: &mut Recognize<'_>,
+    procedural_in: Option<&Extent3d>,
+) -> Made {
     let radial = |w: Vec3| w - v * w.dot(v);
     let foot = |p: Point3| c + v * (p - c).dot(v);
-    let (at, iso) = sample(&g, |p, d| {
+    let (at, iso) = sample(g, |p, d| {
         let s_u = v.cross(p - c);
         (s_u.cross(d), s_u.length() * d.length())
     })
@@ -417,6 +456,24 @@ pub(crate) fn extrusion(
         Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Extrusion)),
         other => other?,
     };
+    // As in [`revolution`]: a spline that is exactly a circle extrudes as that circle where
+    // that is a cylinder (the pin's `canonical`, PF1123).
+    if let Some((k, bound)) = circle_generator(&g, rec)
+        && let Ok(made) = extrude(&k, a, ah, rec, None)
+    {
+        return Ok(with_bound(made, bound));
+    }
+    extrude(&g, a, ah, rec, procedural_in)
+}
+
+/// [`extrusion`] of the generator `g` along `a` (unit `ah`).
+fn extrude(
+    g: &Generator,
+    a: Vec3,
+    ah: Vec3,
+    rec: &mut Recognize<'_>,
+    procedural_in: Option<&Extent3d>,
+) -> Made {
     let acc = rec.accuracy.length().mm();
     let mm = Length::from_mm;
     match &g.curve {
@@ -448,7 +505,7 @@ pub(crate) fn extrusion(
             let s2 = (0.5 * (p + q - gap)).max(0.0).sqrt();
             let dev = gap / (2.0 * (s1 + s2));
             if dev <= acc {
-                let (at, iso) = sample(&g, |_, t| (t.cross(a), t.length() * a.length()))
+                let (at, iso) = sample(g, |_, t| (t.cross(a), t.length() * a.length()))
                     .ok_or_else(|| refused(ProceduralError::Flat))?;
                 let frame = Frame::new(f.origin(), ah, pa).ok_or_else(placement)?;
                 let r = 0.5 * (s1 + s2);
