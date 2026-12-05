@@ -37965,3 +37965,17 @@ In each of the first three, a boundary vertex lies on the ruling: a rim circle e
 - `a_front_blend_ends_at_its_tangent_end` and `a_concave_chamfer_ends_at_its_tangent_ends` replace the two `..._is_refused_today` tests on purpose: those held the refusals this slice clears.
 
 sampled: none. retries: none. solidcore bugs: none.
+
+## offset-exec3 (second run) port slice 2 as built (12-05): two planes and a curved face at a junction
+
+The pin's `edgeuse_across_collapsed_face` (`offset_executive/p1.rs`, `offset_geometry_creation.rs`) mates the neighbours of a collapsed face and trims each extended edge where it crosses the face across. `scx_local::delete::rebuild` closed a deleted piece only where every whole loop was a plane's and every junction was three planes or a spoke's end. It now also closes:
+
+- a whole loop of an analytic face (a D-shaped disc's side, its rims and edges all rounded), when that loop alone bounds a region on its surface; a whole loop of two runs closes when one of its edges is curved (the flat's line and the side's arc);
+- a junction of two planes and an analytic face, at the crossing of the planes' line with the face's surface that lies nearest the old junction (`Work::hit`). A line can cross the face twice (the disc's top, side and flat meet at both ends of the flat), so junctions and edges are named by their three faces and by which crossing they are, not by the faces alone.
+
+Test: `offset_drop::a_d_shaped_disc_rounded_all_round_drops_its_rounds`. A disc r10 h10 cut at x = 5, every edge rounded r1, shelled by -2: closed gives 1617.193852351, open at the bottom gives 1322.431944463. Both equal the closed form (body less h times the D's area, r8 cut at 3) and the pin's figures. Main refused both (GapDoesNotClose OuterBoundary).
+
+Still not built: junctions with fewer than two planes, NURBS neighbours, and a whole loop that is a hole. The same disc with only its top and vertical edges rounded is refused by the blend (Unsupported Blend Chain) before the offset runs, so it is not this row's.
+
+retries: none. slow-downs: none (new shapes only; the plane-only paths do the same work, keyed by junction). sampled: none. solidcore bugs: none.
+
