@@ -27213,6 +27213,30 @@ No test removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-solver port slice 9 as built
+
+**Scope.** Follow-up to slice 8 (PF541): the reason for the straight-edge guard, and a corpus row that slice 8 moved without recording it.
+
+**The straight-edge guard is scx's own, not the pin's.** The pin's `calc_rail_int_end_surface` takes the rail's crossing with the end face's surface nearest the vertex, whatever the side edge. scx keeps a crossing past the vertex only for a curved side edge. A straight side edge written as a NURBS keeps its old route:
+- Its two faces continued meet along its line.
+- Where they are planes written as splines, the run-out is refused here and then blended exactly as planes (row PF835's flats, after the `RunOut`).
+- TB16's continuation past the vertex is a marched, sampled edge (`Owed::RibTrace`), so it is kept for a curved edge, which has no exact route.
+
+The 1080 sloped-basin rows show the cost of not having the guard. Their rail runs along the 1 mm rim at y = 0.5 and crosses the basin wall's plane continued exactly at the vertex's own station, 0.5 past the vertex along the wall's top edge. Taking that crossing sends the end down the marched route, where it refuses `blend_past_face`. With the guard, `1080-chamfer-sloped-basin-1-mm-rim-half-its-width#3` builds truth through PF835's flats, as before (probed).
+
+**A row slice 8 moved.** Slice 8's report said no corpus row moved. In fact `report-peg-front-chamfer-d1-then-concave-chamfer-d2#3` went from `unsupported geom_run_out` to `built sampled owed=RibTrace`, at the pin's volume, 9432.066057 on both. The suite passes on an improvement, so it did not show. This row is the one behind BL35j and 88's PT10 run-out list, where the root's point lay 4.27 off a curved edge. Its rail now ends at the crossing past the curved side edge's vertex, and Insert continues that edge. `fillets_count.txt` now records it.
+
+**Ledger.** `calc_rail_int_end_surface` moves from partial to ported. Each of its arms now has its scx counterpart:
+- The End-cap plane at a smooth vertex is `corner::smooth_cap` (BL10, the pin's `end_cap`).
+- The end face as it is is `runout::crossing`.
+- The end face continued past a curved side edge's vertex is `runout::past_vertex`, the crossing nearest the vertex.
+- A rail that misses the surface is `geom::end_fit`'s `PassesOverEndFace`, which names the size that fits (the pin's `RailMissesEndSurface`).
+
+The straight-edge guard above is the one place scx departs from it, and the departure is to an exact route.
+
+**Sampled.** The peg row is sampled under the existing `Owed::RibTrace`, the same continuation as TB16's 16654 row. No new tag.
+
+**Solidcore bugs.** None.
 ## local-make port slice 22 as built (2026-12-05): an edge turned over its own face
 
 The pin's `precise_area_holds_its_accuracy` turns box 5's bottom-face edges a quarter turn about z through the origin. The edge along x from the origin sweeps the quarter disc of radius 5 in z = 0, which lies over the bottom face along its whole area. The pin writes both faces uncut (ruled 12-05: a solidcore bug, `bug:edge-sweep-overlaps-its-own-face` in docs/12). scx refuses: `order_fins` cannot order the sector's fin against the face's, because they leave the edge in one direction and bend alike, so `sweep_selected` gives `Boolean(Unsupported(NonManifold))`. That typed refusal is the honest result for now. Merging the sector into its face by the cellular merge would be more correct, and is left to PF881.
