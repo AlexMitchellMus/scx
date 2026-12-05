@@ -36418,3 +36418,13 @@ sampled: none. solidcore bugs: none.
 **Left (partial).** The pin takes the least over every End of the session, across chains. scx takes it over the failed chain's Ends.
 
 retries: none. sampled: none. solidcore bugs: none.
+
+## BCE15 as built (2026-12-05): an open corner whose free edge leaves its section is refused
+
+**Row.** Test gap BCE15: an open end (`EndKind::Open`, #24959) whose free edges leave the section through the end vertex had no test of its refusal. The pin builds that end on its Hermite end curve (`calc_fillet_end`); scx does not build it (OpenOffSection).
+
+**Test.** `sheet_tube::an_open_corner_whose_free_edge_leaves_its_section_is_refused` builds a prism on (0, 0), (80, 0), (80, 20), (0, 10) in xz, runs it 80 along -y, and takes off its top and bottom. At the corner edge's top end (0, 0, 10), the wall y = 0's free edge rises off the section; the wall x = 0's free edge lies in it. A round of 2 and a chamfer of 2 are each refused `OpenOffSection` at that edge and vertex. Asked after the failure, `geom::passes_over` finds no end face there, so the refusal stands. No code changed.
+
+**Left.** The pin's Hermite end itself (OpenOffSection built). An open end on a curved support. An open cylinder-to-plane sheet corner.
+
+retries: none. sampled: none. solidcore bugs: none.
