@@ -561,16 +561,14 @@ pub(super) fn by_distance(
 /// as one whose weights are not positive: the refusal names the longest that does. The
 /// construction's rounding is the pin's `gamma(16)` of the net's size.
 ///
-/// Against the pin: the pin runs this on its blend's whole section only, as here; across the
-/// section (past the feet) the pin continues the section and bounds the net by Chebyshev's
-/// growth, which scx's blend net does not hold (PF1203): refused
-/// [`SurfaceError::NotExtendable`].
+/// Against the pin: the pin runs this on its blend's whole section only, as here. Across the
+/// section (past a foot) is [`across_by_distance`].
 ///
 /// # Errors
 ///
-/// [`SurfaceError::NotExtendable`] for a surface that is not a blend, for a side across the
-/// section, and for a box short of the whole section; those of [`solve`], of the edit and of
-/// the measure.
+/// [`SurfaceError::NotExtendable`] for a surface that is not a blend, and for a box short of
+/// the whole section; those of [`solve`], of the edit and of the measure; across the
+/// section, those of [`across_by_distance`].
 pub(super) fn blend_by_distance(
     surface: &Surface,
     dom: Extent2d,
@@ -579,25 +577,24 @@ pub(super) fn blend_by_distance(
     distance: f64,
 ) -> Result<ByDistance> {
     let axis = across_axis(side);
-    let net_of = |s: &Surface| match s {
+    let blend_of = |s: &Surface| match s {
         Surface::Procedural(p) => match p.definition() {
-            crate::Definition::Blend(b) => Some(b.net().clone()),
+            crate::Definition::Blend(b) => Some(b.clone()),
             _ => None,
         },
         _ => None,
     };
-    let Some(net) = net_of(surface) else {
+    let net_of = |s: &Surface| blend_of(s).map(|b| b.net().clone());
+    let Some(face) = blend_of(surface) else {
         return Err(SurfaceError::NotExtendable {
             axis,
             kind: "surface other than a blend, by a blend's spine",
         });
     };
     if axis == ParamAxis::V {
-        return Err(SurfaceError::NotExtendable {
-            axis,
-            kind: "blend section, by a distance (PF1203)",
-        });
+        return across_by_distance(&face, dom, measured, side, distance);
     }
+    let net = face.net().clone();
     let section = net.domain().y_interval();
     if dom.y_interval() != section {
         return Err(SurfaceError::NotExtendable {
@@ -683,6 +680,103 @@ pub(super) fn blend_by_distance(
         extension: Some(extension),
         source: 0.0,
         retried: backed_off.get().map(|()| Owed::PinRetry),
+    })
+}
+
+/// A procedural blend continued across its section, past the foot at side `side` of its face
+/// box `dom`, by `distance` measured across the side at the middle of `measured`'s side (the
+/// pin's `surface::extend::blend::blend_extended`, its across-`t` branch, PF1203): each ask
+/// is the face past the foot ([`BlendSurface::across`], the net continued Natural and its
+/// bound grown by Chebyshev's growth, `crate::procedural::blend`'s docs), and its length the
+/// continued net's across the side, solved by the same bracket and Illinois steps as a
+/// mirror's ([`solve`]) on the same continuation the pin measures ([`SideRows::grown`]
+/// Natural). The construction's rounding is that continuation's bound. An ask whose
+/// continued weights are not positive bounds the bracket, as a mirror's does.
+///
+/// Against the pin: the pin measures at the middle of the whole box's side (it is handed
+/// `dom` only); here at `measured`'s, as every other extension by distance does.
+///
+/// # Errors
+///
+/// [`SurfaceError::SideNotAtFormEnd`] where `dom`'s side is not the net's end;
+/// [`SurfaceError::NotExact`] where the face's bound past the foot is not finite (an
+/// unproven net's); [`SurfaceError::NotExtendable`] for a section the growth does not cover
+/// (a Gⁿ, conic or two-arc one); those of [`solve`], of the continuation and of the measure.
+fn across_by_distance(
+    face: &crate::BlendSurface,
+    dom: Extent2d,
+    measured: Extent2d,
+    side: Boundary,
+    distance: f64,
+) -> Result<ByDistance> {
+    let net = face.net();
+    let rows = SideRows::of(net, side)?;
+    let end = rows.end()?;
+    let span = dom.y_interval();
+    let high = is_high(side);
+    let at = if high { span.max() } else { span.min() };
+    if at.partial_cmp(&end) != Some(Ordering::Equal) {
+        return Err(SurfaceError::SideNotAtFormEnd { at, end });
+    }
+    // the surface's v is the base's t, negated where flipped
+    let base_high = high != face.flip()[1];
+    let section = face.base().net().domain().y_interval();
+    let now = face.across().unwrap_or(section);
+    let made = |e: f64| -> Result<Option<Made<crate::BlendSurface>>> {
+        let to = if base_high {
+            Extent1d::new(now.min(), now.max() + e)
+        } else {
+            Extent1d::new(now.min() - e, now.max())
+        }
+        .ok_or(SurfaceError::NotReached { distance })?;
+        Ok(face
+            .across_by(to)?
+            .map(|(grown, rounding)| (Some(grown), rounding)))
+    };
+    let across = |m: &Made<crate::BlendSurface>| -> Result<Option<Across>> {
+        let Some(grown) = &m.0 else {
+            return Ok(None);
+        };
+        match grown.net().length_across_side(&measured, side, REL) {
+            Ok(b) => Ok(Some(b)),
+            Err(AcrossError::Leaves) => Ok(None),
+            Err(e) => Err(SurfaceError::AcrossSide(e)),
+        }
+    };
+    let least = rows.least_step()?;
+    let range = rows.range()?;
+    let ((grown, extension), length) = solve(&made, &across, least, range, distance)?;
+    let grown = grown.ok_or(SurfaceError::Defect {
+        reason: "a length met is a surface made",
+    })?;
+    // a bound that is not finite certifies nothing past the foot (the pin's NotExact)
+    if !(extension.is_finite() && grown.bound().is_finite()) {
+        return Err(SurfaceError::NotExact { workable: None });
+    }
+    let new = grown.net().domain().y_interval();
+    let grown_span = if high {
+        Extent1d::new(span.min(), new.max())
+    } else {
+        Extent1d::new(new.min(), span.max())
+    }
+    .ok_or(SurfaceError::Defect {
+        reason: "a grown surface's domain reaches past the side",
+    })?;
+    let surface = crate::Procedural::new(grown).map_err(SurfaceError::Procedural)?;
+    Ok(ByDistance {
+        extended: Extended {
+            surface: Surface::Procedural(Arc::new(surface)),
+            joints: vec![Joint {
+                axis: ParamAxis::V,
+                at: end,
+                continuity: Continuity::SamePiece,
+            }],
+        },
+        to: Extent2d::from_intervals(dom.x_interval(), grown_span),
+        bound: (length.upper - distance).max(distance - length.lower),
+        extension: Some(extension),
+        source: 0.0,
+        retried: None,
     })
 }
 

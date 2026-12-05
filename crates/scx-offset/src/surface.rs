@@ -341,7 +341,8 @@ fn replaced(c: &Cone, d: f64, rho0: f64, v0: f64) -> Result<SurfaceOffset, Offse
 /// placement that is not rigid, a support that is not analytic (its offset would be a fit
 /// over its whole box, where the face's own definition is one fit over the face), a section
 /// or size with no identity, a support whose offset collapses or moves a rail it cannot map,
-/// or a net that cannot be built again.
+/// a face past its section's feet ([`BlendSurface::across`]), or a net that cannot be built
+/// again.
 fn identity(
     face: &Surface,
     b: &BlendSurface,
@@ -351,6 +352,11 @@ fn identity(
     stop: &Stop,
 ) -> Result<Option<SurfaceOffset>, OffsetSurfaceError> {
     if !b.place().is_rigid(RIGID) {
+        return Ok(None);
+    }
+    // a face past its section's feet (PF1203): the moved blend's net is rebuilt on the
+    // section only, so the face takes Definition::Offset of itself whole, decided up front
+    if b.across().is_some() {
         return Ok(None);
     }
     let net = b.base();

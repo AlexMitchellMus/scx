@@ -988,10 +988,15 @@ fn a_margin_is_reached_where_the_rows_narrow_between_stations() {
 /// The round of radius `r` between `z = 0` and `y = 0` on the straight spine through
 /// `(0, r, r)` along x, as a blend face over spine run `[a, z]`: a quarter cylinder.
 fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
+    round_of(r, a, z, scx_surface::blend::Section::Circle)
+}
+
+/// [`round`] with the section `section`: the chord's face is the plane through the feet.
+fn round_of(r: f64, a: f64, z: f64, section: scx_surface::blend::Section) -> (Surface, Extent2d) {
     use scx_curve::{Curve, Curve2, Line, Line2};
     use scx_num::extent1d::Extent1d;
     use scx_num::vector2d::Vec2;
-    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::blend::{Blend, NetFit, Side, Size, Support};
     use scx_surface::{BlendSurface, Procedural};
     let rail = || Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
     let plane = |z: Vec3, hint: Vec3| {
@@ -1014,7 +1019,7 @@ fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
         ],
         Curve::Line(Line::new(Point3::new(0.0, r, r), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
         Size::Constant(mm(r)),
-        Section::Circle,
+        section,
     )
     .unwrap();
     let n = b
@@ -1037,8 +1042,7 @@ fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
 /// a distance is its own definition continued, so the round between two planes stays on its
 /// cylinder, and the spine run grows by the distance in closed form (the spine is a unit
 /// speed line, the iso curve across the side a ruling of the cylinder): at either end, and
-/// measured at a piece of the side. Across the section (PF1203) and on part of the section
-/// it is refused by name.
+/// measured at a piece of the side. On part of the section it is refused by name.
 #[test]
 fn a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder() {
     let r = 2.0;
@@ -1071,8 +1075,167 @@ fn a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder() {
         "{:?}",
         at.to
     );
-    let err = extend_by_distance(&s, dom, Boundary::VMax, 1.0, ContinueAs::Natural).unwrap_err();
-    assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
     let err = extend_by_distance(&s, half, Boundary::UMax, 1.0, ContinueAs::Natural).unwrap_err();
     assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+}
+
+/// The blend face a surface is.
+fn blend_face(s: &Surface) -> &scx_surface::BlendSurface {
+    let Surface::Procedural(p) = s else {
+        panic!("not procedural: {s:?}");
+    };
+    let scx_surface::Definition::Blend(b) = p.definition() else {
+        panic!("not a blend");
+    };
+    b
+}
+
+/// The largest and least control weight of a net.
+fn weights(n: &NurbsSurface<3>) -> (f64, f64) {
+    n.weights().map_or((1.0, 1.0), |w| {
+        w.points()
+            .iter()
+            .fold((0.0_f64, f64::INFINITY), |(h, l), &x| (h.max(x), l.min(x)))
+    })
+}
+
+/// Ported from the pin (`surface/extend/tests.rs`,
+/// `a_round_continues_on_its_ball_past_a_foot_with_its_bound_grown_in_closed_form`, PF1203):
+/// a quarter-cylinder round grown past each foot by a distance stays on its cylinder, the new
+/// side an arc of the distance past the foot, and its bound grows by Chebyshev's growth in
+/// closed form: `T_4(x)` (the circle's degree 2 plus the net's 2) times the net's weight
+/// ratio, `x = |2 te - 1|`, the section's weight at least 1 past the foot, plus the
+/// continuation's rounding.
+#[test]
+fn a_round_grown_past_a_foot_by_a_distance_stays_on_its_cylinder_its_bound_grown_by_t4() {
+    let r = 2.0;
+    let (s, dom) = round(r, 0.0, 4.0);
+    let src = blend_face(&s);
+    let eps = src.bound();
+    assert!(eps.is_finite() && eps < 1e-6, "{eps}");
+    let (vhi, _) = weights(src.net());
+    let (u0, u1) = (dom.x_min(), dom.x_max());
+    for (side, d) in [(Boundary::VMax, 1.0), (Boundary::VMin, 0.5)] {
+        let e = extend_by_distance(&s, dom, side, d, ContinueAs::Natural).unwrap();
+        assert!(e.bound <= 1e-6 * d, "bound {} for {d}", e.bound);
+        assert!(e.extension.unwrap().is_finite());
+        assert_eq!(e.to.x_interval(), dom.x_interval());
+        let (old, new) = match side {
+            Boundary::VMax => (dom.y_max(), e.to.y_max()),
+            _ => (dom.y_min(), e.to.y_min()),
+        };
+        let out = blend_face(&e.extended.surface);
+        let across = out.across().unwrap();
+        assert!(across.min() <= 0.0 && across.max() >= 1.0, "{across:?}");
+        let te = if side == Boundary::VMax {
+            across.max()
+        } else {
+            across.min()
+        };
+        let x = (2.0 * te - 1.0).abs();
+        let t4 = 8.0 * x * x * x * x - 8.0 * x * x + 1.0;
+        let (_, vlo) = weights(out.net());
+        let want = eps * t4 * vhi / vlo;
+        assert!(
+            out.bound() >= want
+                && out.bound() <= (want + e.extension.unwrap()) * (1.0 + 1e-12) + 1e-15,
+            "{side:?}: {} vs {want}",
+            out.bound()
+        );
+        let angle = |p: Point3| fmath::atan2(p.z - r, p.y - r);
+        for i in 0..=4 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 4.0;
+            let p = e.extended.surface.point(Point2::new(u, new));
+            let q = s.point(Point2::new(u, old));
+            assert!(
+                (hypot(p.y - r, p.z - r) - r).abs() <= out.bound() + 1e-12,
+                "{p:?}"
+            );
+            assert!((p.x - q.x).abs() < 1e-9, "{p:?} {q:?}");
+            let turn = (angle(p) - angle(q)).abs();
+            assert!(
+                (turn * r - d).abs() < 1e-6,
+                "{side:?}: arc {} for {d}",
+                turn * r
+            );
+        }
+        // the part over the section is the source's, bit for bit
+        for (i, j) in [(0, 0), (2, 1), (4, 2)] {
+            let uv = Point2::new(
+                u0 + (u1 - u0) * f64::from(i) / 4.0,
+                dom.y_min() + dom.y_interval().length() * f64::from(j) / 2.0,
+            );
+            assert_eq!(e.extended.surface.point(uv), s.point(uv), "{uv:?}");
+        }
+        // no further edit along the spine: its edit rebuilds the section only
+        let err = extend_by_distance(
+            &e.extended.surface,
+            e.to,
+            Boundary::UMax,
+            1.0,
+            ContinueAs::Natural,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SurfaceError::NotExtendable {
+                    axis: ParamAxis::U,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+}
+
+/// A chord blend (the plane through the feet) grown past a foot by a distance stays on its
+/// chord's line, the distance along it; its bound grows by `T_2(x)` (the chord's degree 1
+/// plus the net's 1, the section's weight 1).
+#[test]
+fn a_chord_blend_grown_past_a_foot_by_a_distance_runs_on_along_its_chord() {
+    let r = 2.0;
+    let (s, dom) = round_of(r, 0.0, 4.0, scx_surface::blend::Section::Chord);
+    let eps = blend_face(&s).bound();
+    let d = 0.75;
+    let e = extend_by_distance(&s, dom, Boundary::VMax, d, ContinueAs::Natural).unwrap();
+    assert!(e.bound <= 1e-6 * d, "bound {}", e.bound);
+    let out = blend_face(&e.extended.surface);
+    let x = 2.0 * out.across().unwrap().max() - 1.0;
+    let want = eps * (2.0 * x * x - 1.0);
+    assert!(
+        out.bound() >= want && out.bound() <= (want + e.extension.unwrap()) * (1.0 + 1e-12) + 1e-15,
+        "{} vs {want}",
+        out.bound()
+    );
+    for i in 0..=4 {
+        let u = dom.x_min() + dom.x_interval().length() * f64::from(i) / 4.0;
+        let p = e.extended.surface.point(Point2::new(u, e.to.y_max()));
+        let q = s.point(Point2::new(u, dom.y_max()));
+        // on the plane y + z = r through the feet, d along it
+        assert!((p.y + p.z - r).abs() < 1e-9, "{p:?}");
+        assert!(((p - q).length() - d).abs() < 1e-6, "{p:?} {q:?}");
+    }
+}
+
+/// A Gⁿ round past a foot is refused by name (its thumbweight's enclosure is owed: PF1203).
+#[test]
+fn a_gn_round_past_a_foot_is_refused_by_name() {
+    use scx_surface::blend::{Fullness, Section, SmoothOrder};
+    let smooth = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let (s, dom) = round_of(2.0, 0.0, 4.0, smooth);
+    let err = extend_by_distance(&s, dom, Boundary::VMax, 0.5, ContinueAs::Natural).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SurfaceError::NotExtendable {
+                axis: ParamAxis::V,
+                kind,
+            } if kind.contains("G^n")
+        ),
+        "{err:?}"
+    );
 }
