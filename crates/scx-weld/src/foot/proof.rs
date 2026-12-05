@@ -58,7 +58,7 @@ use strip::StripCover;
 pub(super) use strip::{Strip, strip_margin};
 
 /// The times a piece not proved is halved before the side is not certified.
-const PROOF_HALVINGS: usize = 4;
+pub(super) const PROOF_HALVINGS: usize = 4;
 /// The longest piece, as a share of the smaller leg: over a piece the toe moves along the
 /// joint as the root does, and the box encloses the two apart.
 const PIECE_OF_LEG: f64 = 0.125;
@@ -173,7 +173,7 @@ pub(super) struct SegmentProof {
 /// One side's foot alone at `t` ([`Joint::side_toe`]).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Toe {
-    t: f64,
+    pub(super) t: f64,
     root: Point3,
     tangent: Vec3,
     pub(super) foot: Point3,
@@ -330,7 +330,7 @@ fn form_at<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>, i: usize, k: usize) -> O
 
 /// The point and first partials of support `sup` over `u × v`: through its NURBS form
 /// where it has one ([`nurbs_form`]), else its surface's own ([`Surface::jet1_over`]).
-fn jet1(sup: &Support<'_>, u: Ivl, v: Ivl) -> Option<Jet1> {
+pub(super) fn jet1(sup: &Support<'_>, u: Ivl, v: Ivl) -> Option<Jet1> {
     match &sup.form {
         Some(n) => {
             let j = form_jet::<1>(n, &sup.domain, u, v)?;
@@ -345,7 +345,7 @@ fn jet1(sup: &Support<'_>, u: Ivl, v: Ivl) -> Option<Jet1> {
 }
 
 /// The point and partials to order 2 of support `sup` over `u × v`, as [`jet1`].
-fn jet2(sup: &Support<'_>, u: Ivl, v: Ivl) -> Option<Jet> {
+pub(super) fn jet2(sup: &Support<'_>, u: Ivl, v: Ivl) -> Option<Jet> {
     match &sup.form {
         Some(n) => {
             let j = form_jet::<2>(n, &sup.domain, u, v)?;

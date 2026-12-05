@@ -500,24 +500,67 @@ impl<'a> Assembler<'a> {
             // its closing point: a vertex there stands at both ends of the domain, and the
             // piece runs forward from `t0` to the end or from the start to `t1`.
             let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
-            if at_close(t.1) {
-                t1 = whole.max();
-            } else if at_close(s.1) {
+            let eps = 1e-9 * whole.length();
+            let (start_at_end, end_at_start) = (whole.max() - t0 <= eps, t1 - whole.min() <= eps);
+            let (start_near, end_near) =
+                (start_at_end || at_close(s.1), end_at_start || at_close(t.1));
+            // Two vertices at the closing point cut the curve into the few µm between them and
+            // the rest of it, and the edge is the one of the two it runs through: the rest (a
+            // rim written from a vertex a hair before the closing point round to another a
+            // hair before that one) is the whole curve, both its vertices at the closing
+            // point; the few µm across it are those few µm, on the curve restarted. Which, is
+            // read from the certified lengths of the edge's two pieces either side of the
+            // closing point, not from the parameter range a knot span of any length may take:
+            // both at most twice the allowance is the few µm (the pin's `open_or_closed`). A
+            // length the enclosures do not settle waits.
+            let short = start_near && end_near && {
+                let mut all = true;
+                for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
+                    let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > eps) else {
+                        continue;
+                    };
+                    match curve
+                        .length_at_most(piece, 2.0 * self.allowance(), SEAM_PIECE_PIECES)
+                        .map_err(|e| BuildError::Geometry {
+                            entity: id,
+                            cause: GeomCause::Curve(e),
+                        })? {
+                        Some(true) => {}
+                        Some(false) => all = false,
+                        None => {
+                            return Err(BuildError::Pending {
+                                entity: id,
+                                waits: Waits::BSplineCurve,
+                            });
+                        }
+                    }
+                }
+                all
+            };
+            // An end at the closing point's parameter stays there; one only near it goes
+            // there unless the edge is the few µm across it.
+            if start_at_end || (start_near && !short) {
                 t0 = whole.min();
-            } else if let Curve::Nurbs(n) = &curve
-                && let Some(r) = restarted(n, t0, self.allowance())
-            {
-                // Across the closing point, neither vertex at it: the curve restarted at the
-                // edge's start, which runs on round to its end (the pin's `open_or_closed`).
-                // The restarted curve runs from `t0`, the piece before it shifted on by the
-                // domain's length.
-                t1 += whole.length();
-                curve = Curve::Nurbs(Arc::new(r));
-            } else {
-                core::mem::swap(&mut s, &mut t);
-                core::mem::swap(&mut t0, &mut t1);
-                flipped = !flipped;
-                self.notes.push(Note::TurnedEdge { edge: id });
+            }
+            if end_at_start || (end_near && !short) {
+                t1 = whole.max();
+            }
+            if t1 <= t0 {
+                if let Curve::Nurbs(n) = &curve
+                    && let Some(r) = restarted(n, t0, self.allowance())
+                {
+                    // Across the closing point, neither vertex at it or the few µm across
+                    // it: the curve restarted at the edge's start, which runs on round to its
+                    // end (the pin's `open_or_closed`). The restarted curve runs from `t0`,
+                    // the piece before it shifted on by the domain's length.
+                    t1 += whole.length();
+                    curve = Curve::Nurbs(Arc::new(r));
+                } else {
+                    core::mem::swap(&mut s, &mut t);
+                    core::mem::swap(&mut t0, &mut t1);
+                    flipped = !flipped;
+                    self.notes.push(Note::TurnedEdge { edge: id });
+                }
             }
         } else if t1 < t0 {
             core::mem::swap(&mut s, &mut t);
@@ -1688,6 +1731,10 @@ fn uv_line(
         .is_ok_and(|g| g.exceeds(zone) == Some(false))
     })
 }
+
+/// The most pieces the length of a piece of a closed curve beside its closing point is
+/// halved into to settle whether it is the few µm there (the pin's `SEAM_PIECE_PIECES`).
+const SEAM_PIECE_PIECES: usize = 64;
 
 /// The closed curve `n` started at `t`: its piece from `t` to its end, then its piece from its
 /// start to `t`, joined at its closing point (whose ends are `gap` apart at most, and meet at

@@ -65,11 +65,12 @@ use scx_surface::{Cone, Cylinder, Definition, Sphere, Surface, SurfaceError, Tor
 
 use crate::brep::Brep;
 use crate::document::Document;
-use crate::draft::{Draft, EdgeJoin, Refusal};
+use crate::draft::{Draft, EdgeJoin, Refusal, SplitError};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::pcurve::PcurveWriteError;
 use crate::record::{EdgeShape, FaceRecord};
 
+mod across;
 mod chain;
 mod lift;
 mod spline;
@@ -257,6 +258,14 @@ pub enum SeamError {
         /// The join's refusal.
         cause: Refusal,
     },
+    /// A split seam put back across the face's holes found no id left for a piece
+    /// ([`Draft::split_edge`]; the cuts are decided strictly inside their edges).
+    Split {
+        /// The face.
+        face: FaceId,
+        /// The split's refusal.
+        cause: SplitError,
+    },
 }
 
 impl SeamError {
@@ -280,6 +289,7 @@ impl SeamError {
             Self::Curve { cause, .. } => cause.kind(),
             Self::Pcurves { cause, .. } => cause.kind(),
             Self::Spline { cause, .. } => cause.kind(),
+            Self::Split { cause, .. } => cause.kind(),
         }
     }
 }
@@ -313,6 +323,7 @@ impl fmt::Display for SeamError {
             Self::Join { cause, .. } => {
                 write!(f, "seam: the rim's arc at the face's seam end: {cause}")
             }
+            Self::Split { cause, .. } => write!(f, "seam: putting the seam back: {cause}"),
         }
     }
 }
@@ -1457,7 +1468,8 @@ impl Turned {
     }
 
     /// Whether the face's loops were rebuilt or its split seam carried as one edge:
-    /// [`turn_back`] keeps the turned seam.
+    /// [`turn_back`] puts a cylinder's back across the holes it crossed, and keeps any
+    /// other's turned seam.
     #[must_use]
     pub const fn carried_whole(&self) -> bool {
         self.carried_whole
@@ -1970,8 +1982,10 @@ fn moves(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kept {
-    /// The face's split seam was carried whole past its loops ([`Turned::carried_whole`]):
-    /// its loops were rebuilt for the turned seam.
+    /// The face's split seam was carried whole past its loops ([`Turned::carried_whole`]),
+    /// and its put-back across them is not decided: a face other than a cylinder, a
+    /// crossing of the input ruling the count does not prove single, at an edge's end, or
+    /// on an edge of the seam's own loop, or a hole crossed other than twice.
     CarriedWhole,
     /// The face is gone, or no longer holds the surface the turn gave it.
     Replaced,
@@ -2010,13 +2024,31 @@ enum Plan {
     Lifted(lift::Back),
     /// A closed B-spline face whose seam was moved in the parameter ([`spline`]).
     Spline,
+    /// A face whose split seam was carried whole: the input ruling put back across the
+    /// holes it crosses ([`across`]).
+    Across(across::Across),
+}
+
+/// The put-back of `t`'s seam across the face's holes ([`across`]): its seam the moved edge
+/// the face uses twice.
+fn across_of(draft: &Draft, t: &Turned, zone: f64) -> Option<across::Across> {
+    let f = draft.face(t.face)?;
+    let twice = |id: EdgeId| {
+        f.record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter(|u| u.edge == id)
+            .count()
+            == 2
+    };
+    let skip: Vec<EdgeId> = t.edges.iter().map(|(id, _, _)| *id).collect();
+    let (id, before, _) = t.edges.iter().find(|(id, _, _)| twice(*id))?;
+    across::plan(draft, t.face, &t.was, (*id, before), &skip, zone)
 }
 
 /// Whether `t`'s face can be turned back now, and how (see [`turn_back`]).
 fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>, SeamError> {
-    if t.carried_whole {
-        return Ok(Err(Kept::CarriedWhole));
-    }
     let Some(f) = draft.face(t.face) else {
         return Ok(Err(Kept::Replaced));
     };
@@ -2032,6 +2064,10 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
             .all(|&(id, _, after)| draft.vertex(id).is_some_and(|v| v.record().point == after));
     if !untouched {
         return Ok(Err(Kept::Moved));
+    }
+    if t.carried_whole {
+        let plan = across_of(draft, t, zone);
+        return Ok(plan.map(Plan::Across).ok_or(Kept::CarriedWhole));
     }
     if let Some(back) = &t.spline {
         // A lifted end is read first: the join at the vertex it left moves the loop's uses.
@@ -2069,6 +2105,12 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
             .find(|&&i| hull_of(&read, &frame, &[i], 0.0).holds(input))
             .and_then(|&i| read.edges.get(i))
         {
+            // A hole the round left across the input ruling: cut it there, as the pin does.
+            if t.lifted.is_none()
+                && let Some(a) = across_of(draft, t, zone)
+            {
+                return Ok(Ok(Plan::Across(a)));
+            }
             return Ok(Err(Kept::Crossing { edge: e.id }));
         }
         // The seam back at its input place must clear the pieces on the axis too.
@@ -2105,8 +2147,10 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
 /// its other edges now. A face that does not wrap has no seam edge in scx, so nothing blocks
 /// its turn back. On an untouched face the turn back restores every record bit for bit (the
 /// exact writer writes the same pcurves again), so a turn and its turn back leave no change.
-/// A face whose split seam was carried whole ([`Turned::carried_whole`]) keeps the turned
-/// seam. A seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the
+/// A cylinder whose split seam was carried whole ([`Turned::carried_whole`]) gets its input
+/// ruling back across the holes it crosses, cut there again and each hole's loop merged into
+/// the seam's loop ([`across`]: the pin's `turn_seam` back, decided from certified crossings
+/// before anything is written); any other such face keeps the turned seam. A seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the
 /// vertex it left and the rim's arc joined again where it landed, as the pin's `seams_back`
 /// turns every seam back to its input ruling and joins at the turned seam's ends; the
 /// features at the vertex it left do not block it, and a face where that vertex is gone, or
@@ -2191,6 +2235,27 @@ pub fn turn_back(
                 }
             }
             Plan::Plain => write(draft)?,
+            Plan::Across(across) => {
+                // Written on a copy, kept once the exact writer takes every face.
+                let mut next = draft.clone();
+                next.edit_face(t.face, |r| r.surface = t.was.clone());
+                for (id, shape) in &shapes {
+                    if let Some(g) = next.edge_mut(*id) {
+                        g.shape = shape.clone();
+                    }
+                }
+                for &(id, p) in &points {
+                    if let Some(v) = next.vertex_mut(id) {
+                        v.point = p;
+                    }
+                }
+                across::write(&mut next, t.face, &across)?;
+                for &f in core::iter::once(&t.face).chain(&t.neighbours) {
+                    next.write_pcurves(f, doc)
+                        .map_err(|cause| SeamError::Pcurves { face: f, cause })?;
+                }
+                *draft = next;
+            }
             Plan::Lifted(back) => {
                 // the face is left unchanged on a refusal
                 let before = draft.clone();
