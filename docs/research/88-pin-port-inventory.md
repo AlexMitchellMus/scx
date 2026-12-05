@@ -20039,6 +20039,50 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 11 as built (12-05): a tangent end's rib certified on both surfaces (PF1001)
+
+Area builder blend-exec, branch `area-blend-exec-11`, on slice 10.
+
+**The case.** Slice 9 left PF1001 open on one rib. Where a round ends on a face it touches at the rib's end, the rib is the crossing of the round's surface and that face. `geom` marches it from the tangent end (`rib_march::from_tangent_end`, the pin's `tangent_end_rib_with`). The certified cut cannot settle that end: there the two surfaces touch, and the crossing is ill-conditioned. So every such rib was recorded `Sampled`, `owed=RibTangentEnd`.
+
+**The ruling** (coordinator 12-05). Certify the rib as `Claim::CurveOnSurfaces`: the curve lies within the bound of each surface, and nothing is claimed about where they cross. At a tangent contact that is the honest certificate, and the pin proves no more.
+
+**docs/09 §5.** §5 defined `CurveOnSurfaces` for a tangent section (PF816), where the two surfaces touch along the whole curve. The rib here is tangent only at its end and crosses transversally everywhere else. The wording did not cover that, so docs/09 gains one sentence, "Changed 12-05 (row `PF1001`, for review)", that extends the claim to such a rib. The reasoning:
+- Only one claim is recorded per edge, and it must hold over the whole curve. Near the tangent end, the distance from the march to the true crossing cannot be bounded by any finite proof, because the crossing moves by O(√gap) there. So `CurveToIntersection` cannot be certified on the whole rib.
+- `CurveOnSurfaces` can be certified on the whole rib. Its two gaps are same-parameter distances from the curve to each surface along its pcurves, and they are bounded where the crossing is transversal and where it is not.
+- What a reader of the body uses the record for is that the edge's curve and both its uses lie within the bound of their surfaces. That is what the check and the contract read. Nothing downstream reads "the curve is the crossing" from the record.
+- Away from the end, where the crossing is well conditioned, the claim says less than could be proved. That is the cost: one weaker claim over the whole rib rather than two claims on one edge.
+
+**The claim's limit.** The record bounds the gap from the rib to the round's surface and to the face's surface. It does not bound how far the rib lies from the true crossing of the two, near the tangent end or anywhere else. The pin proves no more. Its `tangent_end_rib_with` checks only that each marched point drops onto both surfaces within the approximation tolerance, at the points and not between them.
+
+**Built.**
+- `geom` (`marched_rib`): when a rib is marched from a tangent end and its march owes nothing else, `on_surfaces` proves the rib's gap to each surface along its pcurve with `pcurve_edge_gap` (`Aim::Against(tol)`).
+  - When both gaps are within the tolerance, the rib's record is `Basis::Certified(Cert { claim: CurveOnSurfaces, bound, method: Bernstein, reads: NONE })`, where `bound` is the larger of the two upper bounds.
+  - Otherwise the record stays `Sampled`, `owed=RibTangentEnd`, as before. Exhaustion and stop pass through.
+- `Rib::sampled` and `insert::sampled` now carry either record. Their docs say so.
+- The ribs are not re-marched and do not change shape. Only the record changes.
+- No tolerance is widened, nothing is retried, and there is no fallback.
+
+**Rows.** Twenty-nine rows move from `built sampled owed=RibTangentEnd` to built, and none gets worse:
+- Seven `blend_replay` rows, `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material` r0.42 to r0.7, move to truth.
+- Twenty-two `fillets` rows also move. These include the three PF1001 rows and the two the coordinator named (`report-peg-front-curvature-round-r2#3`, `report-peg-step-front-round-r2#3`).
+  - Rows with a truth meet it.
+  - Rows without one (`built -`) keep the pin's volume.
+- `1207-fillet-straight-edge-ending-on-boss#3` (`owed=RibTrace`) also lands as truth in the bless, but not because of this slice:
+  - The case never reaches the rib march.
+  - With the new record switched off, it lands the same at slice 10's tip.
+  - Main at 68791ad7, before slice 10, lands it the same, so it is a stale main row like the three the coordinator named, and its count line is left as main has it.
+
+**Tests.** Changed on purpose. Each changed test now proves that the ribs which used to be Sampled are certified on both surfaces. Before, each expected a count of Sampled ribs:
+- `bend_ends::judge_out`, used by `a_rim_runs_on_past_a_tangent_side_and_out_at_the_round_end`, `a_slots_rim_runs_out_wherever_the_posts_seam_is` and `a_slots_rim_runs_out_with_the_post_in_two_halves`, now requires no Sampled warning. It also requires exactly the expected number of `CurveOnSurfaces` edges: the 0.1 rounds' end ribs.
+- `bend_ends::an_upright_round_runs_on_into_the_top_round` requires no Sampled warning and two `CurveOnSurfaces` ribs below r0.5.
+- `quadric_ball::the_knife_edge_plate_s_corner_is_a_ball`: the knife's moved corner keeps its 1e-9 volume band, which is now keyed on a marched rib (`Case::marched`) rather than on `Sampled`. The rib is the same curve as before, so the mirrored volume is still 4.4e-10 off. That is the march's error, not the record's.
+- `rails_cross::a_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow` (`past_record`) counts the cone's two marched ribs whether Sampled or certified. It still proves that no pcurve lies further from its curve than the edge records.
+
+No test was removed.
+
+**Sampled.** None added. The `RibTangentEnd` sites drop wherever both gaps are proved. **Solidcore bugs.** None.
+
 ## blend-exec port slice 10 as built (12-05): a still ball's circle across a span break (PF1021)
 
 Area builder blend-exec, branch `area-blend-exec-10`, on slice 9.

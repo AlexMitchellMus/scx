@@ -26,8 +26,8 @@
 12060-round-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-round-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
-1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built sampled pin=built owed=RibTangentEnd
-1207-fillet-bar-top-edge-after-boss-arc-round#3 built sampled pin=built owed=RibTangentEnd
+1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built - pin=built -
+1207-fillet-bar-top-edge-after-boss-arc-round#3 built - pin=built -
 1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=ThreeTwoRib differs=1e-5
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth pin=built -
 1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
@@ -88,7 +88,7 @@
 193-paste-copies-the-fillets#7 built - pin=built -
 1986-chamfer-arc-edge-of-joined-sectors#3 built truth pin=built -
 199-fillet-uses-up-end-face#3 built truth pin=built -
-20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built sampled pin=built owed=RibTangentEnd
+20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 built truth pin=built -
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
 20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 built truth pin=built -
 20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 built truth pin=built -
@@ -192,12 +192,12 @@
 851-fillet-arc-top-edge-9-5#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-arc-top-edge-full-wall-height#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-knife-edge-tip-r2#3 built truth pin=built -
-851-fillet-three-edges-at-knife-edge-arc-corner#3 built sampled pin=built owed=RibTangentEnd
-851-fillet-top-front-and-arc#3 built sampled pin=built owed=RibTangentEnd
+851-fillet-three-edges-at-knife-edge-arc-corner#3 built truth pin=built -
+851-fillet-top-front-and-arc#3 built - pin=built -
 851-fillet-top-front-and-front-left-upright#3 built - pin=built -
 851-fillet-top-front-and-upright#3 built sampled pin=built owed=SideFaceTurn
 851-fillet-top-front-then-front-left-upright#3 built truth pin=built -
-851-fillet-top-front-then-upright#3 built sampled pin=built owed=RibTangentEnd
+851-fillet-top-front-then-upright#3 built truth pin=built -
 854-fillet-revolved-disc-both-rims-full-round#3 built truth pin=built -
 862-fillet-curvature-continuous-box-edge#3 built truth pin=built -
 926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
@@ -264,9 +264,9 @@ every-block-cylinder-crease-block-top-edge-r2-curvature#3 built sampled pin=buil
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTrace
 every-block-cylinder-crease-concave-arc-r2#3 built truth pin=built -
 every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
-every-block-cylinder-crease-top-edge-after-arc-round-r1#3 built sampled pin=built owed=RibTangentEnd
-every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=RibTangentEnd
-every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 built sampled pin=built owed=RibTangentEnd
+every-block-cylinder-crease-top-edge-after-arc-round-r1#3 built - pin=built -
+every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built truth pin=built -
+every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 built truth pin=built -
 every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 built sampled pin=built owed=NurbsEdgeFoot
 every-boss-root-round-r10-as-tall-as-boss#3 built truth pin=built -
 every-boss-root-round-r2#3 built truth pin=built -
@@ -310,17 +310,17 @@ report-chamfer-slanted-side-front-upright-corner#17 built truth pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#17 built truth pin=built -
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
-report-drafted-peg-front-and-concave-rounds-together-r2#5 built sampled pin=built owed=RibTangentEnd
-report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
-report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
-report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built sampled pin=built owed=RibTangentEnd
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built sampled pin=built owed=RibTangentEnd differs=1e-6
-report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 built sampled pin=built owed=RibTangentEnd
-report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built sampled pin=built owed=RibTangentEnd
-report-fillet-concave-arc-bar-top-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
+report-drafted-peg-front-and-concave-rounds-together-r2#5 built - pin=built -
+report-drafted-peg-front-round-r2#3 built - pin=built -
+report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built truth pin=built -
+report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built truth pin=built -
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built truth pin=built - differs=1e-6
+report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 built truth pin=built -
+report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built truth pin=built -
+report-fillet-concave-arc-bar-top-into-cylinder#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 built - pin=built -
 report-peg-concave-chamfer-d2#3 built truth pin=built -
 report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=RailEnd
 report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=VanishingNet
@@ -329,11 +329,11 @@ report-peg-front-and-concave-rounds-together-r2#5 built - pin=built -
 report-peg-front-and-concave-rounds-together-r5#5 built - pin=built -
 report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported - pin=built geom_run_out
 report-peg-front-chamfer-d2#3 built truth pin=built -
-report-peg-front-curvature-round-r2#3 built sampled pin=built owed=RibTangentEnd
-report-peg-front-round-r1-5-then-concave-round-r3#3 built sampled pin=built owed=RibTangentEnd
-report-peg-front-round-then-concave-round-r2#3 built sampled pin=built owed=RibTangentEnd
+report-peg-front-curvature-round-r2#3 built truth pin=built -
+report-peg-front-round-r1-5-then-concave-round-r3#3 built - pin=built -
+report-peg-front-round-then-concave-round-r2#3 built - pin=built -
 report-peg-step-front-and-concave-rounds-together-r2#5 built - pin=built -
-report-peg-step-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
+report-peg-step-front-round-r2#3 built truth pin=built -
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
 report-round-inside-corner-ending-on-coves#13 built truth pin=built -
 report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
