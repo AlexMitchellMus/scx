@@ -96,6 +96,7 @@ mod rails_along;
 mod rails_cross;
 mod rails_off_faces;
 mod relations;
+mod removal_reach;
 mod remove_nurbs;
 mod rim_full_width;
 mod rim_near_axis;
