@@ -35759,6 +35759,23 @@ sampled: none (the 9 samples remain, now backed by a certified bound). solidcore
 sampled: none. solidcore bugs: none.
 
 **Corpus and cost.** case-cost a4248a0e vs 803749f6: 980 cases, total ratio 0.994, no status change (928 built both sides: booleans 343, blend_replay 270, fillets 315). Two booleans cases built on both sides rose: 012-loft-ribs-joined-to-a-rounded-pad 1.78G to 3.86G (2.17x) and 4092-loft-ribs-rounded-pad-union-panics 1.86G to 3.94G (2.12x). On the branch's test-profile build the case costs 5.16G, and 2.74G with the tie-break off (operand order, as main), so the rise is the order-independent choice: the r1.5 is now the net side in both orders, and its extent passes a knot by 0.0028, which leaves the sliver piece. The sliver's squares keep its 1200:1 shape through the quadtree, so tiling the node to node squares (diagonal within half the tolerance) takes 1024 node squares and 1971 graph squares there. Making the larger box the net side instead refuses w1 and w3. Making the sliver cheap needs anisotropic splitting in `zeros` (split only a square's long side), docs/13 "Sliver pieces traced to node squares".
+
+## offset-finish3 slice 1 as built (12-05): a conic bridged to a straight edge by its exact distance (PF612 part; PF1179 open)
+
+**Was.** A boss whose foot circle passed a block side's plane by 9.9e-6 up to just under the contact tolerance (1e-5) failed the union with `Defect(LooseSpan)`. This was a bug on main. `faceface::bridged` carries an open end of the foot circle, where the top's uv window cut it, to the tangent point the merge holds on the side's top edge. It bounded the gap arc's distance from that straight edge by the chord ends' distance plus the arc's sagitta. Near the tolerance the bound read past the edge's coincidence although the arc itself lies within it.
+
+**Built.** `bridged` now reads a circle or ellipse lying in the plane of the edge's line by its exact distance from that line (`conic_off_line`). In the plane, that distance and the foot along the line are sinusoids of the angle, so their extremes over the gap are at its ends or at a turn inside it (closed forms, nothing sampled). Across the plane the distance is the constant height. The gap is held when that distance is within the edge's coincidence and the feet stay on the segment. Any other placement keeps the chord-plus-sagitta bound.
+
+**Not built (PF1179).** An overhang of exactly 1e-5 reads one ulp past the tolerance: the hit is 1.0000000000003e-5 off the side. It still gives the sliver, and the shell refuses it with `TopologyChanges`. The pin (#22787: `passes_through` reads the dip with `within_contact_tol`) reads it as a touch. scx gets the touch there only if the boolean's coincidence sites read their distances by `within_contact_tol` / `coincidence_reach_3d`, the γ32 rounding past the tolerance. Moving only some of the sites was tried here: `scx_surface::intersect::Event::new`, and `contact.rs`'s `boundary_near` and its past-the-rim drop. Either change alone breaks 9-13 boolean and offset tests at exactly the resolution with new defects (LooseSpan, UndecidedSpan, Piece). So every site has to move together, and that is PF1179 (boolean7).
+
+**Mapping.** No pin function. The pin's `passes_through` unit tests are not portable: scx has no such function, and the shell reaches the rule through the boolean. `faceface::bridged` (scx's own) gains `conic_off_line`.
+
+**Tests** (`scx-boolean tests/boss_over_edge.rs`):
+- `every_overhang_within_the_contact_tolerance_touches` (1e-6, 5e-6, 9.9e-6, 9.999999e-6: 8 faces, no underside). It fails on main from 9.9e-6.
+- `a_boss_over_the_edge_past_the_contact_tolerance_keeps_its_sliver` (1.001e-5).
+- `a_boss_over_the_edge_by_the_contact_tolerance_touches_it` (1e-5, the closed-form volume), ignored as Open (PF1179). `pin_fix_pf44::a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` stays ignored, its text now Open (PF1179).
+
+No tests removed. sampled: none. solidcore bugs: none.
 ## PF1174 as built (12-05): the sampled crease trim takes chamfers only (fillet-corner p5 slice 1)
 
 The BL63c crease trim (`crease_trim.rs`) builds `W` as the loft through the triangles of each section's chord between the feet; the loft's chord wall becomes the blend's face, and the sheet is read against those chords. That is a chamfer's section. For a round (a `Section::Circle` ask, or any section other than `Chord`) it is the wrong shape: a flat band where the arc should be. Found when the cone wall's rounds (PT17) were routed through it: the trapezoid turned 0.2 rad, its ruling rounded 1, came out 51.299028 where the truth and the pin give 55.352 (research 88, "fillet-corner p5"), and the turn 0.1 r 0.8 built 25.157191 where the pin refuses `NoRoom`.
@@ -35851,3 +35868,27 @@ Branch `area-step-asm3-3` (step-asm3).
 **Left.** A slit along a meridian across a sphere's pole, seated, fails `loop_open_in_uv` (0.5 apart after use 3), for a circle and a rational arc too. That predates this slice and is not in `slit.rs`; it is reported for a PF row. Revolutions and NURBS surfaces closed at both poles (`closed_at_poles`, `on_meridian`) are not this slice's.
 
 Sampled: none. Solidcore bugs: none.
+## blend reach 2 slice 1 as built (12-05): a turn's deeper round cut by a curved side face (PF1172)
+
+**Case.** The pin's `double_d_prism` asked at the named setback (`rail_reach.rs` `asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds`): at the far mitre `W` the arc's round (radius 2, a torus) and the far flat's top round (2.5, a cylinder) turn on the top plane, and their side rails reach the sharp upright edge 0.5 apart. The deeper far round runs on past the shallower one and is cut by that round's side face, the R=30 cylinder. The pin builds this (`calc_nx2_vert_fillet_x_fillet_with_context` with its `FilletXSideFace` edge, cut by `calc_fillet_int_side_face`, which marches any side face). It gets 16 F 39 E 25 V. scx refused `CornerSolve Apart { gap 0.5 }`: `turn::runs_on` took only a plane side face, so neither order closed.
+
+**Built.** `turn::runs_on` takes the shallower round's side face as a surface. A plane keeps the closed-form cut (`side_cut`), or the torus march where it has none. A quadric side face (cylinder, cone or sphere) has no closed-form cut, so the cut is marched (`Cut::Marched`, `corner::side_march`) for either round kind, as the pin marches every side face. `Turn::plane` becomes `Turn::side`. The deep rail's run-on end uses `corner::rail_meets`, which already solves a line against a cylinder. The march is the existing sampled site (`Owed::SideFaceTurn`, whose doc already names a curved side face), so no new tag is needed.
+
+**Mapping.** `fillet_geom::p4::calc_nx2_vert_fillet_x_fillet_with_context` -> `scx_blend::turn::exact_side_turn` (whole for quadric side faces now; was plane only). `p5::calc_fillet_int_side_face_with_context_and_error_info` -> `corner::side_march` (as before, now reached from a quadric side face).
+
+**Tests.** In `rail_reach.rs`, `DoubleD::builds_at_v` no longer excuses a `CornerSolve` refusal at `W`. Both asked cases of `asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds` now build with the pin's counts, and the scx checker reads the body as a Solid. Removed: none.
+
+Sampled: the new route lands on `turn.rs` `Cut::Marched` -> `Owed::SideFaceTurn` (the double-D far mitre, at r_far 2.5 and 2.758). Solidcore bugs: none.
+
+**Cost.** Op only (instructions:u, one pinned core, best of 3; the run minus the run that skips the op), the double D asked 2.2176: pin 354.35G (release), scx 143.55G, 0.41x the pin. It was refused on main.
+## fillet-corner8 port slice 1 as built (12-05): run-out chamfer ends capped as rounds' (PF1169)
+
+Row `PF1169`, the pin's #17605 chamfer test (`issue_418_fillet_edge_on_tangent_seam.rs` `seam_edge_chamfer_beside_a_corner_ending_on_the_arcs_other_face`, PR #21143).
+
+- **Cause.** It was the slot's edge, not the notch's. The slot edge's chamfer runs out at both slot walls: its rail on the flat side `y = R` runs on past `z = 12` and `z = 18` (that face goes on past the slot, beyond the tangent seam), and no end face of two other edges cuts it. Its End is `RunsOut`. `corner::classify` built such an End with `runout_cap` (the plane cap through the vertex, square to the edge, flush with the slot wall: row PT6) only for a ball's circular round (`ball_round`), so the chamfer was refused `Corner End(RunsOut)`, alone or with the notch, at both notch places, sizes 1 and 2, either order. The notch chamfer alone always built.
+- **Fix.** The run-out cap is taken for any section: the pin ends chamfers with the same code as rounds (#21143: "Chamfers end their edges with the same code as rounds"). The cap's plane and its flush face are read from the body and the edge, not from the section, and the geometry step (`geom.rs`) and insert (`insert.rs`) already took any section's run-out cap.
+- **Results.** Slot chamfer alone: bar less `3 d^2` (the right triangle of legs `d` over the slot's 6 mm), to rounding (`-3.0`, `-12.0` exactly in the probe). With the notch chamfer: bar + `notch_chamfer_volume(d) - 3 d^2`, the pin's closed form, both notch places, both orders, check `Solid`.
+- **Mapping.** `solidcore::blend::blend_corner::end` (an End at a vertex its blend runs out at, the cap at the vertex) -> `scx_blend::corner::classify` + `corner::runout_cap` (whole for chamfers now; the round arm was PT6's). The pin file is bc-ends' area; no ledger key of mine moved.
+- **Tests** (`scx-blend/tests/nx1_side_edges.rs`). Ported: `a_slot_edge_chamfer_beside_a_notch_chamfer_on_the_round_end` (the pin's test, closed form to 1e-6 relative as the round's twin). New: `a_slot_edge_chamfer_alone_ends_flush_with_the_slot_walls` (sizes 1 and 2, both bodies, to 1e-9). Removed on purpose: `a_slot_edge_chamfer_beside_a_notch_chamfer_is_refused_today`, which held the refusal this row removes.
+- **Corpora.** fillets, blend_replay, defeature, cadir, offset_replay and booleans re-blessed: no row moved (no corpus call has a chamfer End refused this way).
+- sampled: none. solidcore bugs: none.
