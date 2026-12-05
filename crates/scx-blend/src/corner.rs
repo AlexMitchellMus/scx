@@ -3781,10 +3781,9 @@ impl fmt::Display for CornerError {
             ),
             Self::Mixed(c) => write!(f, "the Mixed corner has no closed-form edges: {c}"),
             Self::Patch => write!(f, "the Mixed corner's patch or a pcurve on it is not made"),
-            Self::SplitEndOffSupport { face } => write!(
-                f,
-                "an end of the chamfer's cut lies off the curved side face {face:?}"
-            ),
+            Self::SplitEndOffSupport { .. } => {
+                f.write_str("an end of the chamfer's cut lies off its curved side face")
+            }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }

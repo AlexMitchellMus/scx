@@ -2857,9 +2857,9 @@ fn first_meeting(
 ///   piece run on is the net's cut, trimming the analytic one's support;
 /// - on the side face the net's rail ends where it meets the analytic chamfer (`q`), and that
 ///   chamfer runs on to its own rail's end, cut by the side face's surface: in closed form
-///   where the two meet in one, else (a curved side face, row `PF1192`, the pin's
+///   on a plane, and on a curved side face (row `PF1192`, the pin's
 ///   `curved_split_end_support`) marched as the seam is, both ends proved on the face first
-///   ([`curved_split_end_support`]);
+///   ([`curved_split_end_support`]); the route is chosen from the face, never by fallback;
 /// - the seam is the two faces' march from `p` to `q` ([`march_rounds`]), sampled.
 ///
 /// Where the two share their curved support and their side rails reach the sharp edge apart
@@ -2962,25 +2962,29 @@ pub(crate) fn stepped_mitre(
     } else {
         curved_split_end_support(body, n_plane.face, [q, own], res.zone().mm())?
     };
-    // the cut in closed form where the two surfaces meet in one, else marched (a curved side
-    // face only: a plane's section with an analytic chamfer is a closed form)
-    let (cut, cut_over, cut_marched) =
-        match climbing_on([chamfer, (&side, uv)], [q, own], reach, res) {
-            Some((cut, over)) => (cut, over, None),
-            None if !matches!(side, Surface::Plane(_)) => {
-                let (m, rec) = march_on(
-                    [(chamfer.0, Some(chamfer.1)), (&side, Some(uv))],
-                    [q, own],
-                    reach,
-                    res,
-                    budget,
-                    stop,
-                )?;
-                let [on_c, on_side] = m.on;
-                (m.curve, m.over, Some((on_c, on_side, rec)))
-            }
-            None => return Err(apart(q, own)),
-        };
+    // the cut, its route chosen up front from the side face: a plane's section with the
+    // analytic chamfer in closed form; a curved face's marched, as the pin intersects the
+    // chamfer with the face's own surface (`curved_split_end_support`), so no closed form is
+    // tried first and nothing falls back
+    let (cut, cut_over, cut_marched) = if matches!(side, Surface::Plane(_)) {
+        let (cut, over) = climbing_on([chamfer, (&side, uv)], [q, own], reach, res)
+            .ok_or_else(|| apart(q, own))?;
+        (cut, over, None)
+    } else {
+        // perf: a march even where a closed form may exist (a cone or cylinder chamfer on a
+        // quadric side face); measured on the stepped_chamfers curved case only, 0.43x the
+        // pin's op
+        let (m, rec) = march_on(
+            [(chamfer.0, Some(chamfer.1)), (&side, Some(uv))],
+            [q, own],
+            reach,
+            res,
+            budget,
+            stop,
+        )?;
+        let [on_c, on_side] = m.on;
+        (m.curve, m.over, Some((on_c, on_side, rec)))
+    };
     let (m, sampled) = march_rounds([fe, fn_], [p, q], reach, res, budget, stop)?;
     let [on_e, on_n] = m.on;
     let seam = |on_blend: Curve2| Rib {
