@@ -26414,6 +26414,50 @@ coord/test-gaps.md). No test removed.
 
 **Sampled.** None new. **Solidcore bugs.** None.
 
+### blend-feet port slice 22 as built (12-05): an in-place net sampled at the bisection floor (#2406 r 1.9)
+
+At r 1.9 the #2406 middle edge traces and plans (slice 21), but the insert refused it
+`Unbounded` on the wall rail. In the part of the net the face keeps, 3018 of 46477 spans
+stop at the bisection floor (`Undecided::Floor`), in t 2.53 to 2.62. That is where the ball
+inside the R2 round has an offset of 0.1, close to focal. Their sampled distances are at most
+6e-14. The pin samples every span there (`gn_certify_span_reusing`). scx kept a floor span
+sampled only for a net far out (`Owed::FarNetSpan`, row MR1z).
+
+- `BlendNet::floor_sampled_over` reads the spans a face keeps in place. Where every span is
+  certified or stops at the floor with a finite sampled distance within the net's fit
+  tolerance (and at least one stops there), it gives the largest of the certified bounds
+  and the sampled distances. It gives nothing for a net far out (that is `far_sampled`'s),
+  for a span that stopped for any other cause, or for a sampled distance past the tolerance.
+- `geom::on_net` reads a rail with that distance only where nothing else bounds it: no
+  certified bound and no `far_sampled` bound for the net, and no closed-form pcurve or
+  projection for the rail. The face is then recorded `Basis::Sampled` with the new
+  `Owed::NetSpanFloor` (Owed 134, coordinator 12-05). A net whose rails are bounded
+  otherwise stays as it was; an earlier draft that sampled the whole net turned five
+  certified scx-blend results sampled. Every other uncertified rail is still refused
+  `Unbounded`.
+- r 1.9 builds to the pin's closed forms, checked by `check_top_end` at 1e-8: the rolled
+  rail is 1.3e-10 off, the end rib 3.3e-11 and the rollover seam 1.8e-13.
+
+**Corpus changes.** None: `case-cost` main 2000bc5a against the branch shows every one of the
+980 fillets, booleans and blend_replay cases with the same status on both sides (927 built,
+33 refused, 19 unsupported, 1 setback). A floor-sampled rail is only taken where no certified
+reading bounds it, so a case could only move from refused `Unbounded` to built, and none did.
+
+**Cost.** The same run: total 4615.0G against 4615.1G, and no case over threshold. The floor
+reading is one pass over the kept spans, and only for a net with no certified bound.
+
+**Tests.** `tests/end_rail_rollover.rs` adds the pin's
+`the_middle_edge_r1_9_is_not_refused_as_rolling_past_an_end`. The pin's test only asks for
+a clean body; the port also checks the closed forms. Not yet: the pin's fit size, about
+1.999, is refused `Station` Undecided at t 2.326 (coord/test-gaps.md). No test removed.
+
+**Ledger.** No rows of this area move. The sampled ledger (docs/05) lists `NetSpanFloor`
+with its proof owed and pin method, `solidcore::blend::fillet_section::certificate::gn_certify_span_reusing`.
+
+**Sampled.** New: `Owed::NetSpanFloor` (Owed 134), one site, `scx-blend/src/geom.rs`
+(`on_net`). Proof owed: a certificate that closes near a focal offset. Pin method:
+`gn_certify_span_reusing`. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
