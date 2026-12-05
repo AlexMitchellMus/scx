@@ -29,7 +29,7 @@
 //! | `Curve::extend_by_param_dist_at_depth` | [`NurbsCurve::extended_to_parameter`] |
 //! | `Curve::extend_by_dist_at_depth`, `ToleranceKind` | [`NurbsCurve::extended_by_length`], [`Reach`] |
 //! | `Continuity`, `CurveEnd` | [`Continuation`], [`CurveEnd`] |
-//! | `end_tangent`, `g1_end_cpt`, `moved`, `pf_of` | the tangent piece (the new end point's weight is its neighbour's, as the pin's) |
+//! | `end_tangent`, `g1_end_cpt`, `moved`, `pf_of` | the tangent piece (the leg falling back to the point before it, the new end point's weight its neighbour's, as the pin's); the mirror plane by a parameter reads the end leg alone, by a length with the fallback, as the pin's |
 //! | `reflect_start`, `reflect_end`, `start_mirror_knots`, `end_mirror_knots`, `copy_rest`, `with_mult_p` | the mirrored piece, from [`NurbsCurve::trimmed`] |
 //! | `cmax_knot`, `cmax_derivs`, `cmax_new_cpts`, `bad_weight` | [`NurbsCurve::extended`], the pin's weight limits |
 //! | `KNOT_TOL`, `MAX_DIST_DEPTH`, `MAX_PARAM_DEPTH`, `MAX_G2_STEPS`, `MODEL_TOL`, `PTOL`, the arc length tolerances `0.01` and `0.005` | the same constants ([`WHOLE_LENGTH_TOL`], [`PIECE_LENGTH_TOL`]) |
@@ -274,19 +274,25 @@ impl<const D: usize> Polygon<D> {
             .and_then(|k| self.points.get(k).copied())
     }
 
-    /// The end leg's direction outwards and length: from the point before the end to the
-    /// end, else from the one before that (the pin's `end_tangent`).
-    fn end_tangent(&self, fallback: bool) -> Result<([f64; D], f64)> {
+    /// The end leg's direction outwards and length, from the point before the end to the end
+    /// (the pin's mirror plane by a parameter, which has no fallback).
+    fn end_leg(&self) -> Result<([f64; D], f64)> {
         let end = self.back(0).ok_or(ExtendError::TooFewPoints)?;
         let before = self.back(1).ok_or(ExtendError::TooFewPoints)?;
-        if let Some(t) = unit(sub(end, before)) {
-            return Ok(t);
+        unit(sub(end, before)).ok_or(ExtendError::NoTangent)
+    }
+
+    /// [`Polygon::end_leg`], else from the point before that to the end where the leg has no
+    /// length (the pin's `end_tangent`: the tangent pieces and the mirror plane by a length).
+    fn end_leg_or_before(&self) -> Result<([f64; D], f64)> {
+        match self.end_leg() {
+            Err(ExtendError::NoTangent) => {
+                let end = self.back(0).ok_or(ExtendError::TooFewPoints)?;
+                let further = self.back(2).ok_or(ExtendError::TooFewPoints)?;
+                unit(sub(end, further)).ok_or(ExtendError::NoTangent)
+            }
+            other => other,
         }
-        if !fallback {
-            return Err(ExtendError::NoTangent);
-        }
-        let further = self.back(2).ok_or(ExtendError::TooFewPoints)?;
-        unit(sub(end, further)).ok_or(ExtendError::NoTangent)
     }
 }
 
@@ -330,7 +336,7 @@ impl<const D: usize> NurbsCurve<D> {
         match how {
             Continuation::Tangent => {
                 let polygon = Polygon::of(self);
-                let (v, mag) = polygon.end_tangent(true)?;
+                let (v, mag) = polygon.end_leg_or_before()?;
                 let before = self.last_span_start()?;
                 let d = mag * ((par - b) / (b - before));
                 self.tangent_piece(&polygon, v, d, par)
@@ -363,7 +369,8 @@ impl<const D: usize> NurbsCurve<D> {
                     uu = at;
                 }
                 uu = self.off_upper_knot(uu, ktol);
-                self.mirrored(uu, par)
+                let (v, _) = Polygon::of(self).end_leg()?;
+                self.mirrored(uu, par, v)
             }
             Continuation::Polynomial => {
                 let continued = self.polynomial_to(par)?;
@@ -450,13 +457,11 @@ impl<const D: usize> NurbsCurve<D> {
         Ok(curve)
     }
 
-    /// The piece `[uu, b]` reflected in the plane through the end point normal to the end
-    /// leg (no fallback leg, as the pin's), run back past `b` to `end`, its interior knots
-    /// mirrored about `b`.
-    fn mirrored(&self, uu: f64, end: f64) -> Result<Self> {
+    /// The piece `[uu, b]` reflected in the plane through the end point normal to `v`, run
+    /// back past `b` to `end`, its interior knots mirrored about `b`.
+    fn mirrored(&self, uu: f64, end: f64, v: [f64; D]) -> Result<Self> {
         let (_, b) = self.knot_vector().ends();
         let polygon = Polygon::of(self);
-        let (v, _) = polygon.end_tangent(false)?;
         let origin = polygon.back(0).ok_or(ExtendError::TooFewPoints)?;
         let piece =
             self.trimmed(Extent1d::new(uu, b).ok_or(ExtendError::NotBeyond { parameter: end })?)?;
@@ -588,7 +593,7 @@ impl NurbsCurve<3> {
         match how {
             Continuation::Tangent => {
                 let polygon = Polygon::of(self);
-                let (v, mag) = polygon.end_tangent(true)?;
+                let (v, mag) = polygon.end_leg_or_before()?;
                 let before = self.last_span_start()?;
                 let du = (ldst * (b - before) / (p as f64 * mag)).max(ktol);
                 self.tangent_piece(&polygon, v, ldst, b + du)
@@ -596,7 +601,8 @@ impl NurbsCurve<3> {
             Continuation::Mirrored => {
                 let uu = self.mirror_start(ldst, whole)?;
                 let uu = self.off_upper_knot(uu, ktol);
-                self.mirrored(uu, 2.0 * b - uu)
+                let (v, _) = Polygon::of(self).end_leg_or_before()?;
+                self.mirrored(uu, 2.0 * b - uu, v)
             }
             Continuation::Polynomial => self.polynomial_by_length(ldst),
         }
