@@ -32,6 +32,13 @@ impl Loop {
         signed_area(&self.segments).0
     }
 
+    /// [`Loop::signed_area`] with a bound on its rounding: the true signed area lies within
+    /// the bound of the value.
+    #[must_use]
+    pub fn signed_area_bounded(&self) -> (f64, f64) {
+        signed_area(&self.segments)
+    }
+
     /// The number of turns it makes about `p` counter-clockwise, for a point off it.
     fn winding(&self, p: Point2) -> Option<i64> {
         winding(&self.segments, p)
