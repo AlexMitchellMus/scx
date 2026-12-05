@@ -113,6 +113,9 @@ use crate::{
     TurnKind, classify,
 };
 
+/// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
+const PIECE_WORK: u64 = 100_000;
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// The blend operation has no items to skip: it finishes whole or fails.
@@ -5979,16 +5982,41 @@ impl Insert<'_> {
 
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
-    /// The piece of edge `next`'s line from `from` to `to`, both on it within the
-    /// approximation tolerance, at the line's own parameter; `None` where `next` is no line,
-    /// either point is off it, or the line runs from `to` to `from`.
-    fn piece_of_line(&self, next: EdgeId, from: Point3, to: Point3) -> Option<(Curve, Extent1d)> {
-        let EdgeShape::Curve {
-            curve: Curve::Line(l),
-            ..
-        } = &self.draft.edge(next)?.geometry().shape
-        else {
+    /// The piece of edge `next` from `from` to `to`, both on it within the approximation
+    /// tolerance, and whether it is at `next`'s own parameter (so that `next`'s pcurves serve
+    /// it). On a line, `None` where the line runs from `to` to `from`; a curved edge (one in
+    /// the cap's plane, [`SpokeKind::Split`]) is reversed there. `None` where either point is
+    /// off it.
+    fn piece_of_next(
+        &self,
+        next: EdgeId,
+        from: Point3,
+        to: Point3,
+    ) -> Option<(Curve, Extent1d, bool)> {
+        let EdgeShape::Curve { curve, interval } = &self.draft.edge(next)?.geometry().shape else {
             return None;
+        };
+        let Curve::Line(l) = curve else {
+            // a curved next edge in the cap's plane (the pin's `side_edge_in_cap`): its piece,
+            // reversed where it runs from the vertex to the foot, its pcurves then not reused
+            let tol = self.res.approx().mm();
+            let (mut budget, stop) = (Budget::new(PIECE_WORK), Stop::new());
+            let mut at = [0.0; 2];
+            for (slot, p) in at.iter_mut().zip([from, to]) {
+                let i = curve
+                    .invert_within(p, Some(interval), &mut budget, &stop)
+                    .ok()?;
+                if i.foot().distance > tol {
+                    return None;
+                }
+                *slot = i.foot().at;
+            }
+            let [a, b] = at;
+            return if a < b {
+                Some((curve.clone(), Extent1d::new(a, b)?, true))
+            } else {
+                Some((curve.reversed(), Extent1d::new(-a, -b)?, false))
+            };
         };
         let d = l.direction();
         let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
@@ -5997,7 +6025,7 @@ impl Insert<'_> {
         if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
             return None;
         }
-        Some((Curve::Line(*l), Extent1d::new(a, b)?))
+        Some((Curve::Line(*l), Extent1d::new(a, b)?, true))
     }
 
     /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
@@ -6229,12 +6257,12 @@ impl Insert<'_> {
             // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
             // wall's ruling has a closed form only at the wall's own parameter)
             let piece = match s.kind {
-                SpokeKind::Split => self.piece_of_line(s.next, at, cap.point),
+                SpokeKind::Split => self.piece_of_next(s.next, at, cap.point),
                 _ => None,
             };
-            let of_next = piece.is_some();
+            let of_next = piece.as_ref().is_some_and(|p| p.2);
             let (line, unit) = match piece {
-                Some(piece) => piece,
+                Some((c, over, _)) => (c, over),
                 None => self.spoke(cap, s, at)?,
             };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
