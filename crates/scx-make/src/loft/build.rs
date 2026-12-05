@@ -45,6 +45,7 @@ use scx_brep::op::Cx;
 use scx_brep::op::Raise;
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
@@ -247,7 +248,13 @@ fn loft_within(
                 ..Holds::default()
             };
             let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-            made(&plan, *doc)
+            let back = made(&plan, *doc)?;
+            // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
+            // returns the inside-out loft): the loft refused InsideOut and is made again the
+            // other way round (Way::Back). Kept: the way is not decidable before the skin is
+            // made.
+            cx.scratch.owe(Owed::ScxRetry, None);
+            Ok(back)
         }
         other => other,
     }
