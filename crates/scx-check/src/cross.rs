@@ -48,6 +48,18 @@
 //! period of, where the box is cut to one period (it is an outward enclosure, longer by its
 //! rounding). A face wholly in its strips has nothing deeper to cross with.
 //!
+//! **The band** (row `PF945`). Two faces that meet at a crease along their one shared edge
+//! lie within the coincidence of each other over a strip about `allowed / sin theta` wide,
+//! far wider than the narrow strip, and there the general intersector's seed solve finds no
+//! isolated root and sweeps the strip's side to the resolution. When the edge's pcurve on
+//! each face is a side of its uv box, each face is given a band along that side, reaching
+//! thousands of allowances from the other face (`band::APART`). The two bands are
+//! proved first (`band`, by the mean value theorem along the edge and across the bands): every
+//! point of both faces in them lies within the allowance of a face's boundary, so none
+//! crosses. Then the first face less its band is asked against the second as the strips cut
+//! it, and the first's band against the second less its band, and the answers are read as
+//! one. Pairs whose bands are not proved, and every other pair, are asked whole.
+//!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
 //! scored as the closed forms' are, and each piece's bracket is widened by its claim `3 c`
@@ -161,6 +173,8 @@ use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, NEAR};
 use crate::{Fold, fold};
+
+mod band;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
@@ -383,8 +397,8 @@ fn pair(
     } else {
         None
     };
-    let traced = if closed.is_some() {
-        None
+    let traced: Vec<Traced> = if closed.is_some() {
+        Vec::new()
     } else {
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
@@ -402,51 +416,69 @@ fn pair(
                 narrow
             }
         });
-        let (Some(ea), Some(eb)) = (inner(a, ea, narrow, wide[0]), inner(b, eb, narrow, wide[1]))
+        let (Some(ia_box), Some(ib_box)) =
+            (inner(a, ea, narrow, wide[0]), inner(b, eb, narrow, wide[1]))
         else {
             // A face wholly within its strips scores within them everywhere.
             return Ok(());
         };
-        let t = general::intersect(
-            a.surface(),
-            &ea,
-            b.surface(),
-            &eb,
-            accs,
-            res,
-            within,
-            budget,
-            stop,
-        );
-        match t {
-            Ok(t) => Some(t),
-            Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
-            Err(SsiError::Budget(_)) => {
-                out.undecided.push(open(Why::Exhausted));
-                return Ok(());
-            }
-            Err(cause) => {
-                out.undecided.push(Undecided::SsiRefused {
-                    a: ia,
-                    b: ib,
-                    cause,
-                });
-                return Ok(());
+        // The band beside a crease (module doc): the two bands are proved apart, so each
+        // face less its band is asked against the other as the strips cut it, and the
+        // first's band against the second less its band. Decided before anything is asked.
+        let accs_mm = accs.map(|acc| acc.length().mm());
+        let asked: Vec<(Extent2d, Extent2d)> =
+            match band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget) {
+                Some([band_a, band_b]) => [
+                    band_a.beyond(ia_box).map(|x| (x, ib_box)),
+                    band_a.within(ia_box).zip(band_b.beyond(ib_box)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                None => vec![(ia_box, ib_box)],
+            };
+        let mut all = Vec::with_capacity(asked.len());
+        for (ea, eb) in asked {
+            let t = general::intersect(
+                a.surface(),
+                &ea,
+                b.surface(),
+                &eb,
+                accs,
+                res,
+                within,
+                budget,
+                stop,
+            );
+            match t {
+                Ok(t) => all.push(t),
+                Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
+                Err(SsiError::Budget(_)) => {
+                    out.undecided.push(open(Why::Exhausted));
+                    return Ok(());
+                }
+                Err(cause) => {
+                    out.undecided.push(Undecided::SsiRefused {
+                        a: ia,
+                        b: ib,
+                        cause,
+                    });
+                    return Ok(());
+                }
             }
         }
+        all
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
-    let fitted: Vec<(Curve, &Branch, Length)> =
-        traced.as_ref().map_or_else(Vec::new, |t: &Traced| {
-            t.branches
-                .iter()
-                .filter_map(|b| match b.certificate.curve {
-                    CurveBound::ToIntersection(d) => Some((Curve::Nurbs(b.curve.clone()), b, d)),
-                    CurveBound::ToSurfaces(_) => None,
-                })
-                .collect()
-        });
+    let fitted: Vec<(Curve, &Branch, Length)> = traced
+        .iter()
+        .flat_map(|t| &t.branches)
+        .filter_map(|b| match b.certificate.curve {
+            CurveBound::ToIntersection(d) => Some((Curve::Nurbs(b.curve.clone()), b, d)),
+            CurveBound::ToSurfaces(_) => None,
+        })
+        .collect();
     // Faces of shells that share neither and meet on no edge: their contacts too (module doc,
     // shells touching).
     let touch = (touch && shared.is_empty() && apart_shells(a, b)).then(|| {
@@ -460,7 +492,7 @@ fn pair(
             }
             t.points.extend(points.iter().map(|p| (p.point, 0.0)));
         }
-        if let Some(tr) = &traced {
+        for tr in &traced {
             for br in &tr.branches {
                 if let CurveBound::ToSurfaces(d) = br.certificate.curve {
                     t.curves
@@ -550,9 +582,7 @@ fn pair(
             });
         }
     }
-    if let Some(t) = &traced {
-        coincident |= !t.coincident.is_empty();
-    }
+    coincident |= traced.iter().any(|t| !t.coincident.is_empty());
     if coincident {
         let before = items.len();
         for (k, other) in [(0, 1), (1, 0)] {

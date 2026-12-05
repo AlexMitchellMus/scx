@@ -1124,11 +1124,23 @@ loft. The case below is the sheet from a square to its diamond. Times are of the
 - Where the time goes: `scx-check/src/cross.rs` asks for the whole intersection of two walls that share an edge. The
   general surface intersection (`NurbsSurface::taylor`, interval arithmetic, `scx_algo::krawczyk::contraction`) then
   subdivides along that edge, where the two touch everywhere.
-- Ideas left: take the shared edge out first, by proving that the walls part from it at an angle and searching only
-  what is left.
 - The solid lofts of research 88, "PF123 slice 2 as built", are the same: two rounded rectangles of other radii had not
   finished `Scope::Full` after 60 s.
-- The tests of such sheets use `Scope::Import` (`BENT` in `scx-make/tests/loft_sheet.rs`) until then.
+- Fixed 12-05 (PF945, research 88 "PF945 as built"): at a crease whose pcurves are sides of the faces' boxes, a band
+  along the edge on each face is proved to hold only the edge's own touch (`scx-check/src/cross/band.rs`), and only the
+  rest is asked. The check alone, test profile, same machine:
+
+| Case | before: time, work | after: time, work |
+|---|---|---|
+| `a_sheet_to_a_turned_square_is_a_band` | 17.2 s, 5.56M | 19 ms, 4227 |
+| `a_sheet_through_closed_sections_is_a_band` | 41 s, 7.08M | 56 ms, 10196 |
+| `closed_sections_are_turned_and_restarted` (the later square) | 40 s, 13.6M | 26 ms, 8946 |
+
+- Left: where the two faces meet flat at the edge's ends (the halved zigzag of
+  `open_sections_with_fewer_segments_are_halved`) no band is taken and the pair stays undecided; that test keeps
+  `Scope::Import` (`UNBANDED`), as does the sheet through three rings of `sheets_through_circles_are_cones`, whose
+  cones meet at a ring that is not a side of their boxes (15-50 s at `Scope::Full`). The other loft sheet tests that
+  held to `Scope::Import` for this now use `Scope::Full`.
 
 Found on 2026-12-04 (PF694, first part). **Two refused calls that now go further before they are refused.** Whole case,
 user instructions, 536c5fb64 against 3c21b7cd3. Both are refused before and after. An edge that lies on a NURBS patch is
