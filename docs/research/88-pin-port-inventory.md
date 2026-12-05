@@ -30351,3 +30351,30 @@ PF1112 evidence: the only pin case that reaches the crossing join is #20656's be
 **Cost.** No new work: the face and point are values the fits already found. case-cost 4339bfdd to 00057ade (the same code as the tip): total 4652.6 to 4652.8 Ginstr (ratio 1.000), no case over the threshold.
 
 Sampled: none. Solidcore bugs: none.
+
+## tess port slice 5 as built (2026-12-05): a crease side halved in the face (PF1096)
+
+**Scope.** `1207-fillet-bar-top-edge-after-boss-arc-round#3` face f9 stayed under the asked angle 0.2 (0.1601 at chord 0.005, 0.0981 at 0.02) where the pin meets it. Traced: f9 is a sided face whose grid lays a crease slit straight between boundary points on two different edges. When a shaping point would cut that slit, `cuttable` saw two mesh ids and asked the edges to cut it; no wire has such a segment, so `face::halves` dropped the ask, and the face asked again every cut round up to `CUT_ROUNDS` and was left sharp. The pin has no such constraint in its shaping path.
+
+**Built.**
+- `curved::Points::creases`: the crease sides the grid lays (`grid`), renumbered by `drop` and carried to the halves by `split`.
+- `shape::points`: a crease side a point would cut goes to `halve` and is halved in the face at its `uv` middle, which is on the crease, by the same `SHORTEST` rule as an edge's segment (`long_enough`, now shared with `cuttable`). It is never asked of the edges.
+- Test: `a_crease_side_a_point_would_cut_is_halved_in_the_face` (a crease side goes to `halve`; the same side as an edge's segment is asked of the edges).
+
+**Result.** PF910's probe, main (9ed0b8b7) against this branch, at angle 0.2 on 3e7 units:
+
+| Body | Chord | Unshaped, main / now | Cut rounds, main / now | Units, main / now |
+|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.005 | f9 0.1601 / none | 17 (to the cap) / 7 | 105,129 / 40,736 |
+| same | 0.02 | f9 0.0981 / none (sharpest 0.2035) | 17 / 6 | 66,857 / 20,590 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.005 | f4 0.1850, f5 0.1282 / none | 17 / 10 | 494,220 / 347,806 |
+| same | 0.02 | f4 0.1560 / none | 17 / 10 | 206,094 / 141,044 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 0.005 | f9 0.0449 / none | | 61,438 / 77,267 |
+| same | 0.02 | f9 0.0516 / none | | 29,647 / 33,994 |
+| `cov-junction-tee-equal-round#3` | 0.005 | f5 0.1573 / none | 7 / 7 | 104,955 / 110,096 |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | 0.005 | f5 0.1888, f7 0.1088 / none | 5 / 5 | 163,267 / 177,841 |
+| same | 0.02 | none / none | 6 / 6 | 69,297 / 70,910 |
+
+Every other probe body and chord is the same to the triangle and unit. All 22 of PF910's face entries now meet 0.2 (21 before). No mesh in the probe is named unshaped any more.
+
+**PF1101 (not built).** A straight port of the pin's in-place `Mesh::insert` with local flips was tried and does not settle: on the sphere the cut-round asks go 440, 51, 116 … 1511 at round 16 (main: 4, 86, 1, 0). The points cascade at pairs of inner points that already sit close together near the pole cap's ring. Ruled 12-05: keep the re-CDT per round, parity first; PF1101 stays open with the data.
