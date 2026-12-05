@@ -42,8 +42,11 @@
 //! which refuses a footprint in the band as [`InsertError::Consumed`].
 //!
 //! **A concave edge** keeps only bosses: its round only adds material, so a boss in its band
-//! stands through the round, `R ∪ (B ∩ C)` as above. A cut under its fill has no one answer
-//! (a closed cavity, or filled as the pin fills it) and keeps the refusal.
+//! stands through the round, `R ∪ (B ∩ C)` as above, where the boss's top is clear of the fill
+//! over all its footprint (above the chord between the round's contacts at the footprint's
+//! nearest point to the edge, on a straight round). A boss the fill covers in part, and a cut
+//! under the fill, have no one answer (the ball rolled over the boss, a closed cavity, or
+//! filled as the pin fills a cut) and keep the refusal.
 //!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
@@ -279,7 +282,9 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
-                    if bend == Bend::Concave && feature.column.is_none() {
+                    if bend == Bend::Concave
+                        && !clears_fill(body, &feature, &band, &contact, k, rim.as_slice())
+                    {
                         continue;
                     }
                     if feature.faces.iter().any(|f| taken.contains(f)) {
@@ -292,6 +297,63 @@ pub(crate) fn ahead(
         }
     }
     Ok((!features.is_empty()).then_some(Kept { features }))
+}
+
+/// Whether boss `feature` in the band of a concave straight round stands clear of the round's
+/// fill over all its footprint (module docs): its top, at its lowest, above the chord from the
+/// contact `k` on its support to the other contact, at the footprint's nearest point to the
+/// edge. The fill lies under that chord (the round's arc bulges towards the corner, a chamfer's
+/// is the chord), so the boss's top is out of the fill; `false` for a cut, a ring, or a boss
+/// whose top is not found.
+fn clears_fill(
+    body: &Brep,
+    feature: &Feature,
+    band: &Band,
+    contact: &crate::trace::Contact,
+    k: usize,
+    rim: &[scx_brep::EdgeId],
+) -> bool {
+    let Some((frame, _, footbox)) = &feature.column else {
+        return false;
+    };
+    let Band::Strip {
+        at, into, width, ..
+    } = *band
+    else {
+        return false;
+    };
+    if k > 1 || width <= 0.0 {
+        return false;
+    }
+    let feet = contact.station.feet();
+    let (Some(&foot), Some(&other)) = (feet.get(k), feet.get(1 - k)) else {
+        return false;
+    };
+    let up: Vec3 = frame.z().into();
+    let o = frame.origin();
+    let rise = (other - foot).dot(up).abs();
+    let near = corners(*footbox)
+        .into_iter()
+        .map(|c| (c - at).dot(into))
+        .fold(f64::INFINITY, f64::min)
+        .max(0.0);
+    let chord = rise * (1.0 - near / width).max(0.0);
+    // the boss's top: its faces off the rim, each no lower than its box's lowest corner
+    let rims: BTreeSet<_> = rim.iter().copied().collect();
+    let top = feature
+        .faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .filter(|f| f.uses().all(|u| !rims.contains(&u.edge().id())))
+        .filter_map(scx_brep::Face::bounding_box)
+        .map(|b| {
+            corners(b)
+                .into_iter()
+                .map(|c| (c - o).dot(up))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(f64::INFINITY, f64::min);
+    top.is_finite() && top > chord + body.resolution().zone().mm()
 }
 
 /// How an asked edge runs, where this module reads its band ([`ahead`]).

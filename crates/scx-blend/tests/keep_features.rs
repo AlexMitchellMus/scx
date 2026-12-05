@@ -699,3 +699,15 @@ fn a_hole_in_a_concave_round_s_band_is_refused() {
         "{refused:?}"
     );
 }
+
+/// A boss the concave round's fill covers in part (its top under the fill near the wall) has
+/// no one answer (the ball rolled over it, or the boss standing through): refused.
+#[test]
+fn a_boss_the_concave_fill_covers_in_part_is_refused() {
+    let boss = cylinder([20.0, 10.8, 20.0], UP, 0.5, 2.0);
+    let refused = step_rounded_with(&boss, BooleanOp::Union).unwrap_err();
+    assert!(
+        matches!(refused, InsertError::Consumed { .. }),
+        "{refused:?}"
+    );
+}
