@@ -29420,6 +29420,90 @@ Widened: `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_
 
 Sampled: none. Solidcore bugs: none.
 
+## surface port slice 18 as built (12-05)
+
+Row PT64c (ruling "Extrusion partly in a plane", option (a)): the pin's `IntersectWithPlane`
+sweep-parallel branch with its `plane_patch`, ported as
+`scx_ssi::analytic::extruded::parallel` (module docs carry the pin-to-scx table).
+
+- **New answer shape.** `scx_ssi::analytic::Intersection::Mixed { overlaps, curves, points }`:
+  coincident pieces together with crossing curves and points. It is used when the generator
+  has a stretch in the plane and meets it somewhere else. `swapped()` flips the overlaps.
+- **Where it runs.** `extruded::across` (procedural extrusion) and `extruded::ruled`
+  (scx's own extrude net) now go through `meet`. It picks `parallel` when `E` is square to
+  the plane's normal within `EFF_ZERO_SQRT` (the pin's rule), and `carried` otherwise.
+  `in_plane` (the whole generator in the plane) still runs first.
+- **Ranges.**
+  - The certified search `Curve::property_zeros(Property::Plane)` runs at
+    `room = tol - drift - off`.
+  - A stretch of a NURBS curve in a plane is whole spans, so the ranges are the whole spans
+    inside an `Along` stretch whose control points are within `room` (`lying`). This replaces
+    the pin's `extended_ranges` and certificates at working precision with the bar
+    `in_plane` already uses: the tolerance.
+  - An `Along` stretch with no lying span is a touch, placed at its extreme height
+    (`Property::Across`).
+- **Departures.**
+  - The stretch past a range end may be no longer than `room / sin 2deg`, which is what a
+    departure steeper than the pin's tangent angle allows. Longer means the pair is
+    declined to General.
+  - This stands in for `past_end`'s Bernstein certificate, and for its departure zone: a
+    zone's point solutions lie inside the stretch.
+  - The pin's `tangential_departure_declines` and `point_solutions_in_a_departure_zone_decline`
+    both decline here too.
+- **Boundary.**
+  - `monotone_region`, `slab_region`, `close_ring`, `merged_corner`, `directrix` and
+    `segment` are replaced by the in-plane answer's `region` pieces. These are convex
+    polygons in both uv, refactored out of `in_plane` and shared.
+  - Each piece's side at a range end is the end directrix, cut to the extents exactly. The
+    sides along `u` are the copies at `v0` and `v1`. So the boundary is the pin's exactly,
+    with no vertex merges.
+  - A folded range is answered as overlapping pieces where the pin needs the slab
+    certificate. That matches the existing `in_plane` precedent.
+- **Directrices.**
+  - Each is the line `G(t) + v E`, cut to the plane's extent (Liang–Barsky) and to the sweep.
+    If the cut piece is no longer than the tolerance it becomes an `IntersectionPoint`.
+  - Tangent by the pin's 2-degree rule.
+  - Direction: along `n_s x n_p = E (G' . n)`.
+  - `near` is the height plus drift plus offset.
+  - Close hits and a closed generator's seam hits are kept once (the one nearer the plane).
+  - A directrix running along a side of the plane's extent is kept up to the SSI's `tol`
+    past that side (on it to rounding); the cut across a side stays exact. Without this, a
+    corner arc meeting a wall face at their shared edge gave a tangent line when the edge's
+    plane uv came out exactly on the side and `Empty` when it came out 2e-15 past it
+    (case 4305).
+- **Open (as the pin):**
+  - A point whose directrix meets a range is declined, as in the pin's `[alpha, beta]` rule.
+  - A flat stretch along the sweep (a piece with no area) declines in `region`. The pin
+    answers one shorter than the sweep. Recorded on `flat_stretches_shorter_than`.
+- **Not carried (by design):**
+  - The pin's `parallel_coplanar_sweep_*` tests sweep a generator along its own plane: a
+    planar, self-overlapping surface. Two directrices on one 3D line are separate branches
+    in the surface's uv; they are not merged.
+  - The pin's slow-departure and clipped-rational cases with heights within the tolerance
+    are `in_plane`'s (Coincident), as built in PT64c.
+- **Consumers** (smallest arms, PF1071 has the boolean handling):
+  - `scx-boolean` `faceface::Found::closed`: `Mixed` falls to the existing `_ => None` arm,
+    with a comment naming it (refused as `SsiError::Unresolved`, as before).
+  - `scx-local` `draft::sections_meet`: `DraftUnsupported::Coincident`.
+  - `scx-local` `replace`: `NewCurve::Coincident`.
+  - `scx-check` `cross`: read by the traced answer, which reads crossings and coincidence
+    together.
+  - `scx-blend` `geom`: the `general` refusal.
+  - `scx-blend` `turn`: `CornerError::TeeUnanswered`.
+  - `scx-boolean` `reading` passes the shape through unchanged.
+- **Tests** (`extruded/parallel/tests.rs`), against closed forms:
+  - pin ports: `plane_parallel_to_the_extrusion_gives_directrices`,
+    `parallel_directrix_respects_the_requested_plane_domain`, `two_ranges_give_two_regions`,
+    `crossing_directrix_through_the_region_declines`,
+    `touching_directrix_on_the_region_edge_declines`,
+    `partly_coincident_generator_keeps_its_crossing_directrix` (the mixed case: strip area
+    10, crossing at `x = 3/2`, both orders), `tangential_departure_declines`;
+  - new: `a_steep_departure_ends_the_strip_at_its_knot`,
+    `a_generator_above_the_plane_meets_nothing`, `a_touching_generator_gives_its_tangent_line`,
+    `a_directrix_cut_to_a_hair_is_a_point`, `a_ruled_net_partly_in_the_plane_is_its_extrusion`.
+- sampled: none (every claim is from the certified search, control-point hulls or exact
+  clipping).
+- solidcore bugs: none.
 
 ## blend-setback port slice 4 as built (12-05): the graph G1 fill between planes
 
