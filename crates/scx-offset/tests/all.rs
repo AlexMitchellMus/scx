@@ -34,6 +34,7 @@ mod offset_step_walls;
 mod offset_thicken;
 mod offset_thin;
 mod offset_topology;
+mod offset_wall_closes;
 mod pf87_shells;
 mod pin_fix_pf44;
 mod pin_fix_pf756;
