@@ -541,6 +541,11 @@ fn met_ends(body: &Brep, plan: &Plan) -> Option<Overflow> {
         let ([e], Some(vx)) = (c.blended(), body.vertex(c.vertex())) else {
             continue;
         };
+        // a round rolled over onto the face beyond (row PF80) is on that face, which the
+        // trim's round between the edge's own faces is not (row PF1186, the pin's #18411)
+        if plan.rolled_over().iter().any(|r| r.edge == *e) {
+            continue;
+        }
         let Some(chain) = plan
             .chains()
             .iter()
