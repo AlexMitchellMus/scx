@@ -1012,6 +1012,15 @@ impl<'a> Reader<'a> {
                     ref_direction,
                 })
             }
+            "CURVE_REPLICA" if sp.dim == Dim::Three => {
+                let parent = self.curve_in(f.reference(1)?, depth + 1)?;
+                let transformation =
+                    crate::product::operator(self.ex, f.reference(2)?, self.units)?;
+                Ok(Curve::Replica {
+                    parent,
+                    transformation,
+                })
+            }
             n => Err(unsupported(id, n)),
         }
     }
@@ -1109,9 +1118,9 @@ impl<'a> Reader<'a> {
             Surface::Revolution { profile, .. } => (Angle, Self::curve_param_kind(profile)),
             Surface::Extrusion { profile, .. } => (Self::curve_param_kind(profile), Plain),
             Surface::BSpline(_) => (Plain, Plain),
-            Surface::Offset { basis, .. } | Surface::RectangularTrimmed { basis, .. } => {
-                Self::param_kinds(basis)
-            }
+            Surface::Offset { basis, .. }
+            | Surface::RectangularTrimmed { basis, .. }
+            | Surface::Replica { parent: basis, .. } => Self::param_kinds(basis),
         }
     }
 
@@ -1119,9 +1128,9 @@ impl<'a> Reader<'a> {
     fn curve_param_kind(c: &Curve) -> ParamKind {
         match c {
             Curve::Circle { .. } | Curve::Ellipse { .. } => ParamKind::Angle,
-            Curve::Trimmed { basis, .. } | Curve::OffsetCurve3d { basis, .. } => {
-                Self::curve_param_kind(basis)
-            }
+            Curve::Trimmed { basis, .. }
+            | Curve::OffsetCurve3d { basis, .. }
+            | Curve::Replica { parent: basis, .. } => Self::curve_param_kind(basis),
             Curve::SurfaceCurve { curve_3d, .. } => Self::curve_param_kind(curve_3d),
             _ => ParamKind::Plain,
         }
@@ -1284,6 +1293,15 @@ impl<'a> Reader<'a> {
                     u_sense: f.boolean(6)?,
                     v_sense: f.boolean(7)?,
                     basis,
+                })
+            }
+            "SURFACE_REPLICA" => {
+                let parent = self.surface_in(f.reference(1)?, depth + 1)?;
+                let transformation =
+                    crate::product::operator(self.ex, f.reference(2)?, self.units)?;
+                Ok(Surface::Replica {
+                    parent,
+                    transformation,
                 })
             }
             n => Err(unsupported(id, n)),

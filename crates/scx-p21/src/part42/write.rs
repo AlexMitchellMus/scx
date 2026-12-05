@@ -9,9 +9,9 @@
 // Changes: only the Part 42 half of that file moves here (`GeomWriter` and its helpers; the
 // Part 21 layer is `crate::write`, and `topology` and `product` go with the body mapping to
 // `scx-step`). It writes `super::geom` (the reader's data) where the pin wrote its kernel's
-// own geometry: an absent `axis`, `ref_direction` or `direction` is written `$`, a `VECTOR`
-// from its orientation and its magnitude times its unit factor, and `CURVE_REPLICA` (no such
-// curve here) is not written. `GeomWriter` and its methods become free functions over a
+// own geometry: an absent `axis`, `ref_direction` or `direction` is written `$`, and a
+// `VECTOR` from its orientation and its magnitude times its unit factor. `CURVE_REPLICA` and
+// `SURFACE_REPLICA` are written with their operator. `GeomWriter` and its methods become free functions over a
 // `Writer` that return `Result`, refusing a value with no ISO 10303-42 form: `point`,
 // `point_in`, `direction`, `direction_in`, `vector_in`, `placement`, `placement_in`,
 // `axis1`, `curve`, `curve_in`, `trims`, `bspline_curve`, `surface`, `bspline_surface`,
@@ -41,6 +41,7 @@ use super::geom::{
 };
 use crate::error::{NoPart42Form, P21Error, Refusal, Unwritable};
 use crate::exchange::{Instance, Param, Record};
+use crate::product::Operator;
 use crate::write::Writer;
 
 /// A result whose error is a [`P21Error`].
@@ -235,6 +236,29 @@ pub fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64> {
     ))
 }
 
+/// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (`_NON_UNIFORM` where it has a second or third
+/// scale), with an empty name and description: a replica's transformation.
+fn operator(w: &mut Writer, o: &Operator) -> Result<u64> {
+    let dir = |w: &mut Writer, d: Option<P3>| -> Result<Param> {
+        Ok(opt_ref(match d {
+            Some(d) => Some(direction(w, d)?),
+            None => None,
+        }))
+    };
+    let (a1, a2) = (dir(w, o.axis1)?, dir(w, o.axis2)?);
+    let origin = point(w, o.origin)?;
+    let a3 = dir(w, o.axis3)?;
+    let scale = |k: Option<f64>| k.map_or(Param::Unset, f);
+    let mut params = vec![s(), s(), a1, a2, r(origin), scale(o.scale), a3];
+    let name = if o.scale2.is_some() || o.scale3.is_some() {
+        params.extend([scale(o.scale2), scale(o.scale3)]);
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM"
+    } else {
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D"
+    };
+    w.add(Instance::simple(name, params))
+}
+
 /// A 3D curve.
 pub fn curve(w: &mut Writer, c: &Curve) -> Result<u64> {
     curve_in(w, c, Space::Model)
@@ -311,7 +335,9 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
                 vec![s(), r(b), t1, t2, boolean(*sense), pref],
             ))
         }
-        Curve::SurfaceCurve { .. } | Curve::OffsetCurve3d { .. } if sp == Space::Parameter => {
+        Curve::SurfaceCurve { .. } | Curve::OffsetCurve3d { .. } | Curve::Replica { .. }
+            if sp == Space::Parameter =>
+        {
             refuse(NoPart42Form::SpaceCurveInParameterSpace)
         }
         Curve::SurfaceCurve {
@@ -353,6 +379,14 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
                 "OFFSET_CURVE_3D",
                 vec![s(), r(b), f(*distance), logical(*self_intersect), r(d)],
             ))
+        }
+        Curve::Replica {
+            parent,
+            transformation,
+        } => {
+            let c = curve_in(w, parent, Space::Model)?;
+            let t = operator(w, transformation)?;
+            w.add(Instance::simple("CURVE_REPLICA", vec![s(), r(c), r(t)]))
         }
     }
 }
@@ -546,6 +580,14 @@ pub fn surface(w: &mut Writer, sf: &Surface) -> Result<u64> {
                     boolean(*v_sense),
                 ],
             ))
+        }
+        Surface::Replica {
+            parent,
+            transformation,
+        } => {
+            let p = surface(w, parent)?;
+            let t = operator(w, transformation)?;
+            w.add(Instance::simple("SURFACE_REPLICA", vec![s(), r(p), r(t)]))
         }
     }
 }

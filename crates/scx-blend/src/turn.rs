@@ -2101,6 +2101,23 @@ fn march_rounds(
             };
         }
     }
+    // both ends on one sheet of a periodic surface: one end's parameters moved by whole
+    // periods, within the face's box, to the copy nearest the other's (row `PF1128`: a torus
+    // box wider than a turn holds two copies of an end, and a march between copies a turn
+    // apart goes the long way round)
+    let [(_, near), (_, far)] = &mut at;
+    for (k, (surface, d)) in s.into_iter().zip(&dom).enumerate() {
+        let (Some(n), Some(f)) = (near.get_mut(k), far.get_mut(k)) else {
+            return Err(CornerError::Faces);
+        };
+        let moved_far = nearest_turn(surface, *n, *f, d.as_ref());
+        let moved_near = nearest_turn(surface, *f, *n, d.as_ref());
+        if (moved_far - *n).length() <= (moved_near - *f).length() {
+            *f = moved_far;
+        } else {
+            *n = moved_near;
+        }
+    }
     let tol = res.approx().mm();
     let m = match crate::rib_march::between(s[0], s[1], dom, at, tol, reach, budget, stop) {
         Ok(m) => m,
@@ -2121,6 +2138,50 @@ fn march_rounds(
         basis: Basis::Sampled { owed },
     });
     Ok((m, rec))
+}
+
+/// `p` moved by whole periods of `surface` in each periodic parameter to the copy nearest
+/// `near` that lies in `domain` (any copy where there is no domain); `p` itself where no copy
+/// near it lies in it.
+fn nearest_turn(surface: &Surface, near: Point2, p: Point2, domain: Option<&Extent2d>) -> Point2 {
+    let d = surface.domain();
+    let mut out = p;
+    for (k, period) in [d.u.period(), d.v.period()].into_iter().enumerate() {
+        let Some(period) = period.filter(|t| *t > 0.0) else {
+            continue;
+        };
+        let (from, at) = if k == 0 {
+            (near.x, out.x)
+        } else {
+            (near.y, out.y)
+        };
+        let span = domain.map(|b| {
+            if k == 0 {
+                b.x_interval()
+            } else {
+                b.y_interval()
+            }
+        });
+        let shift = ((from - at) / period).round();
+        let mut best: Option<f64> = None;
+        for n in [shift, shift - 1.0, shift + 1.0] {
+            let x = at + n * period;
+            if span.is_some_and(|s| !s.contains_value(x, 0.0)) {
+                continue;
+            }
+            if best.is_none_or(|b| (x - from).abs() < (b - from).abs()) {
+                best = Some(x);
+            }
+        }
+        if let Some(x) = best {
+            out = if k == 0 {
+                Point2::new(x, out.y)
+            } else {
+                Point2::new(out.x, x)
+            };
+        }
+    }
+    out
 }
 
 /// How many equal steps [`rail_on_cylinder`] walks a rail's run in.
@@ -3508,5 +3569,61 @@ mod tee_tests {
             matches!(got, Err(CornerError::TeeRuns { runs: 0 })),
             "{got:?}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod turn_copy_tests {
+    //! Row `PF1128`'s periodic ends: on the D prism's arc round, a torus whose face box runs
+    //! past one turn, the side point inverts to `u = -0.181` and the crossing to `u = 0.7986`,
+    //! a turn apart on the face's two copies. The march takes them on one turn.
+
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Surface, Torus};
+
+    use super::nearest_turn;
+
+    fn torus() -> Surface {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 7.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        Surface::Torus(
+            Torus::new(
+                frame,
+                Length::from_mm(7.0),
+                Length::from_mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// An end moves by whole turns to the copy nearest the other end, inside the box; where
+    /// that copy is outside it, the end stays.
+    #[test]
+    fn an_end_a_turn_away_moves_to_the_copy_beside_the_other() {
+        let t = torus();
+        let wide = Extent2d::from_bounds(-0.196, 0.0, 1.196, 0.5).unwrap();
+        let (side, cross) = (Point2::new(-0.181, 0.25), Point2::new(0.7986, 0.3));
+        // the crossing's copy beside the side point, at -0.2014, is outside the box
+        assert_eq!(nearest_turn(&t, side, cross, Some(&wide)), cross);
+        // the side point's copy beside the crossing, at 0.819, is inside it
+        let moved = nearest_turn(&t, cross, side, Some(&wide));
+        assert!((moved.x - (1.0 - 0.181)).abs() <= 1e-15, "{moved:?}");
+        assert_eq!(moved.y, 0.25);
+        // with no copy in the box, the end stays
+        let narrow = Extent2d::from_bounds(0.9, 0.0, 1.0, 0.5).unwrap();
+        assert_eq!(nearest_turn(&t, cross, side, Some(&narrow)), side);
+        // with no box, any copy
+        let free = nearest_turn(&t, Point2::new(3.1, 0.25), cross, None);
+        assert!((free.x - 2.7986).abs() <= 1e-12, "{free:?}");
     }
 }

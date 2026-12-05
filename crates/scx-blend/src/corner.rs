@@ -5281,8 +5281,16 @@ pub(crate) fn setback(
             // a net round's rail (a Gⁿ section's, row PT12) at its foot of the section's end
             let p = if net {
                 crate::turn::trim_net_to(body, r, x.2, want, reach, res, edge, budget, stop)?
-            } else {
+            } else if matches!(r.curve, Curve::Line(_)) {
                 trim_rail(body, &surface, r, x.2, q, n, res, edge)?
+            } else {
+                // an analytic round on a curved edge (a circle rail, row `PF1128`): its rail at
+                // its own foot of the sections end, in the runs period (row `PF898`)
+                crate::turn::trim_exact_to(
+                    body, &surface, r, x.2, want, reach, res, edge, budget, stop,
+                )?;
+                r.curve
+                    .point(if x.2 == 0 { r.over.min() } else { r.over.max() })
             };
             let gap = (p - want).length();
             if !(gap <= reach) {

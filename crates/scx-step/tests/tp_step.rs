@@ -4494,3 +4494,53 @@ fn a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop()
     let v = vol(&s);
     assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
 }
+
+/// The pin's `a_strip_whose_end_is_one_vertex_within_its_tolerance_reads`. A bilinear strip
+/// 10 x 0.03 has its far end closed by one vertex halfway across, with no edge there, as an
+/// exporter wrote face #563729 of the Pro Shop file. Its two long sides' lines end 0.015 mm
+/// from that vertex, outside the file's 0.01 mm uncertainty. The run across the strip's end
+/// lies within the vertex's reach, so the face reads as one sheet with three edges. With its
+/// far end bowed 5 mm up between its sides, it is refused.
+#[test]
+fn a_strip_whose_end_is_one_vertex_within_its_tolerance_reads() {
+    for (bow, reads) in [(0.0, true), (5.0, false)] {
+        let mut w = W::default();
+        let (a0, b0, end) = ([0.0, 0.0, 0.0], [0.0, 0.03, 0.0], [10.0, 0.015, 0.0]);
+        let (va, vb, vend) = (w.vertex(a0), w.vertex(b0), w.vertex(end));
+        let side = |w: &mut W, (v, p): (u64, V)| {
+            let (o, d) = (w.pt(p), w.dir([1.0, 0.0, 0.0]));
+            let vector = w.add(format!("VECTOR('',#{d},1.)"));
+            let line = w.add(format!("LINE('',#{o},#{vector})"));
+            w.add(format!("EDGE_CURVE('',#{v},#{vend},#{line},.T.)"))
+        };
+        let (sa, sb) = (side(&mut w, (va, a0)), side(&mut w, (vb, b0)));
+        let across = w.line_edge((va, a0), (vb, b0), true);
+        let net: Vec<String> = [0.0, 10.0]
+            .iter()
+            .map(|&x| {
+                let mid = if x > 0.0 { bow } else { 0.0 };
+                let row: Vec<String> = [[0.0, 0.0], [0.015, mid], [0.03, 0.0]]
+                    .iter()
+                    .map(|&[y, z]| format!("#{}", w.pt([x, y, z])))
+                    .collect();
+                format!("({})", row.join(","))
+            })
+            .collect();
+        let surface = w.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(3,3),\
+             (0.,1.),(0.,1.),.UNSPECIFIED.)",
+            net.join(",")
+        ));
+        let uses = [w.oe(sb, true), w.oe(sa, false), w.oe(across, true)];
+        let bound = w.bound(&uses, true, true);
+        let face = w.face(&[bound], surface, false);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('strip',(#{open}))"));
+        let got = try_built(&w.file_in(&[model], 0.01, false));
+        match got {
+            Ok(s) if reads => assert_eq!(counts(&s), [1, 1, 1, 3, 3], "{:?}", s.notes),
+            Err(_) if !reads => {}
+            other => panic!("bow {bow}: {:?}", other.map(|s| counts(&s))),
+        }
+    }
+}
