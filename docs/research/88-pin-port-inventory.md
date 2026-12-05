@@ -27912,6 +27912,38 @@ isolated case.
 
 Sampled: none. Solidcore bugs: none.
 
+
+## curve port slice 22 as built
+
+The last operations of the pin's `Curve::global_point_solve` (`curve/curve/p1.rs`), as two more `PointQuery` kinds of `Curve::point_solve`, each a certified zero search like the others:
+
+- **`PointQuery::Pivot { at, pivot, normal, side }`** (`SignedPivotMinimize`, pivot `opt_vectors[1]`, normal `opt_vectors[0]`, side `opt_vectors[2]`): the curve's points as far from the pivot as the point, seen along the normal, are the zeros of `Property::Cylinder` about the axis through the pivot (the pin's `CylinderIntersection`, solved by Newton from guesses there). Each is valued by the turn about the normal from the point to it (`Vec3::ccw_angle_between`, the pin's `proj_signed_angle`), and one whose offset from the pivot points against `side` is left out (the pin gives it `BIG_DOUBLE`). The least turn comes first, with the others within the tolerance of it (the tolerance, a length, taken as a turn at the radius). A point on the axis has no turn: `PropertyError::Parallel`, where the pin values every answer `BIG_DOUBLE`.
+- **`PointQuery::TangentThrough { at, view }`** (`ProjectedTangentThroughPoint`): the zeros of `Property::TangentThrough`, valued by the distance from the point seen along the view. The pin leaves the solve's residual as the value.
+
+**Meetings at infinity (slice 20 follow-up, coordinator).** `PairEquations::Sighted`'s equations say that `X = (A − E) × (B − E)` lies along the normal. That holds where the two rays agree (`X` nought), and also where both points lie on the plane through the eye parallel to the picture, whose rays never reach it: there they meet only at infinity. `pair_zeros` now decides each Sighted answer over its ranges, enclosed: where either offset from the eye has a part along the normal, `X` is nought and it is a meeting; else where `X` is not nought the rays part and the answer is left out; else it is refused, `PropertyError::Horizon`. A point at the eye is such a case (it was documented as meeting any point). The pin projects the curves onto the picture first, where such points have no image. The enclosure cross product used by the stretch and least searches is now one function in `pair.rs`.
+
+**Overlaps proved, or owed (coordinator, Owed 133).** `Curve::meetings` finds an overlap from samples (slice 21, the pin's `global_coincidence_checker`), which is not a proof. Each overlap found is now tried with `Curve::proved_together` at the reach, both ways. While all are proved `Meetings::owed` is `None`; the first left unproved sets it to `Owed::MeetingOverlapSampled` (wire code 133), and the rest are not tried. The overlap is still reported: the pin reports it from samples alone.
+
+**Bug fix: a foot outside an interval of a closed curve.** `proximity`'s `foot_on` clamped an inverted foot to the interval. A closed curve's foot just before the interval's start can be read a turn on, so the clamp gave the far end. Every proof over a piece at that end then failed: a circle against a NURBS circle never proved together when one end of the overlap lay a rounding before the circle's interval. A foot outside the interval now gives the interval's end nearer the point. `foot_on` only chooses where to look, and no proof reads it, so no answer it proves changes. Test: `pt43_truth.rs` `a_foot_just_before_a_circles_interval_is_its_near_end` (fails before the fix).
+
+`ProjectedIntersect`, `RotatedProjectedIntersect` and `PerspectiveIntersect` have no point branch in the pin: given a point, its point solve solves its distance equations for them. Seen along a view or from an eye, a point's line is `PointQuery::Ray`; against a second curve they are `pair_zeros` (slice 20).
+
+Cost: the new queries are new work only. The Sighted test is two enclosures per answer found, after the search. The overlap proofs, counted by a local probe over each crate's tests (single thread), were:
+
+- scx-curve: 142 meetings calls, 76 proofs, all proved, 0.16 s in all, at most 42 ms each.
+- scx-ssi (rims): 620 calls, 74 proofs, 24 left unproved, 4.2 s of the 257 s suite, at most 107 ms each. All 24 are in one test, `region::patches_that_continue_each_other_share_nothing` (arches whose shared sides run on past each other). They are one degree-2 NURBS piece against an identical one, about 8 long, at a reach of `1e-6`. `proved_near` stops at `MAX_PIECES`: its tube bounds halve with each halving, so they would need thousands of pieces. The pin's `curves_stay_within` (still partial) bounds a path between paired ends to second order (`M2 / 8`), which quarters per halving and would prove these in a few pieces. Porting it as the overlap proof is the next step for this kind. No caller reads `owed` yet (`scx-ssi`'s rims, `scx-blend`'s carry-on, `scx-surface`'s NURBS stretches), so until one passes it into its record, a sampled overlap is used as if proved and no case reports kind 133. Passing it on is row PF1082.
+- scx-blend: 271 calls, 0 overlaps.
+- scx-surface: 264 calls, 0 overlaps.
+- scx-bodyq: 0 calls.
+
+Mapping:
+
+- `solidcore::curve::curve::p1::Curve::global_point_solve` -> `scx_curve::point_solve::Curve::point_solve` (now ported: slices 7 and 22)
+- `solidcore::curve::curve::p2::proj_signed_angle` -> `scx_curve::point_solve::Curve::point_solve` (ported: `PointQuery::Pivot`'s value; it was mapped to curve plumbing)
+
+Tests (`point_solve_truth.rs`, closed forms): `the_least_turn_about_a_pivot_to_a_point_as_far_from_it` (two crossings of circles, the side, and a point on the axis refused), `tangents_seen_through_a_point`. `pair_zeros_truth.rs`: `points_whose_rays_part_parallel_to_the_picture_do_not_meet` (a line of answers at infinity left out), `rays_that_may_meet_parallel_to_the_picture_are_refused_by_name` (`Horizon`). `meetings.rs`: `overlaps_found_are_proved_by_their_tubes` (lines, a polyline along a line, a circle along a NURBS circle over three ranges, with `owed` `None`), and every overlap-free case checks `owed` is `None`. `pt43_truth.rs`: `a_foot_just_before_a_circles_interval_is_its_near_end`. The pin has no unit tests of these point forms. None removed.
+
+sampled: MeetingOverlapSampled (new kind 133, `scx_curve::meetings`, pin method `Curve::global_coincidence_checker`). solidcore bugs: none.
 ## nurbs port slice 26 as built (2026-12-05): short bridges and near-tangent joints in the exact sweep (PF19-b, #23576)
 
 The pin's `a_circle_along_tangent_3d_arcs_with_tiny_rounded_bridge_does_not_double_back`
