@@ -831,14 +831,11 @@ fn grown_fill(
                 hi = hi.min((room / chosen * 1000.0).ceil() - 1.0);
             }
         }
-        if rail_bound.is_some() {
-            let top = (reach_scale * 1000.0).ceil();
-            if top <= hi {
-                hi = top;
-            } else {
-                // a room not cut by a far corner binds first
-                rail_bound = None;
-            }
+        // the grid stays the pin's (to twice them): a scale past the rail reach tries the
+        // fill held at the reach (`held_scale`), as the pin's `grow_curved` does
+        if rail_bound.is_some() && (reach_scale * 1000.0).ceil() > hi {
+            // a room not cut by a far corner binds first
+            rail_bound = None;
         }
         // thousandths in (1000, 2000]: exact in f64, so the cast is exact
         let top = ScaleGrid::new(1000, hi.max(1000.0) as u32, 1000);
@@ -855,32 +852,50 @@ fn grown_fill(
     } else {
         ScaleGrid::THOUSANDTHS
     };
-    let mut built = Vec::new();
+    // scales whose setbacks are all held (at their rooms or rail reach) try one and the same
+    // fill: each set of setbacks is tried once, keyed by its distances
+    let key =
+        |o: &BlendOptions| -> Vec<f64> { o.setbacks.iter().map(|s| s.distance.mm()).collect() };
+    let mut built: Vec<(Vec<f64>, BlendOptions, _)> = Vec::new();
+    let mut failed: Vec<Vec<f64>> = Vec::new();
     let search = search_scale(grid, Monotone::unproven(), |k| {
         // the corner's own setbacks have just failed
         if k == 1.0 {
             return Ok(false);
         }
         let opts = at(k)?;
+        let tried = key(&opts);
+        if built.iter().any(|(t, ..)| *t == tried) {
+            return Ok(true);
+        }
+        if failed.contains(&tried) {
+            return Ok(false);
+        }
         match fill_at(&opts, true, budget) {
             Ok(fill) => {
-                built.push((k, opts, fill));
+                built.push((tried, opts, fill));
                 Ok(true)
             }
             Err(
                 FillError::Planar(_)
                 | FillError::Curved(_)
                 | FillError::Hole(HoleError::Pinched { .. }),
-            ) => Ok(false),
+            ) => {
+                failed.push(tried);
+                Ok(false)
+            }
             // asked setbacks grown past where they are placed
-            Err(FillError::Hole(_)) if asked => Ok(false),
+            Err(FillError::Hole(_)) if asked => {
+                failed.push(tried);
+                Ok(false)
+            }
             Err(e) => Err(e),
         }
     })?;
     match search.found {
         ScaleFound::At { scale, .. } => {
-            let found = scale;
-            let scale = held_scale(found);
+            let found = key(&at(scale)?);
+            let scale = held_scale(scale);
             let (grown, fill) = built
                 .into_iter()
                 .find(|(k, ..)| *k == found)
