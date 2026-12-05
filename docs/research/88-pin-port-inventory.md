@@ -25845,6 +25845,11 @@ A feature given no reach now takes the pin's automatic distance (`extension_dist
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
 
+## surface port slice 16 as built (12-05)
+
+**Deterministic asinh and acosh.** The pin's `math::det::{asinh, acosh}` call the platform libm, so their bits vary by platform. scx has deterministic ones in `scx_curve::open_conic`: `ln1p` over `fmath::ln`, `asinh` odd to the bit, a few ulps. They are not correctly rounded, so they stay out of `fmath`, whose contract is correct rounding. They are crate-private, because their scx callers (conic inversion) are in scx-curve. A caller in another crate would move them to a shared home.
+
+**Rows.** `math::det::asinh` and `math::det::acosh` ported. No code changed, no tests.
 ## bodyq port slice 10 as built (2026-12-05): display normals at poles of higher order (PF855)
 
 - **The limit on a net.** In scx-tess every triangle's corner carries its own normal (`Mesh::normals`). At a pole it was the first-order closed form `s_uv × s_v` along the triangle's way in. That form vanishes at a pole of higher order (a profile tangent to the axis, a patch whose rows beside the pole are collapsed too, a cone's apex of third order), and there the corner took the normal at the triangle's middle.
