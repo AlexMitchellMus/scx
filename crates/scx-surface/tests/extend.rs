@@ -896,3 +896,42 @@ fn a_huge_sheet_extends_ruled_on_every_side_rational_or_not() {
         }
     }
 }
+
+/// A side whose rows narrow between the stations (the pin's `shortest_across` test, a
+/// narrowing side): the v rows are `D(u) = 40 (1-u)^2 + 8 u (1-u) + 10 u^2` long (along y),
+/// least `9.143` at `u = 6/7`, between the box's ends and middle (40, 14.5, 10) where the
+/// chord speed is read. The first continuation falls short there; the control-row bound
+/// (at most `0.4` of the margin) asks again, and every station of both v sides then reaches the
+/// margin (the old reading, at nine stations a side, reached 0.9986 of it at the waist).
+#[test]
+fn a_margin_is_reached_where_the_rows_narrow_between_stations() {
+    let rows = [[0.0, 40.0], [5.0, 4.0], [10.0, 10.0]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, y]| [[x, 0.0, 0.0], [x, y, 0.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let s = Surface::Nurbs(Arc::new(n));
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let margin = 1.0;
+    let (x, to) = extend_by_margin(&s, fb, margin);
+    let (v, tv) = (fb.y_interval(), to.y_interval());
+    assert!(tv.min() < v.min() && v.max() < tv.max());
+    for i in 0..=420 {
+        let u = f64::from(i) / 420.0;
+        for (near, far) in [(v.min(), tv.min()), (v.max(), tv.max())] {
+            let across = x
+                .point(Point2::new(u, near))
+                .distance(x.point(Point2::new(u, far)));
+            assert!(across >= margin * (1.0 - 1e-9), "{u} {near} {across}");
+        }
+    }
+    // Asked again: grown past what the least chord speed alone gives (`margin / 10`).
+    assert!(tv.max() - v.max() > 0.1 * (1.0 + 1e-6), "{tv:?}");
+}

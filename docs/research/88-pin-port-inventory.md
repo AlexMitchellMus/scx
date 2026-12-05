@@ -32340,6 +32340,52 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none. Solidcore bugs: none.
 
+## offset-exec port slice 1 as built (12-05): the length across a continued side bounded from the control rows
+
+Branch `area-offset-exec-1`. The margin a face's surface is continued by (`scx_surface::extend_by_margin`, shared by `scx_offset::meets` and `scx_local::replace`) is asked again where the continuation reaches less than the margin across a side. The length across was read at nine stations a side (`Owed::ReachSampled`); it is now the pin's `shortest_across`: a lower bound from the control rows.
+
+**The bound.** For a NURBS surface, at each side the continuation moved, the iso rows at the old and the new side (`NurbsSurface::iso`), cut to the face box's other range (`NurbsCurve::trimmed`), share knots and weights. Their difference is then a convex combination of the differences of their control points, and its length is at least the least of those along their mean direction. This is a proof up to the rounding of the insertions, and it only sizes the continuation (callers certify what they cut on it). Where the rows differ in knots or weights, or the bound is not positive, the surface is not asked again, as in the pin.
+
+**Kinds.** As the pin does, analytic surfaces and revolutions are not asked again. An extrusion's rows never narrow: each side's two rows are translates, or lines along the sweep. An offset surface is not continued by `extend`, so it never reaches the bound. Before this slice scx asked analytic surfaces again from stations too.
+
+**ReachSampled** now covers the local reach only (`scx_local::replace::reach`, the pin's `local_extension_reach` and `corner`). Its doc says so, and `MARGIN_BASIS`'s doc drops the length across. The sampled-ledger site count is unchanged: `MARGIN_BASIS` is one site.
+
+**Test.** `scx-surface` `extend::a_margin_is_reached_where_the_rows_narrow_between_stations` is new. The rows are quadratic in u and least at u = 6/7, between the stations. The old reading reached 0.9986 of the margin at the waist; now both v sides reach it at every one of 421 stations. The pin's test (`a_narrowing_side_is_short_of_its_distance_where_it_narrows`) checks the bound on the pin's own ruled continuation of a bilinear basin, met at each side's middle. scx grows the box at the least chord speed, so a bilinear side never comes up short, and the new test covers the same branch (a side short where its rows narrow). Nothing was removed.
+
+**collapsed_face_radius** is replaced, not ported. The radius a collapse refusal reports is `OffsetSurfaceError::Collapses { part, radius, at }`, carried by `OffsetError::Faces`: each kind's closed form, and a NURBS fold's radius from the offset definition's fold check (77 PK2). The pin's sampled `proved_singular` search and its `|distance|` fallback have no caller here.
+
+| pin | scx |
+|---|---|
+| `reach::shortest_across` | `scx_surface::extend::shortest_across` (whole) |
+| `p2::collapsed_face_radius` | replaced by `scx_offset::surface::from_surface` (the Collapses radius) |
+
+**Where it changes the decision.** A side-channel survey (an eprintln, not committed) covered the scx-offset and scx-local tests named nurbs or spline: 111 margins. The new bound equals the stations' reading wherever both ask again (the rows' least lies at a box corner). The decision differs on 10 margins. There the stations asked again, but the control-row bound is not positive, or the rows' weights differ, so neither the pin nor scx now asks again. Every test passes.
+
+**Cost** (`perf stat -e instructions:u`, best of 3, one pinned core, whole test, main edd9eb1db vs branch). The case-cost corpora (fillets, booleans, blend_replay, 980 cases) are flat: total 4840.4G to 4838.7G, no case over the threshold.
+
+| test (scx-offset) | main | branch |
+|---|---|---|
+| `offset_nurbs::an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d` | 968.1M | 967.9M |
+| `offset_nurbs::a_nurbs_block_offset_by_d_is_the_block_grown_by_2d` | 1535.0M | 1534.7M |
+| `offset_nurbs::a_sharp_corner_is_met_within_the_walls_margin` | 4359.1M | 3347.9M |
+| `offset_revolved::a_nurbs_ball_grows_to_the_ball_of_r_plus_d` | 37400.4M | 37400.4M |
+| `pf87_shells::a_cylinder_with_a_nurbs_dome_shells_inward` | 466552.9M | 468226.8M (+0.36%) |
+| `pf87_shells::a_cylinder_with_a_nurbs_dome_shells_outward` | 479647.6M | 481627.9M (+0.41%) |
+| `pf87_shells::a_nurbs_cap_with_a_pole_offsets_and_shells` | 82484.5M | 83220.1M (+0.89%) |
+
+The three rises are in tests where the survey found a margin no longer asked again (attributed by test output, not traced further); a narrower continuation changes the nets fitted on it. They are small, built cases; no refused case is touched.
+
+**Departure from the pin (deliberate, ruled 12-05 by the coordinator): the continuation.** The pin's `extended_by_margin` extends each side by a ruled continuation (`extended_sides_keeping_parameters`, Ruled). scx's `extend_by_margin` keeps its natural continuation: the end span's own polynomial, which continues the surface's shape and is at least as correct. Switching would change every continued surface in blend, replace and offset for parity's sake alone. `reach::extended_by_margin` stays partial for this reason only. Revisit only if a case builds with ruled sides and fails with natural ones; such a case goes to the coordinator for a PF number.
+
+**Sampled.** One site fewer in effect: the length across is no longer read at stations (the tag stays for the local reach). **Solidcore bugs.** None.
+
+## offset-exec port slice 2 as built (12-05): the L block's open-top shell (test only)
+
+Branch `area-offset-exec-2`. This closes the open item from the offset-collapse handoff: only closed shells of the all-round L block were tested. The L block (30 x 10 x 10 and 10 x 30 x 10 joined, every edge rounded by 1) is now shelled with its top plane open, at -1, -1.5 and -2, past its rounds. Each shell builds and is solid. Its volume matches the closed form to 1e-8: the body less the cavity, where the cavity is the L inset by `t`, its inside round grown to `1 + t`, rising from `z = t` through the top (the top rim's rounds lie outside the inset). The pin was not probed on the open variant; the closed form is the truth.
+
+Test: `scx-offset` `offset_drop::an_l_block_rounded_all_round_shelled_open_at_its_top_past_its_rounds` (new). No code changed. Nothing removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-setback port slice 4c-3b as built (12-05): the corner's piece of a face holds no other edge
 
 #2343 (d), condition 2: the pin's `pieces_hold`, `blend_corner/piece.rs` (`CornerPiece`,
