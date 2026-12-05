@@ -35476,5 +35476,19 @@ The pin runs no face-crossing check, so this is beyond the pin: a cost row, not 
   (sphere on a plane), undecided (cylinder on a plane), no contact (lifted cylinder, crossing plane);
   `crossing_nodes_are_traced_through` (above). scx-offset `offset_tube_flare`: the pin's test with its volume oracle
   (`erosion_wedge`) ported whole; each thickness asserts its present refusal until it builds.
-- **Cost.** COST
+  `a_proved_crossing_marched_to_no_branch_keeps_the_refusal` (scx-ssi general tests): a march from proved crossing
+  nodes that returns no branch keeps the field path's refusal (`general::kept`); a stop or a budget cut passes
+  through, and a march refused for any other cause keeps the field refusal.
+- **The r0.42 squares are a crossing.** blend_replay `the_upright_round_runs...#r0.42` classifies its squares at
+  (60, 39.58, 17) and (59.58, 40, 15) `Crossing`: probed, the two surfaces' height Hessians there are diag(-2.38, 0)
+  and diag(0, -0.333) (-0.2 at the other), so `H_a - H_b` is indefinite and the surfaces do cross through the touch
+  (12-05 ruling: the earlier rule (a) is withdrawn for these squares; they are marched, no skip rule).
+- **Cost.** `coord/case-cost.sh` main against this slice: 16 cases dearer, none refused; every other case within
+  1.2x. Nine blend_replay `the_upright_round_runs...` cases (1.48x to 2.09x of main) and seven fillets cases (1.26x
+  to 1.53x). The extra work is the pin-route march at the proved crossings these cases meet (`settled`, then
+  `Survey::plans_with`), where main refused at once and built by another route. Against the pin (op-only
+  instructions, one core): the upright cases cost 0.3x to 0.5x of the pin's op on this slice (r0.42: pin 3.18,
+  scx 1.27 G; main 0.49); the fillets case `every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain` costs
+  1.65x the pin's (pin 0.754, scx 1.240 G; main 0.805), past the 1.5x bar: a perf row follows (correctness first;
+  12-05 ruling, merged anyway).
 - sampled: none. solidcore bugs: none.
