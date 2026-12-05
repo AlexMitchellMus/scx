@@ -27850,3 +27850,29 @@ Mapping:
 Tests (`point_solve_truth.rs`, closed forms): `the_least_turn_about_a_pivot_to_a_point_as_far_from_it` (two crossings of circles, the side, and a point on the axis refused), `tangents_seen_through_a_point`. `pair_zeros_truth.rs`: `points_whose_rays_part_parallel_to_the_picture_do_not_meet` (a line of answers at infinity left out), `rays_that_may_meet_parallel_to_the_picture_are_refused_by_name` (`Horizon`). `meetings.rs`: `overlaps_found_are_proved_by_their_tubes` (lines, a polyline along a line, a circle along a NURBS circle over three ranges, with `owed` `None`), and every overlap-free case checks `owed` is `None`. `pt43_truth.rs`: `a_foot_just_before_a_circles_interval_is_its_near_end`. The pin has no unit tests of these point forms. None removed.
 
 sampled: MeetingOverlapSampled (new kind 133, `scx_curve::meetings`, pin method `Curve::global_coincidence_checker`). solidcore bugs: none.
+
+## curve port slice 23 as built
+
+The pin's `curves_stay_within` (`curve/curve/p8.rs`) is `Curve::proved_along`. It proves that two curves stay within a radius of each other along a path of parameter pairs from one pair to another, continuous and monotone in both (`proximity`'s module docs, "A paired path"). `Curve::meetings` now proves each overlap it finds with it, from the overlap's paired ends, in place of `proved_together` (slice 22). Overlaps are found as pairs, so the path is the natural proof. The tubes of `proved_together` halve their bound with each halving, which for long curved overlaps at a small reach ran past `MAX_PIECES`. The path's second-order bound quarters.
+
+The port follows the pin's path: halving at the path fraction, the other curve's node at the foot (which only steers), the tent bound and the second-order bound where both curves are C1, and the same piece limit (`MAX_PIECES`, the pin's `PATH_PIECES`, both 4096). It differs in its bounds:
+
+- **The gap's derivatives, not the curves'.** The pin bounded `|A'| |da| + |B'| |db|` and `|A''| da^2 + |B''| db^2` from separate speed and acceleration bounds. scx encloses `A' da - B' db` and `A'' da^2 - B'' db^2` from the derivative hulls over the piece's stretches (`Curve::enclose_derivs_over`). Two pieces of one curve paired point for point then have a gap whose bounds shrink with the piece. With the pin's sum, they need thousands of pieces at a reach of `1e-6`.
+- **Nodes in `Ivl`.** A node's gap is enclosed from the two points in interval arithmetic, where the pin widened by `gamma(6)` and each curve's point error bound. The pin's `speed_bound`, `accel_bound` and `point_error_bound` rows now point at the enclosures.
+- **C1.** A NURBS curve is not C1 across an interior knot as many times as its degree; there, only the first-order bound is used, as in the pin.
+
+Cost: a local probe counted the overlap proofs over each crate's tests (single thread):
+
+- scx-ssi: 74 proofs, all proved, 1 ms in all, at most 30 µs each. With `proved_together` (slice 22) it was 74 proofs, 24 left unproved, 4.2 s in all, at most 107 ms each. Each of the 24 had stopped at `MAX_PIECES`.
+- scx-curve: 76 proofs, all proved, 0.28 s in all, at most 19 ms each (slice 22's tubes: 0.16 s and 42 ms, measured on the other build machine).
+- scx-blend, scx-surface: no overlaps.
+
+Mapping:
+
+- `solidcore::curve::curve::p8::curves_stay_within` -> `scx_curve::proximity::Curve::proved_along` (ported)
+- `solidcore::curve::curve::p8::{b_spline_speed_bound, Curve::speed_bound, Curve::accel_bound}` -> `scx_curve::curve::Curve::enclose_derivs_over` (replaced)
+- `solidcore::curve::curve::p8::Curve::point_error_bound` -> `scx_curve::curve::Curve::point_over` (replaced)
+
+Tests (`pt43_truth.rs`, closed forms): `a_curve_stays_with_itself_along_a_paired_path` (the arch `z = x^2 / 8` against itself, both ways, at `1e-6`, which the tubes do not prove; run the other way it does not stay within 1), `parallel_segments_stay_a_gap_apart_along_their_path`, `a_circle_and_its_nurbs_quarter_stay_together_along_their_path`, `a_path_not_finite_proves_nothing`. `meetings.rs`: `overlaps_found_are_proved_by_their_tubes` is renamed `overlaps_found_are_proved_along_their_paired_ends`, with the same cases. The pin has no unit tests of `curves_stay_within`. None removed.
+
+sampled: MeetingOverlapSampled (kind 133) keeps its site. Its doc now names `proved_along`. solidcore bugs: none.
