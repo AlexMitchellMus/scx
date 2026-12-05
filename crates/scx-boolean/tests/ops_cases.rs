@@ -28,7 +28,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Axis, Point3, Vec3};
-use scx_testkit::bodies::made::{block, cone, cylinder, sphere};
+use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -1760,6 +1760,74 @@ fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refu
     // At the tolerance itself the walls touch too: the line, the tolerance off one wall, is
     // written on it by its projection's exact form (PF46, the pin's #23685).
     log.expect(&[], true);
+}
+
+/// The pin's `two_cylinders_overlapping_a_hair_past_the_contact_tolerance_join_as_one_solid`
+/// (solidcraft#18235, its `wall_strips`): two cylinders of radius 5, z -30..30, at x = 26 and
+/// x = 36 - eps, overlapping past touching by eps from just past the contact tolerance (1e-5)
+/// to just under twice it. The walls cross in two lines and between them each lies within eps
+/// of the other along a thin strip; each union, in either order, is one valid solid of the two
+/// cylinders less their lens, `60 (2 pi 25 - L(5, 10 - eps))`, to 1e-9.
+#[test]
+fn two_cylinders_overlapping_a_hair_past_the_contact_tolerance_join_as_one_solid() {
+    for eps in [1.01e-5, 1.2e-5, 1.5e-5, 1.8e-5, 1.99e-5] {
+        let want = 60.0 * (2.0 * PI * 25.0 - lens_area(5.0, 10.0 - eps));
+        // the seam on +x, and where SolidCraft puts a cylinder's (`rod`)
+        for seam in ["+x", "SolidCraft's"] {
+            let make = |base| {
+                if seam == "+x" {
+                    cyl(base, 5.0, 60.0)
+                } else {
+                    rod(base, 5.0, 60.0)
+                }
+            };
+            let (a, b) = (make([26.0, 0.0, -30.0]), make([36.0 - eps, 0.0, -30.0]));
+            for (first, x, y) in [("x = 26 first", &a, &b), ("x = 36 - eps first", &b, &a)] {
+                let label = format!("{eps}, seam {seam}, {first}");
+                let u = go(x, y, BooleanOp::Union);
+                proved(&u, &label);
+                assert_eq!(solids(&u), 1, "{label}");
+                let v = volume(&u);
+                assert!(
+                    (v - want).abs() <= 1e-9 * want,
+                    "{label}: {v}, closed form {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The pin's `two_pins_overlapping_a_hair_past_the_tolerance_join_under_a_half_torus`
+/// (solidcraft#18235): two pins of radius 0.95 and height 1.9 under the flat face of a half
+/// torus (radii 30 and 8) at x = 36.4, their axes 1.9 - eps apart, overlapping past touching by
+/// eps, joined one after the other in either order. Each join is one valid solid of the volumes
+/// added less the pins' lens, `pi^2 30 8^2 + 2 pi 0.95^2 1.9 - 1.9 L(0.95, 1.9 - eps)`, to 1e-10.
+#[test]
+fn two_pins_overlapping_a_hair_past_the_tolerance_join_under_a_half_torus() {
+    let doc = Document::default();
+    let ring = torus(&Frame::WORLD, mm(30.0), mm(8.0), &doc).unwrap().body;
+    let half = go(
+        &ring,
+        &blk([-40.0, -40.0, -9.0], [80.0, 80.0, 9.0]),
+        BooleanOp::Subtract,
+    );
+    for eps in [1.01e-5, 1.2e-5, 1.5e-5, 1.8e-5, 1.99e-5] {
+        let want =
+            PI * PI * 30.0 * 64.0 + 2.0 * PI * 0.95 * 0.95 * 1.9 - 1.9 * lens_area(0.95, 1.9 - eps);
+        let pin = |side: f64| rod([36.4, side * (0.95 - eps / 2.0), -1.9], 0.95, 1.9);
+        for (first, second) in [(-1.0, 1.0), (1.0, -1.0)] {
+            let label = format!("{eps}, the pin at y {first} first");
+            let one = go(&half, &pin(first), BooleanOp::Union);
+            let two = go(&one, &pin(second), BooleanOp::Union);
+            proved(&two, &label);
+            assert_eq!(solids(&two), 1, "{label}");
+            let v = volume(&two);
+            assert!(
+                (v - want).abs() <= 1e-10 * want,
+                "{label}: {v}, closed form {want}"
+            );
+        }
+    }
 }
 
 /// Two 4 mm blocks stacked or side by side, overlapping by `ov` around the tolerance, united:

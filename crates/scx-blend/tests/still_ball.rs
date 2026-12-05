@@ -471,9 +471,15 @@ fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
                 Err(e) => panic!("{what} {lift:e} {d:e}: {e:?}"),
             }
         }
-        // over the share: today's path, which marches no still ball
+        // over the share: today's path, which marches no still ball; or, where a turn's range
+        // a few ulps past it is the turn (PF1062: the crown at 4e-9 and 2.4e-9), a round that
+        // builds and is judged as those within it
         for (lift, d) in [(0.0, 2.6e-9), (0.0, -2.6e-9), (4e-9, 2.4e-9)] {
             let got = go(lift, d);
+            if let Ok(b) = &got {
+                judge(&format!("{what} {lift:e} {d:e}"), b, wall, 2.0, None);
+                continue;
+            }
             assert!(
                 matches!(
                     got,

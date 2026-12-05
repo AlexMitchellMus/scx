@@ -657,18 +657,27 @@ fn executive(
     });
 }
 
-/// `fillet1019`'s volume with its top round taken off, from the pin's model of it
+/// `fillet1019`'s volumes with one round taken off, from the pin's model of it
 /// (`issue_3218_defeature_limits.rs`, `Model`, `expected`): the frustum of the four walls
-/// drafted in by `t` from the `2W` square at `z = 0` to height `H`, less the bottom round's gap
-/// (`v3`) and the corner round's (`v6`), with their overlap (`v36`) put back. Each gap is
-/// integrated across the x- wall by the midpoint rule.
-fn fillet1019_without_top() -> f64 {
+/// drafted in by `t` from the `2W` square at `z = 0` to height `H`, less the gaps of the two
+/// rounds left and the corner round's, with their overlaps put back. Each gap is integrated
+/// across the x- wall by the midpoint rule.
+struct Fillet1019 {
+    /// The bottom round (face 3) off: `frustum - v6 - v8 + v68`.
+    without_bottom: f64,
+    /// The top round (face 8) off: `frustum - v3 - v6 + v36`.
+    without_top: f64,
+}
+
+fn fillet1019() -> Fillet1019 {
     let (w, h, top, r) = (25.4_f64, 25.4_f64, 23.177_787_946_441_534_f64, 5.08_f64);
     let t = (w - top) / h;
     let s2 = 1.0 + t * t;
     let s = s2.sqrt();
     let d2 = 1.0 + 2.0 * t * t;
     let cx3 = -w + t * r + r * s;
+    let cz8 = h - r;
+    let cx8 = -w + t * cz8 + r * s;
     let ax = -w + r * s;
     let g = t * t / s2;
     // the bottom gap's height along x = c + t z
@@ -677,6 +686,14 @@ fn fillet1019_without_top() -> f64 {
         let b = r - t * e;
         let disc = b * b - s2 * e * e;
         e * e / (b + disc.max(0.0).sqrt())
+    };
+    // the top gap's height along x = c + t z, and the y walls' length over it
+    let h8 = |c: f64| {
+        let e = c - cx8 + t * cz8;
+        let disc = s2 * r * r - e * e;
+        let z_up = cz8 + (-(t * e) + disc.max(0.0).sqrt()) / s2;
+        let gap = (h - z_up).max(0.0);
+        (gap, gap * (2.0 * w - t * (h + z_up)))
     };
     // the corner gap's length along y at x = c
     let lambda = |c: f64| {
@@ -699,10 +716,16 @@ fn fillet1019_without_top() -> f64 {
             * step
     };
     let frustum = 4.0 * (w.powi(3) - (w - t * h).powi(3)) / (3.0 * t);
+    let c8 = cx8 - t * h;
     let v3 = integral(cx3, &|c| 2.0 * w * h3(c) - t * h3(c).powi(2));
+    let v8 = integral(c8, &|c| h8(c).1);
     let v6 = h * integral(ax, &lambda);
     let v36 = integral(cx3, &|c| lambda(c) * h3(c));
-    frustum - v3 - v6 + v36
+    let v68 = integral(c8, &|c| lambda(c) * h8(c).0);
+    Fillet1019 {
+        without_bottom: frustum - v6 - v8 + v68,
+        without_top: frustum - v3 - v6 + v36,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1920,13 +1943,17 @@ fn limits_cases(cs: &mut Vec<Case>) {
             &Want::default().note("one_feature_kept"),
         ))
     });
-    executive(
+    // the bottom round off, as an open band round the corner round: the base the pin's test
+    // certifies, held to its model's volume; the pin's feature B-rep has no scx counterpart
+    case(
         cs,
         t("a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body"),
-        "fillet1019",
-        &[3],
-        "base_and_feature_certificates",
-        "builds_the_rolling_ball_body",
+        || {
+            let (b, f) = converted("fillet1019")?;
+            let gone = [picked_face(&f, 3)?];
+            let want = Want::vol(fillet1019().without_bottom).faces(8);
+            Ok(judge(delete(&b, &gone), &want))
+        },
     );
     // the top round off: the base the pin's test certifies, held to its model's volume
     // (`expected(..).without_top`); the pin's feature B-rep has no scx counterpart
@@ -1936,17 +1963,21 @@ fn limits_cases(cs: &mut Vec<Case>) {
         || {
             let (b, f) = converted("fillet1019")?;
             let gone = [picked_face(&f, 8)?];
-            let want = Want::vol(fillet1019_without_top()).faces(8);
+            let want = Want::vol(fillet1019().without_top).faces(8);
             Ok(judge(delete(&b, &gone), &want))
         },
     );
-    executive(
+    // one feature per fillet: only the bottom round makes one (the others touch it), so the
+    // base is the bottom round's
+    case(
         cs,
         t("a_feature_per_fillet_of_fillet1019_takes_off_the_bottom_fillet"),
-        "fillet1019",
-        &[3],
-        "one_feature_per_fillet_option",
-        "builds_the_bottom_fillet_off",
+        || {
+            let (b, f) = converted("fillet1019")?;
+            let gone = [picked_face(&f, 3)?];
+            let want = Want::vol(fillet1019().without_bottom).faces(8);
+            Ok(judge(delete(&b, &gone), &want))
+        },
     );
     // the three rounds as one feature leave the plain frustum: `4 (W^3 - top^3) / (3 t)` with
     // `W = 25.4`, the top's half width 23.177787946441534 and `t = (W - top) / 25.4`
