@@ -24757,27 +24757,27 @@ arithmetic and the same tolerances: no result changes (scx-nurbs-surface tests p
 ## nurbs port slice 20 as built
 
 The pin's `srf_nurb::Surface::surface_type` (`N_SrfType`, its `TypeFinder`) is
-`scx_nurbs_surface::shape::NurbsSurface::shape`, the surface twin of slice 11's curve
-`shape`: `SurfaceShape::{Plane, Revolution, Ruled, FreeForm}`, a revolution's kind
-`Revolved::{Cylinder, Cone, Sphere, Torus, General}` and a ruled surface's
-`Rulings::{Extrusion, Between}`, each with the pin's outputs as named fields in place of its
-flat `AA` .. `h`. The scx surface builder's ownership of `scx_surface::recognize` passed to
-the nurbs area 12-05 (coordinator); `recognize` stays the certified quadric recogniser its
-callers (import, HLR, bodyq, blend) use, and this structural test sits beside the curve one
-in the NURBS crates, so no caller's answers change.
+`scx_surface::surface_shape` (module `recognize::shape`): `SurfaceShape::{Analytic,
+Revolution, Ruled, FreeForm}`, with `RevolvedShape` (a general profile) and `RuledShape`
+(`Rulings::{Extrusion, Between}`) carrying the pin's outputs as named fields in place of its
+flat `AA` .. `h`. One implementation per kind (coordinator 12-05): the plane, sphere,
+cylinder, cone and torus are `scx_surface::recognize`'s certified answer over the surface's
+domain (`SurfaceShape::Analytic(Recognized)`, a proved deviation), and the sampled stations
+answer only what it does not cover. `recognize` stays the quadric recogniser its callers
+(import, HLR, bodyq, blend) use, unchanged.
 
-- Order and tests as the pin: the plane (corner-normal fit, every control point within the
-  tolerance, boundary rows on the corner segments), then circles along `u`, along `v`, then
-  rulings along `u`, along `v`, at `2p + 1` stations per span of the other parameter.
-- Sound and sampled: the plane test reads the control points (convex hull), so it owes
-  nothing; the revolution and ruled tests read iso curves through `NurbsCurve::shape` and
-  carry `Owed::SurfaceShapeSamples` (tag 116, new): a bound of the surface's distance from
-  the kind between the stations is owed.
-- Truth over the pin: a revolution test whose every station is a pole, and a cylinder or
-  cone whose profile line lies on the axis, do not pass (the pin goes on with NaN axes, or
-  errors normalising a zero radial vector); the extrusion test compares the two boundaries'
-  homogeneous control points directly, as the pin's `curves_are_coincident` does once it has
-  made them compatible (one surface's boundaries already are).
+- Order: `recognize`, then circles along `u`, along `v`, then rulings along `u`, along `v`,
+  at `2p + 1` stations per span of the other parameter.
+- Sound and sampled: the analytic kinds owe nothing; the revolution and ruled tests read iso
+  curves through `NurbsCurve::shape` and carry `Owed::SurfaceShapeSamples` (tag 116, new): a
+  bound of the surface's distance from the kind between the stations is owed.
+- Truth over the pin: a flat surface with a curved boundary is a plane (the pin also asks its
+  boundary rows to be straight); a revolution with a line or circle profile that `recognize`
+  does not prove is a general `RevolvedShape`, not the pin's cylinder or sphere on samples; a
+  revolution test whose every station is a pole does not pass (the pin goes on with NaN
+  axes); the extrusion test compares the two boundaries' homogeneous control points
+  directly, as the pin's `curves_are_coincident` does once it has made them compatible (one
+  surface's boundaries already are).
 - The pin's one caller, `srf_offset::offset_cancellable` (translate a plane, revolve an
   offset profile, extrude an offset section), is replaced by `scx_offset`; the generalised
   cone between ellipses is `scx_make::ruled` (earlier slice).
@@ -24792,14 +24792,15 @@ in the NURBS crates, so no caller's answers change.
   support reproduce the form's parametrisation does not apply. #24818's body test (a fillet on
   a slot cut by a wide tilted slab, read back through its record) belongs with PF118.
 
-- Ledger: `surface_type` and `TypeFinder::{plane, revolution, ruled}` partial to ported;
-  `TypeFinder::{new, run}` retargeted; `AnalyticSupport::{place_on, derive}` partial to
-  replaced.
-- Tests added (`crates/scx-nurbs-surface/tests/shape.rs`): the pin's
+- Ledger: `surface_type`, `TypeFinder::{new, run, revolution, ruled}` ported at
+  `scx_surface::recognize::surface_shape`; `TypeFinder::plane` replaced by `recognize`;
+  `AnalyticSupport::{place_on, derive}` partial to replaced.
+- Tests added (`crates/scx-surface/tests/surface_shape.rs`): the pin's
   `normal_and_type_of_plane`, and one surface of each kind the pin's `nlib.srf_nurb`
   generator reaches, built as it builds them (swung profiles about z, a translational sweep,
-  a two-row net): a flat net with a bent side not a plane, a cylinder, a cone, a sphere
-  (pole stations skipped), a torus, a general revolution in its plane, a tilted cylinder,
-  an extrusion, a ruled surface between unlike curves, a bump free-form. No tests removed.
-- Sampled: `Owed::SurfaceShapeSamples` at `NurbsSurface::shape` (revolution and ruled).
-  Solidcore bugs: none.
+  a two-row net): a flat net with a bent side (a plane, proved), a cylinder, a cone, a
+  sphere (poles included), a torus, a general revolution in its plane, a tilted cylinder, an
+  extrusion, a ruled surface between unlike curves, a bump free-form. No tests removed.
+- Sampled: `Owed::SurfaceShapeSamples` at `surface_shape`'s revolution and ruled tests
+  (general revolution, extrusion, ruled between, the free-form verdict). Solidcore bugs:
+  none.
