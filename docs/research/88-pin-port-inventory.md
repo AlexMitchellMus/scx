@@ -25397,6 +25397,22 @@ No tests were removed.
 
 **Solidcore bugs.** None.
 
+## bodyq port slice 9 as built (2026-12-05): an end's reach through boxes and round bars (PF855), joining sheets on circles (PF856)
+
+- **Reach through a box.** `SectionBox::reach` (scx-frames `corners`) ports the pin's `reach_through_box`. For the end and each section corner it takes the far crossing of each slab and keeps the nearer of the two. It also takes the points along each section edge where the two slab exits are equal, because a point along an edge can leave later than every corner. The reach is the farthest of these. A slab that runs exactly along the line never stops it. The pin used `1e-9` for "along", but scx tests an exact zero rate, following the passage ruling.
+- **Reach through round bars.** `RoundBar::exit` ports `exit_through_round`. It finds where the line leaves a bar's round side, testing the pin's candidates: the ends, the zero of the derivative, the tangencies and the vertex. `reach_through_rounds` ports the pin function of the same name: the farthest exit over the bars the end lies in, clamped to `[0, most]`. A line exactly parallel to a bar never leaves it (the pin used `1e-9`). A bad radius or `most` is a typed refusal (`CornersError::Radius`, `CornersError::Most`). `square_axes` is replaced by `Frame::new`. No scx caller reaches these yet: the pin's caller is the app-level frames joint code.
+- **Joining on circles.** `scx_bodyq::round_joint::join_on_circles` ports `solidcore_ops::mid_joint::join_on_circles`. For each joint circle it ends the shared sheet on that circle. It unions the filled band over its rim and decides whether the band is covered whole, in part, or not at all. It returns `CircleJoints`: the new shared regions, the filled area, and the joined and partial circles. The region Booleans are `scx_planar::boolean_chorded` at the bands' resolution, under the caller's budget and stop. The pin used a fixed `1e-7` there. The chorded basis is returned in `CircleJoints::basis` rather than dropped. Errors are typed: `BodyqRefusal::Joint` when a circle cannot be decided, and `BodyqDefect::Joint` when a joint stays open.
+- **Ops forwarders.** In the pin, `plane_meets_cylinder`, `ellipse_in_frame`, `along_axis_to_plane`, `onto_cylinder` and `rim_on_plane` in `solidcore_ops::mid_joint` forward to kernel rows already ported in bodyq slice 6. scx has no ops forwarder layer, so these rows point at the `round_joint` namesakes (`rim_on_plane` points at `circle_on_plane`).
+- **Tests.**
+  - Added, all ported from the pin:
+    - scx-frames `tests/corners.rs`: `a_line_leaves_a_round_bar_at_its_far_side`, `an_end_reaches_past_the_bars_it_lies_in_by_its_farthest_point`, `a_point_along_an_edge_can_leave_a_bar_later_than_every_corner`, `an_edge_whose_middle_leaves_a_bar_last_reaches_its_full_radius`, `an_end_heading_into_a_box_corner_reaches_farthest_between_its_corners`;
+    - scx-bodyq `tests/round_joint.rs`: `a_plates_sheet_is_ended_on_the_circle_of_the_tube_it_carries`, `a_cups_floor_reaches_out_to_the_circle_and_keeps_its_own_holes`, `joining_one_cups_floor_keeps_the_other_floor_and_joins_it_too`, `a_tube_at_a_plates_edge_is_partial_and_the_sheet_keeps_its_edge`.
+  - Removed: none.
+- **Ledger.**
+  - `section_corners`: 10 rows, 9 ported and 1 replaced.
+  - `mid_joint` (ops): `join_on_circles` and `covers` ported, and the 5 forwarders above ported.
+
+Sampled: none. Solidcore bugs: none.
 ## offset port slice 9 as built (2026-12-05): a moved plane that lands on a face that stays
 
 **Scope.** The pin's `offset_faces::on_target` and `OffsetFacesExecutive::join_across_closed_walls`, the end of `OffsetFaces` step 4. After the local operation, the pin finds the faces lying on the new surfaces by nine points against the targets (`on_target`). Where a moved face meets a face that stayed on one surface, because the wall between them closed to nothing, the pin removes the edges between them so that one face is left on the plane. scx's passes (slice 5) left this case alone: a floor raised exactly to the top of its step, or a pocket's floor raised to the top, was refused `TopologyChanges`.
