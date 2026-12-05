@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's defeature and fillet-removal tests (research 81 §57, row `PR6`) replayed through
 //! `scx_local::delete_faces`: `crates/kernel/src/delete_face.rs` (16 tests), `issue_3218_defeature_limits.rs`
-//! (21), `fillet_removal_check.rs` (13) and `issue_3093_extrusion_defeature.rs` (5).
+//! (21), `fillet_removal_check.rs` (13), `issue_3093_extrusion_defeature.rs` (5) and
+//! `defeature_glue_failure_goes_on.rs` (1).
 //!
 //! **What a case is.** One pin test, or one labelled step of it (`<file>::<test>[#step]`). The body
 //! is built in scx from the test's stated inputs (`scx_make`, `scx_boolean`, `scx_blend` for the
@@ -2379,6 +2380,26 @@ fn hang_cases(cs: &mut Vec<Case>) {
     );
 }
 
+/// `defeature_glue_failure_goes_on.rs`: face 2 of `fillet1019` (by the pin's face list, as
+/// `issue_3218_defeature_limits.rs` picks). The pin's merge goes on past a failing glue to a
+/// patch that leaves lamina edges off the loop, so the hole would stay open and the call is
+/// refused (WR-656).
+fn glue_cases(cs: &mut Vec<Case>) {
+    case(
+        cs,
+        id(
+            "defeature_glue_failure_goes_on.rs",
+            "defeature_goes_on_past_a_failing_glue",
+            "",
+        ),
+        || {
+            let (b, f) = converted("fillet1019")?;
+            let gone = [picked_face(&f, 2)?];
+            Ok(judge(delete(&b, &gone), &Want::refuses()))
+        },
+    );
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     deleted_cases(&mut cs);
@@ -2387,6 +2408,7 @@ fn all_cases() -> Vec<Case> {
     extrusion_cases(&mut cs);
     ring_cases(&mut cs);
     hang_cases(&mut cs);
+    glue_cases(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }

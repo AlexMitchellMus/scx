@@ -81,6 +81,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::{Definition, Surface};
 
 use crate::consumed::shell_without_consumed;
+use crate::drop::{collapsing, hollow_dropped};
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
@@ -345,6 +346,14 @@ pub(crate) fn hollow(
         .collect();
     if asks.is_empty() {
         return Err(OffsetError::AllOpen);
+    }
+    // An inward wall past a round's radius drops the round from the cavity's source, decided
+    // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
+    if t < 0.0 && join == Join::Extend {
+        let dropped = collapsing(body, &asks, cx)?;
+        if !dropped.is_empty() {
+            return hollow_dropped(body, &opened, &dropped, thickness, cx);
+        }
     }
     let other = match offset_faces_by(body, &asks, join, cx) {
         Ok(other) => other,
@@ -803,7 +812,7 @@ pub(crate) const fn collapses(e: &OffsetError) -> bool {
 }
 
 /// The offset's refusal as the shell's: a collapse is the wall's room.
-fn wall(e: OffsetError, thickness: Length) -> OffsetError {
+pub(crate) fn wall(e: OffsetError, thickness: Length) -> OffsetError {
     let asked = Length::from_mm(thickness.mm().abs());
     match e {
         OffsetError::Collapses { short } => OffsetError::WallTooThin {

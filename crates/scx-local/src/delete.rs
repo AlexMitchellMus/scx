@@ -270,12 +270,6 @@ pub enum DeleteUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// A reach is given a ring's support whose growth is not measured: the supports are not
-    /// coaxial cylinders or cones meeting inside the gap (`PT39`).
-    Reach {
-        /// The face.
-        face: FaceId,
-    },
     /// A planar cap whose cycle's edges have no control hull to show a plane on (a weight
     /// not positive), or whose plane's tests overflow.
     PlanarCap {
@@ -329,9 +323,8 @@ pub fn delete_faces(
 /// # Errors
 ///
 /// Those of [`delete_faces`]; [`DeleteRefusal::InsufficientReach`] with a reach that is
-/// enough, [`DeleteRefusal::BadReach`] for a negative or not finite reach,
-/// [`LocalRefusal::NoFace`] for a reach on a face not in `body`, and
-/// [`DeleteUnsupported::Reach`] for a ring whose supports are not coaxial cylinders or cones.
+/// enough, [`DeleteRefusal::BadReach`] for a negative or not finite reach and
+/// [`LocalRefusal::NoFace`] for a reach on a face not in `body`.
 pub fn delete_faces_within(
     body: &Brep,
     faces: &[FaceId],
@@ -1606,20 +1599,20 @@ fn close(
         && let ([b0], [b1]) = (&c0[..], &c1[..])
         && b0.face != b1.face
     {
-        ring_reach(work, faces, [*b0, *b1], reach)?;
-        return ring(work, faces, [*b0, *b1], [&[], &[]], plan).map(Reach::whole);
+        let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
+        return ring(work, faces, [*b0, *b1], [&[], &[]], measure, plan).map(Reach::whole);
     }
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut rails = [None, None];
     if let [c0, c1] = cycles {
         if let Some(chain) = chain_of(body, &gone, [c0, c1])? {
-            ring_reach(
+            let measure = ring_reach(
                 work,
                 faces,
                 [*nth(&chain.rails[0], 0)?, *nth(&chain.rails[1], 0)?],
                 reach,
             )?;
-            return ring_chain(work, faces, &chain, plan).map(Reach::whole);
+            return ring_chain(work, faces, &chain, measure, plan).map(Reach::whole);
         }
         // A ring whose rails are cut by vertices nothing else meets (#22985: a slanted rim's
         // round, its seam apart from the cylinder's): each rail closes as one edge.
@@ -1627,8 +1620,8 @@ fn close(
         if let [Some((b0, r0)), Some((b1, r1))] = &rails
             && b0.face != b1.face
         {
-            ring_reach(work, faces, [*b0, *b1], reach)?;
-            return ring(work, faces, [*b0, *b1], [r0, r1], plan).map(Reach::whole);
+            let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
+            return ring(work, faces, [*b0, *b1], [r0, r1], measure, plan).map(Reach::whole);
         }
     }
     if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
@@ -1752,21 +1745,24 @@ fn edit_out_has(plan: &Plan, face: FaceId, lp: usize, pos: usize) -> bool {
         .is_some_and(|e| e.out.contains(&pos))
 }
 
-/// A ring's supports, each with its rim's vertex, against the reach given (`PT39`).
-fn ring_reach(
+/// A ring's supports, each with its rim's vertex, against the reach given (`PT39`), as the
+/// pin's annular closure checks coaxial cylinders and cones: `None` where that decides it,
+/// else the reach for the ring's closure to measure its supports' growth against
+/// ([`ring_grown`]).
+fn ring_reach<'r>(
     work: &Work<'_, '_>,
     faces: &[FaceId],
     b: [Bound; 2],
-    reach: &BTreeMap<FaceId, Length>,
-) -> Result<(), LocalError> {
+    reach: &'r BTreeMap<FaceId, Length>,
+) -> Result<Option<&'r BTreeMap<FaceId, Length>>, LocalError> {
     if !b.iter().any(|x| reach.contains_key(&x.face)) {
-        return Ok(());
+        return Ok(None);
     }
     let shared = one_surface(work, b[0].face, b[1].face)?;
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(work.body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
     };
-    crate::reach::ring(
+    let annular = crate::reach::ring(
         [
             (b[0].face, work.surface_of(b[0].face)?, point(b[0].from)?),
             (b[1].face, work.surface_of(b[1].face)?, point(b[1].from)?),
@@ -1775,7 +1771,41 @@ fn ring_reach(
         faces,
         reach,
         work.tol,
-    )
+    )?;
+    Ok((!annular).then_some(reach))
+}
+
+/// A ring's supports' growth against `reach` (`PT39`; the pin extends each by it,
+/// `ext_surface_rebuild`): each support from its rails to the new closed `curve` over
+/// `ivl`, and over the added parts of the spokes it holds ([`grown_reach`]).
+fn ring_grown(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    rails: [&[Bound]; 2],
+    (curve, ivl): (&Curve, Extent1d),
+    extended: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    reach: &BTreeMap<FaceId, Length>,
+) -> Result<(), LocalError> {
+    let body = work.body;
+    let mut each = Vec::with_capacity(2);
+    for r in rails {
+        let face = nth(r, 0)?.face;
+        let mut pieces = vec![(curve.clone(), ivl.min(), ivl.max())];
+        for (e, (c, i)) in extended {
+            if !work.fins(*e)?.contains(&face) {
+                continue;
+            }
+            let edge = body.edge(*e).ok_or_else(|| absent((*e).into()))?;
+            let EdgeShape::Curve { interval: old, .. } = edge.shape() else {
+                return Err(absent((*e).into()));
+            };
+            for (lo, hi, _) in growth(work, c, *i, *old)? {
+                pieces.push((c.clone(), lo, hi));
+            }
+        }
+        each.push((face, bound_curves(body, r)?, pieces));
+    }
+    grown_reach(work, faces, &each, reach)
 }
 
 /// A band's closure (LO14) where `band` finds one, else `old`: the cause the gap had before.
@@ -1807,12 +1837,14 @@ fn banded(
 
 /// Plans a ring's closure (research 78 LO6): two cycles of one closed edge each, on two
 /// neighbours, close to one closed edge where the neighbours meet. Each cycle's vertex moves
-/// to the new edge, carrying at most one spoke with it, and merges with the other's.
+/// to the new edge, carrying at most one spoke with it, and merges with the other's. Where
+/// `reach` is given, the supports' growth is measured against it ([`ring_grown`]).
 fn ring(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     b: [Bound; 2],
     rest: [&[Bound]; 2],
+    reach: Option<&BTreeMap<FaceId, Length>>,
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
@@ -1961,6 +1993,14 @@ fn ring(
     let (f0, f1) = (sides(&b[0])?, sides(&b[1])?);
     if (f0 != f1 && f0 != [f1[1], f1[0]]) || s0 == s1 {
         return Err(refuse());
+    }
+    if let Some(reach) = reach {
+        let mut rails: [Vec<Bound>; 2] = [vec![b[0]], vec![b[1]]];
+        for (all, r) in rails.iter_mut().zip(rest) {
+            all.extend_from_slice(r);
+        }
+        let [r0, r1] = &rails;
+        ring_grown(work, faces, [r0, r1], (&curve, ivl), &extended, reach)?;
     }
     let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
     for (e, (c, i)) in extended {
@@ -2248,6 +2288,7 @@ fn ring_chain(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     chain: &Chain,
+    reach: Option<&BTreeMap<FaceId, Length>>,
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
@@ -2455,7 +2496,12 @@ fn ring_chain(
             return Err(refuse());
         }
     }
-    let mut patch = enclose(&curve, nth(&at, 0)?.0, nth(&at, 0)?.0 + period)?;
+    let whole = Extent1d::new(nth(&at, 0)?.0, nth(&at, 0)?.0 + period).ok_or_else(refuse)?;
+    if let Some(reach) = reach {
+        let rails = [&chain.rails[0][..], &chain.rails[1][..]];
+        ring_grown(work, faces, rails, (&curve, whole), &extended, reach)?;
+    }
+    let mut patch = enclose(&curve, whole.min(), whole.max())?;
     for (e, (c, i)) in extended {
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { interval: was, .. } = &edge.geometry().shape else {
