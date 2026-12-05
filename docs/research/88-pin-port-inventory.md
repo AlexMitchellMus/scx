@@ -35994,3 +35994,10 @@ The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang abo
 - No pin test covers a turned spindle arc (the goldens' rotational sweep units do not).
 
 Removed: one test replaced, named above. Sampled: none (closed form, lifting-checked as every pcurve rule is). Solidcore bugs: none.
+
+## surf5 port slice 2 as built (12-05): two surface rows decided (ledger only)
+
+- `surf_of_extrusion::p2::is_nurb_surface_surf_of_extrusion` -> replaced by `scx_ssi::analytic::swept::Swept::along` (any degree; rows translates along one line, weights in one ratio per row, proved within the resolution) and `scx_ssi::analytic::extruded::ruled` (the pin's own degree-1 two-row net, for the plane cut). The pin's test is the degree-1, two-row case of `Swept::along`'s. scx does not build a SurfOfExtrusion from a net (one representation). It reads the NURBS as an extrusion where a closed form needs it. The two recognitions overlap, so `ruled` could call `Swept::along`. That is left to the scx-ssi owner.
+- `surface::p8::whole_surface_coincidence` -> not needed. Only `base_coincidence_check(.., whole_surface = true)` reaches it, and only the pin's unit tests pass true. The face and boolean coincidence callers pass false. The cover test the kernel does use is `scx_surface::cover::Surface::covers` (PT64b).
+
+No code changes; no tests added or removed. Sampled: none. Solidcore bugs: none.
