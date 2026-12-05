@@ -19,7 +19,9 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 use std::sync::Arc;
 
 use scx_brep::Document;
-use scx_make::loft::{CurveSection, LoftError, LoftRefusal, RailSheet, loft_rails_space};
+use scx_make::loft::{
+    CurveSection, LoftError, LoftRefusal, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
+};
 use scx_make::{Made, MakeError, RailFit};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -104,12 +106,23 @@ fn lofted(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: f64,
-) -> Result<Made<RailSheet>, LoftError> {
+) -> Result<Made<SpaceLoft>, LoftError> {
+    lofted_with(sections, rails, fit, tolerance, SpaceEnds::Open)
+}
+
+fn lofted_with(
+    sections: &[CurveSection],
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: f64,
+    ends: SpaceEnds,
+) -> Result<Made<SpaceLoft>, LoftError> {
     match loft_rails_space(
         sections,
         rails,
         fit,
         Accuracy::new(Length::from_mm(tolerance)).unwrap(),
+        ends,
         &mut PlainCx::new().cx(&fine()),
     ) {
         Ok(m) => Ok(m),
@@ -118,8 +131,16 @@ fn lofted(
     }
 }
 
-fn sheet(m: &Made<RailSheet>) -> Arc<NurbsSurface<3>> {
-    let Surface::Nurbs(s) = m.body.face(m.faces.face).unwrap().surface() else {
+/// The sheet's one face.
+fn face(m: &Made<SpaceLoft>) -> scx_brep::FaceId {
+    let SpaceSkin::Sheet(f) = m.faces.skin else {
+        panic!("not a sheet: {:?}", m.faces.skin);
+    };
+    f
+}
+
+fn sheet(m: &Made<SpaceLoft>) -> Arc<NurbsSurface<3>> {
+    let Surface::Nurbs(s) = m.body.face(face(m)).unwrap().surface() else {
         panic!("not a NURBS sheet");
     };
     s.clone()
@@ -130,7 +151,7 @@ fn at(s: &NurbsSurface<3>, u: f64, v: f64) -> Point3 {
 }
 
 /// Every span proved within `tol`, and nothing raised.
-fn assert_certified(m: &Made<RailSheet>, rails: usize, tol: f64) {
+fn assert_certified(m: &Made<SpaceLoft>, rails: usize, tol: f64) {
     let cert = &m.faces.certificate;
     assert_eq!(cert.spans.len(), rails * (cert.wires - 1));
     for s in &cert.spans {
@@ -149,8 +170,8 @@ fn assert_certified(m: &Made<RailSheet>, rails: usize, tol: f64) {
 }
 
 /// The distance from `q` to the sheet of `m`.
-fn off(m: &Made<RailSheet>, q: Point3) -> f64 {
-    let s = m.body.face(m.faces.face).unwrap().surface();
+fn off(m: &Made<SpaceLoft>, q: Point3) -> f64 {
+    let s = m.body.face(face(m)).unwrap().surface();
     s.invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
         .unwrap()
         .foot()
@@ -267,7 +288,7 @@ fn pin_section(y: f64) -> CurveSection {
 }
 
 /// The largest distance from `points` to the sheet of `m`.
-fn worst(m: &Made<RailSheet>, points: &[[f64; 3]]) -> f64 {
+fn worst(m: &Made<SpaceLoft>, points: &[[f64; 3]]) -> f64 {
     points
         .iter()
         .map(|&p| off(m, Point3::from_array(p)))
@@ -371,6 +392,254 @@ fn a_rail_off_a_section_turning_back_or_a_closed_section_is_refused() {
             1e-6
         )
         .unwrap_err(),
-        LoftError::Refused(LoftRefusal::SectionClosed { section: 0 })
+        LoftError::Refused(LoftRefusal::Mixed { section: 1 })
+    );
+}
+
+/// The skew quadrilateral `(1, 0, 0.3), (0, 1, -0.3), (-1, 0, 0.3), (0, -1, -0.3)`, closed,
+/// raised by `z`.
+fn skew_loop(z: f64) -> NurbsCurve<3> {
+    polyline(
+        [
+            [1.0, 0.0, 0.3],
+            [0.0, 1.0, -0.3],
+            [-1.0, 0.0, 0.3],
+            [0.0, -1.0, -0.3],
+            [1.0, 0.0, 0.3],
+        ]
+        .iter()
+        .map(|p| [p[0], p[1], p[2] + z])
+        .collect(),
+    )
+}
+
+/// A tube's walls.
+fn walls(m: &Made<SpaceLoft>) -> &[scx_brep::FaceId] {
+    let SpaceSkin::Tube(w) = &m.faces.skin else {
+        panic!("not a tube: {:?}", m.faces.skin);
+    };
+    w
+}
+
+/// `PF28b`: a closed loop in space carried 5 along `z` by a straight rail
+/// through its first corner sweeps the open tube of its four sides moved along `z`, each a
+/// plane strip as wide as the side runs across `z`: `4 sqrt 2 * 5`.
+#[test]
+fn a_closed_loop_in_space_along_a_straight_rail_sweeps_its_tube() {
+    use scx_brep::op::Scratch;
+    use scx_mass::RelAccuracy;
+    let sections = [space(skew_loop(0.0)), space(skew_loop(5.0))];
+    let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
+    let made = lofted(&sections, &[rail], RailFit::Scale, 1e-6).unwrap();
+    assert_eq!(walls(&made).len(), 2);
+    assert!(
+        made.faces.certificate.raised.is_empty(),
+        "{:?} {:?}",
+        made.faces.certificate.raised,
+        made.faces.certificate.spans
+    );
+    let area = scx_mass::area(
+        &made.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let exact = 20.0 * SQRT_2;
+    assert!((area - exact).abs() <= 1e-6 * exact, "{area} vs {exact}");
+}
+
+/// An open section among a tube's closed ones is refused, naming it.
+#[test]
+fn a_tube_through_an_open_section_is_refused() {
+    let sections = [space(skew_loop(0.0)), space(bow(0.1, [0.0, 0.0, 5.0]))];
+    let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
+    assert_eq!(
+        lofted(&sections, &[rail], RailFit::Scale, 1e-6).unwrap_err(),
+        LoftError::Refused(LoftRefusal::Mixed { section: 1 })
+    );
+}
+
+/// The area of `m`'s body.
+fn area_of(m: &Made<SpaceLoft>) -> f64 {
+    use scx_brep::op::Scratch;
+    use scx_mass::RelAccuracy;
+    scx_mass::area(
+        &m.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// `PF28b`, the seam: a rail that runs from the skew loop's last side (`u = 0.95`) at the
+/// bottom to its first (`u = 0.05`) at the top crosses the sections' seam at their first
+/// corner. The tube's seam is moved clear of it, the same on both sections, so every span
+/// is proved within the tolerance and nothing is raised; the rail's points lie on the tube.
+#[test]
+fn a_rail_across_the_seam_of_a_tube_is_proved() {
+    let sections = [space(skew_loop(0.0)), space(skew_loop(5.0))];
+    // Side 4 at 80% is (0.8, -0.2, 0.18); side 1 at 20% is (0.8, 0.2, 0.18), 5 higher.
+    let (a, b) = (Vec3::new(0.8, -0.2, 0.18), Vec3::new(0.8, 0.2, 5.18));
+    let ext = (b - a) * 0.05;
+    let rail = bezier(vec![(a - ext).to_array(), (b + ext).to_array()]);
+    let tol = 1e-4;
+    let made = lofted(&sections, core::slice::from_ref(&rail), RailFit::Scale, tol).unwrap();
+    assert_eq!(walls(&made).len(), 2);
+    let cert = &made.faces.certificate;
+    assert!(cert.raised.is_empty(), "{:?}", cert.raised);
+    for s in &cert.spans {
+        let SpanBound::Bounded(b) = s.bound else {
+            panic!("unbounded span {:?}", s.wires);
+        };
+        assert!(b.mm() <= tol, "{b:?} at {:?}", s.wires);
+        // No node on the seam's either side: both nodes' u read the same way round.
+        assert!(
+            (s.nodes[0].uv.x - s.nodes[1].uv.x).abs() < 0.5,
+            "{:?}",
+            s.nodes
+        );
+    }
+    for k in 0..=10 {
+        let q = (a + (b - a) * (f64::from(k) / 10.0)).to_point();
+        let d = walls(&made)
+            .iter()
+            .map(|&f| {
+                made.body
+                    .face(f)
+                    .unwrap()
+                    .surface()
+                    .invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .foot()
+                    .distance
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(d <= tol, "{d} at {k}");
+    }
+}
+
+/// `PF28b`, several rails: the skew loop carried along `z` by straight rails through two
+/// opposite corners (one on the seam) sweeps the same tube as one rail, `20 sqrt 2`.
+#[test]
+fn a_tube_follows_two_rails() {
+    let sections = [space(skew_loop(0.0)), space(skew_loop(5.0))];
+    let rails = [
+        bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]),
+        bezier(vec![[-1.0, 0.0, -1.0], [-1.0, 0.0, 7.0]]),
+    ];
+    let made = lofted(&sections, &rails, RailFit::Scale, 1e-6).unwrap();
+    assert_certified(&made, 2, 1e-6);
+    let exact = 20.0 * SQRT_2;
+    let area = area_of(&made);
+    assert!((area - exact).abs() <= 1e-6 * exact, "{area} vs {exact}");
+}
+
+/// The unit circle about `z` at height `z`, an exact rational quadratic of nine points.
+fn circle(z: f64) -> NurbsCurve<3> {
+    let h = FRAC_1_SQRT_2;
+    let pts = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ];
+    let w = vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0];
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    NurbsCurve::new(
+        KnotVector::new(2, knots).unwrap(),
+        pts.iter().map(|p| [p[0], p[1], z]).collect(),
+        Some(w),
+    )
+    .unwrap()
+}
+
+/// `PF28b`, curved sections: unit circles at `z = 0` and `5` (in space: no plane given)
+/// along a straight rail on their seam sweep the cylinder's wall, `10 pi`.
+#[test]
+fn circles_along_a_rail_on_their_seam_sweep_the_cylinder_wall() {
+    let sections = [space(circle(0.0)), space(circle(5.0))];
+    let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
+    let made = lofted(&sections, &[rail], RailFit::Scale, 1e-6).unwrap();
+    assert_certified(&made, 1, 1e-6);
+    let exact = 10.0 * PI;
+    let area = area_of(&made);
+    assert!((area - exact).abs() <= 1e-6 * exact, "{area} vs {exact}");
+}
+
+/// `circle` at height `z` given with its plane.
+fn flat_circle(z: f64) -> CurveSection {
+    CurveSection {
+        curve: circle(z),
+        plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+    }
+}
+
+/// `PF28b`, the capped solid: circles on the planes `z = 0` and `5` along a rail on their
+/// seam, capped, close the cylinder: volume `5 pi`, area `10 pi + 2 pi`, both caps out.
+#[test]
+fn capped_circles_along_a_rail_close_the_cylinder() {
+    let sections = [flat_circle(0.0), flat_circle(5.0)];
+    let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
+    let made = lofted_with(&sections, &[rail], RailFit::Scale, 1e-6, SpaceEnds::Capped).unwrap();
+    let SpaceSkin::Solid { walls, ends } = &made.faces.skin else {
+        panic!("not a solid: {:?}", made.faces.skin);
+    };
+    assert_eq!((walls.len(), ends.len()), (2, 2));
+    assert!(made.faces.certificate.raised.is_empty());
+    let volume = scx_mass::volume(
+        &made.body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let exact = 5.0 * PI;
+    assert!(
+        (volume - exact).abs() <= 1e-6 * exact,
+        "{volume} vs {exact}"
+    );
+    let area = area_of(&made);
+    assert!((area - 12.0 * PI).abs() <= 1e-6 * 12.0 * PI, "{area}");
+}
+
+/// Caps need closed sections, and a plane on the first and last: each refusal names the
+/// section.
+#[test]
+fn caps_on_open_sections_or_without_a_plane_are_refused() {
+    let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
+    let open = [
+        space(bow(0.1, [1.0, 0.0, 0.0])),
+        space(bow(0.1, [1.0, 0.0, 5.0])),
+    ];
+    assert_eq!(
+        lofted_with(
+            &open,
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            1e-6,
+            SpaceEnds::Capped
+        )
+        .unwrap_err(),
+        LoftError::Refused(LoftRefusal::NoCap { section: 0 })
+    );
+    let unplanar = [flat_circle(0.0), space(circle(5.0))];
+    assert_eq!(
+        lofted_with(&unplanar, &[rail], RailFit::Scale, 1e-6, SpaceEnds::Capped).unwrap_err(),
+        LoftError::Refused(LoftRefusal::NoCap { section: 1 })
     );
 }

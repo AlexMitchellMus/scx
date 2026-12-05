@@ -60,6 +60,6 @@ pub use sheet::{
     LoftCapped, LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_capped,
     loft_capped_loops, loft_open, loft_sheet, open_connectors,
 };
-pub use space::{CurveSection, loft_rails_space};
+pub use space::{CurveSection, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space};
 pub use spiral::{Spiral, loft_spirals};
 pub use two_rails::{RailSheet, sweep_two_rails};
