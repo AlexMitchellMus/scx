@@ -54,7 +54,7 @@ fn a_bump_is_convex_one_way_only() {
     let e = Vec3::new(0.0, 0.0, 1.0);
     let curv = curvatures(&patches, e, 6).unwrap().unwrap();
     assert_eq!(curv[0].side.abs(), 1.0);
-    let rows = SectorRows::new(&patches, &curv, &[None], &[0.0], &[vec![1.0]]).unwrap();
+    let rows = SectorRows::new(&patches, &curv, &[None], &[0.0], &[vec![1.0]], 1.0).unwrap();
     // 4 pieces, the fan of 16 directions and its closing one in pairs
     // at the largest degrees of l, m and n
     let (dp, dq) = curv[0]
@@ -78,7 +78,7 @@ fn the_scan_finds_every_violated_row() {
     let patches = [bump()];
     let e = Vec3::new(0.0, 0.0, 1.0);
     let curv = curvatures(&patches, e, 6).unwrap().unwrap();
-    let rows = SectorRows::new(&patches, &curv, &[Some(0.3)], &[0.0], &[vec![1.0]]).unwrap();
+    let rows = SectorRows::new(&patches, &curv, &[Some(0.3)], &[0.0], &[vec![1.0]], 1.0).unwrap();
     let taken = vec![false; rows.slot_count()];
     for t in [-1.0, -1.0e-3, 0.0, 1.0e-3, 1.0] {
         let mut row = Vec::new();

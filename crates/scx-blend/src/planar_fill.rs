@@ -54,8 +54,6 @@ use crate::fill::{FillError, defect};
 
 pub(crate) mod affine;
 pub(crate) mod certify;
-// its parts, which the curved graph fill (next slice) puts together
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub(crate) mod curved;
 pub(crate) mod graph;
 mod saddle;
@@ -70,7 +68,7 @@ const ACROSS: usize = 5;
 /// The greatest degree of the interior map tried.
 const MOST: usize = 9;
 /// The eight Gauss points on `[0, 1]` and their weights.
-const GAUSS: [(f64, f64); 8] = [
+pub(crate) const GAUSS: [(f64, f64); 8] = [
     (0.019_855_071_751_231_856, 0.050_614_268_145_188_13),
     (0.101_666_761_293_186_64, 0.111_190_517_226_687_24),
     (0.237_233_795_041_835_5, 0.156_853_322_938_943_63),
@@ -223,7 +221,7 @@ impl HomNet {
     }
 
     /// The patch over the unit square.
-    fn surface(&self) -> Result<NurbsSurface<3>, FillError> {
+    pub(crate) fn surface(&self) -> Result<NurbsSurface<3>, FillError> {
         let knots = |degree: usize| {
             let mut k = vec![0.0; degree + 1];
             k.resize(2 * (degree + 1), 1.0);
@@ -496,17 +494,17 @@ fn maps(rows: &[[Vec<[f64; 4]>; 3]], ngon: &Polygon, d: usize) -> Result<Vec<Pat
 }
 
 /// The exponents of `x^a y^b` of degree at most `d`.
-fn monomials(d: usize) -> impl Iterator<Item = (usize, usize)> {
+pub(crate) fn monomials(d: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..=d).flat_map(|t| (0..=t).rev().map(move |a| (a, t - a)))
 }
 
 /// The line from `ends[0]` at 0 to `ends[1]` at 1, along `v`.
-fn line(ends: [f64; 2]) -> Result<Bernstein2, FillError> {
+pub(crate) fn line(ends: [f64; 2]) -> Result<Bernstein2, FillError> {
     Bernstein2::new(0, 1, ends.to_vec()).map_err(algebra)
 }
 
 /// `f^0` to `f^d`.
-fn powers(f: &Bernstein2, d: usize) -> Result<Vec<Bernstein2>, FillError> {
+pub(crate) fn powers(f: &Bernstein2, d: usize) -> Result<Vec<Bernstein2>, FillError> {
     let mut out = vec![Bernstein2::constant(1.0)];
     for _ in 0..d {
         let next = out.last().ok_or(defect("a power"))?.mul(f);
@@ -516,7 +514,7 @@ fn powers(f: &Bernstein2, d: usize) -> Result<Vec<Bernstein2>, FillError> {
 }
 
 /// `x^a y^b` of two polynomials by their powers.
-fn product(
+pub(crate) fn product(
     x: &[Bernstein2],
     y: &[Bernstein2],
     a: usize,
@@ -725,7 +723,7 @@ fn energy(maps: &[PatchMap], count: usize) -> Result<Matrix, FillError> {
 
 /// The Bernstein basis of degree `p` at `t` and its first two derivatives.
 #[allow(clippy::cast_precision_loss)] // a patch's degree
-fn basis(p: usize, t: f64) -> [Vec<f64>; 3] {
+pub(crate) fn basis(p: usize, t: f64) -> [Vec<f64>; 3] {
     // from degree d - 1 to d: a basis by t and 1 - t, a derivative by 1 and -1 times d
     let up = |b: &[f64], low: f64, high: f64| -> Vec<f64> {
         let left = core::iter::once(&0.0).chain(b);
@@ -755,7 +753,7 @@ fn basis(p: usize, t: f64) -> [Vec<f64>; 3] {
 
 /// A rational patch's second derivatives at a point as linear functions of one homogeneous
 /// coordinate's net.
-struct Jets {
+pub(crate) struct Jets {
     /// The products of the bases per control point: value, `u`, `v`, `uu`, `uv`, `vv`.
     bases: Vec<[f64; 6]>,
     /// The weight's value and derivatives.
@@ -763,7 +761,11 @@ struct Jets {
 }
 
 impl Jets {
-    fn new([u0, u1, u2]: &[Vec<f64>; 3], [v0, v1, v2]: &[Vec<f64>; 3], weights: &[f64]) -> Self {
+    pub(crate) fn new(
+        [u0, u1, u2]: &[Vec<f64>; 3],
+        [v0, v1, v2]: &[Vec<f64>; 3],
+        weights: &[f64],
+    ) -> Self {
         let mut bases = Vec::with_capacity(u0.len() * v0.len());
         for ((u0, u1), u2) in u0.iter().zip(u1).zip(u2) {
             for ((v0, v1), v2) in v0.iter().zip(v1).zip(v2) {
@@ -775,7 +777,7 @@ impl Jets {
     }
 
     /// `R_uu`, `R_uv`, `R_vv` of the coordinate.
-    fn second(&self, net: &[f64]) -> [f64; 3] {
+    pub(crate) fn second(&self, net: &[f64]) -> [f64; 3] {
         let [h, hu, hv, huu, huv, hvv] = sums(&self.bases, net);
         let [w, wu, wv, wuu, wuv, wvv] = self.w;
         let r = h / w;

@@ -20,8 +20,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CurvedFace, CurvedFillWhy, FillError, InsertError, SectionForm,
-    SetBack, SetbackError, Size, SpringForm, plan, setback_fill, setback_hole, setbacks,
+    BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, InsertError, SectionForm, SetBack,
+    SetbackError, Size, SpringForm, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx};
@@ -351,52 +351,46 @@ fn d_prism_hole_has_its_spring_on_the_cylinder() {
     );
 }
 
-/// The D prism's hole filled: proved G1 to its rounds, its faces (the cylinder's spring side
-/// against the cylinder itself) and between its own faces.
+/// The D prism's hole filled by the curved graph fill (the pin's `graph_g1_curved`): its
+/// springs on the faces, its patches certified to bend one way, inside every face, at the
+/// origin and far from it (the fill's frame is about the corner, so its rounding is of the
+/// corner's size). G1 to its rounds, its faces and itself by construction.
 #[test]
-fn d_prism_fill_is_g1_beside_the_cylinder() {
-    let prism = Prism::new(0.0);
-    let fill = setback_fill(
-        &prism.body,
-        &prism.plan,
-        &prism.asks,
-        prism.corner(),
-        &BlendOptions::default(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
-    assert!(fill.is_g1());
+fn d_prism_fill_is_the_certified_curved_graph_fill() {
+    for o in [0.0, 1.0e3] {
+        let prism = Prism::new(o);
+        let fill = setback_fill(
+            &prism.body,
+            &prism.plan,
+            &prism.asks,
+            prism.corner(),
+            &BlendOptions::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(fill.is_g1());
+        let FillMade::Graph(g) = &fill.made else {
+            panic!("not the graph fill at {o}")
+        };
+        // three setback patches and three interior parts, the height of degree 3 or more
+        assert_eq!(g.faces.len(), 6, "{o}");
+        assert!((3..=9).contains(&g.degree), "{o}: {}", g.degree);
+        assert_eq!(fill.faces().len(), 6);
+    }
 }
 
-/// The blend pass builds the D prism's corner only where its fill is certified (#2343), as
-/// the pin's is: the hole is made and filled G1, but the G1 fill bends both ways in its
-/// first patch (beside the top and the chord's round, no curved face), so it is refused,
-/// typed. The pin's fill is shaped to its convexity rows (its QP), which the G1 fill does
-/// not do yet.
+/// The blend pass builds the D prism's curved corner now (#2343): it was refused before as
+/// not certified (`CurvedFillWhy::Bent { patch: 0 }`, the n-sided fill not shaped to its
+/// convexity rows). The pass stops later, at the mitre of the chord's and the arc's rounds at
+/// the top's other end beside the cylinder, which scx does not yet trace (the pin builds the
+/// whole prism).
 #[test]
-fn d_prism_blend_pass_refuses_a_fill_not_certified() {
+fn d_prism_blend_pass_builds_its_curved_corner() {
     let prism = Prism::new(0.0);
-    let hole = setback_hole(
-        &prism.body,
-        &prism.plan,
-        &prism.asks,
-        prism.corner(),
-        &BlendOptions::default(),
-    );
-    assert!(hole.is_ok());
     let made = with_cx(|cx| scx_blend::blend(&prism.body, &prism.asks, cx));
-    let Err(e) = made else {
-        panic!("the corner built before its certificates")
+    let Err(InsertError::Mitre { vertex, .. }) = made else {
+        panic!("{made:?}")
     };
-    assert!(
-        matches!(
-            e,
-            InsertError::Fill {
-                cause: FillError::Curved(CurvedFillWhy::Bent { patch: 0 }),
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+    assert_ne!(vertex, prism.corner().vertex());
 }
