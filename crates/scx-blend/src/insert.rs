@@ -5817,7 +5817,7 @@ impl Insert<'_> {
             return Err(face_bad(like_id));
         }
         if cf.pole {
-            self.add_pole(&mut uses, contacts, v)?;
+            self.add_pole(&mut uses, v)?;
         }
         turn_outer(&mut uses, surface, like_id)?;
         let side = InsertError::Side { edge: like.edge() };
@@ -5872,22 +5872,14 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Puts a collapsed edge into a corner face's loop `uses` (fitted in uv) where its two
-    /// ribs meet at the surface's pole (a swept turn's horn torus, row `PT8b`): between the
-    /// two uses that are not `contacts`, its pcurve the segment from the one's end to the
-    /// other's start, the pole's run in uv.
-    fn add_pole(
-        &mut self,
-        uses: &mut Vec<EdgeUse>,
-        contacts: &[(EdgeId, Curve2)],
-        v: VertexId,
-    ) -> Result<(), InsertError> {
+    /// Puts a collapsed edge into a corner face's loop `uses` (fitted in uv) where two of its
+    /// edges meet at the surface's pole (a swept turn's horn torus, row `PT8b`, between its two
+    /// ribs; a 3x2 corner's point side, between a rib and the contact): between the two
+    /// consecutive uses whose ends lie apart in uv, the one pair that does, its pcurve the
+    /// segment from the one's end to the other's start, the pole's run in uv.
+    fn add_pole(&mut self, uses: &mut Vec<EdgeUse>, v: VertexId) -> Result<(), InsertError> {
         let bad = InsertError::Rib { vertex: v };
         let n = uses.len();
-        let rib = |u: &EdgeUse| !contacts.iter().any(|(id, _)| *id == u.edge);
-        let k = (0..n)
-            .find(|&k| uses.get(k).is_some_and(rib) && uses.get((k + 1) % n).is_some_and(rib))
-            .ok_or_else(|| bad.clone())?;
         let ends = |u: &EdgeUse| match &u.geom {
             UseGeom::Pcurve { curve, interval } => {
                 let [a, b] = [curve.point(interval.min()), curve.point(interval.max())];
@@ -5897,6 +5889,21 @@ impl Insert<'_> {
                 })
             }
             UseGeom::Point(_) => None,
+        };
+        let gap = |k: usize| {
+            let (here, next) = (uses.get(k)?, uses.get((k + 1) % n)?);
+            let ([_, start], [end, _]) = (ends(here)?, ends(next)?);
+            Some((end - start).length())
+        };
+        let gaps: Vec<(usize, f64)> = (0..n).filter_map(|k| gap(k).map(|g| (k, g))).collect();
+        let widest = gaps.iter().map(|&(_, g)| g).fold(0.0, f64::max);
+        let apart: Vec<usize> = gaps
+            .iter()
+            .filter(|&&(_, g)| g > 1e-6 * widest.max(f64::MIN_POSITIVE) && g > 1e-12)
+            .map(|&(k, _)| k)
+            .collect();
+        let &[k] = apart.as_slice() else {
+            return Err(bad);
         };
         let (Some(here), Some(next)) = (uses.get(k), uses.get((k + 1) % n)) else {
             return Err(bad);
