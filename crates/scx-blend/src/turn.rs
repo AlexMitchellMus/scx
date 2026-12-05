@@ -3890,6 +3890,7 @@ mod tee_tests {
             rails: [rail(0.0), rail(FRAC_PI_2)],
             ends: [end.clone(), end],
             turned: [None, None],
+            ends_owed: [[None; 2]; 2],
         }
     }
 

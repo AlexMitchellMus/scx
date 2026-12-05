@@ -75,6 +75,7 @@ mod chain;
 mod lift;
 mod spline;
 
+pub use across::crossings;
 pub use lift::LiftGone;
 
 /// How many times a piece of a curve is halved before its hull is taken as the whole turn.
