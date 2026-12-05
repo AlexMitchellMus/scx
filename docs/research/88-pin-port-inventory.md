@@ -26976,6 +26976,32 @@ No test removed.
 
 **Solidcore bugs.** None.
 
+## blend-setback port slice 1 as built (12-05): the n-sided tangent patch beside cones and spheres
+
+**Scope.** The coordinator's ruling on #2343 (curved setbacks): keep one G1 fill, `n_sided_tangent`, and teach it the curved faces. This slice is that patch step; the springs, the corner's curved least setbacks and the wiring follow.
+
+**Built** (`scx-make` `patch`):
+- `Neighbour::Cone { origin, axis, radius, slope }` (a cylinder face where `slope` is 0, its side running any way on it) and `Neighbour::Sphere { centre }`, with `surface_normal`. `cross_curvature` is now `Option`: `None` for these, and `n_sided_curvature` refuses them up front (`PatchUnsupported::CurvedNeighbour`), as the pin fills beside a curved face G1 only.
+- The plane's and cylinder's construction (a cubic between tangent ends) is not tangent where the normal turns along the side: measured 0.012 rad off on a sphere's octant. New module `on_curved`: beside a cone or sphere each half's cross derivative is `a C' + b (N x T, 0) + c C`, three directions tangent at every point (`N` the neighbour's normal at the side, linear in its homogeneous points, `T = w X' - w' X`), `a`, `b`, `c` the cubic Hermites of each end's value and twist. This is the pin's Hahn connecting functions (`curved.rs`, `alpha T1 + beta T2 + gamma H0`) with the side's tangent and the face's normal in place of the face's parametric partials, so G1 by construction. Degree `3d + 2` for a side of degree `d` (8 for an arc).
+- The twists keep the tangency to first order at each end (`twist_on`, moved along the normal): at each middle for the side's neighbour, at each outer corner for both neighbours where both are curved (consistent where the sides' neighbours agree there, as along a rail).
+- `join::neighbour_normal` bounds the cone's and sphere's normals for the outer certificate (their constants' rounding carried).
+- A half beside a curved neighbour that is not one polynomial piece of degree at most 9, or whose basis is dependent at an end, is refused `PatchUnsupported::CurvedSide`.
+
+Plane, cylinder and sweep neighbours take the same route as before, bit for bit.
+
+**Tests** (`scx-make` `patch_tangent.rs`), each side checked at 65 stations against the exact normal to 1e-9 rad, and certified within the G1 angle:
+- `an_octant_of_a_sphere_is_g1_to_the_sphere` (three great quarter circles);
+- `a_spherical_triangle_with_oblique_corners_is_g1_to_the_sphere` (60 and 90 degree corners: the corner twists turn);
+- `a_quarter_of_a_cone_or_a_cylinder_is_g1_to_it` (slopes 0, 0.5 and -0.25; arcs and generators);
+- `curved_neighbours_out_of_their_terms_are_refused` (a non-unit axis, an infinite radius, a G2 patch against a sphere).
+
+No test removed.
+
+**Ledger.** `curved::graph_g1_curved` stays partial, now targeting `n_sided_tangent`.
+
+**Cost.** No added work beside planes, cylinders and sweeps (one match per patch). Beside a curved neighbour the patch's degree along that side is `3d + 2` instead of 3.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## bodyq port slice 12 as built (2026-12-05): near misses on curved faces (untangle on every face)
 
 - **Every face.** scx-tess's boundary mend (`boundary`) placed a face's polylines in a plane's frame, so it looked only at planar faces.

@@ -75,6 +75,7 @@ mod hermite;
 mod join;
 mod monotone;
 mod n_sided;
+mod on_curved;
 mod weighted;
 
 #[cfg(test)]
@@ -130,17 +131,66 @@ pub enum Neighbour {
         /// The direction of the sweep.
         axis: Vec3,
     },
+    /// The cone (a cylinder where `slope` is zero) of the unit `axis` through `origin`, of
+    /// radius `radius + slope h` at `h` along the axis from `origin`: a face's surface, which
+    /// the side lies on and may run on any way (a setback's spring beside a curved face, the
+    /// pin's `FaceKind::Cone` and `FaceKind::Cylinder`, #2343). Its outward normal at a point
+    /// `Y` from `origin` is half the gradient of
+    /// `|Y - (Y . a) a|^2 - (radius + slope (Y . a))^2`,
+    /// `Y - ((1 + slope^2) (Y . a) + slope radius) a`, polynomial in the point. The side's
+    /// cross derivative is taken into the tangent plane at each point (unlike
+    /// [`Neighbour::Cylinder`]'s, along the axis only).
+    Cone {
+        /// A point of the axis.
+        origin: Point3,
+        /// The axis, a unit vector (as a frame's z).
+        axis: Vec3,
+        /// The radius at `origin`.
+        radius: f64,
+        /// The change of radius per unit along the axis.
+        slope: f64,
+    },
+    /// The sphere about `centre`: its outward normal at a point is the point less the centre.
+    /// The side lies on it and may run on any way (a setback's spring beside a sphere, #2343).
+    Sphere {
+        /// The centre.
+        centre: Point3,
+    },
 }
 
 impl Neighbour {
     /// The neighbour's normal curvature (1/mm) in the direction across the side, square to
-    /// it in the tangent plane, at every point of the side: zero for each kind here. A
-    /// plane has none; a cylinder's and a sweep's direction across their side is the axis
-    /// (the side lies square to it), a ruling, along which the normal does not turn.
+    /// it in the tangent plane, the same at every point of the side: zero for a plane, a
+    /// cylinder and a sweep. A plane has none; a cylinder's and a sweep's direction across
+    /// their side is the axis (the side lies square to it), a ruling, along which the normal
+    /// does not turn. `None` for a [`Neighbour::Cone`] or a [`Neighbour::Sphere`], whose side
+    /// runs any way on them: no G2 patch is made against them
+    /// ([`PatchUnsupported::CurvedNeighbour`]).
     #[must_use]
-    pub const fn cross_curvature(&self) -> f64 {
+    pub const fn cross_curvature(&self) -> Option<f64> {
         match self {
-            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => 0.0,
+            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => Some(0.0),
+            Self::Cone { .. } | Self::Sphere { .. } => None,
+        }
+    }
+
+    /// The outward normal, not of unit length, at the point `p` of a [`Neighbour::Cone`] or a
+    /// [`Neighbour::Sphere`] (each one's docs); `None` for the other kinds.
+    #[must_use]
+    pub fn surface_normal(&self, p: Point3) -> Option<Vec3> {
+        match *self {
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                slope,
+            } => {
+                let y = p - origin;
+                let h = y.dot(axis);
+                Some(y - axis * ((1.0 + slope * slope) * h + slope * radius))
+            }
+            Self::Sphere { centre } => Some(p - centre),
+            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => None,
         }
     }
 }
@@ -533,6 +583,15 @@ pub enum PatchUnsupported {
     /// the zone's share of nothing: the line from the middle to the centre runs along the
     /// neighbour's normal (a cylinder's, square to its axis).
     Lead(usize),
+    /// A G2 patch asked against a [`Neighbour::Cone`] or a [`Neighbour::Sphere`] (the side
+    /// given): the pin fills beside a curved face only G1 (#2343, `fill_hole_with`), and
+    /// these neighbours carry no cross curvature here.
+    CurvedNeighbour(usize),
+    /// A side beside a [`Neighbour::Cone`] or a [`Neighbour::Sphere`] whose halves are not each
+    /// one polynomial piece of degree at most 9, or where the neighbour's normal or the side's
+    /// tangent vanishes at a half's end: the derivative across it is built exactly tangent
+    /// over one piece (the side given).
+    CurvedSide(usize),
     /// A curve held G3 against a face: the pin holds G1 and G2 only.
     AcrossOrder,
     /// The derivatives across a held curve do not fit within `1e-4` of their size in 512
@@ -661,6 +720,8 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
             Self::Unsupported(PatchUnsupported::CentrePlane) => "patch_centre_plane",
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
+            Self::Unsupported(PatchUnsupported::CurvedNeighbour(_)) => "patch_curved_neighbour",
+            Self::Unsupported(PatchUnsupported::CurvedSide(_)) => "patch_curved_side",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
             Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
