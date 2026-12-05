@@ -127,6 +127,7 @@ mod too_small;
 mod touch;
 mod trace;
 mod turn;
+mod turned_back;
 mod unroll;
 mod vertex_chamfer;
 mod wedge;

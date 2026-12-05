@@ -106,6 +106,7 @@ use crate::keep_features::KeepError;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
+use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
@@ -4360,6 +4361,9 @@ impl Insert<'_> {
         let mut lenses: Vec<LensEnd> = Vec::new();
         // the corners whose two end faces' shared edge is not at the vertex (row BL7n-b)
         let mut past: Vec<(VertexId, EdgeId)> = Vec::new();
+        // the ends whose rail ends past its side edge's far end (the pin's #15767), with
+        // their cuts
+        let mut turned: Vec<(VertexId, TurnedBack, OnFace)> = Vec::new();
         for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
             for (r, f) in got.iter().enumerate() {
@@ -4391,7 +4395,11 @@ impl Insert<'_> {
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.grow(*face, rib)?;
-                            cuts.push((*face, id, on_face.clone(), rib.over()));
+                            let cut = (id, on_face.clone(), rib.over());
+                            match f.turned.get(k).copied().flatten() {
+                                Some(tb) => turned.push((*vertex, tb, cut)),
+                                None => cuts.push((*face, cut.0, cut.1, cut.2)),
+                            }
                             id
                         }
                         FaceEnd::Capped { vertex, rib, wall } => {
@@ -4584,7 +4592,10 @@ impl Insert<'_> {
             // vertex; the run-out rail's support meets the end face from it (row PT15g)
             let crowd = self.crowded.iter().find(|c| c.vertex == v).copied();
             for x in others.unwrap_or_default() {
-                if self.rolls.removes(x) || spokes.iter().any(|s| s.2.0.edge == x) {
+                if self.rolls.removes(x)
+                    || spokes.iter().any(|s| s.2.0.edge == x)
+                    || turned.iter().any(|t| t.0 == v && t.1.side == x)
+                {
                     continue;
                 }
                 if let Some(c) = crowd
@@ -4658,6 +4669,12 @@ impl Insert<'_> {
         for c in &crests {
             budget.charge(1)?;
             self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
+        }
+        for (v, tb, cut) in &turned {
+            budget.charge(1)?;
+            let cap = self.cap_turned_back(*v, tb, cut)?;
+            spoke_edges.push(cap);
+            spoke_faces.extend([tb.support, tb.end_face]);
         }
         // a rail piece handed across a same-surface edge closes its face's gap (row BL9o)
         for (face, piece) in core::mem::take(&mut self.handed) {
@@ -7450,6 +7467,75 @@ impl Insert<'_> {
                 }
             })
             .ok_or(bad)
+    }
+
+    /// A rail that ends past its side edge's far end at corner `v` (the pin's #15767,
+    /// [`crate::turned_back`]): the side edge `E` leaves its support's and its end face's
+    /// loops and goes, and the cap edge from the rail's end `R` to `E`'s far vertex `W`,
+    /// along `E`'s line, takes its place in both: the support's gap closes with it, the end
+    /// face's with it and the cut `cut` to `R`. The cap's id.
+    fn cap_turned_back(
+        &mut self,
+        v: VertexId,
+        tb: &TurnedBack,
+        cut: &OnFace,
+    ) -> Result<EdgeId, InsertError> {
+        let bad = InsertError::Rib { vertex: v };
+        let [a, b] = self.draft.edge(cut.0).ok_or_else(|| bad.clone())?.ends();
+        let point = |b: &Draft, id: VertexId| b.vertex(id).map(scx_brep::Vertex::point);
+        let (pa, pb, pw) = (
+            point(&*self.draft, a).ok_or_else(|| bad.clone())?,
+            point(&*self.draft, b).ok_or_else(|| bad.clone())?,
+            point(&*self.draft, tb.far).ok_or_else(|| bad.clone())?,
+        );
+        let (r, pr) = if (pa - tb.point).length() <= (pb - tb.point).length() {
+            (a, pa)
+        } else {
+            (b, pb)
+        };
+        if (pr - tb.point).length() > self.reach {
+            return Err(bad);
+        }
+        for g in [tb.support, tb.end_face] {
+            self.draft
+                .edit_face(g, |rec| {
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != tb.side);
+                    }
+                })
+                .ok_or(InsertError::Loop { face: g })?;
+        }
+        self.draft.remove_edge(tb.side);
+        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+        let line = Line::through(pr, pw)
+            .map(Curve::Line)
+            .map_err(|_| bad.clone())?;
+        let id = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: line.clone(),
+                interval: unit,
+            },
+            [r, tb.far],
+        ))?;
+        self.draft.derive(id, Origin::Edge(tb.side))?;
+        let mut on = Vec::with_capacity(2);
+        for g in [tb.support, tb.end_face] {
+            let surface = self
+                .draft
+                .face(g)
+                .ok_or(InsertError::Loop { face: g })?
+                .record()
+                .surface
+                .clone();
+            on.push(
+                pcurve_of(&line, &surface, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: g })?,
+            );
+        }
+        let [on_s, on_p]: [Curve2; 2] = on.try_into().map_err(|_| bad.clone())?;
+        self.close_gap_with(tb.support, &[(id, on_s, unit)])?;
+        self.close_gap_with(tb.end_face, &[cut.clone(), (id, on_p, unit)])?;
+        Ok(id)
     }
 
     /// The side edge `x` at corner `v` continued past `v` to the rail's end beyond it (row

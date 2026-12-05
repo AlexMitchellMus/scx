@@ -1127,6 +1127,7 @@ impl At<'_> {
                     sampled: None,
                     rails,
                     ends,
+                    turned: [None, None],
                 },
             )),
         }))
@@ -1474,6 +1475,7 @@ impl At<'_> {
                         },
                         FaceEnd::Join { vertex: v0, rib },
                     ],
+                    turned: [None, None],
                 },
             )),
         }))
