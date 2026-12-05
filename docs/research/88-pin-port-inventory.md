@@ -35526,3 +35526,17 @@ Every check in `loft_runs`, `loft_connectors` and `loft_capped` was run at `Scop
 The pin runs no face-crossing check, so this is beyond the pin: a cost row, not parity. The halved zigzag and the three-ring cones (pf8's Left) are not built in this slice.
 
 **Tests.** Seven checks moved from `Scope::Import` to `Scope::Full` (two capped helpers, five `loft_runs` tests). None removed. **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 22 as built (2026-12-05, area-ops3-4): callers checked for plate_contact, develop and sweep
+
+Ledger only. Each open row's callers were checked at the pin, to see whether kernel or ops code calls it or only an app crate does. App-level code is deferred under the 12-04 rule (core ports now).
+
+- **plate_contact (25 rows): deferred (app-level).** At this pin the file is in the app crate feature-fabrication (`src/ops/plate_contact.rs`). Only feature-fabrication's `tab_slot.rs` and `tab_slot_body.rs` call it. The notes name those callers.
+- **develop (10 rows): deferred (app-level).** Each is called only from feature-sheet-metal (`flat/corner_tail.rs`, `flat/perforation.rs`, `flat/meet.rs`) and from the doc crate (`sheet_surface*.rs`). Each note names its callers.
+- **sweep::skinned_sheet: ported** as `scx_make::loft::sheet::loft_sheet`, which takes the leaves and traces faces to their sections' curves. One departure: when leaves are given, the pin keeps closed sections' starts as given, while scx turns a closed plane section to its nearest start either way.
+- **sweep::railed::loft_rails_space: partial.** The ops front is `scx_make::loft::space::loft_rails_space`. What is left is closed sections in space and the capped solid (PF28b, scx-make).
+- **sweep::loft_to_point_tangent: partial.** The ops curve-list front is replaced by `Section` plus `scx_make::loft::dome::loft_to_point_tangent`. What is left is the multi-piece `ApexUndecided` refusal in scx-make (the PF1047 gap).
+
+Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate, extent, face_loops). Only the feature-holes app crate calls it, so it is app-level and deferred.
+
+**Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
