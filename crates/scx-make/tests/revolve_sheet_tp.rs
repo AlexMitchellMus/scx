@@ -583,3 +583,177 @@ fn a_cut_at_the_rim_of_a_steep_wall_or_a_solid_cone_is_never_an_invalid_body() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// The body of #25328 turned about z: a bore of radius 5 from z 0 to -4, a cone out to radius
+/// 6.5 at z = -20, and the outside radius 9; its profile in the half plane x = 0, y > 0 (the
+/// frame's x along y, its y along z). Its cone face is reversed: its `v` runs down z.
+fn bored_and_coned() -> Brep {
+    let body_frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    revolve(
+        &polygon(&[
+            [9.0, 0.0],
+            [5.0, 0.0],
+            [5.0, -4.0],
+            [6.5, -20.0],
+            [9.0, -20.0],
+        ]),
+        &body_frame,
+        Turn::Full,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+/// #25328 (PF112): a bored and coned body turned about z (bore r 5 from z 0 to -4, a cone out
+/// to r 6.5 at z = -20, outer r 9), cut by a ball-ended hole of radius 4 turned about the line
+/// (x, y) = (0, -2.5): a cylinder from below the body up to its ball's centre at
+/// z = -(4 + sqrt 9.75) + d, and the half ball above it. At d = 0 the ball touches the circle
+/// where the bore turns into the cone, at (0, -5, -4): the centre is 2.5 from that point in y
+/// and sqrt 9.75 in z, and 2.5^2 + 9.75 = 4^2. The ball's seam (the profile's half plane)
+/// passes through that point, and a ball lifted by d > 0 cuts across the circle a cap of
+/// height about d over a width of about 5e-5 at d = 2e-10. `Ok(Ok(v))` is one valid solid of
+/// volume `v`, `Ok(Err(e))` a stated refusal or unsupported case, `Err` anything else.
+fn ball_hole_cut(d: f64) -> Result<Result<f64, BooleanError>, String> {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    // The body's profile in the half plane x = 0, y > 0 (the frame's x along y, its y along z).
+    let body_frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let body = revolve(
+        &polygon(&[
+            [9.0, 0.0],
+            [5.0, 0.0],
+            [5.0, -4.0],
+            [6.5, -20.0],
+            [9.0, -20.0],
+        ]),
+        &body_frame,
+        Turn::Full,
+        &mut cx.cx(&doc),
+    )
+    .map_err(|e| format!("body: {e:?}"))?
+    .body;
+    // The hole's profile in the half plane x = 0, y < -2.5 (the frame's x along -y).
+    let zc = -(4.0 + 9.75_f64.sqrt()) + d;
+    let hole_frame = Frame::new(
+        Point3::new(0.0, -2.5, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    )
+    .unwrap();
+    let hole_profile = region(vec![
+        Segment::line(p(0.0, zc + 4.0), p(0.0, -20.0)),
+        Segment::line(p(0.0, -20.0), p(4.0, -20.0)),
+        Segment::line(p(4.0, -20.0), p(4.0, zc)),
+        Segment::arc(p(0.0, zc), p(4.0, zc), p(0.0, zc + 4.0), Sense::Forward),
+    ]);
+    let hole = revolve(&hole_profile, &hole_frame, Turn::Full, &mut cx.cx(&doc))
+        .map_err(|e| format!("hole: {e:?}"))?
+        .body;
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut bcx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match boolean(&body, &hole, BooleanOp::Subtract, &mut bcx) {
+        Ok(cut) => {
+            let mut ccx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match scx_check::contract(&cut.body, &mut ccx, Contacts::Radial) {
+                Ok(_) | Err(ContractError::Mass(_)) => {}
+                Err(e) => return Err(format!("{e:?}")),
+            }
+            let solids = cut.body.lumps().count();
+            if solids != 1 {
+                return Err(format!("{solids} solids"));
+            }
+            Ok(Ok(vol(&cut.body)))
+        }
+        Err(e @ (BooleanError::Refused(_) | BooleanError::Unsupported(_))) => Ok(Err(e)),
+        Err(e) => Err(format!("{e:?}")),
+    }
+}
+
+/// A ball-ended hole whose ball touches a circular edge of the body, or cuts across it by a
+/// hair (1e-10 or 2e-10, where the crossing near the ball's seam is known only to far more
+/// than its width), builds one valid solid at every lift d, with the volume the touch bounds
+/// (the pin's `a_ball_ended_hole_cutting_a_hair_across_a_circular_edge_cuts_like_the_touch`).
+/// Lifting the hole by d adds to the tool exactly a slab of its cylinder, radius 4 and height
+/// d, so the cut's volume differs from the touch's by at most 16 pi |d|, and falls as d grows;
+/// 1e-9 of the volume covers the volume integration's accuracy. Short of the pin: a ball
+/// lifted past the touch (d > 0) is `TouchSpread`, the typed case of an edge dipping less
+/// than the coincidence across a face beside its tangent point (BO-defects, 11-30), where
+/// the pin gives the merged point a definition on the ball's seam
+/// (`topology_intersector::seam_straddle`).
+#[test]
+fn a_ball_ended_hole_cutting_a_hair_across_a_circular_edge_cuts_like_the_touch() {
+    let mut failed = Vec::new();
+    let mut volumes = Vec::new();
+    for d in [-1e-9, 0.0, 1e-10, 2e-10, 1e-9] {
+        match ball_hole_cut(d) {
+            Ok(Ok(v)) if d <= 0.0 => volumes.push((d, v)),
+            Ok(Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread { .. })))
+                if d > 0.0 => {}
+            got => failed.push(format!("d {d}: {got:?}")),
+        }
+    }
+    if let Some(&(_, touch)) = volumes.iter().find(|(d, _)| *d == 0.0) {
+        let rounding = 1e-9 * touch;
+        for &(d, v) in &volumes {
+            if (v - touch).abs() > 16.0 * PI * d.abs() + rounding {
+                failed.push(format!("d {d}: volume {v} against the touch's {touch}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A ball of radius 4 about (0, -2, -9) pokes through the reversed cone face of the bored and
+/// coned body (its inside cone, radius 5.47 at the ball's centre height, where the ball
+/// reaches 6 from the axis) in one closed loop inside that face. The wall it takes in is
+/// 6.0504007412 (the integral over z of the ball's disc outside the cone's circle, by the
+/// midpoint rule to 1e-11). The face-pair prune read a reversed cone as its mirror about its
+/// frame's xy plane, proved the pair apart, and the cut, union and intersection came back as
+/// if the ball missed the body.
+#[test]
+fn a_ball_through_a_reversed_cone_face_cuts_its_wall() {
+    let doc = Document::default();
+    let mm = scx_num::units::Length::from_mm;
+    let body = bored_and_coned();
+    let ball = scx_testkit::bodies::made::sphere(
+        &Frame::new(
+            Point3::new(0.0, -2.0, -9.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(4.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (wall, tube, sphere) = (6.050_400_741_2, vol(&body), 256.0 * PI / 3.0);
+    for (op, want) in [
+        (BooleanOp::Subtract, tube - wall),
+        (BooleanOp::Union, tube + sphere - wall),
+        (BooleanOp::Intersect, wall),
+    ] {
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = vol(&boolean(&body, &ball, op, &mut cx).unwrap().body);
+        assert!(
+            (got - want).abs() <= 1e-8 * tube,
+            "{op:?}: {got} against {want}"
+        );
+    }
+}
