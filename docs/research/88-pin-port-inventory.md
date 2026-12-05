@@ -32566,6 +32566,26 @@ The existing `cylinder_cliff` round tests are unchanged (0.18G). `wall_width` ru
 
 **Sampled.** No new site. **Solidcore bugs.** None. The pin's volumes match to 1e-12.
 
+## blend-mixed port slice 1 as built (12-05): mixed.rs decided, on_face's hull direction
+
+The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This slice decides every open mixed.rs and on_face.rs row; piece.rs was ported by blend-setback 4c-3b.
+
+- **mixed.rs (13 rows decided).** The pin builds its Mixed corner only for two chamfers: the session refuses a round there (`MIXED_ROUNDS_NOT_BUILT`, #22151), and the rounds roll over (scx: PF22, `rollover`). The pin ops builds turned-over chamfers in turns first (#24186, #24756), and falls back to the corner only when a turn is refused: a catch-and-retry scx does not port. scx decides up front (`mixed::turned_over`), and PF889 showed the corner's answer leaves the concave bevel uncut. No corpus case lands on the corner (every fillets and blend_replay case is at parity).
+  - `mixed_ring`, `other_face`, `ring_of` -> `corner::mixed_ring` (whole; a chamfer pair has no ring, it goes to turns).
+  - `classify_mixed` -> `corner::mixed_rounds` and `runout::rails_cross` (whole).
+  - `leaving` -> `mixed::chain_into`; `rails` -> `mixed::rails`; `calc_mixed_vert_geom` -> `mixed::mixed_vertices` (whole, closed form).
+  - `param_of`, `curve_surface`, `rail_wall` -> replaced by `mixed_vertices`: the crossings are closed form in T's frame, no swept rail surface and no certified curve-surface intersection.
+  - `start_dir` -> `mixed::round::start_dir`; `calc_mixed_edge_geom` -> `mixed::round::rounded` (round branch, Sampled `Owed::MixedCorner`, BL65b/c; chamfer branch replaced by `turned_over`); `create_mixed_patches` -> `mixed::finish`.
+- **on_face.rs (12 rows decided).** Condition 1 of #2343 (d) is already in scx: `fill::spring_off_face` (blend-setback 4c-3a) on `Curve::proved_apart`. But `proved_apart` set a pair aside only where the axis boxes parted, and a spring running beside a curved edge (near-parallel pieces) has boxes that overlap however short the pieces: the search ran out first. On the pin's bored D prism (bore 6.9, asked 8.5) scx named 0.91770 x 8.5 = 7.8005, 6.3e-3 short of the closed-form limit 7.8068, where the pin names within 1e-3.
+  - Ported the pin's `on_face::apart` as `scx_curve::proximity::hulls_apart`: the gap between the two ranges' hull points along the line between their centroids and its parts square to each chord, less the points' rounding (`sqrt 3` of each box) and the projections' (`gamma(3) sqrt 3` of the largest coordinate, `gamma(4)` for the quotient). `proved_apart` tries it only where the axis boxes overlap. The named setback is now 0.918427 x 8.5 = 7.80663, 1.7e-4 below the limit.
+  - `apart` -> `proximity::hulls_apart` (whole). `clear_of` -> duplicate of `Curve::proved_apart`. `bezier_pieces`, `bezier_spans`, `pieces_rounding`, `homogeneous`, `spline_base` -> replaced by `proximity::hull_points` (every curve kind has a hull). `Piece::new`, `Piece::euclidean`, `Piece::halves`, `width`, `extent` -> replaced by `proved_apart`'s halving of parameter ranges. Four earlier R8 name matches (`scx_local` dome `bezier_spans`, `nurbs_invert::Piece::new`, `scx_planar` `Piece::halves`, `free_cap::Triangle::clear_of`) were other jobs and are corrected.
+- **Tests.**
+  - `scx-blend all spring_on_face::bored_d_prism_spring_curve_leaving_the_top_names_the_setback_that_keeps_it`: the pin's test of that name (closed-form limit by bisection of the parabola's least radius; named within 1e-3 below it; the named setback builds a solid). Not ported from it: the refusal at named + tol (the scale search is the setback builder's) and the grading helpers.
+  - `scx-curve pt43_truth::concentric_arcs_side_by_side_are_proved_apart_along_their_hulls`: two arcs 2e-4 apart, proved 1e-4 apart, not 3e-4; it fails without `hulls_apart`.
+  - The pin's on_face unit tests are covered by `curves_are_proved_a_gap_apart_up_to_their_distance` and the new arc test.
+- **piece.rs** (#2343 (d) condition 2) landed meanwhile as blend-setback 4c-3b (`setback::piece`, `fill::pieces_hold`); its clearance (a) also runs on `Curve::proved_apart`, so it gains `hulls_apart` too. No piece.rs rows are moved here.
+- sampled: none.
+- solidcore bugs: none.
 
 ## offset-gaps port slice 9 as built (2026-12-05): the pin's regularity test at a distance, where the fold check stops undecided (PF1103)
 
