@@ -22024,3 +22024,45 @@ At 1e-6 the 4,113 pieces are 2⁻⁸ long in the parameter, which matches the cu
 Tests: `pair_zeros_truth.rs` adds `concentric_circles_are_stretches_at_a_fine_tolerance` (tol 1e-6 within 100,000 halvings, which the first-order bound ran far past). None removed. No ledger rows change: the stretch belongs to `global_curve_solve`'s `RangeOfValues`, already mapped.
 
 sampled: none. solidcore bugs: none.
+
+## curve port slice 18 as built
+
+`Curve::pair_least` (`crates/scx-curve/src/pair/least.rs`) takes the least value over the pairs of two curves that meet a condition: the rest of the pin's `global_curve_solve` that is not an intersection. One branch and bound runs over pairs of parameter ranges, least bound first. A pair is dropped where the condition is ruled out over it or its value cannot come within the tolerance of the least found (or is above the cutoff). It is an answer where it spreads less than the tolerance on both curves, or where the condition holds over all of it and its value is known within the tolerance. The answers are those within the tolerance of the least, grouped where their ranges, each widened by its own width, meet; each group is given at its least, least first. The first ranges are cut at each curve's breaks, so an answer at a discontinuity needs no separate solve.
+
+| pin | here |
+|---|---|
+| `Signed3dDirectedMinimize` along `opt_vectors[0]`, and its coplanar fallback (`SignedDirectedMinimize`) | `PairLeast::Along`: pairs lined up along the direction, valued by the signed distance `(B − A)·d/|d|`; coplanar curves give a line of lined-up pairs, over which the least is found the same way |
+| `target_distance` (`best_answer_so_far_sq = t·|t|`) | `cutoff` |
+| `SignedPivotMinimize`'s least, with the side `opt_vectors[2]` and `proj_signed_angle`'s refusals | `PairLeast::Turn`: pairs equally far from the axis with `B` on the side, valued by the signed angle about the view from `A − P` to `B − P` in `(−π, π]` (the pin's `ccw_angle_between`) |
+| `SignedAngleMinimize` (`solve_min_signed_angle`, `min_signed_angle_into`): the projected tangencies and, at each break, the least directed angle to the other curve | `PairLeast::Bearing`: pairs at least the tolerance apart in view, valued by the signed angle about the view from a direction to `B − A`; the least over all of them, not only the candidates (`bug:signed-angle-candidates-only`, suspected; no caller passes it) |
+| `Rayfire` with two curves | not needed: its ray starts at the first tree's box corner, a point only where the first object is one (`Curve::point_solve`); no caller passes two curves |
+
+A bearing's condition is an inequality, so a wide pair can be proved to meet it. Its least is often inside the pairs (two circles' inner tangent), where every pair within about `√tol` is an answer: a pair spreading less than `tol` would mean halving all of them. For a bearing the value over a pair is also enclosed by the mean value form (its value at the middle and its slopes over the pair, from first-order derivatives, `pair/diff.rs`), met with the plain enclosure; where the angle may jump at `±π` over the pair the form is not used. The equality conditions of `Along` and `Turn` hold a pair until it spreads less than the tolerance whichever enclosure is used, so they skip the form.
+
+Cost, halvings (local measurement, the test cases, with the mean value form and without):
+
+| case | without | with |
+|---|---|---|
+| the least bearing between two unit circles 5 apart, tol 1e-7 | over 1,048,576 (budget spent) | 386 |
+| a crossing in view, bearing, tol 1e-3 | 18,883 | 18,883 |
+| crossing segments lined up (two directions) | 196, 196 | 196, 196 |
+| a circle upright over a line (two directions) | 58,869, 58,868 | 58,869, 58,868 |
+| two equally near crossings | 299 | 299 |
+| turning a radial segment onto a line (two sides) | 89, 100 | 89, 100 |
+
+The circle over a line in its plane is a line of lined-up pairs at 1e-7, so its pieces spread less than the tolerance along it; a stretch bound like slice 17's would shorten it and is not built. The crossing in view meets its least along a line of pairs too (just under −π), so its test uses a coarse tolerance.
+
+`global_curve_solve` stays partial: `ProjectedIntersect`, `PerspectiveIntersect` and `RotatedProjectedIntersect` (the `CciGlobalSolver`, row `PT410`) are left.
+
+Mapping:
+
+- `solidcore::curve::curve::p9::solve_min_signed_angle` -> `scx_curve::pair::Curve::pair_least` (ported)
+- `solidcore::curve::curve::p9::min_signed_angle_into` -> `scx_curve::pair::Curve::pair_least` (ported)
+- `solidcore::curve::curve::p9::CcGlobalSolver::local_solve_branch` -> `scx_curve::pair::Curve::pair_extreme` (ported; the signed branches through `pair_least`)
+- `solidcore::curve::curve::p9::Curve::global_curve_solve` -> `scx_curve::pair` (partial, note updated)
+
+Remapped rows (no code): `StretchSpline` (`curve/curve/p8.rs`, the WR-647 certificates' curve over a stretch as Bezier pieces with rounding bounds) was mapped to `extend_keeping_proportion`, which it is not. scx's hull machinery is that representation: `Curve::hull_breaks` cuts a stretch at the knots (a conic every quarter turn), `piece_points` and `hull::controls` give a piece's control points enclosed, for any curve kind, and `Curve::tangent_cone` is the derivative cone (any degree with positive weights, where the pin stops at rational degree 2). `of_up_to`, `of_nurb`, `spans`, `point`, `derivative_cone`, `blossom`, `piece`, `homogeneous_piece` and `cut` are now `replaced`. The certificates themselves (`curves_meet_at_most_once` with `conic_parts`, `touch_is_alone`) stay partial. `Line::join_with` was mapped to the NURBS join; it was ported with `DeleteTopologicalVertex` (`scx_brep::draft::curve_join::onto_line`, PF1025), and is now `ported` there.
+
+Tests (`pair_least_truth.rs`, new, against closed forms): `crossing_segments_are_lined_up_once`, `a_circle_upright_over_a_line_in_its_plane`, `two_equally_near_crossings_are_both_answers`, `a_cutoff_leaves_out_larger_answers`, `turning_a_radial_segment_onto_a_line` (30° to radius 2 with the side +y, 90° with the side −x), `the_least_bearing_between_two_circles_is_an_inner_tangent` (−asin(2/5)), `a_crossing_in_view_turns_the_bearing_almost_half_round` (the bug's case), `bad_conditions_are_refused`. The pin has no unit tests of these operations. None removed.
+
+sampled: none. solidcore bugs: `signed-angle-candidates-only` (new, suspected).
