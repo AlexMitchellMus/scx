@@ -27691,6 +27691,34 @@ No test removed. The pin's D pocket, knife edge, sphere and cone frustum cases c
 
 **Cost.** At an all-planar corner: one pass over the blended edges' faces and a surface match each, then the planar route bit for bit. At a curved corner: the Newton solves (at most 60 steps each, three rounds) and three length brackets.
 
+## bodyq port slice 14 as built (2026-12-05): a radial tie read past the contact band (`tangent_sections`)
+
+The pin's check reads a tie among three or more fins round a line edge (#18639, #24264). Its faces must all be planes, or cylinders along the edge. scx left every such tie undecided (`Why::Tangent`); bodyq slice 4 recorded it as owed. Now `scx_check::radial::sections` ports `tangent_sections` whole:
+
+- the sections in the plane square to the edge (`Section::Line` / `Section::Circle`), with the pin's `AXIS_LEAN` of 1e-9;
+- `choose_step`, from the closed-form `roots` and `extremes`, with the crossing check on every pair;
+- `touch_reading` for a wall thinner than the band;
+- `reads_in_order`;
+- `clearance` over the faces' other edges (`curve_clearance`, halved up to the pin's 64 pieces) and the vertices.
+
+The first step is the pin's 20 edge reaches. `radial::one` takes the pair angles at the step (`tie_angles`) in place of the middle's. A gap set that does not turn once is a `Finding::RadialOrder`. The tied pairs' order holds along the whole line, because the sections are the same at every point. The non-tied pairs are certified as before. Any failed condition keeps `Why::Tangent`.
+
+**Differences.**
+- scx reads the tie at the edge's middle, where the pin reads it at 0.456 of the interval. scx reads every other pair at its middle too.
+- A fin's leaving direction is scx's `(n x t) sense`, the direction the certificate already orders by. The pin uses the binormal, which is the same direction.
+- `Curve::enclose_over` always gives a box, so the pin's failed-box exit (#20695) has nothing to port.
+- The pin's `vertex_clearance` and `boundary_clearance` fold into `clearance`.
+
+**Ledger.** 25 rows were moved to ported:
+- the 23 `tangent_sections` rows (19 had been mapped as "replaced by `scx_bodyq::tangent::tangent_all_along`", which is the two-face tangency proof, not this);
+- `edge::radial_order_alone`;
+- `edges_read_in_radial_order`.
+
+**Tests.**
+- The pin's seven unit tests, ported in `sections.rs`. One addition of scx's own covers `touch_reading`.
+- scx-boolean `tests/radial_tie.rs`: the #18639 union of a block and a cylinder, with `d` set to 0, 5e-6, 1e-8 and -5e-6. Each gives one four-fin line edge with no radial finding and no undecided order (before this slice, all four were `Why::Tangent`).
+- None removed.
+
 **Sampled.** None. **Solidcore bugs.** None.
 
 ## ssi port slice 7 as built (2026-12-05): an isolated contact of order four is a touch
