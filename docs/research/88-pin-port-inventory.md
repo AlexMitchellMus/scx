@@ -38024,3 +38024,33 @@ sampled: none. retries: none. solidcore bugs: none.
 - Ledger only. At pin 08ddd4cd09 plate_contact, section_reach (ops and geom), bore_copies (ops and geom), frame_trim (run_on, gap_moves) and develop (hole_sheet) are app crate code (feature-fabrication, feature-drawing, feature-holes, feature-frames, doc). No solidcore crate depends on a feature crate, so these 74 rows stay not-ported and deferred as app-level (OP4), each with a re-check note.
 - Nine solidcore_ops::develop keys (set_back_past_with_history, retarget_corner_tail_with_history, flat_hole_masses, hole_masses, cut_holes, zone_middle, zones_cross, overlap_across, shared_edge_ways) are the same pin functions as the solidcore::develop::{corner_tail,perforation,meet} rows, already ported to scx_sheetmetal: now duplicate.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
+
+## ops-misc2 port slice 1 as built (12-05): PF1245 part 1, neighbours that never enclose the gap
+- pin `solidcore::blend::feature_executive::open_piece_limit` -> `scx_local::delete::prism::never_encloses`
+  (partial: the `NotEnclosed` cause for prism neighbours; `TangentNeighbours` and the open-piece test
+  on a built patch wait for the PF1239 extended-neighbour closure).
+- A one-cycle gap that no exact closure takes by its topology (`NeighbourCount`, k >= 5, or a cycle
+  with no runs) is tested before `banded` is tried. The test passes when every neighbour holds the
+  lines along one direction d: a plane square to d, a cylinder along d, or a NURBS ruled along d
+  (degree 1 with two control rows, each pair apart along d, equal weights). It also needs every
+  deleted face to be a plane whose outward normal leans the same strict way along d. When it passes,
+  the gap is `DeleteRefusal::GapDoesNotClose { why: NoClosure::NotEnclosed }` (a new variant).
+  Proof: the neighbours, run on however far, project along d onto curves of no area. The flux of d
+  through a spanning patch equals the cycle's projected area, which is the deleted planes' nonzero
+  flux, so no patch on them exists. Every test is exact on stored numbers (Expansion signs), as in
+  `on_axis`.
+- Moved (defeature_replay): single_face_inset_cube_1x1fillet_2/3/7, single_face_defillet_1 and
+  single_face_flathead_screw_top_0 go from unsupported NeighbourCount to refused-by-name
+  (the pin refuses all five, NotEnclosed/TangentNeighbours). No built case moved.
+- Left of the 18 pin refusals: filleted_box_4/5 and cyl_on_box_w_fillet_4/6/7, whose half-angle-0
+  cones import as NURBS forms that are not exact translates (PF1247 imports them as cylinders).
+  box_with_large_fillet_2/4 and loop_circle_defillet_2 have a NURBS round whose rows are not
+  exact translates (no tolerance test, ruled 12-05). inset_cube_1x1fillet_5/6 and
+  fillet1019_1/4/7 are not prisms (PF1239's open-piece causes).
+- Tests: scx-local delete::an_l_prism_top_over_six_vertical_walls_is_not_enclosed,
+  delete::a_chamfered_block_top_over_five_walls_is_not_enclosed. The pin's #3218 tests
+  (a_box_face_is_refused_as_not_enclosed, rib_shoulders_...) are already replayed in
+  t_defeature_replay.
+- retries: none (the test runs before any closure on a topology-decided branch; no Err-swallowing).
+  slow-downs: a few exact sign tests per neighbour, only on the NeighbourCount branch.
+  sampled: none. solidcore bugs: none.
