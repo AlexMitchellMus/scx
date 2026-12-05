@@ -26243,3 +26243,40 @@ No test removed.
 **Cost.** None added to the read: `landing` makes the same `closes_at` calls. A partial landing costs one deletion before the move, where before the move was refused.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## nurbs port slice 23 as built (2026-12-05): the skinned surface
+
+**Scope.** PT47's `BSplineSurface::create_skinned_surface` and `create_skinned_surface_mapped` (373 LOC), which the surface builder left. The skin engines were already ported (`skin`, `skin_strips`, `skin_along_spine`); this slice adds the pin's orchestrator over them.
+
+**Built.** `scx_surface::skinned::skinned_surface(sections, &SkinnedOptions)`. The options are `guides` (`Guides::Free { params }`, `Guides::Rails { rails, params }`, `Guides::Spine { spine, params }`), `strips` (two optional surfaces met G1 at their `v = v_min` side, the pin's `Bottom`), `degree`, `removal` (the pin's `approx_tol`), `iso` (the pin's `cross_section_surf_param`; `ParamAxis::U` by default swaps the skin) and `res`. It returns `SkinnedSurface { skinned, section_maps, owed }`. The steps follow the pin:
+- two rails are made compatible, the second mapped onto the first one's domain;
+- with three sections or fewer, a rail is raised to the constraint count less one, and a failed raise leaves it as it was;
+- without strips, the degree drops to the section count less one;
+- the spine path places the sections on the carried frame from the third unit axis of the spine's start tangent (5 subdivisions below 9 sections, else 2; end derivatives from degree 2) and owes `SpineFrame` as before;
+- otherwise `skin_strips` runs with the rails, the parameters, the removal, and the rails' knots when their count fits.
+
+`scx_nurbs::mapped_parameter` is now public (the affine map `CompatibleCurves::from_curves` uses), and the knot maps are built with it.
+
+**Departures, for review.**
+- The pin's retries, first without the knots and then without the strips, are not ported: a failure is the error (no catch-and-retry). The pin's first retry only ever undid its own Greville knots with strips and no rails. Their count never fits a skin with strips, so the knots are simply not passed there.
+- With two rails of different domains, the pin reparametrises both onto `[0, 1]` and reintersects the second rail's parameters. Here the second is mapped onto the first one's domain. Only the first rail's parameters reach the skin, so nothing needs reintersecting.
+- The pin's input checks for a spine or rails without their parameters cannot be represented with typed `Guides`.
+
+**Tests** (`scx-surface/tests/skinned.rs`, 8, all new), each against a closed form:
+- `rings_skin_the_cylinder` and `rings_skin_the_cone` check the radius everywhere and the sections as `u`-isos; `iso: V` gives the swapped surface;
+- `rails_keep_the_plane` covers the first, second and both rails, the second on `[0, 4]`;
+- `a_rail_and_a_strip_keep_the_plane` (the rail raised to cubic, its knots the skin's);
+- `flat_strips_keep_the_plane`;
+- `rings_along_a_straight_spine_skin_the_cylinder`;
+- `knot_maps_onto_the_first_domain`;
+- `needs_sections_and_a_parameter_each` (the pin's `skinned_surface_needs_sections`, adapted).
+
+No test removed.
+
+**Ledger.** Both keys are now ported, targeting `scx_surface::skinned::skinned_surface`.
+
+**Cost.** None added to existing paths. The orchestrator adds at most one rail elevation, one compatibility of two rails, and one swap around the engines.
+
+**Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
+
+**Solidcore bugs.** None.
