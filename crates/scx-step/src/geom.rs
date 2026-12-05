@@ -23,6 +23,7 @@ use scx_curve::{Circle, CurveError};
 use scx_curve::{Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::Clamp;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
@@ -497,15 +498,18 @@ pub(crate) fn surface(
     s: &geom::Surface,
     rec: &mut Recognize<'_>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
-    cornered(s, rec, &[])
+    cornered(s, rec, &[], None)
 }
 
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
-/// one of them is made a pole there ([`poles_within`]).
+/// one of them is made a pole there ([`poles_within`]). `reach` is a box certified to hold the
+/// face, where the caller has one ([`reaches`]): a swept surface unbounded along a direction
+/// is made over the piece of it the box needs ([`swept`]).
 pub(crate) fn cornered(
     s: &geom::Surface,
     rec: &mut Recognize<'_>,
     corners: &[Point3],
+    reach: Option<&Extent3d>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let mm = Length::from_mm;
     let exact = |s| Ok((s, None));
@@ -599,9 +603,9 @@ pub(crate) fn cornered(
                 None => Ok((given, closed)),
             }
         }
-        geom::Surface::Revolution { profile, axis } => swept::revolution(profile, axis, rec, None),
+        geom::Surface::Revolution { profile, axis } => swept::revolution(profile, axis, rec, reach),
         geom::Surface::Extrusion { profile, vector } => {
-            swept::extrusion(profile, vector, rec, None)
+            swept::extrusion(profile, vector, rec, reach)
         }
         geom::Surface::Offset {
             basis, distance, ..
@@ -658,7 +662,7 @@ pub(crate) fn cornered(
         geom::Surface::Replica {
             parent,
             transformation,
-        } => replica_surface(parent, transformation, rec, corners),
+        } => replica_surface(parent, transformation, rec, corners, reach),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
     }
 }
@@ -686,19 +690,32 @@ fn replica_curve(parent: &Curve, o: &scx_p21::product::Operator) -> Result<Curve
 /// A plane takes any regular map; a cylinder, cone, sphere, torus or revolution a similarity
 /// (a scale too, which the pin refuses for a plane, a cylinder or a cone because its pcurves
 /// would no longer fit; scx reads no pcurves). Any other map, or a singular one, is refused
-/// with the kernel's cause. `corners` are the face's vertices, taken back into the parent's
-/// space for its own reading; a recognized parent's deviation is scaled by the map's largest
-/// stretch.
+/// with the kernel's cause. `corners` are the face's vertices, and `reach` its box, taken back
+/// into the parent's space for its own reading (the box as the hull of its corners' images,
+/// which holds the image of the box under the affine map); a recognized parent's deviation is
+/// scaled by the map's largest stretch.
 fn replica_surface(
     parent: &geom::Surface,
     o: &scx_p21::product::Operator,
     rec: &mut Recognize<'_>,
     corners: &[Point3],
+    reach: Option<&Extent3d>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let a = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
     let back = a.inverse().ok_or(NotMade::Bad(GeomCause::Placement))?;
     let local: Vec<Point3> = corners.iter().map(|&p| back.apply(p)).collect();
-    let (s, deviation) = cornered(parent, rec, &local)?;
+    let local_reach = reach.and_then(|bx| {
+        let (lo, hi) = (bx.min(), bx.max());
+        Extent3d::hull((0..8).map(|k| {
+            let pick = |bit: u32, l: f64, h: f64| if k & (1 << bit) == 0 { l } else { h };
+            back.apply(Point3::new(
+                pick(0, lo.x, hi.x),
+                pick(1, lo.y, hi.y),
+                pick(2, lo.z, hi.z),
+            ))
+        }))
+    });
+    let (s, deviation) = cornered(parent, rec, &local, local_reach.as_ref())?;
     let (image, _) = s.transformed(&a).map_err(surface_err)?;
     let stretch = a.axis_lengths().into_iter().fold(0.0, f64::max);
     Ok((image, deviation.map(|d| Length::from_mm(d.mm() * stretch))))
@@ -710,6 +727,16 @@ fn replica_surface(
 fn spindle(part: &SpindlePart) -> Result<Surface, NotMade> {
     let n = part.to_nurbs().map_err(surface_err)?.with_periods();
     Ok(Surface::Nurbs(std::sync::Arc::new(n)))
+}
+
+/// Whether making `s` needs a box holding its face ([`cornered`]'s `reach`): a swept surface,
+/// or a replica of one. Only then does the build enclose the face's edges.
+pub(crate) fn reaches(s: &geom::Surface) -> bool {
+    match s {
+        geom::Surface::Revolution { .. } | geom::Surface::Extrusion { .. } => true,
+        geom::Surface::Replica { parent, .. } => reaches(parent),
+        _ => false,
+    }
 }
 
 /// Whether `s` is a `TOROIDAL_SURFACE` whose tube reaches its axis (`minor >= |major|`): a

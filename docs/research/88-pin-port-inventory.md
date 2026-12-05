@@ -33248,3 +33248,33 @@ The pin's `round_jets`, ported in full.
 - Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
 - Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
 - Solidcore bugs: none.
+## io4 port slice 1 as built (12-05): swept surfaces of spline and askew profiles
+
+- **Ruling (coordinator, 12-05).** Extrusions use the exact NURBS net. Revolutions use the procedural `Revolution`, the one implementation, with its axis kept for seams and closed forms.
+- **Extrusions** (pin `topology::swept::extrusion`, `extruded`). A `SURFACE_OF_LINEAR_EXTRUSION` of a B-spline or polyline profile, or of a conic whose section is no cylinder, is now the exact NURBS net of the procedural `Extrusion` (`Procedural::to_nurbs`). It has the same points at the same `(u, v)` and the normal `G' x A`, as the pin's degree-1 spline. Before, it waited as `Waits::Extrusion`.
+  - **Departure: no margin.** `v` spans the face's certified box projected on the vector, less the profile's hull. The pin instead pads the sampled face span by `MARGIN` 0.1 + 1e-3/|d|.
+- **Revolutions** (pin `revolution_of`, `revolved`, `whole`). A B-spline or polyline profile, or a conic that sweeps no quadric, is the procedural `Revolution` of the whole turn. In it, `u` is the pin's quarter-arc turn parameter over [0, 1] and `v` is the profile's own parameter. A skew line uses the box's piece of its run.
+  - The surface is built only for a caller that gives the box (the build). Other callers, such as an offset base, still wait as `Waits::Revolution`.
+  - The build then stops, typed, at `gap_procedural`. The gap to a procedural surface, on the PF1135 pcurves, is io4 slice 2.
+- **The box** (pin `bounded`). For a face on a swept surface (`geom::reaches`, which sees through replicas), `build::face` hulls these into a `reach` box:
+  - each edge's certified enclosure over its interval (`Assembly::edge_box`, `Curve::enclose_over`);
+  - each `VERTEX_LOOP` point.
+
+  The extreme of a face along a direction is on its boundary, so the box holds the face. An edge with no box gives no box, so the face waits.
+- **Trimmed profiles.** A trimmed `.F.` profile is run reversed with `Curve::reversed`, which covers every kind. This replaces the local line/circle/ellipse helper, under which a reversed spline waited. The pin's `whole` ignores the trim's sense. That is not claimed as a pin bug: no file is known to differ.
+- **Still waiting:** parabola and hyperbola profiles (`ProceduralError::Generator`); the offset of a swept base.
+- **Tests.**
+  - `swept_truth` updated: the hyperboloid, the skewed torus and the ellipse revolution are procedural; the askew circle is the exact extrusion.
+  - `swept_truth` new: `a_spline_profile_revolves_to_its_exact_surface` (both senses), `a_spline_profile_extrudes_to_its_exact_surface_over_the_box`, `a_polyline_profile_extrudes_to_its_exact_strip`, `an_ellipse_extruded_askew_is_its_exact_extrusion` (the pin's askew 9 x 4).
+  - `analytic` built bodies:
+    - `a_circle_extruded_askew_builds_its_sheared_cylinder` (volume 200 pi);
+    - `a_spline_extruded_builds_its_prism` (400/3);
+    - `a_spline_revolved_builds_its_solid_of_revolution`, which asserts `gap_procedural` until slice 2. Its closed-form volume is kept in `spline_revolved_volume`.
+  - Removed on purpose: `a_circle_extruded_askew_waits_as_an_extrusion`, which proved the old wait. Its case now builds.
+- **Cost** (instructions:u, best of 3, one core). The existing analytic suite went from 16,608.6M to 16,607.4M, and the cube from 0.758M to 0.766M. Faces on no swept surface pay one `reaches` match.
+  - New bodies: prism 15.8M; spline revolved 2.0M (to the refusal); sheared cylinder 1,883M.
+  - The sheared cylinder's cost is the general certified gap and inversion on a rational periodic net (Bernstein products, `nurbs_invert`). This slice adds no work of its own there.
+- **Mapping:**
+  - ported: extrusion, extruded -> `geom::swept::{extrude, exact}`; whole -> `generator` (with `Curve::reversed`); bounded -> `build::face` reach box and `Assembly::edge_box`;
+  - partial: revolution_of, revolved (face waits at `gap_procedural`, slice 2); parabola_spline, hyperbola_spline (still wait).
+- Sampled: none added. Solidcore bugs: none.
