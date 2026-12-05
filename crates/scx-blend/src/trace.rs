@@ -1496,7 +1496,7 @@ fn starts([ta, tb]: [f64; 2], joins: [Option<VertexId>; 2]) -> Vec<f64> {
 /// seed; the station is solved from it). `None` for any other size or section: a chamfer by
 /// distances or by an angle, a chord width, a law, and a conic or smooth section (whose
 /// apex the near-parallel tangents put far off) are not defined in a cusp.
-fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
+pub(crate) fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
     let r = match *asked {
         Size::Radius(r) if section == Section::Circle => r,
         Size::Chamfer(Chamfer::Equal(d)) if section == Section::Chord => d,

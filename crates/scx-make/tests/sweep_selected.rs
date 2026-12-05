@@ -1026,11 +1026,15 @@ fn top_circle(b: &Brep) -> EdgeId {
         .id()
 }
 
-/// Not built yet: an arc whose circle crosses the axis outside the arc (a spindle torus's
-/// outer arc), the upper half of the radius 2 circle about `(0, 0, 4)` turned about the line
-/// `y = -0.5` of its plane.
+/// Row PF1180: an arc whose circle crosses the axis outside the arc (a spindle torus's
+/// outer arc) turns to the Revolution of its exact NURBS form, its own pcurve the angle
+/// line at the form's parameter: the upper half of the radius 2 circle about `(0, 0, 4)`
+/// turned a quarter about the line `y = -0.5` of its plane. The face's area is Pappus's,
+/// the turn times the arc's moment about the axis, `(pi / 2) (8 + pi)` (the arc's point at
+/// `t` is `0.5 + 2 sin t` from the axis, over a length `2 dt`); the volume is unchanged.
+/// Before, `TurnedEdge`.
 #[test]
-fn an_arc_whose_circle_crosses_the_axis_outside_it_is_named() {
+fn an_arc_whose_circle_crosses_the_axis_outside_it_turns_to_a_spindle_face() {
     let b = disc_cap_prism(0.0);
     let e = [top_circle(&b)];
     let turn = Motion::Turn {
@@ -1038,10 +1042,10 @@ fn an_arc_whose_circle_crosses_the_axis_outside_it_is_named() {
         axis: Vec3::X,
         angle: FRAC_PI_2,
     };
-    assert!(matches!(
-        unsupported(run(&b, &edges(&e), &turn)),
-        SweepSolidUnsupported::TurnedEdge { .. }
-    ));
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    close(face_areas(&out), face_areas(&b) + FRAC_PI_2 * (8.0 + PI));
+    close(volume(&out), volume(&b));
 }
 
 /// An arc whose circle crosses the axis inside the arc is refused, the pin's `RotOnCurve`:
