@@ -136,7 +136,7 @@ pub struct Crossings {
 }
 
 /// One of the two curves of a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Which {
     /// The first.
     A,

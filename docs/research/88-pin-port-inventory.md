@@ -31402,6 +31402,48 @@ The two pin answers that lose material are `bug:kept-hole-in-rim-band-loses-void
 **Tests** (`scx-blend/tests/keep_features.rs`, new, each a sound solid, the same twice, its volume against the closed form to 1e-9 and its face count): `a_hole_in_a_rim_round_s_band_is_kept`, `bosses_in_a_rim_round_s_band_are_kept` (cylinder, cone, box), `a_boss_in_a_concave_round_s_band_stands_through_it`, and `a_hole_in_a_concave_round_s_band_is_refused`. The pin has no tests for these kinds; none removed.
 
 sampled: none.
+## ops port slice 13 as built (2026-12-05): the region Boolean names the sources of every answer segment (the pin's `planar_regions_boolean_with_history`)
+
+**Slice 12 owed figures.**
+- Op-only cost of the overlapping prism (squares [0,10]^2 and [5,15]x[0,10], height 2, volume 300), instructions:u, best of 3, one pinned core, the op run minus the inputs-only run. Pin `extrude_planar_regions`: 106.1M for the first call, about 93.8M per call after it. scx `scx_make::prism`: 0.94M for the first call, about 0.93M per call after it. The two were measured on different hosts, but a ratio of about 100 is far beyond host noise.
+- case-cost over slice 12's merge (c18e355d5 vs 38a22d049): 980 cases, total 4077.2 vs 4077.3 Ginstr, no case over threshold.
+
+**What.** `scx_planar::boolean_with_sources` is a third entry onto the one `arrange_boolean` body, beside `boolean` and `boolean_chorded` (coordinator ruling 12-05: an option, not a second body). It gives the same regions as `boolean_chorded`, and also fills `RegionPiece::sources`. For each segment of the outer loop and of each hole, `Sources` lists the operand segments the answer segment lies on, as `SegmentSource { operand, region, in_loop, segment, whole }`, least first.
+
+**How the sources are carried.**
+- Each atom carries the number of its operand segment. The chord atoms of an ellipse arc or a cubic carry the number of the curve they were cut from.
+- The number travels into each `Sub`, and from there into the coincident `Group`. A group holds the segments of both operands, united.
+- From the group it goes into `Kept`. The ring then counts, for each run of kept pieces joined into one segment, how many of the run's pieces lie on each operand segment.
+- The exact-curve restore (`exact_loop_on`, now returning `Restored` with `Made` spans) says which traced segments each restored segment was made from. A cubic halved into parts is marked `part`.
+- The count is per loop. It is turned where `Region::new` turned a loop.
+
+**`whole` is exact, not sampled.** An answer segment is all of operand segment `s` when three things hold: every piece in its run lies on `s`, every piece `s` was cut into is in the run, and the segment is not one part of a halved cubic. The arrangement counts the pieces of each segment.
+
+**Slots.** `segment` is the slot of the segment as it was given to `Region::new`. For a loop given the wrong way round (`outer_reversed`, `holes_reversed`), it is the slot before the loop was turned, as the pin names them.
+
+**Differences from the pin.**
+- The pin reports `None` (unknown) where a sheet edge has several sources and is not whole, or where its read-work cap is passed. scx always knows: a segment has every source, each marked whole or part. The read-work cap has no counterpart, because scx reads no sheet back.
+- Two co-circular halves with nothing else meeting them are read back as one circle that names both halves, neither whole. The pin emits the two semicircles again, one source each. Both are true.
+- With an empty operand, the pin returns the other operand's regions unchanged. scx runs them through the arrangement (the same regions, normalised), every segment whole.
+
+**Callers.** No scx caller needs the sources yet. The app's doc crate is the pin's user (14 calls).
+
+**Cost.** Region Boolean, instructions:u per call (20 calls, best of 3, one pinned core), main 2af5017c against this branch:
+
+| case | main | branch, `boolean_chorded` | branch, `boolean_with_sources` |
+|---|---|---|---|
+| two overlapping squares, union | 0.408M | 0.409M (+0.35%) | 0.420M (+3.0%) |
+| 25 x 25 plate less 64 discs | 225.3M | 225.3M (0.0%) | 226.2M (+0.4%) |
+
+The plain route only pays for a wider `Atom` and `Sub`. The counting and the source table are built only when sources are asked for.
+
+**Tests.** There is a new file, `crates/scx-planar/tests/region_sources.rs`, with 12 tests. Every test also checks that the regions match `boolean_chorded` segment for segment, and that each loop has one source list per segment.
+- Ported from the pin: `planar_boolean_history_names_the_original_clipped_boundary`, `coincident_planar_boundaries_keep_both_operands_sources`, `planar_boundary_history_follows_reversal_holes_and_canonical_order`, `empty_planar_operand_history_keeps_exact_input_slots_and_geometry`, `clipped_merged_planar_boundaries_never_keep_removed_contributors`, `circular_readback_pieces_never_claim_the_other_authored_half` (with scx's one-circle answer).
+- New: overlapping squares, where the joined runs name both edges; an empty operand; a circle that is whole as a hole and a part where it crosses; equal squares intersected; an operand's hole named by its loop; an ellipse arc that is whole or a part through the chords.
+
+**Ledger.** `prism::planar_regions_boolean` -> `boolean_chorded`, `_with_history` -> `boolean_with_sources`, `_impl` -> `arrange_boolean`: all whole.
+
+Sampled: none new. Chorded operands keep `CHORDED` (`Owed::ChordArrangement`, existing), and their sources are counted on the chords. Solidcore bugs: none.
 
 ## blend-corners4 port slice 1 as built (12-05): three chamfers mitred beside a curved support
 
