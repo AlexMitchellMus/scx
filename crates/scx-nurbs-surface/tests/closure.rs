@@ -25,7 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::{
     BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closes, closure, ends_within, join, knot_joins,
-    periodic,
+    periodic, third_join,
 };
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
@@ -658,4 +658,41 @@ fn a_net_is_cut_where_its_partials_jump() {
         cuts(&surface(k, line, &rows, Some(&weights))),
         [vec![1.0], vec![]]
     );
+}
+
+// The third derivative of a join (the pin's G3 and C3 grades): the unit circle's third
+// derivative at (1, 0, 0) is (0, -1, 0), and the Taylor test reads a join's third derivatives
+// against the second order's reparametrisation.
+#[test]
+fn third_order_of_curve_ends() {
+    let a = end([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
+    let t = Vec3::new(0.0, -1.0, 0.0);
+    let g = join(&a, &a, JOIN_ANGLE_DEG).unwrap();
+    // the same end twice: C3
+    let j = third_join(&a, &a, (t, t), g);
+    assert!(j.geometric && j.parametric);
+    // a third derivative along the tangent: the same Taylor series reparametrised, G3 not C3
+    let j = third_join(&a, &a, (t, t + Vec3::new(0.0, 0.5, 0.0)), g);
+    assert!(j.geometric && !j.parametric);
+    // a third derivative across it: not G3
+    let j = third_join(&a, &a, (t, t + Vec3::new(1e-3, 0.0, 0.0)), g);
+    assert!(!j.geometric && !j.parametric);
+    // the same circle at twice the speed: d1, d2, d3 of c(2s) are (0, 2, 0), (-4, 0, 0),
+    // (0, -8, 0): G3 (a reparametrisation of one curve), not C3
+    let b = end([1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [-4.0, 0.0, 0.0]);
+    let g = join(&a, &b, JOIN_ANGLE_DEG).unwrap();
+    let j = third_join(&a, &b, (t, Vec3::new(0.0, -8.0, 0.0)), g);
+    assert!(j.geometric && !j.parametric);
+    // only a geometric G2 join is graded further
+    let c = end([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-2.0, 0.0, 0.0]);
+    let g = join(&a, &c, JOIN_ANGLE_DEG).unwrap();
+    assert_eq!(g.geometric, Order::One);
+    assert!(!third_join(&a, &c, (t, t), g).geometric);
+    // second derivatives (+-1e200, 1, 0) along equal unit tangents are G2 (curvature 1) but not
+    // G3 by the Taylor test, whose gap is about 6e200; the overflowing gap must not pass
+    let ahead = end([1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1e200, 1.0, 0.0]);
+    let behind = end([1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [-1e200, 1.0, 0.0]);
+    let g = join(&ahead, &behind, 1.0).unwrap();
+    assert_eq!(g.geometric, Order::Two);
+    assert!(!third_join(&ahead, &behind, (Vec3::ZERO, Vec3::ZERO), g).geometric);
 }

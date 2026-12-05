@@ -5,15 +5,23 @@
 //!   span finding ([`Approach`]), knot insertion and removal at the knot level;
 //! - [`Basis`], [`BasisDerivs`], [`BasisJet`]: the non-vanishing B-spline basis functions at a parameter and
 //!   their derivatives;
-//! - [`bezier`]: binomials, Bernstein polynomials, Bezier degree elevation and subdivision;
+//! - [`bezier`]: binomials, Bernstein polynomials, Bezier degree elevation, reduction and
+//!   subdivision;
 //! - [`NurbsCurve`]: a validated curve in `D` dimensions, polynomial or rational, with
 //!   evaluation, derivatives, knot insertion, splitting, reversal, degree elevation and
 //!   continuation past its domain by its end pieces ([`NurbsCurve::extended`]);
 //! - curve edits that return new curves: a trim to a range ([`NurbsCurve::trimmed`]),
 //!   clamping, splits at C0 knots and corners, a join of two curves end to end within a
 //!   gap ([`NurbsCurve::joined`]), knot removal within a certified bound
-//!   ([`NurbsCurve::remove_knot`], [`KnotRemoval`]) and a linear extension past an end
-//!   ([`NurbsCurve::extended_linearly`]);
+//!   ([`NurbsCurve::remove_knot`], [`NurbsCurve::remove_knots`], [`KnotRemoval`]), degree
+//!   reduction within a certified bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]),
+//!   degenerate runs found and removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]), shape tests
+//!   ([`NurbsCurve::is_line`], [`NurbsCurve::planarity`], [`NurbsCurve::shape`],
+//!   [`NurbsCurve::linear_runs`]), a linear extension past an end
+//!   ([`NurbsCurve::extended_linearly`]) and extensions to a parameter or by a length,
+//!   tangent, mirrored or polynomial ([`extend_by`]);
+//! - products of a scalar function ([`NurbsCurve<1>`]) and a curve, and derivative curves
+//!   ([`NurbsCurve::times`], [`NurbsCurve::reweighted`], [`NurbsCurve::derivative_curve`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
@@ -42,6 +50,7 @@ pub mod bezier;
 pub mod circle_deviation;
 mod coarse;
 mod compatible;
+pub mod conic;
 mod curve;
 mod curves;
 pub mod deviation;
@@ -49,25 +58,33 @@ mod embed;
 mod error;
 mod eval_over;
 mod extend;
+pub mod extend_by;
 pub mod fit;
 mod knots;
 pub mod length;
 mod point;
+mod product;
 pub mod proportion;
+mod reduce;
 mod removal;
 mod reverse;
 mod run_tree;
+mod runs;
+mod shape;
 pub mod span_tree;
 pub mod step;
 mod trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
 pub use coarse::Coarse;
+pub use conic::{CircularArc, ConicDegree, ConicError, EllipseAngle, EllipticalArc};
 pub use curve::NurbsCurve;
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
 pub use knots::{Approach, KnotVector};
+pub use reduce::DegreeReduction;
 pub use removal::KnotRemoval;
+pub use shape::{CurveShape, LinearRun, Planarity};
 
 /// The highest degree supported, of a basis, a curve or a Bezier piece.
 ///

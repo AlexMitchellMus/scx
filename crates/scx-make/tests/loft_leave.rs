@@ -323,7 +323,9 @@ fn leaves_out_of_range_are_refused_by_end() {
 
 /// An angle that turns a wall into its section's plane is refused by end: the waist of three
 /// circles (radii 20, 10, 20) turned 15 degrees in at the first, and three squares shifted
-/// sideways turned at the last. The same sections with no angle build.
+/// sideways turned at both ends. The same sections with no angle build. (Shifted 7 and 8,
+/// the squares' chord-length skin comes back through the first, and the loft is refused,
+/// `LoftRefusal::BackThroughEnd`.)
 #[test]
 fn an_angle_into_the_sections_plane_is_refused() {
     let waist = [circle(0.0, 20.0), circle(5.0, 10.0), circle(40.0, 20.0)];
@@ -334,9 +336,10 @@ fn an_angle_into_the_sections_plane_is_refused() {
     leaving(&waist, [leave(0.0, 1.2), Leave::default()]).unwrap();
     let shifted = [
         rect(0.0, 5.0, 5.0, 0.0),
-        rect(2.0, 4.0, 4.0, 7.0),
-        rect(10.0, 5.0, 5.0, 8.0),
+        rect(2.0, 4.0, 4.0, 6.0),
+        rect(10.0, 5.0, 5.0, 9.0),
     ];
+    leaving(&shifted, [Leave::default(); 2]).unwrap();
     assert!(matches!(
         refusal(leaving(&shifted, [leave(10.0, 1.0), leave(-25.0, 1.6)])),
         LoftRefusal::LeaveTurnedFlat { .. }

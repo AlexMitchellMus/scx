@@ -528,3 +528,46 @@ fn a_far_pair_is_found_past_the_first_window() {
         k => panic!("{k:?}"),
     }
 }
+
+/// PF1059 (#24053): a horn, two circles touching at its tip (radius 10 about the origin, radius 5
+/// about (5, 0), the tip at (10, 0)). Drafted outward the first circle grows and the second
+/// shrinks, so the continued carriers part at once: `Extend` and `Tangent` have an `Apart` event
+/// at height 0 at the tip; `Round` has none there (its half turn about the tip joins the
+/// pieces), and inward the carriers keep meeting until the radii have moved 5.
+#[test]
+fn a_horn_tip_drafted_outward_parts_at_once() {
+    let horn = region(
+        vec![
+            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(0.0, 10.0), Sense::Forward),
+            Segment::line(p(0.0, 10.0), p(5.0, 5.0)),
+            Segment::arc(p(5.0, 0.0), p(5.0, 5.0), p(10.0, 0.0), Sense::Reversed),
+        ],
+        vec![],
+    );
+    let [arc_in, arc_out] = [2, 0].map(|segment| SegmentRef {
+        in_loop: LoopId::Outer,
+        segment,
+    });
+    for corner in [Corner::Extend, Corner::Tangent] {
+        let e = offset(&horn, draft(-1.0), corner)
+            .first_event()
+            .copied()
+            .unwrap_or_else(|| panic!("{corner:?}: no event"));
+        assert_eq!(e.height, 0.0, "{corner:?}");
+        let EventKind::Apart { at, between } = e.kind else {
+            panic!("{corner:?}: {:?}", e.kind)
+        };
+        assert!(near(at, p(10.0, 0.0), 1e-12), "{at:?}");
+        assert_eq!(between, [arc_in, arc_out]);
+    }
+    let round = offset(&horn, draft(-1.0), Corner::Round);
+    assert!(
+        round.first_event().is_none_or(|e| e.height > 0.0),
+        "{:?}",
+        round.first_event()
+    );
+    // Inward the carriers meet until `R1 - R2 = 5 - 2 d` has fallen to the circles' tangency
+    // again at d = 5 (then they part): no event at height 0.
+    let inward = offset(&horn, draft(3.0), Corner::Extend);
+    assert!(inward.first_event().is_none_or(|e| e.height > 0.0));
+}

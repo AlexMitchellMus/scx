@@ -44,12 +44,17 @@
 //! - [`NurbsSurface::remove_knot`], [`NurbsSurface::remove_knots`], [`NurbsSurface::joined`]:
 //!   knots removed within a certified bound ([`SurfaceRemoval`]), two surfaces joined along a
 //!   side, and [`NurbsSurface::distance_along`], a certified bound on how far apart two
-//!   surfaces with paired lines are;
+//!   surfaces with paired lines are, and [`NurbsSurface::distance`] for any two;
 //! - [`NurbsSurface::extended_side`]: a side extended by a G1, G2 or ruled continuation.
+//! - [`NurbsSurface::length_across_side`]: how far a surface runs past one side of a box,
+//!   as a certified enclosure ([`across`], PT47).
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
+pub mod across;
+#[cfg(test)]
+mod across_tests;
 mod bernstein;
 pub mod closure;
 mod collapse;
@@ -57,6 +62,7 @@ mod compatible;
 #[cfg(test)]
 mod construct_tests;
 pub mod coons;
+mod deviation;
 mod edit;
 mod enclose;
 mod error;
@@ -79,6 +85,7 @@ mod net;
 pub mod net_edit;
 pub mod parameter_line;
 pub mod patch_tree;
+pub mod planar_chart;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;
@@ -92,8 +99,9 @@ pub mod sweeps;
 mod sweeps_tests;
 mod toward;
 
+pub use across::{Across, AcrossError};
 pub use bernstein::BernsteinForm;
-pub use collapse::{Collapse, PoleNormal};
+pub use collapse::{Collapse, ON_RANGE_SLACK, OntoKnots, PoleNormal, RATIONAL_BOUND_LEVELS};
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
 pub use error::{
