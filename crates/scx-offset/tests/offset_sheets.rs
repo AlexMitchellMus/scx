@@ -454,7 +454,11 @@ fn fits_its_edges(s: &Surface, route: Route, moves: [(f64, f64); 2]) {
 /// radius 4 or 6.
 #[test]
 fn a_defined_offset_fits_its_edges() {
-    fits_its_edges(&nurbs_quarter(true), Route::Defined, [(1.0, 4.0), (-1.0, 6.0)]);
+    fits_its_edges(
+        &nurbs_quarter(true),
+        Route::Defined,
+        [(1.0, 4.0), (-1.0, 6.0)],
+    );
 }
 
 /// A NURBS net read as a revolution takes the revolution of its offset meridian, on the
@@ -463,7 +467,11 @@ fn a_defined_offset_fits_its_edges() {
 /// the certified fit. The same piece, moved out by 1 and in by 1, is radius 6 or 4.
 #[test]
 fn a_revolved_offset_fits_its_edges() {
-    fits_its_edges(&nurbs_quarter(false), Route::Revolved, [(1.0, 6.0), (-1.0, 4.0)]);
+    fits_its_edges(
+        &nurbs_quarter(false),
+        Route::Revolved,
+        [(1.0, 6.0), (-1.0, 4.0)],
+    );
 }
 
 // ------------------------------------------------------- certified_offset_net
