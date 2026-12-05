@@ -1907,11 +1907,9 @@ fn run<R: Reach>(
         let mut own = true;
         // a rolled side's face beyond is often an earlier round, whose points are exactly its
         // net at the same `uv`: the station's proof and the leaves read the net
-        if rolled.get(k).copied().unwrap_or(false)
-            && let Some((net, _)) = crate::geom::exact_net(s)
-        {
+        if let Some((net, _)) = crate::geom::exact_net(s) {
             surface = net;
-            on_round = true;
+            on_round |= rolled.get(k).copied().unwrap_or(false);
             own = false;
         }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
