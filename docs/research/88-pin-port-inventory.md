@@ -30076,3 +30076,30 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+
+## fillet-corner port slice 2 as built (12-05): a corner round whose rail runs past its side edge's far vertex (#15767)
+
+**Scope.** The nx1_end.rs rows `rail_passes_side_edge_end`, `edge_clear_of_segment`, `leaves_off_e`, `Cylinder::holds_segment`, `cylinder_of` and `tangent_leaving` (and the cap's use of `turned_back_vertex`). At a corner `v` whose round ends on its end face `P`, the rail on support `S` may cross the line of `S`'s side edge `E` past `E`'s far vertex `W`, at `R`. The pin then ends the rail at `R`, removes `E`, and caps `S` and `P` with the line `R -> W`. scx built that corner as an ordinary end and returned a valid solid of the wrong volume: in `arm_foot_corner` (a corner round under a foot round, ending past the top), the error grows from 3e-9 at r 10.8 to 1.4 at r 20 and 6.1 at r 24.
+
+**Built.** `scx_blend::turned_back` (new):
+- `turned_back` reads the pin's conditions in its order: the round is one size between two planes along a line spine and `E` is a line; `R` (the rail's crossing with `E`'s line) lies past `W` by more than the tolerance (the larger of the body's zone and the round's); every open edge at `W` between `P` and a face other than `S` leaves `E` by more than 45 degrees (`leaves_off_e`, at least one such edge); `P` is a plane, or a cylinder that holds `W..R`; `R` is inside `S`; no edge of `S` comes near the segment.
+- `plan::ready` reads it for an `End(OnEndFace)` corner that is not capped and has no seam. The rail's run ends at `R`, the rib is marched on `P` extended, and the end is `EndAt::Cut(v, P)`. The face carries it (`BlendFace::turned`).
+- `Insert::cap_turned_back` (insert.rs, its own function): `E` leaves `S`'s and `P`'s loops and goes; the cap line `R -> W` (origin `E`) closes `S`'s gap, and the cut and the cap close `P`'s.
+- **Clearance proved for every curve.** Lines are read as the pin reads them. Every other edge of `S` is proved clear of the segment by interval enclosures, halved adaptively (at most 4096 pieces, 52 halvings). An edge at `W` is proved to stay on one side by a second-order Taylor form from each piece's end. An edge not proved clear refuses the end, as the pin's.
+
+**Census (local side-channel counter, removed before commit).** Over the fillets, blend_replay and booleans corpora (980 cases) and scx-blend's tests, the new end fires only in `arm_foot_corner`. A rail running past a side edge whose far vertex has an edge leaving more than 45 degrees off it, without the other conditions, was seen in `stepped_chamfers` (cylinder supports), `ledge`, `bend_ends` and 31 corpus run-past cases (cove and ladder supports). Each of those is checked against the pin and against truth or a closed form and is correct. No corpus row moves.
+
+**Results.** Truth is the block's volume less `5 r^2 (1 - pi/4)` for the corner round. After the change the error is within 1e-6 at every size from r 10.8 to 24.9 (1.1e-12 at 24.5) and at `R` 5e-6 past `W` (-5.6e-12).
+
+**Differences from the pin.**
+- A rail 1e-3 past `W` is refused by the plan (an end overflow onto the foot round), where the pin builds it. The test is ignored and the gap reported.
+- With a slot in the side, scx names fits 12.49 (the closed form is 12.5, less the margin), where the pin names 10.68.
+- With a hole in the side, both refuse.
+
+**Tests.**
+- `arm_foot_corner` (new; committed failing first): the round past the top at r 10.8 to 24.9, the controls short of `W`, `R` within the tolerance of `W`, the hole refused, and the slot refused at r 15 while r 12 builds with the cap.
+- `turned_back` unit tests: the 45 degree split of `leaves_off_e`, and a cylinder holding a segment only within the tolerance.
+
+**Cost.** Case-cost over the fillets, booleans and blend_replay corpora (980 cases): no case over threshold, total ratio 1.000 (4655.6 vs 4655.3 Ginstr). The check runs only at `End(OnEndFace)` corners: a few dot products and, on a hit, one segment test per edge of the support. `arm_foot_corner` is not a corpus case, and on main it built a wrong solid.
+
+Sampled: none. Solidcore bugs: none.
