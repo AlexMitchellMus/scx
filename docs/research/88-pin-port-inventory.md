@@ -36956,3 +36956,16 @@ The kept `meet` site takes `Owed::ScxRetry` (144), recorded on the result when i
 builds (one `over_end_fit` per End per side, more chains judged than before); asked only on that refusal path. Measured
 in the slice report (case-cost). sampled: none. solidcore bugs: none.
 
+**band_kept_beyond: replaced (by design, with band_cut_of).** The pin's function walks the tangent chain of blended convex
+edges on from an open end of a band and says whether one keeps material behind a section, which sets `band_cut_of`'s
+`beyond` flags. `band_cut_of` is already replaced by `room::room` (blend-session4 slice 1, NG10: room judges the built
+faces). The flag only feeds it, so it goes with it: a band that runs on into a neighbour round of the same pass is judged
+on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pin refuses it too.
+
+**Coordinator fixes (12-05) in crease_net.**
+- `CreaseError::Region` carries `RegionError` (now public, with its kind): a typed refusal where the faces' geometry
+  gives the region no exact curve or loop, or the draft's structure or geometry does not finish; `Defect` only for the
+  writer's own indices and a missing curve, `Exhausted` for a full table. Was a bare `Defect`.
+- Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
+- `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
+

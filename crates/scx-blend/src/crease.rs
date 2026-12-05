@@ -185,6 +185,7 @@ use scx_surface::{ProceduralError, Surface, pcurve_of};
 use crate::chain::{decide_sides, read};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
+use crate::region_writer::RegionError;
 use crate::trace::in_cusp;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
@@ -207,8 +208,9 @@ pub enum CreaseError {
     Net(NetError),
     /// A curved law's net is no procedural surface.
     Surface(ProceduralError),
-    /// A curved law's region's faces do not close a solid: a defect.
-    Region,
+    /// A curved law's region is not written ([`crate::crease_net`]): a refusal where its
+    /// faces' geometry gives it no exact form or does not close a solid.
+    Region(RegionError),
     /// Stopped.
     Stopped,
 }
@@ -220,7 +222,8 @@ impl CreaseError {
         match self {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::NoRound | Self::Region => ErrorKind::Defect,
+            Self::NoRound => ErrorKind::Defect,
+            Self::Region(e) => e.kind(),
             Self::Flatten(e) => e.kind(),
             Self::Net(e) => e.kind(),
             Self::Surface(e) => e.kind(),
@@ -238,7 +241,7 @@ impl core::fmt::Display for CreaseError {
             Self::Flatten(e) => write!(f, "the faces read as planes are not put on them: {e}"),
             Self::Net(e) => write!(f, "a curved law's net is not made: {e}"),
             Self::Surface(e) => write!(f, "a curved law's net is no surface: {e}"),
-            Self::Region => write!(f, "a curved law's region does not close"),
+            Self::Region(e) => write!(f, "a curved law's region is not written: {e}"),
             Self::Stopped => write!(f, "stopped"),
         }
     }
