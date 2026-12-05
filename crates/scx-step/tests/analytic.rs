@@ -1925,20 +1925,35 @@ fn a_spline_extruded_builds_its_prism() {
 /// The pin's `swept_and_offset_surfaces_are_the_files_own` B-spline revolution, as a solid:
 /// the quadratic B-spline from (4, 0, 0) over (6, 0, 2) to (5, 0, 5) revolved about z, its seam
 /// the profile itself, closed by two discs. The side is the procedural revolution of the whole
-/// spline (ruled 12-05), so the volume is `pi int x(t)^2 z'(t) dt` of the profile. Until the
-/// gap to a procedural surface is built (io4's next slice) it stops there, typed.
+/// spline (ruled 12-05), so the volume is `pi int x(t)^2 z'(t) dt` of the profile. Its edges'
+/// gaps to the side read the revolution's certified net (io4 slice 2); its seam, the profile
+/// at `u = 0`, has no closed-form pcurve on the procedural revolution yet (the iso line of a
+/// NURBS generator), so it waits there, typed.
 #[test]
 fn a_spline_revolved_builds_its_solid_of_revolution() {
-    let ex = spline_revolved();
-    let Err(e) = try_built(&ex) else {
-        panic!("waits at the gap to its procedural side");
+    let Err(e) = try_built(&revolved(false)) else {
+        panic!("waits for its seam's pcurve");
     };
-    assert_eq!(e.name(), "gap_procedural", "{e}");
+    assert_eq!(e.name(), "step_waits_pcurve_fit", "{e}");
+    let _ = spline_revolved_volume();
 }
 
-/// The solid of [`a_spline_revolved_builds_its_solid_of_revolution`] and its closed-form
-/// volume, for the build of the gap to a procedural surface.
-#[allow(dead_code)]
+/// A skew line revolved, with the rims and seam of
+/// [`a_spline_revolved_builds_its_solid_of_revolution`]: the line from (4, 0, 0) to (4, 3, 5)
+/// about z sweeps the hyperboloid `r^2 = 16 + (3 z / 5)^2`, the procedural revolution of the
+/// box's piece of the line. Its edges' gaps read the revolution's certified net and its seam
+/// is the turned generator (PF1135); the shell's volume sign then refuses the procedural face
+/// (`scx_mass::volume_sign` does not read a net whose slope is not certified), typed, until
+/// that is ruled. Built, the volume is `pi int_0^5 16 + 9 z^2 / 25 dz = 95 pi`.
+#[test]
+fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
+    let Err(e) = try_built(&revolved(true)) else {
+        panic!("waits at the shell's volume sign");
+    };
+    assert_eq!(e.name(), "procedural_gap", "{e}");
+}
+
+/// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].
 fn spline_revolved_volume() -> f64 {
     // x(t) = 4 (1-t)^2 + 12 t (1-t) + 5 t^2 = 4 + 4t - 3t^2, z(t) = 4t + t^2: the integrand is
     // a polynomial of degree 5, integrated exactly by three-point Gauss-Legendre.
@@ -1950,15 +1965,29 @@ fn spline_revolved_volume() -> f64 {
     PI * (5.0 * f(0.5 - r) + 8.0 * f(0.5) + 5.0 * f(0.5 + r)) / 18.0
 }
 
-fn spline_revolved() -> Exchange {
+/// A solid of revolution about z between the discs at heights 0 (radius 4) and 5 (radius 5),
+/// its side the profile from (4, 0, 0) revolved, the profile its seam: the quadratic B-spline
+/// over (6, 0, 2) to (5, 0, 5), or with `line` the line to (4, 3, 5).
+fn revolved(line: bool) -> Exchange {
     let mut w = W::default();
-    let (pb, pt) = ([4.0, 0.0, 0.0], [5.0, 0.0, 5.0]);
+    let pb = [4.0, 0.0, 0.0];
+    let pt = if line {
+        [4.0, 3.0, 5.0]
+    } else {
+        [5.0, 0.0, 5.0]
+    };
     let (vb, vt) = (w.vertex(pb), w.vertex(pt));
-    let ps = [pb, [6.0, 0.0, 2.0], pt].map(|p| w.pt(p));
-    let k = w.add(format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
-        ps[0], ps[1], ps[2]
-    ));
+    let k = if line {
+        let (o, d) = (w.pt(pb), w.dir([0.0, 0.6, 1.0]));
+        let vec = w.add(format!("VECTOR('',#{d},{})", 34.0_f64.sqrt()));
+        w.add(format!("LINE('',#{o},#{vec})"))
+    } else {
+        let ps = [pb, [6.0, 0.0, 2.0], pt].map(|p| w.pt(p));
+        w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            ps[0], ps[1], ps[2]
+        ))
+    };
     let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 4.0);
     let kt = w.circle([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
     let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
