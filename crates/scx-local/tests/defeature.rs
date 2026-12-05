@@ -12,7 +12,8 @@ use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
-    DeleteRefusal, Feature, LocalError, LocalRefusal, NoClosure, Rebuild, defeature, separate,
+    DeleteRefusal, Feature, FeatureBody, LocalError, LocalRefusal, NoClosure, Rebuild, defeature,
+    separate,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -413,6 +414,41 @@ fn a_hole_separated_is_its_bore_filled() {
     close(vol(&s.filled), PI * 40.0);
     assert_eq!(class(&s.filled), Class::Solid);
     assert_eq!(s.stood.faces().len(), 0);
+}
+
+/// PF1184: a feature left open (the pin's `None` on both sides) comes off as the body less its
+/// faces, a sheet open round the hole's two rims; its own body encloses nothing.
+#[test]
+fn a_hole_left_open_leaves_a_sheet_and_an_empty_feature_body() {
+    let (b, h0, _) = two_holes();
+    let open = Feature {
+        rebuild: Rebuild::None,
+        ..Feature::capped(vec![h0])
+    };
+    let done = run(&b, std::slice::from_ref(&open)).unwrap();
+    assert_eq!(done.body.faces().len(), b.faces().len() - 1);
+    assert!(done.body.face(h0).is_none());
+    assert_eq!(class(&done.body), Class::Sheet);
+    assert!(done.report.skipped.is_empty());
+    let s = with_cx(|cx| separate(&b, &open, cx)).unwrap();
+    assert_eq!(s.base.body.faces().len(), b.faces().len() - 1);
+    assert_eq!(class(&s.base.body), Class::Sheet);
+    assert_eq!((s.filled.faces().len(), s.stood.faces().len()), (0, 0));
+}
+
+/// PF1184: a feature whose own body is left open (the pin's `feature_rb_type` `None`) still
+/// closes the base as asked; only its body is empty.
+#[test]
+fn a_hole_capped_with_its_body_open_closes_the_base_and_makes_no_body() {
+    let (b, h0, _) = two_holes();
+    let f = Feature {
+        body: FeatureBody::Open,
+        ..Feature::capped(vec![h0])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.base.body), 2000.0 - PI * 40.0);
+    assert_eq!(class(&s.base.body), Class::Solid);
+    assert_eq!((s.filled.faces().len(), s.stood.faces().len()), (0, 0));
 }
 
 #[test]
