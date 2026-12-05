@@ -469,18 +469,17 @@ fn rounds_mitre_at_near_straight_turns_on_drafted_walls() {
 /// The pin's `a_variable_radius_round_takes_only_the_first_order_join_bound` (#13911): on
 /// the plate's convex corner 0.35 degrees off straight the pin joins rounds r 1 by its
 /// over-side bound, and calls the corner of rounds by a cubic law whose control radii are all
-/// 1 the Turn (its bound takes no varying offset). scx reads no gap bound: each top edge
-/// rounded by that law (a cross-section law of four values 1 from the edge's start) is the
-/// Turn too, the mitre of two law rounds (row `PF712`: two nets whose side rails leave at one
-/// point), which refuses by name: the rounds' crossing is not resolved where the side rails
-/// run near straight. The pin's own build of that Turn fails as well (its
-/// `find_fillet_brep_edge`, probed on the pin 12-05), so neither builds it.
+/// 1 the Turn (its bound takes no varying offset); its own build of that Turn fails (its
+/// `find_fillet_brep_edge`, probed on the pin 12-05). A law that does not vary is its
+/// radius (`Size::law`, row `PF1244`), so scx builds the rounds r 1 and their mitre, taking
+/// off the closed form `90 a - 2 m tan(kink / 2)` as for the radius asks above: more correct
+/// than the pin's refusal (truth over pin, ruled 12-05).
 #[test]
-fn a_constant_law_round_at_a_near_straight_corner_is_refused_like_the_pin() {
+fn a_constant_law_round_at_a_near_straight_corner_is_the_radius_round() {
     use scx_blend::EdgeLaw;
-    use scx_ssi::SsiError;
     use scx_surface::blend::{LawRound, Measure};
-    let p = plate(0.35, true, 0.0);
+    let kink: f64 = 0.35;
+    let p = plate(kink, true, 0.0);
     let asks: Vec<BlendAsk> = p
         .edges
         .iter()
@@ -495,18 +494,17 @@ fn a_constant_law_round_at_a_near_straight_corner_is_refused_like_the_pin() {
             }
         })
         .collect();
+    assert!(asks.iter().all(|a| a.size == Size::Radius(mm(1.0))));
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let e = blend_with(&p.body, &asks, &BlendOptions::default(), &mut cx).expect_err("built");
-    assert!(
-        matches!(
-            e,
-            InsertError::Mitre {
-                cause: SsiError::Unresolved { .. },
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+    let b = blend_with(&p.body, &asks, &BlendOptions::default(), &mut cx)
+        .unwrap()
+        .done
+        .body;
+    scx_check::contract(&b, &mut cx, Contacts::Refused).unwrap();
+    let (a, m) = (1.0 - PI / 4.0, 5.0 / 6.0 - PI / 4.0);
+    let want = 90.0 * a - 2.0 * m * tan(kink.to_radians() / 2.0);
+    let off = p.volume - vol(&b);
+    assert!((off - want).abs() <= 1e-11 * want, "off {off}, want {want}");
 }
