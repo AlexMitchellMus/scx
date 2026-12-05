@@ -46,6 +46,8 @@
 //!   side, and [`NurbsSurface::distance_along`], a certified bound on how far apart two
 //!   surfaces with paired lines are, and [`NurbsSurface::distance`] for any two;
 //! - [`NurbsSurface::extended_side`]: a side extended by a G1, G2 or ruled continuation.
+//! - [`constants`]: a surface's size constants for a mesher, chord heights and turning
+//!   angles from its control net ([`NurbsSurface::net_constants`]) or a grid of evaluations;
 //! - [`NurbsSurface::length_across_side`]: how far a surface runs past one side of a box,
 //!   as a certified enclosure ([`across`], PT47).
 //!
@@ -59,6 +61,7 @@ mod bernstein;
 pub mod closure;
 mod collapse;
 mod compatible;
+pub mod constants;
 #[cfg(test)]
 mod construct_tests;
 pub mod coons;
@@ -148,4 +151,6 @@ const _: () = {
     ok::<skin::Skinned<3>>();
     ok::<skin::SkinError>();
     ok::<sweeps::SweepError>();
+    ok::<constants::NetConstants>();
+    ok::<constants::ConstantsRequest>();
 };
