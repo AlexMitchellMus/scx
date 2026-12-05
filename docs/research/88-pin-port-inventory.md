@@ -27817,3 +27817,20 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+## tess port slice 3 as built (2026-12-05): a sample on another curve's chord (the pin's tangle end events)
+
+**Scope.** The pin's `tangle::events` has two kinds of event: two chords that cross (on main since bodyq slice 12, `boundary::crossing`) and a node of one chord lying on another chord, strictly inside it, though the two do not cross (its `end` events). The second was not on main. Ported onto main's `boundary.rs`, the one untangle: `boundary::nodes_on`, with the pin's `on` and `along` (its `1e3 * STRADDLE` measure off the line).
+
+**Built.** In `boundary::faults`, every pair of close segments not already a run back along each other is also asked `nodes_on`: where a sample of one curve lies on the other's chord, that chord is cut on its curve at the sample's projection (`Side::cut`, the curve's own point), as the pin's `crossing_parameters` puts an end event's fraction on the edge. Left out, as the pin leaves them out: chords along one line (a seam's two uses), chords that end on one node (the pin's `meet`; scx compares mesh indices, which are the same point in space). Left out beyond the pin: a body vertex lying on another chord (a touch, which main mends by a pinch or a vertex put in, `pinch` and `vertex_on`), and a sample within the body's zone of either end of the chord in space (the cut would be a rounding from that node, and the mesh would weld the two). The cuts go in with the round's other cuts, in the same `MEND_ROUNDS`.
+
+**Differs from the pin.** Chords ending on a pole are kept: the pin leaves them out because its pole node has no one place in `(u, v)`; scx places each use by its pcurve, so a pole's chord has one place like any other. No period copies: scx places a face's boundary in one continuous chart (bodyq slice 12).
+
+**Reach.** Repair runs only after a face is refused. A side-channel count (a temporary print, not committed) over every scx-tess test, the `t_mesh` and fillet `deviation` difftests and the scx-mesh and scx-blend tests that mesh found no end event outside the new unit test: no case moves on main's corpora.
+
+**Tests.** New: `boundary::tests::a_sample_on_another_curves_chord_cuts_it_there` (the cut at the projection, either way round; none for a body vertex, chords sharing a node, a chord along the same line, a sample off the line past the pin's measure, or one within the zone of the chord's end). The pin's tangle test `crossing_chords_are_found_and_touching_ones_are_not` is already covered by `a_crossing_of_edges_is_told_from_one_of_chords` and cdt's own tests (exact orient2d); `chords_ending_on_one_vertex_never_cross` (two chords from one vertex, their `(u, v)` ends a rounding apart) is covered by the new test's chords that end on one node (scx compares the node, so the rounding never enters); `terminal_touch_keeps_a_strictly_interior_near_end_node` is a body vertex on a chord, a touch here, covered by `a_node_on_a_chord_near_its_end_is_put_in_strictly_inside` (bodyq); the other untangle cases of the pin's `tests.rs` (`crossing_parameters` per face metric, lines 681 and 768) are crossings, bodyq slice 12's. No test removed.
+
+**Cost.** The four scx-tess programs, one pinned core, instructions:u, main 4bc9210b against this branch: `curved` 53,694,292,682 and 53,696,492,237 (+0.004%), `plan` 1,994,607,957 and 1,994,705,784 (+0.005%), `mend` 2,567,294,744 and 2,568,172,780 (+0.03%: the mend cases ask `nodes_on` of every close pair), `truth` 13,627,897,933 and 13,627,898,512 (0.000%). No corpus run: repair runs only after a refusal, and none of the meshing corpora reaches an end event (above).
+
+**Ledger.** `tangle::events` (end events), `tangle::on`, `tangle::along` ported.
+
+**Sampled.** None. **Solidcore bugs.** None.
