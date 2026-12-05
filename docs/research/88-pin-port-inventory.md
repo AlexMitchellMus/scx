@@ -30463,6 +30463,64 @@ Tests:
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
 
+## boolean port slice 1 as built (12-05): a piece's run along a boundary edge (curve_class p3)
+
+**Built.**
+- `scx_boolean::faceface::runs_along` gives the run-along certificate behind the pin's `classify_edge_interval` (WR-305, #18065). When `judge` reads a section piece as `Along` a face's boundary edge, it now tries to prove that the piece runs within the coincidence of the edge's stretch between the piece's end feet.
+  - The proof is chosen up front by the pair's kinds; none is tried and then replaced by another.
+  - Two lines use `straight_run_on_line`: both ends of the piece within the tolerance of the edge's line, decided exactly (`Expansion` of the squared cross product against the squared tolerance), so a run at exactly the tolerance is along.
+  - Two circles use `circles_run_along`, a closed form: every point of one circle is within `|cA - cB| + |rA - rB| + √2 rB |nA × nB|` of the other, with its rounding counted. A full round is along when that is within the tolerance; an arc is along when twice that plus the larger gap at its end feet is.
+  - Any other pair uses `scx_curve::Curve::proved_along`, the pin's paired-path certificate (`curves_stay_within`), tighter than its set-against-set `curve_runs_along` and implying it. The per-node foot drops land on the analytic side where one side is a NURBS curve (lines, circles and ellipses have a closed-form foot), and on the edge for NURBS against NURBS.
+  - The distance proved is the edge's coincidence, raised where the merge holds an end of the piece on the edge farther off: to that point's gap plus the piece end's distance to it (the pin's `tail_gap_within_vertex_ball`). A rail resting on a block's edge (`basin_walls`) has its ends held 1.0000000002e-5 off the edge at a 1e-5 coincidence; the run between them is along.
+  - The feet only choose the edge's stretch. A foot outside the edge's interval is the interval's nearer end: on a closed edge a foot a rounding before the start reads a turn on, past the far end (an ellipse run in `basin_walls`).
+  - A closed edge is tried round its whole period. Its seam route (the pin's `runs_through_seam`) takes a foot within the coincidence of the seam's point at either end of the interval, or else cuts the piece at the seam's foot and proves each part.
+  - When the proof does not close, the verdict stands. The pin falls back to a midpoint face classification here, and scx reads the piece by its samples, so the edges the piece makes owe `Owed::RunAlongSampled` (135, new).
+- Verdicts are unchanged: the certificate only decides whether a piece owes. Across the scx-boolean tests 3969 pieces proved and 94 did not. Every unproved one was a hair case: a cylinder overlapping by about the tolerance, `boxes_a_hair_apart`, slivers about 1e-5 long, arcs of 2e-15, NURBS against a circle at the tolerance, and the sunk-seam circle against a line.
+
+**No √3-ulp allowance.** The pin's coplanar-circle certificate (`CoplanarCircles::arcs_within`, #18065) accepts a gap up to √3 ulp of the coordinate past the band, its `coordinate_resolution`. scx's closed form has no such allowance. A run whose gap is over the band by under that much is proved by the pin and owes `RunAlongSampled` in scx. None of the counted cases is of that kind.
+
+**An end neither held on the edge nor in its reach (PF1109, #24933).** A tilted cut beside a tube's seam at an offset of exactly ±1e-5 failed with `Defect(Seeds)`. Two causes, both fixed by the pin's rule in `curve_piece_runs_along_edge`: a piece does not run along an edge when one of its ends is neither held on that edge nor within its reach, whatever another edge says.
+  - `judge`'s off-the-ends test and `across` now read each end at its merged point (where the stage-2 contact put it), not at the curve's own point a rounding away; `across` returns `Along` of the edge that holds both ends.
+  - The section piece loop drops a piece as one merged point (PF770, PF983) only when its far end is within that point's reach as well as the whole piece; a piece between two merged points a tolerance apart was dropped before.
+
+**Mapping.**
+- `solidcore::intersect::curve_class::p3::curve_piece_runs_along_edge -> scx_boolean::faceface::runs_along (whole)`
+- `solidcore::intersect::curve_class::p3::straight_run_on_line -> scx_boolean::faceface::straight_run_on_line (whole)`
+- `solidcore::intersect::curve_class::p3::runs_through_seam -> scx_boolean::faceface::runs_along (whole: the seam route)`
+- `solidcore::intersect::curve_class::p3::curve_runs_along -> scx_curve::proximity::Curve::proved_along (duplicate: the paired path, tighter)`
+- `solidcore::intersect::curve_class::p3::{pieces_apart_bound, piece_tube} -> scx_curve::proximity (duplicate of proved_near and its tube)`
+- `solidcore::intersect::curve_class::p3::piece_within_band -> scx_boolean::faceface::runs_along (duplicate)`
+- `solidcore::intersect::curve_class::p3::{circle_arcs_within, CoplanarCircles::{prepare, arcs_within}} -> scx_boolean::faceface::circles_run_along (replaced by the closed form; no √3-ulp allowance, above)`
+- `solidcore::intersect::curve_class::p3::{bernstein_range, radial_deviation, CircleNurbSegments::{prepare, compute_segment_bounds, radial_deviation}} -> scx_curve::proximity::Curve::proved_along (duplicate: a circle against a NURBS piece is the paired path with its drops on the circle)`
+- `solidcore::intersect::curve_class::p3::{CurveClassification::end_exits_face_domain, point_exits_surface_domain} -> scx_boolean::faceface::left_at_rim (replaced by: an open end is where the uv window closed, and left_at_rim judges it; there is no padded domain to exit, #22137)`
+- `solidcore::intersect::curve_class::p3::tangent_to_edge_at_ends -> scx_boolean::contact (replaced by: every crossing of a face's boundary is a stage-2 contact that cuts the piece, so a piece end is never an unclassified crossing)`
+- `solidcore::intersect::curve_class::p3::tail_gap_within_vertex_ball -> scx_boolean::faceface::runs_along (ported: the coincidence is raised to the gap at which the merge holds an end on the edge)`
+- `solidcore::intersect::curve_class::p3::run_along_gap_bound -> scx_boolean::faceface::runs_along (partial: the raise is the merged point's gap and the end's distance to it, not the pin's certified tail gap inside a vertex ball)`
+
+**Tests.**
+- `scx-boolean` `run_along.rs`:
+  - `a_cylinder_grazing_a_column_edge_cuts_one_solid` (#1057): one solid of the closed-form volume, with no 3e-8 sliver, and the arc's run is proved (nothing owes).
+  - `a_cylinder_sunk_the_coincidence_into_a_block_owes_its_run_along`: the closed-form union volume, and the body owes `RunAlongSampled`.
+- `faceface` unit tests: `straight_run_on_line` within, past, and on a line of no length.
+- The pin's p3 unit tests for the vertex-ball raise and the padded domain are not ported, because their code is not ported (test-gaps).
+- No tests removed.
+
+**Sampled.** `scx_boolean::faceface::judge` (Along, unproved) leads to `Imprint::record_sampled`, which records `Owed::RunAlongSampled` (pin method `curve_class::p7::classify_face_interval`). Difftest count lines whose build owes it read `built sampled owed=RunAlongSampled`.
+
+**Solidcore bugs.** None.
+
+## boolean port slice 2 as built (12-05): curve_class run-along heuristics, ledger only
+
+No code. Seven boolean keys of curve_class move from partial to replaced, each read against the pin and the scx code that does its job today; one blend key stays partial with its owner named.
+
+- p7 `are_coincident_maybe` (and the p3 wrapper) -> `faceface::judge` + `faceface::runs_along`. The pin's own certificates in it (`straight_run_on_line`, a seam run `proved_near`) are runs_along's proofs. Its length heuristics (a run under a tenth of the edge or curve; an end tight at the edge but loose at a vertex) remove an end mislabelled along an edge; scx labels nothing by length: an end neither held on the edge nor on its rim does not run along it (PF1109), and `across` decides the piece.
+- p7 `test_for_partial_coincident_edges`, `partial_coincidence` -> `contact::ef` spans. The pin swaps the curve for the edge curve trimmed to the edges' common range; scx reads an edge lying on the other body's face as a stage-2 span, and the pieces along it end at the span's contacts.
+- p6 `part_lies_on` -> `faceface::judge`: every piece between cuts is sampled and its run proved, so no label reaches past a solution's extent.
+- p5 `run_reaches_ends` -> `faceface::runs_along`: the pin's rule only overrides a length test scx does not have; a one-point piece runs along a closed edge only.
+- p1 `in_reach_region` -> `faceface::pole_points`: at the curve's nearest point to the pole the along component is zero, so the region is the ball test made there; the seam use in p9 filters curve-against-seam-edge solutions that scx does not form (seam edges cut through stage-2 edge-face contacts).
+- p7 `onto_seam`: blend's (fillet vertex onto a seam, #21421), stays partial for the blend area.
+
+Tests: none (no code). Cost: none. Sampled: none. Solidcore bugs: none.
 ## fillet-corner port slice 3 as built (12-05): a face beyond over a whole turn is proved not to fold (PF1118)
 
 **Scope.** PF1118. A round rolled over a smooth far edge onto a face beyond is carried only where the face's offset by the ball is proved not to fold (`tangent_roll::offset_unfolded`, the pin's `offset_proved_regular` and `nurb_offset_unfolded`). The proof encloses the surface's jet over boxes, each on one formula. A NURBS face's box was cut at its knot lines first, but an analytic face's was not cut at its arc breaks. Over a face spanning several arcs (a boss's whole cylinder, from its seam round a full turn), the one box read a quarter arc's rational quadratic round the whole circle. Its weight vanishes there, so the box was not enclosed and the side was refused as folding. The pin turns an analytic surface into its NURBS form first, whose knots are those arc breaks, and proves it.
