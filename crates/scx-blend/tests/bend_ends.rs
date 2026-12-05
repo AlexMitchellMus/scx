@@ -23,7 +23,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Cert, Claim, Owed, Recorded};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -178,19 +178,39 @@ fn counts(b: &Brep) -> (usize, usize, usize) {
     (b.faces().count(), b.edges().count(), b.vertices().count())
 }
 
+/// The edges recorded as lying on both their faces' surfaces, with nothing claimed of where the
+/// surfaces cross (`Claim::CurveOnSurfaces`): the ribs marched from a tangent end.
+fn on_surfaces(b: &Brep) -> usize {
+    b.edges()
+        .filter(|e| {
+            matches!(
+                e.accuracy(),
+                Some(Recorded {
+                    basis: Basis::Certified(Cert {
+                        claim: Claim::CurveOnSurfaces,
+                        ..
+                    }),
+                    ..
+                })
+            )
+        })
+        .count()
+}
+
 /// The blend of the edge at `at` takes off `off` of `body`: a solid under the contract, of the
-/// expected counts, Sampled only where `sampled` says so (a round of 0.1's end ribs).
+/// expected counts, nothing Sampled, its end ribs from a tangent end marched only where `marched`
+/// says so (a round of 0.1's), each certified on both its surfaces.
 fn judge(
     name: &str,
     body: &Brep,
     (at, section, d): (Point3, Section, f64),
     expected: (usize, usize, usize),
     off: f64,
-    sampled: usize,
+    marched: usize,
 ) {
     let out = blend(body, at, section, d).unwrap().done.body;
     let name = format!("{name} {section:?} {d}");
-    judge_out(&name, body, &out, expected, off, sampled);
+    judge_out(&name, body, &out, expected, off, marched);
 }
 
 /// [`judge`] of a body already blended.
@@ -200,14 +220,15 @@ fn judge_out(
     out: &Brep,
     expected: (usize, usize, usize),
     off: f64,
-    sampled: usize,
+    marched: usize,
 ) {
     within(|cx| {
         let report = scx_check::check(out, cx, Scope::Import).unwrap();
         assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
         scx_check::contract(out, cx, Contacts::Refused).unwrap();
     });
-    assert_eq!(sampled_warnings(out).len(), sampled, "{name}");
+    assert!(sampled_warnings(out).is_empty(), "{name}");
+    assert_eq!(on_surfaces(out), marched, "{name}");
     assert_eq!(counts(out), expected, "{name}");
     let (v, got) = (mass(body), mass(out));
     assert!(
@@ -232,13 +253,13 @@ fn runs_out(body: &Brep, at: Point3, section: Section, d: f64) -> bool {
 
 const RIMS: [Point3; 2] = [Point3::new(0.0, R, R), Point3::new(0.0, -R, R)];
 
-/// The sizes, and how many of a round's end ribs on a tangent side are Sampled there
-/// (`Owed::RibTangentEnd`): only those of 0.1.
+/// The sizes, and how many of a round's end ribs on a tangent side are marched there, their
+/// edges certified on both surfaces: only those of 0.1.
 const SIZES: [(f64, usize); 4] = [(0.1, 1), (0.5, 0), (1.0, 0), (3.0, 0)];
 
-fn ribs(section: Section, sampled: usize) -> usize {
+fn ribs(section: Section, marched: usize) -> usize {
     if section == Section::Circle {
-        sampled
+        marched
     } else {
         0
     }
@@ -249,10 +270,10 @@ fn ribs(section: Section, sampled: usize) -> usize {
 fn a_rim_runs_on_past_a_tangent_side_and_out_at_the_round_end() {
     let body = bar(50.0);
     for at in RIMS {
-        for (d, sampled) in SIZES {
+        for (d, marched) in SIZES {
             for k in KINDS {
                 let off = 50.0 * area(k, d) + past(k, d, 0.0);
-                judge("bar", &body, (at, k, d), (7, 15, 10), off, ribs(k, sampled));
+                judge("bar", &body, (at, k, d), (7, 15, 10), off, ribs(k, marched));
             }
         }
     }
@@ -276,10 +297,10 @@ fn a_slots_rim_runs_out_wherever_the_posts_seam_is() {
                 Some(y) if y * at.y < 0.0 => (8, 17, 11),
                 _ => (8, 18, 12),
             };
-            for (d, sampled) in SIZES {
+            for (d, marched) in SIZES {
                 for k in KINDS {
-                    let (off, sampled) = (50.0 * area(k, d), 2 * ribs(k, sampled));
-                    judge(name, &body, (at, k, d), expected, off, sampled);
+                    let (off, marched) = (50.0 * area(k, d), 2 * ribs(k, marched));
+                    judge(name, &body, (at, k, d), expected, off, marched);
                 }
             }
         }
@@ -292,10 +313,10 @@ fn a_slots_rim_runs_out_with_the_post_in_two_halves() {
     let body = halves();
     assert_eq!(counts(&body), (9, 17, 10));
     for at in RIMS {
-        for (d, sampled) in SIZES {
+        for (d, marched) in SIZES {
             for k in KINDS {
-                let (off, sampled) = (50.0 * area(k, d), 2 * ribs(k, sampled));
-                judge("halves", &body, (at, k, d), (10, 20, 12), off, sampled);
+                let (off, marched) = (50.0 * area(k, d), 2 * ribs(k, marched));
+                judge("halves", &body, (at, k, d), (10, 20, 12), off, marched);
             }
         }
     }
@@ -1010,7 +1031,7 @@ fn an_upright_round_runs_on_into_the_top_round() {
         body = blend(&body, at, Section::Circle, r).unwrap().done.body;
     }
     let at = Point3::new(60.0, 40.0, 7.5);
-    for (r, off, sampled) in [
+    for (r, off, marched) in [
         (0.4175, 0.593_474_906, 2),
         (0.418, 0.594_916_426, 2),
         (0.4185, 0.596_359_730, 2),
@@ -1025,11 +1046,9 @@ fn an_upright_round_runs_on_into_the_top_round() {
         let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
         assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
         assert_eq!(counts(&out), (9, 21, 14), "{r}");
-        let owed: Vec<_> = sampled_warnings(&out).into_iter().map(|w| w.kind).collect();
-        let tangent = WarningKind::Sampled {
-            owed: Owed::RibTangentEnd,
-        };
-        assert_eq!(owed, vec![tangent; sampled], "{r}");
+        // the two ribs from the tangent ends are marched, certified on both surfaces
+        assert!(sampled_warnings(&out).is_empty(), "{r}");
+        assert_eq!(on_surfaces(&out), marched, "{r}");
         let got = mass(&body) - mass(&out);
         assert!((got - off).abs() < 5e-7, "{r}: {got} {off}");
     }
