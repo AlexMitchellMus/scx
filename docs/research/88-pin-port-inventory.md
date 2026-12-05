@@ -34811,5 +34811,17 @@ No pin counterpart: the pin's radial-order check samples normals; this is scx's 
 **Tests.** `enclose::tests::procedural_revolution_normal_boxes_hold_the_normal`: a skew line (hyperboloid), a circle off the axis (part of a torus, quarter-arc range), a non-planar cubic, each over part of a turn, a whole turn, a box past the seam and a point box: the box holds every sampled normal, along the surface's own normal, same way. scx-step `analytic::a_spline_revolved_builds_its_solid_of_revolution` and `a_skew_line_revolved_builds_its_hyperboloid_solid` and `a_parabola_revolved_builds_its_paraboloid_band`: the 3 undecided `RadialOrder` findings each are now decided (none undecided). No test removed.
 
 **Cost.** `coord/case-cost.sh` slice 2 against this slice (fillets, booleans, blend_replay): the total ratio is 1.000 and no case is over the bar. Before, the radial check gave up on a procedural revolution's edges. Now it pays for one interval normal per box, on those edges only.
+## PF783 as built (12-05)
+
+**Was.** PF744 found that `volume` of a solid with a joined top read differently when the solid was turned. The test is a boss stepped by half a zone whose two tops the union joined into one. Its corners stand off the joined top by up to the step, and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. The same solid (volume 4016) read anywhere from -2.2e-5 to 2.5e-5 off, depending on the turn.
+
+**Now.** On main the turned solid reads as the unturned one. All 12 bodies were checked: steps of a quarter, a half and three quarters of a zone, each with either boss order and either operand order, turned about a skew axis and unturned. The turned reading is within 5e-13 of the unturned one, and each reading is the solid with the tops joined at the height the union kept. No code change: the row is already done on main.
+
+**Tests.** `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall` now also holds each turned solid's volume to the unturned one's within 1e-9. It covers all 11 steps, from half a zone to 10 zones. The doc comment that said the volume depends on the turn is corrected. No test removed.
+
+**Already done on the way (no code, probe only):**
+- PF630: with the display spec at main 4c3f0181e, none of PF515's near-pole `face_kind` faces in the 12-03 fillet bodies is refused. No procedural face has a side collapsed within the zone. The one procedural `face_kind` face left is PF631's (too many cells), not a pole.
+- PF632: `report-drafted-peg-front-round-r2#3` meshes whole with the display spec (32,624 triangles).
+- Neither has a test, because the bodies are 0.5 to 3 MB. Both are listed as test gaps.
 
 sampled: none. solidcore bugs: none.
