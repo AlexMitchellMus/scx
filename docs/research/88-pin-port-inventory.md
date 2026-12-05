@@ -35373,6 +35373,25 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
 
+## surf4 port slice 2 as built (12-05): free-form edges of planar faces in the planar reading
+
+**Row.** The pin's `prism::read::read_pieces` reads a planar face's NURBS edge as the line, arc or free-form segment it is wherever a planar face is read; scx's `face_region_edges` (scx-boolean `planar.rs`) refused every edge but a line, a circle or an ellipse as `BooleanUnsupported::PlanarEdge`. The reader already exists: `scx_planar::sketch_projection::edge_segment` (line by `line_within`, a rational arc proved by `on_circle` and `arc_sweep`, one polynomial span of degree at most 3 as the cubic it is). The rows themselves (`line_span`, `circle_span`, `read_pieces`, `arc`) are mapped by area-pf9 slice 1; this slice is the wiring only and touches no ledger key.
+
+**Built.** A `Curve::Nurbs` edge is read by `edge_segment` along the edge's curve (its ends the use's ends, swapped for a reversed use, the segment then reversed), at the resolution's zone. `planar_faces_on` and `plane_section_regions` (which read ellipses) take every segment it gives; the planar Boolean and the imprint (`Reads::LinesAndCircles`, which build their edges back from lines and circles only) take a line or an arc and refuse a cubic by name, as before. An edge `edge_segment` cannot read (several free-form spans, a degree past 3, a rational curve that is no circle) stays `PlanarEdge`. Docs of `PlanarEdge`, `planar`, `planar_faces_on` and `plane_section_regions` say so.
+
+**Tests** (scx-make `tests/planar_free_form_edges.rs`, new): a 10 mm square with a cubic top side (bulge exactly 153/10, Green's theorem on the Bernstein form), extruded: both caps are found by `planar_faces_on` with their outward normals and area `100 + 15.3` to 1e-12, the cubic kept as one cubic segment; the section at mid height has the same area; the planar Boolean of the section sheet with a coplanar square sheet is still `PlanarEdge`. None removed.
+
+sampled: none. solidcore bugs: none.
+
+## surf4 port slice 3 as built (12-05): certified normal enclosure for procedural extrusions
+
+**Row.** surf3's follow-up (handoff 12-05): `Surface::normal_over` enclosed a procedural revolution's normal from its definition (SURF3-3) but gave `None` for every other procedural kind without an exact net, so a radial-order check, a prismatic side or a flat test on a `SURFACE_OF_LINEAR_EXTRUSION` (STEP) or a curve sweep's extrusion read nothing. The pin evaluates such a surface's partials at points (`SurfOfExtrusion` derivatives); scx encloses them over a box, as for a revolution.
+
+**Built** (`scx_surface::enclose::procedural_normal`). An extrusion `S(u, v) = G(u) + v along` takes the same two routes as a revolution: a line or conic generator its closed form in `Grad` (the closed form already existed; the revolution-only guard sat in front of it), cut at the generator's arcs; a NURBS generator the curve's interval jet over each `u` part, lifted with `G_u = G'`, `G_v = 0`, and moved along the direction (`Extrusion::at`, now `pub(crate)`): `S_u = G'(u)`, `S_v = along`. Sweeps, draft walls, offsets and in-volume surfaces still give `None` (their partials have no enclosure yet).
+
+**Tests** (`enclose::tests::procedural_extrusion_normal_boxes_hold_the_normal`, new): a line, a circle arc and a two-span non-planar cubic, each extruded along a slanted direction over `v` in [-1, 2]; over boxes inside, across the whole range and at a point, the box holds the point enclosures' normals and each is along `Surface::normal` (the definition's sign). None removed.
+
+sampled: none. solidcore bugs: none.
 
 ## ops port slice 20 as built (2026-12-05, area-ops3-2): a face refitted, and the sweep rows re-checked
 
@@ -35628,6 +35647,42 @@ Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate
 
 **Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
 
+## area-blend-roll2 slice 2 as built (12-05): a partial roll between two planes is their exact cylinder (PF1171)
+
+- Cause (profiled, perf with DWARF stacks): on the L step with the slanted rim (PF1157), the partial roll's main run marched on the centre spine (`trace::on_centre` from `end_on_faces`, the pin's `c3_trace_start`). That spine is a fitted NURBS curve, so `geom::analytic_rail` (which wants a line or circle spine) found no closed-form rails, and the run between the two planes went through a certified net (`Blend::to_nurbs_across`, about 100 ms). The roll-on piece onto the rim's cylinder also took a net (about 110 ms). Together the two nets were 54% of the op.
+- Fix: `trace::centre_is_edge_line` decides up front from the surface kinds. Where both supports are planes and the edge is a line, the centre curve is the edge's line moved, so the edge's own spine has the same normal planes and stations. The run is then marched from the end section on that spine (`station_from` at `end_on_faces`'s parameter), and its blend is the exact cylinder, so geom builds the face on the round (`on_round`), with no net. The roll-on piece's net, now on the line spine, takes 16 ms instead of 110.
+- Same route as the pin: it still traces from the end section, and only the spine changes, to an identical one. Volumes unchanged to 4e-11 (2->4 r2: 1655.93226436 vs truth 1655.932264).
+- Op-only cost, instructions:u, best of 3, one pinned core, same host:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 2->4 r2 | 4.800 G | 0.789 G | 1.486 G |
+| 2.5->3.5 r2 | 4.715 G | 0.723 G | 0.956 G |
+| 2->4 r1 | 0.232 G | 0.232 G | - |
+| 2->4 r1.5 (pin refuses) | 0.722 G | 0.722 G | refuses |
+
+- Not changed: a plane and a cylinder, or any pair with no line centre curve, still traces on the centre spine.
+- Tests: `tangent_rollover::a_partial_roll_between_two_planes_is_their_exact_cylinder` (2->4 and 2.5->3.5 r2: exactly one radius-2 cylinder face). No test removed.
+## PF806 as built (12-05)
+
+**Was.** `faces_cross` decides whether an intersection branch follows a shared edge by sampling. `followed` takes 9 evenly spaced samples, an eighth of the part apart, and bounds nothing between them. A crossing that leaves the edge and comes back between two neighbouring samples was taken to follow the edge, and was cut away unsearched. This was so on main and after PF805.
+
+**Now.** `scx_check::cross::followed` keeps the 9 samples for the feet's span. It then asks the certified one-sided distance (`curve_curve_gap`, `Aim::Decide` against the same `tol`) from the sampled curve over the whole part to the other curve, over `within` or the feet's span. A distance proved above `tol` means the branch does not follow the edge there. A straddling or unsettled answer keeps the samples' verdict, as before. Running out of budget or being stopped halts as other searches here do. The bound is asked only where one of the two curves is NURBS. Two lines or conics within `tol` at all nine samples stay near each other between them, since five points fix a conic. This keeps the analytic bodies' cost as it was: `one_surface_pairs_are_settled_in_uv` went from 297 to 2394 work on a cylinder when every pair was asked. A closed curve is asked over its whole turn, because the feet's span is unwrapped past its ends.
+
+**Where the gap is asked (pf10, same branch).** Asking the certified gap over the whole part cost t_offset_replay 5.1x. `unbounded` now decides first, from the samples, where the curves can part. Between neighbouring samples `s` runs linearly through the feet; at each knot of the branch between them, and at each split, Newton takes it onto the edge's nearest point (any point bounds the gap, so this needs no proof). Cut there and at the edge's knots, `g(t) = c(t) - on(s(t))` is smooth on each piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |c'' - s'^2 on''|`, from both curves' second-derivative enclosures over the piece; the centres cancel where the curves run together. A piece whose bound is above `tol` is halved, up to 12 times. `curve_curve_gap` is asked only over the runs still above `tol`, and the whole interval is a run when the feet leave a closed NURBS edge's domain. No run, no gap asked: the samples' verdict is then proved, not sampled.
+
+**Cost** (`instructions:u`, one pinned core, main box): t_offset_replay 18.44G on main, 30.50G with the whole-part gap (first cut of this pass; pf7 measured 5.1x), 18.62G now (+1%).
+
+**Tests** (`faces_cross_shared.rs`). `a_crossing_beside_a_shared_edge_between_its_samples_is_found` builds a sheet folded nearly flat: two planes at 1e-3 rad sharing a cubic edge 8 long. The edge's x is its parameter (control points at the Greville abscissae).
+- A bow of 5e-4 toward the planes' meeting line, wholly between samples 3/8 and 4/8, is now found. It fails on main with no finding.
+- The same bow over a sample is found on both.
+- With no bow the faces meet only along the edge, and nothing is found.
+
+`scx-check/src/cross.rs` `a_bow_between_samples_is_the_only_unbounded_run` (new): a cubic against itself leaves no run, from exact feet or feet a hundredth of the part out of step; against a copy bowed by 5e-4 at its middle, the only runs lie inside the part and one holds the middle.
+
+No test removed.
+
+sampled: none (the 9 samples remain, now backed by a certified bound). solidcore bugs: none.
 ## ssi5 port slice 1 as built (12-05): PF1148, crossing nodes on a piece edge, on the net rim and beside a sliver
 
 **Was.** With the groove first, w1 (17118) refused: `field_side` gave a cost tie to the first operand, so the wedge was the net side, with the crossing node P on its rim (a double zero there). w3 refused where its two branches cross the groove's seam (a piece edge) 7e-6 apart, under the ports' slack. The 012-loft-ribs pad pairs refused at a node on the net rim, and pad2 at a sliver piece 0.0028 wide between the node (on a knot) and the rim.
@@ -35666,3 +35721,27 @@ sampled: none. solidcore bugs: none.
 - Removed on purpose: `a_planar_boolean_still_refuses_a_cubic_edge_by_name` (slice 2). It proved the planar Boolean refused the cubic by name, and that refusal is gone; the new test's union case covers the same input.
 
 sampled: the planar Boolean with a cubic operand, `Owed::ChordArrangement` (an existing kind; pin method: the pin's chord sampling of free-form profile segments). solidcore bugs: none.
+## blend reach port slice 1 as built (12-05): setback growth held by a far corner's rail cut (PF17 #23188, #13647)
+
+**What the pin does.** `gather_ends` measures, for each round at a setback corner, how far its rails reach along the edge: each far rail vertex already placed by a far corner, dropped onto the edge, the arc length to its foot less 1000 edge tolerances. `grow_curved` holds the growth at that reach (rule setbacks at the lesser of the room less a quarter radius and the reach; an asked setback at the least reach). Where the reach holds the setbacks below twice them and no fill certifies, it refuses `SetbackUncertifiedWithinRails { vertex, reach }`.
+
+**scx before.** The room (`corner::room`, `corner::curved::claim`) already took off the far corner's least between planes (`clearing`), so a straight edge's far mitre bounded the growth, but the corner was refused untyped (`SetbackTooShort { builds: None }`, or `NotCertified`). Beside a curved far corner (the double D's arc mitred at `W` with the cylinder face) the claim was zero: the asked growth ran past the mitre's cut and named a setback past it (asked 2.18 with the far round at 2.78 named 2.217, past the cut at 2.2029; with it at 2.758 it named the grid step 2.217 past the reach 2.2165).
+
+**Built.**
+- `curved::claim` returns a `Claim` (asked at the far end, or the far corner's cut). A far corner beside a curved face that `ring` does not take (a Turn, or a corner with an edge left sharp) is read by `far_ring`: its blended edges as rounds and its sharp edges as rounds of radius zero, whose rails are the edges themselves, as `clearing` does between planes. The least there is the cut's foot along the edge (the ball centre's square plane, which holds the rail vertex too).
+- `CurvedEnd::cut` and `corner::room_and_cut` record how much of the claim is a far cut. Where it is not zero the room is the rail reach.
+- `fill::grown_fill`: rule setbacks are held at `max(chosen, min(room + cut - r/4, reach))` (the pin's: its room leaves the far cut out). Asked setbacks are held, all at one scale, at the scale of their least reach; the grid then runs to that scale. Held below twice them with nothing certified: `FillError::SetbackUncertifiedWithinRails { reach }` (the corner's vertex is on `InsertError::Fill`). A found scale past the hold names the held scale, which fits (the reach keeps the fit margin).
+
+**Mapping.** `setback::gather_ends` (rail reach part) -> `scx_blend::corner::curved::claim` + `far_ring`, `corner::room_and_cut` (whole for the reach; scx has no ease, so `reach - ease` is `reach`). `setback::grow_curved` (rail bound) -> `scx_blend::fill::grown_fill` (whole). `BlendRefusal::SetbackUncertifiedWithinRails` -> `FillError::SetbackUncertifiedWithinRails`.
+
+**Tests** (`scx-blend/tests/rail_reach.rs`, new; fixtures `double_d_prism` and `box_minus_cylinder` in the test file, made with `scx_make` and `scx_boolean`, test bodies only):
+- `growth_held_by_a_far_cut_on_a_straight_edge_is_refused_naming_the_reach`: the pin's `curved_setback_growth_uncertified_within_rail_reach_is_refused_as_data` (asked 4 at the origin and 1000 from it, and the rule's setbacks): reach 4.99 and 2.99, the closed form less the margin. The marked-corner door variant is the same ask through another pin call (scx has one). The pin's per-edge setbacks of the refusal and its reason text are not in scx's refusal (test-gaps line).
+- `asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds`: the pin's `curved_setback_asked_growth_bounded_by_arc_rail_reach_names_and_builds`: names 2.2176 (pin 2.2176); with the far round at 2.758 names the reach 2.21647. Asked at the named setback, the corner at `V` fills, but the body is then refused at the far mitre `W` (`CornerSolve { cause: Apart { gap: 0.5 } }`: the arc's round of 2.0 against the far round of 2.5 or 2.758 beside the cylinder), where the pin builds 16 F 39 E 25 V; the test accepts that refusal at `W` alone (scx main refuses it too, unrelated to the reach; test-gaps line). The pin's one-step-below check is left out (the search's neighbour below fails by construction) and its graded/kept_definitions checks are replaced by scx_check's solid class.
+- `asked_growth_uncertified_within_an_arc_rail_reach_is_refused_naming_it`: the pin's `curved_setback_asked_growth_uncertified_within_arc_rail_reach_is_refused`: reach 2.19290.
+- `rule_growth_within_a_rail_reach_builds`: the pin's `curved_setback_auto_growth_bounded_by_rail_reach_builds`: 16 F 38 E 24 V (built on main too).
+
+Changed on purpose: `curved_setback.rs` `d_prism_room_is_measured_along_the_edges`. The D prism's far mitre at `(4, -sqrt 84, 10)` cuts both rounds, which `far_ring` now reads (scx main read no claim there), so the arc's and the chord's rooms are less that cut (the pin's rail reach, which names the same bound); the upright's room is unchanged.
+
+Removed: none. Sampled: none. Solidcore bugs: none (scx main was wrong on the two arc cases; the pin is right).
+
+**Search cost (12-05, second commit).** The first cut of this slice ended the asked search grid at the reach's scale. The pin's `grow_curved` keeps its grid to twice the setbacks (`hi_scale` 2 for a curved corner) and holds every trial at its `most`, so a scale past the reach tries the fill held at the reach. The shorter grid put more bisection probes just under the answer. A fill that fails there runs the pin's degree loop (3 to 9) with each degree's dual QP run to its proof of infeasibility (6-26 s at degree 9), so dd25 cost +107% and dd2758 +73%. `grown_fill` now keeps the pin's grid and tries each set of setbacks once, keyed by its distances: scales held at the same setbacks reuse the first answer. The answers are unchanged. Op cost, instructions:u, one pinned core, branch vs main: box14 175.3G vs 176.1G, box16 182.3G vs 182.5G, dd25 779.6G vs 786.8G, dd2758 1492.5G vs 1541.3G, dd278 837.1G vs 1521.8G, auto 2188.9G vs 2183.6G (+0.2%). A failed fill is still the pin's whole degree loop. An early proof of failure across degrees would be new design, beyond the pin.

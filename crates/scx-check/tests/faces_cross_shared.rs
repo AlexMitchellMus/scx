@@ -493,3 +493,83 @@ fn walls_that_cross_beside_a_crease_are_found() {
     let f = found_within(&turned_back_at(-10.0 * allowed, 1.0), 2_000_000);
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
 }
+
+/// A sheet folded nearly flat: one face on `z = 0` and one on the plane through the x axis at
+/// `ANGLE` below it, both on the side `y < 0`, sharing a cubic edge 8 long along the x axis.
+/// The edge bows aside to `+y` by up to `bump` over the parameters `[from, from + 0.75]` (its
+/// x is its parameter): there the axis, where the planes meet, runs inside both faces, so they
+/// cross, as deep as the edge stands off the axis. Off the axis by at most `ANGLE bump`, the
+/// edge lies on both faces.
+fn folded(bump: f64, from: f64) -> Brep {
+    const ANGLE: f64 = 1e-3;
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    // Uniform knots 1/8 apart, clamped; each control point at its Greville abscissa, so the
+    // curve's x is its parameter. A point whose basis lies wholly in `(from, from + 0.75)` is
+    // moved aside.
+    let (step, deg) = (0.125, 3);
+    let inner: Vec<f64> = (1..64).map(|k| f64::from(k) * step).collect();
+    let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([8.0; 4]).collect();
+    let pts: Vec<[f64; 3]> = (0..knots.len() - deg - 1)
+        .map(|i| {
+            let x = knots[i + 1..=i + deg].iter().sum::<f64>() / deg as f64;
+            let aside = knots[i] > from && knots[i + deg + 1] < from + 0.75;
+            [x, if aside { bump } else { 0.0 }, 0.0]
+        })
+        .collect();
+    let edge = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(KnotVector::new(deg, knots).unwrap(), pts, None).unwrap(),
+    ));
+    let (c, sn) = (fmath::cos(ANGLE), fmath::sin(ANGLE));
+    let (o, e) = (
+        s.v(Point3::new(0.0, 0.0, 0.0)),
+        s.v(Point3::new(8.0, 0.0, 0.0)),
+    );
+    let shared = s.edge(edge, 0.0, 8.0, [o, e]);
+    let [a0, a8] = [0.0, 8.0].map(|x| s.v(Point3::new(x, -2.0, 0.0)));
+    let [b0, b8] = [0.0, 8.0].map(|x| s.v(Point3::new(x, -2.0 * c, -2.0 * sn)));
+    let flat = vec![
+        s.line(a0, a8),
+        s.line(a8, e),
+        (shared.0, Sense::Reversed),
+        s.line(o, a0),
+    ];
+    let tilted = vec![shared, s.line(e, b8), s.line(b8, b0), s.line(b0, o)];
+    let plane =
+        |n: Vec3| Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, n, Vec3::X).unwrap()));
+    for (surface, uses) in [
+        (plane(Vec3::Z), flat),
+        (plane(Vec3::new(0.0, sn, -c)), tilted),
+    ] {
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    }
+    s.d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// PF806: the folded sheet's crossing, where its edge bows off the axis between two of the
+/// samples by which a branch is taken to follow it (an eighth of the edge apart, at whole x),
+/// is found as where the bow reaches a sample; with no bow the faces meet only along the edge.
+#[test]
+fn a_crossing_beside_a_shared_edge_between_its_samples_is_found() {
+    for (bump, from) in [(5e-4, 3.05), (5e-4, 2.6)] {
+        let f = found(&folded(bump, from));
+        assert!(
+            f.list
+                .iter()
+                .any(|x| matches!(x, Finding::FacesCross { .. })),
+            "bump {bump} from {from}: {:?} {:?}",
+            f.list,
+            f.undecided
+        );
+    }
+    let f = found(&folded(0.0, 3.05));
+    assert!(
+        f.list.is_empty() && f.undecided.is_empty(),
+        "{:?} {:?}",
+        f.list,
+        f.undecided
+    );
+}
