@@ -434,6 +434,15 @@ pub fn classify(
         } else if chords > 0 {
             // a chord meeting rounds: no sphere or bisector plane meets both tangentially
             via(event, SetbackWhy::Section)
+        } else if matches!(event, CornerEvent::Turn(_))
+            && crate::law_turn::takes(body, plan, asks, corner)
+            && !blended
+                .iter()
+                .chain(corner.others())
+                .any(|&e| opts.asked(e, v).is_some())
+        {
+            // law rounds at a turn (row `PF712`): the pin's two-fillet mitre, as for radii
+            CornerRoute::Built(event)
         } else if blended
             .iter()
             .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
@@ -2365,7 +2374,7 @@ fn proved_in_plane(curve: &Curve, over: Extent1d, point: Point3, m: Vec3, tol: f
 /// regula falsi (Illinois). The spans are the march's own certified steps, so a crossing
 /// shows as a change of side between two span ends. `None` where no span brackets one or the
 /// refinement does not come within `tol`.
-fn crossing_in_spans(
+pub(crate) fn crossing_in_spans(
     rail: impl Fn(f64) -> Point3,
     (at, m): (Point3, Vec3),
     t0: f64,
@@ -2415,6 +2424,61 @@ fn crossing_in_spans(
         (b, fb) = (c, fc);
     }
     None
+}
+
+/// The plane an open end's free edges lie in, and each rail's spine parameter where it
+/// crosses it (row `BCE3-1`, the pin's `calc_fillet_end` where its end curve is planar): at
+/// the open vertex `v` of `run`'s edge `e` ([`crate::EndKind::Open`]), each support's one
+/// free edge there (an edge of one fin, on that support), and both edges proved within `tol`
+/// of one plane ([`scx_curve::plane_of`]), as the edges a planar cap left when it was taken
+/// off. The round cut by that plane is then the end: its ends are the rails' crossings of the
+/// plane, which lie on the free edges, and it leaves each there along its free edge, since the
+/// round is tangent to its support along the rail. `None` where a support has no one free
+/// edge at `v`, the edges single out no plane, or a rail does not cross it.
+pub(crate) fn open_cut(
+    body: &Brep,
+    run: &Run,
+    e: EdgeId,
+    v: VertexId,
+    tol: f64,
+) -> Option<(Frame, [f64; 2])> {
+    let vertex = body.vertex(v)?;
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (t, side) = if edge.start().id() == v {
+        (interval.min(), Approach::Above)
+    } else {
+        (interval.max(), Approach::Below)
+    };
+    let mut pieces = Vec::with_capacity(2);
+    for face in run.faces() {
+        let mut free = vertex.edges().filter(|x| {
+            x.id() != e && x.fins().nth(1).is_none() && x.fins().any(|f| f.face == face)
+        });
+        let x = free.next()?;
+        if free.next().is_some() {
+            return None;
+        }
+        let (c, [a, b]) = crate::chain::curve_of(body, x.id()).ok()?;
+        pieces.push((c, Extent1d::new(a, b)?));
+    }
+    let plane = scx_curve::plane_of::plane_of(&pieces, tol).ok()??;
+    let n = Vec3::from(plane.normal);
+    let point = vertex.point();
+    let rate = curve.jet::<1>(t, side).d[0];
+    let mut ts = [t; 2];
+    for (slot, s) in ts.iter_mut().zip(run.blend().supports()) {
+        let rail = |t: f64| s.surface().point(s.rail().point(t));
+        *slot = station_on(rail, (point, n), t, rate, tol)?;
+    }
+    let hint = if n.cross(Vec3::X).length() > 0.5 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    Some((Frame::new(point, n, hint)?, ts))
 }
 
 /// Whether the curve `nc`, leaving its vertex at `nt` (from `side`) along a plane square to
@@ -4431,7 +4495,7 @@ fn side_turn(
         Surface::Cylinder(_) => {
             let m = side_march(&surface, &side, [adjust, low], reach, res, budget, stop)?
                 .ok_or(apart)?;
-            let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+            let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
             let [on_blend, on_face] = m.on;
             let rec = Recorded {
                 acc,

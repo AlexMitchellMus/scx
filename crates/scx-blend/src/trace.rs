@@ -574,6 +574,7 @@ pub(crate) fn trace_tried(
         None,
         true,
         before,
+        [None; 2],
         rims,
         budget,
         stop,
@@ -641,6 +642,28 @@ pub(crate) fn traced_past(
     )
 }
 
+/// Row `PT17`: [`traced_past`] with each run's march past its open ends stopped at `to`
+/// where given (the station before which the ball's centres fold back, so the band ends
+/// there rather than at the WR-609 reach).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn traced_past_to(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    past: &[FaceId],
+    to: [Option<f64>; 2],
+    rims: &closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    traced_off(
+        body, chain, size, section, tolerance, past, None, true, None, to, rims, budget, stop,
+    )
+    .0
+}
+
 /// Row `PF997`: [`trace_on_rims`] with the chain's end link `link`, whose first station is off
 /// its face ([`TraceError::StartsOutside`]), traced with both rails on their supports
 /// continued ([`Run::past`]), as [`trace_past`] continues a face of every link: the pin's rail
@@ -668,6 +691,7 @@ pub(crate) fn trace_past_end(
         Some(link),
         false,
         None,
+        [None; 2],
         rims,
         budget,
         stop,
@@ -689,7 +713,8 @@ fn traced(
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced_off(
-        body, chain, size, section, tolerance, past, None, neighbours, None, rims, budget, stop,
+        body, chain, size, section, tolerance, past, None, neighbours, None, [None; 2], rims,
+        budget, stop,
     )
     .0
 }
@@ -707,6 +732,7 @@ fn traced_off(
     past_link: Option<EdgeId>,
     neighbours: bool,
     before: Option<&Trace>,
+    to: [Option<f64>; 2],
     rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -715,7 +741,7 @@ fn traced_off(
         let mut off = false;
         let trace = trace_links(
             body, chain, size, section, tolerance, past, past_link, neighbours, centred, before,
-            rims, &mut off, budget, stop,
+            to, rims, &mut off, budget, stop,
         );
         (trace, off)
     };
@@ -755,6 +781,7 @@ fn trace_links(
     neighbours: bool,
     centred: bool,
     before: Option<&Trace>,
+    to: [Option<f64>; 2],
     rims: &closed::Rims<'_>,
     off: &mut bool,
     budget: &mut Budget,
@@ -801,6 +828,7 @@ fn trace_links(
         },
         neighbours,
         centred,
+        to,
         stop,
     };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
@@ -1094,11 +1122,15 @@ struct LinkAsk<'a, 'b> {
     past: &'a [FaceId],
     neighbours: bool,
     centred: bool,
+    /// Where the march past each open end stops when nothing else runs it on
+    /// ([`traced_past_to`]).
+    to: [Option<f64>; 2],
     stop: &'a Stop,
 }
 
 impl LinkAsk<'_, '_> {
-    /// [`run`] from `first` (the edge's middle where `None`), its rails run on to `on`.
+    /// [`run`] from `first` (the edge's middle where `None`), its rails run on to `on`, else
+    /// to the ask's own `to`.
     fn run<R: Reach>(
         &self,
         first: Option<f64>,
@@ -1119,7 +1151,7 @@ impl LinkAsk<'_, '_> {
             self.past,
             self.neighbours,
             self.centred,
-            on,
+            [on[0].or(self.to[0]), on[1].or(self.to[1])],
             budget,
             self.stop,
         )
@@ -1281,6 +1313,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             past: &[],
             neighbours: self.neighbours,
             centred: false,
+            to: [None; 2],
             stop,
         }))
     }
@@ -1743,6 +1776,37 @@ fn run<R: Reach>(
         }
         _ => None,
     };
+    // a chamfer's setback below the smallest size a round builds puts its rail on the edge
+    // within the zone: refused naming it, before its offsets are read (which may fold), the
+    // given distances as they are (a knife edge's too) and an angle's or a chord's at the
+    // chain's wedge (the pin's `setback_below_resolution` in `prepare_chamfers_along`,
+    // #21004). Not a retry or a swallowed refusal: a size whose setbacks are not read here
+    // (a cause from `held` or `setbacks`) is refused by the reading just below
+    // (`at_wedge`), which reads the same setbacks first and returns that cause; a cusp's
+    // non-equal sizes are refused by `in_cusp` above
+    if section == Section::Chord {
+        let setbacks = match asked.held(e, reading.faces) {
+            Ok(Some(held)) => Some(held.map(Length::mm)),
+            // a distance and angle beside a curved face: its true feet's setbacks
+            Ok(None) if cusp.is_none() && true_feet.is_some() => {
+                true_feet.as_ref().map(|t| t.at.setbacks)
+            }
+            Ok(None) if cusp.is_none() => asked
+                .setbacks(e, reading.faces, m.wedge.unwrap_or(theta))
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let zone = body.resolution().zone();
+        if let Some(s) =
+            setbacks.and_then(|s| crate::too_small::setback_below_resolution(s, zone.mm()))
+        {
+            return Err(size_err(SizeError::BelowResolution {
+                size: Length::from_mm(s),
+                zone,
+            }));
+        }
+    }
     let at = match (cusp, law, true_feet) {
         (Some(at), _, _) => at,
         (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
@@ -2324,15 +2388,16 @@ fn first_station(
         Err(cause) => {
             // no section found at all: a ball wider than a face by its definition is named
             // (the pin's `ball_wider_than_a_face_along_the_edge`)
-            let refused = match wider_than_a_face(tracer, reading.faces, seeds, size, section) {
-                Some((face, offset, fits)) => TraceError::TooTight {
-                    edge: e,
-                    face,
-                    offset,
-                    fits,
-                },
-                None => TraceError::Station { edge: e, cause },
-            };
+            let refused =
+                match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size, section) {
+                    Some((face, offset, fits)) => TraceError::TooTight {
+                        edge: e,
+                        face,
+                        offset,
+                        fits,
+                    },
+                    None => TraceError::Station { edge: e, cause },
+                };
             let Some(nears) = again else {
                 return Err(refused);
             };
@@ -3309,13 +3374,20 @@ fn worst(span: &RailSpan) -> f64 {
 /// foot at `seeds`, along the normal on the support's side) past its centre, its axis or its
 /// tube's circle by more than the tolerance. Such a face curves toward the ball by one over
 /// its radius at every point, so no ball of that radius touches it without cutting into it,
-/// and one of a radius below the face's fits. `None` for any other face or size, for a ball
-/// on the outer side, and for one no wider than the face (as wide collapses its offset,
-/// judged elsewhere).
+/// and one of a radius below the face's fits. Any other face is judged by its largest curvature
+/// toward the ball at the edge's point `on_edge` (the pin's `BallIsRegular` focal test, which
+/// its `refuse_irregular_balls` asks of every traced ball; here no ball was found, so the
+/// face is read where the station was asked): curving tighter than the ball by more than the
+/// focal margin there, it names one over that curvature. That is the face's limit at the
+/// station only: a face curving tighter elsewhere along the edge refuses the named size again
+/// at its own stations ([`march_run`]'s focal test). `None` for any other size, for a ball on
+/// the outer side, and for one no wider than the face (as wide collapses its offset, judged
+/// elsewhere).
 fn wider_than_a_face(
     tracer: &Tracer<'_>,
     faces: [FaceId; 2],
     seeds: [Point2; 2],
+    on_edge: [Point2; 2],
     size: &DefSize,
     section: &Section,
 ) -> Option<(FaceId, f64, f64)> {
@@ -3324,7 +3396,14 @@ fn wider_than_a_face(
     };
     let r = r.mm();
     let mut least: Option<(FaceId, f64, f64)> = None;
-    for ((s, uv), face) in tracer.blend.supports().iter().zip(seeds).zip(faces) {
+    for (((s, uv), at), face) in tracer
+        .blend
+        .supports()
+        .iter()
+        .zip(seeds)
+        .zip(on_edge)
+        .zip(faces)
+    {
         let surface = s.surface();
         let Some(n) = surface.normal(uv, ABOVE) else {
             continue;
@@ -3332,6 +3411,14 @@ fn wider_than_a_face(
         let p = surface.point(uv);
         let off = n.as_vec() * (s.side().sign() * r);
         let Some((centre, radius)) = round_of(surface, p, tracer.tol) else {
+            // any other face: its largest curvature toward the ball where the edge crosses
+            // the station's plane (the pin's `BallIsRegular` focal test, `refuse_irregular_balls`,
+            // read where no ball was found to judge): curving tighter than the offset, no ball
+            // of that radius touches it there without cutting into it
+            let k = curvature_toward(surface, at, off);
+            if 1.0 - r * k < -FOCAL && least.is_none_or(|(_, _, w)| 1.0 / k < w) {
+                least = Some((face, r, 1.0 / k));
+            }
             continue;
         };
         let to = centre - p;

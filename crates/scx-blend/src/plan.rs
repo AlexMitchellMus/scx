@@ -786,6 +786,62 @@ fn onto_ends(
     Ok(out)
 }
 
+/// Row `PF1157`: the smooth crossings the march read itself on run `k` of `t` part way along
+/// its link, at an end of the run no other link meets (the chain ends there), each with its
+/// piece rolled on over the seam to the run's end ([`Toward::End`]): the same roll-on as
+/// [`onto_ends`]' for a rail whose crossing the march left unread (the pin's recovery after
+/// the trace, `Recovery::segments`, does not ask which). The pieces the march does not build
+/// whole are left to [`roll_on`] as before.
+#[allow(clippy::too_many_arguments)]
+fn read_onto_ends(
+    body: &Brep,
+    ask: usize,
+    t: &Trace,
+    k: usize,
+    ls: &[Leave],
+    (tol, scale): (f64, f64),
+    bend_of: &BTreeMap<EdgeId, Bend>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Leave, Run)>, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(Vec::new());
+    };
+    let vertices = ends(body, run.edge())?;
+    let mut out = Vec::new();
+    for l in ls.iter().filter(|l| l.smooth()) {
+        let Some(&vertex) = vertices.get(l.end()) else {
+            continue;
+        };
+        let mut met = false;
+        for (j, other) in t.runs().iter().enumerate() {
+            met |= j != k && ends(body, other.edge())?.contains(&vertex);
+        }
+        if met
+            || !mid_link(body, run, vertex, l)
+            || !holds_ball(body, l, scale, bend_of.get(&run.edge()), budget, stop)
+        {
+            continue;
+        }
+        let [a, b] = l.t();
+        let at = Crossing {
+            t: 0.5 * (a + b),
+            end: l.end(),
+            vertex,
+            onto: l.onto(),
+            rail: l.rail(),
+            to: Toward::End,
+        };
+        if let Some(piece) =
+            crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
+                .map_err(|cause| PlanError::trace(ask, cause))?
+        {
+            out.push((*l, piece));
+        }
+    }
+    Ok(out)
+}
+
 /// Row `PF953`: whether the chain of the round of `run` ends at `v` as a free end the pin
 /// merges: no other asked edge there, an edge at `v` splits one of the round's supports (its
 /// two faces on one surface), and the pin's corner reading gives the global merge
@@ -1220,7 +1276,15 @@ pub fn plan(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, false, None,
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        false,
+        TracePast::No,
+        None,
     )
     .0
 }
@@ -1236,9 +1300,56 @@ pub(crate) fn plan_past(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, false, true, None,
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        false,
+        TracePast::Off,
+        None,
     )
     .0
+}
+
+/// Row `PT17`: [`plan`] with every rail on either of `faces` traced on its support continued
+/// past the face from the start (`trace::traced_past`), whether or not the rail starts off
+/// it: the plan of a round on a cone wall (`RollWhy::ConeWall`), whose rail on the cone
+/// leaves it partway or is off it, for the solid its sheet bounds ([`crate::cone_wall`]).
+pub(crate) fn plan_continuing(
+    body: &Brep,
+    asks: &[BlendAsk],
+    faces: [FaceId; 2],
+    to: [Option<f64>; 2],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        false,
+        TracePast::Faces(faces, to),
+        None,
+    )
+    .0
+}
+
+/// Which faces a plan traces past ([`plan_ends`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TracePast {
+    /// None: a rail ends where it leaves its face.
+    No,
+    /// The face a chain starts off ([`plan_past`]).
+    Off,
+    /// These faces, from the start, each run's march past its open ends stopped at the
+    /// given stations ([`plan_continuing`]).
+    Faces([FaceId; 2], [Option<f64>; 2]),
 }
 
 /// The face [`plan_past`] continues for a chain whose trace starts off `face`: the one its
@@ -1275,7 +1386,15 @@ pub fn plan_across_seams(
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
     plan_ends(
-        body, asks, tolerance, budget, stop, false, true, false, None,
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        true,
+        TracePast::No,
+        None,
     )
     .0
 }
@@ -1299,7 +1418,7 @@ pub(crate) fn plan_across_seams_after(
         stop,
         false,
         true,
-        false,
+        TracePast::No,
         Some(before),
     )
     .0
@@ -1326,7 +1445,7 @@ pub(crate) fn plan_run_out(
         stop,
         true,
         false,
-        false,
+        TracePast::No,
         Some(before),
     )
     .0
@@ -1341,7 +1460,7 @@ fn plan_ends(
     stop: &Stop,
     run_out: bool,
     neighbours: bool,
-    past: bool,
+    past: TracePast,
     before: Option<&Plan>,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
@@ -1362,7 +1481,7 @@ fn plan_body(
     stop: &Stop,
     run_out: bool,
     neighbours: bool,
-    past: bool,
+    past: TracePast,
     before: Option<&Plan>,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
@@ -1571,6 +1690,10 @@ fn plan_body(
         let traced = if let Some(t) = same {
             *tried |= t.off(body);
             Ok(t.clone())
+        } else if let TracePast::Faces(faces, to) = past {
+            crate::trace::traced_past_to(
+                body, &chain, &a.size, a.section, tolerance, &faces, to, &rims, budget, stop,
+            )
         } else if neighbours {
             let (t, off) = trace_tried(
                 body,
@@ -1626,7 +1749,10 @@ fn plan_body(
         let mut past_end = None;
         let traced = match traced {
             Err(TraceError::StartsOutside { edge, face })
-                if !past && !neighbours && same.is_none() && bend == Bend::Concave =>
+                if past == TracePast::No
+                    && !neighbours
+                    && same.is_none()
+                    && bend == Bend::Concave =>
             {
                 match beyond_the_end(body, &chain, edge, a, tolerance, &rims, budget, stop)? {
                     Some((t, at)) => {
@@ -1662,17 +1788,21 @@ fn plan_body(
                 }
         };
         let traced = match traced {
-            Err(TraceError::StartsOutside { face, .. }) if past || off_plane(face) => traced_past(
-                body,
-                &chain,
-                &a.size,
-                a.section,
-                tolerance,
-                &[along_the_chain(body, &chain, face)],
-                &rims,
-                budget,
-                stop,
-            ),
+            Err(TraceError::StartsOutside { face, .. })
+                if past == TracePast::Off || off_plane(face) =>
+            {
+                traced_past(
+                    body,
+                    &chain,
+                    &a.size,
+                    a.section,
+                    tolerance,
+                    &[along_the_chain(body, &chain, face)],
+                    &rims,
+                    budget,
+                    stop,
+                )
+            }
             t => t,
         };
         let (traced, left) = match traced {
@@ -1710,6 +1840,10 @@ fn plan_body(
                             let r = &rims;
                             onto_ends(body, ask, &t, k, bridged, open, &ls, at, b, r, budget, stop)?
                         }
+                        (None, None) if !neighbours => {
+                            let at = (tolerance.mm(), a.size.scale().mm());
+                            read_onto_ends(body, ask, &t, k, &ls, at, &bend_of, budget, stop)?
+                        }
                         _ => Vec::new(),
                     };
                     // a march that ran out stalled toward an end the plan gave its roll-on to
@@ -1724,7 +1858,11 @@ fn plan_body(
                     let unsettled = if to_ends.is_empty() {
                         unsettled
                     } else {
-                        ls.extend(to_ends.iter().map(|(l, _)| *l));
+                        for (l, _) in &to_ends {
+                            if !ls.contains(l) {
+                                ls.push(*l);
+                            }
+                        }
                         ends_to.extend(to_ends.into_iter().map(|(l, p)| (k, l, p)));
                         None
                     };

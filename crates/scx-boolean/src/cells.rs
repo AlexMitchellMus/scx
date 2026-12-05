@@ -314,6 +314,42 @@ impl Labels<'_> {
     }
 }
 
+impl Labels<'_> {
+    /// The cells either side of a lone piece of `a` (front, back, as its operand face faces,
+    /// its material behind it where `back`) between `a`'s cells `cells` at its face, found
+    /// [`Class::On`] `b`'s face `g` (`same` as for a coincident piece) with no copy drawn in
+    /// `g`, beside its partner in `g`, which the selection keeps where `partner_kept`. `None`
+    /// for a piece that goes.
+    ///
+    /// The pin's `resolve_tangent_patch` for `a`'s patch (#17118, #21931), the twin of
+    /// [`Self::kept_patch`]: the piece is kept iff whether `rule` keeps a copy of the pair
+    /// (the coincident rule of [`Self::sides`]) differs from whether the partner is kept.
+    /// Whether the piece lies in the tool or out of it is below the coincidence, so it is not
+    /// read: a kept piece lies on the one of the two where `rule` keeps it, and goes where
+    /// both or neither are, as for `b`'s piece.
+    pub(crate) fn kept_patch_of_a(
+        &self,
+        rule: &Rule<'_>,
+        cells: [Membership; 2],
+        partner_kept: bool,
+        same: bool,
+        back: bool,
+    ) -> Option<[Membership; 2]> {
+        let t = self.tool;
+        let copy = pick(rule, with_tool(cells, same == back, t), back).is_some();
+        if copy == partner_kept {
+            return None;
+        }
+        let mut kept = [cells, cells.map(|m| m.union(t))]
+            .into_iter()
+            .filter(|&c| pick(rule, c, back).is_some());
+        match (kept.next(), kept.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    }
+}
+
 /// The cells either side of a face, `t` added on the back (`back`) or the front.
 fn with_tool([front, behind]: [Membership; 2], back: bool, t: Membership) -> [Membership; 2] {
     if back {

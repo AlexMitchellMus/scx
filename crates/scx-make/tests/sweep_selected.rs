@@ -15,7 +15,7 @@
 //! plane, an edge slid onto the body; and so are what this build does not sweep.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, PI, SQRT_2, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, SQRT_2, TAU};
 
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
@@ -388,19 +388,75 @@ fn a_vertex_on_the_axis_is_refused() {
     ));
 }
 
-/// Not built yet, by name: a face turned about an axis off its plane, a curve turned about
-/// an axis no plane through which holds it, and a screw.
+/// A face turned about an axis off its plane that carries every point of it across the
+/// plane one way: the solid between the face and its turned copy, walled by its edges'
+/// surfaces of revolution (cylinders and planes for a square's sides). A point `p`
+/// crosses at `f(p) = (p - o) . (n x a)` per radian, linear in `p`, so the solid fills
+/// `|angle| |f(c)| A` (`c` the face's centre). Counts as the pin's quarter ring's: 11 faces
+/// and 20 edges. A side square to the axis but off a plane through it sweeps a plane.
 #[test]
-fn what_is_not_swept_yet_is_named() {
+fn a_face_turned_about_an_axis_off_its_plane_fills_its_sweep() {
     let b = cube(10.0);
     let bottom = [face_on(&b, Vec3::Z, 0.0)];
-    let off = Motion::Turn {
+    let top = [face_on(&b, Vec3::Z, 10.0)];
+    // The bottom down and out about the line `y = -1, z = -3` along x: `|f(c)| = 6`.
+    let below = Motion::Turn {
         origin: Point3::new(0.0, -1.0, -3.0),
         axis: Vec3::X,
         angle: -1.0,
     };
+    let out = run(&b, &faces(&bottom), &below).unwrap();
+    assert_eq!(out.faces().len(), 11);
+    assert_eq!(out.edges().len(), 20);
+    assert_eq!(solid_regions(&out), 2);
+    close(volume(&out), 1000.0 + 1.0 * 6.0 * 100.0);
+    // The top up and over about the line `y = -5, z = 0` along x: `|f(c)| = 10`.
+    let over = Motion::Turn {
+        origin: Point3::new(0.0, -5.0, 0.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_4,
+    };
+    let out = run(&b, &faces(&top), &over).unwrap();
+    assert_eq!(out.faces().len(), 11);
+    assert_eq!(solid_regions(&out), 2);
+    close(volume(&out), 1000.0 + FRAC_PI_4 * 10.0 * 100.0);
+    // About a line leaning out of the plane the sides along x turn to hyperboloids: the
+    // piece is built, but the merge does not yet decide a hyperboloid against the box's
+    // face it leaves along their edge (an unresolved pair, typed).
+    let leaning = Motion::Turn {
+        origin: Point3::new(0.0, -5.0, 0.0),
+        axis: Vec3::new(1.0, 0.0, 0.5),
+        angle: FRAC_PI_4,
+    };
     assert!(matches!(
-        unsupported(run(&b, &faces(&bottom), &off)),
+        run(&b, &faces(&top), &leaning),
+        Err(SweepSolidError::Boolean(_))
+    ));
+}
+
+/// Not built yet, by name: a face turned about an axis off its plane that carries part of
+/// it across one way and part the other (or by a whole turn), a curve turned about an axis
+/// no plane through which holds it, and a screw.
+#[test]
+fn what_is_not_swept_yet_is_named() {
+    let b = cube(10.0);
+    let bottom = [face_on(&b, Vec3::Z, 0.0)];
+    let straddling = Motion::Turn {
+        origin: Point3::new(0.0, 5.0, -3.0),
+        axis: Vec3::X,
+        angle: -1.0,
+    };
+    assert!(matches!(
+        unsupported(run(&b, &faces(&bottom), &straddling)),
+        SweepSolidUnsupported::OffMeridian { .. }
+    ));
+    let whole = Motion::Turn {
+        origin: Point3::new(0.0, -1.0, -3.0),
+        axis: Vec3::X,
+        angle: TAU,
+    };
+    assert!(matches!(
+        unsupported(run(&b, &faces(&bottom), &whole)),
         SweepSolidUnsupported::OffMeridian { .. }
     ));
     // A half ellipse turned about an upright line beside it: no plane through the axis

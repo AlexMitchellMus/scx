@@ -623,3 +623,97 @@ fn a_dome_rim_cut_lens_its_neighbours_move_past_goes() {
         assert_eq!(done.faces().len(), 2);
     }
 }
+
+/// A cylinder of radius 10 and height 20 cut to `cutter`'s inside: a big ball or cylinder
+/// about a centre or an axis at `(c, *, -c)`, `c = 79.5 / √2`, reaching past the top rim only
+/// near `(-10, 0, 20)` (as the plane `z - x = 29` does in [`rim_cut_at`]): a lens face on the
+/// cutter, of a circle arc on the top and a curve on the cylinder.
+fn round_cut(cutter: &Brep) -> Brep {
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    with_cx(|cx| scx_boolean::boolean(&cylinder, cutter, scx_boolean::BooleanOp::Intersect, cx))
+        .unwrap()
+        .body
+}
+
+/// A named cutter of a given radius.
+type Cutter = (&'static str, fn(f64) -> Brep);
+
+const CUT: f64 = 79.5 * core::f64::consts::FRAC_1_SQRT_2;
+
+/// The ball of radius `r` about `(c, 0, -c)`.
+fn cut_ball(r: f64) -> Brep {
+    let f = Frame::new(Point3::new(CUT, 0.0, -CUT), Vec3::Z, Vec3::X).unwrap();
+    scx_make::sphere(&f, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The cylinder of radius `r` about the axis along `y` through `(c, 0, -c)`, from `y = -50`
+/// to `50`.
+fn cut_cylinder(r: f64) -> Brep {
+    let f = Frame::new(Point3::new(CUT, -50.0, -CUT), Vec3::Y, Vec3::X).unwrap();
+    scx_make::cylinder(&f, mm(r), mm(100.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The round-cut cylinders moved in by `d` past `d* ≈ 2.3407`, where the moved top's circle
+/// (radius `10 - d` at `z = 20 - d`) comes within the moved cutter (radius `100 - d`): its
+/// farthest point from the centre or axis is `√((c + 10 - d)² + (c + 20 - d)²)` for both. The
+/// lens goes and the offset is the cylinder of radius `10 - d` and height `20 - 2d`, three
+/// faces. Before, refused `TopologyChanges`. Short of it (`d = 2`) the lens stays, four faces,
+/// the body cut by the moved cutter (an independent construction).
+#[test]
+fn a_round_cut_lens_moved_in_past_its_offset_goes() {
+    let cutters: [Cutter; 2] = [("ball", cut_ball), ("cylinder", cut_cylinder)];
+    for (name, cutter) in cutters {
+        let b = round_cut(&cutter(100.0));
+        let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        assert_eq!(faces.len(), 4, "{name}");
+        for d in [2.35, 2.5, 3.0] {
+            let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+            let done = offset(&b, &all(&faces, -d), want);
+            assert_eq!(done.faces().len(), 3, "{name} {d}");
+        }
+        let d = 2.0;
+        let core = scx_make::cylinder(
+            &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+            mm(10.0 - d),
+            mm(20.0 - 2.0 * d),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        let want = with_cx(|cx| {
+            scx_boolean::boolean(
+                &core,
+                &cutter(100.0 - d),
+                scx_boolean::BooleanOp::Intersect,
+                cx,
+            )
+        })
+        .unwrap()
+        .body;
+        let done = offset(&b, &all(&faces, -d), vol(&want));
+        assert_eq!(done.faces().len(), 4, "{name} {d}");
+    }
+}
+
+/// The cylinder-cut body shelled closed (no open face) past `d*`: the cavity is the moved
+/// cylinder alone, so the shell is the body less it, `7` faces. Refused `TopologyChanges` on
+/// main; the pin builds it (`shell` with no open faces, at 2.5: volume 3627.1393663505587,
+/// seven faces), as here to 1e-15.
+#[test]
+fn a_cylinder_cut_rim_lens_shelled_past_its_offset_goes() {
+    let b = round_cut(&cut_cylinder(100.0));
+    let whole = vol(&b);
+    for d in [2.5, 3.0] {
+        let cavity = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+        close(vol(&done.body), whole - cavity);
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), 7);
+    }
+}

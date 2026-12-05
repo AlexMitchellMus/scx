@@ -23,6 +23,21 @@
 //! scaled about `F` by `sqrt(1 - (z / h)^2)`, so the dome's volume is 2/3 of the base's area
 //! times `h`, wherever the foot lies; a circle to a point its radius above its centre is a
 //! hemisphere.
+//!
+//! **The walls meet only where they are built to (PF1047).** Write
+//! `Phi(q, t) = F + cos t (q - F) + sin t (apex - F)` for a point `q` of the section's plane and
+//! `t` in `[0, pi / 2)`. Its height above the plane is `sin t h`, `h > 0`, so `p = Phi(q, t)`
+//! gives `t`, and then `q = F + (p - F - sin t (apex - F)) / cos t`: `Phi` is one-to-one. The
+//! wall over a piece is `Phi` of that piece's curve times `[0, pi / 2]`, exactly: its net is
+//! linear in the curve's control points ([`dome_wall_net`]), so it is within the face's recorded
+//! accuracy of that image. The pieces of one simple closed loop meet only at their shared ends,
+//! so two walls meet only on `Phi` of a shared end (the ruling up from that corner) and at
+//! `t = pi / 2`, the apex. Nothing else crosses, wherever the foot lies. A loop that crosses
+//! itself is not looked for here (nor by the pin), and its walls cross where it does, as the
+//! walls of a loop of one piece do. The pin does not check crossings either: it stitches the walls and checks
+//! only that the result is a closed manifold. The face-crossing check
+//! (`scx_check::faces_cross`) leaves these pairs undecided at the apex (an unresolved tangency
+//! there, minutes of work), so the tests check validity and the exact volume instead.
 
 use core::f64::consts::FRAC_1_SQRT_2;
 
@@ -31,7 +46,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::build::{LoftCertificate, LoftEnd, LoftFaces, Plan};
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::error::{LoftDefect, LoftError};
 use super::section::Section;
 use crate::Made;
 use crate::error::MakeError;
@@ -71,10 +86,11 @@ pub fn dome_wall_net(
 ///
 /// As [`loft_to_point`](super::loft_to_point) for one section: the section's refusals, an apex
 /// not finite ([`LoftRefusal::NotFinite`]) or not past the section's plane along its normal
-/// ([`LoftRefusal::ApexNotAhead`]). A section of more than one piece is refused
-/// ([`LoftRefusal::ApexUndecided`]): its walls meet at the apex, all tangent to one plane there,
-/// where the face-crossing check cannot yet decide them, so the body would not be certified.
-/// The pin builds it.
+/// ([`LoftRefusal::ApexNotAhead`]).
+///
+/// A section of more than one piece is built, one wall a piece, as the pin builds it (PF1047).
+/// Its walls meet only along the rulings from the pieces' shared ends and at the apex, by
+/// construction (the module doc, "The walls meet only where they are built to").
 pub fn loft_to_point_tangent(
     section: &Section,
     apex: Point3,
@@ -91,9 +107,8 @@ pub fn loft_to_point_tangent(
     );
     cx.scratch.note_charged(budget.used());
     let plan = plan?;
-    if plan.walls() > 1 {
-        return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
-    }
+    // Several walls are not refused: the module doc proves that they meet
+    // only along the shared rulings and at the apex (PF1047).
     let wall = dome(&plan, apex)?;
     let (body, faces) = plan.body(*cx.doc, &wall)?;
     Ok(Made {

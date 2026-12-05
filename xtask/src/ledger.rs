@@ -10,7 +10,8 @@
 //! - the **pin method** the port follows (`Owed::pin_method`), with its file and line from
 //!   the pin function ledger (`docs/research/88-data/pin_fn_ledger.tsv`);
 //! - the **sites**: every expression of a library crate that names the kind, however it is
-//!   written (`owed: Owed::X`, `Some(Owed::X)`, `built(Owed::X)`), with its function;
+//!   written (`owed: Owed::X`, `Some(Owed::X)`, `built(Owed::X)`, a retry's
+//!   `cx.scratch.owe(Owed::X, ..)`), with its function;
 //! - the **cases**: the count-file lines (`crates/scx-difftest/tests/diff/*_count.txt`) holding
 //!   `built sampled` and `owed=X`;
 //! - for a kind with no site, why it stays: the text after `Unused: ` in the variant's doc.
@@ -51,6 +52,9 @@ const DOCS: &str = "crates/scx-num/src/cert/owed";
 /// Files that name every kind without giving one: the definition and the wire mappings.
 const NOT_SITES: &[&str] = &["scx-num/src/cert.rs", "scx-record/src/body.rs"];
 const PIN_FNS: &str = "docs/research/88-data/pin_fn_ledger.tsv";
+/// The pin method of a kind the pin has no twin for (`ScxRetry`: a retry scx added itself);
+/// its sites name what they fall back to instead.
+const NO_PIN: &str = "none";
 
 /// One kind as the table declares it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -332,6 +336,30 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_pat(&mut self, _: &'a syn::Pat) {}
 
+    /// A kind bound to a name and nothing more (`let _retry = Owed::PinRetry;`) reaches no
+    /// record, so no result carries it: an error, not a site. A tag reaches a result through
+    /// `cx.scratch.owe(..)`, a `Basis::Sampled`, or a flag returned to a caller that notes it.
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        if let Some(init) = &l.init
+            && let syn::Expr::Path(e) = &*init.expr
+            && let Some(of) = e.path.segments.iter().rev().nth(1)
+            && of.ident == "Owed"
+        {
+            let line = e
+                .path
+                .segments
+                .last()
+                .map_or(0, |k| k.ident.span().start().line);
+            self.errors.push(format!(
+                "{}:{line}: a kind bound to a name reaches no result; note it with \
+                 `cx.scratch.owe(..)`, record it, or return it to a caller that does",
+                self.rel()
+            ));
+            return;
+        }
+        visit::visit_local(self, l);
+    }
+
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
         if !matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
             visit::visit_expr_binary(self, b);
@@ -463,10 +491,10 @@ impl Ledger {
             if k.proof.is_empty() {
                 out.push(format!("{n}: its doc has no `Owed: ` sentence"));
             }
-            if !self.pin_fns.contains_key(&k.pin) && !app_fn(&k.pin) {
+            if k.pin != NO_PIN && !self.pin_fns.contains_key(&k.pin) && !app_fn(&k.pin) {
                 out.push(format!(
-                    "{n}: pin_method `{}` is neither a key of {PIN_FNS} nor \
-                     `crates/<crate>/src/<file>.rs::<fn>`",
+                    "{n}: pin_method `{}` is neither a key of {PIN_FNS}, \
+                     `crates/<crate>/src/<file>.rs::<fn>` nor `{NO_PIN}`",
                     k.pin
                 ));
             }
@@ -520,6 +548,7 @@ impl Ledger {
             let _ = write!(b, "\n### `{}`\n\n- Proof owed: {}\n", k.name, k.proof);
             let _ = match self.pin_fns.get(&k.pin) {
                 Some(at) => writeln!(b, "- Pin method: `{}` (`{at}`)", k.pin),
+                None if k.pin == NO_PIN => writeln!(b, "- Pin method: none (no pin twin)"),
                 None => writeln!(b, "- Pin method: `{}` (application code)", k.pin),
             };
             if !k.unused.is_empty() {
@@ -624,6 +653,7 @@ mod tests {
                 built(Owed::C);
                 on.then_some(Owed::D);
                 let v = vec![Owed::E];
+                cx.scratch.owe(Owed::F, Some(at));
                 if o == Owed::R || matches!(o, Owed::R) { }
                 match o { Owed::R => {} _ => {} }
             }
@@ -643,6 +673,7 @@ mod tests {
                 ("C", "x/src/lib.rs (after)"),
                 ("D", "x/src/lib.rs (after)"),
                 ("E", "x/src/lib.rs (after)"),
+                ("F", "x/src/lib.rs (after)"),
             ]
         );
         assert!(s.errors.is_empty());
@@ -656,6 +687,8 @@ mod tests {
             "use scx_num::cert::Owed as Proof;",
             "fn f() { let o = Owed::ALL; }",
             "fn f() { let o = Owed::from_name(n); }",
+            "fn f() { let _retry = Owed::PinRetry; }",
+            "fn f() { let _retry = scx_num::cert::Owed::PinRetry; }",
         ] {
             assert_eq!(scanned(text).errors.len(), 1, "{text}");
         }
@@ -695,6 +728,22 @@ mod tests {
         l.sites.extend([at("B")]);
         l.cases.extend([at("Z")]);
         assert_eq!(l.faults().len(), 2);
+    }
+
+    #[test]
+    fn a_kind_with_no_pin_twin_names_none_as_its_method() {
+        let text = r#"owed_kinds! { R = 9, "r", "none"; V = 8, "v", "nothing"; }"#;
+        let doc = |_: &str| Ok("A retry. Owed: a decider. Unused: no site yet.\n".to_string());
+        let l = Ledger {
+            kinds: kinds(text, doc).expect("parses"),
+            sites: BTreeMap::new(),
+            cases: BTreeMap::new(),
+            pin_fns: BTreeMap::new(),
+        };
+        let faults = l.faults();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].starts_with("V: pin_method"));
+        assert!(l.render().contains("- Pin method: none (no pin twin)"));
     }
 
     #[test]

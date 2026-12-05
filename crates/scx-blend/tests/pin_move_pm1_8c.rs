@@ -183,22 +183,10 @@ fn slot_section(x: f64, z: f64) -> LoftSection {
     )
 }
 
-/// #25646 (#12030): a round on the end arc of a leaning slot. The loft runs from a slot of
-/// width 9 at z = 0 to the same slot 98.67 along x at z = 40, so each end wall is an oblique
-/// cylinder whose rulings rise atan(40 / 98.67) from the top. Square to its rulings the wall
-/// is a half ellipse whose tip radius is 4.5 sin^2 of that slope, 4.5 * 1600 / (1600 +
-/// 98.67^2) = 0.635158: no ball wider than it fits along the top arc. Asked above it, the
-/// refusal names a size at most that radius and within the fit margin of it, and that size
-/// builds.
-///
-/// Open: scx does not round a lofted slot's top edges at any size or lean (an end arc alone
-/// stops at its tangent ends undecided; the whole top loop fails its rail series near the
-/// arc's end, `Rail NoSeries`), so the size that names the tip cannot be graded yet.
-#[test]
-#[ignore = "Open: a lofted slot's top edges do not round at any size (Trace Undecided / Rail NoSeries), research 88 PF117"]
-fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
+/// The leaning slot of #25646: a slot of width 9 at z = 0 lofted to the same slot 98.67
+/// along x at z = 40, and its top end arc's middle edge.
+fn leaning_slot() -> (Brep, EdgeId, f64) {
     let lean = 98.67;
-    let tip = 4.5 * 1600.0 / (1600.0 + lean * lean);
     let b = loft(
         &[slot_section(0.0, 0.0), slot_section(lean, 40.0)],
         &Loft::new(),
@@ -206,21 +194,49 @@ fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
     )
     .unwrap()
     .body;
-    let before = vol(&b);
     let arc = edge_at(&b, [lean, 14.5, 40.0]);
-    let mut least = f64::INFINITY;
+    (b, arc, lean)
+}
+
+/// #25646 (#12030): a round on the end arc of a leaning slot. Each end wall of the loft is an
+/// oblique cylinder whose rulings rise atan(40 / 98.67) from the top. Square to its rulings
+/// the wall is a half ellipse whose tip radius is 4.5 sin^2 of that slope,
+/// 4.5 * 1600 / (1600 + 98.67^2) = 0.635158: no ball wider than it fits along the top arc. Asked above it, the
+/// round is refused naming that radius (`TooTight`: the wall's largest curvature toward the
+/// ball at the arc's middle, the pin's `refuse_irregular_balls` focal test, blend-exec9 slice
+/// 3). The pin names it less its fit margin (`NoRoom`); scx names the face's limit itself, as
+/// its other `TooTight` refusals.
+#[test]
+fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
+    let (b, arc, lean) = leaning_slot();
+    let tip = 4.5 * 1600.0 / (1600.0 + lean * lean);
     for r in [2.0, 1.5, 1.2, 0.8, 0.7] {
         let err = round(&b, vec![arc], r).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = err else {
+        let InsertError::Plan(scx_blend::PlanError::Trace {
+            cause: scx_blend::TraceError::TooTight { fits, .. },
+            ..
+        }) = err
+        else {
             panic!("r {r}: {err:?}");
         };
-        assert!(
-            fits <= tip && fits > tip - 0.02,
-            "r {r}: named {fits}, tip {tip}"
-        );
-        least = least.min(fits);
+        assert!((fits - tip).abs() <= 1e-9, "r {r}: named {fits}, tip {tip}");
     }
-    let made = round(&b, vec![arc], least).unwrap();
+}
+
+/// The pin's same test goes on to build the size it names (#25646): that size, less the fit
+/// margin, rounds the arc.
+///
+/// Open: scx does not round a lofted slot's top edges at any size or lean (an end arc alone
+/// stops at its tangent ends undecided, `Trace Undecided` against the side line; the whole top
+/// loop fails its rail series near the arc's end, `Rail NoSeries`).
+#[test]
+#[ignore = "Open: a lofted slot's top edges do not round at any size (Trace Undecided / Rail NoSeries), research 88 PF117"]
+fn a_round_on_a_leaning_slot_s_end_arc_builds_below_the_tip_radius() {
+    let (b, arc, lean) = leaning_slot();
+    let tip = 4.5 * 1600.0 / (1600.0 + lean * lean);
+    let before = vol(&b);
+    let margin = 1000.0 * Document::default().resolution().zone().mm();
+    let made = round(&b, vec![arc], tip - margin).unwrap();
     sound("the named size", &made);
     assert!(vol(&made) < before);
 }
@@ -263,6 +279,8 @@ fn a_plate_s_twelve_edges_at_half_its_thickness_are_a_full_round() {
             let made = round(&b, edges, r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
             assert_eq!(made.faces().len(), 18, "{case}");
+            // built by the pin's two turns after the blend's refusal: it owes that retry
+            assert!(retried(&made), "{case}");
             let [a, c] = match thin {
                 0 => [size[1], size[2]],
                 1 => [size[0], size[2]],
@@ -282,7 +300,19 @@ fn a_plate_s_twelve_edges_at_half_its_thickness_are_a_full_round() {
     }
     let size = [40.0, 30.0, 6.0];
     let b = block([0.0; 3], size);
-    sound("r 2.99", &round(&b, box_edges(&b, size), 2.99).unwrap());
+    let under = round(&b, box_edges(&b, size), 2.99).unwrap();
+    sound("r 2.99", &under);
+    assert!(!retried(&under), "r 2.99 builds at once");
+}
+
+/// Whether `b` records the pin's retry (`Owed::PinRetry`) on some entity.
+fn retried(b: &Brep) -> bool {
+    let kind = scx_brep::op::WarningKind::Sampled {
+        owed: scx_num::cert::Owed::PinRetry,
+    };
+    scx_brep::op::sampled_warnings(b)
+        .iter()
+        .any(|w| w.kind == kind)
 }
 
 /// The two turns are for a plate's full round only: past it, on a cube or bar whose faces

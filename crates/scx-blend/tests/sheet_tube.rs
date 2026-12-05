@@ -248,27 +248,48 @@ fn slanted_tube() -> Brep {
     })
 }
 
-/// Row BCE15: an open corner whose free edges leave the section through its end (the pin's
-/// `calc_fillet_end` Hermite end curve between them) is not built: the corner's round and
-/// chamfer are refused `OpenOffSection` at that end, and the sheet is unchanged. The same
-/// corner whose free edges both lie in the section (the square tube) builds.
+/// Rows BCE15, BCE3-1: an open corner whose free edges leave the section through its end
+/// (the pin's `calc_fillet_end`) ends on the plane both free edges lie in, the slanted top
+/// that was taken off: the round's end is that plane's cut of it, which leaves each rail's end
+/// along its free edge, as the round of the closed prism cut by its top. The round adds
+/// `10 pi + (pi - 2) / 4` (the quarter cylinder r 2 about `(2, -2)` under `z = 10 + x / 8`)
+/// for the `2 * 10` and `2 * 10.125` it takes off the walls; the chamfer adds the trapezoid
+/// `2 sqrt 2` wide, 10 and 10.25 high. The pin's end is its UV-interpolated curve, not on the
+/// plane: its round adds 0.029 more, its chamfer 0.118 less, an arc on the flat bevel
+/// (`docs/12-solidcore-bugs.md`, `open-end-off-its-cap-plane`). The sheet checks as a sheet.
 #[test]
-fn an_open_corner_whose_free_edge_leaves_its_section_is_refused() {
+fn an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane() {
+    use core::f64::consts::PI;
     let input = slanted_tube();
-    for (size, section) in [
-        (Size::Radius(mm(2.0)), Section::Circle),
-        (Size::Chamfer(Chamfer::Equal(mm(2.0))), Section::Chord),
+    let given = area_of(&input);
+    assert!(rel(given, 4800.0) < 1e-9, "{given}");
+    // the strips 2 wide under the walls' free edges: 10 high, and under `z = 10 + x / 8`
+    let taken = 2.0 * 10.0 + 2.0 * 10.125;
+    for (size, section, face) in [
+        (
+            Size::Radius(mm(2.0)),
+            Section::Circle,
+            10.0 * PI + (PI - 2.0) / 4.0,
+        ),
+        (
+            Size::Chamfer(Chamfer::Equal(mm(2.0))),
+            Section::Chord,
+            2.0 * SQRT_2 * 10.125,
+        ),
     ] {
-        let got = blended(&input, size.clone(), section);
-        let Err(scx_blend::InsertError::Geom {
-            cause: scx_blend::GeomError::OpenOffSection { edge, vertex },
-            ..
-        }) = got
-        else {
-            panic!("{size:?}: {:?}", got.err());
-        };
-        assert_eq!(edge, corner(&input));
-        let at = input.vertex(vertex).unwrap().point();
-        assert!((at - Point3::new(0.0, 0.0, 10.0)).length() < 1e-9, "{at:?}");
+        let b =
+            blended(&input, size.clone(), section).unwrap_or_else(|e| panic!("{size:?}: {e:?}"));
+        assert_eq!(b.faces().len(), input.faces().len() + 1, "{size:?}");
+        let got = area_of(&b);
+        let want = given - taken + face;
+        assert!(rel(got, want) < 1e-8, "{size:?}: {got} want {want}");
+        let report = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full).unwrap());
+        assert_eq!(report.class, scx_check::Class::Sheet, "{size:?}");
+        assert!(
+            report.is_clean(),
+            "{size:?}: {:?} {:?}",
+            report.list,
+            report.undecided
+        );
     }
 }

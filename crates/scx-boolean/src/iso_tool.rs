@@ -3,9 +3,11 @@
 //! [`split_faces`](crate::split_faces) as a sheet: one face on the surface over its whole
 //! domain, written by scx-brep's iso-line writer ([`scx_brep::iso_face`]) from the surface's
 //! exact NURBS image (the surface itself for a NURBS surface; a procedural surface's
-//! [`Surface::to_nurbs`] over its domain, in the same uv), the face carrying the surface as
-//! given (the pin's `split_body` and `cut_face` take any tool surface as `sheet_on` makes it,
-//! `O/split.rs:423`, `:140`).
+//! [`Surface::to_nurbs`] over its domain, in the same uv), the face carrying that image (the
+//! pin's `split_body` and `cut_face` take any tool surface as `sheet_on` makes it,
+//! `O/split.rs:423`, `:140`, and the pin's procedural surface is its NURBS net). A surface
+//! closed in a parameter over its whole domain (a tube, a whole torus) is the seamed sheet
+//! the writer makes, its seam one edge used twice, as a cylinder's face is.
 //!
 //! Unlike a quadric's (the `quadric` module), this sheet is not cut down to the body's box or
 //! grown past it: it covers the tool's own domain, as the pin's does, so a tool that ends
@@ -15,7 +17,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::iso_face::{IsoFaceError, box_loops, closed, iso_sheet};
+use scx_brep::iso_face::{IsoFaceError, box_loops, iso_sheet};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -51,8 +53,8 @@ fn range(d: &ParamDomain) -> Option<Extent1d> {
 /// # Errors
 ///
 /// [`SplitUnsupported::Surface`] (as [`BooleanUnsupported::Split`]) for a domain with no end
-/// in a direction, a surface closed in a parameter (its sheet's seam an edge used twice), an image that cannot be made, or a boundary that meets itself other than
-/// as a whole closed surface's (the iso-line writer's [`IsoFaceError::MeetsItself`]); a
+/// in a direction, an image that cannot be made (a procedural kind with no exact NURBS
+/// image), or a boundary that meets itself other than as a whole closed surface's (the iso-line writer's [`IsoFaceError::MeetsItself`]); a
 /// defect otherwise.
 pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)>, BooleanError> {
     let nurbs = match by {
@@ -69,12 +71,12 @@ pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)
         _ => return Ok(None),
     };
     let loops = box_loops(&nurbs.domain()).map_err(|_| unsupported(by))?;
-    // a tube closed round its seam: its sheet's seam is one edge used twice, which the
-    // sheet route does not cut by
-    if closed(&nurbs, doc.resolution().zone().mm()) {
-        return Err(unsupported(by));
-    }
-    match iso_sheet(by, &nurbs, loops, true, doc) {
+    // The face carries the image itself, decided from the tool's kind up front: a NURBS
+    // tool is its own image, and a procedural one is written on its exact image in the same
+    // uv, as the pin's procedural surface is its net (its boolean runs on the net). The
+    // geometry is the same; the walls are NURBS faces, whose pcurves the fitter writes.
+    let on = Surface::Nurbs(Arc::clone(&nurbs));
+    match iso_sheet(&on, &nurbs, loops, true, doc) {
         Ok(made) => Ok(Some(made)),
         Err(IsoFaceError::UvBox { .. } | IsoFaceError::MeetsItself) => Err(unsupported(by)),
         Err(_) => Err(BooleanError::Defect(BooleanDefect::Draft)),

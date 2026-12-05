@@ -19,7 +19,10 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, GeomError, InsertError, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Chamfer, GeomError, InsertError, PlanError, RollWhy, Size, SizeError, TraceError,
+    blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
@@ -569,6 +572,7 @@ fn either_side_of_the_flattest_short_rail() {
                 match blended(&b, &[e], d, rounded) {
                     Ok(o) => {
                         assert!(steep || (!rounded && s > 0.5 * sine), "{what}: built");
+                        assert!(rounded || d >= 8.0 * 1e-5, "{what}: built below resolution");
                         let want = if steep {
                             to_end
                         } else {
@@ -582,6 +586,18 @@ fn either_side_of_the_flattest_short_rail() {
                     // its end is reached (the pin's `round_too_small`), with a larger fit
                     Err(InsertError::TooSmall { fits, .. }) => {
                         assert!(rounded && fits > d, "{what}: too small, {fits}");
+                    }
+                    // a chamfer whose setback is below eight zones is refused before its
+                    // end is reached (the pin's `setback_below_resolution`, #21004)
+                    Err(InsertError::Plan(PlanError::Trace {
+                        cause:
+                            TraceError::Size {
+                                cause: SizeError::BelowResolution { size, zone },
+                                ..
+                            },
+                        ..
+                    })) => {
+                        assert!(!rounded && size.mm() < 8.0 * zone.mm(), "{what}: {size:?}");
                     }
                     Err(x) => {
                         let flat = if steep {

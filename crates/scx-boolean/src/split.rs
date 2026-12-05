@@ -137,8 +137,9 @@ pub enum SplitUnsupported {
     /// The cutting surface is not one the call takes (its kind given): [`split`] and
     /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere, ring torus,
     /// NURBS or procedural surface, so a horn torus answers this, and so does a procedural
-    /// surface whose domain has no end in a direction or a NURBS or procedural surface whose
-    /// whole domain's boundary meets itself other than as a closed surface's.
+    /// surface whose domain has no end in a direction or with no exact NURBS image, or a NURBS
+    /// or procedural surface whose whole domain's boundary meets itself other than as a
+    /// closed surface's.
     Surface(SurfaceKind),
     /// Two tools' cuts (by index, ascending) may cross on `face`, where crossings are not
     /// computed yet: neither tool face is a plane met by the other cut's line, circle or
