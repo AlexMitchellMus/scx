@@ -33171,3 +33171,19 @@ The pin's `round_jets`, ported in full.
 - Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
 - Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
 - Solidcore bugs: none.
+
+## blend-pf slice 3 as built (12-05): PF1097, an undecided tangency is never "not tangent"
+
+**Cause.** `scx_local::blend` reads a round's rails and a chain's joins through one memoised tangency proof (`tangent_of`, `scx_bodyq::tangent_all_along`). Its answer `TangencyUndecided` (the angle's bracket straddles `TANGENT_ANGLE`, or the budget ran out) was handled like `NotTangent` by three readers: a ball whose edge was undecided read as `BallOffRound`, a join over an undecided edge ended the chain there, and a neighbour that was a round but for an undecided rail read as "not a round", so the chain stopped before it. `identify` then answered a chain shorter than the body's, with no sign that it was a guess.
+
+**Built.** `Reader::joins` answers a `Join` (`Joins`, `Ends`, `Undecided(edge)`), undecided where the join rests on an undecided tangency or the face across is `NotRecognised` as undecided. `identify` answers `NotRecognised { TangencyUndecided { edge } }` for the whole chain where any join is undecided: where the chain ends is not known, so neither is the chain. `Reader::ball` gives `TangencyUndecided` for an undecided edge, and for a neighbour round undecided in turn, instead of `BallOffRound`. A typed refusal, not a decision: the proof's own refusal stands. No retry, no tolerance changed.
+
+**NURBS edges.** `nurbs::tangent` (the pin's sampled 5 degree test) answering false was labelled `TangencyUndecided`; it is now `NotTangent` (the pin skips an edge its test rejects), so a chain ending at a NURBS face that is not tangent still ends there and is not refused. `NotTangent`'s doc says so.
+
+**Callers.** `scx_offset::blends` and `scx_local::delete` take any `NotRecognised` as "not a chain", as before; an undecided chain is now among those, where a shorter chain was offset or checked before.
+
+**Pin map.** None: the readers are scx's own (the pin's chain read, `FilletRecognizer`, samples tangency and has no undecided answer).
+
+**Tests.** `scx-blend tests/identify.rs` `a_ball_corner_is_never_a_shorter_chain_when_a_tangency_is_undecided`: the ball corner identified under budgets from 1 to 2^24, each either the whole chain of four or `TangencyUndecided`, with both seen and some at the ball's edges. Before the change budget 2 gave the seed round alone. None removed.
+
+**Rows.** None expected to move: no corpus body has an undecided tangency on a chain (CI's difftests confirm the count files). Cost: no work is added (the same proofs, other match arms).
