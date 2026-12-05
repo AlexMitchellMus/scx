@@ -34948,3 +34948,26 @@ crossing extended supports at once (PF1112). The face-count tests prove that no 
 - the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
 
 The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
+
+## boolean-finish2 port slice 1 as built (12-05): PF1159, the strip cubes at the reach
+
+**Case.** The pin's WR-614 strip cubes (#1794) at offsets 9.99e-6 and 1e-5 (the pin's own offset, scx's reach itself): before this, every op refused `Defect(Trace)` on A's face y = 20, narrow and wide A, with lines and with degree-1 NURBS edges. 9.9e-6 built.
+
+**Cause.** The strip crossing (A's face y = 20 against B's face toward it) is inside the coincident pair at both offsets and makes no section. What changes past 9.95e-6 is the pair of A's face y = 20 and B's side face (local x = 0, at about 84 degrees to it). B's corner edge lies d from A's face (a lying piece of B on A's face between B's two corner vertices, merged points 2 and 4, each held on A's edges y = 20 at z = 0 and z = 4 with gap d). The two planes cross on a line 1.004 d from that edge. Below 9.95e-6 its samples are within the reach of B's corner edge, so the piece runs along it and is dropped (it is the lying piece). At 9.99e-6 they read 1.004e-5 from it, past the reach, so the line was kept as a section from point 2 to point 4: a second cut of A's face between the same two points, which the face's trace cannot close.
+
+**Fix.** `faceface::line_on_line` (PF990) now serves a pair of faces: a straight piece with both ends at merged points held on one straight boundary edge of one of its faces runs along that edge (exact, the PF990 argument: the distance between two segments at the same fraction is convex, and the merge has put both ends on the edge). The other face then judges the piece by its samples as before (outside it: dropped; inside or along: along the edge). It also takes degree-1 NURBS lines (`Curve::as_line`), as recorded bodies write straight edges. Decided from geometry, no retry.
+
+**Pin.** The pin's strip cubes run at its tolerance 2e-5, where this distance is far inside the band (`curve_piece_runs_along_edge`); scx reads at half that, so the same input reaches the band's edge. The pin's answer and scx's agree (one solid of the closed-form volume, empty intersection, A less B box A).
+
+**Results.** All pass, union, intersection and difference, each volume to 1e-6 of the closed form:
+- narrow A at 1e-5 and 9.99e-6;
+- wide A (exit crossing, union [11, 27, 18]) at the same offsets;
+- the wide A with a hole or a notch beside the crossing at the pin's 1e-5 (was 5e-6 only);
+- degree-1 NURBS edges at 9.99e-6. At 1e-5 they still refuse (`NonManifold`, the intersection 2 faces): B's corner stands at the reach itself, and a NURBS curve's hull points carry their enclosure's rounding, so `strip_crossing` cannot prove the corner strictly within the reach (the pin's bound is strict too; lines have exact ends and pass). Not a pin offset for NURBS edges; left as is.
+Past the reach (1.001e-5) the overlap wedge is thicker than the reach and the intersection is that wedge (5 faces): correct, and not a pin offset.
+
+**Ledger.** The 12 coincident_strip partial rows go to replaced. `strip_contacts` and `Strip::contacts_at`: replaced by `faceface::on_edge_of` (an oblique cut beside an on-curve cut on the same edge is that cut; `end_on_one_edge`). `is_innermost`, `closing_pair`, `faces_inward`, `edge_end_tol`, `face_edge_sides`, `edge_on_plane`, `in_coincident_strip`, `band_offset`, `offset_bound` and `PlanePos::distance_bound`: replaced by `faceface::crossing_runs` (the gap side's window, proved by `curve_surface_gap`) and `classify::strips` (the two strip pieces as one). The strip is read from the merged points and lying pieces instead of from declared strip contacts. Every pin strip cubes input now builds, which was the condition for the move.
+
+**Tests.** `strip_cubes`: the narrow and wide tests take the offsets 1e-5 and 9.99e-6, the hole/notch tests (both) 1e-5, the NURBS-edge test 9.99e-6. The pin's unit tests of the strip-ends functions (`a_bowed_boundary_is_no_strip_side`, `a_straight_spline_or_line_is_a_strip_side`, `the_strip_closes_at_its_innermost_sides`, `a_contact_reaches_an_edge_end_the_band_accepts_at_its_extreme`) are not portable: they test the strip-side reading that scx replaces; the integration tests cover the behaviour. None removed.
+
+sampled: none. solidcore bugs: none.
