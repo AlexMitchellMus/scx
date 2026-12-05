@@ -26243,3 +26243,29 @@ No test removed.
 **Cost.** None added to the read: `landing` makes the same `closes_at` calls. A partial landing costs one deletion before the move, where before the move was refused.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-solver port slice 8 as built
+
+**Scope.** PF541 (#24782): the swept cut through a cylinder's wall built to the pin's volume, but its r 0.25 round failed `Geom RunOut` at the cut's corner at every seam placement.
+
+**Cause.** The picked edge is a sharp edge between the stock's wall and the cut's swept wall. The round's rail on the stock lies about 1.15 off it. At the corner the side edge on the end face (the stock against the roof's cone) is a clamped NURBS. The rail runs past its vertex end, so the run-out takes TB16's route: the end is the rail's crossing with the cone continued. That crossing lies 1.24 from the vertex, a sharp edge's rail being that far off. `past_vertex` kept a crossing only within the reach of the vertex (2e-5 here) and refused the rest as `NoCrossing`.
+
+**Built.**
+- `runout::past_vertex` now takes the crossing nearest the vertex over the run-out scan (`nearest_on_surface`: every sign change bisected, the nearest kept). This is the pin's `calc_rail_int_end_surface` by `rail_crossing_nearest`.
+- It keeps that crossing within the reach of the vertex, as before. It also keeps it past the vertex: ahead of it along the side edge's way out, the edge's tangent at the vertex turned away from its far end.
+- A crossing behind the vertex lies on the edge's own side and is no continuation. It stays refused as no crossing, as before.
+- A straight side edge written as a NURBS (`Curve::as_line`) also stays refused as no crossing, as before. Its run-out past the vertex keeps the route it took before (BL35s Open names the straight crossing). A first try with no such rule took the three 1080 sloped-basin chamfers down this route: their degree-1 side edge's crossing lies 0.5 past the vertex. They went from built truth to `blend_past_face`. With the rule they refuse here again and build as before.
+- Insert's `extend_past` already continues the side edge from the vertex to the rail's end (TB16), and refuses where the two do not join.
+- The crowded run-out (PT15g) keeps its own chord gate.
+
+**Tests.** `seam_band::a_swept_cut_rounds_at_the_cylinder_seam` now runs. All six placements build to the pin's 6128.069499031 within 1e-5. #24782's other half, that the stock's seam stays where it was given, is split out as `a_swept_cut_round_keeps_the_cylinder_seam` and stays ignored. With the seam at 0 degrees, in the cut's window, the seam ends elsewhere. With the cut at 0 and 10 degrees, the round turns it to 180 and `seams_back` does not put it back. With the cut at 5 degrees, the cut itself leaves it at 90. Noted in coord/test-gaps.md. None removed.
+
+**Ledger.**
+- `rail_crossing_nearest`: replaced -> ported (`runout::nearest_on_surface`).
+- `calc_rail_int_end_surface`: stays partial, with `runout::past_vertex` added. Its End-cap arm is not covered.
+
+**Sampled.** None new. The continuation is Insert's existing `Owed::RibTrace` march.
+
+**Solidcore bugs.** None.
+
+**Cost.** Added work is only on `beyond`'s route past a clamped NURBS side edge, which TB16's 16654 row and this case take. The scan's side samples are unchanged. Each extra sign change in the scan costs one more bisection, and the cases here have one each. The straight-edge test is one look at the curve. `fillets_corpus_progress` and `blend_replay_progress` land as recorded.
