@@ -38392,6 +38392,15 @@ PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge 
 - Tests: run_out `the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net` (replaces the WIP's `..._rounds_as_the_pin`, which never landed). Also the leave::iso unit test for lines of constant u/v.
 - sampled: none. retries: none (the `seams` gate is a route chosen up front; the first-pass `continue` reads no crossing, as the analytic double root does). slow-downs: see the slice report (case-cost). solidcore bugs: none.
 
+## blend-session7 port slice 3 as built (12-05): offset's extrusion axis by `ruling_pairs`
+
+**Gap.** `scx_surface` `procedural/offset.rs` kept a private copy of the ruled-net reading (`extrusion_axis`, for `Offset::closed_chamfer_support`) beside `NurbsSurface::ruling_pairs`, the one reading of a ruled net.
+
+**Route.** `extrusion_axis` now takes its rulings from `ruling_pairs` and keeps only what is its own: a net linear both ways or rational gives none, the section's axis is read from which rows the pairs join, and every ruling must be the first one's vector to within 64 EPS of the coordinates' size (the same test as before). No result changes: the same nets are read, with the same arithmetic.
+
+**Tests.** `procedural::offset::tests::an_extrusion_s_section_axis_is_read_from_its_rulings` (a cubic section swept along u and along v gives that axis; a bilinear net and one with a ruling moved 1e-3 give none); the offset tests (71) pass unchanged.
+
+retries: none. slow-downs: none (one pass over the pairs, as before over the rows). sampled: none. solidcore bugs: none.
 ## PF fixes 17 slice 2 as built (12-05): PF831, overlapping bands beside a creased chain refused as the pin's no room
 
 Branch `area-pf17-2`. The four 18823 `-bands-overlap-refused` rows: the pin refuses "no room" (`refuse_overlapping_bands`, `NoRoomReason::BandsOverlap`), and scx counted them unsupported, `blend_unrolled NotLine`. None built in scx before.
