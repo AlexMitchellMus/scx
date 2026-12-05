@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The pin's quadric reach tests (its `offset_executive::reach` tests on `quadric::meet`,
-//! `quadric::Radical` and `quadric_pair`), against their closed forms.
+//! The pin's quadric reach tests (its `offset_executive::reach` tests on `quadric_pair` and
+//! the quadric's value), against their closed forms.
 
 use super::*;
 use scx_num::fmath::{cos, powi, sin, tan};
@@ -45,122 +45,10 @@ fn a_cardinal_axis_has_no_defect_and_a_rounded_one_keeps_its_small_value() {
     assert!(norm_defect(Vec3::new(f64::NAN, 0.0, 1.0)).is_none());
 }
 
-/// A cylinder of radius -1 is the other nappe's: its meeting with a sphere is refused.
-#[test]
-fn a_quadric_meeting_on_the_wrong_cone_nappe_is_not_certified() {
-    let wrong = cone(Vec3::ZERO, Z, -1.0, 0.0);
-    let sphere = ball(Vec3::ZERO, 3.0);
-    let section = Section::corner(
-        Vec3::new(1.0, 0.0, 8.0_f64.sqrt()),
-        Vec3::ZERO,
-        Vec3::new(0.0, 1.0, 0.0),
-    );
-    assert!(meet(&wrong, &sphere, section, section, Ivl::from(0.0)).is_none());
-    // the same cylinder on its own nappe meets the sphere on the circle z = sqrt(8)
-    let right = cone(Vec3::ZERO, Z, 1.0, 0.0);
-    let m = meet(&right, &sphere, section, section, Ivl::from(0.0)).unwrap();
-    assert!(m.distance.lo <= 1e-12 && m.distance.hi < 1e-9, "{m:?}");
-}
-
-/// A round tangent to a bore meets it along a line, where the three-equation certificate
-/// proves nothing (the gradients are parallel); their radical plane holds it, at x = 12.
-#[test]
-fn a_round_tangent_to_a_bore_meets_it_on_their_radical_plane() {
-    let bore = cylinder(Vec3::ZERO, Z, 12.0);
-    let round = cylinder(Vec3::new(15.5, 0.0, 0.0), -Z, 3.5);
-    let p = Vec3::new(12.5, 0.25, 0.0);
-    let section = Section::corner(p, on_z(2.0), Z);
-    assert!(meet(&bore, &round, section, section, Ivl::from(0.0)).is_none());
-    let radical = Radical::of(&bore, &round).unwrap();
-    assert_eq!(radical.quadric(), &bore);
-    // the plane is x = 12: n.(x - p) = h, with n along x
-    let (n, h) = radical.over(fixed(p));
-    let n = values(n);
-    let x = h.f / n[0];
-    assert!(n[1].mag() < 1e-12 && n[2].mag() < 1e-12, "{n:?}");
-    assert!(x.lo <= -0.5 + 1e-12 && -0.5 - 1e-12 <= x.hi, "{x:?}");
-    // cylinders on Z about (-1, 0, 0) and (1, 0, 0) of one radius: the plane x = 0
-    let left = cylinder(Vec3::new(-1.0, 0.0, 0.0), Z, 2.0);
-    let right = cylinder(Vec3::new(1.0, 0.0, 0.0), Z, 2.0);
-    let (n, h) = Radical::of(&left, &right)
-        .unwrap()
-        .over(fixed(Vec3::new(0.0, 1.0, 0.0)));
-    let x = h.f / values(n)[0];
-    assert!(x.mag() < 1e-12, "{x:?}");
-    // a cone, or an axis a rounding off, is left to the certificate
-    let tilted = cylinder(
-        Vec3::new(15.5, 0.0, 0.0),
-        Vec3::new(1.44e-13, 0.0, 1.0),
-        3.5,
-    );
-    assert!(Radical::of(&bore, &tilted).is_none());
-    assert!(Radical::of(&bore, &cone(Vec3::new(15.5, 0.0, 0.0), Z, 3.5, 0.1)).is_none());
-}
-
-/// A countersink's 45 degree cone moved 2 off the material, `r = 5.5 - 2 sqrt 2 - z`, its
-/// apex below the hole's edge (r 2, z 3.5): Newton from the edge converges on the other
-/// nappe and is refused; the cone and the hole on one axis line meet on the plane
-/// `z = 3.5 - 2 sqrt 2`, either axis sense and either order. A cylinder off the line, or of
-/// radius zero, is left to the certificate.
-#[test]
-fn a_countersinks_cone_meets_its_hole_past_its_apex_in_closed_form() {
-    let root = 2.0_f64.sqrt();
-    let hole = cylinder(on_z(-5.0), Z, 2.0);
-    let sink = cone(Vec3::ZERO, Z, 5.5 - 2.0 * root, -1.0);
-    let section = Section::edge(
-        fixed(Vec3::new(2.0, 0.0, 3.5)),
-        fixed(Vec3::new(0.0, 1.0, 0.0)),
-    );
-    assert!(meet(&sink, &hole, section, section, Ivl::from(0.0)).is_none());
-    let reversed = cylinder(on_z(-5.0), -Z, 2.0);
-    let want = 3.5 - 2.0 * root;
-    for (a, b, on) in [
-        (&sink, &hole, &hole),
-        (&hole, &sink, &hole),
-        (&sink, &reversed, &reversed),
-        (&reversed, &sink, &reversed),
-    ] {
-        let radical = Radical::of(a, b).unwrap();
-        assert_eq!(radical.quadric(), on);
-        // the plane's height over the origin, along z
-        let (n, h) = radical.over(fixed(Vec3::ZERO));
-        let z = h.f / values(n)[2];
-        assert!(z.lo <= want + 1e-12 && want - 1e-12 <= z.hi, "{z:?}");
-    }
-    assert!(Radical::of(&sink, &cylinder(Vec3::new(1e-3, 0.0, -5.0), Z, 2.0)).is_none());
-    assert!(Radical::of(&sink, &cylinder(on_z(-5.0), Z, 0.0)).is_none());
-}
-
-#[test]
-fn a_rotated_quadric_corner_far_from_the_origin_keeps_its_distance_enclosure() {
-    let axis = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
-    let radial = axis
-        .cross(Vec3::new(1.0, 0.0, 0.0))
-        .normalized()
-        .unwrap()
-        .as_vec();
-    let normal = axis.cross(radial);
-    let centre = Vec3::new(10000.0, -20000.0, 30000.0);
-    let p = centre + radial + axis * 8.0_f64.sqrt();
-    let c = cone(centre, axis, 1.0, 0.05);
-    let sphere = ball(centre, 3.0);
-    let section = Section::corner(p, centre, normal);
-    let m = meet(&c, &sphere, section, section, Ivl::from(0.0)).unwrap();
-    let z = (-0.05 + (8.0 + 9.0 * 0.05 * 0.05_f64).sqrt()) / (1.0 + 0.05 * 0.05);
-    let (dr, dz) = (0.05 * z, z - 8.0_f64.sqrt());
-    let want = (dr * dr + dz * dz).sqrt();
-    assert!(
-        m.distance.lo <= want + 1e-8 && m.distance.hi >= want - 1e-8,
-        "{m:?}"
-    );
-    assert!(m.distance.hi - m.distance.lo < 1e-8);
-    assert!(m.transverse);
-}
-
 /// Spheres about one centre, and cones or cylinders about one axis at one slope (either
 /// sense, the origin anywhere along it), are one surface within the tolerance or apart
 /// beyond it, the axis's or centre's offset counted either side; a drafted cone beside a
-/// cylinder, a tilted or shifted axis, or two centres are left to [`meet`].
+/// cylinder, a tilted or shifted axis, or two centres are not decided here.
 #[test]
 fn parallel_quadrics_are_one_or_apart() {
     let tol = 1e-3;

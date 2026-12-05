@@ -24,7 +24,8 @@ use core::f64::consts::FRAC_PI_4;
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, FillError, InsertError, ScaleFound,
-    ScaleGrid, SetBack, SetbackWhy, Size, blend_with, g1_scale, plan, setback_fill, setback_hole,
+    ScaleGrid, SetBack, SetbackWhy, Size, TooShortWhy, blend_with, g1_scale, plan, setback_fill,
+    setback_hole,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -390,4 +391,45 @@ fn chord_width_rounds_at_a_block_corner_are_filled() {
     let area = |w: f64| 0.5 * w * w * (1.0 - FRAC_PI_4);
     let asks = [width(x, 2.0), width(y, 3.0), width(z, 4.0)];
     corner_filled(&asks, [area(2.0), area(3.0), area(4.0)]);
+}
+
+/// Setbacks asked at the rule's own for rounds 1, 2 and 3 (3.25, 3.5 and 4.5, which the rule
+/// grows by [`grown`]) are too short for the graph fill to bend one way: the asked setbacks
+/// grow unheld to the least scale on the thousandths grid that certifies, and the corner is
+/// refused naming it, the rule's own growth (the pin's `SetbackTooShort` `ConvexFill`).
+/// Asked at the setbacks it names, the corner is filled.
+#[test]
+fn asked_setbacks_too_short_for_a_convex_fill_name_the_scale_that_builds() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let asks = [ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)];
+    let k = grown(&body, &asks, &BlendOptions::default());
+    assert!(k > 1.0, "{k}");
+    let at = |scale: f64| BlendOptions {
+        setbacks: [(x, 3.25), (y, 3.5), (z, 4.5)]
+            .map(|(edge, d)| SetBack {
+                edge,
+                vertex: None,
+                distance: mm(scale * d),
+            })
+            .to_vec(),
+        ..BlendOptions::default()
+    };
+    let err = run(&body, &asks, &at(1.0)).unwrap_err();
+    let InsertError::Fill {
+        cause:
+            FillError::SetbackTooShort {
+                builds: Some(builds),
+                why: TooShortWhy::ConvexFill,
+            },
+        ..
+    } = err
+    else {
+        panic!("{err:?}")
+    };
+    assert_eq!(builds, k);
+    assert_eq!(err.kind(), ErrorKind::Refused);
+    let made = run(&body, &asks, &at(builds)).unwrap();
+    sound(&made.done.body);
+    assert_eq!(made.fills.len(), 1);
 }

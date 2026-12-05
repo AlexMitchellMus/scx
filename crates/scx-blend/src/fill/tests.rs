@@ -19,8 +19,8 @@ use scx_surface::blend::{Fullness, NetError, NetFit, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::{
-    CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, Work, corner_fill, curved_graph,
-    pieces_hold, round_jets, setback_fill_g2, spring_off_face,
+    CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, TooShortWhy, Work, corner_fill,
+    curved_graph, pieces_hold, round_jets, setback_fill_g2, spring_off_face,
 };
 use crate::corner::curved::curved_setbacks;
 use crate::setback::{scaled_options, setback_hole};
@@ -638,7 +638,11 @@ fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
     let opts = BlendOptions::default();
     let short = scaled_options(&body, &plan, &asks, corner, &opts, 0.8).unwrap();
     let (made, _) = routed(&body, &asks, &plan, v, &short);
-    let Err(FillError::Curved(CurvedFillWhy::SetbackTooShort { builds: Some(k) })) = made else {
+    let Err(FillError::SetbackTooShort {
+        builds: Some(k),
+        why: TooShortWhy::ConcaveFill,
+    }) = made
+    else {
         panic!("{made:?}")
     };
     assert!(k > 1.0 && k <= 1.25, "{k}");

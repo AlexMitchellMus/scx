@@ -227,3 +227,137 @@ fn a_box_round_a_seam_is_cut_into_parts_on_the_range() {
     // an open direction is taken whole, past its ends too
     assert_eq!(n.parts(1, Ivl::new(-0.5, 1.5)).unwrap().len(), 1);
 }
+
+/// The plane `y = 1` and the quarter cylinder of radius 2 meet on the line `x = sqrt 3`.
+fn y_is_one() -> Tangent {
+    Tangent {
+        point: Vec3::new(0.0, 1.0, 0.0),
+        normal: Vec3::new(0.0, 1.0, 0.0),
+    }
+}
+
+/// The plane `z = h`.
+fn at_height(h: f64) -> Tangent {
+    Tangent {
+        point: Vec3::new(0.0, 0.0, h),
+        normal: Vec3::new(0.0, 0.0, 1.0),
+    }
+}
+
+/// The distance from the vertex `(2, 0, 0)` of the quarter cylinder of radius 2 to the
+/// point `(sqrt 3, 1, z)`.
+fn from_the_vertex(z: f64) -> f64 {
+    let dx = 2.0 - 3.0_f64.sqrt();
+    (dx * dx + 1.0 + z * z).sqrt()
+}
+
+fn near(got: f64, want: f64) -> bool {
+    got >= want && got - want < 1e-9
+}
+
+/// The pin's `a_plane_meets_two_nets_and_a_net_and_a_quadric_where_the_closed_forms_say`
+/// (the corner arms, on the quarter cylinder): from its vertex `(2, 0, 0)`, the planes
+/// `y = 1` and `z = -1/2` meet it on its continuation at `(sqrt 3, 1, -1/2)`, as do the
+/// plane `y = 1` with the sphere of radius 2.5 about `(0, 0, 1)`, the two spheres about
+/// `(0, 0, 1)` and `(0, 4, -1/2)`, and the plane `z = -1/2` with a net that is the plane
+/// `y = 1`.
+#[test]
+fn three_surfaces_meet_a_net_at_a_corner_where_the_closed_forms_say() {
+    let s = quarter_cylinder(2.0);
+    let n = Net::of(&s).unwrap();
+    let p = Vec3::new(2.0, 0.0, 0.0);
+    let foot = [0.0, 0.0];
+    let want = from_the_vertex(-0.5);
+    let sine = scx_num::fmath::sin(scx_surface::MARGIN_ANGLE);
+    let Some(Corner::Within(r)) =
+        corner_with_net(p, y_is_one(), at_height(-0.5), &n, sine, 1e-7, foot)
+    else {
+        panic!("planes")
+    };
+    assert!(near(r, want), "{r} {want}");
+    let ball = Axial::Sphere {
+        centre: Vec3::new(0.0, 0.0, 1.0),
+        radius: 2.5,
+    };
+    let r = plane_quadric_and_net_meet(&n, &ball, y_is_one(), p, foot).unwrap();
+    assert!(near(r, want), "{r} {want}");
+    let other = Axial::Sphere {
+        centre: Vec3::new(0.0, 4.0, -0.5),
+        radius: 12.0_f64.sqrt(),
+    };
+    let r = quadrics_and_net_meet(&n, &ball, &other, p, foot).unwrap();
+    assert!(near(r, want), "{r} {want}");
+    let wall = nurbs(
+        1,
+        1,
+        vec![
+            vec![([0.0, 1.0, -2.0], 1.0), ([0.0, 1.0, 2.0], 1.0)],
+            vec![([3.0, 1.0, -2.0], 1.0), ([3.0, 1.0, 2.0], 1.0)],
+        ],
+    );
+    let m = Net::of(&wall).unwrap();
+    let r = plane_and_nets_meet(&n, &m, at_height(-0.5), p, [foot, [2.0 / 3.0, 0.5]]).unwrap();
+    assert!(near(r, want), "{r} {want}");
+}
+
+/// The pin's `a_row_on_the_plane_is_the_corners_only_through_its_vertex`: the plane
+/// `z = 0` holds the net's row `v = 0`, which passes the vertex, so the corner with the
+/// plane `y = 1` is where that row crosses it, `(sqrt 3, 1, 0)` (the planes' line runs
+/// along the net's row there); the plane `z = 1/2` holds no row and is met on the line.
+#[test]
+fn a_row_on_the_plane_is_the_corners_only_through_its_vertex() {
+    let s = quarter_cylinder(2.0);
+    let n = Net::of(&s).unwrap();
+    let p = Vec3::new(2.0, 0.0, 0.0);
+    assert_eq!(n.rows_through(at_height(0.0), 1e-7, p), vec![2]);
+    assert!(
+        n.rows_through(at_height(0.0), 1e-7, Vec3::new(5.0, 0.0, 0.0))
+            .is_empty()
+    );
+    assert!(n.rows_through(at_height(0.5), 1e-7, p).is_empty());
+    let sine = scx_num::fmath::sin(scx_surface::MARGIN_ANGLE);
+    let Some(Corner::Within(r)) =
+        corner_with_net(p, at_height(0.0), y_is_one(), &n, sine, 1e-7, [0.0, 0.0])
+    else {
+        panic!("row")
+    };
+    assert!(near(r, from_the_vertex(0.0)), "{r}");
+    // planes within the tangent angle meet in no line near the vertex
+    let tilted = Tangent {
+        point: Vec3::new(0.0, 1.0, 0.0),
+        normal: Vec3::new(0.0, 1.0, 1e-3).normalized().unwrap().as_vec(),
+    };
+    assert_eq!(
+        corner_with_net(p, y_is_one(), tilted, &n, sine, 1e-7, [0.0, 0.0]),
+        Some(Corner::Nowhere)
+    );
+}
+
+/// The pin's `a_plane_quadric_net_corner_still_certifies_at_large_axial_heights`: a net that
+/// is the plane `x = 1`, the cylinder of radius 2 about z and the plane `z = H` meet at
+/// `(1, sqrt 3, H)`, `sqrt 3 - 1.5` from `(1, 1.5, H)`, whatever `H`.
+#[test]
+fn a_plane_quadric_net_corner_still_certifies_at_large_axial_heights() {
+    let q = Axial::Cone {
+        origin: Vec3::ZERO,
+        axis: Vec3::new(0.0, 0.0, 1.0),
+        radius: 2.0,
+        slope: 0.0,
+    };
+    let want = 3.0_f64.sqrt() - 1.5;
+    for h in [0.0, -1e6, 1e6, 1000.0] {
+        let wall = nurbs(
+            1,
+            1,
+            vec![
+                vec![([1.0, 0.0, h - 1.0], 1.0), ([1.0, 0.0, h + 1.0], 1.0)],
+                vec![([1.0, 3.0, h - 1.0], 1.0), ([1.0, 3.0, h + 1.0], 1.0)],
+            ],
+        );
+        let n = Net::of(&wall).unwrap();
+        let p = Vec3::new(1.0, 1.5, h);
+        let r = plane_quadric_and_net_meet(&n, &q, at_height(h), p, [0.5, 0.5])
+            .unwrap_or_else(|| panic!("H={h}: not certified"));
+        assert!(r >= want && r <= want + 1e-8, "H={h}: {r} vs {want}");
+    }
+}
