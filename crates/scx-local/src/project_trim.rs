@@ -40,9 +40,12 @@
 //! - The foot is the certified nearest point ([`Curve::invert_within`]), so the pin's
 //!   "no foot although the curve comes nearer inside" (#13679, refused there) cannot arise.
 //! - Where the line through the reference point misses a tie's face, the pin takes the face's
-//!   point nearest that line. On a plane face that point is on its boundary, and its side is
-//!   read from the edges' images; another face is [`ProjectTrimUnsupported::LineMisses`] (its
-//!   nearest point may lie inside it, on its silhouette).
+//!   point nearest that line (a minimising search). scx reads it exactly: seen along the
+//!   direction it is on an edge's image or on a fold of the surface (a plane has none; a
+//!   cylinder's and a cone's are rulings, a sphere's a great circle), and the least of those
+//!   feet is the nearest point. Feet tied at the least distance on different sides of the
+//!   curve are [`ProjectTrimUnsupported::NearestTies`], where the pin answers with whichever
+//!   its search finds; a torus or NURBS face is [`ProjectTrimUnsupported::LineMisses`].
 //! - The pin keeps a slit where the curve ends inside a face (`MergeCurvesOnSurface`); the
 //!   imprint leaves such a face as it was, which [`ends_inside`] and the both-sides vote read
 //!   alike.
@@ -53,7 +56,7 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
-use scx_bodyq::{BodyqError, face_line_hits};
+use scx_bodyq::{BodyqError, face_contains, face_line_hits};
 use scx_boolean::curve_sweep::{Swept, closes, exact_strip, reach_past};
 use scx_boolean::{BooleanError, Imprint, imprint};
 use scx_brep::op::{Cx, Done, Outcome, Report};
@@ -135,9 +138,12 @@ pub enum ProjectTrimUnsupported {
     /// A closed curve whose sweep is not a quadric strip: the ruled sheet takes open sides.
     ClosedSweep,
     /// The face's votes tie and the line through the reference point along the direction
-    /// misses it, on a surface other than a plane: its point nearest the line may lie inside
-    /// it.
+    /// misses it, on a torus or NURBS surface: its point nearest the line may lie on a fold
+    /// inside it, which is not read there.
     LineMisses(FaceId),
+    /// The face's votes tie, the line through the reference point misses it, and its points
+    /// nearest that line tie on different sides of the curve: no one point decides it.
+    NearestTies(FaceId),
 }
 
 impl fmt::Display for ProjectTrimRefusal {
@@ -161,7 +167,12 @@ impl fmt::Display for ProjectTrimUnsupported {
                 f.write_str("a closed curve whose sweep is not a plane or cylinder strip")
             }
             Self::LineMisses(_) => f.write_str(
-                "a curved face's votes tie and the line through the reference point misses it",
+                "a torus or NURBS face's votes tie and the line through the reference point \
+                 misses it",
+            ),
+            Self::NearestTies(_) => f.write_str(
+                "a face's votes tie and its points nearest the reference line lie on both \
+                 sides of the curve",
             ),
         }
     }
@@ -470,10 +481,24 @@ fn faces_to_delete(
         if right == left || uncut {
             let hits = face_line_hits(body, f.id(), reference, dir.as_vec(), budget, stop)?;
             let near = match hits.first() {
-                Some(h) => h.point,
-                None => nearest_on_plane_face(f, seen, reference, budget, stop)?,
+                Some(h) => vec![h.point],
+                None => nearest_on_face(body, f, seen, reference, zone, budget, stop)?,
             };
-            face_right = match seen.side(near, zone, budget, stop)? {
+            // Points tied as nearest decide together: on one side, or all under the curve.
+            let mut side = None;
+            for p in near {
+                let s = seen.side(p, zone, budget, stop)?;
+                match side {
+                    None => side = Some(s),
+                    Some(t) if t == s => {}
+                    Some(_) => {
+                        return Err(ProjectTrimError::Unsupported(
+                            ProjectTrimUnsupported::NearestTies(f.id()),
+                        ));
+                    }
+                }
+            }
+            face_right = match side.flatten() {
                 Some(s) => s,
                 // The face's nearest point is under the curve: the face is on the other
                 // side from the reference point (the pin's reading).
@@ -512,63 +537,139 @@ fn ends_inside(f: scx_brep::Face<'_>, swept: &BTreeSet<EdgeId>) -> bool {
     })
 }
 
-/// The point of plane face `f` nearest the line through `reference` along the direction, read
-/// on its boundary (a plane's nearest point to a line it does not meet is on its boundary):
-/// the foot on the image of each edge, as the direction sees it, nearest the reference's.
-fn nearest_on_plane_face(
+/// The points of face `f` nearest the line through `reference` along the direction, which
+/// misses it (the pin minimises the distance from the face to that line): those within the
+/// coincidence `zone` of the least distance, as the direction sees it.
+///
+/// Seen along the direction the line is the point `q`, and the face's image is a region not
+/// holding it, so the nearest point of the image is on its boundary: on the image of an edge,
+/// or on a fold, where the surface turns square to the direction (its silhouette). The
+/// candidates are the foot of `q` on each edge's image and on each fold's: a cylinder's two
+/// rulings and a cone's, square to the direction, and the sphere's great circle square to it
+/// (its point towards `q`), each kept where it is on the face. A cylinder along the direction
+/// and a cone whose nappe the direction runs inside fold nowhere but at the apex, which is a
+/// collapsed edge of any face holding it; a sphere about the line folds at its farthest from
+/// it. A torus or NURBS face is [`ProjectTrimUnsupported::LineMisses`].
+fn nearest_on_face(
+    body: &Brep,
     f: scx_brep::Face<'_>,
     seen: &Seen,
     reference: Point3,
+    zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Point3, ProjectTrimError> {
-    if !matches!(f.surface(), Surface::Plane(_)) {
-        return Err(ProjectTrimError::Unsupported(
-            ProjectTrimUnsupported::LineMisses(f.id()),
-        ));
-    }
+) -> Result<Vec<Point3>, ProjectTrimError> {
+    let misses = || ProjectTrimError::Unsupported(ProjectTrimUnsupported::LineMisses(f.id()));
+    let folds = fold_feet(f.surface(), seen.dir.as_vec(), reference).ok_or_else(misses)?;
     let q = seen.across(reference);
-    let mut best: Option<(f64, Point3)> = None;
+    let mut found: Vec<(f64, Point3)> = Vec::new();
+    for p in folds {
+        if face_contains(body, f.id(), p, budget, stop)? {
+            found.push((seen.across(p).distance(q), p));
+        }
+    }
     for lp in f.loops() {
         for u in lp.uses() {
             let e = u.edge();
-            let foot = match e.shape() {
+            match e.shape() {
                 EdgeShape::Curve { curve, interval } => {
                     match project_curve(curve, *interval, &seen.plane, seen.dir, seen.res) {
                         Ok(images) => {
-                            let mut near: Option<(f64, Point3)> = None;
                             for im in images {
                                 let foot =
                                     im.curve.invert_within(q, Some(&im.extent), budget, stop)?;
                                 let ft = foot.foot();
-                                if near.is_none_or(|(d, _)| ft.distance < d) {
-                                    near = Some((ft.distance, ft.point));
-                                }
+                                found.push((ft.distance, ft.point));
                             }
-                            near
                         }
                         // An edge along the direction is seen as its start.
                         Err(ProjectError::Flattened) => {
                             let p = seen.across(u.start().point());
-                            Some((p.distance(q), p))
+                            found.push((p.distance(q), p));
                         }
                         Err(e) => return Err(ProjectTrimError::Project(e)),
                     }
                 }
                 EdgeShape::Collapsed => {
                     let p = seen.across(u.start().point());
-                    Some((p.distance(q), p))
+                    found.push((p.distance(q), p));
                 }
-            };
-            if let Some((d, p)) = foot
-                && best.is_none_or(|(b, _)| d < b)
-            {
-                best = Some((d, p));
             }
         }
     }
-    best.map(|(_, p)| p)
-        .ok_or_else(|| ProjectTrimError::Unsupported(ProjectTrimUnsupported::LineMisses(f.id())))
+    let least = found
+        .iter()
+        .map(|&(d, _)| d)
+        .min_by(f64::total_cmp)
+        .ok_or_else(misses)?;
+    Ok(found
+        .into_iter()
+        .filter(|&(d, _)| d <= least + zone)
+        .map(|(_, p)| p)
+        .collect())
+}
+
+/// The feet of the line through `reference` along unit `d` on the folds of `surface` seen
+/// along `d` (see [`nearest_on_face`]): points of the surface, on or off a face of it. `None`
+/// for a surface whose folds are not read here (a torus, a NURBS surface).
+fn fold_feet(surface: &Surface, d: Vec3, reference: Point3) -> Option<Vec<Point3>> {
+    let mut out = Vec::new();
+    match surface {
+        Surface::Plane(_) => {}
+        Surface::Cylinder(c) => {
+            let (o, r) = (c.frame().origin(), c.radius().mm());
+            let a = *c.frame().z();
+            // The rulings whose normal is square to the direction.
+            if let Some(m) = a.cross(d).normalized() {
+                let m = m.as_vec();
+                out.extend(ruling_foot(o + m * r, a, reference, d));
+                out.extend(ruling_foot(o - m * r, a, reference, d));
+            }
+        }
+        Surface::Sphere(s) => {
+            let c = s.frame().origin();
+            let e = c - reference;
+            if let Some(u) = (e - d * e.dot(d)).normalized() {
+                out.push(c - u.as_vec() * s.radius().mm());
+            }
+        }
+        Surface::Cone(k) => {
+            // S(u, v) = O + (r + k v) D(u) + v Z: the normal along the ruling at D is
+            // square to D' and to k D + Z, so along D - k Z, and square to the direction
+            // where D . d = k (Z . d).
+            let fr = k.frame();
+            let z = *fr.z() * k.sense().sign();
+            let (x, y) = (*fr.x(), *fr.y());
+            let (dx, dy, dz) = (d.dot(x), d.dot(y), d.dot(z));
+            let across = (dx * dx + dy * dy).sqrt();
+            if across > 0.0 {
+                let cos = k.slope() * dz / across;
+                if cos.abs() <= 1.0 {
+                    let sin = (1.0 - cos * cos).sqrt();
+                    let e1 = (x * dx + y * dy) / across;
+                    let e2 = (y * dx - x * dy) / across;
+                    let apex = k.pole().point;
+                    for s in [sin, -sin] {
+                        let w = (e1 * cos + e2 * s) * k.slope() + z;
+                        out.extend(ruling_foot(apex, w, reference, d));
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// The point of the line through `p` along `w` nearest the line through `reference` along
+/// unit `d`; `None` where the two run together.
+fn ruling_foot(p: Point3, w: Vec3, reference: Point3, d: Vec3) -> Option<Point3> {
+    let ws = w - d * w.dot(d);
+    let ww = ws.dot(ws);
+    let e = p - reference;
+    let t = -(e - d * e.dot(d)).dot(ws) / ww;
+    let foot = p + w * t;
+    (ww > 0.0 && foot.is_finite()).then_some(foot)
 }
 
 /// The curve as the direction sees it: its exact image on the plane square to the direction

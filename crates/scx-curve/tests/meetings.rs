@@ -463,7 +463,7 @@ fn a_reach_that_is_no_length_and_a_budget_that_ends_are_refused() {
 }
 
 #[test]
-fn overlaps_found_are_proved_by_their_tubes() {
+fn overlaps_found_are_proved_along_their_paired_ends() {
     for f in homes() {
         let l = line(&f, [0.0, 0.0], [10.0, 0.0]);
         let m = line(&f, [17.0, 0.0], [7.0, 0.0]);

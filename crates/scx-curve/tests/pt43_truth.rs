@@ -440,3 +440,72 @@ fn an_arc_and_a_cubic_along_it_are_near_by_the_circle_certificate() {
         assert!(!near(&cubic, ib, &arc, ia, 0.99 * sampled), "n = {n}");
     }
 }
+
+fn along(a: &Curve, b: &Curve, from: [f64; 2], to: [f64; 2], radius: f64) -> bool {
+    a.proved_along(b, from, to, radius, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+}
+
+/// The arch `z = x^2 / 8` over `x` in `[-4, 4]`, a quadratic Bezier piece: its middle
+/// control point is where the end tangents meet, at `z = -2`.
+fn arch() -> Curve {
+    let n = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[-4.0, 0.0, 2.0], [0.0, 0.0, -2.0], [4.0, 0.0, 2.0]],
+        None,
+    )
+    .unwrap();
+    Curve::Nurbs(Arc::new(n))
+}
+
+/// A curve stays within any radius of itself along the path that pairs each point with
+/// itself, both ways along it. The tubes give the same arch at `1e-6` up: thousands of
+/// pieces a side, past their limit; the paired path's second-order bound is exact here.
+#[test]
+fn a_curve_stays_with_itself_along_a_paired_path() {
+    let a = arch();
+    assert!(along(&a, &a, [0.0, 0.0], [1.0, 1.0], 1e-6));
+    assert!(along(&a, &a, [1.0, 1.0], [0.0, 0.0], 1e-6));
+    assert!(!near(&a, ext(0.0, 1.0), &a, ext(0.0, 1.0), 1e-6));
+    // the arch against itself run the other way: their ends are 8 apart
+    assert!(!along(&a, &a, [0.0, 1.0], [1.0, 0.0], 1.0));
+}
+
+/// Two parallel segments `d` apart, and one of them run backwards: within any radius past
+/// `d` along the path that pairs their ends, never within one short of it.
+#[test]
+fn parallel_segments_stay_a_gap_apart_along_their_path() {
+    let d = 0.25;
+    let a = line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let b = line([10.0, d, 0.0], [-10.0, 0.0, 0.0]);
+    assert!(along(&a, &b, [0.0, 1.0], [1.0, 0.0], d * 1.01));
+    assert!(!along(&a, &b, [0.0, 1.0], [1.0, 0.0], d * 0.99));
+}
+
+/// A circle's quarter and the NURBS quarter circle on it (their parameters differ, a turn
+/// against a rational one), paired at their ends.
+#[test]
+fn a_circle_and_its_nurbs_quarter_stay_together_along_their_path() {
+    let w = FRAC_1_SQRT_2;
+    let n = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap();
+    let n = Curve::Nurbs(Arc::new(n));
+    let c = circle([0.0; 3], 1.0);
+    assert!(along(&c, &n, [0.0, 0.0], [FRAC_PI_2, 1.0], 1e-6));
+    assert!(along(&n, &c, [1.0, FRAC_PI_2], [0.0, 0.0], 1e-6));
+    // the quarter against the next one along the circle: they part to 2 sin(pi / 4) apart
+    assert!(!along(&c, &n, [FRAC_PI_2, 0.0], [PI, 1.0], 1.0));
+}
+
+/// What proves nothing: a parameter or radius not finite, or a radius below zero.
+#[test]
+fn a_path_not_finite_proves_nothing() {
+    let a = arch();
+    assert!(!along(&a, &a, [f64::NAN, 0.0], [1.0, 1.0], 1.0));
+    assert!(!along(&a, &a, [0.0, 0.0], [1.0, 1.0], f64::INFINITY));
+    assert!(!along(&a, &a, [0.0, 0.0], [1.0, 1.0], -1.0));
+}
