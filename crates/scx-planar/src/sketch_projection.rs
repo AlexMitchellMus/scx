@@ -1281,13 +1281,15 @@ pub fn edge_segments(
     ends: [Point2; 2],
     zone: f64,
 ) -> Option<Vec<Segment>> {
-    // Retry, declared (RD3, PF1207; Owed::PinRetry once it is in the tree): where the whole
-    // edge read (`edge_segment`) refuses, the edge is read again span by span. The pin's own
-    // fallback chain in `prism::read::read_pieces` (`proved`, then `free_form`, then
-    // `span_by_span` with `each_span`).
     if let Some(one) = edge_segment(curve, extent, frame, ends, zone) {
         return Some(vec![one]);
     }
+    // Retry (RD3, PF1207): the whole edge read (`edge_segment`) refused, so the edge is read
+    // again span by span: the pin's own fallback chain in `prism::read::read_pieces`
+    // (`proved`, then `free_form`, then `span_by_span` with `each_span`). Named here so the
+    // sampled ledger lists the site; the segments carry no basis to record it on.
+    #[allow(clippy::no_effect_underscore_binding)] // names the kind for the ledger
+    let _retry = scx_num::cert::Owed::PinRetry;
     if !has_parallel_projection(curve, extent, frame, zone) {
         return None;
     }

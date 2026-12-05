@@ -620,11 +620,16 @@ pub(super) fn blend_by_distance(
         // caches marched spans across probes (`MarchCache`); SD6, PF1209. Not measured: no corpus case.
         let grown = match super::extend(surface, to) {
             Ok(x) => x,
-            // Retry, declared (RD4, PF1208; Owed::PinRetry once it is in the tree): an ask whose
-            // net is refused (a station or section not solved at the new end) is taken as
-            // one that does not work, and `solve` backs off to a shorter ask, as the pin's
-            // `surface::extend::blend::along` does (`span_of_ask`, `feet_on` answering None).
-            Err(SurfaceError::Procedural(crate::ProceduralError::BlendNet(_))) => return Ok(None),
+            // Retry (RD4, PF1208): an ask whose net is refused (a station or section not
+            // solved at the new end) is taken as one that does not work, and `solve` backs
+            // off to a shorter ask, as the pin's `surface::extend::blend::along` does
+            // (`span_of_ask`, `feet_on` answering None). Named here so the sampled ledger
+            // lists the site; the extension carries no basis to record it on.
+            Err(SurfaceError::Procedural(crate::ProceduralError::BlendNet(_))) => {
+                #[allow(clippy::no_effect_underscore_binding)] // names the kind for the ledger
+                let _retry = scx_num::cert::Owed::PinRetry;
+                return Ok(None);
+            }
             Err(err) => return Err(err),
         };
         let Some(n) = net_of(&grown.surface) else {
