@@ -15,6 +15,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_mass::{MassError, MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::{Kind, generate};
@@ -166,4 +167,41 @@ fn a_far_edges_length_holds_its_stated_error() {
             "{acc:e}: {r:?}"
         );
     }
+}
+
+/// The kind `kind` moved by `(at, at, at)`.
+fn moved(kind: Kind, at: f64) -> Brep {
+    let doc = Document::default();
+    let mut d = generate(kind, 0, 2).unwrap().draft;
+    let map = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(at, at, at),
+    );
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// scx's own integration retry (PF1222) is reported, not hidden: a sphere far out, whose first
+/// attempt gives up on the coordinates' rounding, measures owing `ScxRetry`; the same sphere at
+/// the origin converges on its first attempt and owes nothing.
+#[test]
+fn a_measure_made_by_the_retry_owes_scx_retry() {
+    let a = RelAccuracy::new(1e-10).unwrap();
+    let run = |b: &Brep| {
+        let budget = || Budget::new(20_000_000);
+        let v = volume(b, a, &mut Scratch::new(), &mut budget(), &Stop::new());
+        let m = mass(
+            b,
+            &MassSpec::new(a),
+            &mut Scratch::new(),
+            &mut budget(),
+            &Stop::new(),
+        );
+        (v.unwrap().owed, m.unwrap().owed)
+    };
+    assert_eq!(run(&moved(Kind::Sphere, 0.0)), (None, None));
+    let retried = Some(Owed::ScxRetry);
+    assert_eq!(run(&moved(Kind::Sphere, 1e9)), (retried, retried));
 }

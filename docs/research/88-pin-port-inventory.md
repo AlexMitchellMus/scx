@@ -38062,3 +38062,14 @@ Branch `area-pf17-1` (pf16's WIP finished). Ruled 12-05: three constant-law roun
 - **Tests changed.** `law_turn::three_law_rounds_at_a_corner_are_refused_by_name` split into the build above and `a_zero_end_beside_two_law_rounds_at_a_corner_is_refused_by_name` (`plan_trace`, as the pin's `NoCenterLineTraced`). `law::a_linear_radius_law_removes_its_closed_form`'s 1.5 to 1.5 case now asserts the law is `Size::Radius(1.5)`, its face a cylinder of radius 1.5 and the volume's closed form (the net-section sampler does not apply to a cylinder). `bands_cross::issue_1073_rounds_past_half_the_posts_end_are_refused`'s law of 3.5 all along is refused `TooLarge` fitting 3 as the radius 3.5 is (was `blend_trim`). None removed. scx-bench's law ask goes through `Size::law`.
 - **Cost.** case-cost 51e38df0 vs 1d9dfce8 (fillets, booleans, blend_replay; 980 cases): total 4559.7 G both sides, ratio 1.000, no case over threshold. The two newly built cases are constructed inputs with no pin case file; their op is the radius asks' own route (the corner test asserts the same body as the three radius asks). Pin op not measured.
 - **sampled:** none. **retries:** none (checked the diff: no fallback; the law/radius choice is made up front from the law's values). **slow-downs:** none measured (case-cost ratio 1.000). **solidcore bugs:** `constant-law-corner-coons-patch`.
+
+## retry-fix2 slice 1 as built (12-05): scx-mass integration retry recorded (PF1222 G5)
+
+Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the pin holds each piece to the face's scale up front) stays, as ruled after retry-fix1, and now reports itself.
+- `scx_mass::face::integrate`: an integral made by the second attempt (held to the rounding) or the third (`InnerError::Noise`) carries `owed: Some(Owed::ScxRetry)` (`retried`); `FaceIntegral` gained the field, so a memo hit reports the same tag as the recompute.
+- `scx_mass::edge_length`: the second attempt (held to the rounding) sets the same tag.
+- `Estimate` and `Mass` gained `owed: Option<Owed>`, the first tag of the faces that made them (`volume`, `area`, `face_area`, `mass`).
+- Callers: scx-mesh `crossed_on` and scx-fabrication finger-joint planar areas hold a `cx` and owe the tag through `cx.scratch.owe`; scx-step's writer has no result body, so `Validation` gained `owed` and reports it.
+- No result changes: the values and errors are the same bits.
+- Tests: scx-mass `far::a_measure_made_by_the_retry_owes_scx_retry` (a sphere at 1e9 owes ScxRetry on volume and mass; at the origin it owes nothing). The edge retry, the mesh and finger-joint notes and the STEP field have no constructed case (test-gaps.md).
+- sampled: none. retries: the PF1222 chain, now tagged (face.rs `retried`, edge.rs second attempt), no new retry. slow-downs: none added (one Option per face). solidcore bugs: none.

@@ -36,6 +36,7 @@
 
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2, OnChart};
+use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::jet::CurveJet;
 use scx_num::math::Affine;
@@ -63,6 +64,9 @@ pub(crate) struct FaceIntegral {
     pub(crate) reference: Point3,
     pub(crate) value: [f64; MAX_COMPONENTS],
     pub(crate) error: [f64; MAX_COMPONENTS],
+    /// [`Owed::ScxRetry`] where [`integrate`]'s second or third attempt made the integral:
+    /// the first gave up (`StepControl`) and the face was integrated again on looser terms.
+    pub(crate) owed: Option<Owed>,
 }
 
 impl scx_brep::op::Weigh for FaceIntegral {
@@ -1312,7 +1316,7 @@ pub(crate) fn integrate(
         meter.allow(None);
         let first = match first {
             Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-                attempt(face, set, noise, noise, local, InnerError::Carried, meter)
+                attempt(face, set, noise, noise, local, InnerError::Carried, meter).map(retried)
             }
             done => done,
         };
@@ -1320,10 +1324,23 @@ pub(crate) fn integrate(
     };
     match first {
         Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-            attempt(face, set, held, reported, local, InnerError::Noise, meter)
+            attempt(face, set, held, reported, local, InnerError::Noise, meter).map(retried)
         }
         done => done,
     }
+}
+
+/// An integral made by [`integrate`]'s second or third attempt, owing [`Owed::ScxRetry`]
+/// (PF1222): scx's own retry chain, which the pin does not have (it holds each piece to the
+/// face's scale up front). The first attempt, each piece held to `accuracy / 10` (with a bound
+/// on its work where the coordinates' rounding is above that), gave up with `StepControl`,
+/// and the face was integrated again held to the rounding, or with the inner integrals'
+/// stated error read as the outer samples' noise. Kept: holding to the rounding up front
+/// loosens the stated error of faces the first attempt meets (retry-fix1). The caller that
+/// holds the operation's scratch owes it on the result.
+fn retried(mut integral: FaceIntegral) -> FaceIntegral {
+    integral.owed = Some(Owed::ScxRetry);
+    integral
 }
 
 /// How the outer rule reads the inner integrals' stated error.
@@ -1394,6 +1411,7 @@ fn attempt(
             reference,
             value,
             error,
+            owed: None,
         });
     }
     let extents: Vec<Extent> = sampled
@@ -1788,6 +1806,7 @@ fn attempt(
         reference,
         value,
         error,
+        owed: None,
     })
 }
 
