@@ -32,6 +32,14 @@
 //! other shrunk. The notch's edges are in the gap's hull; a new place off the two arcs is
 //! [`SeamError::Crossing`]. [`Region::Loops`] refuses such a face, as for a cylinder.
 //!
+//! **An extrusion** of a closed B-spline generator (the pin's procedural arm): the gap and
+//! the iso lines are read on its exact net (the generator's points at both ends of `v`,
+//! degree 1 across, closed in `u` where [`NurbsSurface::with_period`] proves it), and the
+//! face gets the extrusion made again on the moved generator
+//! ([`Surface::seam_moved`](scx_surface::Surface::seam_moved)), a procedural surface still;
+//! the net's moved iso lines are the extrusion's at the same `uv`. A line or conic
+//! generator is not read here.
+//!
 //! **Refused** ([`SeamError::SeamShape`]): a face with more than one seam edge, a seam
 //! that ends on anything but such rims (a notch's wall, a pole), and a net closed in `v`
 //! too. A pcurve the new seam would cross is [`SeamError::Crossing`].
@@ -46,8 +54,9 @@ use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::{Definition, Extrusion, Generator, Surface};
 
 use super::{FaceRead, Hull, Kept, Region, SeamError, SeamRoom, Turned, Wedge, place};
 use crate::document::Document;
@@ -59,27 +68,74 @@ use crate::record::{EdgeShape, FaceRecord, UseGeom};
 /// The relative tolerance of a pcurve's `u` range, of the period.
 const SPAN_TOL: f64 = 1e-9;
 
-/// A face's closed B-spline: its net, where its `u` domain starts, and its period there.
+/// A face's closed B-spline: the surface, its net (the surface's own, or an extrusion's exact
+/// net, [`extrusion_net`]), where its `u` domain starts, and its period there.
 pub(super) struct Closed {
+    surface: Surface,
     net: Arc<NurbsSurface<3>>,
     start: f64,
     period: f64,
 }
 
-/// The closed B-spline under `surface`: a net with a period in `u` and none in `v`.
+/// The closed B-spline under `surface`: a net with a period in `u` and none in `v`, or the
+/// linear extrusion of a closed B-spline generator (the pin's `spline_seam_at`, its extrusion
+/// arm), read by its exact net.
 pub(super) fn closed(surface: &Surface) -> Option<Closed> {
-    let Surface::Nurbs(n) = surface else {
-        return None;
+    let n = match surface {
+        Surface::Nurbs(n) => Arc::clone(n),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => Arc::new(extrusion_net(e)?),
+            _ => return None,
+        },
+        _ => return None,
     };
     let period = n.period(ParamAxis::U)?;
     if n.period(ParamAxis::V).is_some() {
         return None;
     }
     Some(Closed {
+        surface: surface.clone(),
         start: n.domain().x_min(),
         period,
-        net: Arc::clone(n),
+        net: n,
     })
+}
+
+/// The extrusion `S(u, v) = G(u) + v along` of a B-spline generator `G` as a net, exactly:
+/// the generator's points at `v0` and at `v1`, degree 1 across over `[v0, v1]`, so its `u`
+/// and `v` are the extrusion's, with the period in `u` [`NurbsSurface::with_period`] proves
+/// where the generator closes (the extrusion's own domain carries none). `None` for a line
+/// or conic generator, or one over a piece of its generator.
+fn extrusion_net(e: &Extrusion) -> Option<NurbsSurface<3>> {
+    let Generator::Nurbs(g) = e.generator() else {
+        return None;
+    };
+    // A piece of the generator is not closed, whatever the whole is.
+    if e.range() != g.domain() {
+        return None;
+    }
+    let v = e.v_range();
+    let (v0, v1) = (v.min(), v.max());
+    let along = e.along();
+    let rows = g.points().len();
+    let mut pts = Vec::with_capacity(2 * rows);
+    for p in g.points() {
+        let p = Point3::from_array(*p);
+        pts.extend([(p + along * v0).to_array(), (p + along * v1).to_array()]);
+    }
+    let w = match g.weights() {
+        Some(w) => Some(Net::new(rows, 2, w.iter().flat_map(|&x| [x, x]).collect()).ok()?),
+        None => None,
+    };
+    let across = KnotVector::new(1, vec![v0, v0, v1, v1]).ok()?;
+    NurbsSurface::new(
+        g.knot_vector().clone(),
+        across,
+        Net::new(rows, 2, pts).ok()?,
+        w,
+    )
+    .ok()
+    .map(NurbsSurface::with_periods)
 }
 
 /// One use of the face, by loop and place in it.
@@ -373,10 +429,17 @@ pub(super) fn turn(
         draft.edges().map(|e| (e.id(), e.ends())),
     )?;
     let net_err = |cause| SeamError::Spline { face, cause };
-    let moved = c
-        .net
-        .seam_moved(ParamAxis::U, c.start + by * c.period)
-        .map_err(net_err)?;
+    let to = c.start + by * c.period;
+    // the net moved; an extrusion's generator moved with it, the extrusion made again over
+    // the shifted range, whose exact net is the moved net
+    let moved = c.net.seam_moved(ParamAxis::U, to).map_err(net_err)?;
+    let now = match &c.surface {
+        Surface::Procedural(_) => c
+            .surface
+            .seam_moved(to)
+            .map_err(|cause| SeamError::Surface { face, cause })?,
+        _ => Surface::Nurbs(Arc::new(moved.clone())),
+    };
     let period = c.period;
     let t = moved.domain().x_min();
     let mut writes: Vec<(At, UseGeom)> = Vec::new();
@@ -532,7 +595,6 @@ pub(super) fn turn(
             }
         }
     }
-    let now = Surface::Nurbs(Arc::new(moved));
     let mut back = Back { uses: Vec::new() };
     for (at, after) in &writes {
         let Some(u) = rec.loops.get(at.lp).and_then(|l| l.uses.get(at.k)) else {
