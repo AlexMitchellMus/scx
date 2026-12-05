@@ -67,6 +67,7 @@ use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve, pcu
 
 use crate::corner::{Contact, CornerError, CornerFace, Seam, SidesFrom, ends_at, face_at};
 use crate::plan::Bend;
+use crate::retried::Retried;
 use crate::{BlendAsk, BlendFace, CornerKind, FaceEnd, FaceRail, Plan, PlanError, Rib};
 
 pub use algebra::MixedStep;
@@ -960,7 +961,10 @@ const TURN_OVER_COS: f64 = 0.999_390_827_019_095_7;
 /// per asked edge end at a vertex another asked edge shares, and each touching pair's
 /// convexity ([`crate::plan::character`], read along the whole edge where the pin reads it at
 /// the vertex: an edge whose convexity changes along it is not sharp there, and turns over
-/// nothing).
+/// nothing). A convexity whose read is refused other than by the budget or the stop is read
+/// as not sharp, so it turns over nothing: the pin's own swallow (`turned_over_second`, `Ok(None)
+/// | Err(_) => return Ok(None)`, RD13), owing [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry)
+/// whatever the turns come to.
 ///
 /// # Errors
 ///
@@ -970,7 +974,7 @@ pub(crate) fn turned_over(
     asks: &[BlendAsk],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[Vec<BlendAsk>; 2]>, PlanError> {
+) -> Result<Retried<Option<[Vec<BlendAsk>; 2]>>, PlanError> {
     let picked: Vec<(EdgeId, f64)> = asks
         .iter()
         .flat_map(|a| a.edges.iter().map(|&e| (e, a.size.scale().mm())))
@@ -979,6 +983,7 @@ pub(crate) fn turned_over(
     let ends: Vec<Vec<(VertexId, Vec3)>> =
         picked.iter().map(|&(e, _)| ends_leaving(body, e)).collect();
     let mut bend: Vec<Option<Option<Bend>>> = vec![None; picked.len()];
+    let mut retried = None;
     let mut bend_of = |i: usize, budget: &mut Budget| -> Result<Option<Bend>, PlanError> {
         if let Some(Some(b)) = bend.get(i) {
             return Ok(*b);
@@ -989,7 +994,12 @@ pub(crate) fn turned_over(
         let b = match crate::plan::character(body, e, size, budget, stop) {
             Ok(crate::plan::Character::Sharp(b)) => Some(b),
             Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => return Err(e),
-            Ok(crate::plan::Character::Smooth) | Err(_) => None,
+            Ok(crate::plan::Character::Smooth) => None,
+            // the pin's own swallow of a convexity it cannot classify (RD13)
+            Err(_) => {
+                retried = Some(Owed::PinRetry);
+                None
+            }
         };
         if let Some(slot) = bend.get_mut(i) {
             *slot = Some(b);
@@ -1051,7 +1061,10 @@ pub(crate) fn turned_over(
         }
     }
     if !second.contains(&true) || !second.contains(&false) {
-        return Ok(None);
+        return Ok(Retried {
+            value: None,
+            retried,
+        });
     }
     let mut turns: [Vec<BlendAsk>; 2] = [Vec::new(), Vec::new()];
     let mut i = 0;
@@ -1074,7 +1087,10 @@ pub(crate) fn turned_over(
             }
         }
     }
-    Ok(Some(turns))
+    Ok(Retried {
+        value: Some(turns),
+        retried,
+    })
 }
 
 /// Each end of edge `e` with its unit direction leaving it there; none for a closed edge, a

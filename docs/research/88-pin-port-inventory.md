@@ -38064,6 +38064,53 @@ Sampled: none. Retries: none (the route is chosen from the surface's kind; the d
 - sampled: none new. retries: faceface.rs `crossing_runs` undecided-gap arm, ScxRetry (PF1223),
   now recorded on the result (was a comment). slow-downs: none on paths with no undecided
   window (one mutex insert on that arm only).
+
+## retry-audit3 slice 2 as built (12-05): scx-blend's pin swallows recorded on the blend's result (RD11, RD13-RD16)
+
+Each of these reads takes a refusal on the way as "none" (or "not sharp"), as the pin writes
+it (twins in coord's retry audit). None had a `cx`, so a new `scx_blend::retried::Retried<T>`
+carries the value and the proof owed up to the nearest caller with one, which notes
+`cx.scratch.owe(Owed::PinRetry, None)`; `blend_with` now takes an owed mark at its start and
+records the notes on its result at its finish (`record_owed`, warnings joined to the report),
+so every blend route carries them (carry_on and full_round_in_turns keep settling their own).
+
+- RD11 `trace::contacts_at` / `trace::contact` (a station whose ask or run is refused reads as
+  none; pin `tangent_rollover::sides_wholly_off` / `ball_section_at` -> `None`): the flag
+  rides `Retried`; callers `tangent_roll::decide` and `off_all_along` (-> `Decided::retried`),
+  `split_support::ahead` / `past` and `keep_features::ahead` (noted in `blend_asked` and `blend_clean`
+  before the merge / keep decision, whatever it decides).
+  A foot outside its face (`TraceError::StartsOutside`) is a decided none and owes nothing: the
+  first CI run tagged it, and basin_walls' two NURBS-wall cases (certified bodies) caught it.
+- RD13 `mixed::turned_over` (a convexity read refused reads as not sharp; pin
+  `turned_over_second`, `Ok(None) | Err(_) => return Ok(None)`): `Retried`, noted in
+  `turned_over_in_turns` whether or not turns are found.
+- RD14 `stand_in::recognised` (a recognition refused reads as no quadric; pin
+  `is_nurb_surface_sphere_on` / `_torus_on`, `Ok(None) | Err(_) => {}`; the pin propagates its
+  plane/cylinder/cone recognisers' refusals, but scx's one recogniser cannot tell which kind
+  refused): `of_edges` -> `Plan::retried`.
+- RD15 `tangent_roll::decide` (a far-edge candidate whose foot does not invert is skipped; pin
+  `sharp_far_edge`, `let Some(..) = probe(..)? else { continue }`): `Decided::retried` ->
+  `Plan::retried`.
+- RD16 `wedge::narrowest` (a link whose narrowest-station search refuses keeps its middle's
+  wedge; pin `two_offsets::narrowest_wedge`, `Err(_) => return Ok(None)`): `wedge::unfold`
+  returns `Retried`; `Trace::retried` (and `FirstAsk::ask` for contacts and
+  `first_link_off`, which feeds `plan_body`). `Plan::retried` answers its own or any chain
+  trace's; `blend_once` notes it once per plan it builds from.
+- Ruled not retries (no tag): RD9 `geom::passes_over` / `least_over_end` (a failed End fit
+  judgement is skipped only while naming the least fit of a refusal already made; the result
+  is a refusal either way, so no result can owe it). RD12 `fit::smooth` likewise: it is only
+  reached through `largest_size_on_its_faces` <- `edge_fit` <- `faces_fit`, whose five callers
+  are all on refusal paths of `blend_sized` (choosing which refusal to name), as is
+  `edge_fit`'s own swallow of `tangent_roll::decide`.
+- Tests: scx-blend `stand_in::tests::a_refused_recognition_is_no_quadric_owing_the_pin_retry`
+  (an extent the domain does not hold: no quadric, owes PinRetry), the twisted-net test now
+  asserts a refutation owes nothing, and `tangent_roll` `prismatic` test asserts a strip's
+  contact owes nothing. RD11/13/15/16's refusal arms have no constructed case (test-gaps).
+- sampled: none new. retries: RD11 trace.rs contacts_at, RD13 mixed.rs turned_over, RD14
+  stand_in.rs recognised, RD15 tangent_roll.rs decide, RD16 wedge.rs narrowest, all
+  Owed::PinRetry, now recorded on the blend's result (they were untagged). No new retry.
+  slow-downs: none added on paths that swallow nothing (an Option carried up); a blend that
+  notes one copies its edge table once if shared.
 ## area-blend-roll6 slice 1 as built (12-05): a link rolling on at both ends, a chain rolling part way, the revolved roll's plane side proved
 
 **PF1157 test gaps (pin probes, blend-roll6).** Both bodies are an L step whose upper wall is cut by a cylinder of radius 10 about `(x, z) = (10, 5)` along `y` (`curved_wall_step`): over the whole length (the strip, 4 wide in the middle, narrows to 2.66 at both ends) or after a plane wall up to `z = 5` (the foot a line-then-arc chain). The strip's rim is rounded 1 first, then the wall's foot is rounded `r`.

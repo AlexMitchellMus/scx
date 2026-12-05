@@ -79,6 +79,7 @@ use crate::corner::BlendOptions;
 use crate::flat::line_of;
 use crate::insert::{blend_with, reported};
 use crate::plan::{Bend, Character};
+use crate::retried::Retried;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
 
 /// Why a feature kept in a band was not built.
@@ -159,7 +160,8 @@ pub(crate) struct Kept {
 
 /// [`Kept`] for `asks` on `body`, `None` where no feature lies whole in a band of an asked
 /// edge this module reads (module docs). Only an asked edge with a candidate loop on a face
-/// reads its contact.
+/// reads its contact. Owes [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) where a
+/// contact read took a refusal as none ([`crate::trace::contact`], RD11), whatever the answer.
 ///
 /// # Errors
 ///
@@ -168,7 +170,8 @@ pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &Cx<'_>,
-) -> Result<Option<Kept>, InsertError> {
+) -> Result<Retried<Option<Kept>>, InsertError> {
+    let mut retried = None;
     let asked: BTreeSet<_> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let zone = body.resolution().zone().mm();
     let mut features: Vec<Feature> = Vec::new();
@@ -257,8 +260,13 @@ pub(crate) fn ahead(
                 cx.stop,
             );
             let contact = match read {
-                Ok(Some(c)) => c,
-                Ok(None) => continue,
+                Ok(read) => {
+                    retried = retried.or(read.retried);
+                    let Some(c) = read.value else {
+                        continue;
+                    };
+                    c
+                }
                 Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(_) => return Err(InsertError::Stopped),
             };
@@ -318,7 +326,10 @@ pub(crate) fn ahead(
             }
         }
     }
-    Ok((!features.is_empty()).then_some(Kept { features }))
+    Ok(Retried {
+        value: (!features.is_empty()).then_some(Kept { features }),
+        retried,
+    })
 }
 
 /// How an asked edge runs, where this module reads its band ([`ahead`]).

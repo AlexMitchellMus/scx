@@ -34,6 +34,7 @@ use scx_surface::blend::Section;
 
 use crate::TraceError;
 use crate::chain::{Chain, Measured, accuracy, curve_of};
+use crate::retried::Retried;
 use crate::size::{Chamfer, Size};
 
 /// The most pieces [`widest_wedge`] splits an edge into. A piece's enclosure narrows in
@@ -70,11 +71,12 @@ pub(crate) fn unfold(
     section: Section,
     mut measured: Vec<Measured>,
     budget: &mut Budget,
-) -> Result<Vec<Measured>, TraceError> {
+) -> Result<Retried<Vec<Measured>>, TraceError> {
     // only a chamfer's sizes turn into offsets at a wedge
     let Size::Chamfer(chamfer) = asked else {
-        return Ok(measured);
+        return Ok(Retried::clean(measured));
     };
+    let mut retried = None;
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, asked);
     let zone = body.resolution().zone().mm();
@@ -89,7 +91,7 @@ pub(crate) fn unfold(
         }
     }
     if chain.is_closed() && !planar {
-        narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
+        retried = narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
     }
     let tolerance = links
         .iter()
@@ -143,7 +145,10 @@ pub(crate) fn unfold(
             slot.wedge = Some(w);
         }
     }
-    Ok(measured)
+    Ok(Retried {
+        value: measured,
+        retried,
+    })
 }
 
 /// The wedge every link of `chain` is measured at where its links between planes have wedges
@@ -218,7 +223,9 @@ fn reach(chamfer: &Chamfer) -> f64 {
 /// gap or an angle's rounding, else its middle's, and the chain takes the least of them. The
 /// search's gap on the cosine is the edge's accuracy over twice the chamfer's `reach`, about
 /// one accuracy of its offsets. A link whose search does not close (a face with no
-/// pcurve, a normal not enclosed) keeps its middle's, as the pin's does.
+/// pcurve, a normal not enclosed) keeps its middle's, as the pin's does (`Err(_) => return
+/// Ok(None)`, RD16): the pin's own swallow, so the chain owes
+/// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry), returned for the caller to note.
 ///
 /// # Errors
 ///
@@ -229,8 +236,9 @@ fn narrowest(
     reach: f64,
     measured: &mut [Measured],
     budget: &mut Budget,
-) -> Result<(), TraceError> {
+) -> Result<Option<scx_num::cert::Owed>, TraceError> {
     let mut least: Option<f64> = None;
+    let mut retried = None;
     for (link, m) in chain.links().iter().zip(measured.iter()) {
         let (Ok(reading), Some(_), false) = (&m.reading, m.wedge, m.conflicting) else {
             continue;
@@ -247,7 +255,12 @@ fn narrowest(
                     // an edge whose wedge is constant to within either keeps its middle's
                     Ok(w) if w < middle - gap.max(64.0 * f64::EPSILON) / fmath::sin(middle) => w,
                     Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                    Ok(_) | Err(_) => middle,
+                    Ok(_) => middle,
+                    // the pin's own swallow: the link keeps its middle's wedge (RD16)
+                    Err(_) => {
+                        retried = Some(scx_num::cert::Owed::PinRetry);
+                        middle
+                    }
                 }
             }
             _ => middle,
@@ -261,7 +274,7 @@ fn narrowest(
             }
         }
     }
-    Ok(())
+    Ok(retried)
 }
 
 /// The wedge a chamfer of setbacks `setbacks` is measured at, on a chain measured at
