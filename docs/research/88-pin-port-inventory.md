@@ -36503,6 +36503,27 @@ Ruling 12-05 ("skinned_sheet start under leaves"). The pin's `loft_sheet_leaving
 **Ledger.** No pin function: a reach shared by two scx readers. The pin reads the piece against its own merged tolerances.
 
 sampled: none. solidcore bugs: none.
+
+
+## PF fixes 13 slice 1 as built (12-05)
+
+Branch `area-pf13-1`. PF1181 and PF710.
+
+**PF1181.** `imprint_curves` refused a plane face whose boundary has a free-form (NURBS) edge reading as a cubic: the plane route's meets are certified line and conic atoms, and a cubic has none (`PlanarEdge`). The pin has one route for every face: `split_face_by_curves` merges the curves through `merge_curves_on_surface`, which classifies each curve against the face in its uv, plane or not. scx's uv route (PF105) is that route. So a plane face now reads its boundary once with `Reads::WithCubics`. If a segment is general (a cubic), the face goes to the uv route. The choice is made up front from the boundary read: no refusal is caught and retried. A face of lines and arcs reads the same as before and stays on the plane route. The uv route needs ends on each curve, so a whole line is bounded first to the face's uv box widened by its own size (`clipped_lines`). The stretches outside the face are dropped there, as the plane route drops them. `planar::face_region` and `Reads::LinesAndCircles` had no other user and are removed.
+
+Tests, scx-make `planar_free_form_edges.rs`, on the 10 mm square whose top is the cubic from (10, 10) to (0, 10) through (7, 13) and (3, 13), on its top cap:
+- `a_line_across_a_cubic_boundary_halves_the_cap`: x = 5 gives two regions of (100 + 15.3)/2 by symmetry.
+- `a_line_crossing_the_cubic_twice_cuts_off_its_cap`: y = 11 meets the cubic where 9t(1 - t) = 1. It cuts off the bulge above that line, 6.4183433, by the closed-form antiderivative.
+- `crossing_cuts_over_a_cubic_boundary_cut_the_cap_in_four`: a bounded segment and a whole line give four regions: two of 25 and two of 25 + 7.65, summing to 115.3.
+Every area is the result face's exact region area, to 1e-9.
+
+**PF710.** The pin refuses this case too, so no code changes. A local pin probe (kernel `FilletSession`, 10 mm block, linear law 0 to 2 from the vertex) builds the ball round (2.8243596 removed, as scx's RollingBall does). Under the G^n section (cross section 2, continuity 2 or 3) the pin refuses it: `GnSectionFsg` `SectionDegenerate(BallHasNoRadius)`. A positive law 1 to 2 under G^n is refused too ("a section of order 2 and up is built for a ball of one radius only"). This is the pin's own test `wr685_variable_round_touch_circle::a_variable_blend_curve_round_takes_the_gn_default_thumbweight`. The pin's ops API has no section that pairs a law with G^n. scx's `LawNotPositive` refusal stays (scx-blend `rounds_that_all_run_to_zero_at_a_vertex_meet_there`).
+
+**Ledger.** `p2::merge_curves_on_surface` (ported, `imprint_uv`): its note now names the plane face with a cubic boundary.
+
+**Sampled.** None (the uv route's fitted pcurves are certified within the zone; a line on a plane is exact). **Retries.** None: the route is chosen up front from the boundary read; `clipped_lines` keeps a whole line unclipped where the face has no uv box (an Option default, not a retry after a failure). **Solidcore bugs.** None.
+
+**Cost.** `case-cost.sh e3f0e0068 878bf1780` (980 cases): no status change, no case over 1.05 (largest 1.025, small cases), total 4543.2 to 4543.1 Ginstr (1.000). The plane face of lines and arcs now reads its boundary with `WithCubics` instead of `LinesAndCircles`, the same edges, so it costs the same. The three new cubic-boundary cases were refused on main (`PlanarEdge`) and have no pin op to compare (the pin's split-face-by-curves on a cubic-bounded plane face was not measured). Slow-downs: none over 1.2x.
 ## brepmake6 port slice 2 as built (12-05): PF28b, tubes and capped solids through sections in space
 
 Carries brepmake5's work in progress (`area-brepmake5-3`, b431aa520) to the end, under the coordinator's rulings of 12-05 ("loft_rails_space tube: one entry"; cap API option (a)).
@@ -36755,3 +36776,42 @@ The pin's own `edge_sweeps` tests are lines only (already covered by the slice 2
 **Cost.** No corpus (fillets, blend_replay, booleans) reaches `sweep_selected`, so case-cost is skipped. The cases that build now were refused before.
 
 sampled: none. retries: none. slow-downs: none known (one pole check on the new branch only); not measured: no corpus case. solidcore bugs: none.
+## blend reach 4 slice 1 as built (12-05): PF1192 (b), a stepped turn cut by a curved side face
+- `fillet_geom::p5::FilletBrep::curved_split_end_support` -> `scx_blend::turn::curved_split_end_support` (whole). A stepped turn (row `PF528`/`PF962`) whose net has a curved side face cuts the analytic chamfer with that face's own surface. Both ends of the cut (the net's rail meeting the chamfer, and the chamfer's own rail end) are proved on the face within the zone first (`tight::on_face`, now crate-visible, one helper). An end off the face is refused as `CornerError::SplitEndOffSupport { face }`, the pin's `SplitEndSupportNotPlanar`.
+- `turn::stepped` takes any side face, not only a plane. `stepped_mitre` picks the cut route up front from the side face: closed form (`climbing_on`) on a plane, as before, and a march on a curved face, as the pin intersects with the face surface. There is no fallback between the two. `march_on` is split out of `march_rounds`, so it is the same march over surfaces with boxes. The marched cut keeps the march's pcurves and is Sampled `Owed::RibTrace`, as the seam is.
+- `split_end_rail` and `calc_rail_limited_fillet_pair` stay partial. What is left is PF1192 (a): the pair rule for two analytic faces or two nets (plan steps 1-2, after blend-setback7/pf15 merge).
+- Case: `stepped_chamfers::a_chamfer_cut_by_a_curved_side_face_stays_on_that_face`, a part like `part()` whose 45-degree slope is a concave arc of radius 6 (centre outside the upper block, meeting both tops across). Truth comes from the pin's own build of the same part through its ops (extrude, intersect, union; part volume 33162.099681139 on both sides), chamfered on the same four edges. At 0.25 the pin gives 33161.2668196997, and scx is 1.7e-8 apart unmoved, 5.9e-7 turned, within the made faces' claim. At 0.5 the pin refuses (`CalcFilletIntSideFace`, its section of the chamfer with the side face) and scx builds sound. There is no independent truth for 0.5 yet (test-gaps line). At 1 both refuse: scx at the route, the slope chamfer being off a face from the start, the pin the same way as at 0.5. Counts are 19/46/29, against the pin's raw 18/43/27: one more face, a link face where the slope's net meets the wall chamfer's cone, away from the step.
+- Main refuses the case at the route (`Corner { kind: Turn }`). Op cost at 0.25: scx 1.037 G against the pin's 2.416 G, 0.43x (instructions:u, one pinned core, best of 3). case-cost caceccc82..0699fdcc0: total ratio 1.000, no case over threshold.
+- Tests: the pin's `a_side_edge_leaving_a_curved_split_end_support_is_refused_at_the_face` is ported as `turn::split_end_tests::a_cut_end_off_a_curved_side_face_is_refused_at_the_face`, on a cylinder's wall: one end above it and one beside it are refused, and both on it give the wall's box. The pin's planar half (`split_end_rail`'s defect) is not portable, since scx reads no planar support there.
+- sampled: the marched cut, `turn.rs` `stepped_mitre` (`march_on`), `Owed::RibTrace`, the same proof the seam owes (the stepped_chamfers curved case). retries: none (the diff was checked against the honesty rule; the first CI tip tried the closed form before the march on a curved face, a fallback, removed before merge). slow-downs: none measured (case-cost 1.000 on 0699fdcc0; the fixup only drops the closed-form try on curved faces, not re-run). Known added work: a march where a closed form may exist on a quadric side face (perf comment in stepped_mitre). solidcore bugs: none (the pin's refusal at 0.5 has no independent truth yet).
+## fillet-corner port slice FC11-1 as built (12-05): edge_leaves_in_face's arms, finish_nx1_end and the smooth End mapped
+
+Tests and ledger only; no library code changed.
+
+**edge_leaves_in_face.** The pin asks whether a side edge leaves the vertex in the other end face's tangent plane, and any failure answers "no": a zero first derivative of the edge (`is_perpendicular_to` refuses a vector under `EFF_ZERO`), a normal that cannot be read (a pole), or an edge that does not end at the vertex. In scx the test is `free_cap::end_plane`, and those arms cannot be reached:
+- it runs only where both end faces are planes (`free_cap::walls`), whose normal is everywhere defined;
+- its side edges have already passed `corner::into_face`, which proves each a line (`flat::line_of`), so a direction always exists;
+- at a curved end face scx asks no direction: it cuts by both end faces (FC10-2).
+
+So both arms are not needed, and the row is `ported`. One place where scx differs on purpose: a straight side edge written as a degree-2 NURBS whose two control points nearest the vertex coincide has a zero first derivative there. The pin reads that as "does not leave in the face"; scx's `Curve::tangent_dir` takes the first derivative that is not zero, which is the line's direction. The pin was not probed on this body (code reading only).
+
+**Test.** `cap_on_end_face::an_edge_with_no_first_derivative_at_the_vertex_ends_the_blend_the_same`: each of the three edges at the vertex other than the blended one, written so alone, gives the same chamfer and round as the plain body, to the closed forms (1e-9), Solid and contract-clean. Finding: written so, the blended edge itself is refused by its trace (`Plan(Trace{Folds})` at the zero-speed end, t = 12.9); this is a trace matter, sent to the coordinator for its own row, and not tested here.
+
+**finish_nx1_end: replaced.** Arm by arm:
+- the extension distance: `runout::continued` (exact surfaces continue as themselves);
+- the roll-over seam end (#10876): `rollover::ledge::ledges`;
+- the multi-neighbour end face:
+  - a seam side (#2843): `runout::end_shape` / `runout::beyond`;
+  - one cliff and one side bending with the round: `free_cap::end_plane` (PF963);
+  - two cliffs, a curved face holding the other side edge: `free_cap::holding_end_face` (FC10-1);
+  - two cliffs, neither holding: the cut by both end faces (FC10-2, docs/12 `leaning-two-end-face-round-invalid`);
+  - a pick on the blend's own face, and `rail_ends_on_end_face`: `free_cap::end_plane`;
+  - the cove ends (PT15b): `geom::round_cuts` / `corner::end_chain` (PT15c), built to truth;
+- the cusp side edge (#13156, #14134): not needed (row 112);
+- turned-back arcs: `turned_back` and `Insert::cap_rolled_back`;
+- the cap's vertex on the original vertex and its side edges: `corner::cap` and `Insert`;
+- `Nx1GapCheck`: `free_cap::proved`.
+
+**make_end_at_smooth_vertex: stays partial, note corrected.** The pin's function has no multi-neighbour arm; the "PT15b" words in its note came from finish_nx1_end. Its parts: P is `end_cap_surface` (`corner::smooth_cap`, `held`), the rails' ends on P are `cap_by`'s `station_on`, the rib and `push_end_cap_loop` are `Insert::add_crest`, and `calc_end_cap_edges` is `corner::spoke_curve` (line; cylinder arc and slant ellipse, PF973; sphere, PF974; any other support, `section_spoke`). Left: `cap_by` asks for one edge of each support at the vertex besides the round's (`Next::One`). A support that passes through the vertex twice gives no cap, where the pin cuts the side faces by P whatever their edges.
+
+retries: none (no library code). slow-downs: not measured: test/ledger only, no corpus code changed. sampled: none. solidcore bugs: none recorded (the cusped side edge is a code-reading difference, the pin not probed).

@@ -8,7 +8,7 @@
 //! Boolean of the section sheet with a square sheet keeps the closed-form areas, its cubic
 //! stretch carried as the operand's NURBS curve; the section across the wall is the profile again. No answer is read from the pin.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_boolean::{BooleanOp, planar, planar_faces_on, plane_section_regions, section};
 use scx_brep::op::PlainCx;
@@ -157,4 +157,70 @@ fn a_planar_boolean_carries_the_cubic_edge() {
             "{op:?}"
         );
     }
+}
+
+/// The bulged prism's top cap cut by `cuts` (`imprint_curves`, PF1181): a plane face with a
+/// cubic boundary goes to the uv route, as the pin's `split_face_by_curves` classifies every
+/// face in its uv. The cap's regions' areas, ascending.
+fn top_cut(cuts: &[scx_boolean::Cut]) -> Vec<f64> {
+    let doc = Document::default();
+    let b = prism(&bulged(), [0.0, 5.0]);
+    let top = planar_faces_on(&b, &Plane::new(frame_at(5.0))).unwrap()[0].face;
+    let got = scx_boolean::imprint_curves(&b, top, cuts, &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let on = planar_faces_on(&got.done.body, &Plane::new(frame_at(5.0))).unwrap();
+    assert_eq!(on.len(), got.regions.len());
+    let mut areas: Vec<f64> = on.iter().map(|f| f.region.area()).collect();
+    areas.sort_by(f64::total_cmp);
+    areas
+}
+
+fn whole_line(a: [f64; 2], b: [f64; 2]) -> scx_boolean::Cut {
+    scx_boolean::Cut::whole(Curve::Line(
+        scx_curve::Line::through(Point3::new(a[0], a[1], 5.0), Point3::new(b[0], b[1], 5.0))
+            .unwrap(),
+    ))
+}
+
+/// A whole line through the cubic's middle halves the cap (it is symmetric about x = 5).
+#[test]
+fn a_line_across_a_cubic_boundary_halves_the_cap() {
+    let got = top_cut(&[whole_line([5.0, 0.0], [5.0, 1.0])]);
+    let half = (100.0 + BULGE) / 2.0;
+    assert_eq!(got.len(), 2, "{got:?}");
+    for a in got {
+        near(a, half, 1e-9);
+    }
+}
+
+/// A whole line y = 11 crosses the cubic twice, where `9 t (1 - t) = 1`, and cuts off the
+/// bulge above it: `integral (9 t (1 - t) - 1) (9 + 6 t - 6 t^2) dt` between those roots, by
+/// its antiderivative `-9 t + 37.5 t^2 - 7 t^3 - 27 t^4 + 10.8 t^5`.
+#[test]
+fn a_line_crossing_the_cubic_twice_cuts_off_its_cap() {
+    let anti = |t: f64| t * (-9.0 + t * (37.5 + t * (-7.0 + t * (-27.0 + t * 10.8))));
+    let root = 45.0_f64.sqrt() / 18.0;
+    let sliver = anti(0.5 + root) - anti(0.5 - root);
+    let got = top_cut(&[whole_line([0.0, 11.0], [1.0, 11.0])]);
+    assert_eq!(got.len(), 2, "{got:?}");
+    near(got[0], sliver, 1e-9);
+    near(got[1], 100.0 + BULGE - sliver, 1e-9);
+}
+
+/// A bounded segment from the bottom edge up across the cubic, and a whole line crossing
+/// it, cut the cap in four; the areas sum to the cap's.
+#[test]
+fn crossing_cuts_over_a_cubic_boundary_cut_the_cap_in_four() {
+    let up = scx_boolean::Cut::over(
+        Curve::Line(
+            scx_curve::Line::through(Point3::new(5.0, 0.0, 5.0), Point3::new(5.0, 20.0, 5.0))
+                .unwrap(),
+        ),
+        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+    );
+    let got = top_cut(&[up, whole_line([0.0, 5.0], [1.0, 5.0])]);
+    assert_eq!(got.len(), 4, "{got:?}");
+    near(got.iter().sum(), 100.0 + BULGE, 1e-9);
+    near(got[0], 25.0, 1e-9);
+    near(got[3], 25.0 + BULGE / 2.0, 1e-9);
 }

@@ -220,31 +220,21 @@ pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, 
     Ok(out)
 }
 
-/// `face` of `side` as a region of the plane `frame`: each loop's uses as lines and
-/// circular arcs, each in the plane within the zone.
-pub(crate) fn face_region(
-    face: scx_brep::Face<'_>,
-    side: Side,
-    frame: &Frame,
-    res: Resolution,
-) -> Result<Region, BooleanError> {
-    face_region_reading(face, side, frame, res, Reads::LinesAndCircles)
-}
-
 /// The edge curves [`face_region_reading`] takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reads {
-    /// Lines and circles: what the imprint cuts.
-    LinesAndCircles,
     /// Lines, circles and the cubics a free-form edge reads as: what the planar Boolean
-    /// cuts (a cubic by its chords, put back exact; its result edge the operand's curve).
+    /// cuts (a cubic by its chords, put back exact; its result edge the operand's curve),
+    /// and what the imprint reads a plane face's boundary as (a cubic sends it to the uv
+    /// route).
     WithCubics,
     /// Lines, circles and ellipses: a section's regions (an ellipse arc is a region's
     /// [`Segment::Ellipse`], a whole ellipse two of them).
     WithEllipses,
 }
 
-/// [`face_region`] taking the curves `reads` names.
+/// `face` of `side` as a region of the plane `frame`, each loop's uses as the curves `reads`
+/// names, each in the plane within the zone.
 pub(crate) fn face_region_reading(
     face: scx_brep::Face<'_>,
     side: Side,
@@ -369,8 +359,8 @@ fn face_region_edges(
                 }
                 // A free-form edge read as the one segment it is, proved (the pin's
                 // `prism::read::read_pieces`): read along the edge's curve, then turned the
-                // way the use runs. One it cannot read exactly stays refused, and so does a
-                // cubic where only lines and circles are cut (the imprint's meets).
+                // way the use runs. One it cannot read exactly stays refused, and so does an
+                // ellipse where only cubics are read.
                 Curve::Nurbs(_) => {
                     let forward = u.sense() == Sense::Forward;
                     let ends = if forward { [s, e] } else { [e, s] };
@@ -378,7 +368,6 @@ fn face_region_edges(
                         .filter(|g| match reads {
                             Reads::WithEllipses => true,
                             Reads::WithCubics => !matches!(g, Segment::Ellipse { .. }),
-                            Reads::LinesAndCircles => !g.is_general(),
                         })
                         .ok_or_else(|| unsupported(edge.id()))?;
                     segs.push((edge.id(), if forward { seg } else { seg.reversed() }));
