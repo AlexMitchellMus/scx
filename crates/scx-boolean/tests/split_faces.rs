@@ -787,3 +787,32 @@ fn a_top_face_by_a_nurbs_patch() {
         }))
     ));
 }
+
+#[test]
+fn faces_by_a_closed_nurbs_tube() {
+    // The pin's `faces_by_a_cylinder` with the tool a NURBS tube: the r3 cylinder about the
+    // vertical through (5, 5) as its exact image over a whole turn (u is arc length, 6 pi)
+    // and z in -1..11, closed round its seam. It meets the top and the bottom in a circle
+    // each: a disc and a holed face on each, the body's volume unchanged.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let c = scx_surface::Cylinder::new(
+        frame([5.0, 5.0, 0.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -1.0, 6.0 * PI, 11.0).unwrap();
+    let tube = Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
+    let faces = all_faces(&body);
+    let done = cut(&body, &faces, &[Tool::Surface(&tube)]).unwrap();
+    covers(&body, &faces, &done);
+    close(volume(&done.body), 1000.0);
+    for at in [0.0, 10.0] {
+        let f = face_at(&body, 2, at);
+        same(
+            &piece_areas(&done, f),
+            want(&mut [9.0 * PI, 100.0 - 9.0 * PI]),
+        );
+    }
+}

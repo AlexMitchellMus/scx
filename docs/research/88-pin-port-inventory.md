@@ -37529,3 +37529,36 @@ sampled: none. solidcore bugs: none.
 - Removed: none.
 
 sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
+
+## split1 port slice 2 as built (2026-12-05, area-split1-2): closed NURBS tools, procedural tools on their image
+
+**Pin route.** The pin's `split_body`, `split_faces` and `cut_face` (`O/split.rs:423`, `:282`, `:140`) take any tool as `sheet_on` makes it: one face over the tool's natural box, made by `CreateFaceFromSurface`, which shares a closed surface's coincident sides (a tube's seam, a torus's two seams) and drops collapsed ones. A whole-turn tube is then a seamed sheet and a whole torus a closed shell (`by_closed_tool`). The pin's procedural surface is its NURBS net with a sweep definition attached, so its boolean runs on the net.
+
+**scx.**
+- `iso_tool::sheet` no longer refuses a tool closed in a parameter. `scx_brep::iso_face::iso_sheet` already wrote the seamed sheet (one seam edge used twice; closed both ways, two seams and one vertex), and `by_sheet` and `split_faces` take it as they are on current main: the seam is a sheet edge with two fins of one face, which the stage 1-6 pipeline handles as it handles a body cylinder's seam.
+- A procedural tool's face carries its exact NURBS image (`Surface::to_nurbs` over the whole domain, same uv), decided from the tool's kind up front (ruled 12-05, coordinator, option a). Before, the face carried the procedural surface and any curved section on it was `Unsupported(Pcurve)`, because the pcurve fitter refuses procedural faces (`FitCause::ProceduralFace`; the general gap is PF1217). The geometry is the same; the tool walls in the result are NURBS faces. A procedural kind with no exact image (sweep, in-volume, offset, blend) stays `SplitUnsupported::Surface(Procedural)`.
+
+**Mapping.** `split::split_body`, `split::split_faces`, `split::cut_face`: partial, as before. Closed (seamed) NURBS tools and procedural tools with an exact image now built. Left: the horn torus (slice 3) and procedural kinds with no exact image.
+
+**Tests.**
+- scx-boolean `split`: new `a_box_by_a_closed_tube_tool_is_split_into_core_and_rest` (a whole-turn NURBS tube and an extruded circle split the 10 box into the 90 pi core behind and the rest in front, sound); `a_closed_tube_ending_inside_does_not_divide` (a tube over z 5..20 stands inside the box: DoesNotDivide); `a_box_by_a_whole_nurbs_torus` (R 6, r 2 NURBS image over the whole domain, closed both ways: the whole ring behind, and half of it when the box's top is at the equator; closed form 2 pi^2 R r^2).
+- scx-boolean `split_faces`: new `faces_by_a_closed_nurbs_tube`, the pin's `faces_by_a_cylinder` with the tool as a NURBS tube: top and bottom each cut into the 9 pi disc and the rest, volume unchanged.
+- Removed on purpose: `a_closed_tube_tool_is_not_answered`. It proved that closed tubes were refused as `SplitUnsupported::Surface`, and they now build (the first new test covers the same two tools).
+- A box by a tube across its top (r 3 about a line along x at z = 10) was checked and built 45 pi behind, but it took 204 G instructions (about a minute), so it is not kept as a test.
+- The pin has no test of a NURBS or procedural closed tool. Its cylinder tests use a quadric tool in scx (`by_quadric`), already ported.
+
+**Cost** (scx-boolean `all` test binary, instructions:u, one pinned core, best of 3; main = this branch's tests with main's `src`):
+
+| test | main | branch |
+|---|---|---|
+| box by a procedural wall (built both) | 57.89M | 24.03M (the wall on its NURBS image) |
+| box by a flat NURBS patch (built both) | 31.08M | 31.06M |
+| closed tube core and rest, NURBS + procedural (main refused Unsupported) | 2.07M | 2,586M |
+| closed tube ending inside (main Unsupported, branch DoesNotDivide) | 2.00M | 13.87M |
+| whole NURBS torus, two boxes (main Unsupported) | 2.04M | 67,686M |
+| split_faces by a closed NURBS tube (main Unsupported) | 2.00M | 136.2M |
+| box by a NURBS tube across its top (dropped test, one run) | not run | 204,175M |
+
+For scale, the same two ring-torus splits through the quadric route (`a_box_by_a_ring_torus`) take 742M, so the NURBS image costs about 91 times as much. The cost is in the boolean's NURBS-on-plane and NURBS-on-NURBS face pairs, not in split code. The pin's op was not measured: the pin has no NURBS-tube or NURBS-torus split case, and its recorder would need a new pin test. None of the case-cost corpora (fillets, blend_replay, booleans) reach `iso_tool` (their only split route is `split_faces` by a sheet, through `trim`), so case-cost was not run.
+
+Sampled: none. Retries: none (the diff adds no fallback; the tool's kind decides the face's surface up front). Slow-downs: the newly built NURBS closed tools are expensive, as measured above (torus 67.7G, a tube across a face 204G); pin not measured. Solidcore bugs: none.
