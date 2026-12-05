@@ -36367,6 +36367,26 @@ All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pa
 **Tests.** Moved to `Scope::Full` (were `Scope::Import`): every check in `loft_runs` (seven, including the corner cuts, the weights, the rectangle against a spline, the rounded rectangles, the square against a smooth section, the joined spans), every check in `loft_connectors` (its `clean` helper; `clean_in` folded into it), and in `loft_sheet` the halved zigzag and the three rings (the `UNBANDED` scope, `held_in` and `opened_in` folded into `held` and `opened`). `loft_runs`' `made` and `clean` lose their scope argument. Added `cross::band::tests::the_bands_sides_bound_a_smooth_joint_and_not_a_fold` (a smooth joint with zero determinant bounded to `e`, a right crease to `sqrt 2 e`, a fold refused, a turning tangent still first order). None removed.
 
 **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
+## blend-session5 port slice 3 as built (2026-12-05): elliptic footprints kept in a band (PF1076 remainder)
+
+**What.** A boss or cut whose footprint is an ellipse (or part of one, closed by lines) in a round's band took the blend as it is and was refused `Consumed`. The pin keeps any footprint its sheet sections reach (`keep_features_on`).
+
+**Built** (`scx_blend::keep_features`).
+- `footprint` reads ellipse edges: exact `Curve::Ellipse`, and a Boolean's rational quadratic NURBS in Bezier form, one `Segment::Ellipse` arc a span (`elliptic_spans`: centre, conjugate semi-diameters and axes of the conic in closed form). The reach of an exact ellipse in the band is exact (`Band::ellipse`). A NURBS's reach is its control polygon's, which can only read it as wider.
+- `inside_column` takes a boss wall that is a NURBS swept along the normal (`swept_along`: degree 1 across, each pair of one weight apart along the normal). Equal translations are not required, and the direction is compared within the tilt, because a Boolean's net carries rounding.
+- The column and the Booleans are as before.
+
+**Results.** Elliptic boss and hole (semi-axes 3 and 2) and their half-ellipse forms on the r 8 round match the closed forms to 1e-9, with Simpson's rule for the column under the footprint.
+
+**Mapping.** `keep_features::FilletSession::keep_features_on` and `keep_features_in_bands` stay partial. Left: curved supports, law sizes, other footprint curves (polynomial NURBS, hyperbolic and parabolic spans), widening bosses, and astride.
+
+**Tests.** 2 new, none removed, in `scx-blend/tests/keep_features.rs`:
+- `an_elliptic_boss_and_hole_in_the_band_are_kept`
+- `an_elliptic_footprint_past_the_band_takes_the_blend_as_it_is`
+
+No pin test reaches an elliptic footprint.
+
+**Sampled:** none. **Solidcore bugs:** none. **Retries:** none.
 
 ## area-blend-roll3 slice 2 as built (12-05): a partial roll between a plane and a cylinder is exact (PF1171)
 
