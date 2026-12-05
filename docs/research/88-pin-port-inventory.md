@@ -25792,6 +25792,33 @@ A feature given no reach now takes the pin's automatic distance (`extension_dist
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
 
+## offset port slice 10 as built (2026-12-05): branches an inward offset erodes away (`extinct_branches`)
+
+**Scope.** The pin's `offset_executive::extinct_branches` and its `cell` module. A branch is a rib or pad: the faces cut off by one inner loop of a planar support. The question is whether an inward mitred offset leaves nothing of it. scx's winding route built this on all-plane bodies. A body with any curved face (a hole in the plate) was refused `TopologyChanges`, because the rib's walls crossed in the join.
+
+**Built.** `scx_offset::extinct` (new). `without_branches` runs on the pin's solid offset: every face asked inward at one distance with `Join::Extend`, each face solid on one side with the outside on the other, and the body outside the winding route. It walks the planar faces and, for each one, their inner loops (`component`, `plane_of`, `straight`).
+
+A branch whose faces are planes of one loop with straight edges is certified empty exactly as the pin does it:
+- **Convex branch.** `convex` rebuilds the cell. Each vertex is the meeting of its three planes, by Cramer's rule in exact expansions. Then `Cell::separates` applies a Farkas certificate on the cell's vertices for each pair of opposite faces (opposite within `EFF_ZERO_RAD`), using the offset planes the join makes (`Plane::offset`). It keeps #25011's tolerance of the body's zone.
+- **Branch made of columns** along one direction (#25010, a stepped pad). `columns_are_empty` applies the same certificate on the hull of the branch's vertices.
+
+The certified branches are deleted from the body before the offset (`scx_local::delete_faces`); the support covers each attachment. `join::joined` then offsets the rest. The face ids of the rest stand. This gives the pin's result: the pin deletes the branch's offset faces and the attachment loop from the offset body. The arithmetic is `scx_num::expansion`, whose unbounded exponents make the pin's finiteness checks of each term unneeded.
+
+**Tests**, all new in `offset_extinct.rs`. Each is checked against a closed-form volume and was refused `TopologyChanges` before.
+- `a_rib_whose_walls_cross_goes_with_its_attachment`: a rib 2 wide, inset 1 (the walls meet on one plane) and 1.5 (crossed). An inset of 0.5 keeps the rib.
+- `a_stepped_pad_whose_outer_walls_cross_goes`: two pads of 3 and 5 high, side by side, 4 wide in all, inset 2.5. This goes through the columns path.
+- `two_ribs_go_and_a_wide_pad_stays`.
+
+**Ledger.**
+- 27 `extinct_branches` rows are now mapped to `scx_offset::extinct` or `scx_num::expansion`.
+- `single_offset_face` is not needed: the sheets are made from the source faces.
+- `side` and `cell::normal_defines_plane` are not in the pin at 08ddd4cd09; they are rows of the earlier crate layout.
+- `straight` was mapped to an unrelated `shell::straight`. It is corrected.
+- Also corrected: `offset_faces::one_line_rail` is replaced by `blends::own_piece`. scx's pieces cover the pin's one-line rails, and also the notched rounds the pin refuses (the PF735 tests).
+
+**Cost.** On the solid offset of a body with a curved face only: one pass over the faces for the read, plus one walk per inner loop of a planar face. Exact products run only for a branch of planar, straight-edged faces. A body with no inner loop on a plane does no more than the face pass. A taken branch costs one face deletion and then a smaller offset.
+
+**Sampled.** None: exact expansions. **Solidcore bugs.** None.
 
 ## record-small port slice 15 as built (12-05): the reader merges away a short segment
 
