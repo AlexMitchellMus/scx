@@ -473,6 +473,36 @@ fn an_empty_trace_is_the_proof_of_no_meeting() {
     assert!(Traced::default().is_empty());
 }
 
+/// PF1102's invariant: where the march ran from a proved crossing node, a march that comes
+/// back with no branch keeps the field path's refusal, never an empty answer; without such
+/// a node an empty march is the answer. A cut passes through; any other march refusal
+/// keeps the field path's.
+#[test]
+fn a_proved_crossing_marched_to_no_branch_keeps_the_refusal() {
+    let e = SsiError::Unresolved {
+        at: Point3::new(1.0, 2.0, 3.0),
+        size: mm(1e-5),
+    };
+    let other = SsiError::Unresolved {
+        at: Point3::new(0.0, 0.0, 0.0),
+        size: mm(1.0),
+    };
+    assert_eq!(super::kept(true, Ok(Traced::default()), e), Err(e));
+    assert_eq!(
+        super::kept(false, Ok(Traced::default()), e),
+        Ok(Traced::default())
+    );
+    for crossing in [false, true] {
+        assert_eq!(super::kept(crossing, Err(other), e), Err(e));
+        assert_eq!(
+            super::kept(crossing, Err(SsiError::Stopped), e),
+            Err(SsiError::Stopped)
+        );
+        let cut = SsiError::Budget(Exhausted { limit: 3 });
+        assert_eq!(super::kept(crossing, Err(cut), e), Err(cut));
+    }
+}
+
 mod algebraic;
 mod apart;
 mod field;

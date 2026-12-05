@@ -338,15 +338,28 @@ fn traced_here(
             } else {
                 marched(a, ae, b, be, &survey, false, &ends, budget, stop)
             };
-            return match marched {
-                Err(cut @ (SsiError::Stopped | SsiError::Budget(_))) => Err(cut),
-                Err(_) => Err(e),
-                ok => ok,
-            };
+            return kept(!ends.is_empty(), marched, e);
         }
         Err(e) => return Err(e),
     }
     marched(a, ae, b, be, &survey, swap, &[], budget, stop)
+}
+
+/// The answer of the march run where the field path refused with `e`: a cut (stop or
+/// budget) passes through, any other march refusal keeps `e`. Where the march ran from
+/// proved crossing nodes (`crossing`), the nodes have branches through them: a march that
+/// finds none has lost them, and keeps `e` too, never an empty answer.
+fn kept(
+    crossing: bool,
+    marched: Result<Traced, SsiError>,
+    e: SsiError,
+) -> Result<Traced, SsiError> {
+    match marched {
+        Err(cut @ (SsiError::Stopped | SsiError::Budget(_))) => Err(cut),
+        Err(_) => Err(e),
+        Ok(t) if crossing && t.branches.is_empty() => Err(e),
+        ok => ok,
+    }
 }
 
 /// The pin's seed test for its march: whether the surfaces' normals at their feet of `at`
