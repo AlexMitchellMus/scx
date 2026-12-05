@@ -1273,3 +1273,70 @@ fn a_refusal_passing_over_an_end_face_names_the_least_fit_over_every_chain() {
     let back = nearest_edge(&b, p(36.0 + s, 16.0 + c, on_arc));
     passes_over_its_end_face(rounded(&b, &[line, back], 1.0), 0.5);
 }
+
+/// A smooth End beside a NURBS wall (the pin's `calc_end_cap_edges` on a NURBS side face):
+/// the block's right wall is the cubic from `(20, 0)` to `(10, 10)` that leaves square to the
+/// front and runs into the back line tangentially, extruded 10 high. Its top edge rounded 3
+/// ends on the front face at `(20, 0, 10)` and at the smooth vertex `(10, 10, 10)`, where it
+/// runs on into the back top line. There the cap's plane `x = 10` holds the wall's own
+/// upright edge, so the spoke on the NURBS wall is that edge's piece (the pin's
+/// `side_edge_in_cap`). The pin builds the same body (1757.308209476742, from 1785.618083164127).
+#[test]
+fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
+    let k = 0.552_284_749_830_793_6 * 10.0;
+    let segs = vec![
+        Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+        Segment::cubic(q(20.0, 0.0), q(20.0, k), q(10.0 + k, 10.0), q(10.0, 10.0)),
+        Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+        Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(10.0));
+    let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let top = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                (m.z - 10.0).abs() < 1e-9 && m.x > 12.0 && m.y > 1.0
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let asks = [BlendAsk {
+        edges: vec![top],
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    }];
+    let pl = plan(
+        &body,
+        &asks,
+        doc.resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let smooth = pl
+        .corners()
+        .iter()
+        .filter(|k| {
+            matches!(
+                classify(&body, &pl, &asks, k, &scx_blend::BlendOptions::default()),
+                CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. }))
+            )
+        })
+        .count();
+    assert_eq!(smooth, 1);
+    let out = run(&body, &asks).unwrap().done.body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    let pin = 1757.308209476742;
+    let got = vol(&out);
+    assert!((got - pin).abs() <= 1e-9 * pin, "{got} vs {pin}");
+}

@@ -36998,3 +36998,17 @@ The pin's End-at-a-smooth-vertex rollover helpers in `blend_corner/end.rs` (#240
 A rollover the march does not build is refused `RollOn`. That gap belongs to `trace::roll_on`, not to these decisions. Left in `end.rs` for this area: `calc_end_edge_geom` (the cliff overflow's open end, `note_open_end`, and the GlobalMerge past a side edge), `calc_end_cap_edges` (a NURBS side face's spoke pcurve), and `cap_end_whose_rail_misses_side_edge` (the at-vertex branch, no case).
 
 Also in slice 3: slice 1's `corner::open_cut` used to find each rail's crossing of the free edges' plane by `station_on` and fall back to `crossing_in_spans`. That was a fallback after a failure, so it now takes `station_on` alone, the straight-spine route chosen up front. Where that does not settle, the end is refused `OpenOffSection` as before. Retries: none. Slow-downs: none measured (the case-cost of the three slices against main is in the slice report).
+
+## bc-ends3 slice 4 as built (12-05): calc_end_edge_geom mapped; a smooth End beside a NURBS wall (BCE3-4)
+
+- `blend_corner::end::calc_end_edge_geom` -> ported. Every branch now has an scx home:
+  - the seam-vertex refusal: `runs_on_across_seam`;
+  - the cap edges: `calc_end_cap_edges`;
+  - the mixed-convexity overflow refusal: `refuse_end_overflowing_side_edge`;
+  - the global merge past a side edge: `blend_runs_out_past_vertex` and `run_on_into_the_part`;
+  - the rolled side edge: `rail_rolls_on_past_side_edge` and `end_section_rolls_over`;
+  - the refusal naming the radius: `refuse_end_past_side_edge`.
+  The cliff overflow's open end (`note_open_end`) is `scx_blend::overflow`, which takes the pin's `fillet_cliff_overflow` as its one behaviour (the blend-roll area).
+- `calc_end_cap_edges` stays partial. New test `run_out.rs` `a_smooth_end_beside_a_cubic_wall_matches_the_pin`: a block whose right wall is an extruded cubic, its top edge rounded 3, ending at the smooth vertex where the cubic runs into the back line. The body matches the pin's 1757.308209476742 to 1e-10 relative. The spoke on the NURBS wall there is the wall's upright edge (`side_edge_in_cap`). Still untested: a cap plane that cuts a NURBS face in a curve.
+- Found: the same block's front edge on the round, rounded 1 or 0.5, is refused in the trace (`Station { cause: Undecided { t: 0.5 } }` on the edge), where the pin builds 1756.263867473248 and 1757.051483515603. This is a trace gap, not an End. It is reported to the coordinator for a PF row.
+- Retries: none. Sampled: none. Slow-downs: none (test and ledger only; no corpus code changed).
