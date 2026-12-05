@@ -29,6 +29,11 @@
 //! feature was cut in (the body after less the body before) and the material it stood out with
 //! (the body before less the body after), each by [`scx_boolean::boolean`].
 //!
+//! A base left open ([`Rebuild::None`], the pin's `None`) is open where the feature's faces
+//! were, and a feature body left open ([`FeatureBody::Open`]) is the faces with an empty
+//! patch: either way no material lies between the two, so `filled` and `stood` are empty, as
+//! the pin's open feature B-rep has no volume.
+//!
 //! Not ported: the feature body's own rebuild (`feature_rb_type`: the pin closes the feature
 //! B-rep by its own patch; scx's is the difference of the two bodies, closed by the Boolean);
 //! crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
@@ -36,14 +41,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, Draft, EdgeId, FaceId};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 
 use scx_boolean::{BooleanError, BooleanOp};
 
 use crate::delete::{DeleteRefusal, Deleted, Rebuild, delete_by};
-use crate::error::{LocalError, LocalRefusal};
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
 
 /// A feature to take off: its faces and how the gap they leave closes.
@@ -58,6 +63,22 @@ pub struct Feature {
     /// base extension distance (`base_ext_dist`) only sizes the surfaces it extends while it
     /// builds the patch.
     pub reach: Option<Length>,
+    /// How the feature's own body ([`separate`]) is closed, the pin's `feature_rb_type`.
+    pub body: FeatureBody,
+}
+
+/// How a feature's own body is closed (the pin's `feature_rb_type`), for [`separate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FeatureBody {
+    /// By the base's patch, the pin's `FromOther` (and its feature rebuild of the base's own
+    /// kind, which builds the same patch): the material between the body and the base.
+    #[default]
+    FromBase,
+    /// Left open, the pin's `None` (an empty patch): the feature's faces enclose nothing, so
+    /// [`Separated::filled`] and [`Separated::stood`] are empty. A feature from an open base
+    /// ([`Rebuild::None`]) is open whatever this says: the base's patch is empty.
+    Open,
 }
 
 impl Feature {
@@ -68,6 +89,7 @@ impl Feature {
             faces,
             rebuild: Rebuild::Extend,
             reach: None,
+            body: FeatureBody::FromBase,
         }
     }
 
@@ -78,6 +100,7 @@ impl Feature {
             faces,
             rebuild: Rebuild::PlanarCap,
             reach: None,
+            body: FeatureBody::FromBase,
         }
     }
 
@@ -148,6 +171,7 @@ impl Feature {
             faces: reached.into_iter().collect(),
             rebuild,
             reach: None,
+            body: FeatureBody::FromBase,
         })
     }
 }
@@ -235,6 +259,20 @@ pub struct Separated {
 pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separated, LocalError> {
     let (reach, strict) = reach_of(body, feature);
     let base = delete_by(body, &feature.faces, &reach, strict, feature.rebuild, cx)?;
+    if feature.rebuild == Rebuild::None || feature.body == FeatureBody::Open {
+        // An open base or feature body encloses nothing (module docs).
+        let empty = || {
+            Draft::new()
+                .finish(cx.doc)
+                .map(|(b, _)| b)
+                .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))
+        };
+        return Ok(Separated {
+            filled: empty()?,
+            stood: empty()?,
+            base,
+        });
+    }
     let filled = less(&base.body, body, cx)?;
     let stood = less(body, &base.body, cx)?;
     Ok(Separated {

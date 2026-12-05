@@ -314,6 +314,23 @@ pub enum Rebuild {
     /// every plane is [`DeleteRefusal::LoopNotPlanar`]. A cap on a plane neighbour's own
     /// plane, the cycle a whole loop of it, is that loop dropped; any other is a new face.
     PlanarCap,
+    /// The gap is left open, the pin's `None` (an empty patch, `build_patch`): the body less
+    /// the faces, open along the edges they shared with the faces left, as
+    /// [`crate::remove_faces`] gives it. A solid becomes a sheet.
+    None,
+}
+
+/// `body` less `faces`, the gap left open ([`Rebuild::None`]): [`crate::remove_faces`]'s
+/// body, changes and work.
+fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Deleted>, LocalError> {
+    let open = crate::remove_faces(body, faces, cx)?.done;
+    let report = Report {
+        warnings: open.report.warnings,
+        skipped: Vec::new(),
+        raised: open.report.raised,
+        work: open.report.work,
+    };
+    Ok(Done::new(open.body, open.changes, report))
 }
 
 /// `body` less `faces`, the gap closed by the neighbours (module docs).
@@ -395,6 +412,9 @@ pub(crate) fn delete_by(
     }
     if gone.len() == body.faces().len() {
         return Err(LocalRefusal::EveryFace.into());
+    }
+    if rebuild == Rebuild::None {
+        return left_open(body, faces, cx);
     }
     let wired = body
         .shells()

@@ -3793,6 +3793,12 @@ pub enum CornerError {
     },
     /// A Mixed corner (row `BL65`, [`CornerRoute::RailsCross`]) has no closed-form edges.
     Mixed(MixedError),
+    /// Two circle-section rounds on one plane support whose section mitre is not proved (the
+    /// pin's `section_mitre_curve` refusal, #23151): why.
+    SectionMitre {
+        /// Why the section mitre does not give the rib.
+        reason: crate::turn::SectionMiss,
+    },
     /// A Mixed corner's Coons patch, or a pcurve fitted on it, is not made within the
     /// resolution (row `BL65`).
     Patch,
@@ -3838,6 +3844,17 @@ impl fmt::Display for CornerError {
             ),
             Self::TeeUnanswered => {
                 f.write_str("the section of the two rounds is not answered in closed form")
+            }
+            Self::SectionMitre { reason } => {
+                write!(
+                    f,
+                    "the section mitre of the two rounds is not proved: {}",
+                    match reason {
+                        crate::turn::SectionMiss::NoEnds => "its stations miss the ends",
+                        crate::turn::SectionMiss::NoStation => "a station does not settle",
+                        crate::turn::SectionMiss::NotProved => "its rib is not proved on both nets",
+                    }
+                )
             }
             Self::TeeRuns { runs } => write!(
                 f,

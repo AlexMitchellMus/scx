@@ -118,7 +118,9 @@ pub(crate) struct Imprint {
     pub(crate) retried: Vec<EdgeId>,
     /// For each face pair of [`FaceFace::sampled`], the proof it owes and the draft edges to
     /// record it on, the nearest to the answer first: the pair's sections, then the pieces of
-    /// the two faces' boundary edges.
+    /// the two faces' boundary edges. Then, for each edge of [`FaceFace::undecided`],
+    /// [`Owed::ScxRetry`] and that edge's pieces: recorded once each, on the whole draft
+    /// where none of them is left.
     pub(crate) pairs: Vec<(Owed, Vec<EdgeId>)>,
 }
 
@@ -261,11 +263,15 @@ pub(crate) fn imprint(
             b.face(side, face.id(), &shells, budget, stop)?;
         }
     }
-    let pairs = ff
+    let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
         .iter()
         .map(|&(faces, owed)| (owed, b.near_pair(ff, faces)))
         .collect();
+    pairs.extend(ff.undecided.iter().map(|k| {
+        let pieces = b.edges.get(k).into_iter().flatten().map(|p| p.edge);
+        (Owed::ScxRetry, pieces.collect())
+    }));
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
