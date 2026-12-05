@@ -29,6 +29,7 @@ mod profile_extent;
 mod profiles;
 mod recognition;
 mod region_boolean;
+mod region_sources;
 mod sketch_projection;
 mod spline;
 mod tangent_touch;

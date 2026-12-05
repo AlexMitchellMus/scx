@@ -170,9 +170,13 @@ fn the_spellings_are_plain() {
         let b = body(kind, 0, 1);
         let text = write_text(&b).unwrap();
         assert!(text.is_ascii() && text.ends_with('\n') && !text.ends_with("\n\n"));
-        assert!(text.starts_with("SCXB 4 "), "{text:.40}");
+        assert!(
+            text.starts_with(&format!("SCXB {} ", scx_record::FORMAT_VERSION)),
+            "{text:.40}"
+        );
         assert!(!text.contains("  ") && !text.contains(" \n"));
         let bytes = encode(&b).unwrap();
-        assert_eq!(&bytes[..6], b"SCXB\x04\x00");
+        assert_eq!(&bytes[..4], b"SCXB");
+        assert_eq!(&bytes[4..6], &scx_record::FORMAT_VERSION.to_le_bytes());
     }
 }

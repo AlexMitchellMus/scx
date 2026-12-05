@@ -2083,12 +2083,7 @@ fn march_rounds(
 ) -> Result<(crate::rib_march::Marched, Arc<Recorded>), CornerError> {
     let mut on = Vec::with_capacity(2);
     for f in f {
-        on.push(if f.exact.is_some() {
-            (f.surface.clone(), face_box(f))
-        } else {
-            let (net, d) = net_of(f)?;
-            (net, Some(d))
-        });
+        on.push(queried(f)?);
     }
     let [(sa, da), (sb, db)] = on.as_slice() else {
         return Err(CornerError::Faces);
@@ -2955,6 +2950,220 @@ pub(crate) fn stepped_mitre(
     *slot = net_end;
     Ok(())
 }
+
+/// The surface face `f` is queried on, with its domain: its own where analytic, its net where
+/// not (as [`march_rounds`] reads it).
+fn queried(f: &BlendFace) -> Result<(Surface, Option<Extent2d>), CornerError> {
+    Ok(if f.exact.is_some() {
+        (f.surface.clone(), face_box(f))
+    } else {
+        let (net, d) = net_of(f)?;
+        (net, Some(d))
+    })
+}
+
+/// A ridge of [`curved_apex`]: the two faces (indices into the corner's three) whose rails on
+/// one support cross, which rail of each, and where they cross.
+struct Ridge {
+    faces: [usize; 2],
+    rails: [usize; 2],
+    from: Point3,
+}
+
+/// Solves the mitre of three chamfers of one convexity at `v` where a support is curved (the
+/// pin's bevel N x N corner, `fillet_geom::p4` `calc_fillet_int_2_fillets`): on each support
+/// the two chamfers' rails cross ([`crossing`]); from each crossing the two chamfers meet on a
+/// ridge, their surfaces' section ([`section`] where it is a closed form, else the pin's march,
+/// [`march_rounds`], `srf_srf_intersection`), up to the point all three faces meet, which is the
+/// pin's common point of the ridges (`global_curve_intersect`), found here on the three surfaces
+/// at once ([`meet_three`]). Each rail is trimmed at its crossing and each face ends on its two
+/// ridges ([`FaceEnd::Mitred`]), each ridge one rib shared by its two faces, by slot, as
+/// [`crate::corner::apex`] ends plane chamfers.
+///
+/// # Errors
+///
+/// [`CornerError::Faces`] where the corner is not three faces each sharing one support with
+/// each other; [`CornerError::Apart`] where two rails do not cross within `reach`, the three
+/// faces do not meet within the tolerance, or a rail's foot misses its crossing;
+/// [`CornerError::Shape`] where a normal or a foot is missing or the faces meet at no one
+/// point; those of [`section`] and [`march_rounds`]; [`CornerError::Trim`] and
+/// [`CornerError::Pcurve`] for the rails.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn curved_apex(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let &[x0, x1, x2] = crate::corner::ends_at(all, v).as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let at = [x0, x1, x2];
+    let pick = |i: usize| at.get(i).copied().ok_or(CornerError::Faces);
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let mut ridges: Vec<Ridge> = Vec::with_capacity(3);
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        let (fi, fj) = (face(all, pick(i)?)?, face(all, pick(j)?)?);
+        for (ki, ri) in fi.rails.iter().enumerate() {
+            let Some(kj) = fj.rails.iter().position(|r| r.face == ri.face) else {
+                continue;
+            };
+            let rj = fj.rails.get(kj).ok_or(CornerError::Faces)?;
+            let (from, gap) = crossing(ri, rj, vertex, budget, stop)?;
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+            ridges.push(Ridge {
+                faces: [i, j],
+                rails: [ki, kj],
+                from,
+            });
+        }
+    }
+    if ridges.len() != 3 {
+        return Err(CornerError::Faces);
+    }
+    let mut surfaces = Vec::with_capacity(3);
+    for x in at {
+        surfaces.push(queried(face(all, x)?)?);
+    }
+    let start = ridges
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |s, r| s + (r.from - vertex))
+        * (1.0 / 3.0);
+    let apex = meet_three(&surfaces, vertex + start, res, budget, stop)?;
+    // each ridge from its crossing to the apex, with the march's pcurves and record if marched
+    let mut curves = Vec::with_capacity(3);
+    for r in &ridges {
+        let [a, b] = r.faces;
+        let (fa, fb) = (face(all, pick(a)?)?, face(all, pick(b)?)?);
+        let ends = [r.from, apex];
+        let closed = if fa.exact.is_some() && fb.exact.is_some() {
+            section([fa, fb], ends, reach, res, budget, stop)?
+        } else {
+            None
+        };
+        curves.push(if let Some((curve, over)) = closed {
+            (curve, over, None)
+        } else {
+            let (m, rec) = march_rounds([fa, fb], ends, reach, res, budget, stop)?;
+            (m.curve, m.over, Some((m.on, rec)))
+        });
+    }
+    for (i, &x) in at.iter().enumerate() {
+        let f = all
+            .get_mut(x.0)
+            .and_then(|f| f.get_mut(x.1))
+            .ok_or(CornerError::Faces)?;
+        let (edge, surface) = (f.edge, f.surface.clone());
+        let mut ribs = Vec::with_capacity(2);
+        for k in 0..2 {
+            let (n, r, side) = ridges
+                .iter()
+                .enumerate()
+                .find_map(|(n, r)| {
+                    (0..2)
+                        .find(|&s| r.faces.get(s) == Some(&i) && r.rails.get(s) == Some(&k))
+                        .map(|s| (n, r, s))
+                })
+                .ok_or(CornerError::Faces)?;
+            let rail = f.rails.get_mut(k).ok_or(CornerError::Faces)?;
+            let (t, d) = rail_foot(rail, r.from, budget, stop)?;
+            if !(d <= reach) {
+                return Err(CornerError::Apart { gap: d });
+            }
+            let t = in_run(rail, t);
+            trim(body, rail, x.2, t, res, edge)?;
+            rail.on_blend =
+                pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+            let (curve, over, marched) = curves.get(n).ok_or(CornerError::Faces)?;
+            let rib = match marched {
+                Some((on, rec)) => Rib {
+                    grown: None,
+                    curve: curve.clone(),
+                    over: *over,
+                    on_blend: on.get(side).cloned().ok_or(CornerError::Faces)?,
+                    on_face: None,
+                    sampled: Some(Arc::clone(rec)),
+                },
+                None => crate::corner::rib_on(f, curve, *over, res)?,
+            };
+            let [a, b] = r.faces;
+            ribs.push((3 + 3 * a + b, rib));
+        }
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Mitred { vertex: v, ribs };
+        }
+    }
+    Ok(())
+}
+
+/// The point where the three surfaces `s` meet, by Newton's steps from `start` on their
+/// tangent planes at the feet of each step's point (the pin's common point of two ridges,
+/// read on the surfaces the ridges lie on). It is checked within the approximation tolerance
+/// of each surface.
+///
+/// # Errors
+///
+/// [`CornerError::Shape`] where a foot or a normal is missing or the tangent planes meet in no
+/// one point; [`CornerError::Apart`] where the steps end further than the tolerance from a
+/// surface; [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+fn meet_three(
+    s: &[(Surface, Option<Extent2d>)],
+    start: Point3,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point3, CornerError> {
+    let tol = res.approx().mm();
+    let mut p = start;
+    let mut near: [Option<Point2>; 3] = [None; 3];
+    let mut gap = f64::INFINITY;
+    for _ in 0..APEX_STEPS {
+        let mut rows = [Vec3::new(0.0, 0.0, 0.0); 3];
+        let mut rhs = [0.0; 3];
+        gap = 0.0;
+        for (k, (surface, dom)) in s.iter().enumerate() {
+            let slot = near.get_mut(k).ok_or(CornerError::Faces)?;
+            let at = match surface.invert(p, *slot, dom.as_ref(), budget, stop) {
+                Ok(i) => i.into_foot().at,
+                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
+                Err(_) => return Err(CornerError::Shape),
+            };
+            *slot = Some(at);
+            let q = surface.point(at);
+            let n = surface
+                .normal(at, [Approach::Above; 2])
+                .ok_or(CornerError::Shape)?
+                .as_vec();
+            let h = n.dot(q - p);
+            gap = gap.max(h.abs());
+            if let (Some(row), Some(r)) = (rows.get_mut(k), rhs.get_mut(k)) {
+                *row = n;
+                *r = h;
+            }
+        }
+        if gap <= 1e-3 * tol {
+            break;
+        }
+        let [h0, h1, h2] = rhs;
+        let d =
+            crate::corner::solve3_rows(rows, Vec3::new(h0, h1, h2)).ok_or(CornerError::Shape)?;
+        p += d;
+    }
+    if !(gap <= tol) {
+        return Err(CornerError::Apart { gap });
+    }
+    Ok(p)
+}
+
+/// The most Newton steps [`meet_three`] takes; it converges quadratically from the rails'
+/// crossings, within a few.
+const APEX_STEPS: usize = 32;
 
 fn face_mut(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFace, CornerError> {
     all.get_mut(at.0)

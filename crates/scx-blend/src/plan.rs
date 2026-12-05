@@ -1651,6 +1651,7 @@ fn plan_body(
                                 face_holds(body, l.onto(), v)
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
+                                    || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
                             }
                             None => false,
                         };
@@ -2760,6 +2761,42 @@ fn past_end_faces(
         }
         Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The pin's #15767 case 1 (`rolled_rail_turns_back`): whether leave `l` of `run`, at its
+/// edge's end vertex `v`, is of a rail rolled onto the face beyond its support where the end
+/// face's edge on that face turns back at the rolled-over edge's vertex
+/// ([`crate::turned_back::rolled_turns_back`]), and the rail crosses the end face's surface
+/// before it leaves: the end face cuts it there, inside the face rolled onto, and the part
+/// past the cut, with its leave, is never built.
+fn rolled_back(
+    body: &Brep,
+    rolled: &[crate::tangent_roll::RolledOver],
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let k = l.rail();
+    let Some(onto) = run.faces().get(k).copied() else {
+        return Ok(false);
+    };
+    let Some(rb) = crate::turned_back::rolled_turns_back(body, rolled, run.edge(), onto, v) else {
+        return Ok(false);
+    };
+    let Some(&[lo, hi]) = run.rails().get(k) else {
+        return Ok(false);
+    };
+    // from the rail's other end to the leave's bracket end nearer the edge
+    let [a, b] = l.t();
+    let span = if l.end() == 0 { [hi, b] } else { [lo, a] };
+    match crate::runout::end_surface_crossing(run, k, body, rb.end_face, span, budget, stop) {
+        Ok(found) => Ok(found.is_some()),
+        Err(crate::runout::Missed::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(crate::runout::Missed::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
 }

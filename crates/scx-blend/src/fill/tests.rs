@@ -19,11 +19,11 @@ use scx_surface::blend::{Fullness, NetError, NetFit, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::{
-    CornerFill, FillError, FillMade, SetbackFill, Work, corner_fill, curved_graph, round_jets,
-    setback_fill_g2,
+    CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, Work, corner_fill, curved_graph,
+    round_jets, setback_fill_g2, spring_off_face,
 };
 use crate::corner::curved::curved_setbacks;
-use crate::setback::setback_hole;
+use crate::setback::{scaled_options, setback_hole};
 use crate::{BlendAsk, BlendOptions, Corner, Plan, Size, plan};
 
 const G2: Section = Section::Smooth {
@@ -484,4 +484,90 @@ fn circular_rounds_beside_a_cylinder_take_the_curved_graph_fill() {
         let (sa, sb) = (nurbs_of(&plain.sheet, fa), nurbs_of(&strict.sheet, fb));
         assert_eq!(sa, sb);
     }
+}
+
+fn holed(c: [f64; 2], half: f64) -> Brep {
+    let segs = vec![
+        Segment::line(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)),
+        Segment::arc(
+            Point2::new(10.0, 5.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(15.0, 5.0),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(15.0, 5.0), Point2::new(0.0, 5.0)),
+        Segment::line(Point2::new(0.0, 5.0), Point2::new(0.0, 0.0)),
+    ];
+    let q = |x: f64, y: f64| Point2::new(c[0] + x * half, c[1] + y * half);
+    let hole = vec![
+        Segment::line(q(-1.0, -1.0), q(-1.0, 1.0)),
+        Segment::line(q(-1.0, 1.0), q(1.0, 1.0)),
+        Segment::line(q(1.0, 1.0), q(1.0, -1.0)),
+        Segment::line(q(1.0, -1.0), q(-1.0, -1.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![hole], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(4.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// A square hole of half side 0.03 through the top at `(14.4, 4.5)`, on the top's spring
+/// curve between the arc's and the line's rounds: the spring is not proved clear of the hole's
+/// edges, so the corner is refused naming the top and the largest common scale of the
+/// setbacks, at or above their least, that keeps every spring clear (#2343 (d), the pin's
+/// `springs_refusal`). At that scale the springs are clear (whether the fill certifies there
+/// is the fill's to say when that setback is asked); a little past it (by twice the tolerance along the longest setback) a spring is not. A hole
+/// beside the spring, clear of it, leaves the corner as it was.
+#[test]
+fn a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears() {
+    let v = p(15.0, 5.0, 4.0);
+    let at = [
+        p(10.0 + 2.5 * 2f64.sqrt(), 5.0 - 2.5 * 2f64.sqrt(), 4.0),
+        p(7.5, 5.0, 4.0),
+        p(15.0, 5.0, 2.0),
+    ];
+    let tol = Document::default().resolution().approx().mm();
+    let body = holed([14.4, 4.5], 0.03);
+    let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
+    let corner = corner_at(&body, &plan, v);
+    let opts = BlendOptions::default();
+    let top = body
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(pl)
+                if (pl.frame().origin().z - 4.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let (made, _) = routed(&body, &asks, &plan, v, &opts);
+    let Err(FillError::Curved(CurvedFillWhy::SpringLeaves {
+        face,
+        clear: Some(k),
+    })) = made
+    else {
+        panic!("{made:?}")
+    };
+    assert_eq!(face, top);
+    assert!(k > 0.5 && k < 1.0, "{k}");
+    // the springs at `k` times the setbacks, and a little past it
+    let off_at = |k: f64| {
+        let at = scaled_options(&body, &plan, &asks, corner, &opts, k).unwrap();
+        let hole = setback_hole(&body, &plan, &asks, corner, &at).unwrap();
+        let longest = hole
+            .setbacks
+            .iter()
+            .fold(0.0_f64, |m, s| m.max(s.chosen.mm()));
+        (
+            spring_off_face(&body, &hole, &Stop::new()).unwrap(),
+            longest,
+        )
+    };
+    let (clear, longest) = off_at(k);
+    assert_eq!(clear, None);
+    assert_eq!(off_at(k + 2.0 * tol / longest).0, Some(top));
+    let body = holed([14.0, 4.2], 0.03);
+    let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
+    let (made, _) = routed(&body, &asks, &plan, v, &opts);
+    assert_eq!(made.unwrap().faces.len(), 6);
 }

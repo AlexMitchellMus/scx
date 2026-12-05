@@ -94,6 +94,28 @@ fn plane_area(s: &Surface, p: &Surface, o: &[Overlap]) -> f64 {
     o.iter().map(|x| area(&x.on_b).abs()).sum()
 }
 
+/// The `x` of each curve, checking each is a transversal line in `z = 0` along `y` over
+/// `[-5, 5]`: a crossing directrix, or a range's end at a crease inside the sweep's extent
+/// (PF1075, the pin's `RegionBoundary` there), in the order given.
+fn directrices(curves: &[IntersectionCurve]) -> Vec<f64> {
+    curves
+        .iter()
+        .map(|c| {
+            assert_eq!(c.contact, Contact::Transversal, "{c:?}");
+            let [a, b] = ends(c);
+            assert!(
+                near(a, [a.x, a.y, 0.0]) && near(b, [a.x, b.y, 0.0]),
+                "{c:?}"
+            );
+            assert!(
+                (a.y.abs() - 5.0).abs() <= 1e-12 && (a.y + b.y).abs() <= 1e-12,
+                "{c:?}"
+            );
+            a.x
+        })
+        .collect()
+}
+
 fn general(got: &Closed<Intersection>) -> bool {
     matches!(got, Closed::General)
 }
@@ -161,7 +183,9 @@ fn parallel_directrix_respects_the_requested_plane_domain() {
 
 /// The pin's `two_ranges_give_two_regions`: a polyline in `z = 0` over `0 <= x <= 1` and
 /// `3 <= x <= 4`, a hump between, swept along `y` over `[-5, 5]`: the strips `1 x 10`
-/// twice, and nothing else (the hump meets the plane only at the strips' ends).
+/// twice, and the directrices `x = 1` and `x = 3` where the hump leaves and meets the plane
+/// at the strips' inner ends (PF1075): the pin's `RegionBoundary` segments there, its other
+/// boundary sides the extent's own (`x = 0`, `x = 4`, `y = -5`, `y = 5`).
 #[test]
 fn two_ranges_give_two_regions() {
     let (s, se) = polyline(
@@ -177,9 +201,16 @@ fn two_ranges_give_two_regions() {
     );
     let g = ground();
     let got = intersect(&s, &se, &g, &rect(-1.0, -5.0, 5.0, 5.0), acc(), res());
-    let Closed::Solved(Intersection::Coincident(o)) = got else {
+    let Closed::Solved(Intersection::Mixed {
+        overlaps: o,
+        curves,
+        points,
+    }) = got
+    else {
         panic!("{got:?}");
     };
+    assert!(points.is_empty());
+    assert_eq!(directrices(&curves), [1.0, 3.0]);
     assert!((plane_area(&s, &g, &o) - 20.0).abs() <= 1e-9);
     // Each strip's own: x in [0, 1] or [3, 4].
     for piece in &o {
@@ -195,7 +226,8 @@ fn two_ranges_give_two_regions() {
 
 /// A straight quadratic span whose height falls monotonically from 5.7e-14 to 0 (the wall
 /// segment of case 4305), then a span rising out of the plane: the span lies in the plane, a
-/// strip, where it came back as one end point and an empty answer.
+/// strip, where it came back as one end point and an empty answer; its end the directrix
+/// at `x = 2` (the double knot, where the rise begins: PF1075).
 #[test]
 fn a_straight_span_within_rounding_of_the_plane_is_its_strip() {
     let c = NurbsCurve::new(
@@ -213,9 +245,16 @@ fn a_straight_span_within_rounding_of_the_plane_is_its_strip() {
     let (s, se) = swept(c, Vec3::Y, [-5.0, 5.0]);
     let g = ground();
     let got = intersect(&s, &se, &g, &rect(-1.0, -5.0, 5.0, 5.0), acc(), res());
-    let Closed::Solved(Intersection::Coincident(o)) = got else {
+    let Closed::Solved(Intersection::Mixed {
+        overlaps: o,
+        curves,
+        points,
+    }) = got
+    else {
         panic!("{got:?}");
     };
+    assert!(points.is_empty());
+    assert_eq!(directrices(&curves), [2.0]);
     assert!((plane_area(&s, &g, &o) - 20.0).abs() <= 1e-9);
 }
 
@@ -275,7 +314,9 @@ fn touching_directrix_on_the_region_edge_declines() {
 /// against its closed form: in the plane over `0 <= x <= 1`, up to `(1, 0, 1)`, down through
 /// it at `x = 3/2` (the heights `1` and `-1` at `x = 1` and `2`). The strip `1 x 10`, and
 /// the crossing line `x = 3/2`, `y` over `[-5, 5]`, running along `-y` (`G' . n < 0`, the
-/// surface first) or `+y` (the plane first).
+/// surface first) or `+y` (the plane first); and the strip's end at the crease `x = 1`, the
+/// generator rising there (`G' . n > 0`: `+y` surface first), the pin's `RegionBoundary`
+/// directrix (PF1075; its other three sides are the extent's).
 #[test]
 fn partly_coincident_generator_keeps_its_crossing_directrix() {
     let (s, se) = polyline(
@@ -316,16 +357,13 @@ fn partly_coincident_generator_keeps_its_crossing_directrix() {
             overlaps
         };
         assert!((plane_area(&s, &g, &overlaps) - 10.0).abs() <= 1e-9);
-        assert_eq!((curves.len(), points.len()), (1, 0));
-        let c = &curves[0];
-        assert_eq!(c.contact, Contact::Transversal);
-        let [a, b] = ends(c);
-        let (start, end) = if plane_first {
-            ([1.5, -5.0, 0.0], [1.5, 5.0, 0.0])
-        } else {
-            ([1.5, 5.0, 0.0], [1.5, -5.0, 0.0])
-        };
-        assert!(near(a, start) && near(b, end), "{plane_first}: {a:?} {b:?}");
+        assert!(points.is_empty());
+        assert_eq!(directrices(&curves), [1.5, 1.0]);
+        let down = if plane_first { 5.0 } else { -5.0 };
+        for (c, end) in curves.iter().zip([down, -down]) {
+            let [_, b] = ends(c);
+            assert_eq!(b.y, end, "{plane_first}: {c:?}");
+        }
     }
 }
 
@@ -435,7 +473,7 @@ fn a_directrix_cut_to_a_hair_is_a_point() {
 
 /// A generator in the plane over `0 <= x <= 1` leaving it at 45 degrees: the strip `1 x 10`,
 /// its end the directrix at `x = 1` (the generator within the tolerance past it only over
-/// the tolerance's run).
+/// the tolerance's run), a curve of the answer there (PF1075, the pin's `RegionBoundary`).
 #[test]
 fn a_steep_departure_ends_the_strip_at_its_knot() {
     let (s, se) = polyline(
@@ -445,9 +483,16 @@ fn a_steep_departure_ends_the_strip_at_its_knot() {
     );
     let g = ground();
     let got = intersect(&s, &se, &g, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
-    let Closed::Solved(Intersection::Coincident(o)) = got else {
+    let Closed::Solved(Intersection::Mixed {
+        overlaps: o,
+        curves,
+        points,
+    }) = got
+    else {
         panic!("{got:?}");
     };
+    assert!(points.is_empty());
+    assert_eq!(directrices(&curves), [1.0]);
     assert!((plane_area(&s, &g, &o) - 10.0).abs() <= 1e-9);
     let most = o
         .iter()
@@ -488,7 +533,8 @@ fn tangential_departure_declines() {
 
 /// scx's own extrude of the partly coincident polyline (a ruled net of two rows `10 y`
 /// apart over `v` in `[2, 3]`, the pin's `IsNurbSurfaceSurfOfExtrusion`): the same strip and
-/// crossing as the procedural extrusion, the net's own `v` in the pieces.
+/// crossing as the procedural extrusion (and its crease directrix `x = 1`), the net's own
+/// `v` in the pieces.
 #[test]
 fn a_ruled_net_partly_in_the_plane_is_its_extrusion() {
     let pts = [
@@ -527,7 +573,8 @@ fn a_ruled_net_partly_in_the_plane_is_its_extrusion() {
             "{piece:?}"
         );
     }
-    assert_eq!((curves.len(), points.len()), (1, 0));
+    assert!(points.is_empty());
+    assert_eq!(directrices(&curves), [1.5, 1.0]);
     let [a, b] = ends(&curves[0]);
     assert!(
         near(a, [1.5, 5.0, 0.0]) && near(b, [1.5, -5.0, 0.0]),

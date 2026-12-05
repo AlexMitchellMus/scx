@@ -826,6 +826,9 @@ struct Stretch {
     uv: Point2,
     /// Its feet reach past the surface's extent.
     edge: bool,
+    /// Its feet reach a crease of the surface inside the extent: a knot line where the
+    /// surface is only C0 by its knots ([`Search::at_crease`]).
+    crease: bool,
 }
 
 /// The surface and patch enclosed over a box, for Krawczyk on `F = S - C`.
@@ -1618,6 +1621,7 @@ impl<'a> Search<'a> {
             at: s,
             uv,
             edge: false,
+            crease: false,
         });
         true
     }
@@ -1648,6 +1652,7 @@ impl<'a> Search<'a> {
             return;
         }
         let t = t.clamp(r.lo, r.hi);
+        let crease = self.at_crease([ru, rv]);
         self.roots.push(Root { t, uv });
         self.stretches.push(Stretch {
             lo: lo.max(r.lo),
@@ -1657,6 +1662,7 @@ impl<'a> Search<'a> {
             at: t,
             uv,
             edge: false,
+            crease,
         });
     }
 
@@ -1704,9 +1710,10 @@ impl<'a> Search<'a> {
                 continue;
             }
             let edge = !within(&k, &self.clip);
+            let crease = self.at_crease(k);
             let uv = Point2::new(km[0].mid(), km[1].mid());
             if excludes_zero(slope) {
-                self.monotone(job, y, t, k, slope, edge, budget)?;
+                self.monotone(job, y, t, k, slope, (edge, crease), budget)?;
                 continue;
             }
             let near_all = delta.lo >= -self.tol && delta.hi <= self.tol;
@@ -1725,6 +1732,7 @@ impl<'a> Search<'a> {
                     at: tm,
                     uv,
                     edge,
+                    crease,
                 });
                 continue;
             }
@@ -1835,6 +1843,33 @@ impl<'a> Search<'a> {
         Ok(hi > lo && !ends_only)
     }
 
+    /// Whether the feet `k` of a piece reach a crease of the surface inside the extent: an
+    /// interior knot line whose multiplicity is at least the degree there, where the surface
+    /// is only C0 (a ruled sheet's polyline vertex). A curve lying on a patch up to such a
+    /// line leaves the surface there as it would at the extent's edge: the run ends because
+    /// the surface turns away, not because the curve does, so it is an overlap up to the
+    /// crease (PF1075: a block edge along a ruled sheet's first stretch, read as a touch in
+    /// its middle). A crossing at a crease alone stays a crossing ([`Self::only_a_crossing`]),
+    /// as one at the extent's edge does.
+    fn at_crease(&self, k: [Ivl; 2]) -> bool {
+        [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .zip(k.iter().zip(self.clip.iter()))
+            .any(|(axis, (k, whole))| {
+                let knots = self.n.knots(axis);
+                let p = self.n.degree(axis).max(1);
+                knots.iter().enumerate().any(|(i, &x)| {
+                    // the first of a run of equal knots, inside the extent and in the feet
+                    knots.get(i.wrapping_sub(1)) != Some(&x)
+                        && x > whole.lo
+                        && x < whole.hi
+                        && k.lo <= x
+                        && x <= k.hi
+                        && knots.iter().skip(i).take_while(|&&q| q == x).count() >= p
+                })
+            })
+    }
+
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within
     /// `tol` of the patch inside `job.clip` itself: `|delta|` plus how far a foot may lie past
     /// the clip (in each direction the overshoot times the largest magnitude of the partial
@@ -1864,7 +1899,7 @@ impl<'a> Search<'a> {
         t: Ivl,
         k: [Ivl; 2],
         slope: Ivl,
-        edge: bool,
+        (edge, crease): (bool, bool),
         budget: &mut Budget,
     ) -> Result<(), Halt> {
         let hint = k.map(Ivl::mid);
@@ -1906,6 +1941,7 @@ impl<'a> Search<'a> {
             at: 0.5 * (a + b),
             uv: Point2::new(hint[0], hint[1]),
             edge,
+            crease,
         });
         Ok(())
     }
@@ -2039,27 +2075,50 @@ impl<'a> Search<'a> {
             let lo = run.iter().map(|s| s.lo).fold(f64::INFINITY, f64::min);
             let hi = run.iter().map(|s| s.hi).fold(f64::NEG_INFINITY, f64::max);
             let wraps = wrapped && i == 0;
-            let side = |at_lo: bool| {
+            // How the run ends on one side: at the curve's end or the extent's edge, at a
+            // crease (the surface turning away: the overlap ends at the crossing found there,
+            // else at the crease's stretch), or neither.
+            let side = |at_lo: bool| -> Option<Option<f64>> {
                 let bound = if at_lo { lo } else { hi };
                 let end = !self.closed && reaches(run, at_lo);
-                let edge = run
+                let last = || {
+                    run.iter()
+                        .filter(move |s| if at_lo { s.lo <= bound } else { s.hi >= bound })
+                };
+                if end || last().any(|s| s.edge) {
+                    return Some(None);
+                }
+                if !last().any(|s| s.crease) {
+                    return None;
+                }
+                let at_crease = roots
                     .iter()
-                    .filter(|s| if at_lo { s.lo <= bound } else { s.hi >= bound })
-                    .any(|s| s.edge);
-                end || edge
+                    .filter(|r| (lo..=hi).contains(&r.t))
+                    .filter(|r| self.at_crease([Ivl::from(r.uv.x), Ivl::from(r.uv.y)]))
+                    .map(|r| r.t);
+                let from_stretch = run
+                    .iter()
+                    .filter(|s| s.crease && s.turning)
+                    .map(|s| if at_lo { s.lo } else { s.hi });
+                let pick = |a: f64, b: f64| if at_lo { a.min(b) } else { a.max(b) };
+                Some(at_crease.reduce(pick).or_else(|| from_stretch.reduce(pick)))
             };
             let whole = self.closed && !wraps && reaches(run, true) && reaches(run, false);
             let inside = |t: f64| {
                 let t2 = t + TAU;
                 (lo..=hi).contains(&t) || (wraps && (lo..=hi).contains(&t2))
             };
-            if whole || (side(true) && side(false) && !self.only_a_crossing(run, &roots, inside)) {
+            let (s_lo, s_hi) = (side(true), side(false));
+            if whole
+                || (s_lo.is_some() && s_hi.is_some() && !self.only_a_crossing(run, &roots, inside))
+            {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
                 let (a, b) = if whole {
                     (lo_end, hi_end)
                 } else {
+                    let (lo, hi) = (s_lo.flatten().unwrap_or(lo), s_hi.flatten().unwrap_or(hi));
                     (lo.max(lo_end), if wraps { hi } else { hi.min(hi_end) })
                 };
                 if let Some(t) = Extent1d::new(a, b) {

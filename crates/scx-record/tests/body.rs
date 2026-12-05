@@ -235,7 +235,7 @@ fn the_record_frame_refuses_what_is_not_this_record() {
     other[3] = b'X';
     assert_eq!(dec(&other).unwrap_err().cause, ReadCause::BadMagic);
     let mut newer = bytes.clone();
-    newer[4] = 5;
+    newer[4..6].copy_from_slice(&(scx_record::FORMAT_VERSION + 1).to_le_bytes());
     let e = dec(&newer).unwrap_err();
     assert_eq!((e.at, e.kind()), (4, ErrorKind::Unsupported));
     let mut longer = bytes.clone();
@@ -304,7 +304,12 @@ fn corruption_never_panics_and_never_decodes_to_another_spelling() {
             tried += 1;
             if let Ok(back) = dec_text(&x) {
                 decoded += 1;
-                assert_eq!(write_text(&back).unwrap(), x, "{} text {at}", kind.name());
+                assert_eq!(
+                    write_text(&back).unwrap(),
+                    common::current_text(&x),
+                    "{} text {at}",
+                    kind.name()
+                );
             }
         }
     }
