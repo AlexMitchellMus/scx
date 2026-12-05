@@ -13,7 +13,7 @@
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
@@ -306,31 +306,25 @@ fn the_split_and_what_it_parted_are_told() {
     assert_eq!(made.edge(), line_at(&base, on(corner())));
 }
 
-/// A split within the body's zone of the contact is not proved passed, and the blend is refused
-/// as before; one a little more than the zone away is passed. One short of the contact is not
-/// met. The volume is the same wherever the split is. For the splits 2.5e-5 and 5e-5 past, the
-/// pin's body fails its own check (`round-just-past-a-split-leaves-gaps`).
+/// A split at the contact, within the body's zone past it or a little more, is passed, and one
+/// short of it is not met. The volume is the same wherever the split is. For the splits
+/// 2.5e-5 and 5e-5 past, the pin's body fails its own check
+/// (`round-just-past-a-split-leaves-gaps`). The split 1e-5 past was refused until PF1118: the
+/// face beyond, a cylinder face over more than one quarter arc, was read as folding under the
+/// ball. It builds the same sound solid as the splits past it, to the same volume.
 #[test]
-fn a_split_at_the_contact_is_refused() {
+fn a_split_at_the_contact_builds_wherever_it_lies() {
     let want = H * (area() + added(2.5, true));
     for (off, counted) in [
-        (1e-5, None),
-        (2.5e-5, Some([9, 21, 14])),
-        (5e-5, Some([9, 21, 14])),
-        (1e-3, Some([9, 21, 14])),
-        (-1e-3, Some([10, 24, 16])),
+        (1e-5, [9, 21, 14]),
+        (2.5e-5, [9, 21, 14]),
+        (5e-5, [9, 21, 14]),
+        (1e-3, [9, 21, 14]),
+        (-1e-3, [10, 24, 16]),
     ] {
         let base = part(&[contact(2.5) + off / R]);
         let made = blended(&base, line_at(&base, on(corner())), radius(2.5));
-        let Some(counted) = counted else {
-            let refused = made.unwrap_err();
-            let off = matches!(&refused, InsertError::Unrolled { overflow, .. }
-                if matches!(**overflow, Overflow::Off { .. }));
-            assert!(off, "{refused:?}");
-            assert_eq!(refused.kind(), ErrorKind::Unsupported);
-            continue;
-        };
-        let out = made.unwrap().done.body;
+        let out = made.unwrap_or_else(|e| panic!("{off}: {e:?}")).done.body;
         sound(&out);
         assert!((vol(&out) - want).abs() <= 1e-11 * want, "{off}");
         assert_eq!(counts(&out), counted, "{off}");
