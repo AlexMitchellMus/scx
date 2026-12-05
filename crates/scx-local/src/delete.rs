@@ -332,14 +332,17 @@ pub fn delete_faces_within(
     reach: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_by(body, faces, reach, Rebuild::Extend, cx)
+    delete_by(body, faces, reach, true, Rebuild::Extend, cx)
 }
 
-/// [`delete_faces_within`] with the gap closed as `rebuild` says.
+/// [`delete_faces_within`] with the gap closed as `rebuild` says. A reach that is not
+/// `strict` bounds only the closures that measure their growth (a ring's); the others take
+/// no reach, as though none were given.
 pub(crate) fn delete_by(
     body: &Brep,
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
     rebuild: Rebuild,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
@@ -400,7 +403,7 @@ pub(crate) fn delete_by(
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
-    let made = plan(&mut work, &gone, reach, rebuild)
+    let made = plan(&mut work, &gone, reach, strict, rebuild)
         .map_err(lift)
         .and_then(|plan| match apply(body, &gone, &plan, cx) {
             Ok(made) => {
@@ -433,7 +436,7 @@ pub(crate) fn delete_by(
             let mut one = gone.iter().copied();
             let extend = rebuild == Rebuild::Extend;
             if let (Some(face), None, true, true) =
-                (one.next(), one.next(), reach.is_empty(), extend)
+                (one.next(), one.next(), reach.is_empty() || !strict, extend)
                 && let Some(done) =
                     crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
             {
@@ -691,6 +694,7 @@ fn plan(
     work: &mut Work<'_, '_>,
     gone: &BTreeSet<FaceId>,
     reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
     rebuild: Rebuild,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
@@ -717,9 +721,9 @@ fn plan(
             .collect();
         let caps = plan.caps.len();
         let added = if rebuild == Rebuild::PlanarCap {
-            capped(work, &faces, cycles, reach, &mut plan)?
+            capped(work, &faces, cycles, (reach, strict), &mut plan)?
         } else {
-            close(work, &faces, cycles, reach, &mut plan)?
+            close(work, &faces, cycles, (reach, strict), &mut plan)?
         };
         let cap = plan.caps.len() > caps;
         let mut hull = *nth(&added.parts, 0)?;
@@ -1448,7 +1452,7 @@ fn capped(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
-    reach: &BTreeMap<FaceId, Length>,
+    given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
@@ -1531,10 +1535,10 @@ fn capped(
         });
     }
     let Some(mut cover) = cover else {
-        return close(work, faces, cycles, reach, plan);
+        return close(work, faces, cycles, given, plan);
     };
     if !own.is_empty() {
-        for p in close(work, faces, &own, reach, plan)?.parts {
+        for p in close(work, faces, &own, given, plan)?.parts {
             cover = cover.union(p);
         }
     }
@@ -1547,7 +1551,7 @@ fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
-    reach: &BTreeMap<FaceId, Length>,
+    (reach, strict): (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
@@ -1621,11 +1625,12 @@ fn close(
             return ring(work, faces, [*b0, *b1], [r0, r1], plan).map(Reach::whole);
         }
     }
-    // No other closure measures how far its neighbours grow.
+    // No other closure measures how far its neighbours grow: a strict reach refuses it, any
+    // other is not for it.
     if let Some(b) = cycles
         .iter()
         .flatten()
-        .find(|b| reach.contains_key(&b.face))
+        .find(|b| strict && reach.contains_key(&b.face))
     {
         return Err(DeleteUnsupported::Reach { face: b.face }.into());
     }

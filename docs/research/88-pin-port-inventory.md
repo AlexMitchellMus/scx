@@ -25118,3 +25118,9 @@ A Boolean that does not finish is the new `LocalError::Boolean(BooleanError)`, i
 - A hole separated is its bore filled (π·40, solid; nothing stood).
 - The pin's groove separated is the ring its neighbours filled (π·9·4).
 - The shaft's capped tip separated is its frustum (π·39, solid; nothing filled).
+
+### The automatic extension distance (same slice)
+
+A feature given no reach now takes the pin's automatic distance (`extension_distance`, coordinator 12-05): twice the largest side of its loop edges' box. Each neighbour takes it as its reach, but not strictly. It bounds the closures that measure their growth (rings, through `ring_reach`). The others (collapse, corner, band, mouths) do not measure growth yet; they take no reach, as before, rather than being refused `DeleteUnsupported::Reach` as a reach the caller gives would be. Slice 9 makes them measure it (coordinator ruling (b)). `delete_by` takes a `strict` flag: `delete_faces_within` and a feature's own reach are strict.
+
+**Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
