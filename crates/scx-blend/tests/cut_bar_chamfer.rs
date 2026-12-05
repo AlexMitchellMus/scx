@@ -142,6 +142,21 @@ fn builds_on_one_distance(slope: f64, width: f64) {
     assert_eq!(report.class, scx_check::Class::Solid, "{report:?}");
     assert_eq!(out.faces().count(), 18);
     assert!(vol(&out) < before);
+    // At relative accuracy 1e-12 the volume answers too, within its stated error of the
+    // 1e-9 value's (PF1154: the rounded side face was `StepControl`).
+    let fine = volume(
+        &out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let got = vol(&out);
+    assert!(
+        (fine.value - got).abs() <= fine.error + 1e-9 * got,
+        "{fine:?} {got}"
+    );
 }
 
 #[test]

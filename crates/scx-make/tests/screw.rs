@@ -862,6 +862,43 @@ fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
     assert!(matches!(refusal(&bulge, &m(8.0)), ScrewFault::Axis { .. }));
 }
 
+/// From the pin's `a_section_across_the_axis_is_refused_with_the_reason` (#24481, #23808): a
+/// section on a plane through the axis that crosses it sweeps two coils meeting along the axis
+/// alone, which no solid holds. The issue's 4 x 2 rectangle across the axis (pitch 8 and -8, 3
+/// turns), the same at pitch 1.5 and for an eighth of a turn, a triangle and a circle across it
+/// and a rectangle 5e-4 past it are [`ScrewFault::Axis`], with either cut of the walls. The
+/// pin's dip and bulge sections are curves scx's profiles do not carry yet (row PF1045).
+#[test]
+fn a_section_across_the_axis_is_refused() {
+    let a = 5e-4;
+    let rectangle = polygon(&[[-2.0, -1.0], [2.0, -1.0], [2.0, 1.0], [-2.0, 1.0]]);
+    let cases = [
+        (rectangle.clone(), 8.0, 3.0),
+        (rectangle.clone(), -8.0, 3.0),
+        (rectangle.clone(), 1.5, 3.0),
+        (rectangle, 8.0, 0.125),
+        (polygon(&[[-1.0, -1.0], [3.0, 0.0], [-1.0, 1.0]]), 8.0, 3.0),
+        (vec![Seg::Circle([0.5, 0.0], 1.0, true)], 8.0, 3.0),
+        (
+            polygon(&[[-a, -1.0], [4.0, -1.0], [4.0, 1.0], [-a, 1.0]]),
+            8.0,
+            3.0,
+        ),
+    ];
+    for (section, pitch, turns) in cases {
+        for walls in [Walls::Pieces, Walls::Joined] {
+            let got = refusal(
+                std::slice::from_ref(&section),
+                &motion(pitch, turns, &[], walls),
+            );
+            assert!(
+                matches!(got, ScrewFault::Axis { .. }),
+                "pitch {pitch}, {turns} turns, {walls:?}: {got:?}"
+            );
+        }
+    }
+}
+
 /// The trapezoid thread of solidcore #22576, overlapping at its root.
 fn trapezoid() -> Vec<Seg> {
     polygon(&[[8.0, -1.3], [8.0, -0.7], [6.0, -0.15], [6.0, -1.85]])

@@ -473,7 +473,6 @@ fn a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly() {
 }
 
 #[test]
-#[ignore = "limit: a hole through the boss only (or the base only), turned 30 degrees, leaves the tangent contact line dangling inside the other disc's flat face; the trace prunes it and the build refuses NonManifold(Face) (BO22's dangling-contact limit; unturned, the line lies on the cylinders' seam) (81 §34c)"]
 fn a_hole_tangent_to_a_turned_stepped_boss_cuts_part_way_exactly() {
     stepped_boss_holes(PI / 6.0, 1.0, &[(6.0, 20.0, 9.0), (-1.0, 4.0, 4.0)]);
 }

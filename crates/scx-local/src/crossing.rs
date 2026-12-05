@@ -33,6 +33,14 @@
 //!      the inner loop's wall stands on, past the outer loop's wall. It is kept, reversed:
 //!      a face on the same plane facing the other way, bounded by the lens's stretches
 //!      (`split_walls_at_crossings`; the pin keeps it as the cut-out region turned over);
+//!    - **walled**, opposite sides with every wall moved by the offset (solidcore#3329: a
+//!      round's offset running past the moved side below it): the loops cross because the
+//!      walls pass through each other, and the lens lies within them, not the cavity's floor
+//!      (the pin's `under_an_opening` false: no stretch stands on a face the offset leaves).
+//!      Each wall is carried on past its stretch on its own surface (`extend_walls_across`)
+//!      and the two are cut as below, along their meet on the one side where it is found: on
+//!      the region of the wall that leaves the face there. A wall tangent to the face leaves
+//!      it by its bend (`bend_side`);
 //!    - **one side** (solidcraft#18301: a hole's wall carried up with a moved top, out
 //!      through the side that narrows as it goes up): the two walls pass through each other
 //!      between the two crossings. Each wall is cut along the curve where their surfaces meet,
@@ -49,19 +57,23 @@
 //! touch (the pin's `walls_touch`, `loop_touches_at`), a lens of more than two stretches or
 //! whose walls part on both sides, a lens whose walls pass through each other along more than
 //! one face, a curve other than a line or a circle in the face, and the cavity's floor under an
-//! opening (fork 1b016ca's `floor_is_cavity`, solidcore#3329's `extend_walls_across`).
+//! opening (fork 1b016ca's `floor_is_cavity`: an opposite-sided lens not walled is kept).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
-    UseGeom, VertexId,
+    Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord,
+    LoopRecord, Origin, UseGeom, VertexId,
 };
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
+use scx_num::jet::Jet2;
+use scx_num::math::EFF_ZERO_RAD;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -70,7 +82,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::{plane_loops, plane_point, use_segment};
+use crate::loops::{draft_plane_loops, plane_loops, plane_point, use_segment};
 use crate::replace::{NewCurve, Work};
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
@@ -82,6 +94,10 @@ pub enum Resolved {}
 /// whose crossing is of a kind not built is left as it is, for the caller's check of the
 /// loops to refuse. The work is the sections traced.
 ///
+/// `moved` are the faces of `body` that an offset moved (its asked faces). A lens whose walls
+/// leave the face on opposite sides and are all moved lies within the walls (module docs, 3,
+/// **walled**); a draft passes none, as the pin asks no such question of a draft.
+///
 /// # Errors
 ///
 /// [`LocalError`]: the stop flag and the draft's defects. A meet the section does not
@@ -89,6 +105,7 @@ pub enum Resolved {}
 pub fn resolve_crossing_loops(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
+    moved: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let mut made: Option<Done<Resolved>> = None;
@@ -103,7 +120,7 @@ pub fn resolve_crossing_loops(
             break;
         };
         seen.insert(f);
-        let Some(next) = resolve_face(now, f, cx)? else {
+        let Some(next) = resolve_face(now, f, moved, cx)? else {
             continue;
         };
         made = Some(match made {
@@ -120,18 +137,22 @@ pub fn resolve_crossing_loops(
 
 /// Whether plane face `f`'s loops are proved to cross one another (not one loop itself).
 pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
-    let Some(face) = body.face(f) else {
-        return false;
-    };
-    if face.loops().len() < 2 {
-        return false;
-    }
-    let Some(mut loops) = plane_loops(face) else {
-        return false;
-    };
+    body.face(f).is_some_and(|face| {
+        face.loops().len() >= 2
+            && plane_loops(face).is_some_and(|l| segments_cross(l, body.resolution()))
+    })
+}
+
+/// [`loops_cross`] for a face of a draft.
+pub(crate) fn draft_loops_cross(face: Face<'_, Drafting<'_>>, res: Resolution) -> bool {
+    face.loops().len() >= 2 && draft_plane_loops(face).is_some_and(|l| segments_cross(l, res))
+}
+
+/// Whether a face's loops, as plane segments outer first, are proved to cross one another.
+fn segments_cross(mut loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
     let outer = loops.remove(0);
     matches!(
-        Region::new(outer, loops, body.resolution()),
+        Region::new(outer, loops, res),
         Err(PlanarError::Crossing { a, b }) if a.in_loop != b.in_loop
     )
 }
@@ -157,13 +178,14 @@ struct Stretch {
 enum Lens {
     /// On opposite sides: the lens is kept, turned over.
     Turned,
-    /// On one side: the walls are cut along their meet. The two stretches, each with its
-    /// wall, in the face's loop order (the first runs from `ends[0]` to `ends[1]`).
+    /// On one side, or walled: the walls are cut along their meet. The two stretches, each
+    /// with its wall and the side it leaves the face on, in the face's loop order (the first
+    /// runs from `ends[0]` to `ends[1]`).
     Cut {
         walls: [FaceId; 2],
         stretches: [Vec<EdgeId>; 2],
         ends: [VertexId; 2],
-        side: f64,
+        sides: [f64; 2],
     },
 }
 
@@ -172,6 +194,7 @@ enum Lens {
 fn resolve_face(
     body: &Brep,
     f: FaceId,
+    moved: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let res = body.resolution();
@@ -363,7 +386,7 @@ fn resolve_face(
     // 3. Lenses, by how their walls leave the face.
     let mut kinds: Vec<(Vec<Stretch>, Lens)> = Vec::with_capacity(lenses.len());
     for lp in lenses {
-        let Some(kind) = lens_kind(&draft, f, &lp, outward, &mut budget, stop)? else {
+        let Some(kind) = lens_kind(&draft, f, &lp, outward, moved, &mut budget, stop)? else {
             return Ok(None);
         };
         kinds.push((lp, kind));
@@ -405,7 +428,7 @@ fn resolve_face(
                 walls,
                 stretches,
                 ends,
-                side,
+                sides,
             } => {
                 let mut work = Work {
                     body,
@@ -426,7 +449,8 @@ fn resolve_face(
                 let Some(&named) = stretches.first().and_then(|s| s.first()) else {
                     return Ok(None);
                 };
-                let Some(path) = meet(&mut work, &draft, walls, named, ends, side, outward)? else {
+                let Some(path) = meet(&mut work, &draft, walls, named, ends, sides, outward)?
+                else {
                     return Ok(None);
                 };
                 calls += work.calls;
@@ -452,6 +476,9 @@ fn resolve_face(
                 let count = path.len();
                 let mut chain: Vec<VertexId> = vec![ends[0]];
                 let mut cut_off: BTreeSet<EdgeId> = BTreeSet::new();
+                // Walled: a wall carried on past its stretch carries its hanging edges on with
+                // it (a seam), each to the junction on its curve's own continuation.
+                let mut carried: BTreeSet<EdgeId> = BTreeSet::new();
                 for (curve, interval, forward) in path.iter().take(count.saturating_sub(1)) {
                     let p = curve.point(if *forward {
                         interval.max()
@@ -469,14 +496,37 @@ fn resolve_face(
                             continue;
                         };
                         let ends_e = g.geometry().ends;
-                        let Inversion::Inside(foot) =
-                            work.feet.invert(c, p, Some(iv), work.budget, work.stop)?
-                        else {
-                            continue;
+                        let foot = match work.feet.invert(c, p, Some(iv), work.budget, work.stop)? {
+                            Inversion::Inside(foot) if foot.distance <= work.tol => foot,
+                            _ if sides[0] != sides[1] => {
+                                let Some(t) = carried_to(&mut work, c, iv, p, ends_e[0] == v)?
+                                else {
+                                    continue;
+                                };
+                                let (lo, hi) = if ends_e[0] == v {
+                                    (t, iv.max())
+                                } else {
+                                    (iv.min(), t)
+                                };
+                                let Some(span) = Extent1d::new(lo, hi) else {
+                                    continue;
+                                };
+                                let c = c.clone();
+                                let g = draft.edge_mut(e).ok_or_else(|| absent(e.into()))?;
+                                g.shape = EdgeShape::Curve {
+                                    curve: c,
+                                    interval: span,
+                                };
+                                draft.vertex_mut(v).ok_or_else(|| absent(v.into()))?.point = p;
+                                carried.insert(e);
+                                match at {
+                                    None => at = Some(v),
+                                    Some(keep) => merge_into(&mut draft, v, keep)?,
+                                }
+                                continue;
+                            }
+                            _ => continue,
                         };
-                        if foot.distance > work.tol {
-                            continue;
-                        }
                         // The far end of the edge at the junction (the pin's `vertex_on`, a
                         // vertex of the walls at the point): the whole edge goes, and the
                         // junction is that vertex.
@@ -513,7 +563,7 @@ fn resolve_face(
                     chain.push(j);
                 }
                 chain.push(ends[1]);
-                if cut_off.len() != hanging.len() {
+                if cut_off.len() + carried.len() != hanging.len() {
                     return Ok(None);
                 }
                 let mut along: Vec<(EdgeId, bool)> = Vec::with_capacity(count);
@@ -826,6 +876,7 @@ fn lens_kind(
     f: FaceId,
     lp: &[Stretch],
     outward: scx_num::vector3d::Vec3,
+    moved: &BTreeSet<FaceId>,
     budget: &mut scx_num::budget::Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<Option<Lens>, LocalError> {
@@ -880,10 +931,18 @@ fn lens_kind(
             // Into the wall from the edge: a face lies left of its use seen from its front.
             let into = n.as_vec().cross(along);
             let lean = into.dot(outward);
-            if lean.abs() <= f64::EPSILON * into.length() {
-                return Ok(None);
-            }
-            let side = lean.signum();
+            // A wall tangent to the face along the edge (a round's offset beside the floor's,
+            // solidcore#3329) leaves it by its bend: the side is the certified sign of its
+            // second-order rise ([`bend_side`]), and a lens whose sign is not proved is not
+            // built.
+            let side = if lean.abs() > EFF_ZERO_RAD * into.length() {
+                lean.signum()
+            } else {
+                let Some(side) = bend_side(surface, uv, into, outward) else {
+                    return Ok(None);
+                };
+                side
+            };
             if sides.get(r).copied().flatten().is_some_and(|x| x != side) {
                 return Ok(None);
             }
@@ -896,10 +955,11 @@ fn lens_kind(
     let [Some(a), Some(b)] = sides else {
         return Ok(None);
     };
-    if a != b {
+    let walled = a != b && walls.iter().flatten().all(|w| moved.contains(w));
+    if a != b && !walled {
         return Ok(Some(Lens::Turned));
     }
-    // One side: each stretch along one wall, the two walls apart.
+    // One side, or walled: each stretch along one wall, the two walls apart.
     let pick = |w: &BTreeSet<FaceId>| (w.len() == 1).then(|| w.first().copied()).flatten();
     let (Some(wa), Some(wb)) = (pick(&walls[0]), pick(&walls[1])) else {
         return Ok(None);
@@ -917,18 +977,68 @@ fn lens_kind(
             two.iter().map(|s| s.edge).collect(),
         ],
         ends: [s0.start, s1.start],
-        side: a,
+        sides: [a, b],
     }))
+}
+
+/// The side of the face's plane, along `outward`, that `surface` leaves it on from `uv` in
+/// the tangent direction `into`, where it is tangent to the plane there: the sign of the
+/// second derivative along `outward` of the surface's uv line from `uv` whose tangent is
+/// `into`, enclosed in rounded interval arithmetic ([`Jet2`] through the kind's ring
+/// evaluator). `None` where the enclosure holds 0 (a degenerate tie, a plane), or the kind has
+/// no ring evaluator (a NURBS or procedural surface).
+fn bend_side(
+    surface: &Surface,
+    uv: Point2,
+    into: scx_num::vector3d::Vec3,
+    outward: scx_num::vector3d::Vec3,
+) -> Option<f64> {
+    // `into` in uv: the least-squares solution of `J w = into`. Any uv direction whose image
+    // runs into the wall serves: the rise's sign does not depend on its length.
+    let jet = surface.jet::<1>(uv, [Approach::Above; 2]);
+    let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let (a, b) = (su.dot(into), sv.dot(into));
+    let det = e * g - f * f;
+    let w = Vec2::new((g * a - f * b) / det, (e * b - f * a) / det);
+    if !(w.x.is_finite() && w.y.is_finite()) {
+        return None;
+    }
+    let t = Jet2::variable(Ivl::from(0.0));
+    let line = |o: f64, d: f64| t * Jet2::lift_ivl(Ivl::from(d)) + Jet2::lift_ivl(Ivl::from(o));
+    let (u, v) = (line(uv.x, w.x), line(uv.y, w.y));
+    let p = match surface {
+        Surface::Cylinder(s) => s.eval(u, v, uv),
+        Surface::Cone(s) => s.eval(u, v, uv),
+        Surface::Sphere(s) => s.eval(u, v, uv),
+        Surface::Torus(s) => s.eval(u, v, uv),
+        _ => return None,
+    };
+    let rise = p.x.d2 * Ivl::from(outward.x)
+        + p.y.d2 * Ivl::from(outward.y)
+        + p.z.d2 * Ivl::from(outward.z);
+    if rise.lo > 0.0 {
+        Some(1.0)
+    } else if rise.hi < 0.0 {
+        Some(-1.0)
+    } else {
+        None
+    }
 }
 
 /// A piece of a section taken along a path: its curve, its interval, and whether the path
 /// runs with the curve's parameter.
 type Piece = (Curve, Extent1d, bool);
 
-/// The meet of the two walls' surfaces between the lens's crossings, on the walls' `side` of
+/// The meet of the two walls' surfaces between the lens's crossings, on the walls' side of
 /// the face: the pieces of the section from `ends[0]` to `ends[1]`, in order (more than one
 /// where a branch the section traces ends at a surface's seam and the next begins there).
 /// `None` where no run of pieces joins the two on that side.
+///
+/// Walls on opposite sides (`sides`, walled) are carried on past the lens on their surfaces
+/// (the pin's `extend_walls_across`): the meet is the run on one side, on the region of the
+/// wall that leaves the face there and past the other's edge on its surface. `None` where
+/// such a run is found on neither side or on both.
 #[allow(clippy::too_many_arguments)]
 fn meet(
     work: &mut Work<'_, '_>,
@@ -936,7 +1046,7 @@ fn meet(
     walls: [FaceId; 2],
     named: EdgeId,
     ends: [VertexId; 2],
-    side: f64,
+    sides: [f64; 2],
     outward: scx_num::vector3d::Vec3,
 ) -> Result<Option<Vec<Piece>>, LocalError> {
     let corners = work.work_box(&BTreeSet::new())?;
@@ -968,70 +1078,91 @@ fn meet(
             },
         )
     };
-    for first in 0..pieces.len() {
-        let Some(t0) = on(first, pa, work)? else {
+    let mut found: Option<Vec<Piece>> = None;
+    for (k, &side) in sides.iter().enumerate() {
+        if sides.get(..k).is_some_and(|before| before.contains(&side)) {
             continue;
-        };
-        for up in [true, false] {
-            let mut path: Vec<Piece> = Vec::new();
-            let (mut i, mut t, mut up) = (first, t0, up);
-            let mut done = false;
-            // Each piece once, a closed one in its two parts.
-            for _ in 0..=pieces.len() {
-                let Some(c) = pieces.get(i) else { break };
-                let end = if up { c.span.max() } else { c.span.min() };
-                if let Some(tb) = on(i, pb, work)?
-                    && (if up { tb > t } else { tb < t })
-                {
-                    let Some(iv) = Extent1d::new(t.min(tb), t.max(tb)) else {
+        }
+        // The walls whose own regions hold the meet: those that leave on its side.
+        let held: Vec<FaceId> = walls
+            .iter()
+            .zip(sides)
+            .filter(|&(_, s)| s == side)
+            .map(|(&w, _)| w)
+            .collect();
+        let mut here: Option<Vec<Piece>> = None;
+        for first in 0..pieces.len() {
+            let Some(t0) = on(first, pa, work)? else {
+                continue;
+            };
+            for up in [true, false] {
+                let mut path: Vec<Piece> = Vec::new();
+                let (mut i, mut t, mut up) = (first, t0, up);
+                let mut done = false;
+                // Each piece once, a closed one in its two parts.
+                for _ in 0..=pieces.len() {
+                    let Some(c) = pieces.get(i) else { break };
+                    let end = if up { c.span.max() } else { c.span.min() };
+                    if let Some(tb) = on(i, pb, work)?
+                        && (if up { tb > t } else { tb < t })
+                    {
+                        let Some(iv) = Extent1d::new(t.min(tb), t.max(tb)) else {
+                            break;
+                        };
+                        path.push((c.curve.clone(), iv, up));
+                        done = true;
+                        break;
+                    }
+                    let Some(iv) = Extent1d::new(t.min(end), t.max(end)) else {
                         break;
                     };
                     path.push((c.curve.clone(), iv, up));
-                    done = true;
+                    // The next piece begins or ends where this one ends.
+                    let q = c.curve.point(end);
+                    // A closed piece runs on from its own other end.
+                    let next = pieces.iter().enumerate().find_map(|(j, d)| {
+                        let (lo, hi) = (d.span.min(), d.span.max());
+                        let from_lo = j != i || up;
+                        let from_hi = j != i || !up;
+                        if from_lo && d.curve.point(lo).distance(q) <= tol {
+                            Some((j, lo, true))
+                        } else if from_hi && d.curve.point(hi).distance(q) <= tol {
+                            Some((j, hi, false))
+                        } else {
+                            None
+                        }
+                    });
+                    let Some((j, tj, uj)) = next else { break };
+                    (i, t, up) = (j, tj, uj);
+                }
+                let leaves =
+                    |(c, iv, _): &Piece| (c.point(iv.mid()) - pa).dot(outward) * side > 0.0;
+                if done && path.iter().all(leaves) && on_walls(work, &held, &path)? {
+                    here = Some(path);
                     break;
                 }
-                let Some(iv) = Extent1d::new(t.min(end), t.max(end)) else {
-                    break;
-                };
-                path.push((c.curve.clone(), iv, up));
-                // The next piece begins or ends where this one ends.
-                let q = c.curve.point(end);
-                // A closed piece runs on from its own other end.
-                let next = pieces.iter().enumerate().find_map(|(j, d)| {
-                    let (lo, hi) = (d.span.min(), d.span.max());
-                    let from_lo = j != i || up;
-                    let from_hi = j != i || !up;
-                    if from_lo && d.curve.point(lo).distance(q) <= tol {
-                        Some((j, lo, true))
-                    } else if from_hi && d.curve.point(hi).distance(q) <= tol {
-                        Some((j, hi, false))
-                    } else {
-                        None
-                    }
-                });
-                let Some((j, tj, uj)) = next else { break };
-                (i, t, up) = (j, tj, uj);
             }
-            let leaves = |(c, iv, _): &Piece| (c.point(iv.mid()) - pa).dot(outward) * side > 0.0;
-            if done && path.iter().all(leaves) && on_walls(work, walls, &path)? {
-                return Ok(Some(path));
+            if here.is_some() {
+                break;
             }
         }
+        if let Some(path) = here {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(path);
+        }
     }
-    Ok(None)
+    Ok(found)
 }
 
-/// Whether each piece of `path` lies on both walls' regions at its middle (a run of the
+/// Whether each piece of `path` lies on the regions of `walls` at its middle (a run of the
 /// section past a wall's other edges is not their meet).
-fn on_walls(
-    work: &mut Work<'_, '_>,
-    walls: [FaceId; 2],
-    path: &[Piece],
-) -> Result<bool, LocalError> {
+fn on_walls(work: &mut Work<'_, '_>, walls: &[FaceId], path: &[Piece]) -> Result<bool, LocalError> {
     let body = work.body;
     for (c, iv, _) in path {
         let p = c.point(iv.mid());
-        for w in walls {
+        for &w in walls {
             let face = body.face(w).ok_or_else(|| absent(w.into()))?;
             let (uv, _) = work.foot(face.surface(), p)?;
             if !matches!(
@@ -1043,6 +1174,25 @@ fn on_walls(
         }
     }
     Ok(true)
+}
+
+/// The parameter of `c`, past the end of `iv` at its start (`at_start`) or its end, where its
+/// own continuation holds `p` within the tolerance: a walled wall's hanging edge carried on
+/// to the meet. `None` where `p` is not on the continuation past that end.
+fn carried_to(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    iv: &Extent1d,
+    p: Point3,
+    at_start: bool,
+) -> Result<Option<f64>, LocalError> {
+    let foot = *work.feet.invert(c, p, None, work.budget, work.stop)?.foot();
+    let past = if at_start {
+        foot.at < iv.min()
+    } else {
+        foot.at > iv.max()
+    };
+    Ok((foot.distance <= work.tol && past).then_some(foot.at))
 }
 
 /// A use's image before the face's pcurves are written.

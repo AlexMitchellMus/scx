@@ -609,7 +609,7 @@ pub(crate) fn cornered(
         }
         geom::Surface::Offset {
             basis, distance, ..
-        } => offset(basis, *distance, rec),
+        } => offset(basis, *distance, rec, reach),
         // The horn torus: the outer part of a degenerate torus whose radii are equal, the
         // surface the writer gives a horn torus.
         geom::Surface::DegenerateTorus {
@@ -730,11 +730,12 @@ fn spindle(part: &SpindlePart) -> Result<Surface, NotMade> {
 }
 
 /// Whether making `s` needs a box holding its face ([`cornered`]'s `reach`): a swept surface,
-/// or a replica of one. Only then does the build enclose the face's edges.
+/// or a replica or an offset of one. Only then does the build enclose the face's edges.
 pub(crate) fn reaches(s: &geom::Surface) -> bool {
     match s {
         geom::Surface::Revolution { .. } | geom::Surface::Extrusion { .. } => true,
         geom::Surface::Replica { parent, .. } => reaches(parent),
+        geom::Surface::Offset { basis, .. } => reaches(basis),
         _ => false,
     }
 }
@@ -791,12 +792,26 @@ pub(crate) fn spindle_at(s: &geom::Surface, side: Point3) -> Option<Result<Surfa
 /// of folds are certified ([`scx_surface::OffsetProof::is_certified`]) the face is built on
 /// the fitted bicubic net, in the spline's `(u, v)`, as a recognition within its certified
 /// bound, as the pin builds its certified bicubic offset only within `tol`; otherwise it
-/// waits. A sweep basis still waits: its domain has no end where the face's extent would
-/// bound the fit.
+/// waits.
+///
+/// A sweep basis ([`reaches`]: a `SURFACE_OF_REVOLUTION` or `SURFACE_OF_LINEAR_EXTRUSION`
+/// that sweeps no quadric, or a replica of one; the pin's `swept::offset` of the spline
+/// `map_surface_in` reads it as over the face's extent) is made over the piece of it the face
+/// needs, `reach` grown by `|distance|` (every point of the face is that far from its foot on
+/// the basis), and offset over that piece's whole domain. An extrusion's exact net offsets
+/// the same way as a spline's. A revolution's procedural surface offsets, by its kind, to the
+/// revolution of its offset meridian ([`Surface::offset`]: the normal of a revolution lies in
+/// its meridian plane, so that is the offset exactly), whose one fitted curve is within the
+/// file's accuracy or the offset is refused; that accuracy is its recognition's bound. The
+/// pin's route is the generic certified offset of the spline it reads; the surface is the same
+/// within the accuracy, at the cost of a curve fit, not a net's. Only an exact basis is offset:
+/// a NURBS net or procedural surface made within a deviation (a recognition, or an offset's
+/// fitted net) still waits.
 fn offset(
     basis: &geom::Surface,
     distance: f64,
     rec: &mut Recognize<'_>,
+    reach: Option<&Extent3d>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let (base, dev) = if let geom::Surface::BSpline(b) = basis {
         (
@@ -804,22 +819,20 @@ fn offset(
             None,
         )
     } else {
-        let (base, dev) = surface(basis, rec)?;
+        let grown = reach.and_then(|bx| bx.expanded(distance.abs()));
+        let (base, dev) = cornered(basis, rec, &[], grown.as_ref())?;
         let exact = dev.is_none_or(|d| d.mm() == 0.0);
-        if !exact || matches!(base, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        let swept = matches!(base, Surface::Nurbs(_) | Surface::Procedural(_));
+        if !exact || (swept && !reaches(basis)) {
             return Err(NotMade::Waits(Waits::OffsetSurface));
         }
         (base, dev)
     };
     let over = base.domain().working(Clamp::Sample, Clamp::Sample);
+    let aim = rec.accuracy.length().mm();
+    let revolution = base.offsets_as_revolution();
     let (moved, _) = base
-        .offset(
-            Length::from_mm(distance),
-            over,
-            rec.accuracy.length().mm(),
-            rec.budget,
-            rec.stop,
-        )
+        .offset(Length::from_mm(distance), over, aim, rec.budget, rec.stop)
         .map_err(|e| NotMade::Bad(GeomCause::Offset(e)))?;
     let Surface::Procedural(p) = &moved else {
         return Ok((moved, dev));
@@ -832,6 +845,8 @@ fn offset(
                 Some(Length::from_mm(o.bound())),
             ))
         }
+        // The meridian's fit is within `aim` or the offset was refused.
+        Definition::Revolution(_) if revolution => Ok((moved, Some(Length::from_mm(aim)))),
         _ => Err(NotMade::Waits(Waits::OffsetSurface)),
     }
 }
