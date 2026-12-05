@@ -26619,6 +26619,32 @@ Tests: `bead::a_rod_bead_moved_or_read_back_keeps_its_faces` added. It covers a 
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+### blend-feet port slice 28 as built (12-05): the sagitta's bound enclosed over a curved joint (FB-b `bound_over`)
+
+Off a straight joint between planes, the pin holds a bead's sagitta to the lower end of the arc's bound enclosed over each span (`sagitta_within`, `sagitta_bound`, `bound_over`), not to the least bound at its check stations. scx read only the check stations, sampled. Now `scx_weld::foot::Joint::sagitta_within` follows the pin's route (new module `scx_weld::foot::bound`):
+- `bound_over`: the span is cut into pieces whose feet are proved on both sides at the same cuts (the proof module's pieces), halved up to the proof's halvings where a side is not proved.
+- `part_bound`: over each part, the root and tangent are degree-2 Taylor models in the joint parameter (the leader's derivatives over the part). Each foot is polished on its support's jets as the pin's `foot_on_cell` does (`foot_over`: the inverse Jacobian at the middle, Newton steps on the middle polynomial, then tube narrowing), and `toe_bound_over` encloses the concave bound `half tan(b/2)` or the overhang bound `half (1 - tan(b/2)) / (1 + tan(b/2))` of the toes' angle.
+- `least_bound`: the part with the least lower end is halved first until it is within the pin's share (1e-4) of the stations' least bound, at the pin's halvings (12), or at its parts' limit (16).
+- A span where no lower end above 0 is enclosed is refused `NotCertified`, after its feet's proof, as the pin does.
+
+The pin's Taylor models are degree 10 in a ball; scx's are `scx_num::taylor_model::TmN<3>` (degree 2), enough for the share on the convex side at the first halving. On the concave side of the rod the parts' limit is reached 1.5e-4 below the closed-form bound: the cylinder's jet over a box near an arc piece's end (the interval form of `scx_curve::Arcs::cos_sin_at`) is about 67 times wider in its second derivative than at the piece's middle, so parts there narrow slowly.
+
+Ledger (13 foot_blend keys):
+- ported: `bound_over`, `least_bound`, `part_bound`, `toe_bound_over`, `foot_on_cell`, `sagitta_within`, `sagitta_bound` (its planar branch stays `scx_weld::section::Section::bound`);
+- replaced: `cells`, by the support's jets over the box (`scx_weld::foot::proof::jet2`);
+- duplicate: `prove_within` (`Joint::prove_law`), and `isub`, `ft_sub`, `ft_dot`, `ft_cross` (`Vec3` is generic over `Ivl` and `TmN`).
+
+`concave_gate`, `convex_gate` and `bound_at` stay as they were (the stations' bound, now the upper end the enclosure closes on).
+
+Tests:
+- `bead::rod_bead_sagitta_past_its_bound_names_the_fit` changed. The fit is now the enclosed lower end: below the closed-form bound and within 2e-4 of it (the pin's own tolerance against the least of 2001 parameters, `the_bound_enclosed_over_a_joint_is_below_the_bound_at_every_parameter`), where it was the float below the bound to 1e-9. A bead at the fit builds.
+- `beads::a_crown_too_large_for_a_tee_names_the_bound_enclosed_over_it` added (the pin's test, its tee, through the refusal: concave 0.6723, convex 1.1715, and beads at them build).
+- None removed.
+
+**Cost.** Side channel (`perf stat -e instructions:u`, one test at a time, base `49dedc8af`): a curved bead with a crown pays for the enclosure on every build. The rod's `a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit` goes from 1.9G to 16.3G (a refusal and a build at the fit), and `a_rod_bead_moved_or_read_back_keeps_its_faces` from 11.0G to 17.7G. The tee's tests are within 4%. Most of the added work is Taylor-model and jet products over the joint's proved pieces. No difftest corpus has a weld bead (no case-cost run).
+
+**Sampled.** `FootNet`'s owed proof no longer lists the sagitta's bound. The check stations still sample the toes and the section (unchanged). **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
