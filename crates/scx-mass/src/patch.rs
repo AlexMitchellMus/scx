@@ -40,6 +40,30 @@ pub(crate) fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
     }
 }
 
+/// The period a closed net's copies repeat by along `axis`, as the surface's domain states
+/// it: a NURBS surface's own; a procedural surface's where its net spans exactly one period
+/// there (its uv is the definition's, so the net's knots run from the domain's base a whole
+/// period on); anything else no period ([`ParamDomain::Unbounded`]), read as given.
+pub(crate) fn copies(s: &Surface, axis: ParamAxis) -> ParamDomain {
+    let d = s.domain();
+    let d = match axis {
+        ParamAxis::U => d.u,
+        ParamAxis::V => d.v,
+    };
+    match (s, d) {
+        (Surface::Nurbs(_), _) => d,
+        (Surface::Procedural(p), ParamDomain::Periodic { period, base, .. }) => {
+            let (lo, hi) = p.net().knot_vector(axis).ends();
+            if lo == base && hi == base + period {
+                d
+            } else {
+                ParamDomain::Unbounded
+            }
+        }
+        _ => ParamDomain::Unbounded,
+    }
+}
+
 /// `S(u, v)` on the patch holding `near`.
 pub(crate) fn eval<const L: usize>(
     s: &Surface,
@@ -54,15 +78,15 @@ pub(crate) fn eval<const L: usize>(
         Surface::Cone(c) => c.eval(u, v, near),
         Surface::Sphere(c) => c.eval(u, v, near),
         Surface::Torus(c) => c.eval(u, v, near),
-        Surface::Nurbs(n) => {
-            let d = s.domain();
-            let (u, nu) = own_copy(d.u, u, near.x);
-            let (v, nv) = own_copy(d.v, v, near.y);
+        // A NURBS surface, or a procedural surface's net (the series are the net's, and the
+        // gap to the definition is added by the caller, [`crate::enclose`]'s allowance, not
+        // read here), each read on its own copy of a period (PF826, PF1163).
+        Surface::Nurbs(_) | Surface::Procedural(_) => {
+            let n = net_of(s).ok_or(PatchFail::Kind)?;
+            let (u, nu) = own_copy(copies(s, ParamAxis::U), u, near.x);
+            let (v, nv) = own_copy(copies(s, ParamAxis::V), v, near.y);
             return nurbs(n, &u, &v, Point2::new(nu, nv));
         }
-        // The net: the series are the net's, and the gap to the definition is added by
-        // the caller ([`crate::enclose`]'s allowance), not read here.
-        Surface::Procedural(p) => return nurbs(p.net(), &u, &v, near),
         _ => return Err(PatchFail::Kind),
     };
     Ok([p.x, p.y, p.z])

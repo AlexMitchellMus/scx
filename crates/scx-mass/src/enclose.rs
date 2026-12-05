@@ -725,13 +725,14 @@ fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
             lines.retain(|&k| first < k && k < last);
             // A closed net's other copies have the same inner knots, a whole period over
             // (PF826): a box on one is cut there as on the net's own.
-            let d = s.domain();
-            let d = match dir {
-                Dir::U => d.u,
-                Dir::V => d.v,
-            };
-            if matches!(s, Surface::Nurbs(_))
-                && let ParamDomain::Periodic { period, base, .. } = d
+            let d = patch::copies(
+                s,
+                match dir {
+                    Dir::U => ParamAxis::U,
+                    Dir::V => ParamAxis::V,
+                },
+            );
+            if let ParamDomain::Periodic { period, base, .. } = d
                 && (hi - lo) / period < MAX_PATCHES as f64
             {
                 let (m0, m1) = (

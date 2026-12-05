@@ -2235,7 +2235,6 @@ fn a_spline_dome_bounded_by_its_rim_alone_gets_a_seam_to_its_pole() {
 /// profile from `a` to `b` (heights along it), out and back. The face is the whole closed
 /// surface: the slit run on to both poles along the profile at its own angle.
 #[test]
-#[ignore = "the slit completes, then the build's volume sign holds zero (sign_undecided) for a revolution face closed at both poles; the one-pole dome decides"]
 fn a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole() {
     let ps = [[0.0, 0.0, -5.0], [8.0, 0.0, 0.0], [0.0, 0.0, 5.0]];
     let point = |t: f64| {
