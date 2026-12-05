@@ -293,3 +293,85 @@ fn an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane() {
         );
     }
 }
+
+/// The walls of the prism on (0, 0), (80, 0), (80, 10) and the arc r 50 about (40, -20) back
+/// to (0, 10) in `xz`, run 80 along `-y`, its bottom and its cylinder top taken off. At the
+/// corner edge's top end the wall `x = 0`'s free edge is the line along `y` at `z = 10`, the
+/// wall `y = 0`'s the arc: on no one plane.
+fn arc_top_tube() -> Brep {
+    let at = |x: f64, z: f64| Point2::new(x, z);
+    let segs = vec![
+        Segment::line(at(0.0, 0.0), at(80.0, 0.0)),
+        Segment::line(at(80.0, 0.0), at(80.0, 10.0)),
+        Segment::arc(
+            at(40.0, -20.0),
+            at(80.0, 10.0),
+            at(0.0, 10.0),
+            scx_planar::Sense::Forward,
+        ),
+        Segment::line(at(0.0, 10.0), at(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let span = Span {
+        start: mm(0.0),
+        end: mm(80.0),
+    };
+    let prism = with_cx(|cx| scx_make::extrude(&region, &frame, span, cx))
+        .unwrap()
+        .body;
+    // the bottom plane and the cylinder top
+    let caps: Vec<_> = prism
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().z.abs() > 0.5,
+            _ => true,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(caps.len(), 2);
+    with_cx(|cx| {
+        scx_local::remove_faces(&prism, &caps, cx)
+            .unwrap()
+            .done
+            .body
+    })
+}
+
+/// Row BCE4-2 (open): an open corner whose free edges lie on no one plane, the line along `y`
+/// on the wall `x = 0` and the arc on the wall `y = 0` ([`arc_top_tube`]). The pin's
+/// `calc_fillet_end_with_lookup` ends the round on its uv conic or Hermite between the rails'
+/// ends, the free edges' tangents dropped into uv, lifted: it builds the round (area
+/// 5428.6091070493285, round face 34.683727021693464) and the chamfer (5424.642248415284,
+/// bevel 30.716868387649072) from 5436.476090008061. scx does not build that end yet and
+/// refuses both `OpenOffSection`, typed, at the corner's top end; this test pins the input
+/// and the refusal until the pin's end is ported (then it asserts the pin's areas).
+#[test]
+fn an_open_corner_whose_free_edges_lie_on_no_one_plane_refuses_off_its_section() {
+    let input = arc_top_tube();
+    let given = area_of(&input);
+    assert!(rel(given, 5436.476090008061) < 1e-9, "{given}");
+    for (size, section) in [
+        (Size::Radius(mm(2.0)), Section::Circle),
+        (Size::Chamfer(Chamfer::Equal(mm(2.0))), Section::Chord),
+    ] {
+        let got = blended(&input, size.clone(), section);
+        assert!(
+            matches!(
+                got,
+                Err(scx_blend::InsertError::Geom {
+                    cause: scx_blend::GeomError::OpenOffSection { .. },
+                    ..
+                })
+            ),
+            "{size:?}: {:?}",
+            got.err()
+        );
+    }
+}
