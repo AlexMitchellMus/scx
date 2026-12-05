@@ -33,6 +33,8 @@ use crate::import::{BuildError, Built, Import, Note, Recognition, Unbuilt, Waits
 use crate::skeleton::{boolean, get, reference, refs, wrong};
 use crate::{ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
+mod slivers;
+
 type Result<T> = core::result::Result<T, BuildError>;
 
 fn made(entity: u64, n: NotMade) -> BuildError {
@@ -185,7 +187,12 @@ fn run(
         })?;
     let mut recognition_budget = cx.budget();
     for (k, shell) in body.shells.iter().enumerate() {
-        for plan in &shell.faces {
+        let kept: Vec<_> = shell
+            .faces
+            .iter()
+            .filter(|p| !b.joins.dropped.contains(&p.entity))
+            .collect();
+        for plan in kept {
             let mut rec = geom::Recognize {
                 accuracy,
                 budget: &mut recognition_budget,
@@ -301,6 +308,11 @@ struct Joins {
     root: BTreeMap<u64, u64>,
     /// The `EDGE_CURVE`s collapsed to their one vertex, which no loop uses.
     collapsed: BTreeSet<u64>,
+    /// The faces left out as slivers ([`Reading::slivers`]).
+    dropped: BTreeSet<u64>,
+    /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
+    /// it runs against it ([`Reading::slivers`]).
+    merged: BTreeMap<u64, (u64, bool)>,
     /// What was joined, in the body's order.
     notes: Vec<Note>,
 }
@@ -370,6 +382,7 @@ impl Reading<'_> {
                 });
             }
         }
+        self.slivers(body, zone, budget, stop);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
@@ -536,12 +549,14 @@ impl Reading<'_> {
                     .or_else(|| oe.record("SEAM_EDGE"))
                     .ok_or_else(|| wrong(oe, oid, "ORIENTED_EDGE"))?;
                 let ec = reference(oid, op, 3)?;
+                // A sliver's edge made one with its pair's other ([`Reading::slivers`]).
+                let (ec, against) = self.joins.merged.get(&ec).copied().unwrap_or((ec, false));
                 if self.joins.collapsed.contains(&ec) {
                     // No edge at the document's resolution ([`Reading::joins`]).
                     dropped.get_or_insert(ec);
                     continue;
                 }
-                let forward = boolean(oid, op, 4)?;
+                let forward = boolean(oid, op, 4)? != against;
                 // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
                 // runs against the entity.
                 let (edge, way) = self.edge(ec, rec)?;

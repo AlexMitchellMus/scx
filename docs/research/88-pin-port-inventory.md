@@ -32939,3 +32939,31 @@ Each checks the lift to 1e-12 of the size at 101 parameters.
 - `writing_a_cone_as_its_form_keeps_the_nurbs_surface`.
 
 sampled: none. solidcore bugs: none.
+
+## STEP wound port slice 1 as built (12-05): slivers left out up front, wound faces on their exact cylinder
+
+Pin `assembly/slivers.rs` (6 rows), `assembly/wound.rs` (17 rows) and three `assembly.rs` rows.
+
+**Slivers.** The pin reads the body, collapses the slivers whose faces its read refuses, and reads again (a retry). scx decides each face from its geometry once, before any edge is made (`scx_step::build::slivers`, `Reading::slivers`, after `Reading::joins`): a face of one loop whose long edges pair up between the same vertices once its short edges' vertices are made one, the two of a pair running opposite ways round the loop, each bounding one other face (not the same one), certified within the zone of each other both ways (`scx_surface::curve_curve_gap`), no other edge made closed and no other loop emptied; or a loop of short edges alone (a dot) whose vertices lie within the zone of the one each is made. Short means collapsed by the joins (certified length at most the zone, `Assembler::length_at_most`) or a line from a point to itself (only a line: a spline's feet prove nothing, the pin's excursion test). The face is left out, its short edges' vertices joined, each pair's second edge read as the first (`Joins::merged`, with the sense), noted `Note::SliverDropped { face, pairs }`.
+
+The threshold is the zone, not the file's uncertainty: a face wider than the zone is a face scx holds and is built as written (the pin also keeps every face it can read). Differences from the pin, each against truth (the box, 6000 mm³):
+
+- a 1e-7 mm sliver (uncertainty 1e-6): pin keeps a 7-face body; scx leaves it out (under the zone), the box. Before this slice scx built 7 faces / 13 edges with the two long edges unshared.
+- the width-0 sliver, the dot and the L: pin leaves them out; scx now too (before: refused, `zero_direction` for the probe's degenerate line, `step_degenerate_edge`, `loop_orientation`).
+- the corner cut of size 0 (three lines from a point to itself): pin refuses (`collapsed line`); scx leaves the triangle out, the box.
+- a thin face wider than the zone but under a coarse uncertainty (1e-4 mm under 1e-3): built as written, as before. A coarse dot or L (1e-4 mm under 1e-3) stays refused (`loop_orientation`), as before: a gap, not reached by the zone rule (coord/test-gaps.md).
+
+| pin | scx |
+|---|---|
+| `slivers::root` | `build::slivers::root` (a trial union per face; `Joins::join` applies it once the face is decided) |
+| `collapse_slivers` | `Reading::slivers`: every face decided once, no re-read |
+| `sliver` | `Reading::sliver`, at the zone |
+| `edge_length_within` | replaced by `Assembler::length_at_most` (the joins' collapse) and `Reading::zero_length` |
+| `edges_together` | replaced by `scx_surface::curve_curve_gap` both ways (certified) |
+| `apply` | `Reading::slivers` (joins, collapsed, dropped, merged) and `Reading::face` (reads a merged edge as its kept one) |
+
+**Wound faces.** The pin puts a cylinder face that winds past a turn on a NURBS form that does not close, so it fits Hermite pcurves along each edge (`hermite_pieces`, `pcurve`, `piece_ends`, `points_of`, `Source::derivs`, `knots_within`), bounds the lift by interval series (`lift_bound`, `square`, `series_mul`, `crossing`), maps the form parameter (`axis`, `Axis::spot`, `Axis::end`, `along`), and moves holes onto their turn (`unwind`, `inside`, `shift_u`). scx records the face on its exact cylinder, each pcurve the edge's exact chart (`scx_surface::pcurve_of`, `Curve2::OnChart`), and `assemble::seam::lift` follows each loop continuously across turns, so a hole lies on its turn by construction. The 2.5-turn strip from each start quarter (io3 slice 4's `a_cylinder_face_that_winds_is_its_cylinder`, built on the helper `rising_quarters` of step-asm), and a hole on the second and on the first turn of a 3-turn strip, build at the truth area. The 24- and 150-turn strips (`rising_quarters`) are refused by the body check's period-jump sampling (PF1132, being made exact); `pcurve`, `piece_ends`, `points_of`, `hermite_pieces` and `split_long_wound_edges` are re-decided once that lands.
+
+`measure_edges`: the off-form allowance (`form_box`, `off_form`) is not needed: `Assembler::gaps` certifies each edge against the exact surface, with no form box. `joint_groups`: not needed: only `onto_form` uses it (moving a form pcurve's control points beside a joint), and scx has no form pcurves. `add_face_with_pcurves` stays PF848.
+
+Tests (tp_step): `a_face_narrower_than_the_tolerance_that_cannot_be_read_is_left_out_its_sides_made_one`, `a_face_of_no_size_that_cannot_be_read_is_left_out_and_named`, `a_face_of_two_pairs_of_coincident_edges_that_cannot_be_read_is_left_out_and_named`, `a_face_that_runs_twice_the_same_way_round_a_triangle_is_not_a_sliver`, `a_splines_excursion_between_samples_is_not_a_short_edge`, `a_hole_goes_on_the_turn_of_the_strip_it_is_inside`, `a_hole_low_in_the_strip_stays_on_the_first_turn`. The pin's `a_splines_excursion_between_samples_is_not_within_the_long_edges_tolerance` is `curve_curve_gap`'s own certification (scx-surface gap tests).
