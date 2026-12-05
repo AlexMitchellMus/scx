@@ -627,10 +627,10 @@ fn the_header_and_the_frame() {
     }
     assert_eq!(refuses("").cause, ReadCause::Truncated);
     assert_eq!(refuses("SCXB").cause, ReadCause::Truncated);
-    // Versions: 0 is no writer's; 5 and above are a newer writer's.
+    // Versions: 0 is no writer's; above FORMAT_VERSION a newer writer's.
     for (v, kind) in [
         (0u16, ErrorKind::Refused),
-        (5, ErrorKind::Unsupported),
+        (scx_record::FORMAT_VERSION + 1, ErrorKind::Unsupported),
         (255, ErrorKind::Unsupported),
         (256, ErrorKind::Unsupported),
         (u16::MAX, ErrorKind::Unsupported),
@@ -642,7 +642,11 @@ fn the_header_and_the_frame() {
             (e.at, &e.cause, e.kind()),
             (4, &ReadCause::BadVersion { found: v }, kind)
         );
-        let e = refuses(&text.replacen("SCXB 4", &format!("SCXB {v}"), 1));
+        let e = refuses(&text.replacen(
+            &format!("SCXB {}", scx_record::FORMAT_VERSION),
+            &format!("SCXB {v}"),
+            1,
+        ));
         assert_eq!(
             (e.at, &e.cause, e.kind()),
             (5, &ReadCause::BadVersion { found: v }, kind)

@@ -198,7 +198,7 @@ fn prove_star(outline: &outline::Outline, steps: &mut u64) -> Result<(), LocalEr
     let mut all: Option<star::Verdict> = None;
     let mut unproven: Option<EdgeId> = None;
     for piece in &outline.pieces {
-        let spans = spline::bezier_spans(&piece.run)
+        let spans = scx_nurbs::bezier::bezier_spans(&piece.run)
             .ok_or(DomeUnsupported::EdgeCurve { edge: piece.edge })?;
         let v = star::verdict(&spans, outline.centre, outline.normal, steps);
         if v == star::Verdict::Unproven && unproven.is_none() {

@@ -633,11 +633,11 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **A round whose end meets a notched step comes out bigger than the body it rounds.**
 
-- Input: a block 40 x 20 x 10 less a step from x = 20 to 41, y = -1 to `a` and z = 10 - `b` to 11, with (`a`, `b`) = (1, 2) or (2, 1). The front top edge (y = 0, z = 10, x from 0 to 20) is rounded at radius 1.5 and ends on the step's wall x = 20.
+- Input: a block 40 x 20 x 10 less a step from x = 20 to 41, y = -1 to `a` and z = 10 - `b` to 11, with (`a`, `b`) = (1, 2) or (2, 1). The front top edge (y = 0, z = 10, x from 0 to 20) is rounded at radius 1.5, 2.5 or 3 and ends on the step's wall x = 20.
 - Truth: a convex round only removes material, so the result is at most the block's 7960. The round's section sits inside the block over its whole 20 length, so the result is 7960 - 20 (1 - pi/4) 1.5^2 = 7950.342917 (closed form).
-- solidcore: builds 7980.685835 for (1, 2) and 7970.342917 for (2, 1), 20.7 and 10.3 above the unrounded block. At radius 2.5 and 3, where both rails run past the step's side edges, it also builds (7946.35 / 7922.74 and 7953.17 / 7941.37), and those were not checked.
+- solidcore: builds 7980.685835 for (1, 2) and 7970.342917 for (2, 1), 20.7 and 10.3 above the unrounded block. At radius 2.5 and 3, where both rails run past the step's side edges, it also builds, and each is above the bound 7960 - 20 (1 - pi/4) r^2 that any round of the edge must meet, since the section lies inside the block over the whole 20: 7946.349541 and 7922.743339 for (1, 2) (13.2 and 1.4 over), 7953.174770 and 7941.371669 for (2, 1) (20.0 over at both). Its own check passes all six (PF1127).
 - Cause: not found.
-- scx: 7950.342917352886 at radius 1.5 for both, Solid. At 2.5 and 3 it refuses `PastSideEdge` with the least fit, 1.
+- scx: 7950.342917352886 at radius 1.5 for both, Solid. At 2.5 and 3 it refuses `PastSideEdge` with the least fit, 1, and keeps that refusal: the pin's bodies there are wrong too.
 - Evidence: `crates/scx-blend/tests/run_out.rs::both_rails_past_their_side_edges_name_the_least_fit`; research 88, "blend-corner-ends port slice 4 as built".
 - Seen: current pin.
 

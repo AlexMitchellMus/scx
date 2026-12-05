@@ -256,6 +256,7 @@ fn a_certificate_that_claims_too_much_is_bad() {
         samples,
         to_intersection: claim,
         residual: [(0.0, None), (0.0, None)],
+        to_surfaces_seen: None,
     };
     let with = |curve: Vec<[f64; 3]>, bc| {
         let mut o = out_of(vec![curve], vec![]);
@@ -272,6 +273,15 @@ fn a_certificate_that_claims_too_much_is_bad() {
     let mut bad = cert(exact.clone(), 1e-5);
     bad.residual[1] = (1e-6, Some(1e-8));
     assert_eq!(with(exact, bad).verdict, Verdict::BadCert);
+    // A touch claims only to lie within its bound of each surface: held to what was seen of
+    // the surfaces, not to the truth's curve 2e-6 away.
+    let mut touch = cert(shifted.clone(), 1e-9);
+    touch.to_surfaces_seen = Some(1e-10);
+    let r = with(shifted.clone(), touch);
+    assert_eq!((r.verdict, r.certs), (Verdict::Pass, (1, 1)));
+    let mut touch = cert(shifted.clone(), 1e-9);
+    touch.to_surfaces_seen = Some(1e-6);
+    assert_eq!(with(shifted, touch).verdict, Verdict::BadCert);
 }
 
 #[test]

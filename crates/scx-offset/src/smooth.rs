@@ -452,7 +452,7 @@ fn moved_curve(
 /// pcurve under the identity, a line under any map, and an angle line under a scaling of its
 /// height alone or of its angle with the angle's period (a cylinder's `u`), as
 /// `scx_brep`'s transform maps them.
-fn mapped(curve: &Curve2, map: &UvMap) -> Option<Curve2> {
+pub(crate) fn mapped(curve: &Curve2, map: &UvMap) -> Option<Curve2> {
     if *map == UvMap::IDENTITY {
         return Some(curve.clone());
     }
