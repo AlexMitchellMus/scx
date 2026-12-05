@@ -342,3 +342,26 @@ fn an_l_block_rounded_all_round_shelled_past_its_rounds_drops_them() {
         assert_eq!(class(&made.body), Class::Solid);
     }
 }
+
+#[test]
+fn an_l_block_rounded_all_round_shelled_open_at_its_top_past_its_rounds() {
+    // The open top's cavity: the L inset by `t`, its inside round grown to `1 + t`, from
+    // `z = t` up through the top plane (the top rim's rounds lie outside the inset).
+    let b = l_block();
+    let top: FaceId = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if (p.frame().origin().z - 10.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    for t in [1.0, 1.5, 2.0] {
+        let made = with_cx(|cx| shell(&b, &[top], mm(-t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        let want = l_block_volume() - l_cavity(t) / (10.0 - 2.0 * t) * (10.0 - t);
+        let got = vol(&made.body);
+        assert!((got - want).abs() <= 1e-8 * want, "{t}: {got} vs {want}");
+        assert_eq!(class(&made.body), Class::Solid);
+    }
+}

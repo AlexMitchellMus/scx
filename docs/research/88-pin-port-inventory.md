@@ -32315,3 +32315,11 @@ The three rises are in tests where the survey found a margin no longer asked aga
 **Departure from the pin (deliberate, ruled 12-05 by the coordinator): the continuation.** The pin's `extended_by_margin` extends each side by a ruled continuation (`extended_sides_keeping_parameters`, Ruled). scx's `extend_by_margin` keeps its natural continuation: the end span's own polynomial, which continues the surface's shape and is at least as correct. Switching would change every continued surface in blend, replace and offset for parity's sake alone. `reach::extended_by_margin` stays partial for this reason only. Revisit only if a case builds with ruled sides and fails with natural ones; such a case goes to the coordinator for a PF number.
 
 **Sampled.** One site fewer in effect: the length across is no longer read at stations (the tag stays for the local reach). **Solidcore bugs.** None.
+
+## offset-exec port slice 2 as built (12-05): the L block's open-top shell (test only)
+
+Branch `area-offset-exec-2`. This closes the open item from the offset-collapse handoff: only closed shells of the all-round L block were tested. The L block (30 x 10 x 10 and 10 x 30 x 10 joined, every edge rounded by 1) is now shelled with its top plane open, at -1, -1.5 and -2, past its rounds. Each shell builds and is solid. Its volume matches the closed form to 1e-8: the body less the cavity, where the cavity is the L inset by `t`, its inside round grown to `1 + t`, rising from `z = t` through the top (the top rim's rounds lie outside the inset). The pin was not probed on the open variant; the closed form is the truth.
+
+Test: `scx-offset` `offset_drop::an_l_block_rounded_all_round_shelled_open_at_its_top_past_its_rounds` (new). No code changed. Nothing removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
