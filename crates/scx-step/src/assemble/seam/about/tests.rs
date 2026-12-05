@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's seam-angle unit tests (`topology_tests.rs`): `a_ruling_is_not_certified_one_way_by_its_rounding`,
 //! `blocked_arcs_keep_a_seam_off_by_the_tolerance`, `a_piece_half_way_round_the_axis_is_halved_for_its_arcs`
-//! and `an_arc_of_points_not_finite_is_none`.
+//! `an_arc_of_points_not_finite_is_none` and `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`.
 use super::*;
 use scx_nurbs::KnotVector;
 
@@ -155,9 +155,82 @@ fn overlapping_arcs_are_paired_round_the_turn() {
         pad: 0.0,
         runs: Some(1),
         on: [0.0, 1.0],
+        heights: [0.0, 0.0],
+        ends: [a, b],
     };
     let pieces = [piece(6.0, 6.5), piece(1.0, 2.0), piece(0.1, 0.3)];
     assert_eq!(overlapping_pairs(&pieces), vec![(0, 2)]);
     assert_eq!(overlap([6.0, 6.5], [0.1, 0.3]), vec![[0.1 + TAU, 6.5]]);
     assert!(overlap([1.0, 2.0], [0.1, 0.3]).is_empty());
+}
+
+/// A piece of a thread's edge that comes within its pad of a ruling's angle without crossing
+/// it (a near miss) may meet the ruling anywhere over its hull's heights, not only at the end
+/// nearer in angle: here both ends are below the ruling's vertex and the middle rises above
+/// it, so a seam up the ruling is blocked from the vertex on. Read at its nearer end, the piece
+/// would lie behind the vertex and be no matter.
+#[test]
+fn a_near_miss_piece_blocks_a_seam_over_its_whole_height_range() {
+    let tol = 1e-3;
+    let frame = about_z();
+    // An arch on a cylinder of radius 10, 100 to 400 um short of the ruling at angle 0 (the pad
+    // reaches tol / r = 100 um): its ends at height -2, its middle's control points at 6.
+    let at = |angle: f64, z: f64| [10.0 * fmath::cos(angle), 10.0 * fmath::sin(angle), z];
+    let arch = curve(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![
+            at(-4e-5, -2.0),
+            at(-3e-5, 6.0),
+            at(-2e-5, 6.0),
+            at(-1e-5, -2.0),
+        ],
+        None,
+    );
+    let pieces = frame.pieces(Some(&arch), tol);
+    let [piece] = pieces.as_slice() else {
+        panic!("{} pieces", pieces.len())
+    };
+    let reach =
+        |along: &dyn Fn(f64) -> f64| match meets(&frame, Some(&arch), piece, 0.0, along, tol) {
+            Meets::Hull(reach) => reach,
+            Meets::Clear => panic!("the ruling passes within the piece's pad"),
+            Meets::Once { d, .. } => {
+                panic!("a crossing at {d}: the angle never reaches the ruling's")
+            }
+        };
+    // From a vertex at height 0 up: the hull's lowest point is behind it.
+    assert_eq!(reach(&|h| h), Some(0.0));
+    // From a vertex at height -3 up: the whole hull is ahead, its lowest point 1 mm along.
+    assert_eq!(reach(&|h| h + 3.0), Some(1.0));
+    // From a vertex at height 7: up, the hull is behind it; down, its lowest point 1 mm along.
+    assert_eq!(reach(&|h| h - 7.0), None);
+    assert_eq!(reach(&|h| 7.0 - h), Some(1.0));
+}
+
+/// A loop winds more than a turn by the angles of its pieces' ends followed along it: a
+/// helix's quarters one and a half turns round, then back down a turn and a half less a hair.
+#[test]
+fn a_loop_winds_by_its_pieces_ends_followed_along_it() {
+    let quarter = |i: i32, way: f64| {
+        let a = f64::from(i) * core::f64::consts::FRAC_PI_2;
+        Piece {
+            arc: [a, a + core::f64::consts::FRAC_PI_2],
+            pad: 0.0,
+            runs: Some(1),
+            on: [0.0, 1.0],
+            heights: [0.0, 0.0],
+            ends: if way > 0.0 {
+                [a, a + core::f64::consts::FRAC_PI_2]
+            } else {
+                [a + core::f64::consts::FRAC_PI_2, a]
+            },
+        }
+    };
+    let up: Vec<Piece> = (0..6).map(|i| quarter(i, 1.0)).collect();
+    assert!(winds(&up));
+    let mut round: Vec<Piece> = (0..4).map(|i| quarter(i, 1.0)).collect();
+    assert!(!winds(&round));
+    round.extend((0..4).rev().map(|i| quarter(i, -1.0)));
+    assert!(!winds(&round), "out a turn and back is a turn wide");
 }
