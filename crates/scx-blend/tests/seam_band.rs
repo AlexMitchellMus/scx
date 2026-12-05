@@ -557,3 +557,22 @@ fn nearest_edge(b: &Brep, at: Point3) -> EdgeId {
     assert!(d < 0.05, "no edge near {at:?}: {d}");
     e
 }
+
+/// Rows `PF520`, `PF521`, `PF540` (LP1-NG1 sweep, refused when found, building on main by
+/// 12-05): a hole 1 off the axis rounded r 0.4 at seam -110.905 (`RailOff` then) gives the
+/// volume of the seams around it; a hole 0.5 off chamfered 0.8 (`Trace Stalled` / `Rail
+/// Order` at every seam then) gives one volume at seams 35.12 and -145; and the hole 0.5 off
+/// rounded r 0.6 with the seam at 99.5938, cutting the opening near its side (`Rail
+/// NoSeries` on the joined edge then), gives its twin's volume
+/// (`round_beside_the_seam_equals_twin`, 16545.830181382). Each with the opening's 10 faces.
+#[test]
+fn seams_that_failed_the_sweep_build_at_their_neighbours_volume() {
+    let near = blend_opening(-110.905, 1.0, Size::Radius(mm(0.4)), Section::Circle);
+    assert_twin(near, (16_547.377_661_362, 10), "PF520 seam -110.905");
+    let chamfer = Size::Chamfer(Chamfer::Equal(mm(0.8)));
+    let a = blend_opening(35.12, 0.5, chamfer.clone(), Section::Chord);
+    let b = blend_opening(-145.0, 0.5, chamfer, Section::Chord);
+    assert_twin(a, b, "PF521 chamfer 0.8");
+    let side = blend_opening(99.5938, 0.5, Size::Radius(mm(0.6)), Section::Circle);
+    assert_twin(side, (16_545.830_181_382, 10), "PF540 seam 99.5938");
+}
