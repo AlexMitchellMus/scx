@@ -100,17 +100,37 @@ impl<const D: usize> NurbsSurface<D> {
     /// [`NurbsError::Weight`] where a continued weight is not positive (the denominator may
     /// vanish past the domain), [`NurbsError::PointNotFinite`] where a new point overflows.
     pub fn extended(&self, to: Extent2d) -> Result<Self> {
+        Ok(self.extended_bounded(to)?.0)
+    }
+
+    /// [`Self::extended`], and a certified bound on how far each control coordinate of the
+    /// result (homogeneous on a rational surface, the weights counted) is from the exact
+    /// continuation's: [`CompatibleCurves::extended_bounded`](scx_nurbs::CompatibleCurves::extended_bounded)
+    /// along u, then along v from that bound. 0 where nothing is continued.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended`].
+    pub fn extended_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
         let d = self.domain();
         let past =
             |have: Extent1d, want: Extent1d| want.min() < have.min() || want.max() > have.max();
         let mut s = self.clone();
-        if past(d.x_interval(), to.x_interval()) {
-            [s] = s.edit_lines(ParamAxis::U, |c| Ok([c.extended(to.x_interval())?]))?;
+        let mut bound = 0.0;
+        for (axis, have, want) in [
+            (ParamAxis::U, d.x_interval(), to.x_interval()),
+            (ParamAxis::V, d.y_interval(), to.y_interval()),
+        ] {
+            if past(have, want) {
+                let (lines, b) = s
+                    .lines(axis)?
+                    .extended_bounded(want, bound)
+                    .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
+                s = s.with_lines(axis, lines)?;
+                bound = b;
+            }
         }
-        if past(d.y_interval(), to.y_interval()) {
-            [s] = s.edit_lines(ParamAxis::V, |c| Ok([c.extended(to.y_interval())?]))?;
-        }
-        Ok(s)
+        Ok((s, bound))
     }
 
     /// The same surface traversed the other way along `axis`, with that parameter negated:
