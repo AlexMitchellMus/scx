@@ -403,6 +403,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: an empty result, reported as success.
 - scx: refuses (`ThinnerThanResolution`).
 - Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77.
+- Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the sliver beside the seam, no wider than the coincidence. scx refuses (`ThinnerThanResolution`). Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
 - Seen: earlier pin.
 
 ### `shelf-gap-merged-past-tolerance`

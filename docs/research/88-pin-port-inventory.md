@@ -31016,3 +31016,24 @@ No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see
 - **Ledger.** `closed_boundary` ported; `collar::segments` and `motorcycle::traces` replaced.
 
 Sampled: none. Solidcore bugs: none.
+
+## classify port slice 2 as built (12-05): PF90, PF1114, PF1115, p1 and p6
+
+**PF90.** Each pin PR's test was ported first and checked against a closed form.
+- **#25023** (pin `a_notch_whose_wall_passes_a_torus_s_seam_within_the_tolerance_is_cut`) is ported to `tests/seam_hair.rs`. The closed form, 12.789677116915373, comes from the midpoint rule in t and is unchanged at 2e4, 2e5 and 2e6 points. The pin's ssi fix (`root_beside_seam`, `uv_on_seam`, `on_seam_along_curve`) was already mapped to the march corrector. A probe showed scx's section pcurve coming within 4.7e-9 (normalized) of the seam at d = 1e-5, the true 7.14e-8 mm. scx failed on two causes of its own:
+  - **PF1114** (d = 1e-5, `Defect(Loops)`, Winds): open, and the test is ignored. The rim meets the equator 7.5e-6 from the torus's one vertex and is merged into it. The section leaves the vertex tangent to the seam meridian, its own end standing 7.5e-6 off the vertex. `imprint::next` breaks the tie by the end's curvature (or by a chord from the end), which puts the section on the seam's other side, so the loop takes the long equator piece.
+    - Tried and dropped: running such an end's chords from the vertex (`half`, `chord_at`) wherever the offset passes `gamma(64) * size` and turns a chord by `TIE`. That fixed this case, but it failed `pocket-grazing-a-slanted-face#9` (`imprint_trace`; ends 7.85e-6 off). It also failed `boxes_a_hair_apart::blocks_apart_by_the_resolution_itself_are_known_refusals`, `ops_cases::a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`, `zone_apart::a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`, scx-offset `ec3_matrix::near_seam_boolean_cut` and scx-make `pf48_rounded_cone_notch`.
+    - Also widening the end's slack by offset / chord dropped the curvature that the grazing case needs.
+    - So a merged end's offset is not, on its own, the cue to order from the vertex. The fix needs to know which side of the vertex the true crossing lies.
+  - **PF1115** (d = 1e-6 and 5e-6, `Defect(LooseSection)`). The wall crosses the meridian at z = -0.0506 at 1.3e-3 rad, and between the crossings the meridian stays 8.93e-6 off the wall. scx-surface `intersect::classify` reads that run as one touch at the vertex. Ruled (iii): `faceface::seam_sliver`, read only on the way to the refusal, finds the piece's open end on a seam edge of one face, and proves that seam's stretch from a tangent merged point (on the seam, or on its vertex) to the end's foot within reach plus the point's gap of the other surface (`curve_surface_gap`). It refuses `ThinnerThanResolution`. That is docs/12 `thin-lens-intersection-empty`; the pin builds the sliver.
+  - Tests: `a_notch_whose_wall_passes_a_torus_seam_beyond_the_reach_is_cut` (d = 2e-5, 5e-5, which passed before), `a_notch_whose_rim_meets_the_equator_beside_the_torus_vertex_is_cut` (d = 1e-5, PF1114) and `a_notch_whose_wall_crosses_a_torus_seam_within_the_reach_is_thinner_than_the_resolution` (PF1115), each on both sides of the seam.
+- **#24720**: already covered. `tests/ops_cases.rs` carries both pin tests, and the `wall_strips` and `strip_region` rows are mapped to `classify::strips`.
+- **#24789**: the singular_splits rows were already mapped (ssi slice 4). The pin's unit tests of the move step have no counterpart, because scx has no move step. Its integration test `issue_2110_tangent_cylinders_union` is ported as `tests/tangent_node.rs`: the named placements plus all 64 seam placements, against V = 5000 pi - 1270.6644838213565 (to 1e-6). It passes with no change.
+- **#24905 + #25001**: `topology::face::p2::surface_stop` and `edgeuse_surface_copy` are not needed, because scx has no end move of a kept trim. The fillet p5 change sits in `end_curves_follow_rail_end`, already replaced. The pin's unit tests are not portable, since there is no end-move function.
+
+**p1 `in_reach_region`**: replaced. The pin holds a curve's point contact with a seam or pole to an anisotropic region. scx crosses seams in uv with no contact and refuses a section beside a pole (`SectionBesidePole`). It never widens a reach across a curve, so every contact stays within the coincidence ball.
+
+**p6 `part_lies_on`**: replaced by `faceface::judge`. scx inherits no range label, so there is nothing to narrow.
+
+Sampled: none (`seam_sliver` is a certified gap). Tests removed: none.
+
