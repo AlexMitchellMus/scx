@@ -34254,6 +34254,23 @@ sampled: none new (`bend_side` is certified). solidcore bugs: none.
 
 sampled: FittedForm (137), no new site. solidcore bugs: none.
 
+
+## io5 port slice 2 as built (12-05): OFFSET_SURFACE on a sweep basis
+
+The pin offsets a `SURFACE_OF_REVOLUTION` or `SURFACE_OF_LINEAR_EXTRUSION` basis by reading it as a rational spline over the face extent (`map_surface_in`) and taking the kernel certified offset (`spline_offset`). scx makes the basis over the face reach grown by `|d|` and offsets it by `Surface::offset`, one route per kind:
+
+| basis | scx | result |
+|---|---|---|
+| extrusion of a spline or askew conic | its exact NURBS net, certified procedural `Offset` (as a B-spline basis) | face on the fitted bicubic net, a recognition within its certified bound |
+| revolution of a spline (procedural `Revolution`) | `Surface::offset` dispatches it to the revolution of its offset meridian (`offset_revolved`, research 74 CO22) | a procedural revolution, a recognition within the file accuracy (the meridian fit is within it or refused) |
+
+The revolution route is exact by construction (the normal of a revolution lies in its meridian plane), and costs one curve fit. The generic certified net over the whole turn took 199 s for the two builds of the 125 pi cylinder test; this route takes 0.17 s (coordinator ruling 12-05). `OffsetError` gained `Revolved(RevolvedError)` (now `Copy`); scx-offset decides the same route by kind (`Surface::offsets_as_revolution`) instead of only after a refusal. A NURBS net read as a revolution keeps scx-offset existing order.
+
+Left: an edge on a procedural revolution that is neither a parallel nor a copy of the meridian (a `LINE` seam on a fitted meridian) needs a pcurve fit on a procedural face (`fit_pcurve_procedural_face`), which is not built; the same holds for any revolution of a spline.
+
+solidcore bug: the pin own test reads a 2.5-inward offset of the 9x4 extruded ellipse, past its least radius of curvature 16/9 (docs/12 `step-offset-past-curvature`); scx refuses it (`SelfIntersecting`).
+
+Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_offset_of_a_revolved_spline_is_the_revolution_of_its_offset_meridian` (swept_truth), `a_side_on_an_offset_of_a_revolved_spline_is_built`, `a_face_on_an_offset_of_an_extruded_spline_is_built` (analytic).
 ### fillet-corner port slice 10 as built (12-05): Nx1 ends past tangent side edges (#1474, WR-593)
 
 **Scope.** Two of the pin's Nx1-end cases (`fillet_corner/topology/nx1_end.rs`, the tangent side-edge skip WR-457/WR-499/WR-593) checked in scx against closed forms. No code changed; no ledger status moves (the rows' open parts, curved end faces and multi-neighbour ends, are not what these reach).

@@ -30,8 +30,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
-    Cylinder, Definition, NetProof, Offset, OffsetError, OffsetProof, Procedural, ProceduralError,
-    Revolution, Surface, UvMap,
+    Cylinder, Definition, Extrusion, NetProof, Offset, OffsetError, OffsetProof, Procedural,
+    ProceduralError, Revolution, Surface, UvMap,
 };
 
 /// Loose, so the debug build's fits stay short.
@@ -180,10 +180,36 @@ fn zero_is_the_surface_itself_at_no_cost() {
     assert_eq!(used, 0);
 }
 
-/// A procedural base: a revolution of a line leaning off the axis (a cone, but procedural),
-/// its offset `B + d N` read from the base's own point and normal.
+/// A procedural base: an extrusion of a line leaning off z, along y (a plane strip, but
+/// procedural), its offset `B + d N` read from the base's own point and normal.
 #[test]
 fn a_procedural_surface_offsets_to_its_definition() {
+    let line =
+        Curve::Line(Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 1.0)).unwrap());
+    let ext = Extrusion::new(
+        &line,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Vec3::Y,
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    let base = Surface::Procedural(Arc::new(Procedural::new(ext).unwrap()));
+    let over = boxed(0.05, 0.25, 0.15, 0.75);
+    let d = 0.3;
+    let (o, map) = off(&base, d, over).0.unwrap();
+    assert_eq!(map, UvMap::IDENTITY);
+    assert_eq!(definition(&o).base(), &base);
+    for uv in grid(over) {
+        let w = base.point(uv) + *base.normal(uv, ABOVE).unwrap() * d;
+        assert!(o.point(uv).distance(w) <= 1e-12, "{uv:?}");
+    }
+}
+
+/// A procedural revolution (of a line leaning off the axis: a cone, but procedural) offsets
+/// by its kind to the revolution of its offset meridian (io5 slice 2), not a definition: on
+/// the same uv, every point `B + d N` within the aim, over the whole turn whatever `over` is.
+#[test]
+fn a_procedural_revolution_offsets_to_its_offset_meridian_revolution() {
     let line =
         Curve::Line(Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 1.0)).unwrap());
     let rev = Revolution::new(
@@ -198,10 +224,16 @@ fn a_procedural_surface_offsets_to_its_definition() {
     let d = 0.3;
     let (o, map) = off(&base, d, over).0.unwrap();
     assert_eq!(map, UvMap::IDENTITY);
-    assert_eq!(definition(&o).base(), &base);
-    for uv in grid(over) {
+    let Surface::Procedural(p) = &o else {
+        panic!("{o:?}");
+    };
+    assert!(matches!(p.definition(), Definition::Revolution(_)));
+    for uv in grid(over)
+        .into_iter()
+        .chain(grid(boxed(0.0, 0.0, 6.0, 1.0)))
+    {
         let w = base.point(uv) + *base.normal(uv, ABOVE).unwrap() * d;
-        assert!(o.point(uv).distance(w) <= 1e-12, "{uv:?}");
+        assert!(o.point(uv).distance(w) <= AIM, "{uv:?}");
     }
 }
 

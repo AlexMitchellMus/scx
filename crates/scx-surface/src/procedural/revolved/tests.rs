@@ -264,3 +264,47 @@ fn a_net_that_is_not_a_revolution_is_not_read_as_one() {
     let sheared = Surface::Nurbs(Arc::new(nurbs_ball(5.0, 0.01)));
     assert!(offset(&sheared, 1.0).unwrap().is_none());
 }
+
+/// [`Surface::offset`] of a procedural revolution is the revolution of its offset meridian,
+/// by kind (io5 slice 2): the same surface [`offset_revolved`] makes, on the same uv, for any
+/// `over`; its refusal is [`OffsetError::Revolved`](crate::OffsetError::Revolved) carrying
+/// the revolution's own cause.
+#[test]
+fn surface_offset_of_a_revolution_is_its_offset_meridian_revolution() {
+    use crate::OffsetError;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::Length;
+    let g = half_ellipse(6.0, 3.0);
+    let s = revolution(&g);
+    assert!(s.offsets_as_revolution());
+    let over = Extent2d::from_bounds(0.0, 0.2, 1.0, 0.3).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let (made, map) = s
+        .offset(Length::from_mm(1.0), over, AIM, &mut budget, &Stop::new())
+        .unwrap();
+    assert_eq!(map, crate::UvMap::IDENTITY);
+    let Surface::Procedural(p) = &made else {
+        panic!("{made:?}");
+    };
+    assert!(matches!(p.definition(), Definition::Revolution(_)));
+    let direct = offset(&s, 1.0).unwrap().unwrap().surface;
+    for v in samples() {
+        for u in [0.0, 1.0, 4.0] {
+            let uv = Point2::new(u, v);
+            assert!(
+                (made.point(uv) - direct.point(uv)).length() == 0.0,
+                "{u} {v}"
+            );
+        }
+    }
+    // Past the rim's radius of curvature 1.5: the fold, typed.
+    let e = s
+        .offset(Length::from_mm(-2.0), over, AIM, &mut budget, &Stop::new())
+        .unwrap_err();
+    assert!(
+        matches!(e, OffsetError::Revolved(RevolvedError::Fold { .. })),
+        "{e:?}"
+    );
+    assert_eq!(e.kind(), ErrorKind::Refused);
+    assert_eq!(e.name(), "offset_revolved");
+}
