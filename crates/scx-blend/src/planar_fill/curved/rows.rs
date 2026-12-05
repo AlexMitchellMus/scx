@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! A round's end rows from its geometry, and its least normal curvature along its end row
-//! (the pin's `curved.rs` `geometric_rows` and `round_row_k`, the fork's
-//! `sm_SbGeometricRows` and `sm_SbRoundRowK`).
+//! A round's end rows from its geometry, whether its spine is a line, and its least normal
+//! curvature along its end row (the pin's `curved.rs` `geometric_rows`, `line_spine` and
+//! `round_row_k`, the fork's `sm_SbGeometricRows`, `sm_SbLineSpine` and `sm_SbRoundRowK`).
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_algo::bernstein::{Bernstein2, Nonneg};
+use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 
 use super::super::{HomNet, algebra};
@@ -14,6 +14,7 @@ use super::{DEPTH, Strict, certified_sign, comps, det_with, first_form, why};
 use crate::corner::curved::certify::CurvedFillWhy;
 use crate::fill::{FillError, defect};
 use crate::planar_fill::certify::fundamentals;
+use crate::setback::spring_on::{CurvedFace, SpringFace};
 
 /// A homogeneous point's Euclidean point.
 fn pt(h: [f64; 4]) -> Point3 {
@@ -191,6 +192,70 @@ pub(crate) fn geometric_rows(
     Ok([row, across])
 }
 
+/// A face as [`line_spine`] reads it: a plane's normal, or a cylinder's axis through its
+/// origin (its offset through the ball's centre not collapsed).
+enum SpineRead {
+    Plane(Vec3),
+    Cylinder(Point3, Vec3),
+}
+
+/// Whether a constant round between `faces[0]` (its row's start `ends[0]` on it) and
+/// `faces[1]` (`ends[1]`) has a line for its spine (the pin's `line_spine`, by the one
+/// classification `classify_blend_spine`): the faces offset through the ball's centre `c`
+/// (the circumcentre of the row's ends and middle) meet in a line. That is two planes not
+/// parallel; a plane and a cylinder whose axis is parallel to it; or two cylinders with
+/// parallel axes, not coaxial; parallel within the pin's angle `tol / reach` (`reach` the
+/// ball's radius, or a cylinder's axis point's distance from `c`, at least `tol`). A cylinder
+/// whose offset collapses onto its axis (`c` within `tol` of it), a cone or a sphere gives no
+/// line; nor does a row whose three points are collinear.
+pub(crate) fn line_spine(
+    faces: [SpringFace; 2],
+    ends: [Point3; 2],
+    row: &[[f64; 4]],
+    tol: f64,
+) -> Result<bool, FillError> {
+    let mid = pt(hom_at(row, 0.5)?);
+    let Some(c) = circumcentre(ends[0], mid, ends[1]) else {
+        return Ok(false);
+    };
+    let mut reach = tol.max((ends[0] - c).length());
+    let mut reads = Vec::with_capacity(2);
+    for face in faces {
+        let read = match face {
+            SpringFace::Plane { normal, .. } => SpineRead::Plane(normal),
+            SpringFace::Curved(CurvedFace::Round {
+                origin,
+                axis,
+                slope: 0.0,
+                ..
+            }) => {
+                let u = c - origin;
+                let off_axis = (u - axis * u.dot(axis)).length();
+                if !(off_axis > tol) {
+                    return Ok(false);
+                }
+                reach = reach.max(u.length());
+                SpineRead::Cylinder(origin, axis)
+            }
+            SpringFace::Curved(_) => return Ok(false),
+        };
+        reads.push(read);
+    }
+    let ang_tol = tol / reach.max(tol);
+    Ok(match reads.as_slice() {
+        [SpineRead::Plane(a), SpineRead::Plane(b)] => a.cross(*b).length() > ang_tol,
+        [SpineRead::Plane(n), SpineRead::Cylinder(_, a)]
+        | [SpineRead::Cylinder(_, a), SpineRead::Plane(n)] => n.dot(*a).abs() <= ang_tol,
+        [SpineRead::Cylinder(pa, a), SpineRead::Cylinder(pb, b)] => {
+            // coaxial: the second's axis point within `tol` of the first's axis
+            let d = *pb - *pa;
+            let apart = (d - *a * d.dot(*a)).length() > tol;
+            a.cross(*b).length() <= ang_tol && apart
+        }
+        _ => false,
+    })
+}
+
 /// A round's least normal curvature along its end row, II with the unit normal toward `e`'s
 /// side, to rounding (the pin's `round_row_k`; the owner's ruling (a), the rounds' part of
 /// `k`). `jets` are its jets there to order 2, the row a circular arc about the ball's centre
@@ -234,29 +299,32 @@ pub(crate) fn round_row_k(
     let (a0, am, a1) = (at(0.0)?, at(0.5)?, at(1.0)?);
     let c = circumcentre(a0, am, a1).ok_or_else(not_arc)?;
     let r = (a0 - c).length();
-    let h = comps(&net)?;
+    let h = comps(&net)?.map(Bounded::exact);
     let w = &h[3];
-    let su: [Bernstein2; 3] = [
+    let su: [Bounded; 3] = [
         h[0].add_scaled(w, -c.x).map_err(algebra)?,
         h[1].add_scaled(w, -c.y).map_err(algebra)?,
         h[2].add_scaled(w, -c.z).map_err(algebra)?,
     ];
-    // the restriction to u = 0
-    let row = |t: &Bernstein2| -> Result<Bernstein2, FillError> {
-        let (_, dv) = t.degrees();
-        let c = t.coefficients().get(..=dv).ok_or(defect("a row"))?;
-        Bernstein2::new(0, dv, c.to_vec()).map_err(algebra)
+    // the restriction to u = 0: its first coefficients, within the same bound
+    let row = |t: &Bounded| -> Result<Bounded, FillError> {
+        let (_, dv) = t.f.degrees();
+        let c = t.f.coefficients().get(..=dv).ok_or(defect("a row"))?;
+        let f = Bernstein2::new(0, dv, c.to_vec()).map_err(algebra)?;
+        Ok(Bounded { f, err: t.err })
     };
-    let mul = |a: &Bernstein2, b: &Bernstein2| a.mul(b).map_err(algebra);
+    let mul = |a: &Bounded, b: &Bounded| a.mul(b).map_err(algebra);
     {
         // on the sphere about C of radius r along the row (the section a circular arc)
         let mut sq = Bernstein2::constant(0.0);
         for u in &su {
-            let ru = row(u)?;
-            sq = sq.add_scaled(&mul(&ru, &ru)?, 1.0).map_err(algebra)?;
+            let ru = row(u)?.f;
+            sq = sq
+                .add_scaled(&ru.mul(&ru).map_err(algebra)?, 1.0)
+                .map_err(algebra)?;
         }
-        let rw = row(w)?;
-        let r2 = mul(&rw, &rw)?;
+        let rw = row(w)?.f;
+        let r2 = rw.mul(&rw).map_err(algebra)?;
         let scale = sq.max_abs_coefficient() + r * r * r2.max_abs_coefficient();
         sq = sq.add_scaled(&r2, -r * r).map_err(algebra)?;
         if sq.max_abs_coefficient() > 1.0e-11 * scale {
@@ -281,10 +349,10 @@ pub(crate) fn round_row_k(
     }
     // an end on a PLANE face: the round is G1 to the plane along its rail, so its (rail,
     // rail) and (rail, across) entries are 0 at that end exactly (Meusnier); a line spine's
-    // round, a cylinder, has them 0 all along
-    let zeroed = |t: &Bernstein2| -> Result<Bernstein2, FillError> {
-        let (du, dv) = t.degrees();
-        let mut c = t.coefficients().to_vec();
+    // round, a cylinder, has them 0 all along (0 exactly: the bound still holds)
+    let zeroed = |t: &Bounded| -> Result<Bounded, FillError> {
+        let (du, dv) = t.f.degrees();
+        let mut c = t.f.coefficients().to_vec();
         if line_spine {
             c.fill(0.0);
         } else {
@@ -299,7 +367,8 @@ pub(crate) fn round_row_k(
                 *x = 0.0;
             }
         }
-        Bernstein2::new(du, dv, c).map_err(algebra)
+        let f = Bernstein2::new(du, dv, c).map_err(algebra)?;
+        Ok(Bounded { f, err: t.err })
     };
     for sak in sa.iter_mut().take(2) {
         *sak = zeroed(sak)?;
@@ -310,7 +379,7 @@ pub(crate) fn round_row_k(
         let mut dt = [0.0; 3];
         for ((a, b), d) in sa.iter().zip(&sb).zip(&mut dt) {
             cm.push(a.add_scaled(b, -k).map_err(algebra)?);
-            *d = a.max_abs_coefficient() + k.abs() * b.max_abs_coefficient();
+            *d = a.f.max_abs_coefficient() + k.abs() * b.f.max_abs_coefficient();
         }
         let [c11, c12, c22] = cm.as_slice() else {
             return Err(defect("a curvature"));

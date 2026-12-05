@@ -59,15 +59,15 @@ fn affine_determinants_are_the_moved_nets() {
                     for ((unknown, _), share) in a.shares.iter().zip(&f.per_unknown[k]) {
                         affine += y[*unknown] * share.eval(u, v);
                     }
-                    let truth = direct[k].eval(u, v);
-                    let scale = 1.0 + direct[k].max_abs_coefficient();
+                    let truth = direct[k].f.eval(u, v);
+                    let scale = 1.0 + direct[k].f.max_abs_coefficient();
                     assert!(
                         (affine - truth).abs() <= 1.0e-12 * scale,
                         "{k} {affine} {truth}"
                     );
                 }
                 // o does not move
-                let (o, truth) = (f.o.eval(u, v), direct[3].eval(u, v));
+                let (o, truth) = (f.o.eval(u, v), direct[3].f.eval(u, v));
                 assert!(
                     (o - truth).abs() <= 1.0e-12 * (1.0 + truth.abs()),
                     "{o} {truth}"
