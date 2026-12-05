@@ -113,6 +113,7 @@ mod edge_end;
 mod edge_projection;
 mod error;
 mod face_chain;
+mod face_chart;
 mod face_pair;
 mod face_surface;
 mod flush;
@@ -176,6 +177,7 @@ pub use edge_projection::{
 };
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
+pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_pair::{
     Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
     OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,
