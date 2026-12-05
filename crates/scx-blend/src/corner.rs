@@ -3101,7 +3101,7 @@ const ROOM_MARGIN: f64 = 1000.0;
 /// there; else where the far corner's rails cut `e`'s round, the least setback there
 /// ([`clearing`] at the far vertex, zero where its faces open past square or it has no
 /// closed form). A closed edge has no far end.
-fn room(
+pub(crate) fn room(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
