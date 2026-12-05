@@ -38116,6 +38116,35 @@ retries: none. slow-downs: none (new shapes only; the plane-only paths do the sa
 - Ledger only. At pin 08ddd4cd09 plate_contact, section_reach (ops and geom), bore_copies (ops and geom), frame_trim (run_on, gap_moves) and develop (hole_sheet) are app crate code (feature-fabrication, feature-drawing, feature-holes, feature-frames, doc). No solidcore crate depends on a feature crate, so these 74 rows stay not-ported and deferred as app-level (OP4), each with a re-check note.
 - Nine solidcore_ops::develop keys (set_back_past_with_history, retarget_corner_tail_with_history, flat_hole_masses, hole_masses, cut_holes, zone_middle, zones_cross, overlap_across, shared_edge_ways) are the same pin functions as the solidcore::develop::{corner_tail,perforation,meet} rows, already ported to scx_sheetmetal: now duplicate.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
+## sweep-surf3 port slice 1 as built (12-05): a turned curve with an end on the axis
+
+- What the pin does: `RotationalSweepGeometry::edge_sweep_higher` turns any curve that
+  `check_curve_sweep` passes, and that check refuses `RotOnCurve` only where the axis crosses
+  the curve inside it. So the pin builds a curve off every meridian plane with an end on the
+  axis, and a curve that touches the axis tangentially at its end. It also builds a meridian
+  image that is singular or crosses itself, as a folded surface (docs/12
+  `meridian-crossing-turned-into-a-folded-surface`); scx keeps refusing that on purpose. The
+  pin was not run on such an edge here, and it has no test for any of these cases.
+- scx: `sweep_selected::turns_once` now reads an end control point within the zone of the
+  axis as a pole. The pole is left out of the direction sum and the clear test, the other
+  points must clear along one direction, then `meridian::one_to_one` certifies the image and
+  `poles_held` checks `Revolution::poles` reads the pole. In a plane through the axis,
+  `clear_of_axis` lets the control point next to a pole lie on the axis (a tangent touch,
+  turning to a spike).
+- Mapping: `edge_sweep_higher -> sweep_selected::revolved + turns_once + clear_of_axis`
+  (partial: a tangent touch at the pole of a curve no plane holds; a curve off every meridian
+  plane leaving its pole square to the axis; a singular or self-crossing meridian refused on
+  purpose).
+- Tests (scx-make `sweep_selected`): added
+  `a_curve_off_every_meridian_plane_with_an_end_on_the_axis_turns_to_a_pole` (area by
+  quadrature, volume kept, no violations). `an_ellipse_tangent_to_the_axis_at_its_end_is_named`
+  was removed on purpose and replaced by
+  `an_ellipse_tangent_to_the_axis_at_its_end_turns_to_a_pole`: it proved the refusal
+  `TurnedEdge`, and the pin builds this case.
+- Cost: no corpus case reaches `sweep_selected`, so case-cost was not run. The new pole tests
+  run only when an end lies on the axis, and every edge built before takes the same path.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs:
+  meridian-crossing-turned-into-a-folded-surface (already catalogued).
 
 ## PF fixes 17 slice 1 as built (12-05): PF1244 part 1, a constant radius law is its radius
 
@@ -38147,3 +38176,13 @@ Tests: `offset_topology::a_cone_cut_rim_lens_shelled_past_its_offset_goes` (fail
 
 retries: none. slow-downs: none (one more surface kind read in closed form). sampled: none. solidcore bugs: none new; the pin's refusal of the ball lens with material outside is a pin refusal, not a wrong result.
 
+## retry-fix2 slice 1 as built (12-05): scx-mass integration retry recorded (PF1222 G5)
+
+Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the pin holds each piece to the face's scale up front) stays, as ruled after retry-fix1, and now reports itself.
+- `scx_mass::face::integrate`: an integral made by the second attempt (held to the rounding) or the third (`InnerError::Noise`) carries `owed: Some(Owed::ScxRetry)` (`retried`); `FaceIntegral` gained the field, so a memo hit reports the same tag as the recompute.
+- `scx_mass::edge_length`: the second attempt (held to the rounding) sets the same tag.
+- `Estimate` and `Mass` gained `owed: Option<Owed>`, the first tag of the faces that made them (`volume`, `area`, `face_area`, `mass`).
+- Callers: scx-mesh `crossed_on` and scx-fabrication finger-joint planar areas hold a `cx` and owe the tag through `cx.scratch.owe`; scx-step's writer has no result body, so `Validation` gained `owed` and reports it.
+- No result changes: the values and errors are the same bits.
+- Tests: scx-mass `far::a_measure_made_by_the_retry_owes_scx_retry` (a sphere at 1e9 owes ScxRetry on volume and mass; at the origin it owes nothing). The edge retry, the mesh and finger-joint notes and the STEP field have no constructed case (test-gaps.md).
+- sampled: none. retries: the PF1222 chain, now tagged (face.rs `retried`, edge.rs second attempt), no new retry. slow-downs: none added (one Option per face). solidcore bugs: none.

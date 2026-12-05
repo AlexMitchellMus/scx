@@ -10,6 +10,7 @@
 use scx_brep::{Edge, EdgeShape, Entity};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_nurbs::Approach;
 
 use crate::error::{MassDefect, MassError, MassUnsupported};
@@ -34,6 +35,7 @@ pub fn edge_length(
         return Ok(Estimate {
             value: 0.0,
             error: 0.0,
+            owed: None,
         });
     };
     let bbox = edge
@@ -86,19 +88,28 @@ pub fn edge_length(
     // As a face's ([`crate::face::integrate`]): where the coordinates' rounding is above
     // the accuracy, a first attempt on fewer pieces, then one held to the rounding.
     let held = accuracy.get() / 10.0;
-    let (value, error) = if noise <= held {
-        run(held, &mut meter)?
+    let (value, error, owed) = if noise <= held {
+        let (v, e) = run(held, &mut meter)?;
+        (v, e, None)
     } else {
         meter.allow(Some(FIRST_WORK));
         let first = run(held, &mut meter);
         meter.allow(None);
         match first {
+            // Owed::ScxRetry (PF1222): scx's own retry, which the pin does not have (it holds
+            // each piece to the curve's scale up front): the bounded first attempt gave up
+            // with StepControl and the edge is integrated again held to the rounding. Kept:
+            // as a face's (`crate::face::integrate`), deciding it up front loosens the stated
+            // error where the first attempt meets the accuracy.
             Err(MassError::Defect(MassDefect::StepControl { .. })) => {
                 let (v, e) = run(noise, &mut meter)?;
-                (v, e + noise * size)
+                (v, e + noise * size, Some(Owed::ScxRetry))
             }
-            done => done?,
+            done => {
+                let (v, e) = done?;
+                (v, e, None)
+            }
         }
     };
-    Ok(Estimate { value, error })
+    Ok(Estimate { value, error, owed })
 }

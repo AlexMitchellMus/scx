@@ -19,6 +19,7 @@ use scx_brep::Brep;
 use scx_brep::op::Scratch;
 use scx_mass::{MassError, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::vector3d::Point3;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::{P21Error, Writer};
@@ -38,6 +39,9 @@ pub struct Validation {
     pub volume_error: f64,
     /// The integrator's error estimate of the area.
     pub area_error: f64,
+    /// As [`scx_mass::Mass::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
+    /// retry (PF1222). The writer has no result body to note it on, so it is reported here.
+    pub owed: Option<Owed>,
 }
 
 /// The sums of a part's bodies.
@@ -51,7 +55,7 @@ pub(crate) fn totals(
 ) -> Result<Validation, MassError> {
     let spec = MassSpec::new(accuracy).with_about(Point3::new(0.0, 0.0, 0.0));
     let (mut volume, mut area, mut first) = (0.0, 0.0, [0.0; 3]);
-    let (mut volume_error, mut area_error) = (0.0, 0.0);
+    let (mut volume_error, mut area_error, mut owed) = (0.0, 0.0, None);
     for b in bodies.iter().filter(|b| b.faces().len() > 0) {
         let m = mass(b, &spec, scratch, budget, stop)?;
         volume += m.volume;
@@ -63,6 +67,7 @@ pub(crate) fn totals(
         ];
         volume_error += m.error.volume;
         area_error += m.error.area;
+        owed = owed.or(m.owed);
     }
     let solid = volume > 0.0;
     Ok(Validation {
@@ -72,6 +77,7 @@ pub(crate) fn totals(
         centroid: solid.then(|| first.map(|x| x / volume)),
         volume_error,
         area_error,
+        owed,
     })
 }
 
