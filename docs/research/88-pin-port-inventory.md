@@ -36744,6 +36744,28 @@ A three-edge vertex blend's patch is not unique, so this is a design difference 
 
 None removed.
 
+
+## offset-exec1 port slice 1 as built (12-05): the ball about a cone's apex (WR-531 vertex caps)
+
+Branch `area-offset-exec1-1`. Pin: `p2::OffsetExecutive::do_extended_offset`, its vertex-cap loop (fork WR-531, test `wr_531_shell_drilled_hole_tip`).
+
+**The gap.** A vertex where one face closes on itself to a point (a cone's apex: a drilled hole's tip, a pointed cone's top) has no edges whose offsets meet there. The pin's extended solid offset caps it with the sphere of the offset distance about the point (`build_offset_of_vertex`, `make_cap_face`), tangent to the moved cone along the circle the apex's normals sweep out. scx ran the moved cone on to its own apex, a sharp tip `d / sin a` past the old one. Probe on main: the pin's drilled box (40 x 40 x 20, hole r 3 drilled 10 deep, 118 degree tip) shelled 2 inward built 9325.18974 open at the top (truth with the ball 9324.99035) and 10608.11011 open at x = 0 (truth 10607.91072); the r 3 h 4 cone offset whole by 1 built 174.53293 (truth 174.25367).
+
+**Built.** `scx_offset::apex::capped`, run on the solid offset's result by `shell` (direct and Boolean routes) and `offset_sheet` (both seam branches), `Join::Extend` only:
+- an apex is a vertex of an asked cone face whose every edge is a collapsed edge or a seam of that face alone (the pin: the vertex's one edge; an open face's apex is skipped, as the pin's open-dome rule);
+- the old apex's foot on the moved cone (`Cone::closest`) is a circle on the face's nappe exactly when the cone moved away from its axis; when it moved toward it the foot is the apex, which lies inside the ball, and nothing is capped;
+- the moved face is cut by the plane of that circle (`scx_boolean::split_faces`), and the piece holding the apex is put on the ball about the old apex (radius |d|, facing as the moved cone): its apex goes to the ball's pole, each straight seam to the ball's meridian arc, and its pcurves are written exactly. Exact throughout: the circle is a parallel of the moved cone, the ball's centre the old apex.
+- a circle that does not lie inside the moved face (a cone shorter than the cap) refuses `TopologyChanges` naming the cone; not met by any test.
+`offset_faces` does not cap: it is the pin's local operation, which builds no vertex offsets (the moved cone runs to its own apex, unchanged).
+
+| pin | scx |
+|---|---|
+| `p2::do_extended_offset` (vertex caps, WR-531) | ported: `scx_offset::apex::capped`; the row stays partial for its other pieces (empty lenses, collapsed faces, crossing loops, step gaps) |
+
+**Tests** (`crates/scx-offset/tests/shell_drilled_tip.rs`): `a_drilled_holes_tip_shells_with_a_ball_cap` (the pin's WR-531 test ported: both openings, closed-form volume to 1e-9, one sphere face of radius 2 about the exact tip, checker Solid; the pin checks a sphere of radius 2 about the tip within the vertex tolerance and a clean level-2 check), `a_pointed_cone_grown_whole_caps_its_apex_with_a_ball` (offset_sheet +1: frustum plus cap closed form), `a_pointed_cone_shrunk_or_its_faces_moved_keeps_a_sharp_apex` (offset_sheet -1/2 and offset_faces +1 keep the closed-form sharp cone). Nothing removed.
+
+retries: none (the diff checked for every retry shape: no swallowed refusal, no fallback, no loop over attempts; a cone the offset moved toward its axis is not capped, a route chosen from the geometry).
+slow-downs: the two capped ops measured together (instructions, side-channel count, uncommitted toggle): the drilled box shelled open at the top plus the pointed cone offset whole by 1, 11.44M uncapped (the old sharp tip) -> 19.83M capped, 1.73x: one `split_faces` and one draft per apex (`// perf:` at `apex::capped`). An offset with no apex to cap is unchanged within noise (the shrunk cone's test 42,556,408 -> 42,557,208, +800: the scan of the asked cone faces' uses). The ball also costs the tests' own volume check more (the drilled tip test 43.2M -> 155.1M in all), not the op. case-cost not run: no case-cost corpus (fillets, blend_replay, booleans) calls scx_offset; the offset replay difftest ran in CI and passed. The pin's WR-531 test takes 8.66G instructions in all (release, both openings, with its level-2 check) against scx's 155.1M.
 ## blend-misc10 port slice 2 as built (12-05): the replay drops the pin's extension distance (PF1195, ruling revised)
 
 **Ruling 12-05, revised.** The pin's `set_base_ext_dist` / `set_feature_ext_dist` only size the surfaces `ext_surface_rebuild` extends while it builds the patch (`extension_distance`; negative means twice the loop's box). They are not a limit on the result, and no production caller sets them. `t_defeature_replay` now drops them instead of mapping the base distance to `Feature::within` (scx's reach, a limit on the result that the pin has no counterpart of). The truths follow blend-misc9's triage (branch area-blend-misc9-3, not merged; its lump split is not taken, `Draft::split_lumps` is the one implementation).
@@ -36997,3 +37019,40 @@ retries: none (a refusal's cause read after the station fails; no second method)
 non-quadric support on the first-station refusal path only; case-cost in the slice report. sampled: none (the curvature
 is read from the surface's jet at one point; it names a refusal, it certifies nothing built). solidcore bugs: none.
 
+
+## brepmake7 port slice 1 as built (12-05): PF1047, a loft to a point on a section of more than one piece
+
+**Pin.** `solidcore_ops::sweep::loft_to_point` and `loft_to_point_tangent` build one wall per curve of any closed loop, stitch and orient the walls, and finish with `finish_closed`. That is `Contract::Closed`, which checks only `is_manifold_solid`. The pin never asks whether the walls cross at the apex.
+
+**scx before.** `loft::build::loft_to_point` and `loft::dome::loft_to_point_tangent` refused a plan of more than one wall (`LoftRefusal::ApexUndecided`). `scx_check::faces_cross` can't decide walls that meet tangent at the apex. A probe with the gate lifted built the half disc to (0, 0, 5) and the square to (5, 5, 6) and to (14, 5, -6). Each was valid, with the exact volume (pi 125/3, 400, 400). faces_cross found no crossing, but left every wall pair `SsiRefused Unresolved` within 1e-5 of the apex, after 473 s for the three.
+
+**Built (ruling 12-05, option a).** Both gates are lifted, on a construction proof written in the docs (dome.rs module doc; `loft_to_point`'s doc):
+- For the dome, `Phi(q, t) = F + cos t (q - F) + sin t (apex - F)`. For the pointed loft, `Phi(q, t) = (1 - t) q + t apex`.
+- Below the apex, `Phi` is one-to-one: the height gives `t`, and then `q` is linear in `p`.
+- Each wall is exactly `Phi` of one piece of the section, since its net is linear in the curve's control points.
+- The pieces of a simple loop meet only at their shared ends. So the walls meet only on the rulings up from shared corners and at the apex.
+
+Through stations (several sections) the walls are a general skin, as in `loft()`. As there and in the pin, no crossing check is made; a general skin self-crossing check is post-parity. A loop that crosses itself is not looked for, as in the pin. `LoftRefusal::ApexUndecided` is kept for `loft_hull_to_point` (ruling). No maker returns it today: the hull already builds mixed walls.
+
+**Mapping.** `solidcore_ops::sweep::loft_to_point_tangent -> scx_make::loft::dome::loft_to_point_tangent` (whole; ledger partial -> ported). `solidcore_ops::sweep::loft_to_point -> scx_make::loft::build::loft_to_point` (already ported; now whole for multi-piece sections).
+
+**Tests.**
+- Ported from the pin:
+  - `a_loft_to_a_point_with_a_tangent_tip_is_a_dome`, its half disc and square cases: `loft_dome::a_section_of_more_than_one_piece_is_domed`. It replaces `a_section_of_more_than_one_piece_is_refused_as_undecided_at_the_apex`, removed on purpose: it asserted the refusal.
+  - `a_curved_section_lofts_to_a_point_as_a_cone` (circle in halves, half disc in two quarters and a line), plus a square pyramid, an offset apex and a station: `loft_to_point::a_section_of_more_than_one_piece_lofts_to_a_point`.
+- Changed on purpose:
+  - `loft_to_point::a_loft_to_a_point_is_refused_by_name` drops its ApexUndecided square case, which now builds.
+  - `scx-paths helix::a_loop_that_is_not_convex_goes_to_the_loft`: the L now builds, volume 1200 and 7 faces. It used to assert ApexUndecided.
+- What the tests check: validity and the exact volume, not faces_cross (minutes, ruling). No #[ignore] probe is kept.
+
+**Cost.** Op-only instructions:u, one pinned core, best of 3. scx: the build call alone, minus an empty run of the same test binary. Pin: a release binary calling `solidcore_ops::sweep::loft_to_point_tangent` alone, minus an empty run.
+
+| dome over the square of side 10 to | pin op | scx op |
+|---|---|---|
+| (5, 5, 6) | 145.7 M | 1.61 M |
+| (8, 3, 6) | 145.8 M | 1.61 M |
+| (14, 5, -6) | 158.8 M | 1.61 M |
+
+Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
+
+retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.

@@ -219,9 +219,8 @@ pub struct ApexLoft {
 ///
 /// [`HelixCause::Apex`] for an apex not finite or in the plane (within 1e-9 mm), an empty
 /// loop, or over 10 000 segments; [`HelixCause::Segment`] for a segment other than a line, an
-/// arc or a circle; the constructors' refusals as [`HelixCause::Make`]. A convex loop with a
-/// cone beside a flat wall (a rounded square) is refused there, `ApexUndecided`: the pin
-/// builds it.
+/// arc or a circle; the constructors' refusals as [`HelixCause::Make`]. A loop that is not
+/// convex goes to the loft to a point, which builds any closed loop as the pin does (PF1047).
 pub fn loft_to_point(
     segments: &[Segment],
     plane: &Frame,
