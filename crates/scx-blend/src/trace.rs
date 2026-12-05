@@ -4476,8 +4476,14 @@ impl<'a> Tracer<'a> {
             // [`Tracer::folds`] never fires; b27's edge 28 at r 1.0 past both ends). Every
             // later span is shorter and the leg could only creep to [`MAX_SPANS`]: a span
             // whose feet each move less than the tolerance there ends the leg as that limit
-            // would, at once.
+            // would, at once. A span cut short at a break (a support's formula line, a spine
+            // knot) is the break's length, not the march's step, and says nothing of a limit
+            // point: a full step that lands just short of a line leaves a sliver to it whose
+            // feet move less than the tolerance (b27's edge 28 at r 1.6 on the refitted
+            // centre spine, row `PF1162`: a 5e-6 span to a line at t -11.1, past the end on
+            // x = 0, read as creeping, where the march goes on in full steps past it).
             if !here.inside_edge(knot.t())
+                && !cut_short
                 && leg.exits.iter().any(Option::is_some)
                 && cur
                     .station()
