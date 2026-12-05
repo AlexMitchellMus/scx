@@ -32565,3 +32565,25 @@ Most of the chord-width cost is `scx_surface::blend::net`. In the profile it com
 The existing `cylinder_cliff` round tests are unchanged (0.18G). `wall_width` runs only for a chord width on a wall.
 
 **Sampled.** No new site. **Solidcore bugs.** None. The pin's volumes match to 1e-12.
+
+
+## STEP assembly port slice 2 as built (12-05): hull-certified seam angles, once_start
+
+- **Angles about the axis from Bezier hulls** (new `scx_step::assemble::seam::about`, ported from the pin's `Perpendicular`, `Piece`, `padded`, `angular_sign`, `overlapping_pairs`, `overlap`, `Blocked` and the kernel's `ruling::angle_crossing`). Each edge's exact NURBS form (`Curve::nurbs_form`) is cut into its knot spans by knot insertion. A span that reaches half a turn is halved by de Casteljau, up to the pin's 4 halvings. Each piece's arc is its control points' wedge, widened by the rounding and by the tolerance at the least radius its hull reaches. Its way round is a Bernstein sign certificate of `A x A'`.
+- **Where it is read.** Cylinders, cones and spheres only (the pin's `Kind::Ruled` and `Kind::Sphere`). `Assembler::hull` is the pin's `blocked_angles`: every piece of every other loop, every face point off the poles, and of the seam's own loops each piece not certainly one way plus the angles two non-neighbour pieces both reach.
+  - `band`: a vertex's line is blocked when its angle is not clear, in all three steps.
+  - The last step takes `Blocked::widest_clear`. With nothing clear, the band's seam runs through its loops (`band_through`), as the pin's `seam_through_loops` does.
+  - This replaces the sampled spans of slice 1 and `blocked()`'s sample band on these surfaces. Spline and torus faces keep their own routes (torus and revolution are S4 and S5).
+- **Deviation:** the pin picks a direction square to the axis and offsets angles by a vertex's parameter. Here angles are measured from the surface's own frame and mapped to `u` through its quarter arcs (`Arcs::turn`), so no offset is needed. With nothing blocked, the seam is at `u = 0`, where the form starts.
+- **`once_start`** (`Assembler::once_start`, from `seam_to_pole` on a cone or sphere): the first vertex off the pole at a clear angle. Else the middle of the widest clear range, found on the monotone piece whose arc holds it (`Perpendicular::meet`, bisection on the form), and the edge split there. Where nothing is clear, the first vertex off the pole. This replaces the sampled widest-gap search on those surfaces.
+- **`widest_free`** now folds a span past the turn's end over the next turn's start, as the pin's `widest_clear` merges it. Before, a gap under such a tail could be chosen.
+- **Tests.**
+  - Ported the pin's `a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_once` (tp_step; refused on main, built now).
+  - Ported the unit tests `a_ruling_is_not_certified_one_way_by_its_rounding`, `blocked_arcs_keep_a_seam_off_by_the_tolerance`, `a_piece_half_way_round_the_axis_is_halved_for_its_arcs` and `an_arc_of_points_not_finite_is_none` (`seam::about::tests`).
+  - New: `overlapping_arcs_are_paired_round_the_turn`, and a `widest_free` wrap case.
+  - Not yet ported: `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`, which goes with `meets` in the wound band (next slice).
+- **Mapping:**
+  - ported: blocked_angles -> `Assembler::hull`; once_start -> `Assembler::once_start`; Perpendicular::{about, angle, pieces, span, point_arc}, padded, angular_sign, overlapping_pairs, overlap, Blocked::{clear, widest_clear} -> `seam::about`;
+  - duplicate: nurbs_form -> `scx_curve::Curve::nurbs_form`;
+  - partial: pole_seam (revolution and spline starts are S4).
+- Sampled: none added. The existing `SeamWinding` read is no longer reached on cylinders, cones and spheres. Solidcore bugs: none.
