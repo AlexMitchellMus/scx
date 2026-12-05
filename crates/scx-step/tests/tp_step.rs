@@ -3876,7 +3876,6 @@ fn a_spline_side_whose_ends_meet_within_the_accuracy_is_closed() {
 /// first from `a` to `b` and the second from `b` back to `a`, both the curve's way, in a file
 /// of 1e-3: the sheet built.
 fn square_on_a_closed_spline(a: V, b: V) -> Built {
-    let mut w = W::default();
     let corners = [
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -3884,9 +3883,16 @@ fn square_on_a_closed_spline(a: V, b: V) -> Built {
         [0.0, 10.0, 0.0],
         [0.0, 0.0, 0.0],
     ];
+    square_on_a_closed_polygon(&corners, "(2,1,1,1,2),(0.,1.,2.,3.,4.)", a, b)
+}
+
+/// [`square_on_a_closed_spline`] with the square's closed degree-1 spline through `corners` on
+/// the multiplicities and knots `knots` (as written in the file).
+fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
+    let mut w = W::default();
     let pts: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
     let curve = w.add(format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,(2,1,1,1,2),(0.,1.,2.,3.,4.),.UNSPECIFIED.)",
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,{knots},.UNSPECIFIED.)",
         list(&pts)
     ));
     let (va, vb) = (w.vertex(a), w.vertex(b));
@@ -3932,6 +3938,39 @@ fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths
         "{}",
         sheet_area(&across)
     );
+}
+
+/// The pin's `a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced`: the square's
+/// last 1 µm (down x = 0 to the closing point) is the knot span from 4 to 100, 96 % of the
+/// parameter range. The edge from 0.75 µm before the closing point to 0.5 µm after it is still
+/// those 1.25 µm across the seam, not the rest of the square, and the sheet is the square. And
+/// the pin's `a_point_a_hair_before_a_closed_curves_seam_projects_before_the_seam`, on the even
+/// square: edges from 0.5 mm up the last side round to 0.5 mm along the first, and from 0.2 µm
+/// up to 0.2 µm along, each read across the seam, the sheet the square either way.
+#[test]
+fn a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 1e-3, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let uneven = square_on_a_closed_polygon(
+        &corners,
+        "(2,1,1,1,1,2),(0.,1.,2.,3.,4.,100.)",
+        [0.0, 7.5e-4, 0.0],
+        [5e-4, 0.0, 0.0],
+    );
+    assert_eq!(uneven.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&uneven)[2..], [1, 2, 2]);
+    near(sheet_area(&uneven), 100.0);
+    for y in [0.5, 2e-4] {
+        let b = square_on_a_closed_spline([0.0, y, 0.0], [y, 0.0, 0.0]);
+        assert_eq!(counts(&b)[2..], [1, 2, 2], "{y}");
+        near(sheet_area(&b), 100.0);
+    }
 }
 
 /// The pin's `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back`
@@ -5071,4 +5110,80 @@ fn a_torus_bounded_by_seams_off_its_start_is_the_whole_torus() {
     let s = built(&w.file(&[solid]));
     assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
     near(vol(&s), 2.0 * PI * PI * big * small * small);
+}
+
+/// A strip of the cylinder of radius `radius` between two helices of `pieces` quarter turns,
+/// `gap` apart in height, starting at angle `from`, closed by two line edges: an open shell of
+/// one face, in a file of uncertainty `uncertainty` mm.
+fn wound_strip(
+    radius: f64,
+    from: f64,
+    gap: f64,
+    rise: f64,
+    pieces: usize,
+    uncertainty: f64,
+) -> Exchange {
+    let mut w = W::default();
+    let (low_curve, [low_start, low_end]) =
+        rising_quarters(&mut w, radius, from, 0.0, rise, pieces);
+    let (high_curve, [high_start, high_end]) =
+        rising_quarters(&mut w, radius, from, gap, rise, pieces);
+    let (ls, le, hs, he) = (
+        w.vertex(low_start),
+        w.vertex(low_end),
+        w.vertex(high_start),
+        w.vertex(high_end),
+    );
+    let low = w.add(format!("EDGE_CURVE('',#{ls},#{le},#{low_curve},.T.)"));
+    let high = w.add(format!("EDGE_CURVE('',#{hs},#{he},#{high_curve},.T.)"));
+    let start = w.line_edge((ls, low_start), (hs, high_start), true);
+    let end = w.line_edge((le, low_end), (he, high_end), true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(radius)));
+    let uses = [(low, true), (end, true), (high, false), (start, false)].map(|(e, f)| w.oe(e, f));
+    let bound = w.bound(&uses, true, true);
+    let face = w.face(&[bound], cylinder, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('wound strip',(#{shell}))"
+    ));
+    w.file_in(&[model], uncertainty, false)
+}
+
+/// The pin's `a_cylinder_face_that_winds_150_turns_is_read`: a strip between two helices of
+/// 150 turns (600 rational quarters), 1 mm apart, under a 1e-5 mm uncertainty. The pin refused
+/// it at 64 turns, past the turns its form took, and then for its pieces; scx builds the face
+/// on the cylinder itself, and the body check follows each helix's pcurve however many turns
+/// it makes (PF1132), so it is one face of the strip's area: the gap times the helix unrolled.
+#[test]
+fn a_cylinder_face_that_winds_150_turns_is_read() {
+    let s = built(&wound_strip(8.0, 0.0, 1.0, 5.0 / 4.0, 600, 1e-5));
+    assert_eq!(s.findings.class, scx_check::Class::Sheet);
+    assert_eq!(counts(&s)[2..], [1, 4, 4]);
+    near(sheet_area(&s), 600.0 * PI / 2.0 * 8.0);
+}
+
+/// The pin's `a_cylinder_face_that_winds_is_written_as_its_cylinder` (its read half): a strip
+/// ten quarters long, started at each quarter line, is one face on its cylinder of the file's
+/// radius, not on a spline (the pin keeps the face on a winding form and writes it back as the
+/// cylinder; scx holds the cylinder throughout, so the write is the cylinder's own).
+#[test]
+fn a_cylinder_face_that_winds_is_its_cylinder() {
+    for from in [0.0, PI / 2.0, PI, 1.5 * PI] {
+        let s = built(&wound_strip(3.0, from, 0.5, 0.25, 10, 1e-7));
+        let faces: Vec<_> = s.body.faces().collect();
+        let [face] = faces.as_slice() else {
+            panic!("from {from}: {} faces", faces.len())
+        };
+        match face.surface() {
+            scx_surface::Surface::Cylinder(c) => {
+                assert!(
+                    (c.radius().mm() - 3.0).abs() <= 16.0 * f64::EPSILON * 3.0,
+                    "from {from}"
+                )
+            }
+            other => panic!("from {from}: {other:?}"),
+        }
+        near(sheet_area(&s), 0.5 * 10.0 * PI / 2.0 * 3.0);
+    }
 }
