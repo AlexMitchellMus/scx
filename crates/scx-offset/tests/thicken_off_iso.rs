@@ -1,0 +1,297 @@
+// Written for solidcorex. Apache-2.0.
+//! `thicken` of a bicubic sheet whose rim leaves the iso lines (row `PF718`, the pin's ruled
+//! side wall between an edge use and its offset, `build_side_wall_of_edgeuse_with`): one
+//! trimmed by a diagonal line in uv (the image on the net exact), and one cut by a plane (a
+//! fitted pcurve, the image a certified fit). Each is thickened out and in, and its volume
+//! judged against the Steiner integral over the trimmed region, by Gauss quadrature on the
+//! source surface, read nowhere from the kernel's build.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, UseGeom};
+use scx_check::{Class, Scope};
+use scx_curve::{Curve, Curve2, Line2};
+use scx_make::{BodyKind, Bound, SplineBody, SplineEdge, SplineFace, SplinePcurve};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_offset::{Join, Thicken, thicken};
+use scx_surface::{Plane, Surface};
+
+/// `z = f(x, y)` over `[0, 10]^2`, `x = 10 u` and `y = 10 v` exactly: one bicubic Bézier
+/// patch, its control heights a gentle hill (least radius of curvature about 5).
+fn hill() -> NurbsSurface<3> {
+    let z = [
+        [0.0, 0.6, 0.8, 0.2],
+        [0.5, 2.0, 1.6, 0.6],
+        [0.2, 1.4, 2.2, 0.9],
+        [0.0, 0.3, 0.9, 0.4],
+    ];
+    let mut points = Vec::new();
+    for (i, row) in z.iter().enumerate() {
+        for (j, &h) in row.iter().enumerate() {
+            let at = |k: usize| 10.0 * f64::from(u8::try_from(k).unwrap()) / 3.0;
+            points.push([at(i), at(j), h]);
+        }
+    }
+    let kv = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(kv(), kv(), Net::new(4, 4, points).unwrap(), None).unwrap()
+}
+
+/// The quadrilateral of the hill over `(0, 0)`, `(1, 0)`, `(1, 1/4)`, `(0, 3/4)` in uv: three
+/// sides on iso lines and the fourth the diagonal from `(1, 1/4)` to `(0, 3/4)`, its pcurve
+/// that line (a cubic B-spline along it at the same speed where `spline`) and its curve the
+/// net along it, exactly. Every pcurve is stated.
+fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
+    let corners =
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.75)].map(|(u, v)| Point2::new(u, v));
+    let surface = Surface::Nurbs(Arc::new(s.clone()));
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let mut edges = Vec::new();
+    let mut pcurves = Vec::new();
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let line = Line2::new(a, b - a).unwrap();
+        let curve = scx_nurbs_surface::parameter_line::extract(
+            s,
+            [a.x, a.y],
+            [b.x, b.y],
+            &mut Budget::unlimited(),
+        )
+        .unwrap();
+        edges.push(SplineEdge {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            interval: unit,
+            ends: [i, (i + 1) % 4],
+            accuracy: None,
+        });
+        let pcurve = if spline && i == 2 {
+            let at = |k: f64| [a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k];
+            let cubic = NurbsCurve::new(
+                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![at(0.0), at(1.0 / 3.0), at(2.0 / 3.0), at(1.0)],
+                None,
+            )
+            .unwrap();
+            Curve2::Nurbs(Arc::new(cubic))
+        } else {
+            Curve2::Line(line)
+        };
+        pcurves.push(SplinePcurve {
+            edge: i,
+            sense: Sense::Forward,
+            pcurve,
+            interval: unit,
+        });
+    }
+    let body = SplineBody {
+        points: corners.iter().map(|&uv| surface.point(uv)).collect(),
+        edges,
+        collapsed: Vec::new(),
+        faces: vec![SplineFace {
+            surface,
+            front: Sense::Forward,
+            loops: vec![(0..4).map(|i| (i, Sense::Forward)).collect()],
+            pcurves,
+        }],
+        kind: BodyKind::Sheet,
+    };
+    scx_make::spline_body(&body, &PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+fn thick(sheet: &Brep, how: Thicken) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    thicken(sheet, how, Join::Extend, &mut cx).unwrap().body
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn sound(b: &Brep) {
+    let class = scx_check::check(
+        b,
+        &mut PlainCx::new().cx(&Document::default()),
+        Scope::Import,
+    )
+    .unwrap()
+    .class;
+    assert_eq!(class, Class::Solid);
+}
+
+/// The volume swept by the normals of `s` from height 0 to `t` (negative against the natural
+/// normal) over the region `0 <= u <= 1`, `0 <= v <= top(u)`: the integral of
+/// `t - t^2 H + t^3 K / 3` over it, `H` the mean curvature on the natural normal and `K` the
+/// Gauss curvature, by five Gauss points each way on `cells` columns, each mapped onto its
+/// strip `v = s top(u)`.
+fn steiner(s: &NurbsSurface<3>, t: f64, top: impl Fn(f64) -> f64, cells: u32) -> f64 {
+    let g = [
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (-0.538_469_310_105_683, 0.478_628_670_499_366_5),
+        (0.0, 0.568_888_888_888_888_9),
+        (0.538_469_310_105_683, 0.478_628_670_499_366_5),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let s = Surface::Nurbs(Arc::new(s.clone()));
+    let w = 1.0 / f64::from(cells);
+    let mut total = 0.0;
+    for i in 0..cells {
+        for &(a, wa) in &g {
+            let u = w * (f64::from(i) + f64::midpoint(a, 1.0));
+            let h = top(u);
+            for j in 0..cells {
+                for &(b, wb) in &g {
+                    let v = h * w * (f64::from(j) + f64::midpoint(b, 1.0));
+                    let jet = s.jet::<2>(Point2::new(u, v), [Approach::Above; 2]);
+                    let d = |i, j| jet.get(i, j).unwrap();
+                    let (su, sv) = (d(1, 0), d(0, 1));
+                    let m: Vec3 = su.cross(sv);
+                    let n = m.normalized().unwrap().as_vec();
+                    let (l, k, o) = (d(2, 0).dot(n), d(1, 1).dot(n), d(0, 2).dot(n));
+                    let (e, f, gg) = (su.dot(su), su.dot(sv), sv.dot(sv));
+                    let w2 = e * gg - f * f;
+                    let mean = (e * o - 2.0 * f * k + gg * l) / (2.0 * w2);
+                    let gauss = (l * o - k * k) / w2;
+                    // the layer is on the side of t: t H with H on the natural normal
+                    let layer = t.abs() - t * t.abs() * mean + t * t * t.abs() * gauss / 3.0;
+                    total += wa * wb / 4.0 * w * w * h * m.length() * layer;
+                }
+            }
+        }
+    }
+    total
+}
+
+fn close(what: &str, got: f64, want: f64, tol: f64) {
+    assert!((got - want).abs() <= tol, "{what}: {got} vs {want}");
+}
+
+/// The rim on the diagonal has a line for its pcurve: its image on each layer's net is the
+/// net along that line, exactly, and the wall ruled between the two.
+#[test]
+fn a_hill_trimmed_on_a_diagonal_thickens_out_and_in() {
+    let s = hill();
+    let sheet = quad(&s, false);
+    let diagonal = |u: f64| 0.75 - 0.5 * u;
+    let truth = steiner(&s, 0.5, diagonal, 16);
+    close(
+        "the quadrature",
+        steiner(&s, 0.5, diagonal, 8),
+        truth,
+        1e-9 * truth,
+    );
+    for (name, how, t) in [
+        ("out", Thicken::Out(Length::from_mm(0.5)), 0.5),
+        ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
+    ] {
+        let made = thick(&sheet, how);
+        sound(&made);
+        assert_eq!(made.faces().len(), 6, "{name}");
+        let want = steiner(&s, t, diagonal, 16);
+        // the net is within its aim (half the zone) of the offset over the area (about 60)
+        close(name, vol(&made), want, 1e-6 * 60.0);
+    }
+}
+
+/// The diagonal rim's pcurve stated as a cubic B-spline (the same line at the same speed):
+/// the image on each net is then the certified cubic fit, its gap recorded on the use.
+#[test]
+fn a_hill_trimmed_on_a_spline_pcurve_thickens_out_and_in() {
+    let s = hill();
+    let sheet = quad(&s, true);
+    let f = sheet.faces().next().unwrap();
+    let splines = f
+        .loops()
+        .flat_map(|lp| lp.uses().collect::<Vec<_>>())
+        .filter(|u| {
+            matches!(
+                u.geom(),
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(splines, 1);
+    let diagonal = |u: f64| 0.75 - 0.5 * u;
+    for (name, how, t) in [
+        ("out", Thicken::Out(Length::from_mm(0.5)), 0.5),
+        ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
+    ] {
+        let made = thick(&sheet, how);
+        sound(&made);
+        assert_eq!(made.faces().len(), 6, "{name}");
+        let fitted = made
+            .faces()
+            .flat_map(|f| {
+                f.loops()
+                    .flat_map(|lp| lp.uses().collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|u| u.bound().is_some())
+            .count();
+        assert_eq!(fitted, 1, "{name}: the fitted image's use records its gap");
+        let want = steiner(&s, t, diagonal, 16);
+        close(name, vol(&made), want, 1e-6 * 60.0);
+    }
+}
+
+/// The whole hill trimmed by the plane `x + 2 y = 12`, kept on the origin's side: the cut's
+/// pcurve on the hill is the boolean's (a B-spline), so each net's image is a certified fit.
+/// The kept region is `v <= 0.6 - u / 2` in uv.
+#[test]
+fn a_hill_cut_by_a_plane_thickens_out_and_in() {
+    let s = hill();
+    let doc = Document::default();
+    let whole = scx_make::nurbs_sheet(s.clone(), None, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let n = Vec3::new(1.0, 2.0, 0.0);
+    let frame = Frame::new(Point3::new(12.0, 0.0, 0.0), n, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let tool = scx_make::face(
+        &Surface::Plane(Plane::new(frame)),
+        &Bound::Box(Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let keep = [Surface::Nurbs(Arc::new(s.clone())).point(Point2::new(0.1, 0.1))];
+    let sheet = scx_boolean::trim(&whole, &tool, &keep, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    assert_eq!(sheet.faces().len(), 1);
+    let cut = |u: f64| 0.6 - 0.5 * u;
+    for (name, how, t) in [
+        ("out", Thicken::Out(Length::from_mm(0.5)), 0.5),
+        ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
+    ] {
+        let made = thick(&sheet, how);
+        sound(&made);
+        assert_eq!(made.faces().len(), 6, "{name}");
+        let want = steiner(&s, t, cut, 16);
+        close(name, vol(&made), want, 1e-6 * 60.0);
+    }
+}
