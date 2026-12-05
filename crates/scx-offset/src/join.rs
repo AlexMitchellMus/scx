@@ -200,10 +200,21 @@ fn joined(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(body, asks, cx)? {
+        Some(done) => Ok(done),
+        None => extend_resolved(body, asks, &[], cx),
+    };
     match join {
-        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
-            Some(done) => Ok(done),
-            None => extend_resolved(body, asks, &[], cx),
+        // A feature standing on a moved plane over a round on it comes off, the plane moves
+        // with its round following, and the feature goes back on, its underside moved with
+        // the plane (the pin's #22810, `crate::standing`).
+        Join::Extend => match crate::standing::over_moved_round(body, asks, cx)? {
+            Some((round, on, d)) => {
+                let refuse = || crate::standing::refused(round);
+                crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
+                    .ok_or_else(refuse)
+            }
+            None => extend(body, cx),
         },
         Join::Round => crate::round::round(body, asks, cx),
     }

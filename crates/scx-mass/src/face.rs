@@ -9,6 +9,12 @@
 //!   15-point rule (a span at most [`SHORT`] of the face's `v` range by the 3-point one, its
 //!   error the same two rules' difference and rounding), split at the surface's `v` breaks inside `(base, v)`. Both are held to a
 //!   tenth of the accuracy asked.
+//! - On a plane both levels are polynomial: the inner integrand of degree 3 at most in `v`,
+//!   and along a straight piece (a segment, a line, a NURBS of degree 1 with no weights) the
+//!   outer one of degree 4 at most in `t`. Each takes one piece of the 3-point Gauss rule,
+//!   exact to degree 5 ([`G3`], the pin's `polynomial_iso_lines` and `gauss3_integrate`,
+//!   #23863). scx's planes are unbounded and its faces have no thickness, so the pin's
+//!   domain and thickness conditions do not arise.
 //! - Where `du/dt` is exactly zero (a seam, a meridian) the integrand is zero and the inner
 //!   integral is not taken.
 //! - The outer loop runs counter-clockwise in uv seen from the front and the inner loops
@@ -44,7 +50,7 @@ use crate::breaks::{Dir, Extent, SHORT, base_v, crossings, curve_breaks, surface
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
-use crate::kronrod::{self, Fail, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
+use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
 use crate::rounding::{gamma, larger};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
@@ -100,6 +106,23 @@ impl Piece<'_> {
                 (j.point, d * sign)
             }
             Path::Segment { a, d } => (a + d * t, d),
+        }
+    }
+
+    /// Whether the path is affine in its parameter between its breaks: a straight path, a
+    /// line, or a NURBS curve of degree 1 with no weights (the pin's `straight`).
+    fn straight(&self) -> bool {
+        match self.path {
+            Path::Segment { .. }
+            | Path::Curve {
+                curve: Curve2::Line(_),
+                ..
+            } => true,
+            Path::Curve {
+                curve: Curve2::Nurbs(c),
+                ..
+            } => c.degree() == 1 && c.weights().is_none(),
+            Path::Curve { .. } => false,
         }
     }
 
@@ -1070,7 +1093,12 @@ impl Inner<'_> {
                 within_rounding: self.counted,
             };
             // A trim that runs along the base or a break leaves a span of a few roundings.
-            let rules: &[&Rule] = if b - a <= self.short {
+            // A plane's integrand along `v` is a polynomial of degree 3 at most (its point
+            // affine in `(u, v)`, its normal constant, the monomials of degree 3 at most):
+            // one piece of the 3-point Gauss rule, exact to degree 5 (pin #23863).
+            let rules: &[&Rule] = if self.plane.is_some() {
+                &[&G3]
+            } else if b - a <= self.short {
                 &[&K3]
             } else if self.low {
                 &[&K5, &K15]
@@ -1378,8 +1406,16 @@ fn attempt(
             let (from, to) = (p.point(a), p.point(b));
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
+            // On a plane `G` is a polynomial of degree 4 at most in `(u, v)`, and along a
+            // straight piece `(u, v)` is affine in `t`: the integrand `-G du/dt` is one of
+            // degree 4 at most in `t`, one 3-point Gauss piece, exact (pin #23863).
+            let rules = if inner.plane.is_some() && p.straight() {
+                &[&G3][..]
+            } else {
+                outer(small)
+            };
             kronrod::integrate(
-                outer(small),
+                rules,
                 (a, b),
                 tol,
                 value.get_mut(..n).unwrap_or_default(),

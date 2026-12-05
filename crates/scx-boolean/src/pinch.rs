@@ -52,7 +52,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::classify::inner_uv;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
@@ -966,7 +965,7 @@ impl Tests {
             .and_then(|s| s.faces().next())
             .ok_or_else(defect)?;
         let view = draft.face(face.id()).ok_or_else(defect)?;
-        let q: Point3 = view.surface().point(inner_uv(view).ok_or_else(defect)?);
+        let q: Point3 = view.surface().point(view.inner_uv().ok_or_else(defect)?);
         let mut held = Vec::new();
         for c in cands {
             stop.check()?;
