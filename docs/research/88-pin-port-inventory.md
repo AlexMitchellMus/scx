@@ -36108,3 +36108,26 @@ Branch `area-step-asm4-1` (step-asm4).
 None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
 
 Sampled: none. Solidcore bugs: none.
+
+
+## blend-misc9 port slice 2 as built (12-05): feature executive rows, golden-fixture replay
+
+**Ruling (12-05, coordinator, option a).** The seven scx-local partial rows of `blend/feature_executive.rs` (`add_feature_with_loops`, `add_feature_with_edges`, `add_feature`, `take_off`, `collect_feature_loop_edges`, `validate_patch`, `ext_surface_rebuild`) are ported as replaced by `scx_local::Feature` (one `Rebuild` for the whole feature), `Feature::bounded_by` and `scx_local::separate`. Every production pin caller passes one rebuild type for all loops, and one of two pairs: (ExtendSurface, FromOtherBrep) in ops `trim.rs` (twice) and `offset_faces.rs`, or (PlanarCap, PlanarCap) in `thin_features.rs` and `offset_faces.rs`. For both pairs the pin's feature B-rep is the Boolean difference that `separate` gives. Per-loop rebuild types, mixed base/feature pairs, a base `None` or `FromOtherBrep` and a feature `ExtendSurface` or `None` are owed: PF1184 (logic parity, no production caller).
+
+**Replay.** `t_defeature_replay` now also runs the pin's `blend.feature_executive` golden scripts (149: `upstream`, `generated`, `mitred_rounds`), ids `feature_executive/<fixture>::<name>`. `scx-pin-record`'s one-off `feature_executive_record` example read the eighteen `.smb` solids once as the pin's record, with `faces` and `edges` in the pin's `p1` order (`defeature-inputs/fe-*.json.gz`). It also ran every script through the pin's `FeatureExecutive` and wrote the scripts with the pin's outcomes to `defeature-inputs/feature_executive_pin.json`: per add whether a feature was made, per op its error, the features kept, and the base and feature B-rep volumes (`brep_volume_default`, 1e-9). scx runs `scx_local::defeature` on the same faces, or on `bounded_by` of the same seed face and loop edges. It compares the base volume with the pin's (`match-pin`, 1e-8 relative), a refusal where the pin's `do_defeature` fails, and the kept count. Rebuild pairs (2,3) map to `Rebuild::Extend` and (1,1)/(1,3) to `Rebuild::PlanarCap`. `set_base_ext_dist` d > 0 becomes the feature's reach. A restore after the call is a no-op, since scx never took the kept features off. Feature-body volumes are recorded but not yet compared.
+
+**Census (149).** match-pin 27, refused-by-name 33, differs 15, unsupported 74.
+- The 74 unsupported cases: rebuild pairs owed by PF1184 (17); the pin makes no feature of an add (18); attributes (4); two defeature calls or none (6); a feature of no loops (1); the Platte input does not build in scx (3); and scx's own Unsupported delete causes (NeighbourCount, MixedLoops, Surface, Junction, Replace:Section, 25).
+- The 15 differs, as found (not fixed in this slice):
+  - `all_faces_*` and `empty_edges_defillet`: scx refuses EveryFace; the pin returns Ok.
+  - `ext_dist_{1e-09,0.001,0.5}_box_with_large_fillet`: scx refuses InsufficientReach where the pin builds. The pin's extension distance is how far it extends the surfaces, scx's reach how far a neighbour grows.
+  - `ext_dist_0.0_box_with_large_fillet`: volume 2e-1 off.
+  - `single_face_box_with_large_fillet_{1,3}`: scx builds where the pin refuses.
+  - `fillet_each_torii_fillet`: Defect Pcurves:Winds.
+  - `fillet_group_torii_fillet_b_rb23`: Defect Surface:Undecided.
+  - `rb_{11,13}_defillet_8`: Defect Finish ShellNotConnected.
+  - `extended_surface_{7,8}_LShape_{I,II}`: refused NoMeet where the pin builds.
+
+**Tests.** Added: the 149 `feature_executive/` replay rows. The pin's golden runner (`goldens/src/units/blend_feature_executive.rs`) compares SMLib graph hashes, which are not portable; its scripts are what is replayed. Removed: none.
+
+sampled: none. solidcore bugs: none recorded (the differs are not yet triaged against truth).
