@@ -33847,3 +33847,22 @@ The exact route costs more downstream than the fit: its images are degree 6 in p
 **Cost.** No corpus case is refused `blend_corner_solve` (the count files have none), and the ellipse path is unchanged, so no case-cost run is needed (the same reasoning as slice 7). Op-only cost (instructions:u, one pinned core, best of 3, the run less the run skipping the op): scx 70.7M, the pin 352.7M (0.20x).
 
 Sampled: none. Solidcore bugs: none.
+
+### fillet-corner port slice 9 as built (12-05): the join across edges and the cut-bar chamfers (#2905)
+
+**Scope.** The pin's `fillet_corner/topology/join.rs` mapping (`join_sides`, `make_join_topology`, `rolled_sides`), with the test the coordinator asked for on the `RefusedAcrossEdges` departure, and the pin's #2905 cut-bar chamfer cases.
+
+**Mapping (ruled 12-05).** `join_sides` is replaced: scx links run-on edges into one chain and traces through the joint (`Chain::new`, `trace::centre::crossing_ball` for the one-edge-between end). `make_join_topology` is replaced: the plain shared section is the chain traced through the joint, the cliff join is `cliff::tangent`, unequal offsets are `insert::unequal_join_fit` (PF1137), the sphere-pole seam is `short_seam::short_seams`. `rolled_sides` stays partial: the rolled side beside a cliff or an End is not reached by any pin case known.
+
+**The departure, checked.** The pin refuses a Join with more than one edge between its blends on a side (`RefusedAcrossEdges`: no room, no fit, "no size builds it"). scx makes a Join of run-on edges whatever stands between. `tests/join_across_edges.rs`:
+- A stadium plate (straights 20, half discs R 10, 10 thick), its front wall split by a line from the tangent vertex (20, 0, 10) down to (17, 0, 0), so the wall's two plane pieces and the half cylinder meet at that vertex: two edges between the front top edge and the arc. The whole top rim rounded r 2: the pin refuses it NoRoom (run on the pin at this tree). scx builds a valid solid of Pappus's volume, 7055.730519911, to 1e-9: the plate less `A = (1 - pi/4) r^2` along the two straights and swept round the half discs at the centroid's radius `R - x`, `x = r^3 (5/6 - pi/4) / A`.
+- A 20 x 10 x 10 box whose front face is split by two lines from the middle of the top front edge: both halves r 0.5 and r 2 build the closed form `2000 - (1 - pi/4) r^2 20` (1998.926990817, 1982.831853072) in scx and in the pin (its refusal is not reached on pieces of one plane).
+So the departure builds the truth where the pin refuses; nothing wrong is built.
+
+**#2905 cut-bar chamfers.** `tests/cut_bar_chamfer.rs` ports the pin's three cases on the 40 x 6 bar rounded 1, end cut square or slanted (slope 4.532486/60): one distance (0.2, 0.2 slanted, 0.0123 slanted, and slope 1e-11) builds a solid of 18 faces below the bar's 20 (236 + pi), as the pin. The top run 0.4 with the rest 0.2 is refused typed in both: the pin `JoinOffsetsDiffer` with no fit (its geometry check, `p2::check_cliff_section`), scx `ViaSetback { event: Join(Unequal), why: UnequalSizes }` at plan time, asked as one blend per size or per edge. No size of one run builds unequal chamfers into one join, so no fit is owed. The chamfered bar's volume at relative 1e-12 is refused by scx-mass (`StepControl` on the rounded side face); at 1e-9 it is found. That is scx-mass's, noted here, not changed.
+
+**Tests.** Added: `join_across_edges::a_join_with_two_edges_between_on_one_side_takes_the_whole_edges_round`, `join_across_edges::a_rim_round_across_two_edges_at_a_tangent_vertex_is_pappus`, `cut_bar_chamfer::a_chamfer_on_a_cut_rounded_bar_keeps_its_setbacks`, `cut_bar_chamfer::a_near_square_cut_bar_chamfer_stays_constant_offset`, `cut_bar_chamfer::a_cut_bar_chamfer_with_mismatched_setbacks_is_refused_at_the_join`. None removed.
+
+**Cost.** Tests and ledger only; no code path changed, so no op or case cost.
+
+Sampled: none. Solidcore bugs: none (the pin's refusal across edges is a scope limit with a typed refusal, not a wrong result).
