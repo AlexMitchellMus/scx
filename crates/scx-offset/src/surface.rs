@@ -8,7 +8,7 @@
 //! | cone | the closed form, the face's radii checked against the new apex; re-placed at the face's wide end where the kind cannot hold `v = 0` | [`Route::Closed`] |
 //! | a circular round of constant size, or a chord across a wedge, on analytic supports, rigidly placed | the round of the offset supports, its net built again (80 `OF1`) | [`Route::Identity`] |
 //! | NURBS, every other procedural surface and every other blend; a torus whose offset is a spindle | [`Definition::Offset`](scx_surface::Definition::Offset) over the face's box (77 `PK2`) | [`Route::Defined`] |
-//! | a procedural revolution (by kind, [`Surface::offset`]'s own route); a NURBS net read as a revolution over a box reaching its pole, decided before any fit | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
+//! | a procedural revolution (by kind, [`Surface::offset`]'s own route); a NURBS net read as a revolution (over any box), decided before any fit | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
 //!
 //! The extension flags of the pin's offset surface (`offset_extension_as_itself`,
 //! `offset_extension_from_base`) have one fixed path each, and here they hold by construction:
@@ -29,7 +29,6 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::Boundary;
 use scx_surface::blend::{NetError, OffsetBlendError, StationCache};
 use scx_surface::{
     BlendSurface, Collapse, Cone, Definition, Offset, OffsetError, Procedural, ProceduralError,
@@ -60,9 +59,9 @@ pub enum Route {
     /// The procedural [`Definition::Offset`](scx_surface::Definition::Offset) over the face's
     /// box (77 `PK2`): the exact definition, its net within the aim, folds checked.
     Defined,
-    /// A revolution (procedural, or a NURBS net read as one) whose base has no normal at a
-    /// pole: the revolution of its offset meridian (research 74 §104, `CO22`), on the same
-    /// uv, the meridian's fold checked.
+    /// A revolution (procedural, or a NURBS net read as one): the revolution of its offset
+    /// meridian (research 74 §104, `CO22`), whose normal at a pole is the meridian's, on the
+    /// same uv, the meridian's fold checked.
     Revolved,
 }
 
@@ -444,38 +443,18 @@ fn defined(
     let over = over
         .and_then(|b| clamped(b, &surface.domain()))
         .ok_or(OffsetSurfaceError::NoBox)?;
-    // The route is decided before any fit, never retried. At a pole the surface has no normal
-    // of its own, and where rounding leaves it one it is noise: a net over its pole that is
-    // read as a revolution takes the revolution of its offset meridian. Every other net takes
-    // the definition, and where that finds no normal (a pole of a net that is no revolution)
-    // it is refused by name.
-    if reaches_a_pole(surface, over)
-        && let Some(made) = revolved(surface, d, aim, budget, stop)?
-    {
+    // The route is decided before any fit, never retried: a net read as a revolution takes
+    // the revolution of its offset meridian, whose normal at a pole is the meridian's (where
+    // the net has none of its own, or only rounding's), over the whole domain on the same uv.
+    // Every other net takes the definition, and where that finds no normal (a pole of a net
+    // that is no revolution) it is refused by name.
+    if let Some(made) = revolved(surface, d, aim, budget, stop)? {
         return Ok(made);
     }
     let (made, map) = surface
         .offset(d, over, aim, budget, stop)
         .map_err(|e| from_surface(e, d.mm()))?;
     Ok(SurfaceOffset::new(made, map, Route::Defined))
-}
-
-/// Whether `over` reaches a side of a net that is one point.
-fn reaches_a_pole(surface: &Surface, over: Extent2d) -> bool {
-    let d = surface.domain();
-    let ends = |p: ParamDomain| match p {
-        ParamDomain::Bounded(e) => (e.min(), e.max()),
-        _ => (f64::NEG_INFINITY, f64::INFINITY),
-    };
-    let ((u0, u1), (v0, v1)) = (ends(d.u), ends(d.v));
-    [
-        (Boundary::UMin, over.x_min() <= u0),
-        (Boundary::UMax, over.x_max() >= u1),
-        (Boundary::VMin, over.y_min() <= v0),
-        (Boundary::VMax, over.y_max() >= v1),
-    ]
-    .into_iter()
-    .any(|(side, reached)| reached && surface.collapsed_side(side))
 }
 
 /// A revolution's offset as its offset meridian's revolution, whose normal at a pole is the

@@ -387,33 +387,37 @@ fn a_torus_closes_on_its_seams_with_the_new_tube() {
     assert!(rel(volume_of(&out.done.body), 2.0 * PI * PI * 10.0 * 16.0) < 1e-9);
 }
 
-/// A NURBS face's offset is the procedural route (row PF1107, the pin's
-/// `offset_surface_rail`): each edge is the certified cubic fit of its image, its pcurve the
-/// source's. A piece of a radius-5 cylinder as a NURBS face, moved out by 1 and in by 1, is
-/// the same piece of radius 6 or 4: every edge point at that distance from the axis (within
-/// the aim), the area the source's scaled by `r / 5`, and the sheet checks clean.
-#[test]
-fn a_defined_offset_fits_its_edges() {
+/// A quarter of the radius-5 cylinder as a NURBS net: its `u` round the axis (a net read as
+/// a revolution, `offset_revolved`) or, `across`, its `u` and `v` exchanged (no revolution,
+/// and its normal points in).
+fn nurbs_quarter(across: bool) -> Surface {
     let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
     let n = c
         .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 0.5 * PI, 10.0).unwrap())
         .unwrap();
-    let s = Surface::Nurbs(Arc::new(n));
-    let dom = match &s {
+    Surface::Nurbs(Arc::new(if across { n.swapped() } else { n }))
+}
+
+/// The face on all of `s` moved by each `(d, r)`: the offset is `route`, it is the same piece
+/// of radius `r`, every edge point at that distance from the axis (within the aim), its four
+/// edges fitted NURBS curves, the area the source's scaled by `r / 5`, and the sheet checks
+/// clean.
+fn fits_its_edges(s: &Surface, route: Route, moves: [(f64, f64); 2]) {
+    let dom = match s {
         Surface::Nurbs(n) => n.domain(),
         _ => unreachable!(),
     };
     let made = scx_make::face(
-        &s,
+        s,
         &scx_make::Bound::Box(dom),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
     let source = area_of(&made.body);
-    for (d, r) in [(1.0, 6.0), (-1.0, 4.0)] {
+    for (d, r) in moves {
         let out = run(&made.body, &[(made.faces, d)]).unwrap();
         assert!(!out.closed);
-        assert_eq!(out.faces[0].offset.offset.route, Route::Defined);
+        assert_eq!(out.faces[0].offset.offset.route, route);
         let body = &out.done.body;
         let mut fitted = 0;
         for e in body.edges() {
@@ -443,20 +447,49 @@ fn a_defined_offset_fits_its_edges() {
     }
 }
 
+/// A NURBS face's offset is the procedural route (row PF1107, the pin's
+/// `offset_surface_rail`): each edge is the certified cubic fit of its image, its pcurve the
+/// source's. A piece of a radius-5 cylinder as a NURBS net that is no revolution (its `u`
+/// along the axis), moved in by 1 and out by 1 (its normal points in), is the same piece of
+/// radius 4 or 6.
+#[test]
+fn a_defined_offset_fits_its_edges() {
+    fits_its_edges(
+        &nurbs_quarter(true),
+        Route::Defined,
+        [(1.0, 4.0), (-1.0, 6.0)],
+    );
+}
+
+/// A NURBS net read as a revolution takes the revolution of its offset meridian, on the
+/// source's `uv`; each edge is its pcurve's image on that net (the pin's `EdgeuseOffset`
+/// approximating the uv curve on the offset surface): the net restricted to an iso line, or
+/// the certified fit. The same piece, moved out by 1 and in by 1, is radius 6 or 4.
+#[test]
+fn a_revolved_offset_fits_its_edges() {
+    fits_its_edges(
+        &nurbs_quarter(false),
+        Route::Revolved,
+        [(1.0, 6.0), (-1.0, 4.0)],
+    );
+}
+
 // ------------------------------------------------------- certified_offset_net
 
-/// A radius-5 NURBS cylinder over its whole domain, offset by 1: every point of the offset is
-/// 6 from the axis, so the net's gap is the distance from 6.
+/// A radius-5 NURBS cylinder over its whole domain, its `u` along the axis (no revolution, so
+/// its offset is the definition; its normal points in), offset by -1: every point of the
+/// offset is 6 from the axis, so the net's gap is the distance from 6.
 fn offset_of_nurbs_cylinder() -> (Surface, Extent2d) {
     let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
     let n = c
         .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 2.5 * PI, 10.0).unwrap())
-        .unwrap();
+        .unwrap()
+        .swapped();
     let dom = n.domain();
     let s = Surface::Nurbs(Arc::new(n));
     let off = offset_surface(
         &s,
-        mm(1.0),
+        mm(-1.0),
         Some(dom),
         AIM,
         &mut Budget::new(50_000_000),

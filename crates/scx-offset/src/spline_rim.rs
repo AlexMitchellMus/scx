@@ -35,7 +35,7 @@ use crate::net::certified_offset_net;
 
 mod image;
 
-pub(crate) use image::Fitted;
+pub(crate) use image::{Fitted, image};
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
 /// procedural one that is not a blend (its offset is a blend).
@@ -182,7 +182,7 @@ impl Place {
             Self::Iso(iso) => iso
                 .image(net, interval)
                 .map(|curve| Fitted { curve, bound: None }),
-            Self::Pcurve(p) => image::image(net, p, interval, aim, budget, stop).ok(),
+            Self::Pcurve(p) => image(net, p, interval, aim, budget, stop).ok(),
         }
     }
 

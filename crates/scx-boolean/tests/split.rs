@@ -744,3 +744,160 @@ fn a_box_by_a_ring_torus() {
     sound(&body, &s);
     close(side_volume(&s.done.body, &s.back), full / 2.0);
 }
+
+// ---------------------------------------------------------------------------------------
+// NURBS and procedural tools: the sheet of the tool's whole domain, its one face naming the
+// sides (the pin's `split_body` on a tool's `sheet_on`, `O/split.rs:423`).
+
+/// The flat degree-1 NURBS patch at height `z` over `x0..x1` by `-5..15` in y, its normal
+/// `+z` (`S_u` along x, `S_v` along y).
+fn flat_patch(z: f64, x0: f64, x1: f64) -> Surface {
+    let k = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = scx_nurbs_surface::Net::new(
+        2,
+        2,
+        vec![[x0, -5.0, z], [x0, 15.0, z], [x1, -5.0, z], [x1, 15.0, z]],
+    )
+    .unwrap();
+    Surface::Nurbs(std::sync::Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(k.clone(), k, net, None).unwrap(),
+    ))
+}
+
+/// The cylinder of radius 3 about the vertical through (5, 5) as its exact NURBS image over
+/// a whole turn and z in `-20..20`: a tube closed in u, so its sheet is seamed.
+fn nurbs_tube() -> Surface {
+    let Surface::Cylinder(c) =
+        cylinder_along([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], 3.0, Sense::Forward)
+    else {
+        unreachable!()
+    };
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -20.0, 6.0 * PI, 20.0).unwrap();
+    Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()))
+}
+
+/// The circle of radius 3 about (5, 5) in z = -20, extruded 40 up: a procedural tube.
+fn extruded_tube() -> Surface {
+    let circle = scx_curve::Circle::new(
+        frame([5.0, 5.0, -20.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let e = scx_surface::Extrusion::new(
+        &Curve::Circle(circle),
+        Extent1d::new(0.0, 2.0 * PI).unwrap(),
+        Vec3::new(0.0, 0.0, 1.0),
+        Extent1d::new(0.0, 40.0).unwrap(),
+    )
+    .unwrap();
+    Surface::Procedural(std::sync::Arc::new(
+        scx_surface::Procedural::new(e).unwrap(),
+    ))
+}
+
+#[test]
+fn a_box_by_a_flat_nurbs_patch() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let s = cut(&body, &Tool::Surface(&flat_patch(4.0, -5.0, 15.0))).unwrap();
+    sound(&body, &s);
+    // In front is above, the side of the patch's normal.
+    close(side_volume(&s.done.body, &s.front), 600.0);
+    close(side_volume(&s.done.body, &s.back), 400.0);
+    on_side(
+        &s.done.body,
+        &s.front,
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 1.0],
+        1.0,
+    );
+    on_side(
+        &s.done.body,
+        &s.back,
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 1.0],
+        -1.0,
+    );
+}
+
+#[test]
+fn a_nurbs_patch_ending_inside_does_not_divide() {
+    // The patch covers its own domain only, as the pin's sheet on the tool does: ending at
+    // x = 5 inside the box, it divides nothing.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    assert_eq!(
+        cut(&body, &Tool::Surface(&flat_patch(4.0, -5.0, 5.0))).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide))
+    );
+}
+
+/// The line y = 4, z = -20 from x = -5 to 15, extruded 40 up: a procedural wall.
+fn extruded_wall() -> Surface {
+    let line = Line::new(Point3::new(-5.0, 4.0, -20.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let e = scx_surface::Extrusion::new(
+        &Curve::Line(line),
+        Extent1d::new(0.0, 20.0).unwrap(),
+        Vec3::new(0.0, 0.0, 1.0),
+        Extent1d::new(0.0, 40.0).unwrap(),
+    )
+    .unwrap();
+    Surface::Procedural(std::sync::Arc::new(
+        scx_surface::Procedural::new(e).unwrap(),
+    ))
+}
+
+#[test]
+fn a_box_by_a_procedural_wall() {
+    // The wall's normal is x cross z = -y: the front is y < 4, 400 of the box.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let s = cut(&body, &Tool::Surface(&extruded_wall())).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.front), 400.0);
+    close(side_volume(&s.done.body, &s.back), 600.0);
+}
+
+#[test]
+fn a_box_by_half_a_nurbs_cylinder_is_split_as_by_the_cylinder() {
+    // The cylinder of radius 8 about the vertical through (5, -5): its NURBS image over half a
+    // turn (u is arc length, 8 pi) runs in through x = 0 and out through x = 10 at
+    // y = -5 + sqrt(39), as the whole cylinder does, so it cuts the box as the quadric does.
+    let full = cylinder_along([5.0, -5.0, 0.0], [0.0, 0.0, 1.0], 8.0, Sense::Forward);
+    let Surface::Cylinder(c) = full.clone() else {
+        unreachable!()
+    };
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let q = cut(&body, &Tool::Surface(&full)).unwrap();
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -20.0, 8.0 * PI, 20.0).unwrap();
+    let half = Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
+    let s = cut(&body, &Tool::Surface(&half)).unwrap();
+    sound(&body, &s);
+    close(
+        side_volume(&s.done.body, &s.back),
+        side_volume(&q.done.body, &q.back),
+    );
+    close(
+        side_volume(&s.done.body, &s.front),
+        side_volume(&q.done.body, &q.front),
+    );
+}
+
+#[test]
+fn a_closed_tube_tool_is_not_answered() {
+    // A tube closed round its seam, as a NURBS image or a procedural extrusion: the sheet of
+    // its whole domain meets itself at the seam, which this route does not write.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    for (tool, kind) in [
+        (nurbs_tube(), SurfaceKind::Nurbs),
+        (extruded_tube(), SurfaceKind::Procedural),
+    ] {
+        assert_eq!(
+            cut(&body, &Tool::Surface(&tool)).unwrap_err(),
+            BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(kind)))
+        );
+    }
+}

@@ -3,6 +3,8 @@
 //! `scx_local::delete_faces`: `crates/kernel/src/delete_face.rs` (16 tests), `issue_3218_defeature_limits.rs`
 //! (21), `fillet_removal_check.rs` (13), `issue_3093_extrusion_defeature.rs` (5) and
 //! `defeature_glue_failure_goes_on.rs` (1).
+//! It also replays the pin's `blend.feature_executive` golden scripts (149, recorded once with the
+//! pin's outcomes; [`executive_fixture_cases`]) through `scx_local::defeature`.
 //!
 //! **What a case is.** One pin test, or one labelled step of it (`<file>::<test>[#step]`). The body
 //! is built in scx from the test's stated inputs (`scx_make`, `scx_boolean`, `scx_blend` for the
@@ -35,7 +37,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_local::{DeleteRefusal, Feature, LocalError, LocalRefusal, Rebuild};
 use scx_make::{Span, Turn, Wall};
 use scx_num::budget::{Budget, Stop};
@@ -525,7 +527,7 @@ fn picked(fs: Vec<FaceId>, n: usize, what: &str) -> R<Vec<FaceId>> {
 }
 
 /// The edges whose start, middle and end points satisfy `f`.
-fn edges_where(b: &Brep, f: impl Fn([Point3; 3]) -> bool) -> Vec<scx_brep::EdgeId> {
+fn edges_where(b: &Brep, f: impl Fn([Point3; 3]) -> bool) -> Vec<EdgeId> {
     b.edges()
         .filter_map(|e| {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -538,7 +540,7 @@ fn edges_where(b: &Brep, f: impl Fn([Point3; 3]) -> bool) -> Vec<scx_brep::EdgeI
         .collect()
 }
 
-fn blended(b: &Brep, edges: &[scx_brep::EdgeId], size: Size, section: Section) -> R<Brep> {
+fn blended(b: &Brep, edges: &[EdgeId], size: Size, section: Section) -> R<Brep> {
     let doc = Document::default();
     let settings = Settings::new().with_budget(1_000_000_000);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -553,14 +555,14 @@ fn blended(b: &Brep, edges: &[scx_brep::EdgeId], size: Size, section: Section) -
         .map_err(|e: InsertError| unsup("blend", e.name()))
 }
 
-fn round(b: &Brep, edges: &[scx_brep::EdgeId], r: f64) -> R<Brep> {
+fn round(b: &Brep, edges: &[EdgeId], r: f64) -> R<Brep> {
     if edges.is_empty() {
         return Err(Out::Unsupported("input_no_edges".to_owned()));
     }
     blended(b, edges, Size::Radius(mm(r)), Section::Circle)
 }
 
-fn chamfer(b: &Brep, edges: &[scx_brep::EdgeId], d: f64) -> R<Brep> {
+fn chamfer(b: &Brep, edges: &[EdgeId], d: f64) -> R<Brep> {
     if edges.is_empty() {
         return Err(Out::Unsupported("input_no_edges".to_owned()));
     }
@@ -584,6 +586,12 @@ fn near(a: f64, b: f64) -> bool {
 /// `scx-pin-record`'s `smb_to_record` example) opened by scx, and the pin's faces in the pin's
 /// own order: `faces[i]` is the record face of the pin's `i`th face.
 fn converted(name: &str) -> R<(Brep, Vec<FaceId>)> {
+    converted_with_edges(name).map(|(b, faces, _)| (b, faces))
+}
+
+/// [`converted`], with the pin's edges in the pin's own order where the file gives them
+/// (`edges[i]` is the record edge of the pin's `i`th edge; empty where it does not).
+fn converted_with_edges(name: &str) -> R<(Brep, Vec<FaceId>, Vec<EdgeId>)> {
     use std::io::Read as _;
     let input = |why: String| Out::Unsupported(format!("input_{name}_{why}"));
     let path = format!(
@@ -614,12 +622,23 @@ fn converted(name: &str) -> R<(Brep, Vec<FaceId>)> {
                 .ok_or_else(|| input("face_index".to_owned()))
         })
         .collect::<R<_>>()?;
+    let edges: Vec<EdgeId> = j["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| {
+            i.as_u64()
+                .and_then(|i| built.index.edges.get(usize::try_from(i).ok()?))
+                .copied()
+                .ok_or_else(|| input("edge_index".to_owned()))
+        })
+        .collect::<R<_>>()?;
     let body = built
         .draft
         .finish(&doc)
         .map_err(|e| input(format!("finish_{e:?}").replace(' ', "_")))?
         .0;
-    Ok((body, faces))
+    Ok((body, faces, edges))
 }
 
 fn picked_face(faces: &[FaceId], i: usize) -> R<FaceId> {
@@ -2475,6 +2494,229 @@ fn fixture_cases(cs: &mut Vec<Case>) {
     );
 }
 
+// ---------------------------------------------------------------------------------------
+// The pin's feature executive golden fixtures (blend-misc9 slice 2)
+
+/// Where the pin's `blend.feature_executive` golden scripts and its outcomes were written once
+/// (`scx-pin-record`'s `feature_executive_record` example).
+const FE_PIN: &str = "feature_executive_pin.json";
+
+/// The pin's `blend.feature_executive` golden scripts (its `solidcore/fixtures`, 149 on SMLib
+/// solids), each run once by the pin and written with its outcome to [`FE_PIN`], replayed
+/// through [`scx_local::defeature`]: the base's volume after the call against the pin's
+/// (`match-pin`), a refusal where the pin's `do_defeature` fails (`refused-by-name`), and the
+/// kept features against the pin's. One rebuild for every loop and the feature body taken as
+/// the difference of the two bodies ([`scx_local::separate`]) are what scx has (rows
+/// `add_feature*`, ruled 12-05): a script with per-loop types or a mixed pair, its base
+/// `RebuildBrepType::None` or `FromOtherBrep`, or its feature `ExtendSurface` or `None`, is
+/// not replayed, owed by PF1184; so are scripts that put attributes on the solid first.
+fn executive_fixture_cases(cs: &mut Vec<Case>) {
+    let path = format!(
+        "{}/tests/data/defeature-inputs/{FE_PIN}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        case(cs, "feature_executive::input".to_owned(), || {
+            Ok(Out::Unsupported(
+                "input_feature_executive_pin_json".to_owned(),
+            ))
+        });
+        return;
+    };
+    let Ok(j) = serde_json::from_str::<serde_json::Value>(&text) else {
+        case(cs, "feature_executive::input".to_owned(), || {
+            Ok(Out::Unsupported(
+                "input_feature_executive_pin_json_parse".to_owned(),
+            ))
+        });
+        return;
+    };
+    for c in j["cases"].as_array().into_iter().flatten() {
+        let fixture = c["fixture"]
+            .as_str()
+            .unwrap_or("")
+            .trim_end_matches(".json");
+        let name = c["name"].as_str().unwrap_or("");
+        let c = c.clone();
+        case(
+            cs,
+            format!("feature_executive/{fixture}::{name}"),
+            move || executive_fixture(&c),
+        );
+    }
+}
+
+/// How a golden script's features are asked of scx, from its rebuild pair.
+fn fe_rebuild(base: u64, feat: u64) -> Option<Rebuild> {
+    match (base, feat) {
+        // ExtendSurface, the feature's body from the base's patch
+        (2, 3) => Some(Rebuild::Extend),
+        // PlanarCap, the feature's body capped by the same planes or from the base's patch
+        (1, 1 | 3) => Some(Rebuild::PlanarCap),
+        _ => None,
+    }
+}
+
+fn fe_list(v: &serde_json::Value, key: &str) -> Vec<usize> {
+    v[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_u64().and_then(|x| usize::try_from(x).ok()))
+        .collect()
+}
+
+fn fe_u(v: &serde_json::Value, key: &str, default: u64) -> u64 {
+    v[key].as_u64().unwrap_or(default)
+}
+
+/// One golden script ([`executive_fixture_cases`]).
+fn executive_fixture(c: &serde_json::Value) -> R<Out> {
+    let pin = &c["pin"];
+    if let Some(why) = pin["skipped"].as_str() {
+        return Ok(Out::Unsupported(format!(
+            "not-replayed-{}",
+            why.replace(' ', "_")
+        )));
+    }
+    let inputs = &c["inputs"];
+    // the ops: rebuild types and the base's extension distance set before the call apply to
+    // every feature and loop; the feature's extension distance only shapes its own patch,
+    // which scx takes as the difference of the bodies; a restore after the call puts back
+    // what the call kept, which scx never took off
+    let ops: Vec<&serde_json::Value> = inputs["ops"].as_array().into_iter().flatten().collect();
+    let calls = ops.iter().filter(|o| o["op"] == "defeature").count();
+    if calls != 1 {
+        return Ok(Out::Unsupported(format!(
+            "not-replayed-{calls}_defeature_calls"
+        )));
+    }
+    let mut set_base = None;
+    let mut set_feat = None;
+    let mut reach = None;
+    for o in &ops {
+        match o["op"].as_str().unwrap_or("") {
+            "set_base_rb" => set_base = o["t"].as_u64(),
+            "set_feature_rb" => set_feat = o["t"].as_u64(),
+            "set_base_ext_dist" => reach = o["d"].as_f64().filter(|&d| d > 0.0),
+            _ => {}
+        }
+    }
+    let feats: Vec<&serde_json::Value> = inputs["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let made: Vec<&serde_json::Value> = pin["made"].as_array().into_iter().flatten().collect();
+    if made.iter().any(|m| m.as_bool() != Some(true)) {
+        return Ok(Out::Unsupported(
+            "not-replayed-the_pin_makes_no_feature_of_an_add".to_owned(),
+        ));
+    }
+    let (b, faces, edges) = converted_with_edges(c["input"].as_str().unwrap_or(""))?;
+    let mut fs = Vec::with_capacity(feats.len());
+    for f in &feats {
+        let kind = f["kind"].as_str().unwrap_or("faces");
+        let pairs: Vec<(u64, u64)> = if kind == "loops" {
+            f["loops"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| (fe_u(l, "base_rb", 0), fe_u(l, "feat_rb", 0)))
+                .collect()
+        } else {
+            vec![(fe_u(f, "base_rb", 2), fe_u(f, "feat_rb", 3))]
+        };
+        let pairs: Vec<(u64, u64)> = pairs
+            .into_iter()
+            .map(|(b0, f0)| (set_base.unwrap_or(b0), set_feat.unwrap_or(f0)))
+            .collect();
+        let Some(&(b0, f0)) = pairs.first() else {
+            return Ok(Out::Unsupported(
+                "not-replayed-a_feature_of_no_loops".to_owned(),
+            ));
+        };
+        if pairs.iter().any(|&p| p != (b0, f0)) {
+            return Ok(Out::Unsupported(
+                "not-replayed-per_loop_rebuild_types_owed_PF1184".to_owned(),
+            ));
+        }
+        let Some(rebuild) = fe_rebuild(b0, f0) else {
+            return Ok(Out::Unsupported(format!(
+                "not-replayed-rebuild_{b0}_{f0}_owed_PF1184"
+            )));
+        };
+        let feature = if kind == "faces" {
+            let ix = fe_list(f, "faces");
+            let gone = ix
+                .iter()
+                .map(|&i| picked_face(&faces, i))
+                .collect::<R<_>>()?;
+            Feature {
+                faces: gone,
+                rebuild,
+                reach: None,
+            }
+        } else {
+            let ix: Vec<usize> = if kind == "loops" {
+                f["loops"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|l| fe_list(l, "edges"))
+                    .collect()
+            } else {
+                fe_list(f, "edges")
+            };
+            let loop_edges = ix
+                .iter()
+                .map(|&i| {
+                    edges.get(i).copied().ok_or_else(|| {
+                        Out::Unsupported(format!("input_edge_{i}_of_{}", edges.len()))
+                    })
+                })
+                .collect::<R<Vec<_>>>()?;
+            let seed = picked_face(&faces, usize::try_from(fe_u(f, "face", 0)).unwrap_or(0))?;
+            match Feature::bounded_by(&b, seed, &loop_edges, rebuild) {
+                Ok(f) => f,
+                Err(e) => return Ok(Out::Differs(format!("bounded_by_{}", err_name(&e)))),
+            }
+        };
+        fs.push(match reach {
+            Some(d) => feature.within(Length::from_mm(d)),
+            None => feature,
+        });
+    }
+    let call = ops
+        .iter()
+        .zip(pin["ops"].as_array().into_iter().flatten())
+        .find(|(o, _)| o["op"] == "defeature")
+        .map(|(_, p)| p);
+    let refuses = call.is_some_and(|p| !p["error"].is_null());
+    let kept = call.and_then(|p| p["kept"].as_u64()).unwrap_or(0);
+    let r = defeat_features(&b, &fs, &Stop::new());
+    if let Ok((_, scx_kept)) = &r
+        && !refuses
+        && scx_kept.len() as u64 != kept
+    {
+        return Ok(Out::Differs(format!("kept_{}_not_{kept}", scx_kept.len())));
+    }
+    let want = if refuses {
+        Want::refuses()
+    } else {
+        let Some(v) = pin["base_volume"].as_f64() else {
+            return Ok(Out::Unsupported("not-replayed-no_pin_volume".to_owned()));
+        };
+        Want {
+            vol: Some(v),
+            control: true,
+            note: "pin_volume",
+            ..Want::default()
+        }
+    };
+    Ok(judge(r.map(|(body, _)| body), &want))
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     deleted_cases(&mut cs);
@@ -2485,6 +2727,7 @@ fn all_cases() -> Vec<Case> {
     hang_cases(&mut cs);
     glue_cases(&mut cs);
     fixture_cases(&mut cs);
+    executive_fixture_cases(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }
