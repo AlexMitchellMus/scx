@@ -3818,7 +3818,10 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::Bridge) => {
                 for b in plan.bridges().iter().filter(|b| b.vertices[0] == *v) {
                     budget.charge(1)?;
-                    extra.push(crate::tight::solve(body, &mut all, b, reach, res).map_err(solve)?);
+                    extra.push(
+                        crate::tight::solve(body, &mut all, b, reach, res, budget, cx.stop)
+                            .map_err(solve)?,
+                    );
                 }
             }
             // a rounded Mixed corner (rows BL65b, BL65c): not reached while refuse_corners
