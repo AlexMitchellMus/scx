@@ -36194,6 +36194,10 @@ None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP s
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-exec7 port slice 3 as built (12-05): a chain law's share map
+
+- Pin `fillet_law::radii::chain_law_map` maps to `scx_blend::law_split::place` (whole). The pin turns an edge's chain shares into the law's edge map. It refuses a span with no width or that is not finite. scx places the law on the edge parameter instead: the edge parameter at `s = 0` and the parameter length of a unit of `s`. A span with no width or that is not finite is refused as `SizeError::LawChain`, naming the edge. A reversed edge runs its ends down rather than mirroring the shares; the span is the same. The 56-halvings test is ported as `law_split::tests::shares_that_round_together_are_refused`. No result changes: `cut` already refused these spans through an infinite or NaN length, and now refuses them explicitly first.
+- Pin `FilletLaw::bspline_elliptical` is still not ported. Its only caller is the fillet_corner p2 corner patch, which scx has not ported, so it ports with that patch. The pin fits a degree-2 interpolation through 101 exact samples. The closed form is r(t) = R - ab / sqrt(b² cos²θ + a² sin²θ), with θ = t·span, a = R - r0 and b = R - r1. The atan of the tan cancels in the squared norm. Port it as that closed form, not the fit.
 ## PF fixes 11 slice 1 as built (12-05): PF1176 and PF945's leftovers, bands at flat ends, smooth joints, several edges and rings
 
 **Was.** PF945's bands (`cross::band`) were taken only along one shared edge that is a crease at its middle, and proved by Cramer's rule on `[tau alpha beta]`. Four kinds of pair fell outside and went whole to the general intersector at `Scope::Full`:
