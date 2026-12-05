@@ -30484,3 +30484,17 @@ Tests:
 **Cost.** One continuation and cut per unclamped curve end as it is read (a few blossoms per end); a clamped curve costs one check of its end knots and nothing else.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## io-2 port slice 4 as built (12-05): a curve fast in its own parameter keeps it (`topology::resolvable`)
+
+**The pin.** `topology::resolvable` rescales a spline curve's knots by the least power of two at or above its bounded speed, exactly, when an edge `SHORTEST_EDGE` long on it would span no more than the kernel's knot resolution (1e-12) after projection rounding. Siemens NX writes cubic Beziers on knots spanning 1.02e-7 for 20 mm edges, so a micro edge on one spans 6.5e-15 and SMLib took its trim's end knots for one.
+
+**Built.** Nothing: the limit is SMLib's. scx's parameters are floats with no knot resolution, and an edge's interval is kept as found. The ledger row is `not-needed`, measured by the pin's test.
+
+**Mapping.** `solidcore_step::topology::resolvable -> not-needed (an SMLib knot-resolution workaround; scx keeps the file's parameter)`.
+
+**Tests.** `tp_step` `a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block` (pin, same name, with its `bezier_block`): the 20 x 30 x 10 block of straight cubic Beziers with a 1.26e-3 mm micro edge builds on knots (0, 20) and (0, 1.02e-7) with no findings, counts [2, 2, 6, 13, 9], volume 6000 to 1e-9, every edge on the file's knots over a non-empty interval. Departure, also asserted: the pin's 1.283e-6 mm micro edge is shorter than the default document's resolution zone (1e-5 mm, the allowance's floor), so the body check refuses it `edge_too_short` on either span, where the pin reads it. That is the zone, not the knots. No tests removed.
+
+**Cost.** None (no code change).
+
+**Sampled.** None. **Solidcore bugs.** None.

@@ -3930,3 +3930,168 @@ fn a_face_bounded_by_an_unclamped_periodic_spline_reads() {
         sheet_area(&s)
     );
 }
+
+/// A 20 x 30 x 10 mm block (uncertainty 1e-6 mm) whose 12 edges are straight cubic Beziers on
+/// the knots (0, `span`), as Siemens NX writes them (`span` 1.020781457822e-7), and whose edge
+/// from (0, 0, 0) to (20, 0, 0) is split `split` mm from its start: a micro edge and the rest,
+/// both on that edge's curve, in its place in both its faces' loops (the pin's `bezier_block`).
+fn bezier_block(span: f64, split: f64) -> Exchange {
+    let mut w = W::default();
+    let size = [20.0, 30.0, 10.0];
+    let corner = |i: usize| -> [f64; 3] {
+        let c = [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 1, 1],
+            [0, 1, 1],
+        ][i];
+        [0, 1, 2].map(|k| f64::from(c[k]) * size[k])
+    };
+    let vs: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+    let cut = w.vertex([split, 0.0, 0.0]);
+    let pairs = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    let mut edges = Vec::new();
+    for (k, &(a, z)) in pairs.iter().enumerate() {
+        let (p, q) = (corner(a), corner(z));
+        let pts: Vec<u64> = (0..4)
+            .map(|j| {
+                let t = f64::from(j) / 3.0;
+                w.pt([0, 1, 2].map(|i| p[i] + t * (q[i] - p[i])))
+            })
+            .collect();
+        let c = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,{}),.PIECEWISE_BEZIER_KNOTS.)",
+            list(&pts),
+            real(span)
+        ));
+        if k == 0 {
+            edges.push(w.add(format!("EDGE_CURVE('',#{},#{cut},#{c},.T.)", vs[0])));
+            edges.push(w.add(format!("EDGE_CURVE('',#{cut},#{},#{c},.T.)", vs[1])));
+        } else {
+            edges.push(w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", vs[a], vs[z])));
+        }
+    }
+    // Edge k of `pairs` (k > 0) is `edges[k + 1]`; pair 0 is the micro edge then the rest.
+    let e = |k: usize| edges[k + 1];
+    // Each face's loop as (pair, forward), its outward normal and a point on it; pair 0 is
+    // written as its two edges, 12 standing for the rest.
+    let faces: [(Vec<(usize, bool)>, [f64; 3], [f64; 3]); 6] = [
+        (
+            vec![(3, false), (2, false), (1, false), (12, false), (0, false)],
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            vec![(4, true), (5, true), (6, true), (7, true)],
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            vec![(0, true), (12, true), (9, true), (4, false), (8, false)],
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            vec![(1, true), (10, true), (5, false), (9, false)],
+            [20.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            vec![(2, true), (11, true), (6, false), (10, false)],
+            [20.0, 30.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            vec![(3, true), (8, true), (7, false), (11, false)],
+            [0.0, 30.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (lp, o, n) in faces {
+        let oes: Vec<u64> = lp
+            .iter()
+            .map(|&(k, fwd)| {
+                let edge = match k {
+                    0 => edges[0],
+                    12 => edges[1],
+                    k => e(k),
+                };
+                w.oe(edge, fwd)
+            })
+            .collect();
+        let bound = w.bound(&oes, true, true);
+        let x = if n[0] == 0.0 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let plane = w.plane(o, n, x);
+        ids.push(w.face(&[bound], plane, true));
+    }
+    let shell = closed_shell(&mut w, &ids);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The pin's `a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block`
+/// (`topology::resolvable`): a micro edge cut from the start of a straight cubic Bezier whose
+/// knots span 1.02e-7 (Siemens NX writes both) lies on [0, 6.5e-15] of the file's parameter
+/// for 1.283e-6 mm. The pin rescales such a curve's knots, since its kernel cannot tell knots
+/// 1e-12 apart; scx keeps the file's parameter (a float tells such knots apart at any scale).
+/// With the 1.26e-3 mm micro edge the block is the closed 6000 mm^3 block with no findings on
+/// either span, each edge on the file's knots over a non-empty interval.
+///
+/// Departure: the 1.283e-6 mm micro edge is shorter than the default document's resolution
+/// zone (1e-5 mm, which the allowance never goes below, above the file's 1e-6), so on either
+/// span the body check refuses it as an edge no longer than its accuracy (`edge_too_short`),
+/// where the pin reads the block. The knot span plays no part in it.
+#[test]
+fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    for span in [20.0, 1.020781457822e-7] {
+        let e = try_built(&bezier_block(span, 1.283e-6)).unwrap_err();
+        assert_eq!(e.name(), "edge_too_short", "knots (0, {span}): {e}");
+        for split in [1.26e-3] {
+            let case = format!("knots (0, {span}), micro edge {split} mm");
+            let b = built(&bezier_block(span, split));
+            assert_eq!(counts(&b), [2, 2, 6, 13, 9], "{case}");
+            let v = vol(&b);
+            assert!((v - 6000.0).abs() <= 1e-9 * 6000.0, "{case}: volume {v}");
+            for edge in b.body.edges() {
+                let EdgeShape::Curve {
+                    curve: Curve::Nurbs(n),
+                    interval,
+                    ..
+                } = edge.shape()
+                else {
+                    panic!("{case}: {:?}", edge.shape())
+                };
+                assert_eq!(
+                    n.knots(),
+                    &[0.0, 0.0, 0.0, 0.0, span, span, span, span],
+                    "{case}"
+                );
+                assert!(interval.max() > interval.min(), "{case}: {interval:?}");
+            }
+        }
+    }
+}
