@@ -4905,3 +4905,120 @@ fn a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_o
         "the seam at {angle} rad starts where the edge turns back"
     );
 }
+
+/// Pin `rising_quarters`: a rational quadratic spline on the cylinder of radius `r` about the
+/// z axis, from angle `from` at height `z` counterclockwise, a quarter turn and `rise` up for
+/// each of its `pieces`: seen along the axis each piece is an exact quarter circle (weights 1,
+/// cos 45 degrees, 1), its control points' heights evenly spaced, so the area under it is that
+/// under a straight helix. The curve and its two ends.
+fn rising_quarters(
+    w: &mut W,
+    r: f64,
+    from: f64,
+    z: f64,
+    rise: f64,
+    pieces: usize,
+) -> (u64, [V; 2]) {
+    use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, SQRT_2};
+    let at = |i: usize| {
+        let (angle, radius) = (
+            from + i as f64 * FRAC_PI_4,
+            if i.is_multiple_of(2) { r } else { r * SQRT_2 },
+        );
+        [
+            radius * fmath::cos(angle),
+            radius * fmath::sin(angle),
+            z + 0.5 * rise * i as f64,
+        ]
+    };
+    let points: Vec<u64> = (0..=2 * pieces).map(|i| w.pt(at(i))).collect();
+    let weights: Vec<String> = (0..points.len())
+        .map(|i| {
+            real(if i.is_multiple_of(2) {
+                1.0
+            } else {
+                FRAC_1_SQRT_2
+            })
+        })
+        .collect();
+    let mults: Vec<&str> = (0..=pieces)
+        .map(|i| if i == 0 || i == pieces { "3" } else { "2" })
+        .collect();
+    let knots: Vec<String> = (0..=pieces).map(|i| real(i as f64)).collect();
+    let curve = w.add(format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS(({}),({}),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))REPRESENTATION_ITEM(''))",
+        list(&points),
+        mults.join(","),
+        knots.join(","),
+        weights.join(",")
+    ));
+    (curve, [at(0), at(2 * pieces)])
+}
+
+/// Pin `a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_next_piece`
+/// (`wound_band_seam`): a thread's crest in a bore, one cylinder face (radius 5) from a circle
+/// at z = 0 up to a rim at z = 8, less the thread's groove, 1 high, which starts at a wall from
+/// z = 2 to 3 and winds a turn and a half up (4 a turn) to run out through the rim. The seam
+/// can start from the circle's vertex alone, at 0 degrees, and meets the lower helix half a
+/// turn up it, near z = 4, where two of its pieces join. With that joint 0.001 rad either side
+/// of 0 degrees, the piece across the joint comes within the tolerance of the ruling without
+/// crossing it: it is the helix going on from the seam's end, not a second meeting. Truth: the
+/// face's area, 5 (2 pi 8 - 5 pi / 2 - pi / 4) = 66.25 pi.
+#[test]
+fn a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_next_piece() {
+    let (r, top) = (5.0, 8.0);
+    for off in [-1e-3, 1e-3] {
+        let mut w = W::default();
+        let start = [r, 0.0, 0.0];
+        let v = w.vertex(start);
+        let circle = arc_about_z(&mut w, (v, v), r, 0.0);
+        let (low_curve, [low_foot, low_top]) = rising_quarters(&mut w, r, PI + off, 2.0, 1.0, 6);
+        let (high_curve, [high_foot, high_top]) = rising_quarters(&mut w, r, PI + off, 3.0, 1.0, 5);
+        let (lf, hf, lt, ht) = (
+            w.vertex(low_foot),
+            w.vertex(high_foot),
+            w.vertex(low_top),
+            w.vertex(high_top),
+        );
+        let low = w.add(format!("EDGE_CURVE('',#{lf},#{lt},#{low_curve},.T.)"));
+        let high = w.add(format!("EDGE_CURVE('',#{hf},#{ht},#{high_curve},.T.)"));
+        let wall = w.line_edge((lf, low_foot), (hf, high_foot), true);
+        let rim = arc_about_z(&mut w, (lt, ht), r, top);
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+        let below = w.oe(circle, true);
+        let above =
+            [(rim, false), (low, false), (wall, true), (high, true)].map(|(e, o)| w.oe(e, o));
+        let bounds = [w.bound(&[below], true, true), w.bound(&above, false, true)];
+        let face = w.face(&bounds, cylinder, true);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('crest',(#{open}))"));
+        let s = built(&w.file_in(&[model], 0.01, false));
+        assert_eq!(s.kind, SolidOrSheet::Sheet, "off {off}");
+        assert_eq!(s.body.faces().len(), 1, "off {off}");
+        // The seam: up the ruling from the circle's vertex to the lower helix, at 4 - off / 2.
+        let seam = edge_ends(&s).into_iter().find_map(|[p, q]| {
+            let at_start =
+                |x: &scx_num::vector3d::Point3| fmath::hypot(x.x - r, x.y).max(x.z.abs()) < 1e-9;
+            if at_start(&p) && q.z > 1.0 {
+                Some(q)
+            } else if at_start(&q) && p.z > 1.0 {
+                Some(p)
+            } else {
+                None
+            }
+        });
+        let end = seam.unwrap_or_else(|| panic!("off {off}: no seam from the circle's vertex"));
+        let want = 4.0 - 0.5 * off;
+        assert!(
+            fmath::hypot(end.x - r, end.y).max((end.z - want).abs()) < 1e-5,
+            "off {off}: the seam ends at {end:?}"
+        );
+        let area = 66.25 * PI;
+        let got = sheet_area(&s);
+        assert!(
+            (got - area).abs() < 1e-3 * area,
+            "off {off}: area {got} for {area}"
+        );
+    }
+}

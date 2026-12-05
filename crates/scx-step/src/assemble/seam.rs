@@ -38,7 +38,9 @@ use std::sync::Arc;
 
 use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
-use about::{Blocked, Meet, Perpendicular, Piece, overlap, overlapping_pairs, padded};
+use about::{
+    Blocked, Meet, Meets, Perpendicular, Piece, meets, overlap, overlapping_pairs, padded, winds,
+};
 
 mod about;
 mod slit;
@@ -680,13 +682,243 @@ impl Assembler<'_> {
             let mut own = frame.pieces(form.as_ref().map(|f| &*f.curve), tol);
             if sense == Sense::Reversed {
                 own.reverse();
-                for p in &mut own {
-                    p.runs = p.runs.map(|r| -r);
-                }
+                own = own.into_iter().map(Piece::reversed).collect();
             }
             pieces.extend(own);
         }
         pieces
+    }
+
+    /// Whether band loops `ab` of a face on a cylinder or a cone wind round its axis more than a
+    /// turn (the pin's `band_seam` test of its loops' extents: a thread's crest between its two
+    /// helices, run on into the plain cylinder past the thread's end), so one of them reaches
+    /// every angle more than once and no angle is clear of it ([`winds`]).
+    fn wound(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], ab: [usize; 2]) -> bool {
+        if !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+            return false;
+        }
+        let Some(frame) = Perpendicular::of(surface) else {
+            return false;
+        };
+        let tol = self.allowance();
+        ab.iter()
+            .filter_map(|&li| loops.get(li))
+            .any(|l| winds(&self.pieces_of(&frame, l, tol)))
+    }
+
+    /// The seam of a band `ab` on a cylinder or a cone whose loops wind round its axis more
+    /// than a turn ([`Self::wound`]; the pin's `wound_band_seam`): along the ruling from a
+    /// vertex of one loop where the loop runs its way round on both sides of it, up to the
+    /// other loop's nearest crossing, where nothing else reaches the ruling first. Every piece
+    /// of every loop is asked how it meets the ruling ([`meets`]): once at a point it decides,
+    /// or anywhere over its hull's heights. A piece of the other loop that may meet the ruling
+    /// counts unless it is the loop going on from the crossing: the next piece along it, both
+    /// running one way round, so the loop passes the ruling once there and this piece reaches
+    /// back along the seam only where it is. The other loop is split where it is crossed off its
+    /// vertices. `None`, nothing split, where no vertex's ruling is clear.
+    fn wound_band(
+        &mut self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        points: &[VertexId],
+        lifted: &[Lifted],
+        [a, b]: [usize; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Seam>> {
+        struct WoundUse {
+            edge: EdgeId,
+            sense: Sense,
+            form: Option<scx_curve::nurbs_form::NurbsForm>,
+            pieces: Vec<Piece>,
+        }
+        let Some(frame) = Perpendicular::of(surface) else {
+            return Ok(None);
+        };
+        let tol = self.allowance();
+        // Which way along the axis `+v` is.
+        let rise = frame.height(surface.point(Point2 { x: 0.0, y: 1.0 }))
+            - frame.height(surface.point(Point2 { x: 0.0, y: 0.0 }));
+        let mut about: Vec<Vec<WoundUse>> = Vec::with_capacity(loops.len());
+        for l in loops {
+            let mut uses = Vec::with_capacity(l.len());
+            for &(edge, sense) in l {
+                let form = self
+                    .edge_in(edge)
+                    .and_then(|x| x.curve.nurbs_form(x.interval).ok());
+                let mut pieces = frame.pieces(form.as_ref().map(|f| &*f.curve), tol);
+                if sense == Sense::Reversed {
+                    pieces.reverse();
+                    pieces = pieces.into_iter().map(Piece::reversed).collect();
+                }
+                uses.push(WoundUse {
+                    edge,
+                    sense,
+                    form,
+                    pieces,
+                });
+            }
+            about.push(uses);
+        }
+        let others: Vec<Point3> = points.iter().filter_map(|&v| self.point_of(v)).collect();
+        // Candidate starts: a vertex of either loop with the loop's way round on both sides.
+        let mut starts = Vec::new();
+        for from in [a, b] {
+            let (Some(l), Some(uses)) = (lifted.get(from), about.get(from)) else {
+                return Ok(None);
+            };
+            let way = l.turns[0].signum() as i8;
+            let n = uses.len();
+            for k in 0..n.min(100) {
+                let before = uses.get((k + n - 1) % n).and_then(|u| u.pieces.last());
+                let after = uses.get(k).and_then(|u| u.pieces.first());
+                if before.is_some_and(|p| p.runs == Some(way))
+                    && after.is_some_and(|p| p.runs == Some(way))
+                {
+                    starts.push((from, way, k));
+                }
+            }
+        }
+        for (from, way, k) in starts {
+            let onto = if from == a { b } else { a };
+            let Some(uses) = about.get(from) else {
+                continue;
+            };
+            let n = uses.len();
+            let Some(u) = uses.get(k) else { continue };
+            let Some(v) = self.start_of((u.edge, u.sense)) else {
+                continue;
+            };
+            let Some(pv) = self.point_of(v) else { continue };
+            let theta = frame.angle(pv);
+            // Left of a loop running `+u` is `+v`: towards the other loop along the axis.
+            let up = f64::from(way) * rise.signum();
+            let base = frame.height(pv);
+            let along = |h: f64| up * (h - base);
+            let before = (k + n - 1) % n;
+            // The nearest crossing of the other loop (distance, edge, point, form parameter),
+            // and the nearest reach of anything else along the ruling from the vertex on.
+            let mut nearest: Option<(f64, usize, Point3, f64)> = None;
+            let mut other = f64::INFINITY;
+            // The other loop's pieces counted along it: the place and way of the one its
+            // nearest crossing is on, those that may meet the ruling without crossing it
+            // (place, way, reach), and how many it has.
+            let mut crossed: Option<(usize, Option<i8>)> = None;
+            let mut doubtful: Vec<(usize, Option<i8>, f64)> = Vec::new();
+            let mut count = 0usize;
+            for &p in &others {
+                let d = along(frame.height(p));
+                let arc = Blocked {
+                    arcs: vec![frame.point_arc(p, tol)],
+                };
+                if !arc.clear(theta) && d > -tol {
+                    other = other.min(d.max(0.0));
+                }
+            }
+            for (li, luses) in about.iter().enumerate() {
+                let mut place = 0usize;
+                for (ui, w) in luses.iter().enumerate() {
+                    let last = w.pieces.len().saturating_sub(1);
+                    for (pi, piece) in w.pieces.iter().enumerate() {
+                        let here = place;
+                        place += 1;
+                        // The vertex's own pieces meet the ruling there only (monotone, under
+                        // half a turn).
+                        if li == from && ((ui == k && pi == 0) || (ui == before && pi == last)) {
+                            continue;
+                        }
+                        let form = w.form.as_ref().map(|f| &*f.curve);
+                        match meets(&frame, form, piece, theta, along, tol) {
+                            Meets::Clear => {}
+                            Meets::Once { d, point, t } if li == onto => {
+                                // Behind the vertex it is no matter, unless it touches it.
+                                if d > 0.0 {
+                                    if nearest.is_none_or(|(m, ..)| d < m) {
+                                        nearest = Some((d, ui, point, t));
+                                        crossed = Some((here, piece.runs));
+                                    }
+                                } else if d > -tol {
+                                    other = 0.0;
+                                }
+                            }
+                            // Another loop's crossing, at its one point.
+                            Meets::Once { d, .. } => {
+                                if d > -tol {
+                                    other = other.min(d.max(0.0));
+                                }
+                            }
+                            // The other loop's own: judged once its nearest crossing is known.
+                            Meets::Hull(Some(reach)) if li == onto => {
+                                doubtful.push((here, piece.runs, reach));
+                            }
+                            Meets::Hull(reach) => other = other.min(reach.unwrap_or(f64::INFINITY)),
+                        }
+                    }
+                }
+                if li == onto {
+                    count = place;
+                }
+            }
+            let Some((d, ui, p, x)) = nearest else {
+                continue;
+            };
+            for (place, runs, reach) in doubtful {
+                // The piece next along the loop to the one crossed, both running one way round
+                // the axis: the loop passes the ruling once, at the crossing, and this piece is
+                // the loop going on from there, on the seam only where it reaches back along it.
+                let goes_on = crossed.is_some_and(|(at, way)| {
+                    let apart = at.abs_diff(place);
+                    way.is_some() && way == runs && (apart == 1 || apart + 1 == count)
+                });
+                if !(goes_on && reach > d - tol) {
+                    other = other.min(reach);
+                }
+            }
+            // Anything else at the crossing or before it, or a seam no longer than the tolerance.
+            if d.is_nan() || d <= tol || other <= d + tol {
+                continue;
+            }
+            let Some(w) = about.get(onto).and_then(|l| l.get(ui)) else {
+                continue;
+            };
+            let (edge, Some(form)) = (w.edge, w.form.as_ref()) else {
+                continue;
+            };
+            let Some(e) = self.edge_in(edge) else {
+                continue;
+            };
+            let end = e
+                .ends
+                .into_iter()
+                .find(|&q| self.point_of(q).is_some_and(|q| (q - p).length() <= tol));
+            let vb = match end {
+                Some(q) => Some(q),
+                None => self.vertex_at(edge, form.map.from_form(x))?,
+            };
+            let Some(vb) = vb else { continue };
+            // The ruling through the vertex's foot, to the height of the crossing's.
+            let foot = |q: Point3, work: &mut Work<'_>| {
+                surface
+                    .invert(q, None, None, work.budget, work.stop)
+                    .ok()
+                    .map(|f| f.into_foot().at)
+            };
+            let (Some(pa), Some(pb)) = (foot(pv, work), foot(p, work)) else {
+                continue;
+            };
+            let Some((curve, interval)) = seam_curve(surface, pa, with(pb, 0, pa.x)) else {
+                continue;
+            };
+            return Ok(Some(Seam {
+                a: Some(from),
+                va: v,
+                b: Some(onto),
+                vb,
+                curve,
+                interval,
+                owed: None,
+            }));
+        }
+        Ok(None)
     }
 
     /// Whether a seam along the iso line `k = c` from `s0`, `span` along `side`, is blocked:
@@ -849,6 +1081,7 @@ impl Assembler<'_> {
         let winding: Vec<usize> = (0..lifted.len())
             .filter(|&i| lifted.get(i).is_some_and(|l| l.turns != [0, 0]))
             .collect();
+        let mut wound = false;
         let seam = match *winding.as_slice() {
             [] if nat.is_empty() && points.is_empty() => {
                 return match &surface {
@@ -888,6 +1121,10 @@ impl Assembler<'_> {
                 let hull = self.hull(&surface, &nat, &points, [a, a]);
                 self.seam_to_pole(&surface, &lifted, a, pers, hull.as_ref(), &mut points, work)?
             }
+            [a, b] if self.wound(&surface, &nat, [a, b]) => {
+                wound = true;
+                self.wound_band(&surface, &nat, &points, &lifted, [a, b], work)?
+            }
             [a, b] => match self.band(
                 &surface,
                 &lifted,
@@ -917,7 +1154,8 @@ impl Assembler<'_> {
         // pin's 16 samples): on the polyline of a NURBS face's feet, which loops wind, the
         // seam's line and the rims' crossings of it; on a closed form that is not monotone
         // between known turns, the crossings. Read between samples unproved.
-        let sampled = lifted.iter().flat_map(|l| &l.uses).any(|u| !u.closed(pers));
+        // A wound band's seam is placed from its edges' forms ([`Self::wound_band`]).
+        let sampled = !wound && lifted.iter().flat_map(|l| &l.uses).any(|u| !u.closed(pers));
         let seam = Seam {
             owed: sampled.then_some(Owed::SeamWinding),
             ..seam

@@ -32763,4 +32763,28 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
   - ported: blocked_angles -> `Assembler::hull`; once_start -> `Assembler::once_start`; Perpendicular::{about, angle, pieces, span, point_arc}, padded, angular_sign, overlapping_pairs, overlap, Blocked::{clear, widest_clear} -> `seam::about`;
   - duplicate: nurbs_form -> `scx_curve::Curve::nurbs_form`;
   - partial: pole_seam (revolution and spline starts are S4).
-- Sampled: none added. The existing `SeamWinding` read is no longer reached on cylinders, cones and spheres. Solidcore bugs: none.
+- Sampled: none added. The existing `SeamWinding` tag still marks a seam wherever a loop's use has no closed-form pcurve, also where the hull placed it (corrected in slice 3). Solidcore bugs: none.
+
+## STEP assembly port slice 3 as built (12-05): the wound band's seam
+
+- **`Assembler::wound` / `about::winds`.** This is the pin's `band_seam` test for a band on a cylinder or a cone whose loop winds round the axis more than a turn: a thread's crest that runs on into the plain cylinder past the thread's end. The loop is followed through its pieces' ends. These are points on the curve, and their angles are unwrapped piece by piece, since each piece spans under half a turn. A range wider than a turn plus the pin's `TURN_ROUNDING` winds. The pin reads the loop's extent from its pcurves instead. The ends are exact on monotone pieces. Where a piece is not certainly monotone, a point inside it may reach farther than its ends; such a loop is taken to wind only on its ends' evidence and goes to the general band.
+- **`Assembler::wound_band`** (the pin's `wound_band_seam`, with `uses_about` built inside it).
+  - Starts: a vertex of either loop where the loop runs its way round on both sides.
+  - From each start, the seam runs up the ruling to the other loop's nearest crossing. Every piece of every loop and each vertex loop's point is asked how it meets the ruling (`about::meets`, `Meets`).
+  - A piece of the other loop that may meet the ruling is excused only when it is the next piece along from the one crossed and both run one way round (the pin's "goes on" rule).
+  - The other loop is split at the crossing off its vertices (`vertex_at` at `form.map.from_form(t)`), and the seam is the ruling through the vertex's foot.
+  - The crossing comes from bisection on the form, so the seam carries no `SeamWinding` tag.
+- **`about::meets`** and **`Piece::heights_between`**: a near miss on a monotone piece may meet the ruling only over the hull of its part from the nearer end to where its angle is the pad away. That part is cut out of the form by knot insertion; within the piece's span it is the same Bezier part the pin cuts. `Perpendicular::meet`'s miss now gives the nearer end (`Meet::Nearer`), as the kernel's `angle_crossing` does. `Piece` carries its hull's heights and its ends' angles.
+- **Tests.**
+  - Ported the pin's `a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_next_piece` (tp_step, with the pin's `rising_quarters` helix): it waited `Seamless` on main and is built now. The seam ends at the closed-form height 4 - off/2 and the area is 66.25 pi, both as the pin asserts.
+  - Ported the unit test `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`.
+  - New: `a_loop_winds_by_its_pieces_ends_followed_along_it`.
+  - The pin's wound strips (`a_cylinder_face_that_winds_150_turns_is_read`, `..._is_written_as_its_cylinder`, `a_long_wound_rational_edge_...`) have one loop and no seam. They belong to the wound-surface rows (`assembly/wound.rs`), not here.
+- **Cost** (instructions:u, best of 3, one pinned core; slice 2 -> slice 3):
+  - the crest test: 9.6M refused -> 991M built (pin 988M, on another host);
+  - small band cases on cylinders and cones: +0.1% to +2.0% for the winding test (band_narrower 11.40M -> 11.63M);
+  - all other seam, cap, ball, torus and spline cases: within +-0.4%.
+- **Mapping:**
+  - ported: wound_band_seam -> `Assembler::wound_band`; meets -> `about::meets`; Piece::heights_between -> `about::Piece::heights_between`; uses_about -> inside `Assembler::wound_band`;
+  - replaced: ruling_crossing -> `about::Perpendicular::meet`.
+- Sampled: none added; the wound band's seam is untagged. Solidcore bugs: none.
