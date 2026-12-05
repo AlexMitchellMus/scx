@@ -50,7 +50,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
+use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
@@ -1534,6 +1534,10 @@ fn iso_at(pc: &Curve2, d: usize) -> Option<f64> {
             let along = if d == 0 { AngleAxis::V } else { AngleAxis::U };
             (a.axis() == along && a.rate() == 0.0).then_some(a.other())
         }
+        Curve2::BoostLine(a) => {
+            let along = if d == 0 { AngleAxis::V } else { AngleAxis::U };
+            (a.axis() == along && a.rate() == 0.0).then_some(a.other())
+        }
         _ => None,
     }
 }
@@ -1555,6 +1559,11 @@ fn iso_moved(pc: &Curve2, d: usize, to: f64) -> Option<Curve2> {
             AngleLine2::new(a.arcs(), a.axis(), a.start(), a.sense(), to, a.rate())
                 .ok()
                 .map(Curve2::AngleLine)
+        }
+        Curve2::BoostLine(a) => {
+            BoostLine2::new(a.boosts(), a.axis(), a.start(), a.sense(), to, a.rate())
+                .ok()
+                .map(Curve2::BoostLine)
         }
         _ => None,
     }
@@ -1802,6 +1811,26 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             )
             .ok()
             .map(Curve2::AngleLine)
+        }
+        // The spline's parameter has no period: only the other coordinate moves.
+        Curve2::BoostLine(a) => {
+            let (own, other) = match a.axis() {
+                AngleAxis::U => (m[0], d.y),
+                AngleAxis::V => (m[1], d.x),
+            };
+            if own != 0.0 {
+                return None;
+            }
+            BoostLine2::new(
+                a.boosts(),
+                a.axis(),
+                a.start(),
+                a.sense(),
+                a.other() + other,
+                a.rate(),
+            )
+            .ok()
+            .map(Curve2::BoostLine)
         }
         Curve2::AngleWave(w) => {
             let (c, s) = w.amplitudes();

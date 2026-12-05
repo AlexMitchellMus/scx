@@ -30,6 +30,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::angle_line::{AngleLine2, AngleWave2};
+use crate::boost_line::BoostLine2;
 use crate::chart::OnChart;
 use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
 use crate::hull::{derivatives, hull};
@@ -77,6 +78,9 @@ pub enum Curve2 {
     /// of an angle linear in `t`, `v` a sinusoid in `t`, `t` the ellipse's own angle in
     /// radians (63 §4.14).
     AngleWave(AngleWave2),
+    /// A line in a hyperbola spline's parameter and height, `t` the hyperbola's own
+    /// parameter: a hyperbola's seam on its revolved spline ([`crate::Boosts`]).
+    BoostLine(BoostLine2),
     /// An exact 3-D curve through an analytic surface's closed-form chart inverse, at the
     /// curve's own parameter ([`OnChart`], research 73 SM1); behind an `Arc` for its size.
     OnChart(Arc<OnChart>),
@@ -110,6 +114,7 @@ macro_rules! dispatch {
             Self::Nurbs($n) => $nurbs,
             Self::AngleLine($a) => $angle,
             Self::AngleWave($a) => $angle,
+            Self::BoostLine($a) => $angle,
             Self::OnChart($a) => $angle,
         }
     };
@@ -574,6 +579,7 @@ impl Curve2 {
             }
             Self::AngleLine(a) => a.fill(ts, out),
             Self::AngleWave(a) => a.fill(ts, out),
+            Self::BoostLine(a) => a.fill(ts, out),
             Self::OnChart(a) => a.fill(ts, out),
         }
     }
@@ -590,7 +596,7 @@ macro_rules! from_kind {
 }
 
 from_kind!(Curve: Line => Line, Circle => Circle, Ellipse => Ellipse, Parabola => Parabola, Hyperbola => Hyperbola);
-from_kind!(Curve2: Line2 => Line, Circle2 => Circle, Ellipse2 => Ellipse, Parabola2 => Parabola, Hyperbola2 => Hyperbola, AngleLine2 => AngleLine, AngleWave2 => AngleWave);
+from_kind!(Curve2: Line2 => Line, Circle2 => Circle, Ellipse2 => Ellipse, Parabola2 => Parabola, Hyperbola2 => Hyperbola, AngleLine2 => AngleLine, AngleWave2 => AngleWave, BoostLine2 => BoostLine);
 
 impl From<OnChart> for Curve2 {
     fn from(c: OnChart) -> Self {
@@ -756,6 +762,22 @@ pub(crate) mod tests {
             for sense in [Sense::Forward, Sense::Reversed] {
                 out.push(
                     AngleWave2::new(arcs, -0.7, sense, 2.0, 0.5, -1.25)
+                        .unwrap()
+                        .into(),
+                );
+            }
+        }
+        out
+    }
+
+    /// Boost lines on three pieces, each sense and axis.
+    pub(crate) fn boost_lines() -> Vec<Curve2> {
+        let b = crate::Boosts::new(-1.25, 1.5, 3).unwrap();
+        let mut out = Vec::new();
+        for axis in [AngleAxis::U, AngleAxis::V] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                out.push(
+                    BoostLine2::new(b, axis, 0.3, sense, 2.0, 0.5)
                         .unwrap()
                         .into(),
                 );
@@ -935,6 +957,7 @@ pub(crate) mod tests {
             .into_iter()
             .chain(angle_lines())
             .chain(angle_waves())
+            .chain(boost_lines())
             .chain(
                 crate::chart::tests::pairs()
                     .into_iter()
@@ -987,6 +1010,7 @@ pub(crate) mod tests {
                         Curve2::Hyperbola(k) => check!(k),
                         Curve2::AngleLine(a) => angle_check!(a),
                         Curve2::AngleWave(a) => angle_check!(a),
+                        Curve2::BoostLine(a) => angle_check!(a),
                         Curve2::OnChart(a) => angle_check!(a),
                         Curve2::Nurbs(n) => {
                             let nan = [[f64::NAN; 2]; 5];

@@ -32,9 +32,9 @@ use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
-    AngleAxis, AngleLine2, AngleWave2, Chart, ChartKind, Circle, Circle2, Curve, Curve2,
-    CurveError, Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line, Line2, OnChart, Parabola,
-    Parabola2, ParamShift,
+    AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, ChartKind, Circle, Circle2,
+    Curve, Curve2, CurveError, Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line, Line2, OnChart,
+    Parabola, Parabola2, ParamShift,
 };
 use scx_num::Length;
 use scx_num::extent1d::Extent1d;
@@ -99,6 +99,7 @@ tags! {
         AngleWave = 7, "angle_wave";
         OnChart = 8, "on_chart";
         OnChartShifted = 9, "on_chart_shifted";
+        BoostLine = 10, "boost_line";
     }
 }
 
@@ -718,6 +719,16 @@ impl Record for Curve2 {
                 let (c, s) = a.amplitudes();
                 put_all(w, &[a.mean(), c, s])
             }
+            Self::BoostLine(a) => {
+                w.tag(Curve2Kind::BoostLine);
+                let b = a.boosts();
+                put_all(w, &[b.start(), b.end()])?;
+                w.u32(b.pieces());
+                put_axis(w, a.axis());
+                w.f64(a.start())?;
+                put_sense(w, a.sense());
+                put_all(w, &[a.other(), a.rate()])
+            }
             Self::OnChart(o) => {
                 let shift = o.shift();
                 let shifted = shift != ParamShift::NONE;
@@ -808,6 +819,18 @@ impl Record for Curve2 {
                 let [mean, c, s] = take_n::<3, _>(r)?;
                 AngleWave2::new(arcs, start, sense, mean, c, s)
                     .map(Self::AngleWave)
+                    .map_err(curve_at(at))
+            }
+            Curve2Kind::BoostLine => {
+                let [t0, t1] = take_n::<2, _>(r)?;
+                let pieces = r.u32()?;
+                let boosts = Boosts::new(t0, t1, pieces).map_err(curve_at(at))?;
+                let axis = take_axis(r)?;
+                let start = r.f64()?;
+                let sense = take_sense(r)?;
+                let [other, rate] = take_n::<2, _>(r)?;
+                BoostLine2::new(boosts, axis, start, sense, other, rate)
+                    .map(Self::BoostLine)
                     .map_err(curve_at(at))
             }
             Curve2Kind::OnChart | Curve2Kind::OnChartShifted => {

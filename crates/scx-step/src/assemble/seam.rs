@@ -2734,7 +2734,7 @@ fn crossings(u: &Use, k: usize, c: f64, pk: f64) -> Vec<f64> {
 /// A 3-D curve through a chart ([`chart_turns`]) turns where its chart coordinate does.
 fn turns_of(pc: &Curve2, k: usize, lo: f64, hi: f64) -> Option<Vec<f64>> {
     let harmonic_k = match pc {
-        Curve2::Line(_) | Curve2::AngleLine(_) => false,
+        Curve2::Line(_) | Curve2::AngleLine(_) | Curve2::BoostLine(_) => false,
         Curve2::AngleWave(_) => k == 1,
         Curve2::Circle(_) | Curve2::Ellipse(_) => true,
         Curve2::OnChart(o) => return chart_turns(o, k, lo, hi),

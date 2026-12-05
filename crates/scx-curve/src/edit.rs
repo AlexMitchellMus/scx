@@ -248,6 +248,7 @@ impl Curve2 {
             Self::Nurbs(n) => restrict_nurbs(n, e).map(Self::Nurbs),
             Self::AngleLine(a) => restrict_angle(self, a.domain(), e),
             Self::AngleWave(a) => restrict_angle(self, a.domain(), e),
+            Self::BoostLine(a) => restrict_angle(self, a.domain(), e),
             Self::OnChart(a) => Ok(Self::OnChart(Arc::new(a.restrict(e)?))),
         }
     }
@@ -258,6 +259,7 @@ impl Curve2 {
         match self {
             Self::AngleLine(a) => Self::AngleLine(a.reversed()),
             Self::AngleWave(a) => Self::AngleWave(a.reversed()),
+            Self::BoostLine(a) => Self::BoostLine(a.reversed()),
             Self::OnChart(a) => Self::OnChart(Arc::new(a.reversed())),
             Self::Line(l) => Self::Line(l.reversed()),
             Self::Circle(c) => Self::Circle(c.reversed()),
@@ -307,6 +309,7 @@ impl Curve2 {
                 .ok()
                 .map(Self::AngleWave)
             }
+            Self::BoostLine(l) if k == 1.0 => Some(Self::BoostLine(l.shifted(by))),
             Self::OnChart(o) => o.reparametrized(shift).ok().map(Self::from),
             Self::Nurbs(n) => {
                 let knots: Vec<f64> = n.knots().iter().map(|&t| (t + by) / k).collect();

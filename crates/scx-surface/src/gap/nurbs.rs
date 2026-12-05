@@ -383,19 +383,30 @@ pub(super) struct PcurveOnNurbs<'a> {
 /// Per direction `n` repeats in, or per direction where it is a surface's net read within a
 /// bound over its domain only (`padded`, [`NetPad`]), its domain where the pcurve's values provably stay in
 /// it: a NURBS pcurve whose control points lie in the domain along that direction, its
-/// weights positive (each value is a convex combination of the points). A point past an
+/// weights positive (each value is a convex combination of the points), or a line constant
+/// along that direction (an iso line, a seam's pcurve on the cut) at a value in the domain:
+/// its interval values there are that value widened by rounding, past the cut. A point past an
 /// end by no more than the rounding of a parameter there ([`EDGE_SLACK`], as a net box's
 /// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding. On
 /// a padded net with no period the points are in the domain exactly, or nothing is proved.
 /// Decided once per pcurve from its exact data, so a seam's pcurve on the cut keeps to
 /// its side.
 pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2, padded: bool) -> [Option<Ivl>; 2] {
-    let Curve2::Nurbs(c) = pcurve else {
-        return [None, None];
+    // Along direction `k`, whether every value of the pcurve is within `[lo, hi]`.
+    let within = |k: usize, lo: f64, hi: f64| match pcurve {
+        Curve2::Nurbs(c) => {
+            c.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
+                && c.points()
+                    .iter()
+                    .all(|q| q.get(k).is_some_and(|&x| lo <= x && x <= hi))
+        }
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            let (x, dx) = if k == 0 { (o.x, d.x) } else { (o.y, d.y) };
+            dx == 0.0 && lo <= x && x <= hi
+        }
+        _ => false,
     };
-    if c.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
-        return [None, None];
-    }
     [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
         let slack = match n.period(axis) {
             Some(_) => EDGE_SLACK,
@@ -405,10 +416,7 @@ pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2, padded: bool) -> [Op
         let (a, b) = n.knot_vector(axis).ends();
         let slack = |e: f64| slack * e.abs().max(1.0);
         let (lo, hi) = (a - slack(a), b + slack(b));
-        c.points()
-            .iter()
-            .all(|q| q.get(k).is_some_and(|&x| lo <= x && x <= hi))
-            .then(|| Ivl::new(a, b))
+        within(k, lo, hi).then(|| Ivl::new(a, b))
     })
 }
 

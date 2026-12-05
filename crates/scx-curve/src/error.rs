@@ -25,6 +25,7 @@
 //! | none: a NURBS curve's inversion runs the general solver | [`Unsupported::NurbsInversion`] for degree 2 or more in [`Curve::invert`](crate::Curve::invert) (degree 1 is a closed form; `invert_within` searches) |
 //! | new (63 §4.11): an angle line's 2-D inversion | [`Unsupported::AngleLineInversion`] |
 //! | new (63 §4.14): an angle wave's 2-D inversion | [`Unsupported::AngleWaveInversion`] |
+//! | new (surface generators slice 1): a boost line's 2-D inversion with a rate, or past its reach | [`Unsupported::BoostLineInversion`] |
 //! | new (73 §21): a curve on a chart's 2-D inversion runs out of budget, or is stopped | [`CurveError::Exhausted`], [`CurveError::Stopped`] |
 //!
 //! `TooLarge` and `Solve` (63 §3.2) join with the first operation that can produce them.
@@ -100,6 +101,9 @@ pub enum Unsupported {
     AngleLineInversion,
     /// An angle wave's closest point or inversion, not built, as an angle line's.
     AngleWaveInversion,
+    /// A boost line's closest point where it has a rate, or past its end pieces' reach
+    /// (no nearest point there).
+    BoostLineInversion,
 }
 
 /// A size or direction too small to give a curve. A length's threshold is the pin's
@@ -215,6 +219,9 @@ impl CurveError {
             Self::Unsupported(Unsupported::AngleWaveInversion) => {
                 "unsupported_angle_wave_inversion"
             }
+            Self::Unsupported(Unsupported::BoostLineInversion) => {
+                "unsupported_boost_line_inversion"
+            }
             Self::Exhausted(e) => e.name(),
             Self::Stopped => Stopped.name(),
             Self::ArcLength(e) => e.name(),
@@ -295,6 +302,9 @@ impl fmt::Display for CurveError {
             Self::Unsupported(Unsupported::AngleWaveInversion) => {
                 f.write_str("an angle wave's inversion is not built")
             }
+            Self::Unsupported(Unsupported::BoostLineInversion) => f.write_str(
+                "a boost line's inversion is built only at no rate and within its pieces' reach",
+            ),
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped => Stopped.fmt(f),
             Self::ArcLength(e) => e.fmt(f),
