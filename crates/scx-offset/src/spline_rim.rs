@@ -9,6 +9,9 @@
 //!   `seam_iso_curve` for a seam, and its ruled wall's far side for a rim. Both edges of a
 //!   pair at one parameter are a normal apart, so every use's pcurve on the offset face is
 //!   the source's, unchanged.
+//! - **An edge off the iso lines** has `t -> N(p(t))` as its image, the net at the edge's
+//!   pcurve on the edge's own parameter: exact where the pcurve is a line on a polynomial net,
+//!   else a certified fit ([`image`], row `PF718`), its use's pcurve again the source's.
 //! - **The wall** is the surface the normals sweep along the rim: a plane where the rim and
 //!   the normals lie in one ([`plane`]), else ruled between the rim's two images, which are
 //!   at one parameter ([`ruled`]; the pin's `create_edge_edge_blend`).
@@ -29,6 +32,10 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Definition, Plane, Surface};
 
 use crate::net::certified_offset_net;
+
+mod image;
+
+pub(crate) use image::Fitted;
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
 /// procedural one that is not a blend (its offset is a blend).
@@ -131,17 +138,71 @@ impl Iso {
     }
 }
 
+/// An edge's place on its spline face: an iso line, or any pcurve on the edge's parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Place {
+    /// On an iso line at an affine parameter.
+    Iso(Iso),
+    /// Along this pcurve, on the edge's own parameter (row `PF718`).
+    Pcurve(Curve2),
+}
+
+impl Place {
+    /// The place `geom` gives: its iso line where it is one, else its pcurve.
+    fn of(geom: &UseGeom) -> Option<Self> {
+        if let Some(iso) = Iso::of(geom) {
+            return Some(Self::Iso(iso));
+        }
+        match geom {
+            UseGeom::Pcurve { curve, .. } => Some(Self::Pcurve(curve.clone())),
+            UseGeom::Point(_) => None,
+        }
+    }
+
+    /// The edge's uv at `t`.
+    pub(crate) fn uv(&self, t: f64) -> Point2 {
+        match self {
+            Self::Iso(iso) => iso.uv(t),
+            Self::Pcurve(c) => c.point(t),
+        }
+    }
+
+    /// The edge's image on `net` over `interval`: the net's iso curve, exact, or `N(p(t))`
+    /// ([`image`]), within `aim` of the net and its gap recorded where it is fitted; `None`
+    /// where it has none.
+    pub(crate) fn image(
+        &self,
+        net: &Arc<NurbsSurface<3>>,
+        interval: Extent1d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Fitted> {
+        match self {
+            Self::Iso(iso) => iso
+                .image(net, interval)
+                .map(|curve| Fitted { curve, bound: None }),
+            Self::Pcurve(p) => image::image(net, p, interval, aim, budget, stop).ok(),
+        }
+    }
+
+    /// Whether the place is an iso line.
+    pub(crate) const fn is_iso(&self) -> bool {
+        matches!(self, Self::Iso(_))
+    }
+}
+
 /// How the image of an edge of a sheet is made.
 pub(crate) enum Image {
     /// In closed form on this face, which is not a spline.
     Closed(FaceId),
-    /// On this face's net at this iso line.
-    Net(FaceId, Iso),
+    /// On this face's net at this place.
+    Net(FaceId, Place),
 }
 
 /// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
 /// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
-/// pcurve recorded with a gap past the resolution's `zone`, an edge on no iso line, or one
+/// pcurve recorded with a gap past the resolution's `zone`, an edge with no pcurve, or one
 /// that is not a line or circle shared with a curved analytic face.
 pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
     let mut spline = None;
@@ -154,7 +215,18 @@ pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
         gap |= past(u.bound());
         if is_spline(face.surface()) {
             spline = Some(());
-            iso = iso.or_else(|| Iso::of(u.geom()).map(|i| Image::Net(face.id(), i)));
+            // An iso line on any use is taken over a pcurve off them.
+            let better = match &iso {
+                None => true,
+                Some(Image::Net(_, held)) => !held.is_iso(),
+                Some(Image::Closed(_)) => false,
+            };
+            if better
+                && let Some(p) = Place::of(u.geom())
+                && (iso.is_none() || p.is_iso())
+            {
+                iso = Some(Image::Net(face.id(), p));
+            }
         } else {
             other = Some(face);
         }

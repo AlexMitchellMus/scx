@@ -15,7 +15,8 @@
 //!   offset planes meet ([`Join::Extend`]), its ends on the wall plane at the rim or on a
 //!   third face's offset plane;
 //! - a face on a spline (a NURBS or procedural surface) is put on its offset's certified net,
-//!   and its edges, which lie on iso lines of the face, on the net's iso curves there
+//!   and its edges on the net's iso curves where they lie on iso lines of the face, a rim off
+//!   them on the net at its pcurve (exact on a line, else a certified fit; row `PF718`)
 //!   (`crate::spline_rim`);
 //! - each rim edge has a wall, the surface its face's normal sweeps along it: a plane on a
 //!   line, and on a circle a cylinder (normal parallel to the axis), a plane (normal
@@ -31,7 +32,7 @@
 //! low layer (modified, not created).
 //!
 //! **Not built** (research 74 §91 Open): a sheet of spline faces on more than one surface, or
-//! on a spline and another kind; a spline face's edge off its iso lines; a crease between
+//! on a spline and another kind; a spline face's smooth edge or seam off its iso lines; a crease between
 //! faces not both planes (the offsets meet in an intersection curve, not a closed form here);
 //! a crease ending at a vertex that is not met by a plane; [`Join::Round`]; a layer whose topology changes
 //! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
@@ -39,6 +40,7 @@
 //! (`thick_section`: a bend thickened toward its centre past its radius).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
@@ -47,6 +49,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -60,7 +63,7 @@ use crate::error::{
 };
 use crate::join::{Join, gate};
 use crate::sheets::certified_image;
-use crate::spline_rim::{self, Image, Iso, WallEdges, is_spline};
+use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::surface::{clamped, offset_over};
 use crate::sweep;
 
@@ -351,9 +354,9 @@ struct Read {
     /// The up direction at each vertex on each face round it.
     ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>>,
     kinds: BTreeMap<EdgeId, Kind>,
-    /// The edges whose image is on a spline face's net, each with its iso line on the face
-    /// its kind names.
-    isos: BTreeMap<EdgeId, Iso>,
+    /// The edges whose image is on a spline face's net, each with its place (an iso line or
+    /// its pcurve) on the face its kind names.
+    places: BTreeMap<EdgeId, Place>,
     chains: Vec<Chain>,
     /// The wall plane through a rim vertex where sharp edges end inside one wall.
     walls_at: BTreeMap<VertexId, Surface>,
@@ -367,6 +370,9 @@ struct Layer {
     faces: BTreeMap<FaceId, Surface>,
     edges: BTreeMap<EdgeId, EdgeShape>,
     points: BTreeMap<VertexId, Point3>,
+    /// The recorded gap of each edge whose image on its spline face's net is fitted, for its
+    /// use there (the pcurve is the source's).
+    bounds: BTreeMap<EdgeId, Arc<Recorded>>,
 }
 
 fn sigma_of(sigma: &BTreeMap<FaceId, f64>, f: FaceId) -> Result<f64, OffsetError> {
@@ -460,7 +466,7 @@ impl Read {
             ups.insert(v.id(), round);
         }
         let mut kinds = BTreeMap::new();
-        let mut isos = BTreeMap::new();
+        let mut places = BTreeMap::new();
         for e in body.edges() {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
@@ -515,12 +521,15 @@ impl Read {
                         }
                     }
                     match (kind, image) {
-                        (Kind::Rim(f), Image::Net(_, iso)) => {
-                            isos.insert(id, iso);
+                        (Kind::Rim(f), Image::Net(_, place)) => {
+                            places.insert(id, place);
                             Kind::Rim(f)
                         }
-                        (_, Image::Net(f, iso)) => {
-                            isos.insert(id, iso);
+                        // A smooth edge or seam off the iso lines is not built here: the
+                        // image would lie on one face's net only.
+                        (_, Image::Net(_, Place::Pcurve(_))) => return Err(bad()),
+                        (_, Image::Net(f, place)) => {
+                            places.insert(id, place);
                             Kind::Smooth(f)
                         }
                         (_, Image::Closed(f)) => Kind::Smooth(f),
@@ -535,7 +544,7 @@ impl Read {
             sigma,
             ups,
             kinds,
-            isos,
+            places,
             chains: Vec::new(),
             walls_at: BTreeMap::new(),
             single_plane,
@@ -760,9 +769,9 @@ impl Read {
         });
         let mut ups = [Vec3::new(0.0, 0.0, 0.0); 4];
         let from = body.vertex(rim.from).ok_or_else(defect)?.point();
-        if let Some(iso) = self.isos.get(&rim.edge) {
+        if let Some(place) = self.places.get(&rim.edge) {
             for (u, &t) in ups.iter_mut().zip(&ts) {
-                let n = surface.normal(iso.uv(t), [Approach::Above; 2]);
+                let n = surface.normal(place.uv(t), [Approach::Above; 2]);
                 *u = n.ok_or_else(fail)?.as_vec() * s;
             }
             let at = ts.iter().copied().zip(ups);
@@ -936,6 +945,7 @@ impl Read {
             }
         }
         let mut edges = BTreeMap::new();
+        let mut bounds = BTreeMap::new();
         let mut refit = Vec::new();
         for (&id, &kind) in &self.kinds {
             let e = body.edge(id).ok_or_else(defect)?;
@@ -943,16 +953,19 @@ impl Read {
             let shape = match (kind, e.shape()) {
                 (Kind::Collapsed, _) => EdgeShape::Collapsed,
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { interval, .. })
-                    if let Some(iso) = self.isos.get(&id) =>
+                    if let Some(place) = self.places.get(&id) =>
                 {
                     let Some(Surface::Nurbs(net)) = faces.get(&f) else {
                         return Err(defect());
                     };
-                    let curve = iso
-                        .image(net, *interval)
+                    let image = place
+                        .image(net, *interval, aim, budget, stop)
                         .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
+                    if let Some(b) = image.bound {
+                        bounds.insert(id, b);
+                    }
                     EdgeShape::Curve {
-                        curve,
+                        curve: image.curve,
                         interval: *interval,
                     }
                 }
@@ -1029,7 +1042,7 @@ impl Read {
             for r in chain
                 .uses
                 .iter()
-                .filter(|r| self.isos.contains_key(&r.edge))
+                .filter(|r| self.places.contains_key(&r.edge))
             {
                 let Some(EdgeShape::Curve { curve, interval }) = edges.get(&r.edge) else {
                     return Err(defect());
@@ -1043,6 +1056,7 @@ impl Read {
             faces,
             edges,
             points,
+            bounds,
         })
     }
 
@@ -1196,6 +1210,7 @@ impl Layer {
             faces,
             edges,
             points,
+            bounds: BTreeMap::new(),
         }
     }
 
@@ -1221,8 +1236,15 @@ impl Layer {
             draft.face_mut(f).ok_or_else(defect)?.surface = s.clone();
         }
         for &f in faces {
-            // A spline face's net is on the source's uv: its pcurves are the source's.
+            // A spline face's net is on the source's uv: its pcurves are the source's, each
+            // use of a fitted image recording the fit's gap.
             if self.faces.get(&f).is_some_and(is_spline) {
+                let rec = draft.face_mut(f).ok_or_else(defect)?;
+                for u in rec.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
+                    if let Some(b) = self.bounds.get(&u.edge) {
+                        u.bound = Some(Arc::clone(b));
+                    }
+                }
                 continue;
             }
             draft
@@ -1364,8 +1386,10 @@ fn build(
                 .map(|lp| {
                     lp.uses()
                         .map(|u| {
-                            let e = *ne.get(&u.edge().id())?;
-                            Some(EdgeUse::new(e, u.sense(), u.geom().clone()))
+                            let id = u.edge().id();
+                            let mut used = EdgeUse::new(*ne.get(&id)?, u.sense(), u.geom().clone());
+                            used.bound = new.bounds.get(&id).cloned();
+                            Some(used)
                         })
                         .collect::<Option<Vec<_>>>()
                         .map(LoopRecord::new)
