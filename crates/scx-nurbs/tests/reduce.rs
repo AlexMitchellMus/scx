@@ -191,3 +191,49 @@ fn bad_tolerances_and_unclamped_curves_are_refused() {
     let u = NurbsCurve::new(kv, vec![[0.0], [1.0], [0.0]], None).unwrap();
     assert!(matches!(u.reduce_degree(1.0), Err(NurbsError::Unclamped)));
 }
+
+/// The pin's ops `degree_reduced` (`spline.rs`, test
+/// `the_degree_of_an_elevated_parabola_reduces`): one degree off whatever it moves, which is
+/// [`NurbsCurve::reduce_degree_once`] at `f64::MAX`. A degree-elevated parabola comes back
+/// to the parabola, a line has no lower degree, and a cubic that is no quadratic still
+/// gives one, with its bound.
+#[test]
+fn one_degree_off_whatever_it_moves() {
+    let parabola = NurbsCurve::<3>::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let elevated = NurbsCurve::<3>::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [2.0 / 3.0, 4.0 / 3.0, 0.0],
+            [4.0 / 3.0, 4.0 / 3.0, 0.0],
+            [2.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let back = elevated.reduce_degree_once(f64::MAX).unwrap().unwrap();
+    assert_eq!(back.curve.degree(), 2);
+    assert!(back.bound < 1e-9);
+    assert!(close(&back.curve, &parabola, 1e-12), "{:?}", back.curve);
+
+    let line = NurbsCurve::<3>::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    assert!(line.reduce_degree_once(f64::MAX).unwrap().is_none());
+
+    let moved = cubic().reduce_degree_once(f64::MAX).unwrap().unwrap();
+    assert_eq!(moved.curve.degree(), 2);
+    assert!(
+        moved.bound > 1e-3 && moved.bound.is_finite(),
+        "{}",
+        moved.bound
+    );
+}
