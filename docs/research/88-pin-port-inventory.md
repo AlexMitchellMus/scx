@@ -32967,3 +32967,15 @@ The threshold is the zone, not the file's uncertainty: a face wider than the zon
 `measure_edges`: the off-form allowance (`form_box`, `off_form`) is not needed: `Assembler::gaps` certifies each edge against the exact surface, with no form box. `joint_groups`: not needed: only `onto_form` uses it (moving a form pcurve's control points beside a joint), and scx has no form pcurves. `add_face_with_pcurves` stays PF848.
 
 Tests (tp_step): `a_face_narrower_than_the_tolerance_that_cannot_be_read_is_left_out_its_sides_made_one`, `a_face_of_no_size_that_cannot_be_read_is_left_out_and_named`, `a_face_of_two_pairs_of_coincident_edges_that_cannot_be_read_is_left_out_and_named`, `a_face_that_runs_twice_the_same_way_round_a_triangle_is_not_a_sliver`, `a_splines_excursion_between_samples_is_not_a_short_edge`, `a_hole_goes_on_the_turn_of_the_strip_it_is_inside`, `a_hole_low_in_the_strip_stays_on_the_first_turn`. The pin's `a_splines_excursion_between_samples_is_not_within_the_long_edges_tolerance` is `curve_curve_gap`'s own certification (scx-surface gap tests).
+
+## STEP wound port slice 2 as built (12-05): long wound strips need no split (PF1132)
+
+On PF1132 (io3 slice 4: the body check follows a pcurve of any number of turns), the pin's 24-turn strip (r 4.2, pitch 1.25, 96 rational quarters, uncertainty 0.1) builds as one face with the file's four edges at the strip's area. The 150-turn strip does too (io3 slice 4 ported `a_cylinder_face_that_winds_150_turns_is_read`). Both were refused before only by the check's period-jump sampling, so nothing else fails. Splitting gives no more correct body either: the pin splits so its Hermite pcurve fit holds at its construction tolerance, and scx's pcurves are the helices' exact charts.
+
+| pin | scx |
+|---|---|
+| `Assembly::split_long_wound_edges` | not needed: no pcurve fit to hold (was mapped to `sew`) |
+| `Assembly::wound_pcurves`, `onto_form` | not needed: exact OnChart pcurves and `seam::lift` (were mapped to `sew`) |
+| `wound::pcurve`, `piece_ends`, `points_of`, `hermite_pieces` | not needed: the Hermite fit along a non-closing form |
+
+Test (tp_step): `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit` (scx: no split, four edges, area 0.5 · 96 · π/2 · 4.2). Slice 1's `a_cylinder_face_that_winds_is_written_as_its_cylinder` is removed on purpose: it duplicated io3 slice 4's `a_cylinder_face_that_winds_is_its_cylinder` (the same ten-quarter strip from each quarter, which checks the cylinder; slice 1's checked the area). Slice 1's `wound_strip` helper gave way to io3's (gap before rise).
