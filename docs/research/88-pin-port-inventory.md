@@ -34948,6 +34948,20 @@ crossing extended supports at once (PF1112). The face-count tests prove that no 
 - the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
 
 The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
+## brepmake4 port slice 4 as built (12-05): a slid curve sweeps its exact extrusion
+
+The pin's translational `edge_sweep_higher` slides any curve into its extrusion. `sweep_selected` used to build only a line (a plane) or a circle slid along its axis (a cylinder), and refused every other curve as `SlidEdge`. Now `slid_form` slides another curve into the exact NURBS surface `C(u) + t v`: its NURBS form over the edge, extruded with `NurbsSurface::translational`. It builds where the curve, seen along `v`, runs strictly one way across `d`, the chord less its part along `v`. This is `monotone_along`, the height check of slice 2's `turns_once`, now shared. `d . C'` then never vanishes. So no tangent lies along `v` and the surface is regular, and no line along `v` meets the curve twice, so the surface does not cross itself.
+Exact pcurves: the end paths are lines on the NURBS face. `pcurve_standing` (scx-surface) now gives a line on a NURBS surface the iso line its degree-1 form is, in the face's own parameter, when the lifting check holds. Before, that line was `NeedsFit`. This is the extrusion's side rows, as PF1135 did for a Revolution's rims. The generator and its copy are the net's own rows (`iso_line`, as before). The rule is kernel-wide: any line that is a NURBS face's straight iso curve now gets its exact pcurve instead of `NeedsFit`, and only where the fitted writer would have fitted it.
+Still `SlidEdge`:
+- a closed curve;
+- a curve whose chord lies along the slide;
+- a curve that turns back across `d`, or whose end tangents lie square to `d` (the half ellipse slid straight up).
+The pin builds these unchecked.
+
+Tests (scx-make sweep_selected):
+- `a_curve_slid_one_way_across_its_chord_sweeps_its_extrusion`: the quarter ellipse slid straight up and slanted. One NURBS face is added. The area matches a quadrature of `|C' x v|`, and the volume is unchanged.
+- `a_curve_slid_where_it_turns_back_across_the_slide_is_named`.
+None removed. Cost: only edges refused before take the new path. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
 
 ## fillet-corner6 port slice 1 as built (12-05): join.rs rolled_sides, topology.rs, the pin's nx1 side-edge tests
 
@@ -35001,3 +35015,13 @@ sampled: none. solidcore bugs: none.
 Changed on purpose: the cone and torus tests asserted that a ruling and a meridian were unsupported; those asserts are gone (the cases are now built by the new tests), and the unused helper `unsupported_curve` is removed. No test was removed.
 
 Cost: only cases that were refused are now built; no existing path changes. Sampled: none. solidcore bugs: none.
+### surface generators port slice 1 as built (12-05): the hyperbola seam
+
+Ruled 12-05 (coordinator, revising (b)): the generator stays the hyperbola's exact rational spline, so `to_nurbs` stays exact and the face writes back as it reads. The seam gets its own `Curve2` kind instead.
+
+- `scx_curve::Boosts`: the pin's piece rule (`ceil(width / step)` pieces, at most 64) and the spline built from it (`Boosts::spline`, each piece from `Curve::nurbs_form`). `scx_step::geom::swept::open_nurbs` now calls it, so the read spline and the seam share one break rule. `Boosts::of_spline` recognises such a spline from its knots.
+- `scx_curve::BoostLine2`: `v = boost(t)` at fixed `u` (or the other way round), the boost on each piece `m + (h / tanh(h/2)) tanh((t - m)/2)`. Exact point, jets (the `tanh` recursion, chain rule), interval enclosures joined across the pieces, reversal, shift, restrict, extent (monotone: its ends), and a closed-form foot at no rate (other rates refuse `Unsupported::BoostLineInversion`).
+- `scx_surface::pcurve::meridians`: a hyperbola on a Revolution of such a spline gives both senses' boost lines at the azimuth; the lifting check picks one. Rims keep their closed roots (`span_heights` on the degree-2 spline).
+- The kind is carried everywhere a `Curve2` is matched: brep content words, record tag `boost_line` (format version 7), the draft transform, seam iso and period shifts, the seam turn count.
+
+**Tests.** Added: the scx-curve `boost_line` tests (piece count, spline at the map is the hyperbola, chain-rule jets, interval enclosure, foreign splines, points and feet); the record round trip covers the kind; `a_hyperbola_revolved_builds_its_hyperboloid_band` (scx-step: reads, builds with no findings, volume against the closed form, and writes back). None removed. **Sampled.** None. **Solidcore bugs.** None.
