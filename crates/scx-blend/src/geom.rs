@@ -1755,6 +1755,12 @@ fn ready(
                 _ => EndAt::Corner(v),
             });
         }
+        // a rolling ball of varying radius at a break of its law (row PT200): the touch
+        // circles either side differ, so the corner ball's builder ends both pieces
+        // ([`crate::law_corner`])
+        if plain && law_varies(blend) {
+            return Ok(EndAt::Corner(v));
+        }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
                 return Ok(EndAt::Join(vertex, ta));
@@ -1849,13 +1855,15 @@ fn ready(
     }
     // a rolling ball of varying radius is its exact cone alone (row BL56c): no net (the
     // envelope's is not built), and each end the cone's cut by an end face (or two, row
-    // `BL7n-b`), not a section of the cross-section round
+    // `BL7n-b`), not a section of the cross-section round, or a law corner's (row PT200)
     if law_varies(blend)
         && (exact.is_none()
             || run.closed().is_some()
             || !ends.iter().zip(kinds).all(|(at, kind)| {
                 matches!(at, EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..))
                     || kind == Some(CornerKind::End(EndKind::Vanishes))
+                    || (matches!(at, EndAt::Corner(..))
+                        && kind == Some(CornerKind::Join(JoinKind::Plain)))
             }))
     {
         return Err(GeomError::RollingBallLaw { edge: e });
@@ -4970,7 +4978,7 @@ struct March {
 }
 
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
-fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
+pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
         return None;
     };

@@ -650,7 +650,7 @@ fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
 }
 
 /// The normal of a plane face.
-fn plane_normal(body: &Brep, face: FaceId) -> Result<Vec3, FillError> {
+pub(crate) fn plane_normal(body: &Brep, face: FaceId) -> Result<Vec3, FillError> {
     let x = body.face(face).ok_or(FillError::NotPlane { face })?;
     match x.surface() {
         Surface::Plane(p) => Ok(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),

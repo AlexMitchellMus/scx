@@ -40,6 +40,7 @@ mod reads;
 mod recognize;
 mod rise;
 mod round_face;
+mod round_joint;
 mod sheet_seams;
 mod spacing;
 mod src_c_curve_on;
