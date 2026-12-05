@@ -15,10 +15,12 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Conic2, Coverage, Ellipse3, JointCircle, Near, OutwardPlane,
-    PlaneCylinder, along_axis_to_plane, area_left, band_coverage, circle_joint_bands,
-    circle_off_plane, circle_on_plane, ellipse_in_frame, onto_cylinder, plane_meets_cylinder,
+    BodyqError, BodyqRefusal, CircleJoints, Conic2, Coverage, Ellipse3, JointCircle, Near,
+    OutwardPlane, PlaneCylinder, along_axis_to_plane, area_left, band_coverage, circle_joint_bands,
+    circle_off_plane, circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder,
+    plane_meets_cylinder,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
@@ -696,4 +698,153 @@ fn a_band_is_whole_only_within_coincidence_times_its_perimeter() {
             Coverage::Part
         );
     }
+}
+
+/// A clockwise circle of `r` about `c`: a hole.
+fn hole(c: Point2, r: f64) -> Vec<Segment> {
+    vec![Segment::circle(c, r, Sense::Reversed)]
+}
+
+fn disc(c: Point2, r: f64, holes: Vec<Vec<Segment>>) -> Region {
+    Region::new(vec![Segment::circle(c, r, Sense::Forward)], holes, res()).unwrap()
+}
+
+/// The square of half side `half` about the origin.
+fn square(half: f64, holes: Vec<Vec<Segment>>) -> Region {
+    let pts = [
+        Point2::new(-half, -half),
+        Point2::new(half, -half),
+        Point2::new(half, half),
+        Point2::new(-half, half),
+    ];
+    let outer = (0..4)
+        .map(|k| Segment::line(pts[k], pts[(k + 1) % 4]))
+        .collect();
+    Region::new(outer, holes, res()).unwrap()
+}
+
+fn total(regions: &[Region]) -> f64 {
+    regions.iter().map(Region::area).sum()
+}
+
+/// A tube of radii 8 and 10 about `c`, joined on its halfway radius 9.
+fn tube(c: Point2) -> JointCircle {
+    JointCircle {
+        centre: c,
+        ..tube_circle()
+    }
+}
+
+/// [`join_on_circles`] at the pin's tests' tolerance, 1e-6.
+fn join(
+    shared: &[Region],
+    filled: &[Region],
+    filled_over: f64,
+    circles: &[JointCircle],
+) -> Result<CircleJoints, BodyqError> {
+    let n = Near::new(mm(1e-6), mm(100.0)).unwrap();
+    join_on_circles(
+        shared,
+        filled,
+        filled_over,
+        circles,
+        res(),
+        &n,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// The pin's `a_plates_sheet_is_ended_on_the_circle_of_the_tube_it_carries`: a plate's sheet
+/// 60 x 60 with the bore's hole (radius 8), 3600 - 64 pi, filled over the tube's foot (radii 8
+/// to 10, 36 pi). Joined on radius 9: 3600 - 81 pi, one hole, the foot the joint's.
+#[test]
+fn a_plates_sheet_is_ended_on_the_circle_of_the_tube_it_carries() {
+    let o = Point2::new(0.0, 0.0);
+    let foot = disc(o, 10.0, vec![hole(o, 8.0)]);
+    let plate = square(30.0, vec![hole(o, 8.0)]);
+    let made = join(&[plate], &[foot], 36.0 * PI, &[tube(o)]).unwrap();
+    assert_eq!(
+        (made.joined.as_slice(), made.partial.as_slice()),
+        (&[0][..], &[][..])
+    );
+    assert_eq!(made.shared.len(), 1, "{made:?}");
+    assert_eq!(made.shared[0].holes().len(), 1, "{made:?}");
+    let a = total(&made.shared);
+    assert!((a - (3600.0 - 81.0 * PI)).abs() < 1e-9, "{a}");
+    assert_eq!(made.filled_over, 0.0, "{made:?}");
+    assert_eq!(made.basis, None);
+}
+
+/// The pin's `a_cups_floor_reaches_out_to_the_circle_and_keeps_its_own_holes`: a floor of
+/// radius 18 (the bore) with a hole of radius 2 at (8, 0), in a wall of radii 18 and 20 joined
+/// on 19. The floor gains the rim 18..19 and its hole stays open: 361 pi - 4 pi.
+#[test]
+fn a_cups_floor_reaches_out_to_the_circle_and_keeps_its_own_holes() {
+    let o = Point2::new(0.0, 0.0);
+    let floor = disc(o, 18.0, vec![hole(Point2::new(8.0, 0.0), 2.0)]);
+    let wall = JointCircle {
+        centre: o,
+        radius: mm(19.0),
+        inner: mm(18.0),
+        outer: mm(20.0),
+    };
+    let made = join(&[floor], &[], 0.0, &[wall]).unwrap();
+    assert_eq!(made.joined, vec![0], "{made:?}");
+    let a = total(&made.shared);
+    assert!((a - 357.0 * PI).abs() < 1e-9, "{a}");
+    assert_eq!(made.shared[0].holes().len(), 1, "{made:?}");
+}
+
+/// The pin's `joining_one_cups_floor_keeps_the_other_floor_and_joins_it_too`: two floors of
+/// radius 18 about (0, 0) and (100, 0), each in a wall of radii 18 and 20 joined on 19. Both
+/// are kept and joined, each reaching out to 19: 361 pi each.
+#[test]
+fn joining_one_cups_floor_keeps_the_other_floor_and_joins_it_too() {
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(100.0, 0.0));
+    let wall = |c: Point2| JointCircle {
+        centre: c,
+        radius: mm(19.0),
+        inner: mm(18.0),
+        outer: mm(20.0),
+    };
+    let floors = [disc(a, 18.0, vec![]), disc(b, 18.0, vec![])];
+    let made = join(&floors, &[], 0.0, &[wall(a), wall(b)]).unwrap();
+    assert_eq!(
+        (made.joined.as_slice(), made.partial.as_slice()),
+        (&[0, 1][..], &[][..]),
+        "{made:?}"
+    );
+    assert_eq!(made.shared.len(), 2, "{made:?}");
+    for r in &made.shared {
+        let one = r.area();
+        assert!((one - 361.0 * PI).abs() < 1e-9, "{one}");
+    }
+}
+
+/// The pin's `a_tube_at_a_plates_edge_is_partial_and_the_sheet_keeps_its_edge`: the tube at
+/// (19, 0), whose ring a wall thickness outside it (10 to 12) runs past the plate's edge
+/// x = 30. Not joined: partial, the sheet as it was (3600 - 64 pi), the filled-over area as
+/// given. A circle the sheet does not touch (at (100, 0)) is neither. Radii out of order are
+/// refused.
+#[test]
+fn a_tube_at_a_plates_edge_is_partial_and_the_sheet_keeps_its_edge() {
+    let c = Point2::new(19.0, 0.0);
+    let plate = square(30.0, vec![hole(c, 8.0)]);
+    let made = join(
+        &[plate],
+        &[],
+        5.0,
+        &[tube(c), tube(Point2::new(100.0, 0.0))],
+    )
+    .unwrap();
+    assert_eq!((made.joined.len(), made.partial.as_slice()), (0, &[0][..]));
+    let a = total(&made.shared);
+    assert!((a - (3600.0 - 64.0 * PI)).abs() < 1e-9, "{a}");
+    assert_eq!(made.filled_over, 5.0);
+    let bad = JointCircle {
+        inner: mm(12.0),
+        ..tube(c)
+    };
+    assert!(join(&[square(30.0, vec![])], &[], 0.0, &[bad]).is_err());
 }

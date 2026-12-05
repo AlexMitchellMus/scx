@@ -22,9 +22,13 @@
 //!   `|N|²r_A|A′||B′|` for `Pivot`, `r` the distance from the axis (a radius gap, and the
 //!   radius times the sine between the tangents' angles to the radii).
 //!
-//! The bound closes as the square of the box, as slice 9's centred form for a property's
-//! zero stretches. Pieces that meet are joined, and small unproved pairs touching a stretch
-//! are its ends.
+//! That bound closes as the square of the box. Where it is too wide, the other equation is
+//! bounded to second order, `g(u_m, v(u_m)) + g′(u_m)(u − u_m) + ½ g″ (u − u_m)²`, with the
+//! slope `g′` at the middle's enclosed `v` and the second derivative along the curve over the
+//! box (`k_uu + 2k_uv v′ + k_vv v′² + k_v v″`, `v″` from the held equation's second
+//! derivatives): on a stretch `g′` and `g″` are nought, so this bound closes as the cube of
+//! the box and the pieces are about `∛tol` long rather than `√tol`. Pieces that meet are
+//! joined, and small unproved pairs touching a stretch are its ends.
 
 use std::cmp::Ordering;
 
@@ -32,9 +36,10 @@ use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::vector3d::Point3;
 
+use super::diff::{self, Dual2, derivs3};
 use super::{
-    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, dot, extents, holds_zero, ivl3, pt, sub,
-    sum_sq, vc,
+    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, dot, extents, holds_zero, ivl3, meet, pt,
+    square, sub, sum_sq, vc,
 };
 
 /// A stretch proved in one box.
@@ -87,6 +92,38 @@ impl Sys<'_> {
                 ]
             }
         }
+    }
+
+    /// The second derivative along the curve `h = 0` of the other equation `k` over `ranges`,
+    /// `u` running (`s` where `by_s`) and `h` the first equation where `first`:
+    /// `k_uu + 2k_uv v′ + k_vv v′² + k_v v″`, with `v′ = −h_u / h_v` and
+    /// `v″ = −(h_uu + 2h_uv v′ + h_vv v′²) / h_v`.
+    fn curvature(&self, ranges: [[f64; 2]; 2], by_s: bool, first: bool) -> Ivl {
+        let [[a0, a1], [b0, b1]] = ranges;
+        let [a, b] = self.curves;
+        let ja = a.enclose_derivs_over::<3>(Ivl::new(a0, a1));
+        let jb = b.enclose_derivs_over::<3>(Ivl::new(b0, b1));
+        let [g0, g1] = diff::equations::<Dual2>(self.equations, &derivs3(&ja), &derivs3(&jb));
+        let (h, k) = if first { (g0, g1) } else { (g1, g0) };
+        let parts = |g: Dual2| {
+            if by_s {
+                (g.d.s, g.d.t, g.ss, g.st, g.tt)
+            } else {
+                (g.d.t, g.d.s, g.tt, g.st, g.ss)
+            }
+        };
+        let (hu, hv, huu, huv, hvv) = parts(h);
+        let (_, kv, kuu, kuv, kvv) = parts(k);
+        let vp = hu.div_ulp(hv).times_point(-1.0);
+        let vp2 = square(vp);
+        let vpp = huu
+            .add_ulp(huv.mul_ulp(vp).times_point(2.0))
+            .add_ulp(hvv.mul_ulp(vp2))
+            .div_ulp(hv)
+            .times_point(-1.0);
+        kuu.add_ulp(kuv.mul_ulp(vp).times_point(2.0))
+            .add_ulp(kvv.mul_ulp(vp2))
+            .add_ulp(kv.mul_ulp(vpp))
     }
 
     /// The jets of the two curves over `ranges` (a point where a range is one).
@@ -192,8 +229,20 @@ fn along(
     let bound = other.add_ulp(total.mul_ulp(du));
     let (_, scale) = pick(scales, first);
     let allowed = Ivl::from(tol).mul_ulp(Ivl::from(scale.lo)).lo;
-    if !(scale.lo > 0.0 && bound.lo >= -allowed && bound.hi <= allowed) {
-        return None;
+    let within = |b: Ivl| scale.lo > 0.0 && b.lo >= -allowed && b.hi <= allowed;
+    if !within(bound) {
+        // to second order: the slope at the middle and the curvature along the curve over
+        // the box, so the bound closes as the cube of the box
+        let (_, (hum, kum), (hvm, kvm), _) = at(place([um, um], vi));
+        let slope = kum.sub_ulp(kvm.mul_ulp(hum.div_ulp(hvm)));
+        let taylor = other.add_ulp(slope.mul_ulp(du)).add_ulp(
+            sys.curvature(boxed, by_s, first)
+                .mul_ulp(square(du))
+                .times_point(0.5),
+        );
+        if !within(meet(bound, taylor)) {
+            return None;
+        }
     }
     // the ends: Newton on the held equation from the middle's v, kept in the box
     let end = |uu: f64| {

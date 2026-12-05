@@ -1071,6 +1071,7 @@ impl Assembler<'_> {
         if !matches!(
             surface,
             Surface::Sphere(_) | Surface::Cone(_) | Surface::Nurbs(_)
+        ) && !matches!(surface, Surface::Torus(t) if t.pole().is_some()
         ) {
             return Ok(None);
         }
@@ -1089,8 +1090,17 @@ impl Assembler<'_> {
             .flat_map(|u| &u.pts)
             .fold((0.0, 0.0), |(s, n), p| (s + p.y, n + 1.0));
         let mean = sum / n;
+        // On a surface closed round `v` too (a horn torus), the pole's copy next on the
+        // face's side of the loop.
         let Some(pole) = poles(surface)
             .into_iter()
+            .map(|p| match pers[1] {
+                Some(pv) => Pole {
+                    v: mean + side * ((p.v - mean) * side).rem_euclid(pv),
+                    ..p
+                },
+                None => p,
+            })
             .find(|p| (p.v - mean) * side > 0.0)
         else {
             return Ok(None);
