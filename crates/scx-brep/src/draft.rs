@@ -19,6 +19,7 @@
 
 mod curve_join;
 mod heal;
+mod lumps;
 mod reverse;
 mod split;
 mod transform;
