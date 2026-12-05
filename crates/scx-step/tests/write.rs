@@ -104,6 +104,13 @@ fn read_back(text: &str) -> (Exchange, Import) {
 /// volume and area within the mass integrals' own estimates, and the context's uncertainty
 /// the document's resolution. Returns the file and the built body.
 fn round_trip(body: &Brep, name: &str) -> (Exchange, Brep) {
+    round_trip_pinched(body, name, 0)
+}
+
+/// [`round_trip`] for a body with an edge of four uses: the file has the line as two edges
+/// on the same vertices, so the read-back's only findings are `pinched` vertices where
+/// the wedges of material meet (the same shape the pin's record has).
+fn round_trip_pinched(body: &Brep, name: &str, pinched: usize) -> (Exchange, Brep) {
     let w = written(body, name);
     let (ex, imp) = read_back(&w.text);
     assert_eq!(ex, w.exchange, "parse(write(x)) == x");
@@ -121,7 +128,13 @@ fn round_trip(body: &Brep, name: &str) -> (Exchange, Brep) {
         "the reader had to turn or recognise: {turned:?}"
     );
     assert!(
-        built.findings.list.is_empty() && built.findings.undecided.is_empty(),
+        built.findings.undecided.is_empty()
+            && built.findings.list.len() == pinched
+            && built
+                .findings
+                .list
+                .iter()
+                .all(|f| matches!(f, scx_check::Finding::VertexNotManifold { pieces: 2, .. })),
         "{:?}",
         built.findings
     );
@@ -931,37 +944,52 @@ fn a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area() {
     close(a, 4.0 * PI * PI * 2.0 * 2.0, 1e-8);
 }
 
+/// Every `EDGE_CURVE` of a written file has exactly two uses: the file's own entity graph.
+fn edges_have_two_uses(ex: &Exchange) {
+    let mut uses = std::collections::BTreeMap::<u64, usize>::new();
+    for (_, inst) in ex.instances() {
+        if inst.name() == "ORIENTED_EDGE" {
+            *uses.entry(rid(&inst.params()[3])).or_default() += 1;
+        }
+    }
+    assert!(!uses.is_empty());
+    assert!(uses.values().all(|&n| n == 2), "{uses:?}");
+}
+
+/// `body`, which has one edge of four uses, written: one `EDGE_CURVE` more than the body has
+/// edges (one for each wedge of material at the line), each used twice.
+fn four_uses_written(body: &Brep, name: &str) -> Written {
+    assert_eq!(body.edges().filter(|e| e.fins().len() == 4).count(), 1);
+    let w = written(body, name);
+    assert_eq!(w.edges[0][0].len(), body.edges().count() + 1);
+    edges_have_two_uses(&w.exchange);
+    w
+}
+
 #[test]
-fn a_solid_with_an_edge_of_four_uses_is_refused_by_name() {
+fn a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges() {
     // Research 88 `BB1`: two blocks united along one shared edge, which the Boolean builds
     // as an edge of four uses (D5, BO31), as it does where a bore runs within the resolution
-    // of a tube's wall. A `MANIFOLD_SOLID_BREP` uses each edge twice: the writer refuses the
-    // solid by name rather than write a shell no reader closes.
+    // of a tube's wall. A `MANIFOLD_SOLID_BREP` uses each edge twice: the line is written
+    // as two `EDGE_CURVE`s on the same two vertices, one for each wedge of material (the pin
+    // splits it the same way, `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`).
     let a = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
     let b = block([1.0, 1.0, 0.0], [1.0, 1.0, 1.0]);
     let body = run(|cx| boolean(&a, &b, BooleanOp::Union, cx))
         .unwrap()
         .body;
-    let four = body.edges().find(|e| e.fins().len() == 4).map(|e| e.id());
-    assert!(four.is_some(), "the union touches along an edge");
-    let got = run(|cx| {
-        write_bodies(
-            "part",
-            &[Body {
-                name: "touch",
-                body: &body,
-            }],
-            &WriteOptions::default(),
-            cx,
-        )
-    });
-    match got {
-        Err(WriteError::Body {
-            cause: scx_step::write::BodyCause::NonManifold { at },
-            ..
-        }) => assert_eq!(Some(at), four.map(scx_brep::Entity::Edge)),
-        other => panic!("{:?}", other.map(|w| w.text.len())),
-    }
+    let w = four_uses_written(&body, "touch");
+    // The wedges meet only along the line, whose two edges the file does not join: the two
+    // blocks read back as two solids, of the faces and the volume the body has.
+    let (_, imp) = read_back(&w.text);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 2);
+    assert!(imp.built.iter().all(|b| b.findings.list.is_empty()));
+    let faces: usize = imp.built.iter().map(|b| b.body.faces().len()).sum();
+    assert_eq!(faces, body.faces().len());
+    let volume: f64 = imp.built.iter().map(|b| measure(&b.body).0).sum();
+    close(volume, measure(&body).0, 1e-7);
+    close(volume, 2.0, 1e-7);
     // Each block alone writes, and the two apart write as two solids.
     let apart = block([1.5, 1.5, 0.0], [1.0, 1.0, 1.0]);
     let two = run(|cx| boolean(&a, &apart, BooleanOp::Union, cx))
@@ -969,4 +997,52 @@ fn a_solid_with_an_edge_of_four_uses_is_refused_by_name() {
         .body;
     let (ex, _) = read_back(&written(&two, "apart").text);
     assert_eq!(solids(&ex).len(), 2);
+}
+
+/// `block` less a cylinder, the Boolean's body; the cylinder's frame is at `o`.
+fn block_less_cylinder(size: V, o: V, radius: f64, height: f64) -> Brep {
+    let a = block([0.0; 3], size);
+    let hole = scx_make::cylinder(
+        &at(o),
+        mm(radius),
+        mm(height),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    run(|cx| boolean(&a, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+#[test]
+fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
+    // The pin's `a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`: the
+    // material touches itself along the tangent line, where the body's one shell uses the edge
+    // four times; the file has two edges there, each bounding one wedge of material, so every
+    // `EDGE_CURVE` has two uses. Truth: the block less the hole's cylinder, from the closed
+    // form, and the body's own faces.
+    let body = block_less_cylinder([31.0, 29.0, 10.0], [5.0, 14.5, -1.0], 5.0, 12.0);
+    four_uses_written(&body, "tangent");
+    let (_, built) = round_trip_pinched(&body, "tangent", 2);
+    assert_eq!(built.faces().len(), body.faces().len());
+    assert_eq!(built.edges().count(), body.edges().count() + 1);
+    close(
+        measure(&built).0,
+        31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0,
+        1e-7,
+    );
+}
+
+#[test]
+fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
+    // The pin's `a_blind_hole_tangent_to_a_side_leaves_the_side_a_crack`: the side is one face
+    // on both sides of the tangent line (joined below the hole). Its two wedges of material are
+    // the side's one use and a half of the hole, and the other half of the hole and the side's
+    // other use; each is an `EDGE_CURVE` of two uses.
+    let body = block_less_cylinder([30.0, 20.0, 10.0], [10.0, 15.0, 2.0], 5.0, 9.0);
+    four_uses_written(&body, "blind");
+    let (_, built) = round_trip_pinched(&body, "blind", 1);
+    assert_eq!(built.faces().len(), body.faces().len());
+    close(measure(&built).0, 6000.0 - PI * 25.0 * 8.0, 1e-7);
 }

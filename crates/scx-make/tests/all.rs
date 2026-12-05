@@ -75,6 +75,7 @@ mod sweep_meeting;
 mod sweep_profiles;
 mod sweep_revolved;
 mod sweep_screw;
+mod sweep_selected;
 mod sweep_solid;
 mod sweep_turn;
 mod sweep_two_rails;

@@ -61,6 +61,7 @@ mod sweep;
 mod sweep_general;
 mod sweep_revolved;
 mod sweep_screw;
+mod sweep_selected;
 mod sweep_solid;
 mod sweep_turn;
 mod torus;
@@ -112,6 +113,7 @@ pub use sweep::{
     Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placement_at, placements, sweep,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
+pub use sweep_selected::{Selection, sweep_selected};
 pub use sweep_solid::{
     Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, sweep_solid,
 };
