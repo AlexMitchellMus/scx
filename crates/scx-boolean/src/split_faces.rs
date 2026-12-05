@@ -13,7 +13,8 @@
 //!    ([`section`](crate::section)), so only its face on the plane meets the body; a
 //!    cylinder, cone, sphere or ring torus is one face of its own surface cut down to reach past
 //!    the body (the `quadric` module); a NURBS or procedural surface is one face over its own
-//!    domain (the `iso_tool` module), so a cut of it may stop short; a sheet is itself. A surface tool's own seam can fall in a plane of
+//!    domain (the `iso_tool` module), and so is a horn torus (its exact image, the pole inside
+//!    the face), so a cut of it may stop short; a sheet is itself. A surface tool's own seam can fall in a plane of
 //!    the body, where stage 4 keeps it as an edge lying in the face and not as a crossing: it is
 //!    a cut there too.
 //! 2. **Where tools cross.** Two tools' sections on one face are cut where they cross.
@@ -147,9 +148,8 @@ struct Cut {
 ///   cuts share part of a stretch of a face, one running on past the other; and [`SplitRefusal::ToolStopsShort`] when no face is
 ///   split but a tool ends inside a face (the first such tool, then face). Two tools whose
 ///   cuts are the same stretch are not refused: they make one edge.
-/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a
-///   plane, cylinder, cone, sphere or ring torus (a horn torus, a NURBS or a procedural
-///   surface), or two tools' cuts that may cross on a face where crossings are not computed
+/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a NURBS, procedural or horn
+///   torus surface whose sheet is not written ([`SplitUnsupported::Surface`]), or two tools' cuts that may cross on a face where crossings are not computed
 ///   yet (a curved face, or curves other than lines and circles), or two tools' circles
 ///   touching on a planar face ([`SplitUnsupported::Touching`]).
 /// - [`BooleanRefusal::OtherDocument`]: the body (operand 0) or tool `i`'s sheet (operand

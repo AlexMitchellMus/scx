@@ -1805,12 +1805,13 @@ fn blend_turned(
             )
         }
         // two rounds meeting at a corner past the face they share, whose rail runs out at an
-        // end or whose stations fold (the pin's `refuse_corner_past_its_face` after its rails'
+        // end, whose end face's cut has no piece between the rails' ends (their rails taken
+        // to end past the edges' ends, `plan::beyond_end_section`) or whose stations fold (the pin's `refuse_corner_past_its_face` after its rails'
         // trim fails on the solver's edge, #20359): refused as too large where the fit at the
         // failed edge's corners names a size, else as it is
         Err(
             e @ (InsertError::Geom {
-                cause: GeomError::RunOut { edge, .. },
+                cause: GeomError::RunOut { edge, .. } | GeomError::RibNeedsGeneral { edge, .. },
                 ..
             }
             | InsertError::Plan(PlanError::Trace {
@@ -5602,6 +5603,13 @@ impl Insert<'_> {
                         self.owe(id, 0.0, Owed::RailEnd);
                     }
                 }
+                // a rail end found at samples (row PF1144)
+                let owed_ends = f.ends_owed.get(j).copied().unwrap_or([None; 2]);
+                for (id, owed) in [first, last].into_iter().zip(owed_ends) {
+                    if let Some((owed, gap)) = owed {
+                        self.owe(id, gap, owed);
+                    }
+                }
                 for o in self.open.clone() {
                     if o.rail == [chain, i, j] {
                         self.owe(if o.end == 0 { first } else { last }, o.gap, o.owed);
@@ -5691,7 +5699,17 @@ impl Insert<'_> {
                     }
                     // a piece to its run's own end (row PF1002): the seam it rolled on over
                     // now ends where the rails cross it, the part past them taken
-                    if let Some((seam, v)) = self.end_seam(f.edge())
+                    // (the end the piece runs to: its end that is not the seam's)
+                    let own = self.draft.edge(f.edge()).map(scx_brep::Edge::ends);
+                    let to = own.and_then(|own| {
+                        f.ends()
+                            .iter()
+                            .zip(own)
+                            .find(|(end, _)| !matches!(end, FaceEnd::Seam { .. }))
+                            .map(|(_, v)| v)
+                    });
+                    if let Some(v) = to
+                        && let Some(seam) = self.end_seam(f.edge(), v)
                         && self.draft.edge(seam).is_some_and(|x| x.ends().contains(&v))
                     {
                         self.reend(seam, v, v, budget)?;
@@ -5864,16 +5882,21 @@ impl Insert<'_> {
             .any(|(end, v)| matches!(end, FaceEnd::Seam { vertex, .. } if *vertex != v))
     }
 
-    /// The seam a roll-on's piece to its run's own end on `e` rolled on over (row `PF1002`,
-    /// [`crate::trace::Toward::End`]), and the vertex it rolled on toward.
-    fn end_seam(&self, e: EdgeId) -> Option<(EdgeId, VertexId)> {
+    /// The seam a roll-on's piece to its run's own end `v` on `e` rolled on over (row
+    /// `PF1002`, [`crate::trace::Toward::End`]). A link may roll on at both its ends (row
+    /// `PF1157`), each piece over its own crossing toward its own end.
+    fn end_seam(&self, e: EdgeId, v: VertexId) -> Option<EdgeId> {
         let planned = corner::planned_of(self.plan, e)?;
         let runs = planned.trace()?.runs();
         planned
             .seams()
             .iter()
-            .find(|s| s.next.is_none() && runs.get(s.run).is_some_and(|r| r.edge() == e))
-            .map(|s| (s.boundary, s.at.vertex))
+            .find(|s| {
+                s.next.is_none()
+                    && s.at.vertex == v
+                    && runs.get(s.run).is_some_and(|r| r.edge() == e)
+            })
+            .map(|s| s.boundary)
     }
 
     /// Row `PF1157`: where a chain's run at its end `v` rolled on part way along its link
@@ -5895,9 +5918,9 @@ impl Insert<'_> {
             .map(scx_brep::Edge::id)
             .collect();
         let seam = at_v.iter().find_map(|&e| {
-            let (seam, to) = self.end_seam(e)?;
+            let seam = self.end_seam(e, v)?;
             let ends = self.draft.edge(seam)?.ends();
-            (to == v && !ends.contains(&v) && ends.contains(&w)).then_some(seam)
+            (!ends.contains(&v) && ends.contains(&w)).then_some(seam)
         })?;
         let mut others = self
             .draft

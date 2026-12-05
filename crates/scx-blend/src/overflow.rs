@@ -1240,6 +1240,7 @@ impl At<'_> {
                     rails,
                     ends,
                     turned: [None, None],
+                    ends_owed: [[None; 2]; 2],
                 },
             )),
         }))
@@ -1589,6 +1590,7 @@ impl At<'_> {
                         FaceEnd::Join { vertex: v0, rib },
                     ],
                     turned: [None, None],
+                    ends_owed: [[None; 2]; 2],
                 },
             )),
         }))

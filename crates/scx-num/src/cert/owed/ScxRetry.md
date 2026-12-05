@@ -8,4 +8,5 @@ path is taken the result is recorded owing this kind, so it shows in results, co
 the ledger. The pin method is `none`: there is no pin twin, and each site names its own
 fallback. Owed: a geometric decider that chooses the route up front, or the refusal kept as
 the pin keeps it, so that no second try is needed.
-Unused: no site records it yet; the retry audit (PF1218-PF1227) tags the kept sites next.
+First site: scx-boolean `faceface::crossing_runs`, a small-angle window whose gap search is
+left undecided keeps stage 2's reading (PF1223), recorded on the edge's pieces by stage 5.

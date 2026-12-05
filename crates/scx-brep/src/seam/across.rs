@@ -37,7 +37,7 @@ const ROOT_STEPS: u32 = 120;
 /// its parameter found by bisection. Sorted. `None` where a stretch's count is not proved
 /// (a tangency, or a curve the count cannot enclose), a crossing lies at a stretch's end, or
 /// one stands within `reach` of the axis.
-pub(super) fn crossings(
+pub fn crossings(
     curve: &Curve,
     over: Extent1d,
     frame: &Frame,
