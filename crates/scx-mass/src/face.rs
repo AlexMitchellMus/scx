@@ -110,6 +110,14 @@ impl Piece<'_> {
         }
     }
 
+    /// The sign the path's derivative is taken with: a negated pcurve's `-1`.
+    fn sign(&self) -> f64 {
+        match self.path {
+            Path::Curve { sign, .. } => sign,
+            Path::Segment { .. } => 1.0,
+        }
+    }
+
     /// Whether the path is affine in its parameter between its breaks: a straight path, a
     /// line, or a NURBS curve of degree 1 with no weights (the pin's `straight`).
     fn straight(&self) -> bool {
@@ -760,25 +768,35 @@ impl<'c> ChartNoise<'c> {
         (rounding.is_finite() && rounding > 0.0).then_some(Self { curve, rounding })
     }
 
-    /// The bound of `u'`'s rounding at the pcurve's `t`; `0` where the chart's map is not
-    /// finite there (on a turn's axis), which adds nothing.
-    fn at(&self, t: f64) -> f64 {
+    /// The pcurve's point and derivative at `t`, the same bits as its own jet, and the bound
+    /// of `u'`'s rounding there: the 3-D curve's jet is evaluated once, then taken through
+    /// the chart with its derivative and with each axis's unit vector. The bound is `0`
+    /// where the chart's map is not finite (on a turn's axis), which adds nothing.
+    fn at(&self, t: f64) -> (Point2, Vec2, f64) {
         let mut point = None;
+        let j = self.curve.jet_through::<f64, 1>(t, Approach::Above, |at| {
+            let c = self.curve.curve().jet_over::<f64, 1>(at, Approach::Above);
+            point = Some(c.point);
+            c
+        });
+        let [d] = j.d;
+        let Some(point) = point else {
+            return (j.point, d, 0.0);
+        };
         let mut reach = 0.0;
         for e in [
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
         ] {
-            let j = self.curve.jet_through::<f64, 1>(t, Approach::Above, |at| {
-                let p = *point.get_or_insert_with(|| self.curve.curve().point(at));
-                CurveJet { point: p, d: [e] }
-            });
-            let [d] = j.d;
-            reach += d.x.abs();
+            let [u] = self
+                .curve
+                .jet_through::<f64, 1>(t, Approach::Above, |_| CurveJet { point, d: [e] })
+                .d;
+            reach += u.x.abs();
         }
         let r = reach * self.rounding;
-        if r.is_finite() { r } else { 0.0 }
+        (j.point, d, if r.is_finite() { r } else { 0.0 })
     }
 }
 
@@ -1484,7 +1502,18 @@ fn attempt(
                 error.get_mut(..n).unwrap_or_default(),
                 meter,
                 |t, out, meter| {
-                    let (q, d) = p.at(t);
+                    // Where the sample's rounding is read on an exact pcurve, its point and
+                    // derivative come with their chart rounding from one curve jet.
+                    let (q, d, chart_noise) = match &chart {
+                        Some(c) if out.rounds => {
+                            let (q, d, r) = c.at(t);
+                            (q, d * p.sign(), r)
+                        }
+                        _ => {
+                            let (q, d) = p.at(t);
+                            (q, d, 0.0)
+                        }
+                    };
                     if d.x == 0.0 {
                         return Ok(());
                     }
@@ -1522,10 +1551,7 @@ fn attempt(
                     // may be far above its own size: a rounding, as the step control reads it.
                     // So does an exact pcurve's, its 3-D curve's polygon rounding carried
                     // through the chart (88 `PF1140`).
-                    let noise = match &chart {
-                        Some(c) if out.rounds => noise + c.at(t),
-                        _ => noise,
-                    };
+                    let noise = noise + chart_noise;
                     for (r, gv) in out.rounding.iter_mut().zip(&g) {
                         *r = gv.abs() * noise;
                     }
@@ -1828,8 +1854,10 @@ mod tests {
                 })
                 .d;
             let off = (got.x - want.x).abs();
+            let (q, dq, bound) = noise.at(t);
+            assert_eq!((q, dq), (reference.point(t), got), "{t}");
             assert!(
-                off <= noise.at(t) + 4.0 * f64::EPSILON * want.x.abs(),
+                off <= bound + 4.0 * f64::EPSILON * want.x.abs(),
                 "{t}: {off}"
             );
             worst = worst.max(off);
