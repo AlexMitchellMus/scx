@@ -20039,6 +20039,18 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 15 as built (12-05): a planar band reads an extrusion from a NURBS net (planar_bands net_extrusion_axis)
+
+Area builder blend-exec, branch `area-blend-exec-15`, on slice 14.
+
+**The case.** A chamfer's band on a planar face keeps its width where the other face is a plane or an extrusion square to the plane. The pin also reads that extrusion from a B-spline other face whose stored net is a constant sweep (`net_extrusion_axis`), including after a record round trip, where a procedural extrusion comes back as a net. scx's `band` took only planes and procedural extrusions, so such a pair named no planar-band fit and the trial builds answered instead.
+
+**Built.** `planar_bands::net_extrusion_axis`: degree 1 with two rows (failing that, two columns), each pair across them of equal weight, and one translation for every pair. The translations are compared exactly on the homogeneous points (`d_i w_0 - d_0 w_i = 0` in `Expansion`), as the pin does. The axis is the first translation over its weight, unitised. `band` gains the `Surface::Nurbs` arm with the pin's parallel check. The pin's non-finite control point error does not arise (a `NurbsSurface` is checked finite when built).
+
+**Tests.** Added `planar_bands::tests::a_net_swept_by_one_translation_names_its_axis`: a net swept across rows, across columns, and rational with equal paired weights names +z; one point an ulp off the translation, unequal paired weights, or a net swept in neither direction names none. No scx body test reaches the NURBS arm through a fit yet (the pin's, the letter-R curved tip, goes through the session fit code). No test was changed or removed.
+
+**Rows.** None change; the bless is clean. **Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-exec port slice 14 as built (12-05): a chamfer chain keeps its planar anchor within tolerance (two_offsets, row NG9)
 
 Area builder blend-exec, branch `area-blend-exec-14`, on slice 13.
