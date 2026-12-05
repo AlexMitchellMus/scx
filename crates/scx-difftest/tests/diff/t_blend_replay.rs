@@ -2885,19 +2885,15 @@ fn fin_top_round_volume(y0: f64, r: f64) -> f64 {
 }
 
 /// The fin top's round `r` on [`tube_with_fin`]`(y0)`, asked on the fin top's edge against the
-/// tube, judged against the input's volume plus [`fin_top_round_volume`] (or a refusal).
-fn fin_top_round(y0: f64, r: f64, refused: bool) -> Out {
+/// tube, judged against the input's volume plus [`fin_top_round_volume`].
+fn fin_top_round(y0: f64, r: f64) -> Out {
     go(|| {
         let b = tube_with_fin(y0)?;
         let y = y0 + 0.2;
         let e = edge_at(&b, [(TUBE * TUBE - y * y).sqrt(), y, FIN_TOP])?;
-        let want = if refused {
-            Want::Refusal
-        } else {
-            let before = scx_volume(&b).map_err(|e| Out::Differs(format!("input_volume? {e}")))?;
-            let v = before + fin_top_round_volume(y0, r);
-            Want::Volume(v, 1e-6 / v)
-        };
+        let before = scx_volume(&b).map_err(|e| Out::Differs(format!("input_volume? {e}")))?;
+        let v = before + fin_top_round_volume(y0, r);
+        let want = Want::Volume(v, 1e-6 / v);
         Ok(blend(
             &b,
             &[round(&[e], r)],
@@ -2914,7 +2910,7 @@ fn fin_on_tube(cs: &mut Vec<Case>) {
     let stays = "a_fin_top_round_that_stays_on_the_root_rounds_adds_the_closed_form";
     for (y0, r) in [(-0.62, 0.5), (-0.62, 0.85), (-0.31, 0.85)] {
         case(cs, format!("{f}::{stays}#{y0}_{r}"), move || {
-            fin_top_round(y0, r, false)
+            fin_top_round(y0, r)
         });
     }
     for (name, y0) in [
@@ -2931,14 +2927,14 @@ fn fin_on_tube(cs: &mut Vec<Case>) {
             -0.62,
         ),
     ] {
-        case(cs, format!("{f}::{name}"), move || {
-            fin_top_round(y0, 1.0, false)
-        });
+        case(cs, format!("{f}::{name}"), move || fin_top_round(y0, 1.0));
     }
+    // the pin refuses 0.93 by its tube's seam vertex, which scx's tube has not: judged against
+    // the closed form (bug:fin-top-round-refused-at-seam-section, row PF1054)
     case(
         cs,
         format!("{f}::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93"),
-        || fin_top_round(-0.62, 0.93, true),
+        || fin_top_round(-0.62, 0.93),
     );
 }
 

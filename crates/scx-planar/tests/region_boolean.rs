@@ -1105,3 +1105,58 @@ fn a_closed_loops_area_does_not_depend_on_where_it_lies() {
         );
     }
 }
+
+/// The pin's `a_strip_no_wider_than_the_tolerance_reads_back_whole` (SolidCraft #24489): a
+/// 10 x 1 block with a strip `w` wide standing on one end up to y = 30, united and intersected
+/// with itself from each of its starts. Where the strip is wider than the resolution the
+/// outline reads back whole at `10 + 29 w`. Where it is no wider, the strip's end is a segment
+/// no longer than the resolution, which a `Region` refuses by name (the pin keeps it as a
+/// `short_line`; here `scx_boolean`'s face reader takes a line between its use's vertices and
+/// `Region::new` is what decides).
+#[test]
+fn a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution() {
+    let (mut built, mut refused) = (0, 0);
+    for w in [0.0002, 0.0005, 0.001] {
+        for tol in [1e-4, 2.6e-4, 1e-3] {
+            let r = Resolution::new(Length::from_mm(tol)).unwrap();
+            let corners = [
+                p(0.0, 0.0),
+                p(10.0, 0.0),
+                p(10.0, 1.0),
+                p(w, 1.0),
+                p(w, 30.0),
+                p(0.0, 30.0),
+            ];
+            let a = match Region::new(poly(&corners), vec![], r) {
+                Ok(a) => a,
+                Err(e) => {
+                    assert!(w <= tol * 2.0, "w {w} tol {tol}: {e}");
+                    assert!(
+                        e.to_string().contains("not longer than the resolution"),
+                        "{e}"
+                    );
+                    refused += 1;
+                    continue;
+                }
+            };
+            built += 1;
+            for s in 0..corners.len() {
+                let mut turned = corners.to_vec();
+                turned.rotate_left(s);
+                let b = Region::new(poly(&turned), vec![], r).unwrap();
+                for op in [RegionOp::Intersect, RegionOp::Union] {
+                    let out = boolean(&[&a], &[&b], op, r, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap_or_else(|e| panic!("w {w} tol {tol} start {s} {op:?}: {e}"));
+                    assert_eq!(out.len(), 1, "w {w} tol {tol} {op:?}");
+                    let want = 10.0 + 29.0 * w;
+                    assert!(
+                        (out[0].region.area() - want).abs() < 1e-9,
+                        "w {w} tol {tol} start {s} {op:?}: {}",
+                        out[0].region.area()
+                    );
+                }
+            }
+        }
+    }
+    assert!(built > 0 && refused > 0, "{built} built, {refused} refused");
+}

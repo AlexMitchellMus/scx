@@ -39,6 +39,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{CrossError, crossings};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
+use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::Faces;
 use crate::project::{Lens, NoImage, Piece, meet, pieces};
@@ -187,6 +188,22 @@ impl Scene<'_> {
     /// curve's refusal as [`crate::silhouettes`]; [`HlrError::BadPlacement`] when the view
     /// cannot be carried into a body's frame.
     pub fn hidden_lines(&self, view: &View, cx: &mut Cx<'_>) -> Result<Drawing, HlrError> {
+        self.hidden_lines_without(view, &Omissions::default(), cx)
+    }
+
+    /// [`Scene::hidden_lines`] with `omissions` left out of the drawing: whole edges, parts of
+    /// straight edges, and parts of straight silhouettes ([`Omissions`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Scene::hidden_lines`]; [`HlrError::NotALineEdge`] for a restricted edge that
+    /// is no line.
+    pub fn hidden_lines_without(
+        &self,
+        view: &View,
+        omissions: &Omissions,
+        cx: &mut Cx<'_>,
+    ) -> Result<Drawing, HlrError> {
         let mut budget = cx.budget();
         let stop = cx.stop;
         let origin = self.centre().unwrap_or(Point3::new(0.0, 0.0, 0.0));
@@ -205,6 +222,7 @@ impl Scene<'_> {
             items: Vec::new(),
             outlines: Vec::new(),
             unsupported: Vec::new(),
+            omissions,
             budget: &mut budget,
             stop,
         };
@@ -302,6 +320,7 @@ struct Work<'a, 'b> {
     items: Vec<Item>,
     outlines: Vec<Outline>,
     unsupported: Vec<(usize, Unsupported)>,
+    omissions: &'b Omissions,
     budget: &'b mut Budget,
     stop: &'b Stop,
 }
@@ -336,7 +355,7 @@ impl<'a> Work<'a, '_> {
         for (i, body) in self.bodies.clone().into_iter().enumerate() {
             let lens = *at(&self.lenses, i)?;
             let first_edge = self.items.len();
-            self.edges(i, body, &lens);
+            self.edges(i, body, &lens)?;
             let drawn: BTreeMap<EdgeId, usize> = self
                 .items
                 .iter()
@@ -396,7 +415,19 @@ impl<'a> Work<'a, '_> {
                 }
             }
             for (curve, face, ranges) in held {
-                let ranges = union(ranges);
+                let mut ranges = union(ranges);
+                // the straight silhouette less the strips (`Omissions::clip_silhouettes`)
+                if let SilhouetteCurve::Line(l) = &curve
+                    && let (Some(first), Some(last)) = (ranges.first(), ranges.last())
+                {
+                    let (t0, t1) = (first[0], last[1]);
+                    ranges = self.omissions.clipped(
+                        i,
+                        (l.point(t0), t0),
+                        (l.point(t1), t1),
+                        core::mem::take(&mut ranges),
+                    );
+                }
                 let as_curve = match &curve {
                     SilhouetteCurve::Line(l) => Some(Curve::Line(*l)),
                     SilhouetteCurve::Circle(c) => Some(Curve::Circle(*c)),
@@ -437,7 +468,7 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The body's drawn edges: all but seams and edges between faces of one surface.
-    fn edges(&mut self, i: usize, body: &'a Brep, lens: &Lens) {
+    fn edges(&mut self, i: usize, body: &'a Brep, lens: &Lens) -> Result<(), HlrError> {
         let mut faces: BTreeMap<EdgeId, Vec<Face<'a>>> = BTreeMap::new();
         for f in body.faces() {
             for u in f.uses() {
@@ -459,7 +490,7 @@ impl<'a> Work<'a, '_> {
                 body: i,
                 source: Source::Edge(e.id()),
                 curve: None,
-                ranges: vec![[interval.min(), interval.max()]],
+                ranges: self.edge_ranges(i, e.id(), curve, [interval.min(), interval.max()])?,
                 pieces: Vec::new(),
                 cuts: Vec::new(),
                 exact: Vec::new(),
@@ -484,6 +515,33 @@ impl<'a> Work<'a, '_> {
                 self.items.push(item);
             }
         }
+        Ok(())
+    }
+
+    /// The parameter ranges of edge `edge` of body `body` that are drawn, its `whole` interval
+    /// less what the omissions leave out: none for an omitted edge; a restricted line's
+    /// fractions of its interval, from its start (the interval's least) to its end.
+    fn edge_ranges(
+        &self,
+        body: usize,
+        edge: EdgeId,
+        curve: &Curve,
+        whole: [f64; 2],
+    ) -> Result<Vec<[f64; 2]>, HlrError> {
+        if self.omissions.omits(body, edge) {
+            return Ok(Vec::new());
+        }
+        let Some(fractions) = self.omissions.restriction(body, edge) else {
+            return Ok(vec![whole]);
+        };
+        if !matches!(curve, Curve::Line(_)) {
+            return Err(HlrError::NotALineEdge { body, edge });
+        }
+        let span = whole[1] - whole[0];
+        Ok(fractions
+            .iter()
+            .map(|f| [whole[0] + f[0] * span, whole[0] + f[1] * span])
+            .collect())
     }
 
     fn outline_of_face(&mut self, i: usize, lens: &Lens, body: &Brep, face: FaceId) {
