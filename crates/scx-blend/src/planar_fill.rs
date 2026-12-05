@@ -107,6 +107,9 @@ pub enum PlanarFillRefusal {
     BaseSidesParallel,
     /// No graph fill up to degree 9 is certified to bend one way.
     NotCertified,
+    /// A round's end section is off the faces it runs between (the pin's "a round does not
+    /// meet its faces at its end").
+    RoundOffFaces,
 }
 
 impl PlanarFillRefusal {
@@ -126,6 +129,7 @@ impl PlanarFillRefusal {
             Self::BasePointsCoincide => "setback_fill_base_points_coincide",
             Self::BaseSidesParallel => "setback_fill_base_sides_parallel",
             Self::NotCertified => "setback_fill_not_certified",
+            Self::RoundOffFaces => "setback_fill_round_off_faces",
         }
     }
 }
@@ -153,6 +157,7 @@ impl core::fmt::Display for PlanarFillRefusal {
                 "two sides of the fill's base polygon run parallel at a corner"
             }
             Self::NotCertified => "no graph fill up to degree 9 is certified to bend one way",
+            Self::RoundOffFaces => "a round's end section is off the faces it runs between",
         })
     }
 }

@@ -178,7 +178,8 @@ struct Frame {
 /// [`FillError::Planar`] where the corner has no such fill: its faces meet in no point, its
 /// rounds are of both convexities, its rails run parallel or cross behind their ends, its base
 /// points coincide, the fill folds, or no degree up to 9 is certified; [`FillError::Patch`]
-/// for the limits; a defect for fewer than three sides or a round off its faces.
+/// for the limits; [`PlanarFillRefusal::RoundOffFaces`] for a round off its faces; a defect for fewer
+/// than three sides.
 pub(crate) fn graph_fill(
     sides: &[FillSide],
     tolerance: f64,
@@ -241,6 +242,8 @@ pub(crate) fn graph_fill(
         };
         let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
         let rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions)?;
+        // dual_qp fails only on dimensions or a table read past its end, both fixed by the
+        // construction above; an infeasible or stalled programme is an outcome
         let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
         let t = match solve.outcome {
             QpOutcome::Solved(t) => t,
@@ -253,7 +256,10 @@ pub(crate) fn graph_fill(
                 *yu += z * tf;
             }
         }
-        let nets = nets_at(&patches, &y, &local, &frame, tolerance)?;
+        // a face point the solve left off its face: this degree is not certified
+        let Some(nets) = nets_at(&patches, &y, &local, &frame, tolerance)? else {
+            continue;
+        };
         let marks = certify::sides_on_planes(&local, &nets);
         if !certify::certified_convex(&nets, &marks, e, work)? {
             continue;
@@ -289,7 +295,7 @@ fn rail(side: &FillSide, faces: [&FacePlane; 2], tolerance: f64) -> Result<Rail,
         for h in [&mut h0, &mut h1] {
             let h = h.get_mut(col).ok_or(defect("a section's end"))?;
             if offset(h, face).abs() > tolerance * w0.abs().max(1.0) {
-                return Err(defect("a round that does not meet its faces at its end"));
+                return Err(refuse(PlanarFillRefusal::RoundOffFaces));
             }
             snap(h, face);
         }
@@ -767,14 +773,15 @@ fn energy(
 }
 
 /// The nets at the heights `y`, each setback patch's face points snapped exactly onto their
-/// planes; refused where one stands off by more than the tolerance.
+/// planes; `None` where one stands off by more than the tolerance (that degree is not
+/// certified).
 fn nets_at(
     patches: &[AffinePatch],
     y: &[f64],
     local: &[FillSide],
     frame: &Frame,
     tolerance: f64,
-) -> Result<Vec<HomNet>, FillError> {
+) -> Result<Option<Vec<HomNet>>, FillError> {
     let n = local.len();
     let mut nets = patches
         .iter()
@@ -787,12 +794,12 @@ fn nets_at(
                 .ok_or(defect("a fill's face"))?;
             let h = net.pts.get_mut(idx).ok_or(defect("a face place"))?;
             if offset(h, &side.face).abs() > tolerance * h[3] {
-                return Err(defect("a graph fill's point off its face"));
+                return Ok(None);
             }
             snap(h, &side.face);
         }
     }
-    Ok(nets)
+    Ok(Some(nets))
 }
 
 /// The fill moved back to the world, its face points snapped onto the world's planes.
