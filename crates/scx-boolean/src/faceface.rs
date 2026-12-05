@@ -73,7 +73,7 @@ use scx_surface::{
 
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::points::Point;
 use crate::reading::{Answer, Readings};
@@ -3307,6 +3307,14 @@ fn sections(
                                 BooleanUnsupported::TouchSpread { faces },
                             ));
                         }
+                        None if seam_sliver(
+                            ops, points, near, of, &curve, t, ends, reach, budget, stop,
+                        )? =>
+                        {
+                            return Err(BooleanError::Refused(
+                                BooleanRefusal::ThinnerThanResolution { faces },
+                            ));
+                        }
                         None => {
                             return Err(BooleanError::Defect(BooleanDefect::LooseSection {
                                 faces,
@@ -3535,6 +3543,114 @@ fn spread_end(
         }
     }
     Ok(None)
+}
+
+/// Whether a kept piece of a section ends open on a seam edge of one face that runs within
+/// the coincidence of the other face's surface all the way from a tangent merged point to
+/// the end (PF1115, #25023 at 1e-6 and 5e-6: a notch's wall crossing a torus's seam
+/// meridian at 1.3e-3 rad, the meridian 8.93e-6 off the wall between its two crossings).
+///
+/// Stage 2 reads such a run as one touch at the point, so the section's crossing of the seam
+/// has no point of its own. The section then crosses the seam and comes back beside it: the
+/// face between the seam and the other surface is a sliver no wider than the coincidence,
+/// which no body of the resolution represents (docs/12 `thin-lens-intersection-empty`, the
+/// class WR-537 is refused in). The run is proved, never sampled: the seam's stretch from
+/// the point (where the point is on the seam or on its vertex) to the foot of the open end
+/// is within `reach` plus the point's gap of the other surface ([`curve_surface_gap`]).
+/// Read only on the way to a refusal.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn seam_sliver(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    near: &[usize],
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<usize>; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let at = match ends {
+        [Some(_), None] => t.max(),
+        [None, Some(_)] => t.min(),
+        _ => return Ok(false),
+    };
+    let p = curve.point(at);
+    let [oa, ob] = *of;
+    for (k, (mine, other)) in [(oa, ob), (ob, oa)].into_iter().enumerate() {
+        // The face's seam edges: those its loops use twice.
+        let mut used: Vec<EdgeId> = mine
+            .face
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.record().edge))
+            .collect();
+        used.sort_unstable();
+        let seams: Vec<EdgeId> = used
+            .array_windows::<2>()
+            .filter(|[x, y]| x == y)
+            .map(|[x, _]| *x)
+            .collect();
+        for &edge in &seams {
+            let Some(ed) = ops.of(mine.side).edge(edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
+                continue;
+            };
+            let Some(EdgeFoot {
+                t: tp, distance, ..
+            }) = edge_foot(ed, mine.side, p, reach, budget, stop)?
+                .map(|f| f.certified(edge, mine.side))
+                .transpose()?
+            else {
+                continue;
+            };
+            if distance > reach {
+                continue;
+            }
+            for &i in near {
+                let Some(q) = merged(points, i).filter(|q| q.tangent) else {
+                    continue;
+                };
+                let Some(members) = q.on.get(k) else {
+                    continue;
+                };
+                // The point's place on the seam: on it, or at the end of it nearer the foot.
+                let tq = members.iter().find_map(|on| match *on {
+                    On::Edge { edge: x, t } if x == edge => Some(t),
+                    On::Vertex(v) => ed
+                        .ends()
+                        .into_iter()
+                        .zip([interval.min(), interval.max()])
+                        .filter(|&(w, _)| w == v)
+                        .map(|(_, tv)| tv)
+                        .min_by(|x, y| (x - tp).abs().total_cmp(&(y - tp).abs())),
+                    _ => None,
+                });
+                let Some(over) = tq.and_then(|tq| Extent1d::new(tq.min(tp), tq.max(tp))) else {
+                    continue;
+                };
+                let within = reach + q.gap;
+                match curve_surface_gap(
+                    e,
+                    &over,
+                    other.face.surface(),
+                    Aim::Against(within),
+                    budget,
+                    stop,
+                ) {
+                    Ok(gap) if gap.exceeds(within) == Some(false) => return Ok(true),
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(BooleanError::Cancelled),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether one end of a piece is open and the other is a merged point where an edge touches
