@@ -59,6 +59,7 @@ mod body;
 mod error;
 mod geom;
 mod offset;
+mod revolution;
 mod sweep;
 mod tag;
 mod text;

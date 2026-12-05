@@ -27,7 +27,9 @@ use crate::tag::{SlotKind, Tag};
 ///   Earlier versions wrote none, so their closed nets read back without a period.
 /// - 5: adds the offset sheet's surface kind (pin `OffsetDefinition::to_record`). Earlier
 ///   versions wrote none (an offset was `NoRecord`), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 5;
+/// - 6: adds the procedural surface of revolution's kind (row PF1086). Earlier versions
+///   wrote none (a revolution was `NoRecord`), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 6;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

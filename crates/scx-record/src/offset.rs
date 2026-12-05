@@ -25,7 +25,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{
     Definition, Ended, Offset, OffsetProof, OffsetWritten, Procedural, ProceduralError, Surface,
     SurfaceError,
@@ -33,6 +33,7 @@ use scx_surface::{
 
 use crate::error::{ReadError, WriteCause, WriteError};
 use crate::geom::{Record, put_all, surface_at, take_n};
+use crate::sweep::flipped;
 use crate::tags;
 use crate::wire::{Sink, Source};
 
@@ -62,23 +63,6 @@ const fn ended_of(t: EndedTag) -> Ended {
         EndedTag::Floor => Ended::Floor,
         EndedTag::NoRoom => Ended::NoRoom,
     }
-}
-
-/// `p` with each reversal in `[u, v]` applied (`undo` false) or taken back (`undo` true):
-/// the same exact involution either way, in the opposite order.
-fn flipped(p: &Procedural, [fu, fv]: [bool; 2], undo: bool) -> Procedural {
-    let order = if undo {
-        [(fv, ParamAxis::V), (fu, ParamAxis::U)]
-    } else {
-        [(fu, ParamAxis::U), (fv, ParamAxis::V)]
-    };
-    let mut q = p.clone();
-    for (flip, axis) in order {
-        if flip {
-            q = q.reversed(axis).0;
-        }
-    }
-    q
 }
 
 fn put_place<S: Sink>(w: &mut S, a: &Affine) -> Result<(), WriteError> {

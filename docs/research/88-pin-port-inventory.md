@@ -33667,3 +33667,22 @@ sampled: none. solidcore bugs: none.
 **Tests** (`chamfer_band_scale.rs`): `a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit`, `an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip` (pin tests), `equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet`, `equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet`. None removed.
 
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
+
+## PF1086 as built (12-05): the procedural surface of revolution's record
+
+- **Cause.** `scx_record::encode` refused the washer outset past its ridge's radius (scx-offset `offset_round::a_washer_outset_past_its_ridges_radius_closes_its_hole`, d 0.75 to 1.3) with `NoRecord { record: "surface" }`. Past that radius the outset's outer tube is a spindle torus's outer arc, which scx-make's revolve builds as the exact procedural `Revolution` of the arc (a rational quadratic generator). scx-record had records for blends, screw sweeps and offsets, but none for a revolution.
+- **Record** (`scx-record` `revolution.rs`, surface kind `revolution` = 10, format version 6). It stores the reversals that take the face back to the surface its definition builds (the screw sweep's `FLIPS` search, now shared with it), then the generator's tag and NURBS curve, its range, the axis's point and its unit direction. Nothing derived is stored: `Revolution::new` and `Procedural::new` build the profile and net again.
+  - It is written only where `Revolution::new` on the written fields gives the same definition, and `Procedural::new` the same surface, to the bit. Otherwise it is `NoRecord`.
+  - A line or conic generator is `NoRecord { record: "revolution_generator" }`: scx revolves those to analytic surfaces.
+  - On reading, an axis that is not unit to the bit, or flips that an earlier choice would also reach, are `NonCanonical`.
+- **One implementation.** scx-record's offset module had its own copy of the sweep's `flipped`; it now uses the shared one.
+- **Version 6.** Versions 1 to 5 read unchanged: version 6 only adds a tag. scx-import-sc (solidcore's own schema) is not affected.
+- **Pin.** The pin's record has a surface of revolution too (`Surface::PlacedRevolution`: profile, axis point and direction, a placement matrix, a sense). scx's stores the generator with its placement already applied, its range, the axis and the reversals, which is the same information in scx's form.
+- **Tests.**
+  - New `scx-record/tests/revolution.rs`:
+    - `a_revolution_reads_back_to_the_bit`: a spindle torus's outer arc (0 to 120 degrees, two rational quarter-or-less pieces, as revolve writes it) and a cubic profile about a tilted axis far out, each as made and reversed in `u`, in `v` and in both; binary and text, read back equal and written again to the same record.
+    - `a_line_generator_has_no_record`.
+  - Changed: `offset_round::a_washer_outset_past_its_ridges_radius_closes_its_hole` now goes through `rounded`, as its neighbours do: volume, class, the same bytes on a second run, the same work. It also checks that the record decodes and writes back to the same bytes.
+  - Removed: none.
+- **Cost.** Encoding only; no corpus case runs the writer's new path, so no case-cost.
+- Sampled: none. Solidcore bugs: none.
