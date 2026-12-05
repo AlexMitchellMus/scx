@@ -32894,3 +32894,11 @@ A pin probe (ops `beads` with `faces`) checked both bodies.
 **Mapping.** `bead_pair` is now ported: `bead::pair_uses` + `bead::in_corner` + `bead::sheet_side` + `foot::sheet_sides`. **Sampled.** None. **Solidcore bugs.** None.
 
 **Thin.** No test reaches the toes' `FaceInCorner` branch, because the planar path refuses first. It needs a curved joint between more than two faces, which no scx builder makes yet. Sheet bodies of more than two faces also wait on the stitch's radial order.
+
+## blend-feet port slice 36 as built (12-05): ledger only
+
+`FootBlend::whole_segment` is now `ported`. It checks the sagitta's bound over the whole interval (`sagitta_within`), then builds one segment over it. scx does both on every curved run:
+- `Joint::check` runs first in `bead_along` and `bead_between`. Its curved branch is `Joint::sagitta_within` over the plan's spans; a whole run is the one span `[lo, hi]`.
+- `Joint::segment` then builds the run's pieces.
+
+The pin's single segment is the surface `section_face` returns. scx builds it as the run's nets (that row maps to `Joint::build`). The tests that cover it are `rod_bead_sagitta_past_its_bound_names_the_fit` (a whole curved run) and `a_sagitta_too_high_for_the_span_names_the_fit` (a span), both in scx-weld `bead.rs`. No code change. **Sampled.** None. **Solidcore bugs.** None.
