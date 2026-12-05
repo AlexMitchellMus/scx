@@ -23,7 +23,7 @@
     clippy::disallowed_methods
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, TurnChoice, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, TurnChoice, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -204,7 +204,13 @@ fn part(s: f64, top: f64) -> Brep {
 /// The chain and the window's top edge chamfered `d` in one call, or the refusal's kind, the
 /// four edges given in `order`: the slope's link, the window's top edge, the round's link and
 /// the groove's.
-fn chamfered_in(b: &Brep, s: f64, top: f64, d: f64, order: [usize; 4]) -> Result<Brep, ErrorKind> {
+fn chamfered_in(
+    b: &Brep,
+    s: f64,
+    top: f64,
+    d: f64,
+    order: [usize; 4],
+) -> Result<Brep, InsertError> {
     let (a, _) = wall();
     let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
     // the chain's links: with the slope, with the round and with the groove
@@ -227,9 +233,7 @@ fn chamfered_in(b: &Brep, s: f64, top: f64, d: f64, order: [usize; 4]) -> Result
         turn: TurnChoice::Mitre,
         ..BlendOptions::default()
     };
-    with_cx(|cx| blend_with(b, &[ask], &opts, cx))
-        .map(|x| x.done.body)
-        .map_err(|e| e.kind())
+    with_cx(|cx| blend_with(b, &[ask], &opts, cx)).map(|x| x.done.body)
 }
 
 /// The four edges in every order. The planner walks a chain the way its first given link is
@@ -255,15 +259,30 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
     }
 }
 
+/// Where the bands overlap on the wall, the chain's solid is proved to take a corner of the
+/// window's bevel before any loft (`cuts_into`), and that is the answer (row `PF831`): the
+/// bands cross, naming the chain's slope link and the window's top edge, the bevel and a
+/// corner of it, as the pin refuses them ("no room", `NoRoomReason::BandsOverlap`).
 #[test]
-fn a_chain_and_a_window_whose_bands_overlap_are_refused() {
+fn a_chain_and_a_window_whose_bands_overlap_are_refused_as_crossing_bands() {
     for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
         let b = part(s, top);
+        let (a, _) = wall();
+        let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
+        let window = edge(&b, on(s - 0.1), on(s + 0.1));
         for order in orders() {
-            assert_eq!(
-                chamfered_in(&b, s, top, 0.4, order).err(),
-                Some(ErrorKind::Unsupported),
-                "{s} {top} {order:?}"
+            let e = chamfered_in(&b, s, top, 0.4, order).unwrap_err();
+            let InsertError::BandsCross { edges, at, .. } = &e else {
+                panic!("{s} {top} {order:?}: {e:?}");
+            };
+            assert_eq!(e.kind(), ErrorKind::Refused);
+            assert!(edges.contains(&window), "{s} {order:?}: {edges:?}");
+            assert!(edges.iter().any(|&x| x != window), "{edges:?}");
+            // the corner is on the window's bevel, by the window's top edge
+            let mid = on(s);
+            assert!(
+                (at.z - top).abs() < 0.5 && (at.x - mid[0]).hypot(at.y - mid[1]) < 0.5,
+                "{s} {top}: {at:?}"
             );
         }
     }
