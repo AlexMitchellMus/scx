@@ -63,6 +63,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
@@ -430,7 +431,7 @@ impl<'a> Assembler<'a> {
         let EdgeSpec {
             entity: id,
             curve_entity: g,
-            curve,
+            mut curve,
             start,
             end,
             same_sense: same,
@@ -459,7 +460,38 @@ impl<'a> Assembler<'a> {
             if !closes {
                 return Err(BuildError::Degenerate { edge: id });
             }
-            (t0, t1) = (whole.min(), whole.max());
+            // A vertex off the curve's closing point (a thread's end loop as some writers
+            // give it): the edge is the whole curve started at its vertex, the curve restarted
+            // there (the pin's `open_or_closed`).
+            let off = (s.1 - curve.point(whole.min())).length() > self.allowance()
+                && (s.1 - curve.point(whole.max())).length() > self.allowance();
+            // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
+            // the knot, not a rounding beside it, whose span would be a rounding long: only a
+            // knot whose point is the vertex within the allowance (the pin's rule).
+            let eps = 1e-9 * whole.length();
+            if let Curve::Nurbs(n) = &curve
+                && let Some(k) = n
+                    .knots()
+                    .iter()
+                    .copied()
+                    .filter(|&k| (k - t0).abs() <= eps)
+                    .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
+                    .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
+            {
+                t0 = k;
+            }
+            if off
+                && t0 - whole.min() > eps
+                && whole.max() - t0 > eps
+                && let Curve::Nurbs(n) = &curve
+                && let Some(r) = restarted(n, t0, self.allowance())
+            {
+                let d = r.domain();
+                (t0, t1) = (d.min(), d.max());
+                curve = Curve::Nurbs(Arc::new(r));
+            } else {
+                (t0, t1) = (whole.min(), whole.max());
+            }
         } else if let ParamDomain::Bounded(whole) = curve.domain()
             && t1 < t0
             && (curve.point(whole.max()) - curve.point(whole.min())).length() <= self.allowance()
@@ -472,6 +504,15 @@ impl<'a> Assembler<'a> {
                 t1 = whole.max();
             } else if at_close(s.1) {
                 t0 = whole.min();
+            } else if let Curve::Nurbs(n) = &curve
+                && let Some(r) = restarted(n, t0, self.allowance())
+            {
+                // Across the closing point, neither vertex at it: the curve restarted at the
+                // edge's start, which runs on round to its end (the pin's `open_or_closed`).
+                // The restarted curve runs from `t0`, the piece before it shifted on by the
+                // domain's length.
+                t1 += whole.length();
+                curve = Curve::Nurbs(Arc::new(r));
             } else {
                 core::mem::swap(&mut s, &mut t);
                 core::mem::swap(&mut t0, &mut t1);
@@ -1646,6 +1687,15 @@ fn uv_line(
         )
         .is_ok_and(|g| g.exceeds(zone) == Some(false))
     })
+}
+
+/// The closed curve `n` started at `t`: its piece from `t` to its end, then its piece from its
+/// start to `t`, joined at its closing point (whose ends are `gap` apart at most, and meet at
+/// their middle). The same points, by the clamped form's split and join; `None` where either
+/// refuses.
+fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
+    let (a, b) = n.clamped().ok()?.split(t).ok()?;
+    b.joined(&a, gap).ok()
 }
 
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:
