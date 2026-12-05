@@ -169,6 +169,7 @@ pub use setback::{
     scaled_options, search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
+pub use tangent_roll::ROLL_BASIS;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
 pub use vertex_chamfer::{
     VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
