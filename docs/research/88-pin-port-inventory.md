@@ -38564,3 +38564,12 @@ result and its report owe ScxRetry; one straight rim owes nothing). Removed: non
 
 retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
 reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
+## sweep-surf4 port slice 1 as built (12-06): PF1264, a general piece's part never the whole segment
+Branch `area-sweep-surf4-1`. `scx_planar::profiles::part` (the run of a general piece a traced loop lies on) answered the whole segment where the part could not be made (`unwrap_or(*seg)` after `hyperbola_part` and `Segment::bezier`).
+- **Bézier.** A part has the same controls count, so the same degree; `profile::Bezier::part` builds it directly (de Casteljau, `general::sub_bezier`), with no check that could fail. `halves` uses it too, so its unsplit fallback for a Bézier half is gone.
+- **Hyperbola.** Every part of a hyperbola arc is on the same hyperbola, so its weight is above 1, but it tends to 1 as the part shrinks; a point part (`lo == hi`) computes exactly 1. A part whose computed weight is not above 1 is the parabola of the same control points to rounding, carried as its exact cubic (`Segment::parabola`, shared with the read of a weight-1 rational quadratic in `sketch_projection::conic_segment`, same arithmetic). Chosen from the computed weight, not tried after a failure.
+- **halves.** Past `HALVINGS` a part still turning a half turn or more is kept unsplit: a looser bound only (no other route), and the Region refuses it by name (`Degenerate::Turns`). Commented at the arm.
+- Tests (scx-planar `profiles::tests`): `a_part_of_a_hyperbola_arc_is_its_hyperbola_between_the_parameters`, `a_point_part_of_a_hyperbola_arc_rounds_to_its_parabola_never_the_whole_arc` (it was the whole arc), `a_part_of_a_bezier_keeps_its_degree`. None removed. No pin test (scx's own reconstruction of traced loops).
+- Ledger: none (no pin function moves; PF1264 is a pin-fix row).
+- Cost: not measured by case-cost: every path a corpus case reaches does the same arithmetic as before (cubic and ellipse parts unchanged; the parabola cubic is the same expression moved into `Segment::parabola`); only a hyperbola part that computes weight 1, which no corpus case has, changes.
+- retries: none (one `unwrap_or` fallback removed). slow-downs: none (no added work). sampled: none. solidcore bugs: none.
