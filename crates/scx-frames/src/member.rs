@@ -493,9 +493,11 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
         for f in m.cope(which).map_or_default(Cope::fits) {
             let z = f.axis.as_vec();
             let fallback = if z.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
-            let frame = into
-                .and_then(|a| Frame::new(f.origin, z, a))
-                .or_else(|| Frame::new(f.origin, z, fallback))
+            let hints: &[Vec3] = match into {
+                Some(a) => &[a, fallback],
+                None => &[fallback],
+            };
+            let frame = Frame::toward_first(f.origin, z, hints)
                 .ok_or(FramesError::Defect(Defect::Frame { end: which }))?;
             let len = Length::from_mm(f.length);
             tools.push(cylinder(&frame, Length::from_mm(f.radius), len, cx)?.body);

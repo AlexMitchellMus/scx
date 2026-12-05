@@ -126,6 +126,7 @@ mod short_seam;
 mod size;
 mod split_support;
 mod stand_in;
+mod still_line;
 mod taken_whole;
 mod tangent_roll;
 mod tight;

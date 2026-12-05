@@ -121,6 +121,25 @@ fn found(
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
         }
+        match (moves == Moves::Offset)
+            .then(|| in_place(body, f, &asked, cx))
+            .transpose()?
+            .flatten()
+        {
+            Some(InPlace::Ordinary) => continue,
+            Some(InPlace::Moved { supports, size, d }) => {
+                out.push(Carried {
+                    face: f,
+                    supports,
+                    size,
+                    section: Section::Circle,
+                    route: Route::Moved(d),
+                    linked: false,
+                });
+                continue;
+            }
+            None => {}
+        }
         let read = match face.surface() {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Blend(b) => stored(body, f, b.base().blend())?,
@@ -202,6 +221,100 @@ fn found(
         }
     }
     Ok(out)
+}
+
+/// How a round moved alike with its supports is offset in place ([`in_place`]).
+enum InPlace {
+    /// A cylinder or torus: offset as an ordinary face, its offset the same kind at `r'`.
+    Ordinary,
+    /// A stored constant circle that meets another such round ([`meets_round`]): moved along
+    /// its normals onto a fitted net ([`crate::moved_round`]), its rails the moved edges, as a
+    /// round with no closed form is. One that meets none is remade exactly at `r'` instead.
+    Moved {
+        supports: [FaceId; 2],
+        size: AskSize,
+        d: Length,
+    },
+}
+
+/// Whether the round `f` is offset in place, and how: it is asked at a distance `d`, its
+/// supports (the faces along its sides: across a cylinder's rulings or a torus's circles, or
+/// a stored blend's two support faces) are asked at the same `d`, and its offset by `d` is a
+/// round of radius above zero (a cylinder or torus at `r'`, a stored constant circle at
+/// `r - s_0 d`, [`exact_radius`]). The ball of radius `r'` on the moved supports is the round
+/// moved, so nothing is made again: the pin's extended offset offsets every face of a shell
+/// as itself (#23070), and a round that meets other rounds so moved (a chain, or a corner's
+/// stored blend) is no chain to carry. A face across an end (a shell's opening) is not read.
+/// A collapsing round is not offset in place: it is taken off and the edge made again (the
+/// routes above). Decided from the asks and the round's own offset radius, before any face
+/// is built.
+fn in_place(
+    body: &Brep,
+    f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InPlace>, OffsetError> {
+    let (Some(face), Some(&d)) = (body.face(f), asked.get(&f)) else {
+        return Ok(None);
+    };
+    if d.mm() == 0.0 {
+        return Ok(None);
+    }
+    let at_d = |g: FaceId| asked.get(&g).is_some_and(|e| e.mm() == d.mm());
+    let how = match face.surface() {
+        Surface::Cylinder(_) | Surface::Torus(_) => {
+            let mut sides = face
+                .uses()
+                .filter(|u| rules(face.surface(), u.edge().shape()))
+                .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+                .filter(|&g| g != f)
+                .peekable();
+            (sides.peek().is_some() && sides.all(at_d)).then_some(InPlace::Ordinary)
+        }
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(b) => {
+                let blend = b.base().blend();
+                if blend.section() == Section::Circle && matches!(blend.size(), Size::Constant(_)) {
+                    // Alone, the exact route remakes it at `r'`; only one that meets
+                    // another round (a corner of a chain) is moved in place.
+                    stored(body, f, blend)?
+                        .filter(|(supports, _, _)| supports.iter().all(|&g| at_d(g)))
+                        .filter(|(supports, _, _)| meets_round(body, f, *supports, at_d))
+                        .map(|(supports, size, _)| InPlace::Moved { supports, size, d })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(how) = how else { return Ok(None) };
+    Ok(exact_radius(body, f, d, cx)?.map(|_| how))
+}
+
+/// Whether the round `f` meets, across an edge to a face other than its `supports`, a round
+/// asked at the same distance (`at_d`): a cylinder, a torus or a stored blend. Read from the
+/// faces' surface kinds and the asks.
+fn meets_round(
+    body: &Brep,
+    f: FaceId,
+    supports: [FaceId; 2],
+    at_d: impl Fn(FaceId) -> bool,
+) -> bool {
+    let Some(face) = body.face(f) else {
+        return false;
+    };
+    face.uses()
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter(|g| *g != f && !supports.contains(g) && at_d(*g))
+        .any(|g| {
+            body.face(g).is_some_and(|n| match n.surface() {
+                Surface::Cylinder(_) | Surface::Torus(_) => true,
+                Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+                _ => false,
+            })
+        })
 }
 
 fn unsupported(face: FaceId, why: BlendWhy) -> OffsetError {
