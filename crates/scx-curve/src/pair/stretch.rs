@@ -17,7 +17,10 @@
 //!   `v′ = −h_u / h_v` over the box and `v(u_m)` enclosed by interval Newton, is within the
 //!   tolerance times the equation's scale: the lengths of the tangents for `Normal` (so the
 //!   tolerance is a length: the gap along a tangent), `|B′|` and `|W| + d` for `AtDistance`,
-//!   `|A′||N||B′|` (a sine) and `|along × N|` for `Directed`.
+//!   `|A′||N||B′|` (a sine) and `|along × N|` for `Directed`, `|A′||N|` and `|B′||N|` for
+//!   `Tangent` (the gap off each tangent seen along the view), `|N|(r_A + r_B)` and
+//!   `|N|²r_A|A′||B′|` for `Pivot`, `r` the distance from the axis (a radius gap, and the
+//!   radius times the sine between the tangents' angles to the radii).
 //!
 //! The bound closes as the square of the box, as slice 9's centred form for a property's
 //! zero stretches. Pieces that meet are joined, and small unproved pairs touching a stretch
@@ -27,6 +30,7 @@ use std::cmp::Ordering;
 
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
+use scx_num::vector3d::Point3;
 
 use super::{
     POLISH_STEPS, PairEquations, PairZero, Seen, Sys, dot, extents, holds_zero, ivl3, pt, sub,
@@ -67,6 +71,21 @@ impl Sys<'_> {
                 a1.mul_ulp(len(ivl3(normal))).mul_ulp(b1),
                 len(ivl3(along.cross(normal))),
             ],
+            PairEquations::Tangent { view } => {
+                let n = len(ivl3(view));
+                [a1.mul_ulp(n), b1.mul_ulp(n)]
+            }
+            PairEquations::Pivot { view, pivot } => {
+                // `|N × R| = |N|·r`, r the distance from the axis.
+                let nv = ivl3(view);
+                let (n, c) = (len(nv), ivl3(pivot - Point3::ORIGIN));
+                let off = |p: Point3<Ivl>| len(cross(sub(pt(p), c), nv));
+                let (ra, rb) = (off(a.point), off(b.point));
+                [
+                    n.mul_ulp(ra.add_ulp(rb)),
+                    n.mul_ulp(n).mul_ulp(ra).mul_ulp(a1).mul_ulp(b1),
+                ]
+            }
         }
     }
 
@@ -329,4 +348,13 @@ fn join(mut p: Piece, x: [f64; 2], r: [[f64; 2]; 2]) -> Piece {
     let [[c0, c1], [d0, d1]] = r;
     p.within = [[a0.min(c0), a1.max(c1)], [b0.min(d0), b1.max(d1)]];
     p
+}
+
+/// `a × b`, enclosed.
+fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [
+        a[1].mul_ulp(b[2]).sub_ulp(a[2].mul_ulp(b[1])),
+        a[2].mul_ulp(b[0]).sub_ulp(a[0].mul_ulp(b[2])),
+        a[0].mul_ulp(b[1]).sub_ulp(a[1].mul_ulp(b[0])),
+    ]
 }
