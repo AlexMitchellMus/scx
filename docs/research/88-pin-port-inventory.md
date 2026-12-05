@@ -24819,6 +24819,78 @@ In `crates/scx-surface/src/procedural/fold/tests.rs`:
 
 No tests were removed.
 
+### blend-feet port slice 18 as built (12-05): a chamfer's rail on an arc within the resolution (#2546)
+
+The pin's #2546 (`issue_420_chamfer_on_arc.rs`): a cube with its vertical edges rounded R5
+and its bottom loop of lines and arcs chamfered `d`. Each arc's chamfer is a cone about its
+round's axis, and its rail on the bottom face an arc of radius `5 - d`. The pin builds it up
+to the limit where that arc's ends come within its resolution, refuses it from there to 5
+(`rail_below_resolution`, `NoRoomReason::RailBelowResolution`, naming the limit and that the
+rail closes to a point at 5), builds it at exactly 5 (the cones' apexes on the axes), and
+past 5 refuses it at the regularity (`BallDoesNotFit`, naming 5).
+
+scx built it to about 4.999. From about 4.9995 the closed-form chord left it to the march,
+which stalled (`Stalled`, Unsupported). The chord read its swept point from a certified
+station, whose box widens as the rail nears the axis (the offset cylinder's curvature grows),
+so the closed form's bound passed its share of the tolerance. Very near 5 the station was not
+proved at all. Past 5 it refused `TooTight` naming 5, as the pin does.
+
+- `scx_blend::meridian` reads a blend about a circle spine between two supports whose
+  meridians are lines (a plane square to the axis, a coaxial cylinder or cone) in the
+  meridian half-plane, in closed form, as the pin does. Each support is a line, and its
+  offset the parallel line toward the centre. The centre is where the offsets meet, and the
+  feet are the centre's feet on the lines. The offsets come from a constant radius, constant
+  offsets, or setbacks across the wedge. `on_edge`'s `coaxial` test moved there (one test).
+- The closed-form chord (`closed::chord`, row `BL53`) takes its swept point, offsets and feet
+  from that section where it applies, a claim at the rounding level checked by the same
+  residuals as before. Otherwise it reads the certified station as before. A rail at or past
+  the axis is left to the apex or the march.
+- `meridian::rail_below_resolution` is the pin's check. The rail's radius `r_i` against the
+  edge's `R_e` gives its chord `C_e |r_i| / R_e`. A rail within the resolution (two of the
+  trace's tolerances), not at a point to rounding, is refused before the run as
+  `TraceError::RailBelowResolution { chord, resolution, fits, point_size }` (Refused). A rail
+  past the axis is `TraceError::RailPastAxis { fits }`, told by the march after the ball's
+  regularity, as in the pin's order.
+
+scx's resolution is `1e-5` at the default (the trace's tolerance `5e-6`, twice), against the
+pin's `8e-5`. So scx builds to `5 - 1e-5/sqrt 2` (4.99999293) where the pin stops at
+4.99994343: equally correct, a finer part. Between about 4.99999 and that limit, scx's sampled
+faces fit (`TooLarge`, Owed `FitSize`) refuses first, naming about 4.99993, though 4.99998
+builds. This is noted in the test gaps.
+
+| pin | scx | mapping |
+|---|---|---|
+| `blend::fillet_exact::rail_below_resolution` | `scx_blend::meridian::rail_below_resolution` | ported |
+| `blend::fillet_exact::meridian_line`, `meet`, `foot_on` (the meridian reading) | `scx_blend::meridian::section` | ported (ledger rows already mapped to `scx_surface::blend::exact::analyse`, left) |
+| `blend::fillet_executive::p3::FilletExecutive::refuse_rails_below_resolution` | `scx_blend::closed::run` (refusal) and `scx_blend::trace` (past the axis) | fillet_executive key: mapping only |
+| `blend::fillet_executive::session::creation_rail_below_resolution` | `scx_blend::meridian::rail_below_resolution` | fillet_executive key: mapping only |
+
+**Tests.**
+- New: `scx-blend/tests/chamfer_on_arc.rs`, the pin's three #2546 tests at scx's
+  resolution. The chamfer builds at the closed-form volume (rel 1e-9) as a checked solid
+  of 18 faces for d 4.99 to 4.99998 and at 5. It is refused `RailBelowResolution` naming
+  `5 - 1e-5/sqrt 2` and 5 for d from just past that limit to 4.999999, with the pin's message
+  text. Past 5 it is refused `TooTight` naming 5.
+- Removed: none.
+- Not ported: the pin's just-below-limit build (scx's faces fit refuses first) and a
+  `RailPastAxis` case (no scx body reaches it past the regularity), both in the test gaps.
+
+Costs (instructions:u, slice 17's tip against this): the check is two inversions per
+closed-form run on an arc with coaxial line-meridian supports, and the chord's section
+replaces a certified station.
+
+| test | slice 17 | this slice |
+|---|---|---|
+| still-ball corner | 8.91764G | 8.91775G |
+| hole rim | 59.812M | 59.819M |
+| dome | 155.190M | 155.197M |
+| equal chamfer on a drum rim | 60.630M | 59.833M (-1.3%) |
+| unequal setbacks on a drum rim | 63.179M | 62.372M (-1.3%) |
+| chamfer at a hub foot | 101.477M | 100.690M (-0.8%) |
+| chamfer between a disc and a cone | 151.818M | 151.277M (-0.4%) |
+
+**Sampled.** None (the meridian section is a closed form at the rounding level, as the
+closed-form run's other classes). **Solidcore bugs.** None.
 ## brep port slice 17 as built (2026-12-05): a point inside a face, one scan for the Boolean and for callers
 
 The pin's `CalculateAnInternalPoint` (`face::p2::internal_point`) is a public query: kernel `face_internal_point`, and ops `Body::face_internal_point(s)`. scx's scan for a point inside a face lived only inside the Boolean (`classify::inner_uv`), so no caller could ask for one.
