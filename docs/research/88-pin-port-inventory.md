@@ -36876,3 +36876,19 @@ sampled: none. retries: RD4 (PF1208), the pin's back-off on an ask whose net is 
 - Ledger: no pin function moves (`sides_wholly_off` stays the sampled route for the revolved pairs).
 - sampled: `tangent_roll::decide`'s `None` arm still falls back to the pin's sections (`off_all_along`, `Owed::RollSections`, `ROLL_BASIS`) where `prismatic_off` cannot decide: the revolved pairs and any piece left undecided. This is a route fallback on "undecided", not on a refusal; it is taken less often after this slice. retries: none in this diff (checked for the retry shapes). slow-downs: none measured (all four ops cheaper, 0.2-0.4%); added work: one extra box proof per undecided piece at the shortest spacing. solidcore bugs: none.
 - BRL4-1 correction (the 12-05 honesty rule): BRL4-1's line "retries: none new" should read: retries: `insert.rs` `passes()`, the BL23 run-out re-plan (pre-existing, untagged), now also reached by #18411's rolled rims (first pass refused `Unrolled { Leaves, Cap }`, second pass built). The rims' costs above include its second plan and pass. It is row PF1204 (RD2), being checked against the pin.
+
+## fillet-corner port slice FC11-2 as built (12-05): a tangent cliff's rim written as NURBS lines
+
+**Pin.** `tangent_cliff_join` (fillet_corner/topology/join.rs) takes the rim's two edges whatever curve they carry. It asks that neither is concave, that they are G1 with each other and with the chain at the vertex, that the two rim supports are one plane, and that the cliff is a plane.
+
+**scx before.** `cliff::tangent` took a rim edge only when it was `Curve::Line`. A rim imported as a degree-1 NURBS line was no tangent cliff, and the shoulder was refused `FaceClosesToPoint`.
+
+**Built.** A rim edge counts as a line when `flat::line_of` proves it straight within the approximation resolution, the same test `corner::cap_by` uses. Only the classifier changes; the cut is the plane cliff's as before.
+
+**Test.** `closed_cliff::a_rim_written_as_nurbs_lines_is_the_same_tangent_cliff`: the closed shoulder (boss r 3 on the plate, the side x = 3 touching it) with both rim lines written as degree-1 NURBS over [2.5, 9.25]. Chamfers 0.5 and 1 build to the same closed form as the plain shoulder (1e-9), Solid and contract-clean. On main the same test fails with `FaceClosesToPoint` (checked by reverting cliff.rs).
+
+**Left (row stays partial).** The pin's gate that neither rim edge is concave. scx does not test the rims' convexity. Sent to the coordinator as a question: a concave rim is a wall standing on S, with the chain's floor narrowing to a cusp between it and L. Porting the gate turns that corner from the cut by W into whatever else classifies it, and no case or pin probe shows which answer is right.
+
+**Cost.** Op-only, as instructions:u on one pinned core, best of 3, for whole test functions: `closed_cliff::a_closed_chamfer_is_cut_twice_by_its_tangent_cliff` 231,205,389 -> 231,207,040 (+0.0007%); `cliff_joins::a_shoulder_chamfer_is_cut_by_both_tangent_walls` 335,322,300 -> 335,324,686 (+0.0007%). The pin's op on the NURBS-rim body was not measured: the body is constructed, and the pin has no recording of it. case-cost: see the slice report.
+
+retries: none. The new check is `.is_some()` on a proof inside a `matches!` guard, which is a route test, not a fallback. sampled: none. solidcore bugs: none.
