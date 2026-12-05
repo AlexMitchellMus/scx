@@ -35965,3 +35965,7 @@ Ledger only. The queue asked for each of the three pin rows: port the pin's othe
 - **`blend_on_body`**: every route is now mapped. Row: `replaced` -> `scx_blend::insert::blend_with`.
 
 **Tests.** None added or removed (ledger only; the cited tests and corpus rows already run). **Sampled.** None. **Solidcore bugs.** None.
+
+## boolean-finish3 slice 2 (12-05): PF612 narrowed to the resolution
+
+The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang above 0 (1e-8 up) refused. On main the boss over the edge by 1e-8 and 1e-6 unions to 8 faces (the lens lies within coincidence of the side) and shells to the closed form at walls 0.5 and 1. Over by 1e-5 (the resolution) the union keeps the lens (9 faces, a valid solid by `scx_check`), and the shell refuses `TopologyChanges`. Split: `a_boss_overhanging_the_outer_edge_below_the_resolution_shells` (1e-8, 1e-6) runs; `a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` (1e-5) stays ignored, Open under PF612. Removed: none. Sampled: none. Solidcore bugs: none.
