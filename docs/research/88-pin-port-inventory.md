@@ -32913,6 +32913,11 @@ too (BL14g, below). The pin builds both.
 - **Cost** (instructions:u, op only, best of 3, one core, main box). Ellipse: scx 7.59 G,
   pin 5.17 G (1.47x). Cubic: scx 7.58 G, pin 5.27 G (1.44x). Both under 1.5x the pin. Before
   this slice both refused.
+- **Auto and two net rounds.** Under the default (`Auto`), a turn whose two rounds are both net
+  rounds is still mitred. This is a join between two extruded walls, such as the window rim's
+  (blend_replay `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins`). Sweeping
+  those joins cost 7.7x (2.3x at d 0), nearly all of it net-series certification. That is
+  deferred in docs/13 ("Auto sweeps two-net joins"). An asked `Swept` still sweeps them.
 - **Open: the mitre beside such a wall.** Under `Mitre`, the cylinder round and the net
   round on the plate are refused `BL14g` ("a round is not between two planes along a
   line"). The pin builds a mitre: ellipse 16768.433235707122 (11 faces), cubic

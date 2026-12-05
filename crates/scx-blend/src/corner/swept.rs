@@ -41,7 +41,10 @@
 //! trimmed at their feet of those contacts and its end section's pcurve is fitted on its
 //! net. A round of any other wall (one not proved an extrusion along the side edge) is
 //! refused as not square, where the pin's test asks only for the square side edge and its
-//! build then fails where the feet miss: here the route is decided before the build.
+//! build then fails where the feet miss: here the route is decided before the build. Under
+//! the default (`Auto`) a turn whose two rounds are both net rounds (a window rim's joins
+//! between extruded walls) is mitred as before; only an asked swept turn sweeps it
+//! (deferred for its cost, docs/13).
 
 use core::fmt;
 
@@ -217,11 +220,17 @@ fn outward_at(body: &Brep, side: EdgeId, face: FaceId, v: scx_brep::VertexId) ->
 
 /// Whether the pin's swept turn builds `corner`, a turn of two rounds of `plan` (planned
 /// from `asks` on `body`): `Ok` where it does, else why not, in the pin's order.
+///
+/// `auto` is the default's choice ([`crate::TurnChoice::Auto`]): there a turn whose two
+/// rounds are both net rounds (a join between two extruded walls, such as a window rim's)
+/// is mitred, as before the net rounds were swept; only an asked swept turn sweeps it
+/// (deferred: the swept turn of two nets costs several times the mitre, docs/13).
 pub(crate) fn classify(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
+    auto: bool,
 ) -> Result<(), SweptRefusal> {
     let v = corner.vertex();
     let &[e1, e2] = corner.blended() else {
@@ -308,7 +317,11 @@ pub(crate) fn classify(
         }
         _ => false,
     };
-    if !(square && plane && swept_round(body, e1, common) && swept_round(body, e2, common)) {
+    let (Some(net1), Some(net2)) = (swept_round(body, e1, common), swept_round(body, e2, common))
+    else {
+        return Err(SweptRefusal::NotSquare);
+    };
+    if !(square && plane) || (auto && net1 && net2) {
         return Err(SweptRefusal::NotSquare);
     }
     // the torus's arc across the turn, its two meridians' distance on the shared face: within
@@ -407,14 +420,13 @@ fn section(
 /// round between the plane `common` and a wall extruded along the plane's normal
 /// ([`extruded_along`]: an ellipse's or a spline's extrusion, a net round), whose section
 /// through the vertex is the ball whose wall contact is the side edge's point `r` off the
-/// plane ([`net_section`]).
-fn swept_round(body: &Brep, e: EdgeId, common: FaceId) -> bool {
+/// plane ([`net_section`]). `Some(true)` for such a net round, `Some(false)` for an
+/// analytic one, `None` where the round is none of these.
+fn swept_round(body: &Brep, e: EdgeId, common: FaceId) -> Option<bool> {
     if plane_round(body, e) {
-        return true;
+        return Some(false);
     }
-    let Some(edge) = body.edge(e) else {
-        return false;
-    };
+    let edge = body.edge(e)?;
     if let (Some(Surface::Plane(p)), Some(wall)) = (
         body.face(common).map(scx_brep::Face::surface),
         edge.fins()
@@ -428,27 +440,27 @@ fn swept_round(body: &Brep, e: EdgeId, common: FaceId) -> bool {
             body.resolution().zone().mm(),
         )
     {
-        return true;
+        return Some(true);
     }
     let EdgeShape::Curve {
         curve: Curve::Circle(c),
         ..
     } = edge.shape()
     else {
-        return false;
+        return None;
     };
     let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
     let tol = body.resolution().zone().mm();
     let mut fins = edge.fins().map(|f| f.face);
     let (Some(f0), Some(f1), None) = (fins.next(), fins.next(), fins.next()) else {
-        return false;
+        return None;
     };
     let wall = if f0 == common {
         f1
     } else if f1 == common {
         f0
     } else {
-        return false;
+        return None;
     };
     let on_plane = body.face(common).is_some_and(|f| match f.surface() {
         Surface::Plane(p) => p.frame().z().as_vec().cross(z).length() <= tol / c.radius().mm(),
@@ -461,7 +473,7 @@ fn swept_round(body: &Brep, e: EdgeId, common: FaceId) -> bool {
         }
         _ => false,
     });
-    on_plane && coaxial
+    (on_plane && coaxial).then_some(false)
 }
 
 /// Whether `surface` is an extrusion along the unit `d`, its rulings parallel to `d` within
