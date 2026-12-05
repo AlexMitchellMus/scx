@@ -34430,6 +34430,26 @@ None removed.
 **Corpus.** No corpus case reads STEP sweeps of open conics (no case-cost run).
 
 **Sampled.** None: the spline is exact, and the bounds come from the certified box. **Solidcore bugs.** None.
+
+### io topology port slice 2 as built (12-05): record history, producer pcurves, blend definitions and ball patch labels decided
+
+Ledger only; no code.
+
+Mappings:
+- `solidcore_record::brep::history::History::check_counts` -> replaced by `scx_import_sc::record::Saved::check` and `scx_fates::History::{push, check_head}`:
+  - `Saved::check` does the record checks: one entry per face and edge, and history edges on the body's faces.
+  - Whether origins lie within their operand is what `History::push` checks (every origin is held by the body the step edits), together with `check_head` (the history makes exactly the result body).
+  - The pin's callers of the operand form are all app-level (`crates/kernel`), and they drop a failing history.
+- `solidcore_step::assembly::Assembly::add_face_with_pcurves` -> not needed. It keeps the producer's pcurves of a native exact record; its only non-test caller is the app-level `crates/kernel/exact.rs`. scx writes every use its own exact or fitted pcurve (one implementation), and native readers are not kernel (12-04).
+- `solidcore_convert::blend::{blend, support, curve, surface, chamfer, class}` -> not needed. They turn a record's blend definition into the kernel definition that `adopt` re-adopts. After FB-e (blend-feet slice 27), scx keeps no per-face procedural definitions: a record face is built on its exact net, and a move carries the net.
+- `solidcore_convert::brep::adopt` -> replaced by `scx_import_sc::build::geom::surface`:
+  - blend faces are built on their nets (`Kept::Form(Why::Blend)`);
+  - sweeps keep their net, as the pin does (`Why::Sweep`);
+  - the definitions are not re-adopted and the nets are not recertified (FB-e).
+- `solidcore_convert::brep::to_kernel_unchecked` -> not needed. It marks blend definitions taken unproved ("Certify geometry" off). With no definition kept, nothing is unproved for want of one.
+- `solidcore_convert::brep::boundary` -> not needed. These are the loop curves the pin certifies a ball patch's sphere label with (`curve_on_sphere`). scx keeps no ball patch label: the face is its net (`Kept::Form(Why::BallPatch)`), and nothing reads the sphere.
+
+**Tests.** None added or removed (ledger only). **Corpus.** No change. **Sampled.** None. **Solidcore bugs.** None.
 ## fillet-corner5 port slice 1 as built (12-05): the pin's End-at-a-smooth-vertex crease tests (#15437, #17715)
 
 **What.** This slice is tests and ledger only. It ports the pin's End at a smooth vertex tests from `issue_2656_blend_regressions.rs` `crease_end` (tangency-labs/solidcraft#15437) and from `blend.rs` (#17715) into `crates/scx-blend/tests/smooth_end_crease.rs`. The bodies are rebuilt with the testkit's extrude and block, scx_make's revolve and scx_boolean, to the pin tests' closed forms:
