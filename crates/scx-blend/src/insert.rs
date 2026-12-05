@@ -1793,12 +1793,13 @@ fn blend_turned(
             )
         }
         // two rounds meeting at a corner past the face they share, whose rail runs out at an
-        // end or whose stations fold (the pin's `refuse_corner_past_its_face` after its rails'
+        // end, whose end face's cut has no piece between the rails' ends (their rails taken
+        // to end past the edges' ends, `plan::beyond_end_section`) or whose stations fold (the pin's `refuse_corner_past_its_face` after its rails'
         // trim fails on the solver's edge, #20359): refused as too large where the fit at the
         // failed edge's corners names a size, else as it is
         Err(
             e @ (InsertError::Geom {
-                cause: GeomError::RunOut { edge, .. },
+                cause: GeomError::RunOut { edge, .. } | GeomError::RibNeedsGeneral { edge, .. },
                 ..
             }
             | InsertError::Plan(PlanError::Trace {
@@ -5588,6 +5589,13 @@ impl Insert<'_> {
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
                     if unproved {
                         self.owe(id, 0.0, Owed::RailEnd);
+                    }
+                }
+                // a rail end found at samples (row PF1144)
+                let owed_ends = f.ends_owed.get(j).copied().unwrap_or([None; 2]);
+                for (id, owed) in [first, last].into_iter().zip(owed_ends) {
+                    if let Some((owed, gap)) = owed {
+                        self.owe(id, gap, owed);
                     }
                 }
                 for o in self.open.clone() {

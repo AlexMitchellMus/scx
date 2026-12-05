@@ -17,8 +17,9 @@
 //! Below the bound, and the pair at the fit its refusal names, the pair and a single round
 //! build, their rails past the fitted edges' open ends on the centre curve. A torus round and
 //! the upright round x|y turn with their side rails reaching the sharp edge apart, the pin's
-//! side-face turn (row `PF1144`). Open (ignored test below): the pin builds a single round,
-//! alone or with x|y, at 0.1; scx refuses it, its rail leaving at its far end.
+//! side-face turn (row `PF1144`), and one round at 0.1 builds, its rail past the far end
+//! trimmed where it touches the side edge. The pair at 0.1, whose rails now fit past the
+//! edges' ends, fails its end cut and is refused too large as the pin's trim failure is.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -52,11 +53,13 @@ const PIN_PAIR_FIT: f64 = 0.814_427_266_553_396;
 const PIN_ONE_09: f64 = 0.814_490_775_511_393;
 const PIN_ONE_095: f64 = 0.814_477_818_149_001;
 const PIN_ONE_0959: f64 = 0.814_475_360_805_918;
+const PIN_ONE_1: f64 = 0.814_463_651_042_625;
 
 /// The pin's volumes of a torus round (x|torus or y|torus) and the upright round x|y, at
 /// either corner (they agree with the sides swapped), by radius.
 const PIN_TURN_09: f64 = 0.812_926_361_486_223;
 const PIN_TURN_095: f64 = 0.812_731_930_941_731;
+const PIN_TURN_1: f64 = 0.812_526_093_406_306;
 
 /// How near the pin's volume scx's must be.
 const PIN_AGREES: f64 = 2e-8;
@@ -310,18 +313,85 @@ fn a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart() {
     }
 }
 
-/// #20314 and #20359, the sizes the pin builds that scx does not yet: one round, alone or
-/// with the upright edge, at 0.1. (The three edges are `torus_ball_corner`'s; a torus round
-/// with the upright one at 0.09 and 0.095 is
-/// [`a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart`].)
+/// #20314 and #20359: one round at 0.1, alone or with the upright edge, at both corners,
+/// within [`PIN_AGREES`] of the pin's volumes. The round's rail on the x (or y) plane touches
+/// the bottom (or top) edge past the far end and runs on above it, leaving across the face's
+/// far side; the edge point nearest where it leaves is the end (the pin's
+/// `beyond_end_section`), so the End trims the rail where it touches the side edge (row
+/// `PF1144`). Before, `Unrolled Leaves` at the far end.
 #[test]
-#[ignore = "Open: one round alone at 0.1 (Unrolled Leaves at its far end)"]
 fn one_round_at_a_tenth_builds() {
     use Which::{XTorus, Xy, YTorus};
     let body = box_in_torus();
     for near in [LOW, HIGH] {
-        for which in [&[XTorus][..], &[XTorus, Xy][..], &[YTorus, Xy][..]] {
-            builds(&body, near, which, 0.1);
+        for (which, pin) in [
+            (&[XTorus][..], PIN_ONE_1),
+            (&[YTorus][..], PIN_ONE_1),
+            (&[XTorus, Xy][..], PIN_TURN_1),
+            (&[YTorus, Xy][..], PIN_TURN_1),
+        ] {
+            let v = builds(&body, near, which, 0.1);
+            assert!(
+                (v - pin).abs() < PIN_AGREES,
+                "{which:?} at {near:?} r 0.1: {v}, pin {pin}"
+            );
+        }
+    }
+}
+
+/// #20314: the single round at 0.1 ends where its rail on the x (or y) plane meets the
+/// bottom (or top) edge past the end. The ball's centre path dips to `z = r - 0.1` at
+/// `y = sqrt(0.19)` (where it is 1 from the axis), so at 0.1 the rail touches the edge there
+/// and runs on above it (row `PF1144`, the pin's End trimming the rail at its side edge,
+/// `calc_rail_int_edgeuse`). The rail's end vertex lies there, as in the pin's body, and
+/// records the sampled meeting (`Owed::RailEnd`); the y = 0 (or x = 0) face is not cut.
+#[test]
+fn one_round_at_a_tenth_ends_where_its_rail_touches_the_side_edge() {
+    use scx_num::cert::Owed;
+    let body = box_in_torus();
+    let y = 0.19_f64.sqrt();
+    for (which, touch) in [
+        (Which::XTorus, Point3::new(1.0, y, 0.0)),
+        (Which::YTorus, Point3::new(y, 1.0, 0.0)),
+    ] {
+        let done = round(&body, LOW, &[which], 0.1).unwrap().done.body;
+        let v = done
+            .vertices()
+            .min_by(|a, b| {
+                (a.point() - touch)
+                    .length()
+                    .total_cmp(&(b.point() - touch).length())
+            })
+            .unwrap();
+        assert!(
+            (v.point() - touch).length() < 1e-6,
+            "{which:?}: nearest vertex {:?}",
+            v.point()
+        );
+        let owed = v.accuracy().and_then(|r| r.basis.owed());
+        assert_eq!(owed, Some(Owed::RailEnd), "{which:?}");
+        // nothing of the blend reaches the face across the far side: its vertices are the
+        // body's
+        let far = |b: &Brep| -> Vec<Point3> {
+            let mut ps = Vec::new();
+            for v in b.vertices() {
+                let p = v.point();
+                if match which {
+                    Which::XTorus => p.y.abs() < 1e-9,
+                    _ => p.x.abs() < 1e-9,
+                } {
+                    ps.push(p);
+                }
+            }
+            ps
+        };
+        let (before, after) = (far(&body), far(&done));
+        assert_eq!(before.len(), after.len(), "{which:?}: {after:?}");
+        for p in &after {
+            assert!(
+                before.iter().any(|q| (*q - *p).length() < 1e-9),
+                "{which:?}: {p:?} on the far side"
+            );
         }
     }
 }

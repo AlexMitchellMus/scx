@@ -136,6 +136,10 @@ pub struct BlendFace {
     /// Per end, the rail that ends past its side edge's far end, where one does (the pin's
     /// #15767, [`crate::turned_back`]): that end is a [`FaceEnd::Cut`] whose rib runs to it.
     pub(crate) turned: [Option<crate::turned_back::TurnedBack>; 2],
+    /// Per rail and end, the proof owed where that rail's end was found at samples (a
+    /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
+    /// vertex records it.
+    pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
 }
 
 impl BlendFace {
@@ -1196,15 +1200,26 @@ pub(crate) fn chain_faces(
         if let Some(p) = past.as_ref().filter(|p| p.before == i) {
             r.lens(p, runs)?;
         }
-        ready_all.push((run, r));
+        ready_all.push((run, r, leaves));
     }
-    for (run, r) in ready_all {
+    for (run, r, leaves) in ready_all {
         let net = if mitred.contains(&run.edge()) {
             NetBy::MitreSampled
         } else {
             NetBy::Fit
         };
-        out.push(build(body, run, r, tol, fit, net, res, budget, stop)?);
+        let mut face = build(body, run, r, tol, fit, net, res, budget, stop)?;
+        for l in leaves {
+            if let (Some(owed), Some(slot)) = (
+                l.owed,
+                face.ends_owed
+                    .get_mut(l.rail())
+                    .and_then(|e| e.get_mut(l.end())),
+            ) {
+                *slot = Some((owed, l.gap()));
+            }
+        }
+        out.push(face);
         blends.push(run.blend().clone());
     }
     for s in planned.seams() {
@@ -3212,6 +3227,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
+            ends_owed: [[None; 2]; 2],
         })
     }
 
@@ -3326,6 +3342,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
+            ends_owed: [[None; 2]; 2],
         })
     }
 
@@ -5241,6 +5258,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
+            ends_owed: [[None; 2]; 2],
         })
     }
 }
