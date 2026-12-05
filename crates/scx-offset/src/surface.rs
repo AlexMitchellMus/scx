@@ -8,7 +8,7 @@
 //! | cone | the closed form, the face's radii checked against the new apex; re-placed at the face's wide end where the kind cannot hold `v = 0` | [`Route::Closed`] |
 //! | a circular round of constant size, or a chord across a wedge, on analytic supports, rigidly placed | the round of the offset supports, its net built again (80 `OF1`) | [`Route::Identity`] |
 //! | NURBS, every other procedural surface and every other blend; a torus whose offset is a spindle | [`Definition::Offset`](scx_surface::Definition::Offset) over the face's box (77 `PK2`) | [`Route::Defined`] |
-//! | a revolution (procedural or a NURBS net read as one) where the definition finds no normal at a pole | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
+//! | a procedural revolution (by kind, [`Surface::offset`]'s own route); a NURBS net read as a revolution where the definition finds no normal at a pole | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
 //!
 //! The extension flags of the pin's offset surface (`offset_extension_as_itself`,
 //! `offset_extension_from_base`) have one fixed path each, and here they hold by construction:
@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::domain::{Clamp, ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -234,8 +234,31 @@ fn from_surface(e: OffsetError, d: f64) -> OffsetSurfaceError {
                 at: radius.copysign(d),
             }
         }
+        OffsetError::Revolved(e) => {
+            from_revolved(e, d).unwrap_or(OffsetSurfaceError::Surface(OffsetError::Revolved(e)))
+        }
         e => OffsetSurfaceError::Surface(e),
     }
+}
+
+/// A revolution's fold, collapse or stop as this crate's own cause; `None` for the rest.
+fn from_revolved(e: RevolvedError, d: f64) -> Option<OffsetSurfaceError> {
+    Some(match e {
+        RevolvedError::Fold { at, radius } => OffsetSurfaceError::Collapses {
+            part: Part::Fold {
+                at: Point2::new(0.0, at),
+            },
+            radius: radius - d.abs(),
+            at: radius.copysign(d),
+        },
+        RevolvedError::Collapses { radius } => OffsetSurfaceError::Collapses {
+            part: Part::Everywhere,
+            radius: radius - d.abs(),
+            at: radius.copysign(d),
+        },
+        RevolvedError::Stopped => OffsetSurfaceError::Stopped,
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------- cone
@@ -408,6 +431,16 @@ fn defined(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
+    // A procedural revolution's route is decided by its kind: [`Surface::offset`] makes it
+    // the revolution of its offset meridian, over the whole surface (no box needed).
+    if surface.offsets_as_revolution() {
+        // `over` is not read on this route: the domain stands in for it.
+        let whole = surface.domain().working(Clamp::Sample, Clamp::Sample);
+        let (made, map) = surface
+            .offset(d, whole, aim, budget, stop)
+            .map_err(|e| from_surface(e, d.mm()))?;
+        return Ok(SurfaceOffset::new(made, map, Route::Revolved));
+    }
     let over = over
         .and_then(|b| clamped(b, &surface.domain()))
         .ok_or(OffsetSurfaceError::NoBox)?;
@@ -459,20 +492,8 @@ fn revolved(
             UvMap::IDENTITY,
             Route::Revolved,
         ))),
-        Err(RevolvedError::Fold { at, radius }) => Err(OffsetSurfaceError::Collapses {
-            part: Part::Fold {
-                at: Point2::new(0.0, at),
-            },
-            radius: radius - d.mm().abs(),
-            at: radius.copysign(d.mm()),
-        }),
-        Err(RevolvedError::Collapses { radius }) => Err(OffsetSurfaceError::Collapses {
-            part: Part::Everywhere,
-            radius: radius - d.mm().abs(),
-            at: radius.copysign(d.mm()),
-        }),
-        Err(RevolvedError::Stopped) => Err(OffsetSurfaceError::Stopped),
-        Ok(None) | Err(_) => Ok(None),
+        Err(e) => from_revolved(e, d.mm()).map_or(Ok(None), Err),
+        Ok(None) => Ok(None),
     }
 }
 

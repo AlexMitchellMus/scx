@@ -799,3 +799,86 @@ fn an_edge_skew_to_the_axis_sweeps_a_hyperboloid_patch() {
     );
     close(volume(&out), 1000.0);
 }
+
+/// A prism 4 high on a quarter of an ellipse of semi-axes 3 (along x) and 2 (along y),
+/// closed by the two half axes: its top rim's arc runs from `(3, 0, 4)` to `(0, 2, 4)`.
+fn quarter_ellipse_prism() -> Brep {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::ellipse(
+                p(0.0, 0.0),
+                scx_num::vector2d::Vec2::new(3.0, 0.0),
+                2.0 / 3.0,
+                [p(3.0, 0.0), p(0.0, 2.0)],
+                scx_num::frame::Sense::Forward,
+            ),
+            scx_planar::Segment::line(p(0.0, 2.0), p(0.0, 0.0)),
+            scx_planar::Segment::line(p(0.0, 0.0), p(3.0, 0.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+    scx_make::prism(&[region], &frame, span, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The pin's `edge_sweep_higher` for a curve no plane through the axis holds: the quarter
+/// ellipse `(3 cos t, 2 sin t, 4)` turned half a radian about the line through `(0, 0, 20)`
+/// along `a = (1, -1, 1) / sqrt 3`. Its height along `a`, `(3 cos t - 2 sin t) / sqrt 3`
+/// plus a constant, falls strictly over `[0, pi/2]`, so the surface passes each parallel
+/// once and is built. The turn moves the arc out and up, away from the prism. Pappus does
+/// not hold off a meridian plane: the area element of `rot(u) r(t)` is
+/// `|(a x r) x r'| du dt`, `r` from the axis's origin (by quadrature, to well past the check).
+#[test]
+fn a_curve_off_every_meridian_plane_turns_where_its_height_is_monotone() {
+    let b = quarter_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let s3 = 3.0_f64.sqrt();
+    let a = Vec3::new(1.0 / s3, -1.0 / s3, 1.0 / s3);
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 20.0),
+        axis: a,
+        angle: 0.5,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let others = |x: &Brep| kinds(x).iter().filter(|k| **k == "other").count();
+    assert_eq!(others(&out), others(&b) + 1);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let r = Vec3::new(3.0 * c, 2.0 * s, -16.0);
+        let dr = Vec3::new(-3.0 * s, 2.0 * c, 0.0);
+        a.cross(r).cross(dr).length()
+    };
+    let swept = 0.5 * simpson(element, 0.0, FRAC_PI_2, 20_000);
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
+}
+
+/// Not built: the same arc turned about the line along `(1, 1, 1) / sqrt 3`, along which its
+/// height `(3 cos t + 2 sin t) / sqrt 3` turns back at `tan t = 2/3`, so its meridian image
+/// folds and the surface is not proved to pass each parallel once.
+#[test]
+fn a_curve_off_every_meridian_plane_whose_height_turns_back_is_named() {
+    let b = quarter_ellipse_prism();
+    let e = [top_arc(&b)];
+    let s3 = 3.0_f64.sqrt();
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -20.0, 0.0),
+        axis: Vec3::new(1.0 / s3, 1.0 / s3, 1.0 / s3),
+        angle: 0.5,
+    };
+    assert!(matches!(
+        unsupported(run(&b, &edges(&e), &turn)),
+        SweepSolidUnsupported::TurnedEdge { .. }
+    ));
+}

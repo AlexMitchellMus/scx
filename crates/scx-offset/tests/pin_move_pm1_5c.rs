@@ -388,6 +388,20 @@ fn both_ways(b: &Brep, z: f64, d: f64) -> Result<f64, OffsetError> {
     flat
 }
 
+/// The top of `b`, at `z`, moved by `d`, and the same turned in space: both build, to the
+/// same volume (PF808: a plane face is held in its own plane, not only in its box along the
+/// axes, so the heal names no face the turned box meets and the face does not).
+fn turned_too(b: &Brep, z: f64, d: f64) -> f64 {
+    let top = flat_at(b, z);
+    let [flat, askew] = [b.clone(), turned(b)].map(|b| {
+        let d = with_cx(|cx| offset_faces(&b, &[(top, mm(d))], Join::Extend, cx)).unwrap();
+        assert_eq!(class(&d.body), Class::Solid);
+        vol(&d.body)
+    });
+    close("turned", askew, flat, 1e-9);
+    flat
+}
+
 /// The piece of the top front edge of a block 10 high from `x0` to `x1`, rounded by `r`.
 fn piece(r: f64, x0: f64, x1: f64) -> (f64, [Point3; 2]) {
     (r, [Point3::new(x0, 0.0, 10.0), Point3::new(x1, 0.0, 10.0)])
@@ -421,7 +435,7 @@ fn each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp() {
             .collect();
         // 30 x 20 x 12 less the notch, 6 x 4 and 8 deep.
         let want = 7200.0 - 192.0 - 12.0 * (off(r0) + off(r1));
-        let got = both_ways(&rounds(cut.clone(), &at), 10.0, 2.0).unwrap();
+        let got = turned_too(&rounds(cut.clone(), &at), 10.0, 2.0);
         close("parted edge", got, want, 1e-9);
     }
 }
@@ -443,7 +457,7 @@ fn three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds() {
             piece(r[2], 22.0, 30.0),
         ];
         let want = 7200.0 - 256.0 - 8.0 * off(r[0]) - 6.0 * off(r[1]) - 8.0 * off(r[2]);
-        let got = both_ways(&rounds(cut.clone(), &at), 10.0, 2.0).unwrap();
+        let got = turned_too(&rounds(cut.clone(), &at), 10.0, 2.0);
         close("three pieces", got, want, 1e-9);
     }
     let round = op(
@@ -463,7 +477,7 @@ fn three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds() {
         tall,
         &[up(piece(1.0, 0.0, 12.0)), up(piece(2.0, 18.0, 30.0))],
     );
-    let got = both_ways(&body, 10.0, 2.0).unwrap();
+    let got = turned_too(&body, 10.0, 2.0);
     close("one wall", got, vol(&tall), 1e-9);
 }
 

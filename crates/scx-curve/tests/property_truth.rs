@@ -587,3 +587,50 @@ fn circles_tangent_to_the_x_axis_at_the_origin_and_to_a_circle() {
         1e-9,
     );
 }
+
+/// A cubic Bézier piece on `[0, 1]` through its four control points.
+fn bezier(pts: [[f64; 3]; 4]) -> Curve {
+    let n = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        pts.to_vec(),
+        None,
+    )
+    .unwrap();
+    Curve::Nurbs(Arc::new(n))
+}
+
+/// The pin's `minimum_radius_at_a_resolved_cusp_is_zero_in_both_directions` (#23671):
+/// `(t², t³)` and the same curve run backwards stop at their cusp, where the radius of
+/// curvature goes to zero: the greatest curvature is infinite there, answered at once. The
+/// least curvature has no limit at the stop and is refused, as the pin's maximum radius is.
+#[test]
+fn the_greatest_curvature_at_a_resolved_cusp_is_infinite_either_way_round() {
+    let third = 1.0 / 3.0;
+    let forward = bezier([[0.0; 3], [0.0; 3], [third, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+    let reversed = bezier([[1.0, 1.0, 0.0], [third, 0.0, 0.0], [0.0; 3], [0.0; 3]]);
+    for (c, end) in [(forward, 0.0), (reversed, 1.0)] {
+        let (mut b, s) = (Budget::new(1 << 20), Stop::new());
+        let most = c
+            .greatest(ext(0.0, 1.0), Measure::Curvature, 1e-12, &mut b, &s)
+            .unwrap();
+        assert_eq!((most.at, most.value), (end, f64::INFINITY));
+        let least = c.least(ext(0.0, 1.0), Measure::Curvature, 1e-12, &mut b, &s);
+        assert_eq!(least, Err(PropertyError::Stationary { at: end }));
+    }
+}
+
+/// The pin's `minimum_radius_at_an_undetermined_stationary_point_remains_a_refusal`
+/// (#23671): `(t², 0)` stops with `C''` and `C'''` parallel, and `(t³, 0)` with `C''`
+/// zero too; neither limit is decided by the derivatives, so both are refused by name,
+/// without spending the budget.
+#[test]
+fn the_greatest_curvature_at_an_undetermined_stop_is_refused() {
+    let third = 1.0 / 3.0;
+    let straight = bezier([[0.0; 3], [0.0; 3], [third, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let stationary = bezier([[0.0; 3], [0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]]);
+    for c in [straight, stationary] {
+        let (mut b, s) = (Budget::new(64), Stop::new());
+        let most = c.greatest(ext(0.0, 1.0), Measure::Curvature, 1e-12, &mut b, &s);
+        assert_eq!(most, Err(PropertyError::Stationary { at: 0.0 }));
+    }
+}

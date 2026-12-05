@@ -301,3 +301,42 @@ fn bad_inputs_are_refused() {
         Err(PropertyError::Exhausted(_))
     ));
 }
+
+/// The pin's `projected_minimum_cannot_exceed_a_feasible_witness` (#23686, its golden
+/// `curve.curve_p9` gen0529 and `curve.curve_p3` gen0607 rebuilt as a constructed pair): a
+/// projected minimum whose nearest pair lies on the end of the other curve's range, the
+/// distance still falling past it, is never answered above a feasible pair. The pin's Newton
+/// solve stopped at the bound and promoted the stop as the minimum; the search here proves
+/// its answer within the tolerance of every pair, so no sampled pair is nearer.
+#[test]
+fn a_projected_minimum_on_a_range_end_is_no_farther_than_any_feasible_pair() {
+    let a = cubic([
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [2.0, -1.0, 0.0],
+        [3.0, 0.0, 0.0],
+    ]);
+    let b = segment(p(6.0, 3.0, 5.0), p(3.0, 1.0, -3.0));
+    let (ia, ib) = (ext(0.0, 1.0), ext(0.0, 0.5));
+    let r = solve(&a, ia, &b, ib, PairGoal::Nearest, z());
+    let shadow = |s: f64, t: f64| {
+        let d = a.point(s) - b.point(t);
+        d.x.hypot(d.y)
+    };
+    let n = 400;
+    let witness = (0..=n)
+        .flat_map(|i| (0..=n).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            shadow(
+                f64::from(i) / f64::from(n),
+                0.5 * f64::from(j) / f64::from(n),
+            )
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(r.distance <= witness + TOL, "{r:?} against {witness}");
+    assert_eq!(r.at[1], 0.5, "{r:?}");
+    assert!(
+        (r.distance - shadow(r.at[0], r.at[1])).abs() <= TOL,
+        "{r:?}"
+    );
+}

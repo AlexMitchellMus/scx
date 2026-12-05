@@ -450,6 +450,42 @@ fn an_image_keeps_the_period() {
     assert_eq!(open.period(ParamAxis::U), None);
 }
 
+/// Edits that keep the parameters keep the period (PF827): a knot inserted or the degree
+/// raised in either direction, and a split across the other direction. A split across the
+/// periodic direction ends each piece there, so it has none.
+#[test]
+fn edits_that_keep_the_parameters_keep_the_period() {
+    use scx_nurbs::Approach::Above;
+    let p = cylinder(2.0).with_period(ParamAxis::U).unwrap();
+    let on = |s: &NurbsSurface<3>, u, v| s.point([u, v], [Above, Above]).unwrap();
+    let near = |a: [f64; 3], b: [f64; 3]| Point3::from_array(a).distance(Point3::from_array(b));
+    let edits = [
+        p.insert_knot(ParamAxis::U, 0.3, 1).unwrap(),
+        p.insert_knot(ParamAxis::V, 0.5, 1).unwrap(),
+        p.elevate(ParamAxis::U, 1).unwrap(),
+        p.elevate(ParamAxis::V, 2).unwrap(),
+    ];
+    for e in &edits {
+        assert_eq!(e.period(ParamAxis::U), Some(1.0));
+        assert_eq!(e.period(ParamAxis::V), None);
+        // Past the cut it is the other copy, and the same surface as before the edit.
+        assert!(near(on(e, 1.25, 0.4), on(e, 0.25, 0.4)) < 1e-14);
+        assert!(near(on(e, 1.25, 0.4), on(&p, 1.25, 0.4)) < 1e-13);
+    }
+    let (below, above) = p.split(ParamAxis::V, 0.5).unwrap();
+    for piece in [&below, &above] {
+        assert_eq!(piece.period(ParamAxis::U), Some(1.0));
+        assert_eq!(piece.period(ParamAxis::V), None);
+    }
+    let (below, above) = p.split(ParamAxis::U, 0.5).unwrap();
+    for piece in [&below, &above] {
+        assert_eq!(piece.period(ParamAxis::U), None);
+    }
+    // Without a period there is none after.
+    let open = cylinder(2.0).insert_knot(ParamAxis::U, 0.3, 1).unwrap();
+    assert_eq!(open.period(ParamAxis::U), None);
+}
+
 /// A maker's nets take their period where they are smooth across the cut too (PF717): proved
 /// of the control points, whatever the weights and the speed on the two sides, and not where
 /// the net turns there, if only by 1e-3.
