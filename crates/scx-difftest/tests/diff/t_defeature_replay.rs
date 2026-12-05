@@ -586,8 +586,11 @@ fn near(a: f64, b: f64) -> bool {
 
 /// A body of `tests/data/defeature-inputs/<name>.json.gz` (made once by the pin: its
 /// `.smb` read by solidcore and written as its B-rep record, by
-/// `scx-pin-record`'s `smb_to_record` example) opened by scx, and the pin's faces in the pin's
-/// own order: `faces[i]` is the record face of the pin's `i`th face.
+/// `scx-pin-record`'s `smb_to_record` example) opened by scx under `Trust::Heal` (a record
+/// entity off past its reach is raised to the gap measured and reported, as any caller opening
+/// a file it did not make would), and the pin's faces in the pin's own order: `faces[i]` is the
+/// record face of the pin's `i`th face. A record the heal would stitch is not replayed: its ids
+/// are the stitch's.
 fn converted(name: &str) -> R<(Brep, Vec<FaceId>)> {
     converted_with_edges(name).map(|(b, faces, _)| (b, faces))
 }
@@ -612,15 +615,21 @@ fn converted_with_edges(name: &str) -> R<(Brep, Vec<FaceId>, Vec<EdgeId>)> {
     let r =
         scx_import_sc::record::Brep::from_value(&tree).map_err(|e| input(format!("record_{e}")))?;
     let doc = Document::default();
-    let built = scx_import_sc::build::build(&r, &doc, &mut Budget::unlimited(), &Stop::new())
-        .map_err(|e| input(format!("build_{}_{e}", e.name())))?;
+    let opened = scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut PlainCx::new().cx(&doc))
+        .map_err(|e| match e.cause {
+            scx_import_sc::OpenCause::Finish(c) => input(format!("finish_{c:?}").replace(' ', "_")),
+            _ => input(format!("open_{}_{e}", e.name())),
+        })?;
+    if opened.stitched.is_some() {
+        return Err(input("stitched".to_owned()));
+    }
     let faces: Vec<FaceId> = j["faces"]
         .as_array()
         .ok_or_else(|| input("faces".to_owned()))?
         .iter()
         .map(|i| {
             i.as_u64()
-                .and_then(|i| built.index.faces.get(usize::try_from(i).ok()?))
+                .and_then(|i| opened.index.faces.get(usize::try_from(i).ok()?))
                 .copied()
                 .ok_or_else(|| input("face_index".to_owned()))
         })
@@ -631,17 +640,12 @@ fn converted_with_edges(name: &str) -> R<(Brep, Vec<FaceId>, Vec<EdgeId>)> {
         .flatten()
         .map(|i| {
             i.as_u64()
-                .and_then(|i| built.index.edges.get(usize::try_from(i).ok()?))
+                .and_then(|i| opened.index.edges.get(usize::try_from(i).ok()?))
                 .copied()
                 .ok_or_else(|| input("edge_index".to_owned()))
         })
         .collect::<R<_>>()?;
-    let body = built
-        .draft
-        .finish(&doc)
-        .map_err(|e| input(format!("finish_{e:?}").replace(' ', "_")))?
-        .0;
-    Ok((body, faces, edges))
+    Ok((opened.body, faces, edges))
 }
 
 fn picked_face(faces: &[FaceId], i: usize) -> R<FaceId> {
@@ -687,6 +691,10 @@ fn executive(
 /// rounds left and the corner round's, with their overlaps put back. Each gap is integrated
 /// across the x- wall by the midpoint rule.
 struct Fillet1019 {
+    /// The frustum of the four walls, every round off.
+    frustum: f64,
+    /// The body: `frustum - v3 - v6 - v8 + v36 + v68` (the bottom and top gaps do not meet).
+    body: f64,
     /// The bottom round (face 3) off: `frustum - v6 - v8 + v68`.
     without_bottom: f64,
     /// The top round (face 8) off: `frustum - v3 - v6 + v36`.
@@ -731,8 +739,10 @@ fn fillet1019() -> Fillet1019 {
         let (y_minus, y_plus) = ((-q1 - root) / (2.0 * q2), (-q1 + root) / (2.0 * q2));
         (b.min(y_minus) - a).max(0.0) + (b - a.max(y_plus)).max(0.0)
     };
+    // 2e6 steps: the gaps' kinks make the rule converge as n^-1.5; the body is then within
+    // 2e-8 (5e-6 at 2e5), inside the feature body's 1e-8 relative (`FE_FEATURE_TRUTH`)
     let integral = |hi: f64, f: &dyn Fn(f64) -> f64| {
-        let n = 20_000;
+        let n = 2_000_000;
         let step = (hi + w) / f64::from(n);
         (0..n)
             .map(|i| f(-w + (f64::from(i) + 0.5) * step))
@@ -747,6 +757,8 @@ fn fillet1019() -> Fillet1019 {
     let v36 = integral(cx3, &|c| lambda(c) * h3(c));
     let v68 = integral(c8, &|c| lambda(c) * h8(c).0);
     Fillet1019 {
+        frustum,
+        body: frustum - v3 - v6 - v8 + v36 + v68,
         without_bottom: frustum - v6 - v8 + v68,
         without_top: frustum - v3 - v6 + v36,
     }
@@ -2592,15 +2604,34 @@ const FE_ON_PURPOSE: &[(&str, &str)] = &[
 ///   running on to the far plane: 10 (20 + F(8) - F(-2)) with
 ///   F(u) = (u sqrt(64 - u^2) + 64 asin(u / 8)) / 2 (the pin: TangentNeighbours, NotEnclosed
 ///   by 20).
+///
+/// `extended_surface_9_Platte` (`bug:inside-out-void-shells-counted-as-material`): the pin's
+/// base less the four voids it counted as material instead of taking off, `8 pi 2.1^2 18`
+/// (each void is a cylinder of radius 2.1 and length 18): the opened input's certified volume
+/// plus the pin's feature volume, which holds no void, gives the same to 1e-9.
 const FE_TRUTH: &[(&str, f64)] = &[
+    ("extended_surface_9_Platte", 1_335_386.464_174_251),
     ("ext_dist_0.0_box_with_large_fillet", 1000.0),
     ("ext_dist_0.001_box_with_large_fillet", 1000.0),
     ("single_face_box_with_large_fillet_1", 860.972_173_143_980_4),
     ("single_face_box_with_large_fillet_3", 860.972_173_143_980_4),
 ];
 
+/// Golden scripts whose feature bodies the pin records at a wrong volume while its base is
+/// right, with the truth: `fillet_group_fillet1019_rb23`
+/// (`bug:fillet1019-feature-body-volume-low`), the frustum less the body ([`fillet1019`]).
+fn fe_feature_truth(name: &str) -> Option<serde_json::Value> {
+    match name {
+        "fillet_group_fillet1019_rb23" => {
+            let f = fillet1019();
+            Some(serde_json::json!([f.frustum - f.body]))
+        }
+        _ => None,
+    }
+}
+
 /// One golden script ([`executive_fixture_cases`]), with the ruled differences
-/// ([`FE_ON_PURPOSE`], [`FE_TRUTH`]).
+/// ([`FE_ON_PURPOSE`], [`FE_TRUTH`], [`fe_feature_truth`]).
 fn executive_fixture(c: &serde_json::Value) -> R<Out> {
     let name = c["name"].as_str().unwrap_or("");
     let out = executive_fixture_run(c, FE_TRUTH.iter().find(|t| t.0 == name).map(|t| t.1))?;
@@ -2759,10 +2790,16 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
         }
     };
     match judge(r.map(|(body, _)| body), &want) {
-        Out::MatchPin(note) if truth.is_none() && kept == 0 => Ok(Out::MatchPin(format!(
-            "{note}+features_{}",
-            feature_volumes(&b, &fs, &pin["feature_volumes"])
-        ))),
+        Out::MatchPin(note) if truth.is_none() && kept == 0 => {
+            let name = c["name"].as_str().unwrap_or("");
+            Ok(Out::MatchPin(match fe_feature_truth(name) {
+                Some(want) => format!("{note}+truth_features_{}", feature_volumes(&b, &fs, &want)),
+                None => format!(
+                    "{note}+features_{}",
+                    feature_volumes(&b, &fs, &pin["feature_volumes"])
+                ),
+            }))
+        }
         out => Ok(out),
     }
 }
