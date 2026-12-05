@@ -1234,7 +1234,7 @@ mod tests {
             let ub = Point2::new((p.x + 2.0) / 4.0, (p.y + 2.0) / 4.0);
             pts.push(([ua, ub], p));
         }
-        let mut m = March::new([&a, &b], [&se, &re], tol, 1e-9, &mut budget, &stop);
+        let mut m = March::new([&a, &b], [&se, &re], &[], tol, 1e-9, &mut budget, &stop);
         let mut vs = Vec::new();
         for (k, &(uv, p)) in pts.iter().enumerate() {
             let st = m.state(uv).unwrap();

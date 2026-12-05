@@ -338,8 +338,8 @@ pub enum PatchRefusal {
         /// The number given.
         given: usize,
     },
-    /// A Gordon network with a family of fewer than [`MIN_CURVES`] or more than
-    /// [`MAX_CURVES`] curves.
+    /// A Gordon network with a family of no curve or more than [`MAX_CURVES`], of one curve
+    /// where the other has fewer than [`MIN_CURVES`], or of one curve held against faces.
     Curves {
         /// The number of u-curves given.
         us: usize,
@@ -366,6 +366,17 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// A Gordon family of one curve crosses the other family's curves at the end of some and
+    /// partway along others, so they cannot be lined up through it (the pin's
+    /// `CrossEndAndPartway`).
+    CrossEndAndPartway,
+    /// A Gordon family of one curve crosses the other family's curves at the start of one and
+    /// the end of another, so they cannot be lined up through it (the pin's
+    /// `CrossOppositeEnds`, #24164).
+    CrossOppositeEnds {
+        /// The one curve (the u-curves counted first, then the v-curves).
+        curve: usize,
+    },
     /// A network with more than one curve collapsed to a point, or one in each family (the
     /// pin's `PointMisplaced`): a point is one side of a three-sided patch.
     PointMisplaced,
@@ -384,9 +395,6 @@ pub enum PatchRefusal {
     },
     /// A neighbour's normal or axis is zero or not finite, or its origin not finite.
     Neighbour(usize),
-    /// A Gordon curve runs past an outer curve of the other family: its first or last crossing
-    /// is further than the zone from its end (the u-curves counted first, then the v-curves).
-    Overhang(usize),
     /// A curve held against a face names no edge, an edge not of the body, or one with no
     /// curve.
     NotEdge {
@@ -624,10 +632,11 @@ impl PatchError {
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
+            Self::Refused(PatchRefusal::CrossEndAndPartway) => "patch_cross_end_and_partway",
+            Self::Refused(PatchRefusal::CrossOppositeEnds { .. }) => "patch_cross_opposite_ends",
             Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
             Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
             Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",
-            Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
             Self::Refused(PatchRefusal::PastTolerance { .. }) => "patch_past_tolerance",

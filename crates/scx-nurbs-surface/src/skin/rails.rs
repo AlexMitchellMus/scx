@@ -5,13 +5,14 @@
 //! tolerances, each named where it is defined.
 
 use scx_num::fmath::powf;
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{KnotVector, NurbsCurve, lines};
 
 use super::strips::H;
 
 /// The pin's `NL_MTOL` (`MODEL_TOL`): its model-space tolerance, used here for a section's end
-/// on a rail, a strip's C1 match with a rail, the colinearity of three points in space, and
-/// the translation of a skin whose rails' end tangents pass through the origin.
+/// on a rail, a strip's C1 match with a rail, and the translation of a skin whose rails' end
+/// tangents pass through the origin (the colinearity of three points in space reads
+/// [`lines::MODEL_TOL`], the same value).
 pub(super) const MODEL_TOL: f64 = 1.0e-7;
 
 /// The pin's `NL_WTOL` (`WEIGHT_TOL`): weights closer than this are equal.
@@ -19,9 +20,6 @@ pub(super) const WEIGHT_TOL: f64 = 1.0e-3;
 
 /// The pin's `NL_PTOL` (`PTOL`): its parameter-space tolerance.
 pub(super) const PTOL: f64 = 1.0e-12;
-
-/// The pin's `NL_ZCTL` (`ZERO_COEFFICIENT_TOL`): a squared sine below this is parallel.
-pub(super) const ZCTL: f64 = 1.0e-12;
 
 type V3 = [f64; 3];
 
@@ -37,24 +35,12 @@ fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn add(a: V3, b: V3) -> V3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
 fn times(s: f64, a: V3) -> V3 {
     [s * a[0], s * a[1], s * a[2]]
 }
 
 fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 pub(super) fn length(a: V3) -> f64 {
@@ -65,70 +51,23 @@ pub(super) fn distance(a: V3, b: V3) -> f64 {
     length(sub(a, b))
 }
 
-/// `a` with its length, `None` for a zero or not finite length (the pin's `normalize`).
-fn unit(a: V3) -> Option<(V3, f64)> {
-    let l = length(a);
-    (l > 0.0 && l.is_finite()).then(|| (times(1.0 / l, a), l))
-}
-
-/// The distance of `p` from the segment `ab` (the pin's `dist_pt_line_seg_tol` with
-/// [`MODEL_TOL`]): from the midpoint when `a` and `b` are within the tolerance.
-fn distance_to_segment(p: V3, a: V3, b: V3) -> f64 {
-    let ab = distance(a, b);
-    if ab < MODEL_TOL {
-        return distance(p, times(0.5, add(a, b)));
-    }
-    let (ba, pa, bp) = (sub(b, a), sub(p, a), sub(b, p));
-    let (dap, dbp) = (dot(pa, ba), dot(bp, ba));
-    if dap >= 0.0 && dbp >= 0.0 {
-        length(cross(pa, ba)) / ab
-    } else if dap < 0.0 {
-        distance(p, a)
-    } else if dbp < 0.0 {
-        distance(p, b)
-    } else {
-        f64::NAN
-    }
-}
-
-/// Whether `q` lies on the segment `pr` within twice [`MODEL_TOL`], in space (the pin's
-/// `cpts_are_colinear` in three dimensions).
+/// Whether `q` lies on the segment `pr` within twice the model tolerance, in space (the pin's
+/// `cpts_are_colinear` in three dimensions, [`lines::on_segment`]).
 pub(super) fn colinear_3d(p: H, q: H, r: H) -> bool {
-    distance_to_segment(euclid(q), euclid(p), euclid(r)) <= 2.0 * MODEL_TOL
+    lines::on_segment(euclid(p), euclid(q), euclid(r))
 }
 
 /// Whether `q - p` and `r - q` are parallel in the homogeneous coordinates without the weight
-/// (the pin's `cpts_are_colinear` "in four dimensions": a squared sine below [`ZCTL`]).
+/// (the pin's `cpts_are_colinear` "in four dimensions", [`lines::parallel_steps`]).
 pub(super) fn colinear_4d(p: H, q: H, r: H) -> bool {
-    let (Some((a, _)), Some((b, _))) = (
-        unit(sub(drop_w(q), drop_w(p))),
-        unit(sub(drop_w(r), drop_w(q))),
-    ) else {
-        return false;
-    };
-    let d = dot(a, a) * dot(b, b) - dot(a, b) * dot(a, b);
-    d.abs() < ZCTL
+    lines::parallel_steps(drop_w(p), drop_w(q), drop_w(r))
 }
 
 /// The midpoint of the closest points of the lines `p1 + t v1` and `p2 + t v2`, `None` when
-/// they are parallel or a direction is zero (the pin's unbounded `isect_line_line`).
+/// they are parallel, a direction is zero or the point is not finite (the pin's unbounded
+/// `isect_line_line`, [`lines::lines_meet`]).
 fn closest(p1: V3, v1: V3, p2: V3, v2: V3) -> Option<V3> {
-    let (v1, _) = unit(v1)?;
-    let (v2, _) = unit(v2)?;
-    let p21 = sub(p2, p1);
-    let (a00, a01, a11) = (dot(v1, v1), dot(v1, v2), dot(v2, v2));
-    let (b0, b1) = (dot(v1, p21), dot(v2, p21));
-    let den = a00 * a11 - a01 * a01;
-    if den.abs() < ZCTL {
-        return None;
-    }
-    let alpha = (b0 * a11 - b1 * a01) / den;
-    let beta = (b0 * a01 - b1 * a00) / den;
-    let out = times(
-        0.5,
-        add(add(p1, times(alpha, v1)), add(p2, times(beta, v2))),
-    );
-    out.iter().all(|x| x.is_finite()).then_some(out)
+    lines::lines_meet(p1, v1, p2, v2).ok().flatten()
 }
 
 /// The new weight of `r` and the scale along `q - r` that make the homogeneous polygon
