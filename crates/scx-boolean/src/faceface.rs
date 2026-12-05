@@ -245,6 +245,12 @@ pub(crate) struct FaceFace {
     /// within its end vertex's ball after the coincidence failed ([`RunProof::Retried`]): what
     /// builds from them owes [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) (RD1).
     pub(crate) retried: BTreeSet<(Side, EdgeId)>,
+    /// The boundary edges whose small-angle window ([`crossing_runs`]) was left undecided
+    /// (the gap search's budget ran out or lost precision, or read a value that is not
+    /// finite), so stage 2's reading of the crossing stood in its place: scx's own fallback
+    /// (PF1223), so what builds from them owes
+    /// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry).
+    pub(crate) undecided: BTreeSet<(Side, EdgeId)>,
     /// The face pairs whose answer is sampled ([`general::intersect_sampled`]), with the proof
     /// it owes, in the pairs' order: the result owes it wherever it is built from the answer,
     /// which may be that the faces do not cross, so each pair is recorded even where no section
@@ -299,6 +305,9 @@ struct Index {
     /// The boundary edges a piece was proved along by the pin's retry
     /// ([`FaceFace::retried`]).
     retried: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The boundary edges whose small-angle window was left undecided
+    /// ([`FaceFace::undecided`]).
+    undecided: Mutex<BTreeSet<(Side, EdgeId)>>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -375,6 +384,7 @@ impl Index {
             feet: Mutex::new(BTreeSet::new()),
             runs: Mutex::new(BTreeSet::new()),
             retried: Mutex::new(BTreeSet::new()),
+            undecided: Mutex::new(BTreeSet::new()),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -3076,6 +3086,10 @@ fn pairs(
         .retried
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
+    out.undecided = ix
+        .undecided
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
     Ok((out, made))
 }
 
@@ -3764,12 +3778,19 @@ fn crossing_runs(
                             why: Short::Stopped,
                             ..
                         }) => return Err(BooleanError::Cancelled),
-                        // retry: Owed::ScxRetry (PF1223, kept): a gap search left undecided (budget
-                        // Exhausted, Precision) or not finite reads as an unproved window, and stage 2's
-                        // reading of the crossing stands, as before PF1074. No sampled record here to
-                        // carry the kind: it is recorded once the shared retry sink lands (For/Against
-                        // in docs/88 ops-misc1 slice 2).
-                        Err(_) => false,
+                        // Owed::ScxRetry (PF1223, kept; no pin twin): a gap search left
+                        // undecided (budget Exhausted, Precision) or not finite reads as an
+                        // unproved window, and stage 2's reading of the crossing stands, as
+                        // before PF1074. The edge is noted ([`FaceFace::undecided`]) and the
+                        // result built from it owes ScxRetry (For/Against in docs/88
+                        // ops-misc1 slice 2).
+                        Err(_) => {
+                            ix.undecided
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert((side, e));
+                            false
+                        }
                     };
                     if proved {
                         out.push(Span {

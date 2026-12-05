@@ -38,7 +38,7 @@ use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_local::{DeleteRefusal, Feature, LocalError, LocalRefusal, Rebuild};
+use scx_local::{DeleteRefusal, Feature, FeatureBody, LocalError, LocalRefusal, Rebuild};
 use scx_make::{Span, Turn, Wall};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -201,13 +201,20 @@ fn judge(r: Result<Brep, LocalError>, w: &Want) -> Out {
             if w.refuses && w.vol.is_none() {
                 return Out::Differs("built_where_the_pin_refuses".to_owned());
             }
-            if !w.sheet {
-                let doc = Document::default();
-                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                if let Err(e) = scx_check::contract(&b, &mut cx, scx_check::Contacts::Refused) {
-                    return Out::Differs(format!("contract_{e:?}").replace(' ', "_"));
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if w.sheet {
+                match scx_check::check(&b, &mut cx, scx_check::Scope::Import) {
+                    Ok(c) if c.class == scx_check::Class::Sheet && c.is_clean() => {}
+                    Ok(c) if c.class == scx_check::Class::Sheet => {
+                        return Out::Differs(format!("sheet_findings_{}", c.list.len()));
+                    }
+                    Ok(c) => return Out::Differs(format!("class_{}", c.class.name())),
+                    Err(e) => return Out::Differs(format!("check_{e:?}").replace(' ', "_")),
                 }
+            } else if let Err(e) = scx_check::contract(&b, &mut cx, scx_check::Contacts::Refused) {
+                return Out::Differs(format!("contract_{e:?}").replace(' ', "_"));
             }
             if let Some(v) = w.vol {
                 match volume(&b) {
@@ -2561,13 +2568,21 @@ fn executive_fixture_cases(cs: &mut Vec<Case>) {
     }
 }
 
-/// How a golden script's features are asked of scx, from its rebuild pair.
-fn fe_rebuild(base: u64, feat: u64) -> Option<Rebuild> {
+/// How a golden script's features are asked of scx, from its rebuild pair (the pin's
+/// `RebuildBrepType`: 0 None, 1 PlanarCap, 2 ExtendSurface, 3 FromOther).
+fn fe_rebuild(base: u64, feat: u64) -> Option<(Rebuild, FeatureBody)> {
+    let base = match base {
+        0 => Rebuild::None,
+        1 => Rebuild::PlanarCap,
+        2 => Rebuild::Extend,
+        _ => return None,
+    };
     match (base, feat) {
-        // ExtendSurface, the feature's body from the base's patch
-        (2, 3) => Some(Rebuild::Extend),
-        // PlanarCap, the feature's body capped by the same planes or from the base's patch
-        (1, 1 | 3) => Some(Rebuild::PlanarCap),
+        // the feature's body from the base's patch, or capped by the same planes
+        (_, 3) | (Rebuild::PlanarCap, 1) => Some((base, FeatureBody::FromBase)),
+        // the feature's body left open; an open base's patch is empty, so FromOther is too
+        (_, 0) => Some((base, FeatureBody::Open)),
+        // the feature's own surfaces extended: ext_surface_rebuild (PF1239)
         _ => None,
     }
 }
@@ -2715,7 +2730,7 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
                 "not-replayed-per_loop_rebuild_types_owed_PF1184".to_owned(),
             ));
         }
-        let Some(rebuild) = fe_rebuild(b0, f0) else {
+        let Some((rebuild, body)) = fe_rebuild(b0, f0) else {
             return Ok(Out::Unsupported(format!(
                 "not-replayed-rebuild_{b0}_{f0}_owed_PF1184"
             )));
@@ -2730,6 +2745,7 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
                 faces: gone,
                 rebuild,
                 reach: None,
+                body,
             }
         } else {
             let ix: Vec<usize> = if kind == "loops" {
@@ -2752,7 +2768,7 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
                 .collect::<R<Vec<_>>>()?;
             let seed = picked_face(&faces, usize::try_from(fe_u(f, "face", 0)).unwrap_or(0))?;
             match Feature::bounded_by(&b, seed, &loop_edges, rebuild) {
-                Ok(f) => f,
+                Ok(f) => Feature { body, ..f },
                 Err(e) => return Ok(Out::Differs(format!("bounded_by_{}", err_name(&e)))),
             }
         };
@@ -2774,10 +2790,28 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
     {
         return Ok(Out::Differs(format!("kept_{}_not_{kept}", scx_kept.len())));
     }
+    let open = fs.iter().filter(|f| f.rebuild == Rebuild::None).count();
+    if open != 0 && open != fs.len() {
+        return Ok(Out::Unsupported(
+            "not-replayed-open_and_closed_features".to_owned(),
+        ));
+    }
     let want = if let Some(v) = truth {
         Want::vol(v).note("truth_volume")
     } else if refuses {
         Want::refuses()
+    } else if open != 0 {
+        // The pin gives an open body a volume of 0: scx's is a sheet, less the features' faces.
+        if pin["base_volume"].as_f64() != Some(0.0) {
+            return Ok(Out::Differs("open_base_with_pin_volume".to_owned()));
+        }
+        Want {
+            faces: Some(b.faces().len() - fs.iter().map(|f| f.faces.len()).sum::<usize>()),
+            sheet: true,
+            control: true,
+            note: "pin_open_sheet",
+            ..Want::default()
+        }
     } else {
         let Some(v) = pin["base_volume"].as_f64() else {
             return Ok(Out::Unsupported("not-replayed-no_pin_volume".to_owned()));
