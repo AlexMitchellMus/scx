@@ -21,10 +21,10 @@
 //! across the whole domain, and all of them are imprinted at once ([`imprint_curves`]): the
 //! face's edges cut where a line meets them, the lines crossed with each other, the face
 //! traced into the regions. An iso line that closes on itself (across a seam: a cylinder's
-//! circle at one height) is [`SubdivideUnsupported::ClosedIso`], decided before the imprint,
-//! which does not yet give such a line its pcurve in one piece. A
-//! surface with no knot picked leaves the body as it was, and the face is the one region,
-//! as the pin returns it.
+//! circle at one height, either circle of a torus) is a closed cut, which the imprint cuts
+//! at its start on the seam: one closed edge, or an edge between each two lines it crosses,
+//! as the pin's `merge_curves_on_surface` takes it. A surface with no knot picked leaves
+//! the body as it was, and the face is the one region, as the pin returns it.
 //!
 //! Differences from the pin:
 //!
@@ -44,7 +44,6 @@ use core::fmt;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use scx_boolean::curve_sweep::closes;
 use scx_boolean::{BooleanError, Cut, imprint_curves};
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, FaceId};
@@ -122,29 +121,11 @@ impl fmt::Display for SubdivideRefusal {
     }
 }
 
-/// What a subdivision does not do yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubdivideUnsupported {
-    /// An iso line closes on itself (across a closed direction of the surface, a seam):
-    /// the imprint does not yet give such a line its pcurve in one piece.
-    ClosedIso,
-}
-
-impl fmt::Display for SubdivideUnsupported {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::ClosedIso => "an iso line closes on itself across the surface's seam",
-        })
-    }
-}
-
 /// Why a subdivision failed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubdivideError {
     /// Refused.
     Refused(SubdivideRefusal),
-    /// Not done yet.
-    Unsupported(SubdivideUnsupported),
     /// The surface's NURBS image over the face.
     Form(SurfaceError),
     /// An iso line.
@@ -159,7 +140,6 @@ impl SubdivideError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Form(e) => e.kind(),
             Self::Iso(e) => e.kind(),
             Self::Imprint(e) => e.kind(),
@@ -171,7 +151,6 @@ impl fmt::Display for SubdivideError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(r) => write!(f, "subdivide a face: {r}"),
-            Self::Unsupported(u) => write!(f, "subdivide a face: {u}"),
             Self::Form(e) => write!(f, "subdivide a face: the surface's NURBS form: {e}"),
             Self::Iso(e) => write!(f, "subdivide a face: an iso line: {e}"),
             Self::Imprint(e) => write!(f, "subdivide a face: the imprint: {e}"),
@@ -193,8 +172,6 @@ impl From<SubdivideRefusal> for SubdivideError {
 /// # Errors
 ///
 /// - [`SubdivideRefusal`]: a face that is not the body's, a parameter not finite.
-/// - [`SubdivideUnsupported::ClosedIso`]: an iso line that closes on itself, decided before
-///   the imprint.
 /// - [`SubdivideError::Form`]: no NURBS image of a surface that is not NURBS, for
 ///   [`KnotLines::At`].
 /// - [`SubdivideError::Iso`], [`SubdivideError::Imprint`]: the iso lines' and the
@@ -263,20 +240,13 @@ pub fn subdivide_face(
         done.basis = basis;
         return Ok(done);
     }
+    // Each iso line over all of it, the whole domain across: one whose ends are one point
+    // (across a seam) the imprint takes as closed and cuts at its start, as any closed curve.
     let mut cuts = Vec::new();
-    let domain = net.domain();
     for (axis, ts) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&cut) {
-        // An iso line of `u` runs along `v`, and the other way.
-        let span = match axis {
-            ParamAxis::U => domain.y_interval(),
-            ParamAxis::V => domain.x_interval(),
-        };
         for &t in ts {
             let iso = Curve::Nurbs(Arc::new(net.iso(axis, t).map_err(SubdivideError::Iso)?));
-            if closes(iso.point(span.min()), iso.point(span.max())) {
-                return Err(SubdivideError::Unsupported(SubdivideUnsupported::ClosedIso));
-            }
-            cuts.push(Cut::over(iso, span));
+            cuts.push(Cut::whole(iso));
         }
     }
     let imprinted = imprint_curves(body, face, &cuts, cx).map_err(SubdivideError::Imprint)?;

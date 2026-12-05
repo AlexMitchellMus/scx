@@ -11,7 +11,10 @@
 //! - by joins: a flat sheet's knots join at G1 and are not cut at C0; a sheet bent along
 //!   `x = 0.3` is cut there at C0 and not along its flat `v` knot;
 //! - given knots: those outside the domain dropped, repeats one cut;
-//! - a plane face has no knots and is its one region.
+//! - a plane face has no knots and is its one region;
+//! - closed iso lines: a cylinder wall cut at a height is two faces of half its area each,
+//!   the circle's vertex on the seam; a torus is cut along both its closed directions (2,
+//!   4 and 9 faces), a meridian at a quarter turn cutting off a quarter of the area.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -19,13 +22,12 @@ use std::collections::BTreeSet;
 
 use crate::common;
 
-use common::{doc, mm, plain, rel, total_area, with_cx};
+use common::{class, doc, mm, one_area, plain, rel, total_area, with_cx};
 use scx_brep::Brep;
 use scx_brep::FaceId;
 use scx_brep::op::PlainCx;
-use scx_local::{
-    KnotLines, SubdivideError, SubdivideRefusal, SubdivideUnsupported, Subdivided, subdivide_face,
-};
+use scx_check::Class;
+use scx_local::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 use scx_make::nurbs_sheet;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::{Join, Order};
@@ -212,24 +214,70 @@ fn refusals() {
 #[test]
 fn given_knots_on_a_cylinder() {
     // The wall's uv is angle and height; its exact NURBS image keeps that uv. A cut at one
-    // angle is a line up the wall. A cut at a height is a whole circle across the seam,
-    // which is not done yet, and is said so before any imprint.
+    // angle is a line up the wall. A cut at a height is a whole circle across the seam: it
+    // meets the seam at its start, so it is one closed edge, cutting the wall in two, or two
+    // edges where it crosses a line up the wall.
     let made =
         scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let (b, wall) = (made.body, made.faces.wall);
+    let whole = total_area(&b);
     let r = run(&b, wall, &KnotLines::At { u: &[1.0], v: &[] }).unwrap();
     assert_eq!(r.cut, [vec![1.0], vec![]]);
     assert_eq!(r.faces.len(), 2);
-    assert!(rel(total_area(&r.done.body), total_area(&b)) < 1e-9);
-    assert!(matches!(
-        run(
-            &b,
-            wall,
-            &KnotLines::At {
-                u: &[1.0],
-                v: &[5.0]
-            }
-        ),
-        Err(SubdivideError::Unsupported(SubdivideUnsupported::ClosedIso))
-    ));
+    assert!(rel(total_area(&r.done.body), whole) < 1e-9);
+
+    let r = run(&b, wall, &KnotLines::At { u: &[], v: &[5.0] }).unwrap();
+    assert_eq!(r.cut, [vec![], vec![5.0]]);
+    assert_eq!(r.faces.len(), 2);
+    // Each half of the wall is 2 pi r h / 2 = 50 pi.
+    for &f in &r.faces {
+        assert!(rel(one_area(&r.done.body, f), 50.0 * core::f64::consts::PI) < 1e-9);
+    }
+    assert_eq!(class(&r.done.body), Class::Solid);
+    // The circle's one vertex is on the seam, at height 5.
+    assert!(r.done.body.vertices().any(|v| {
+        let p = v.point();
+        (p.x - 5.0).abs() < 1e-9 && p.y.abs() < 1e-9 && (p.z - 5.0).abs() < 1e-9
+    }));
+
+    let r = run(
+        &b,
+        wall,
+        &KnotLines::At {
+            u: &[1.0],
+            v: &[5.0],
+        },
+    )
+    .unwrap();
+    assert_eq!(r.faces.len(), 4);
+    assert!(rel(total_area(&r.done.body), whole) < 1e-9);
+    assert_eq!(class(&r.done.body), Class::Solid);
+}
+
+#[test]
+fn given_knots_on_a_torus_cut_both_closed_directions() {
+    // Every iso line of a torus closes on itself. Its uv is turns of the tube round the axis
+    // and of the tube's own circle, both over [0, 1]. One line of each cuts the face into
+    // two; one of each together into four; two of each into nine.
+    let made =
+        scx_make::torus(&plain(), mm(10.0), mm(3.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let (b, f) = (made.body, made.faces.face);
+    let whole = total_area(&b);
+    for (u, v, n) in [
+        (&[0.25][..], &[][..], 2),
+        (&[][..], &[0.25][..], 2),
+        (&[0.25][..], &[0.25][..], 4),
+        (&[0.25, 0.75][..], &[0.5, 0.125][..], 9),
+    ] {
+        let r = run(&b, f, &KnotLines::At { u, v }).unwrap();
+        assert_eq!(r.faces.len(), n, "{u:?} {v:?}");
+        assert!(rel(total_area(&r.done.body), whole) < 1e-9, "{u:?} {v:?}");
+        assert_eq!(class(&r.done.body), Class::Solid, "{u:?} {v:?}");
+    }
+    // A meridian (u = 1/4) cuts off a quarter of the area: the area element is r (R + r cos)
+    // and does not depend on u.
+    let r = run(&b, f, &KnotLines::At { u: &[0.25], v: &[] }).unwrap();
+    let mut areas: Vec<f64> = r.faces.iter().map(|&g| one_area(&r.done.body, g)).collect();
+    areas.sort_by(f64::total_cmp);
+    assert!(rel(areas[0], whole / 4.0) < 1e-9, "{areas:?}");
 }
