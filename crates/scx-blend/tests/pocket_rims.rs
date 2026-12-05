@@ -152,8 +152,8 @@ fn pocket_rim_area(r: f64) -> f64 {
 }
 
 /// The pin's `assert_pocket_rims_round`: the rims along `z` of the walls at `xs` rounded 2.5 in
-/// one blend: built, sound, the input's face count (each rim's round takes its wall's flat),
-/// each round the cylinder of radius 2.5 along `z` about `(41 + c, 7.5)` or `(12.8 - c, 7.5)`,
+/// one blend: built, sound, the input's face, edge and vertex counts (each rim's round takes its
+/// wall's flat), each round the cylinder of radius 2.5 along `z` about `(41 + c, 7.5)` or `(12.8 - c, 7.5)`,
 /// and the volume the input's less [`pocket_rim_area`] along 11.8 for each.
 fn assert_pocket_rims_round(xs: &[f64]) {
     let r = 2.5;
@@ -162,7 +162,12 @@ fn assert_pocket_rims_round(xs: &[f64]) {
     let rims: Vec<EdgeId> = xs.iter().map(|&x| edge_at(&b, [x, 10.0, 13.3])).collect();
     let got = round(&b, &rims, &vec![r; xs.len()]).unwrap_or_else(|e| panic!("{xs:?}: {e:?}"));
     sound(&got);
-    assert_eq!(got.faces().count(), b.faces().count(), "rims {xs:?}: faces");
+    let counts = |x: &Brep| (x.faces().count(), x.edges().count(), x.vertices().count());
+    assert_eq!(
+        counts(&got),
+        counts(&b),
+        "rims {xs:?}: faces, edges, vertices"
+    );
     let c = ((3.0 + r) * (3.0 + r) - (r - 1.0) * (r - 1.0)).sqrt() - 3.0;
     for &x in xs {
         let axis_x = if x > 20.0 { x + c } else { x - c };
@@ -194,10 +199,9 @@ fn assert_pocket_rims_round(xs: &[f64]) {
 /// The pin's #18411: R2.5 on either rim along `z` of the pocket alone, and on both in one
 /// blend. The 1 wide flat under each rim is narrower than the ball reaches, so each round
 /// rolls over the flat's smooth lower edge onto the floor round, the whole length.
-/// Open (PF1186): scx refuses each (a rolled round's run-out end at the pocket's end wall),
-/// so the test is held until that gap is built.
+/// Each rolled round runs out at the pocket's end walls (row `PF1186`): the end wall's plane,
+/// continued past the wall it shares the corner with, cuts it.
 #[test]
-#[ignore = "Open (PF1186): a rolled round's ends at the pocket's end walls are refused"]
 fn both_pocket_rims_roll_onto_their_floor_rounds_in_one_fillet() {
     assert_pocket_rims_round(&[41.0]);
     assert_pocket_rims_round(&[12.8]);

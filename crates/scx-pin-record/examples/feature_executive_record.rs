@@ -16,7 +16,7 @@
 //! Run: `cargo run --release --manifest-path crates/scx-pin-record/Cargo.toml --example feature_executive_record`.
 
 // A one-off recorder run by hand at the pin: a missing input or a failed read ends it.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -110,12 +110,11 @@ fn u(v: &Value, key: &str, default: u64) -> u64 {
 fn list(v: &Value, key: &str) -> Vec<usize> {
     v.get(key)
         .and_then(Value::as_array)
-        .map(|a| {
+        .map_or_else(Vec::new, |a| {
             a.iter()
                 .filter_map(|x| x.as_u64().and_then(|x| usize::try_from(x).ok()))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn volume(k: &Kernel, b: &mut Brep) -> Value {

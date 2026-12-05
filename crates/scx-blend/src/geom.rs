@@ -1025,6 +1025,84 @@ pub fn faces(
     chain_faces(body, plan, chain, tolerance, fit, &[], budget, stop).map(|(faces, _)| faces)
 }
 
+/// The pin's `end_passing_over_end_face` (SolidCraft #19454), asked only after chain `chain`
+/// failed with `failed` and no other route built it (`insert::passes`, after the trims and
+/// the flattened walls), so it never refuses a chain that builds: where an End of the chain
+/// on its end face has a run-out rail that passes over that face
+/// ([`crate::runout::over_end_fit`]: the largest ball whose rail still ends on the face,
+/// less the fit margin, is below the round), the chain is refused
+/// [`GeomError::PassesOverEndFace`] naming the least such fit over every End of the chain (a
+/// size under one End's limit and over another's builds neither), at that End's edge and end
+/// face. Each End's judgement is a geometric fact of its rail, whichever step failed first:
+/// the pin asks it after the End's vertices, edges or face fail. Anything else, a failure
+/// that already names a fit or is sized later (`MidRun`, by its fit on its faces), or one
+/// whose judgement fails, keeps `failed` (running out of budget or stopped stands as itself).
+pub(crate) fn passes_over(
+    body: &Brep,
+    plan: &Plan,
+    chain: usize,
+    failed: GeomError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> GeomError {
+    if matches!(
+        failed,
+        GeomError::Exhausted(_)
+            | GeomError::Stopped
+            | GeomError::Grazes { .. }
+            | GeomError::MidRun { .. }
+            | GeomError::PastSideEdge { .. }
+            | GeomError::OverflowsSideEdge { .. }
+            | GeomError::PassesOverEndFace { .. }
+    ) {
+        return failed;
+    }
+    let Some(trace) = plan.chains().get(chain).and_then(|c| c.trace()) else {
+        return failed;
+    };
+    let mut least: Option<(f64, EdgeId, FaceId)> = None;
+    for run in trace.runs() {
+        let e = run.edge();
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+            continue;
+        };
+        let tol = crate::chain::accuracy(body, edge);
+        let ends = [
+            (edge.start().id(), interval.min()),
+            (edge.end().id(), interval.max()),
+        ];
+        for (v, t_v) in ends {
+            let f = match plan.corner(v).map(crate::Corner::kind) {
+                Some(CornerKind::End(EndKind::RunsOut)) => {
+                    crate::runout::end_face(body, plan, v, e)
+                }
+                Some(CornerKind::End(EndKind::OnEndFace)) => end_face(body, plan, v, run.faces()),
+                _ => None,
+            };
+            let Some(f) = f else {
+                continue;
+            };
+            for k in 0..2 {
+                match crate::runout::over_end_fit(body, run, e, k, f, v, t_v, tol, budget, stop) {
+                    Ok(Some(fits)) if fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) => {
+                        least = Some((fits, e, f));
+                    }
+                    Err(crate::runout::Missed::Exhausted(x)) => return GeomError::Exhausted(x),
+                    Err(crate::runout::Missed::Stopped) => return GeomError::Stopped,
+                    Ok(_) | Err(_) => {}
+                }
+            }
+        }
+    }
+    match least {
+        Some((fits, edge, face)) => GeomError::PassesOverEndFace { edge, face, fits },
+        None => failed,
+    }
+}
+
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
 /// are traced last, once every run's face is built, so a chain refused at one of its own
 /// faces costs no march past its seams. A run of an edge in `mitred` ends at a mitre of two
@@ -1968,16 +2046,14 @@ fn ready(
         // ([`crate::law_corner`]); a net's at a smooth break (its slope the same either side)
         // share their touch circle, a join (row PF1092). Nets at a corner of the law are
         // classified first: a dip (or circles within the tolerance) ends on the circles, a
-        // peak would need the pieces run on past the vertex to their crossing, refused
+        // peak on their crossing (row `PF1177`); a corner that does not classify is refused
         if plain && law_varies(blend) && run.exact().is_some() {
             return Ok(EndAt::Corner(v));
         }
         if plain && law_varies(blend) && law_corner_at(body, plan, v) {
             return match crate::law_corner::net_kind(body, plan, v, res) {
-                Some(crate::law_corner::Kind::Dip | crate::law_corner::Kind::Matching) => {
-                    Ok(EndAt::Corner(v))
-                }
-                _ => Err(GeomError::RollingBallLaw { edge: e }),
+                Some(_) => Ok(EndAt::Corner(v)),
+                None => Err(GeomError::RollingBallLaw { edge: e }),
             };
         }
         match (a, b) {

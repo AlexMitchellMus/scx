@@ -14,13 +14,16 @@
 // between the curves' starts; the nearest point on a section is the certified inversion,
 // not a sampled search; the golden-section search reuses one end each step; the stations,
 // their maps and their certificate are the rail loft's ([`Railed`], MK10's loop). Errors are
-// typed. Not ported: closed sections in space (a tube), a capped solid through them, and the
-// pin's `arc_nurbs` (an arc is built exactly where it is drawn).
+// typed. Closed sections (`opts.closed`, read here from the sections) give a tube, capped on
+// request (`opts.cap`, [`SpaceEnds`]); its seam is moved clear of the rails before the rounds,
+// where the pin bounds a rail's span across the seam on the uv chord straight across. Not
+// ported: the pin's `arc_nurbs` (an arc is built exactly where it is drawn).
 
 //! [`loft_rails_space`]: a sheet lofted through open sections held to guide rails, where a
-//! section need not lie in a plane (a 3D sketch curve).
+//! section need not lie in a plane (a 3D sketch curve), or a tube through closed ones,
+//! capped into a solid on request.
 //!
-//! Each section is one open curve, its parameter mapped onto `[0, 1]`, given with the plane
+//! Each section is one curve, all open or all closed (ends within the resolution), its parameter mapped onto `[0, 1]`, given with the plane
 //! it lies in or none. The sections are made compatible and skinned open, at their chord
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
@@ -41,8 +44,16 @@
 //! or warped (three or more) through the rails, and certified by MK10's loop within the
 //! tolerance. The sheet is the skin's one face.
 //!
-//! **Refused**, naming why: fewer than two sections or a rail count outside `1..=16`; a
-//! section closed (its ends within the resolution) or not finite; two neighbouring sections
+//! **A tube** (closed sections, `PF28b`): the stations run round the loop the shorter way
+//! (the pin's `interpolate_g`). Before the rounds, the seam is moved, the same way on every
+//! section, to where no rail's run between two sections crosses it (a corner of every
+//! section in the widest free stretch, else its middle), since the span bound reads a span's
+//! nodes straight across the skin's `u`. The skin is written as two walls sharing their seams;
+//! with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it.
+//!
+//! **Refused**, naming why: fewer than two sections or a rail count outside `1..=16`; open
+//! and closed sections mixed, or a section not finite; rails covering the whole loop of a
+//! tube; caps asked for open sections or an end section with no plane; two neighbouring sections
 //! on top of each other; a rail that misses a section, or whose parameters at the sections
 //! turn back; two rails meeting on a section; and the rail loft's refusals for its stations.
 
@@ -54,17 +65,28 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::Param;
-use scx_nurbs::{CompatibleCurves, NurbsCurve};
+use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::{Edge, grid_parameters};
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, ParamAxis};
 
+use crate::error::Defect;
+use scx_brep::op::Raise;
+use scx_brep::{Document, EdgeId, Entity, FaceId, FinishCause, OrientationCause};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_nurbs_surface::NurbsSurface;
+use scx_surface::{Plane, Surface};
+
+use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::guide::{Start, WireAt, check_tolerance, rounds};
+use super::grid::{Cells, Grid, Points};
+use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds, unproved};
 use super::rails::{Anchor, MAX_RAILS, Parts, Railed, middle};
-use super::two_rails::{RailSheet, sheet, unit};
+use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
+use crate::assembly::Assembly;
 use crate::error::MakeError;
 use crate::sweep::RailFit;
 use crate::sweep::rail::{Rail, crossing_at};
@@ -87,10 +109,10 @@ const GOLDEN_STEPS: usize = 48;
 /// `1 / phi`.
 const GOLDEN: f64 = 0.618_033_988_749_894_9;
 
-/// The sheet lofted through `sections` (two or more, each open) held to `rails` (1 to
-/// [`MAX_RAILS`] clamped NURBS curves, each passing through every section) within
-/// `tolerance`, the stations sized by `fit` for one or two rails (the [module](self)'s
-/// construction).
+/// The sheet lofted through `sections` (two or more, all open), or the tube through them (all
+/// closed) ended by `ends`, held to `rails` (1 to [`MAX_RAILS`] clamped NURBS curves, each
+/// passing through every section) within `tolerance`, the stations sized by `fit` for one or
+/// two rails (the [module](self)'s construction).
 ///
 /// The work is [`loft_rails`](super::loft_rails)'s, with per rail and section in space a
 /// chord test per rail piece and section chord, and a golden-section search of 48 steps, each
@@ -105,24 +127,189 @@ pub fn loft_rails_space(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: Accuracy,
+    ends: SpaceEnds,
     cx: &mut Cx<'_>,
-) -> Result<Made<RailSheet>, MakeError> {
+) -> Result<Made<SpaceLoft>, MakeError> {
     let mut budget = cx.budget();
-    let made = loft_rails_space_within(sections, rails, fit, tolerance, cx, &mut budget);
+    let doc = *cx.doc;
+    let made =
+        held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(|(done, shape)| {
+            if let Shape::Closed(caps) = shape {
+                tube(done, tolerance, caps, doc)
+            } else {
+                let Made { body, faces } = sheet(done, tolerance, doc)?;
+                Ok(Made {
+                    body,
+                    faces: SpaceLoft {
+                        skin: SpaceSkin::Sheet(faces.face),
+                        certificate: faces.certificate,
+                    },
+                })
+            }
+        });
     cx.scratch.note_charged(budget.used());
     made
 }
 
-/// [`loft_rails_space`] under the caller's `budget`.
+/// What [`loft_rails_space`] made: its faces, a sheet or a tube as its sections are open or
+/// closed, and how it was made and proved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpaceLoft {
+    /// Its faces.
+    pub skin: SpaceSkin,
+    /// How it was made and proved.
+    pub certificate: LoftCertificate,
+}
+
+/// How [`loft_rails_space`] ends at its first and last sections (the pin's
+/// `RailLoftOptions::cap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceEnds {
+    /// Open: a sheet, or a tube with no caps.
+    Open,
+    /// Capped by the planes of its first and last sections, which must be closed and name a
+    /// plane: a solid.
+    Capped,
+}
+
+/// The faces of a [`SpaceLoft`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpaceSkin {
+    /// Through open sections: the skin's one face, rail 0 guiding its `u` as drawn.
+    Sheet(FaceId),
+    /// Through closed sections (`PF28b`): the open tube's two walls round the sections,
+    /// sharing their seams, with no caps.
+    Tube(Vec<FaceId>),
+    /// Through closed sections, [`SpaceEnds::Capped`]: the tube's walls and the plane caps on
+    /// its first and last sections, a solid.
+    Solid {
+        /// The walls round the sections.
+        walls: Vec<FaceId>,
+        /// The caps on the first section and the last.
+        ends: [FaceId; 2],
+    },
+}
+
+/// What [`held`] found the sections to be.
+enum Shape {
+    /// Open sections: a sheet.
+    Open,
+    /// Closed sections: a tube, with its caps if asked for.
+    Closed(Option<[Cap; 2]>),
+}
+
+/// A plane cap on an end section: a point of the plane, its normal out of the solid, and a
+/// direction in it.
+#[derive(Debug, Clone, Copy)]
+struct Cap {
+    origin: Point3,
+    out: Vec3,
+    across: Vec3,
+}
+
+/// The walls of `done`'s skin closed round its sections, cut at the middle of its `u`, with
+/// the plane `caps` on its first and last rows if given (a solid, as the closed planar
+/// loft's [`Plan::body`](super::build::Plan::body)), and a [`Raise`] per wall to the worst
+/// bound of a span still unproved within `tolerance`.
+fn tube(
+    done: Rounds,
+    tolerance: Accuracy,
+    caps: Option<[Cap; 2]>,
+    doc: Document,
+) -> Result<Made<SpaceLoft>, MakeError> {
+    let skin = &done.skinned.surface;
+    let dom = skin.domain();
+    let us = [dom.x_min(), 0.5 * (dom.x_min() + dom.x_max()), dom.x_max()];
+    let mut asm = match caps {
+        Some(_) => Assembly::new(&doc)?,
+        None => Assembly::one_sheet(&doc)?,
+    };
+    let Cells { faces: walls, rows } = Grid {
+        skin,
+        us: &us,
+        vs: &[dom.y_min(), dom.y_max()],
+        round: true,
+        across: false,
+        points: Points {
+            rows: [None, None],
+            columns: [None, None],
+        },
+        flat: None,
+    }
+    .write(&mut asm)?;
+    let ends = match caps {
+        Some([first, last]) => {
+            let plane = |c: Cap| {
+                Frame::new(c.origin, c.out, c.across)
+                    .map(|f| Surface::Plane(Plane::new(f)))
+                    .ok_or(MakeError::Defect(Defect::PlaneFrame))
+            };
+            let start: Vec<(EdgeId, Sense)> = rows[0]
+                .iter()
+                .rev()
+                .map(|&e| (e, Sense::Reversed))
+                .collect();
+            let end: Vec<(EdgeId, Sense)> = rows[1].iter().map(|&e| (e, Sense::Forward)).collect();
+            Some([
+                asm.face(plane(first)?, &[start])?,
+                asm.face(plane(last)?, &[end])?,
+            ])
+        }
+        None => None,
+    };
+    let body = asm.finish().map_err(|e| match e {
+        MakeError::Defect(Defect::Finish(FinishCause::Orientation(OrientationCause::Inward {
+            ..
+        }))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
+        e => e,
+    })?;
+    // A span's bound is the whole row's: every wall takes the worst.
+    let worst = unproved(&done.spans, tolerance.length().mm())?
+        .into_iter()
+        .map(|(_, b)| b)
+        .fold(None, |w: Option<f64>, b| Some(w.map_or(b, |w| w.max(b))));
+    let raised = match worst.and_then(|b| Accuracy::new(Length::from_mm(b))) {
+        Some(after) => walls
+            .iter()
+            .map(|&f| Raise {
+                entity: Entity::Face(f),
+                before: tolerance,
+                after,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let skin = match ends {
+        Some(ends) => SpaceSkin::Solid { walls, ends },
+        None => SpaceSkin::Tube(walls),
+    };
+    Ok(Made {
+        body,
+        faces: SpaceLoft {
+            skin,
+            certificate: LoftCertificate {
+                through: done.skinned.through,
+                wires: done.wires,
+                spans: done.spans,
+                raised,
+            },
+        },
+    })
+}
+
+/// The held rounds of [`loft_rails_space`] under the caller's `budget`, and the [`Shape`]:
+/// open or closed sections (the first one's ends within the resolution; every other alike),
+/// and for [`SpaceEnds::Capped`] the caps.
 #[allow(clippy::too_many_arguments)]
-fn loft_rails_space_within(
+fn held(
     sections: &[CurveSection],
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: Accuracy,
+    ends: SpaceEnds,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Made<RailSheet>, MakeError> {
+) -> Result<(Rounds, Shape), MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
     let refused = |r| LoftError::Refused(r);
@@ -138,6 +325,7 @@ fn loft_rails_space_within(
     check_tolerance(tolerance, *doc)?;
     let res = doc.resolution().zone().mm();
     let mut curves = Vec::with_capacity(sections.len());
+    let mut closed = false;
     for (section, s) in sections.iter().enumerate() {
         let finite = points_of(&s.curve).iter().all(|p| p.is_finite())
             && s.curve
@@ -148,10 +336,22 @@ fn loft_rails_space_within(
             return Err(refused(LoftRefusal::NotFinite { section }).into());
         }
         let c = unit(&s.curve)?;
-        if point_at(&c, 0.0)?.distance(point_at(&c, 1.0)?) <= res {
-            return Err(refused(LoftRefusal::SectionClosed { section }).into());
+        let shut = point_at(&c, 0.0)?.distance(point_at(&c, 1.0)?) <= res;
+        if section == 0 {
+            closed = shut;
+        } else if shut != closed {
+            return Err(refused(LoftRefusal::Mixed { section }).into());
         }
         curves.push(c);
+    }
+    if ends == SpaceEnds::Capped {
+        let last = sections.len() - 1;
+        let no_cap = [0, last]
+            .into_iter()
+            .find(|&k| !closed || sections.get(k).is_none_or(|s| s.plane.is_none()));
+        if let Some(section) = no_cap {
+            return Err(refused(LoftRefusal::NoCap { section }).into());
+        }
     }
     for (section, w) in curves.windows(2).enumerate() {
         let [a, b] = w else { continue };
@@ -265,6 +465,16 @@ fn loft_rails_space_within(
         }
         anchors.push(per);
     }
+    // A tube's seam is moved, the same way on every section, to where no rail's run between
+    // two sections crosses it: the span bound reads a node's `u` straight across the skin.
+    let mut plain = plain;
+    if closed && let Some(s) = clear_seam(&anchors, compatible.knot_vector())? {
+        compatible = seam_at(&compatible, s, res)?;
+        plain = skin_of(&compatible, &v)?.surface;
+        for a in anchors.iter_mut().flatten() {
+            a.u = (a.u - s).rem_euclid(1.0);
+        }
+    }
     let guides = Railed::of(
         Parts {
             rails,
@@ -275,7 +485,7 @@ fn loft_rails_space_within(
             anchors,
             fit,
             pieces: 1,
-            closed: false,
+            closed,
             sections: sections.len(),
             res,
         },
@@ -299,7 +509,145 @@ fn loft_rails_space_within(
         });
     }
     let done = rounds(start, 1.0, &guides, tolerance, &skin_of, budget, stop)?;
-    sheet(done, tolerance, *doc)
+    let shape = match (closed, ends) {
+        (false, _) => Shape::Open,
+        (true, SpaceEnds::Open) => Shape::Closed(None),
+        (true, SpaceEnds::Capped) => Shape::Closed(Some(caps(sections, &done.skinned.surface)?)),
+    };
+    Ok((done, shape))
+}
+
+/// The caps of a closed loft on the planes of its first and last `sections`, each normal
+/// turned out of the solid: against the skin's direction of travel at the first row, along
+/// it at the last (the plain loft's [`middle`] there, read off `skin`).
+fn caps(sections: &[CurveSection], skin: &NurbsSurface<3>) -> Result<[Cap; 2], LoftError> {
+    let dom = skin.domain();
+    let vs = [dom.y_min(), dom.y_max()];
+    let last = sections.len().saturating_sub(1);
+    let cap = |k: usize, v: f64, at_end: bool| -> Result<Cap, LoftError> {
+        let Some((origin, normal)) = sections.get(k).and_then(|s| s.plane) else {
+            return Err(LoftError::Refused(LoftRefusal::NoCap { section: k }));
+        };
+        let row = skin.iso(ParamAxis::V, v)?;
+        let (centre, travel) = middle(skin, &vs, &row, v, k.min(last.saturating_sub(1)))?;
+        let n = normal.as_vec();
+        let ahead = if n.dot(travel) < 0.0 { -n } else { n };
+        Ok(Cap {
+            origin,
+            out: if at_end { ahead } else { -ahead },
+            across: point_at(&row, 0.0)? - centre,
+        })
+    };
+    Ok([cap(0, dom.y_min(), false)?, cap(last, dom.y_max(), true)?])
+}
+
+/// Where a tube's seam goes so that no rail crosses it: `None` where `u = 0` is already
+/// clear of every rail's run, else a `u` inside the widest stretch of the loop no run
+/// covers, the breakpoint of `knots` of full multiplicity (a corner of every section)
+/// nearest that stretch's middle if one lies in it, else the middle.
+///
+/// A rail's run between two sections is the shorter way round from its `u` at one to its
+/// `u` at the next, where the stations put it (the pin's `interpolate_g`), with its ends.
+///
+/// # Errors
+///
+/// [`LoftRefusal::RailsRoundLoop`] where the runs cover the whole loop.
+fn clear_seam(anchors: &[Vec<Anchor>], knots: &KnotVector) -> Result<Option<f64>, LoftError> {
+    // The runs as stretches of `[0, 1]`, a run past either end cut in two.
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for per in anchors {
+        for w in per.windows(2) {
+            let [a, b] = w else { continue };
+            let mut d = b.u - a.u;
+            if d > 0.5 {
+                d -= 1.0;
+            } else if d < -0.5 {
+                d += 1.0;
+            }
+            let (lo, hi) = (a.u.min(a.u + d), a.u.max(a.u + d));
+            let k = lo.floor();
+            let (lo, hi) = (lo - k, hi - k);
+            if hi > 1.0 {
+                runs.extend([(lo, 1.0), (0.0, hi - 1.0)]);
+            } else {
+                runs.push((lo, hi));
+            }
+        }
+    }
+    if !runs.iter().any(|&(lo, hi)| lo <= 0.0 || hi >= 1.0) {
+        return Ok(None);
+    }
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The widest stretch between runs, round the loop: from the end of what is covered so far
+    // to the start of the next run, and from the last end round to the first start.
+    let mut widest: Option<(f64, f64)> = None;
+    let mut reach = f64::NEG_INFINITY;
+    let mut take = |from: f64, to: f64| {
+        if to > from && widest.is_none_or(|(a, b)| to - from > b - a) {
+            widest = Some((from, to));
+        }
+    };
+    let first = runs.first().map_or(0.0, |r| r.0);
+    for &(lo, hi) in &runs {
+        if reach > f64::NEG_INFINITY {
+            take(reach, lo);
+        }
+        reach = reach.max(hi);
+    }
+    take(reach, first + 1.0);
+    let (a, b) = widest.ok_or(LoftError::Refused(LoftRefusal::RailsRoundLoop))?;
+    let middle = 0.5 * (a + b);
+    let corner = knots
+        .breakpoints()
+        .filter(|&(k, m)| m >= knots.degree() && 0.0 < k && k < 1.0)
+        .map(|(k, _)| if k < a { k + 1.0 } else { k })
+        .filter(|&k| a < k && k < b)
+        .min_by(|x, y| (x - middle).abs().total_cmp(&(y - middle).abs()));
+    let s = corner.unwrap_or(middle);
+    Ok(Some(if s >= 1.0 { s - 1.0 } else { s }))
+}
+
+/// `curves`, closed (each one's ends within `gap`), each started at `s` instead of `u = 0`
+/// and reparameterised onto `[0, 1]` by a shift: each is split at `s` and its piece above
+/// put before its piece below, the old ends one point (their middle, [`NurbsCurve::joined`])
+/// on a knot of multiplicity the degree at `1 - s`. Every curve is cut the same way, so they
+/// stay compatible, and a skin through them at the same parameters is the skin through the
+/// curves as they were, its seam moved.
+fn seam_at(
+    curves: &CompatibleCurves<3>,
+    s: f64,
+    gap: f64,
+) -> Result<CompatibleCurves<3>, LoftError> {
+    let (below, above) = curves.split(s)?;
+    let mut turned = Vec::with_capacity(curves.count());
+    for k in 0..curves.count() {
+        let (Some(lo), Some(hi)) = (below.curve(k), above.curve(k)) else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        let joined = hi.joined(&lo, gap)?;
+        let p = joined.degree();
+        let n = joined.knots().len();
+        let knots: Vec<f64> = joined
+            .knots()
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| {
+                if i <= p {
+                    0.0
+                } else if i + p + 1 >= n {
+                    1.0
+                } else {
+                    u - s
+                }
+            })
+            .collect();
+        turned.push(NurbsCurve::new(
+            KnotVector::new(p, knots)?,
+            joined.points().to_vec(),
+            joined.weights().map(<[f64]>::to_vec),
+        )?);
+    }
+    Ok(CompatibleCurves::from_curves(&turned)?)
 }
 
 /// A rail's point at its parameter `t`, and the section's nearest point to it.
@@ -496,4 +844,62 @@ fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> (f64, f64)
     };
     let dist = (p0 + d1 * s).distance(q0 + d2 * t);
     (s, dist)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// One rail's anchors at `us`.
+    fn rail(us: &[f64]) -> Vec<Anchor> {
+        us.iter()
+            .map(|&u| Anchor {
+                t: 0.0,
+                u,
+                on: Point3::new(0.0, 0.0, 0.0),
+                nudge: Vec3::ZERO,
+            })
+            .collect()
+    }
+
+    /// The degree-1 knots of a square loop: corners at the quarters.
+    fn square() -> KnotVector {
+        KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap()
+    }
+
+    #[test]
+    fn a_seam_no_rail_crosses_stays() {
+        assert_eq!(clear_seam(&[rail(&[0.3, 0.4])], &square()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_rail_across_the_seam_moves_it_to_the_corner_in_the_widest_gap() {
+        // 0.95 to 0.05 the short way round crosses u = 0; the gap (0.05, 0.95) holds the
+        // corners 0.25, 0.5 and 0.75, and 0.5 is its middle.
+        assert_eq!(
+            clear_seam(&[rail(&[0.95, 0.05])], &square()).unwrap(),
+            Some(0.5)
+        );
+        // A rail on the seam itself (its end read as u = 1): the gap is (0, 1) less nothing.
+        assert_eq!(
+            clear_seam(&[rail(&[1.0, 0.0])], &square()).unwrap(),
+            Some(0.5)
+        );
+        // With no corner in the widest gap, its middle: of the gaps (0.1, 0.2) and (0.5, 0.9)
+        // of a single cubic span, 0.7.
+        let smooth =
+            KnotVector::new(3, vec![0.0; 4].into_iter().chain([1.0; 4]).collect()).unwrap();
+        let s = clear_seam(&[rail(&[0.9, 0.1]), rail(&[0.2, 0.5])], &smooth).unwrap();
+        assert!((s.unwrap() - 0.7).abs() < 1e-15, "{s:?}");
+    }
+
+    #[test]
+    fn rails_round_the_whole_loop_are_refused() {
+        let runs = [rail(&[0.0, 0.4]), rail(&[0.4, 0.8]), rail(&[0.8, 0.0])];
+        assert_eq!(
+            clear_seam(&runs, &square()),
+            Err(LoftError::Refused(LoftRefusal::RailsRoundLoop))
+        );
+    }
 }

@@ -909,8 +909,14 @@ impl At<'_> {
                 }
                 (*uk, None, None)
             } else {
+                // a run-out end cut by its one end face, the face beyond the strip's side
+                // (row PF1186, the pin's #18411 pocket rims)
+                let runs_out = |c: &crate::Corner| {
+                    c.kind() == CornerKind::End(EndKind::RunsOut)
+                        && crate::runout::plain_end_face(self.body, self.plan, v, e) == Some(next)
+                };
                 let ok = c.is_some_and(|c| {
-                    c.kind() == CornerKind::End(EndKind::OnEndFace)
+                    (c.kind() == CornerKind::End(EndKind::OnEndFace) || runs_out(c))
                         && c.others().len() == 2
                         && c.others().contains(&s)
                 });

@@ -163,6 +163,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
 - [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
 - [`fin-top-round-refused-at-seam-section`](#fin-top-round-refused-at-seam-section): a fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.
+- [`pin-extension-from-stored-extent`](#pin-extension-from-stored-extent): the feature executive refuses an extension distance of 0 or 0.001, though the distance only sizes its working extension.
+- [`pin-every-face-empty-base`](#pin-every-face-empty-base): taking every face of a body off gives an empty body in solidcore and a refusal in scx.
+- [`tangent-strip-removal-refused`](#tangent-strip-removal-refused): removing a flat strip beside a large round is refused, though the round runs on to close it.
 
 **Suspected**
 
@@ -1397,6 +1400,18 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 **A fin top's round of 0.93 on a tube whose seam lies in the fin's side is refused, though it has a closed form.** The part is #19476's tube of radius 10 with a fin 0.62 thick at y = -0.62 to 0, rooted by rounds of 1. Its fin top's edge against the tube is rounded. solidcore builds radii 0.5, 0.85 and 1, but refuses 0.93 (`TooLarge`, `RailLeavesFace`). Its own test says why: the rail leaves the fin's top at the section through the vertex where the tube's seam splits the edge, and solidcore's closed-rail check then reads the off-face run as wrapping past both ends. The seam is a choice of representation, not of shape. scx's tube has no seam edge there, so scx builds the round. Its volume meets the test's closed form (`fin_top_round_volume`, the ball's section integrated over the fin's top between the root rounds) to 1e-6 relative. A refusal by solidcore is not a bug where it does not claim the input. This one is listed because scx answers differently on purpose. Evidence: `crates/scx-difftest/tests/diff/t_blend_replay.rs` (`tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93`, judged against the closed form); pin `solidcore-ops/tests/tangent_rollover.rs`; row PF1054, closed as not needed. Current pin.
 
+### `pin-extension-from-stored-extent`
+
+**The feature executive refuses a round's removal when its extension distance (`set_base_ext_dist`) is 0 or 0.001, though the distance only sizes the surfaces it extends while it builds the patch.** The body is the 10 x 10 x 10 box with one edge rounded 8 (`box_with_large_fillet`), and its round is taken off. The distance is not a limit on the result: the pin builds the cube (1000) at 1e-9, 0.5, 10 and 1e6, and at the automatic distance (negative: twice the loop's box). At 0 it refuses the distance as not positive. At 0.001 it refuses `ExtensionWithinTolerance`, naming an identity radius of 0.00238, because the planes' stored extents end at the round's old edge. The truth at every distance is the cube, 1000. No production caller sets the distance. scx has no counterpart: its neighbours run on as far as the gap needs (`Feature::within` is a limit on the result, which the pin doesn't have). It builds 1000 for all of these. The slug's name is from a first reading, which took the distance for a reach from the stored extents (ruling 12-05, revised). Evidence: the pin's golden scripts `generated.json` `ext_dist_*`, replayed in `t_defeature_replay` (0 and 0.001 `match-truth`, the rest `match-pin`); research 88, "blend-misc10 port slice 2 as built". Current pin.
+
+### `pin-every-face-empty-base`
+
+**Taking every face of a body off returns an empty base in solidcore and a refusal in scx.** The pin's `FeatureExecutive` makes a feature of all of a body's faces (named, or reached from a seed across an empty loop), and returns Ok with base volume 0 and the whole body as the feature. scx refuses with `LocalRefusal::EveryFace`: no neighbour is left to close the gap. Ruled 12-05 (bm10 Q2). Evidence: the pin's golden scripts `all_faces_defillet`, `all_faces_filleted_box` and `empty_edges_defillet`, replayed in `t_defeature_replay` (`refused-on-purpose`). Current pin.
+
+### `tangent-strip-removal-refused`
+
+**Removing the 2 mm flat beside an r = 8 round on a 10 mm box is refused, though the round's cylinder runs on and closes the gap.** The body is `box_with_large_fillet`. Its top strip (pin face 1) is refused `TangentNeighbours` ("faces along the loop meet only tangentially"). Its side strip (pin face 3) is refused `NotEnclosed` (extended by 20). In both, the round's cylinder, centred 8 in from the two strips' planes, run on past the tangent line meets the far plane (x = 0, or z = 0) 9.746 from the axis line's foot. The healed body has volume 10 (20 + F(8) - F(-2)) = 860.9721731439804, with F(u) = (u sqrt(64 - u^2) + 64 asin(u / 8)) / 2. scx builds both at that volume (`t_defeature_replay`, `match-truth`). Evidence: research 88, "blend-misc10 port slice 1 as built". Current pin.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -1492,6 +1507,16 @@ Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 1
 ### `meridian-crossing-turned-into-a-folded-surface`
 
 **An edge turned about an axis whose meridian image crosses itself is swept into a surface that passes through itself.** The meridian image is the curve's (distance from the axis, height along it). Before revolving a curve, the pin's `RotationalSweepGeometry::edge_sweep_higher` only checks (`check_curve_sweep`) that the curve does not cross the axis inside its interval. If two points of the curve share a distance and a height, they sweep the same circle, so the swept face meets itself along that circle. If the image only turns back (its distance and height turning together), the face folds there. The pin builds `create_rot_srf`'s surface either way. scx turns such an edge only when its image is certified one-to-one and regular (`scx_make::sweep_selected`, `meridian::one_to_one`). Otherwise it refuses with `TurnedEdge`. Needed: a run of the pin on such an edge, with the result's self-intersection or validity check. Evidence: research 88, "brepmake5 port slice 1", by reading. Current pin.
+
+### `leaning-two-end-face-round-invalid`
+
+**A round that ends on two end faces, a plane and a cylinder, where neither holds the other's side edge, fails the pin's own check and takes off too little.** The body is `tests/curved_end_face.rs`'s leaning one: a low block whose front leans back from `y = -1` to `y = 0` over its height 4, against a tall part whose wall is a cylinder of radius `sqrt 18` (bulging out or in) with the plane `x = 10` in front of it. The front top edge is rounded 0.5, 1 and 2.
+- The pin builds all six bodies, but `check(CheckLevel::All)` calls each invalid, and each takes off 3.2e-4 less than the truth (0.29697 against 0.29665 at `r = 0.5`, `c = 7`).
+- The truth is the cut by both end faces: the round's sections, from `x = 0` to the plane in front of `y = 0` and to the cylinder behind, a closed inner integral and Simpson outside.
+- The pin's `finish_nx1_end` picks one end face where neither holds the other side edge (`edge_leaves_in_face`, then `squarest_end_face`) and closes the round on it.
+- scx cuts by both end faces and builds every body to the truth within 1e-10 of the body (`crates/scx-blend/tests/curved_end_face.rs`, `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`).
+
+Evidence: a run of the pin on that body, research 88, "fillet-corner port slice FC10-2 as built". Current pin.
 
 ## Fixed in solidcore
 
