@@ -901,3 +901,26 @@ fn a_closed_tube_tool_is_not_answered() {
         );
     }
 }
+
+#[test]
+fn a_curved_nurbs_tool_ending_inside_does_not_divide() {
+    // PF1191: the r 3 cylinder about the vertical through (5, 5) as its NURBS image over a
+    // third and over half a turn (u is arc length): each runs through the top and the bottom
+    // but ends inside the box, so its piece is a lamina in the box's material, both its
+    // sides one region.
+    let Surface::Cylinder(c) =
+        cylinder_along([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], 3.0, Sense::Forward)
+    else {
+        unreachable!()
+    };
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    for hi in [2.0 * PI, 3.0 * PI] {
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -20.0, hi, 20.0).unwrap();
+        let tool = Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
+        assert_eq!(
+            cut(&body, &Tool::Surface(&tool)).unwrap_err(),
+            BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide)),
+            "u to {hi}"
+        );
+    }
+}

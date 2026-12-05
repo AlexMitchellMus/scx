@@ -36260,3 +36260,11 @@ All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pa
 **Tests.** Moved to `Scope::Full` (were `Scope::Import`): every check in `loft_runs` (seven, including the corner cuts, the weights, the rectangle against a spline, the rounded rectangles, the square against a smooth section, the joined spans), every check in `loft_connectors` (its `clean` helper; `clean_in` folded into it), and in `loft_sheet` the halved zigzag and the three rings (the `UNBANDED` scope, `held_in` and `opened_in` folded into `held` and `opened`). `loft_runs`' `made` and `clean` lose their scope argument. Added `cross::band::tests::the_bands_sides_bound_a_smooth_joint_and_not_a_fold` (a smooth joint with zero determinant bounded to `e`, a right crease to `sqrt 2 e`, a fold refused, a turning tangent still first order). None removed.
 
 **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
+
+## ops-blend2 PF1191 as built (2026-12-05, area-ops-blend2-3): a curved split tool ending inside refuses as DoesNotDivide
+
+**Before.** A curved tool sheet that ran through the body but ended inside it gave `BooleanDefect::Build`. Example: part of a NURBS cylinder whose axis lies in the box. A flat one was already refused correctly. In the split's walls build, the tool's piece inside the body is a shell of laminas only (each face with the body's material on both sides). Its signed volume is zero. Stage 6's nesting (`pinch::nest`) took a zero-volume material shell as a defect.
+
+**Now.** A zero-volume shell is placed as a negative shell is: a void one in the void round it (as before), and a material one in the material shell holding it. The holding shell is decided by the same point-in-shell tests as a cavity's wall. Both sides of the lamina are then the body's one region, so `by_sheet` names one region for both sides and refuses `SplitRefusal::DoesNotDivide`, as the pin's `None`. The decision is geometric (shell holding), with no retry and no sampled decision.
+
+**Tests.** scx-boolean `split` `a_curved_nurbs_tool_ending_inside_does_not_divide`: an r3 NURBS cylinder over a third and over half a turn, each through the top and bottom of a 10 box. None removed. **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
