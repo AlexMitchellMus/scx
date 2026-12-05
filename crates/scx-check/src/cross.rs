@@ -898,12 +898,9 @@ fn span_of(f: Face<'_>) -> f64 {
 /// cut away. That span's own samples must also lie within `reach` of the edge: a branch that
 /// starts and ends at one point of it is not beside it between.
 ///
-/// Both tests sample, at [`FOLLOW_SAMPLES`] evenly spaced parameters: an eighth of the part
-/// apart, 5 mm on a 40 mm one, and nothing between them is bounded. A branch that leaves the
-/// edge by more than the allowance and is back on it between two neighbours is taken to follow
-/// it. Both faces hold the edge, so this takes an edge that is itself off their intersection
-/// there: off a surface (the gap check's question), or, on two faces that meet at a small
-/// angle, within its accuracy of both and that accuracy over the angle to one side.
+/// Both tests sample, at [`FOLLOW_SAMPLES`] evenly spaced parameters, an eighth of the part
+/// apart, and then bound the part between them ([`followed`]): a branch that leaves the edge by
+/// more than the allowance and is back on it between two neighbours does not follow it.
 fn unshared(
     c: &Curve,
     span: Extent1d,
@@ -1000,6 +997,43 @@ fn followed(
         };
         prev = Some(at);
         (lo, hi) = (lo.min(at), hi.max(at));
+    }
+    // Between the samples nothing is bounded: a NURBS curve that leaves the other by more
+    // than `tol` and is back on it between two neighbours (PF806) is caught by the certified
+    // one-sided distance over the whole part, asked only to decide against `tol`. A straddling
+    // or unsettled answer leaves the samples' verdict. Two lines or conics within `tol` at all
+    // nine samples (five fix a conic) stay near each other between them, and are not asked.
+    let nurbs = |x: &Curve| matches!(x, Curve::Nurbs(_));
+    if !(nurbs(c) || nurbs(on)) {
+        return Ok(Some((lo, hi)));
+    }
+    let end = match c {
+        Curve::Nurbs(n) => t1.min(n.domain().max()),
+        _ => t1,
+    };
+    // A closed `on` is asked over its whole turn: the feet's span is unwrapped past its ends.
+    let whole = match (turn, on) {
+        (Some(_), Curve::Nurbs(n)) => Some(n.domain()),
+        (Some(t), _) => Extent1d::new(0.0, t),
+        (None, _) => Extent1d::new(lo, hi),
+    };
+    if let (Some(part), Some(near)) = (Extent1d::new(t0, end), within.copied().or(whole)) {
+        let aim = Aim::Decide {
+            allowance: tol,
+            width: tol / 4.0,
+        };
+        match curve_curve_gap(c, &part, on, &near, aim, budget, stop) {
+            Ok(r) if r.lower() > tol => return Ok(None),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(_),
+                ..
+            }) => return Err(Halt::Exhausted),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(Halt::Cancelled),
+            _ => {}
+        }
     }
     Ok(Some((lo, hi)))
 }

@@ -35627,3 +35627,18 @@ Ledger only. Each open row's callers were checked at the pin, to see whether ker
 Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate, extent, face_loops). Only the feature-holes app crate calls it, so it is app-level and deferred.
 
 **Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
+
+## PF806 as built (12-05)
+
+**Was.** `faces_cross` decides whether an intersection branch follows a shared edge by sampling. `followed` takes 9 evenly spaced samples, an eighth of the part apart, and bounds nothing between them. A crossing that leaves the edge and comes back between two neighbouring samples was taken to follow the edge, and was cut away unsearched. This was so on main and after PF805.
+
+**Now.** `scx_check::cross::followed` keeps the 9 samples for the feet's span. It then asks the certified one-sided distance (`curve_curve_gap`, `Aim::Decide` against the same `tol`) from the sampled curve over the whole part to the other curve, over `within` or the feet's span. A distance proved above `tol` means the branch does not follow the edge there. A straddling or unsettled answer keeps the samples' verdict, as before. Running out of budget or being stopped halts as other searches here do. The bound is asked only where one of the two curves is NURBS. Two lines or conics within `tol` at all nine samples stay near each other between them, since five points fix a conic. This keeps the analytic bodies' cost as it was: `one_surface_pairs_are_settled_in_uv` went from 297 to 2394 work on a cylinder when every pair was asked. A closed curve is asked over its whole turn, because the feet's span is unwrapped past its ends.
+
+**Tests** (`faces_cross_shared.rs`). `a_crossing_beside_a_shared_edge_between_its_samples_is_found` builds a sheet folded nearly flat: two planes at 1e-3 rad sharing a cubic edge 8 long. The edge's x is its parameter (control points at the Greville abscissae).
+- A bow of 5e-4 toward the planes' meeting line, wholly between samples 3/8 and 4/8, is now found. It fails on main with no finding.
+- The same bow over a sample is found on both.
+- With no bow the faces meet only along the edge, and nothing is found.
+
+No test removed.
+
+sampled: none (the 9 samples remain, now backed by a certified bound). solidcore bugs: none.
