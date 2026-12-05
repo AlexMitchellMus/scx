@@ -909,3 +909,52 @@ fn a_rail_rolled_past_its_side_edge_ends_on_the_face_beyond() {
         }
     }
 }
+
+/// A rail that leaves its face partway along, across a smooth seam onto an earlier round
+/// (row `PF1143`): a prism on the quadrilateral (0, 0), (8, 0), (4, 10), (0, 10), its slanted
+/// bottom edge rounded 2, then its left bottom edge rounded `r`. The bottom rail at `x = r`
+/// meets the slanted round's seam on the bottom face before the back face once `r` passes
+/// where that seam reaches the back (`4 - 2·√116/10`). Past it the pin's rollover fails and the
+/// round is refused as too large, naming that bound less the fit margin (the pin's
+/// `refuse_rollover_past_its_fit`, `RailLeavesFace`); scx refuses it alike. Before the fix
+/// scx built `r = 3` as a plain round on the bottom's extension (571.458…), not the
+/// material's. The volumes and the named size are the pin's.
+#[test]
+fn a_rail_leaving_partway_onto_a_round_is_too_large() {
+    let prism = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(8.0, 0.0)),
+            Segment::line(q(8.0, 0.0), q(4.0, 10.0)),
+            Segment::line(q(4.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let ask = |b: &Brep, at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let b = run(&prism, &[ask(&prism, p(6.0, 5.0, 0.0), 2.0)])
+        .unwrap()
+        .done
+        .body;
+    let named = 1.835_934_081_546_210_8;
+    for (r, want) in [
+        (1.5, 585.926128612294),
+        (1.8, 583.801570429929),
+        (named, 583.521184649809),
+    ] {
+        let out = run(&b, &[ask(&b, p(0.0, 5.0, 0.0), r)]).unwrap().done.body;
+        let got = vol(&out);
+        assert!((got - want).abs() <= 1e-9 * want, "r {r}: {got} vs {want}");
+    }
+    for r in [3.0, 4.0] {
+        let refused = run(&b, &[ask(&b, p(0.0, 5.0, 0.0), r)]).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = refused else {
+            panic!("r {r}: {refused:?}");
+        };
+        assert!((fits - named).abs() <= 1e-8, "r {r}: {fits}");
+    }
+}

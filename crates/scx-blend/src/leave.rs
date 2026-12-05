@@ -351,6 +351,93 @@ pub(crate) fn leave(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
+    leave_fenced(body, run, j, end, bracket, (seams, false), budget, stop)
+}
+
+/// [`leave`] of a rail whose trace stopped partway along its run at an end face with no leave
+/// read (row `PF1143`): with a plane support's line or circle read across its fence too, the
+/// smooth seam onto a round whose double root no sign test proves, where the trace stopped
+/// short of its end vertex ([`mid_run`]) and the face beyond turns toward the ball
+/// ([`turns_in`]): past the seam the ball would cut into that face, and must roll over onto
+/// it. `Ok(None)` where it stopped at or past the vertex, or where the face beyond turns away
+/// from the ball (a bore's wall past its flat, row `PF901`'s ledge): that face cuts the round
+/// there, as the end face does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn leave_partway(
+    body: &Brep,
+    run: &Run,
+    j: usize,
+    end: usize,
+    bracket: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Leave>, TraceError> {
+    if !mid_run(body, run, end, bracket)? {
+        return Ok(None);
+    }
+    let l = leave_fenced(body, run, j, end, bracket, (false, true), budget, stop)?;
+    Ok(turns_in(body, run, &l, budget, stop)?.then_some(l))
+}
+
+/// Whether the face across leave `l`'s seam turns toward the ball beyond it: a point of the
+/// rail's plane past the crossing, half the ball's radius on along the rail's way there from
+/// the run's middle, has its foot on the face across's surface on the ball's side of the plane.
+/// A foot not found turns nowhere.
+fn turns_in(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let [a, b] = l.t();
+    let t = 0.5 * (a + b);
+    budget.charge(1)?;
+    let at = run
+        .blend()
+        .station_from(t, seed(run.spans(), t))
+        .map_err(|cause| TraceError::Station {
+            edge: run.edge(),
+            cause,
+        })?;
+    let (Some(&foot), Some(s)) = (
+        at.feet().get(l.rail()),
+        run.blend().supports().get(l.rail()),
+    ) else {
+        return Ok(false);
+    };
+    let ball = at.centre() - foot;
+    let [lo, hi] = run.rails().get(l.rail()).copied().unwrap_or([t, t]);
+    let back = s.surface().point(s.rail().point(0.5 * (lo + hi)));
+    let Some(way) = (l.on_edge() - back).normalized() else {
+        return Ok(false);
+    };
+    let past = l.on_edge() + way.as_vec() * (0.5 * at.radius().abs());
+    let Some(across) = body.face(l.onto()).map(scx_brep::Face::surface) else {
+        return Ok(false);
+    };
+    let q = match across.invert(past, None, None, budget, stop) {
+        Ok(i) => i.into_foot().point,
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    Ok((q - past).dot(ball) > 0.0)
+}
+
+/// [`leave`], with `plane` set reading a plane support's fences where nothing crossed
+/// ([`leave_partway`]).
+#[allow(clippy::too_many_arguments)]
+fn leave_fenced(
+    body: &Brep,
+    run: &Run,
+    j: usize,
+    end: usize,
+    bracket: [f64; 2],
+    (seams, plane): (bool, bool),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Leave, TraceError> {
     let e = run.edge();
     let face_id = run
         .faces()
@@ -443,13 +530,17 @@ pub(crate) fn leave(
     // an analytic face across a smooth seam, or a cusp where the faces fold back onto each
     // other tangentially, meets the rail in a double root, no sign change of its form: where
     // nothing else crossed, it is read across the edge's fence (rows BL16u, BL63b), as a NURBS
-    // face's undecided crossing is above
-    if seams && best.is_none() {
+    // face's undecided crossing is above, where `seams` reads such crossings; and a plane
+    // support's line or circle (the fences the NURBS path reads always) where `plane` asks
+    // ([`leave_partway`], row PF1143: a rail leaving a plane partway along across its smooth
+    // seam onto a round). Each fence is the side of the rail's foot from the edge on the
+    // support, a line or circle there, so its sign change is the foot crossing the edge
+    if best.is_none() && (seams || plane) {
         for (k, c) in candidates.iter().enumerate() {
             if !matches!(c.across, Across::Analytic(_)) {
                 continue;
             }
-            let Some(form) = fence::fence(support.surface(), c, true) else {
+            let Some(form) = fence::fence(support.surface(), c, seams) else {
                 continue;
             };
             stop.check()?;
@@ -523,6 +614,24 @@ pub(crate) fn leave(
         vertex,
         smooth: fenced.contains(&k),
     })
+}
+
+/// Whether a rail's trace that stopped in `bracket` toward end `end` of `run` stopped partway
+/// along it: the bracket wholly on the run's side of the edge's end parameter there, its outer
+/// spine point farther from the spine's at that end than the trace's bound and four of the
+/// edge's accuracies (row `PF1143`). A rail that leaves at or past its end vertex did not.
+fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool, TraceError> {
+    let e = run.edge();
+    let (_, [t0, t1]) = curve_of(body, e)?;
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let reach = run.bound() + 4.0 * accuracy(body, edge);
+    let (own, short) = if end == 0 {
+        (t0, a.min(b) > t0)
+    } else {
+        (t1, a.max(b) < t1)
+    };
+    let spine = run.blend().spine();
+    Ok(short && spine.point(b).distance(spine.point(own)) > reach)
 }
 
 /// The boundary edges of face `face` other than `own`, with the surface across each.
