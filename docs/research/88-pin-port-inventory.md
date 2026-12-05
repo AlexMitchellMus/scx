@@ -31493,3 +31493,45 @@ The cases that moved off the band fallback, whole test:
 Shape-test misses cost under 0.01%: `holes_into_a_rim_round_are_exact_or_refused` 29810.0M -> 29807.4M, `a_boss_root_ring_round_comes_off_to_the_cube_and_boss` 204.1M -> 204.1M.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## io3 port slice 1 as built (12-05)
+
+PF1122 and PF1121: two VERTEX_POINTs at one point, and an edge shorter than the zone.
+
+**Built.**
+- **Twin ends of one edge (PF1122, solidcraft#18784).** A body edge whose two VERTEX_POINTs are written at exactly one point is the one-vertex edge the pin reads (`Builder::edge`'s `at_one_point` + `meet`). Before the build, `Reading::joins` walks the body's edges and joins such ends into one vertex, under the lower entity number, with a typed `Note::EndsJoined`. A full circle or closed spline written that way now closes its loop. A LINE written that way is still a closed line and is refused as degenerate. R3 (74 §29.3) holds for every other pair of vertices: two corners at one point that no single edge joins stay two vertices, so the closing_gaps stitch still owns them.
+- **Micro edges (PF1121, ruling (b)).** If an edge's two ends lie within the document's zone and its length is certified no more than the zone (`Assembler::length_at_most`, `Curve::length_at_most` round the curve's period), its ends are merged and it is dropped from its loops, with `Note::EdgeCollapsed`. A loop made only of such edges is still refused (`Degenerate`). Reading the NX Bezier block at the default zone gives 12 edges and 8 vertices. At the file's 1e-6 resolution it gives the original 13 edges and 9 vertices.
+- **Zone, not allowance.** The collapse limit is the document's zone, not max(uncertainty, zone). Two tp_step cases broke when the limit was the allowance: `a_round_thinner_than_the_uncertainty_is_still_its_area` and `edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths`. In both, the file's stated uncertainty is coarser than real edges it means to keep. The zone is the document's own resolution, below which no edge can stand (`edge_too_short`).
+- **`edge_between` is not needed.** In the pin it keeps a union-find from joining ends across an edge. scx joins only the two ends of one edge, at exactly one point, so the case cannot arise.
+
+**Cost** (instructions:u, best of 3, one pinned P-core, release build; main against this branch):
+
+| fixture | x | main | here |
+|---|---|---|---|
+| assembly_extract (built) | 200 | 3.630 G | 3.642 G (+0.33%) |
+| closed-spline-cylinder (built) | 100 | 21.530 G | 21.532 G (+0.01%) |
+| rod_doubled_edge (refused) | 4 | 23.054 G | 23.054 G (0.00%) |
+| rounded-cube-conic-corners (refused) | 1 | 129.44 G | 129.36 G (-0.06%) |
+| ruled-spline-patch-reparametrised (refused) | 1 | 54.79 G | 54.95 G (+0.28%) |
+| stepped_tapered_hole (built) | 40 | 12.597 G | 12.600 G (+0.02%) |
+| tetra_disk (built) | 200 | 0.554 G | 0.558 G (+0.69%) |
+
+Over the 60 tp_step tests the two runs share, the total is 0.99956x main. No test rose by more than 1%, except the micro test, which builds 4 extra bodies (164.9 M to 330.4 M). The new full-circle test costs 86.0 M where the refusal it replaces cost 1.45 M. That is the price of building the body.
+
+**Mapping** (`solidcore_step::topology::Builder::`):
+- `edge` -> `scx_step::build::Reading::edge` (ported)
+- `at_one_point` -> `Reading::joins` (ported)
+- `meet` -> `Joins::join` (partial: one edge's own ends only, by R3)
+- `edge_between` -> not-needed
+- `join_vertices` -> `Reading::vertex` (replaced)
+
+**Tests** (`scx-step/tests/tp_step.rs`):
+- New:
+  - `a_full_circle_edge_between_two_vertices_at_one_point_closes_its_loop`: three orderings, counts and volume equal to the plain cylinder. It covers the pin's `a_full_circle_edge_between_two_vertices_at_one_point_closes_its_loop` and `the_two_ends_at_one_point_of_an_edge_read_later_meet`.
+  - `a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge`.
+  - `a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge`.
+  - `a_loop_of_edges_no_longer_than_the_zone_is_refused`.
+- Changed: `a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block` now reads the block at both resolutions.
+- Removed on purpose: `a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined`. It proved the R3 refusal that PF1122 re-ruled.
+
+sampled: none. solidcore bugs: none.
