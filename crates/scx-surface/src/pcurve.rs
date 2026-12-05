@@ -2883,24 +2883,23 @@ mod tests {
 
     /// A skew line about a tilted axis (a hyperboloid of one sheet), as procedural's tests.
     fn hyperboloid() -> Surface {
-        let r = crate::Revolution::new(
+        let r = Revolution::new(
             &Curve::Line(
-                scx_curve::Line::through(Point3::new(1.0, 2.0, 3.0), Point3::new(-1.0, 5.0, 4.0))
-                    .unwrap(),
+                Line::through(Point3::new(1.0, 2.0, 3.0), Point3::new(-1.0, 5.0, 4.0)).unwrap(),
             ),
             span(-0.5, 2.0),
             Point3::new(0.5, 0.25, -1.0),
             Vec3::new(1.0, 1.0, 1.0),
         )
         .unwrap();
-        Surface::Procedural(crate::Procedural::new(r).unwrap().into())
+        Surface::Procedural(Procedural::new(r).unwrap().into())
     }
 
-    fn revolution(s: &Surface) -> &crate::Revolution {
+    fn revolution(s: &Surface) -> &Revolution {
         let Surface::Procedural(p) = s else {
             unreachable!()
         };
-        let crate::Definition::Revolution(r) = p.definition() else {
+        let Definition::Revolution(r) = p.definition() else {
             unreachable!()
         };
         r
@@ -2916,7 +2915,7 @@ mod tests {
         let rg = w - z * h;
         let x0 = rg.normalized().unwrap().as_vec();
         let y0 = z.cross(x0);
-        let x = x0 * start.cos() + y0 * start.sin();
+        let x = x0 * fmath::cos(start) + y0 * fmath::sin(start);
         let fz = match sense {
             Sense::Forward => z,
             Sense::Reversed => -z,
@@ -2956,7 +2955,7 @@ mod tests {
         for u in [0.0, 0.13, 0.5, 0.97] {
             for (v0, v1) in [(-0.5, 2.0), (1.5, 0.1), (0.2, 0.25)] {
                 let (a, b) = (s.point(Point2::new(u, v0)), s.point(Point2::new(u, v1)));
-                let l = Curve::Line(scx_curve::Line::through(a, b).unwrap());
+                let l = Curve::Line(Line::through(a, b).unwrap());
                 let pc = exact(&l, &s, span(0.0, 1.0), 10.0);
                 let Curve2::Line(pl) = pc else {
                     panic!("{pc:?}")
@@ -2978,13 +2977,16 @@ mod tests {
             (Point3::new(1.0, 0.5, 0.0), Point3::new(3.0, 0.5, 0.0)),
         ];
         for (p, q) in gens {
-            let g = Curve::Line(scx_curve::Line::through(p, q).unwrap());
-            let r = crate::Revolution::new(&g, span(0.0, 1.0), Point3::ORIGIN, Vec3::Z).unwrap();
-            let s = Surface::Procedural(crate::Procedural::new(r).unwrap().into());
+            let g = Curve::Line(Line::through(p, q).unwrap());
+            let r = Revolution::new(&g, span(0.0, 1.0), Point3::ORIGIN, Vec3::Z).unwrap();
+            let s = Surface::Procedural(Procedural::new(r).unwrap().into());
             for u in [0.2, 0.75] {
                 let (a, b) = (s.point(Point2::new(u, 0.9)), s.point(Point2::new(u, 0.1)));
-                let l = Curve::Line(scx_curve::Line::through(a, b).unwrap());
-                assert!(matches!(exact(&l, &s, span(0.0, 1.0), 5.0), Curve2::Line(_)));
+                let l = Curve::Line(Line::through(a, b).unwrap());
+                assert!(matches!(
+                    exact(&l, &s, span(0.0, 1.0), 5.0),
+                    Curve2::Line(_)
+                ));
             }
             for v in [0.0, 1.0, 0.4] {
                 let c = rim(&s, v, 0.4, Sense::Forward);
@@ -2998,9 +3000,9 @@ mod tests {
     fn an_ellipse_generators_rims_are_angle_lines_at_its_ends() {
         // A quarter ellipse in the xz half-plane about z: rims at its two ends.
         let f = Frame::new(Point3::new(3.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
-        let e = Curve::Ellipse(scx_curve::Ellipse::new(f, mm(1.0), mm(2.0), Sense::Forward).unwrap());
-        let r = crate::Revolution::new(&e, span(0.0, FRAC_PI_2), Point3::ORIGIN, Vec3::Z).unwrap();
-        let s = Surface::Procedural(crate::Procedural::new(r).unwrap().into());
+        let e = Curve::Ellipse(Ellipse::new(f, mm(1.0), mm(2.0), Sense::Forward).unwrap());
+        let r = Revolution::new(&e, span(0.0, FRAC_PI_2), Point3::ORIGIN, Vec3::Z).unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
         for v in [0.0, 0.25] {
             let c = rim(&s, v, 0.0, Sense::Forward);
             let pc = exact(&c, &s, span(0.5, 6.0), 5.0);
@@ -3018,7 +3020,7 @@ mod tests {
         let f = Frame::new(o + z * 3.0, z, z.cross(Vec3::X)).unwrap();
         let off = Curve::Circle(Circle::new(f, mm(0.5), Sense::Forward).unwrap());
         let chord = Curve::Line(
-            scx_curve::Line::through(
+            Line::through(
                 s.point(Point2::new(0.1, 0.0)),
                 s.point(Point2::new(0.4, 1.0)),
             )
