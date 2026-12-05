@@ -34376,3 +34376,38 @@ These need the heal's reach itself held in a frame (each closure's parts), not o
 **Tests.** scx-local `delete::tests`: `an_axis_following_plane_face_misses_what_its_box_misses` (a block's top, five probe boxes, three touch allowances: `misses` equals the stored box's `are_disjoint`); `a_turned_plane_face_misses_a_box_beside_it_its_box_meets` (the block turned an eighth about z: a box in the stored box's corner, beyond the square's edge, is missed; one over the middle and one over a corner are met). scx-offset `pin_move_pm1_5c`: `each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp` and `three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds` now require the turned body to build (`turned_too`). No test removed.
 
 sampled: none. solidcore bugs: none.
+
+## blend-removal 6 port slice 2 as built (12-05): ring.rs and fillet_removal.rs partial rows audited (ledger only)
+
+These were the last 16 partial rows of the pin's ring removal (`blend/fillet_removal/ring.rs`, 8) and single fillet removal (`blend/fillet_removal.rs`, 8). Each was audited branch by branch against scx-local's `delete` closures. They were partial for the pin's STEP-seam and sphere-end fixes (#20887) and for the "branch-by-branch audit open" note. The seam fixes are already in scx: `seam_iso` (blend-removal slice 18) runs a spline seam on as its closed-form meridian, tube circle or ruling. The sphere-end fix grows a sphere or torus past its natural domain, which has no scx counterpart: an scx sphere or torus is its whole closed form. Every replay row of `fork_52bfef0_ring_fillet_removal.rs`, `fillet_removal_check.rs` and `delete_face.rs` that builds matches truth or the pin (defeature_replay_count.txt).
+
+**Mapping.**
+- `ring::install_extended_surface` -> not needed: nothing is grown and reinstalled. A NURBS side is continued into `Work::wide` (`continue_nurbs`) and `apply` writes it with its pcurves.
+- `RingFilletRemoval::is_ring` -> replaced by `delete::ring`. It takes two cycles of one closed edge each, on two neighbours, with at most one spoke at each cycle's vertex (else `Junction`). The pin's 2 degree rail tangency is identify's job (`blend::identify`, `nurbs::tangent`).
+- `RingFilletRemoval::remove_face` -> replaced by `delete_faces`: `plan` (`ring`, `ring_chain`, `ring_fuse`) decides the whole closure before `apply` edits anything.
+- `RingFilletRemoval::collect_ring_topology` -> replaced by `delete::ring`:
+  - rails come from the gap's bounds;
+  - spokes are found at each rail vertex, and more than one is `Junction` (the pin's `RailVertexHasOtherEdges`);
+  - both rails on one surface go to `ring_fuse`.
+  - It differs on purpose (truth over pin, exact either way): scx also takes a spoke between two kept faces, where the pin takes only the tangent face's own seam.
+- `RingFilletRemoval::intersect_tangent_surfaces` -> replaced by `delete::ring`:
+  - The closed meet is the section's periodic piece nearest the rails (`closed_near`), or the traced pieces joined from the first rail's foot (`mouths::closed_from`). The pin chooses by sampled distance within six chords.
+  - The new vertex is where the first spoke hits the other neighbour (`Work::hit`).
+  - The second spoke must run on to that vertex (`extend`), else `GapDoesNotClose` `NoMeet`. These are the pin's `SeamsCrossApart` and `SeamCrossesSharpEdgeTwice`.
+  - A tangent meet is `TangentMeet`.
+  - The new edge runs the way the first rail does (`rail_sense`).
+- `RingFilletRemoval::extend_circular_support` -> replaced by `spoke_curve` / `seam_iso`: the seam runs on its circle on the whole sphere or torus.
+- `RingFilletRemoval::find_side_edge_extension` -> replaced by `delete::extend`:
+  - the spoke's interval runs to the new vertex, or, for a NURBS spoke past its knots, on its faces' meet;
+  - `apply` writes the pcurves (`pcurves`, exact or fitted), in place of the pin's linearly extended UV trims and `certified_lift`.
+- `RingFilletRemoval::do_removal` -> replaced by `delete::apply`. The pin's glue and shell joins have no counterpart: the one shell is edited in a draft.
+- `FilletRemoval::remove_face` -> replaced by `blend::remove`: identify, then `delete_faces` over the chain (the collapse closure for a four-sided round). The pin's exact-only `FaceGrowsPastDomain` has no counterpart: supports are whole closed forms, or NURBS continued.
+- `FilletRemoval::collect_fillet_topology` -> replaced by `blend::identify` (rails and transverse edges, tangency certified) and `delete::bounds` (the gap's cycles). The pin's `AdjacentEdgesTangent` is `IncompleteChain`.
+- `FilletRemoval::calc_new_corner_vertices` -> replaced by `delete::meet_point`: exact sections and hits, not the pin's out-of-bounds three-surface solve.
+- `FilletRemoval::find_side_edge_extensions`, `extend_side_edge` -> replaced by `delete::extend` (and `spoke_curve` past a NURBS knot). The pin's far-vertex drop has no counterpart, since a spoke's far end does not move. A corner of more than three edges is decided by the same closure. The pin's exact-only path refuses it (`CornerNeedsFittedIntersection`). No scx test covers it (test-gaps).
+- `FilletRemoval::intersect_tangent_surfaces` -> replaced by `delete::meet_edge`.
+- `FilletRemoval::do_removal`, `install_new_edge` -> replaced by `delete::apply`.
+
+**Left partial in these files: none.** The closed NURBS ring neighbour (identify `TangencyUndecided` at the image's own seam) is identify's, already in test-gaps (blend-removal 3).
+
+No code changes, no tests. sampled: none. solidcore bugs: none.
