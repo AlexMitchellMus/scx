@@ -265,6 +265,9 @@ pub(crate) fn cone_wall(
     };
     budget.charge(1)?;
     cx.stop.check()?;
+    // perf: this Boolean is nearly all of the op's cost, 6-10 s (59-190 G) on the cone-wall
+    // cases against the pin's whole op at 1.5-4.9 G, refused ones included (docs/13 "The
+    // cone-wall round's Boolean B \ W"; post-parity row to come)
     let Ok(done) = boolean(body, &cut.body, BooleanOp::Subtract, cx) else {
         return Ok(None);
     };
