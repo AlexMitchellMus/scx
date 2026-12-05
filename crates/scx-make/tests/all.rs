@@ -50,6 +50,7 @@ mod pin_move_2b;
 mod pin_move_pm1_2c;
 mod pin_move_pm1_5;
 mod pipe_seam;
+mod planar_free_form_edges;
 mod prism;
 mod radial;
 mod record;

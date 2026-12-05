@@ -1966,9 +1966,19 @@ fn ready(
         // a rolling ball of varying radius at a break of its law (row PT200): the touch
         // circles either side differ, so the corner ball's builder ends both pieces
         // ([`crate::law_corner`]); a net's at a smooth break (its slope the same either side)
-        // share their touch circle, a join (row PF1092)
-        if plain && law_varies(blend) && (run.exact().is_some() || law_corner_at(body, plan, v)) {
+        // share their touch circle, a join (row PF1092). Nets at a corner of the law are
+        // classified first: a dip (or circles within the tolerance) ends on the circles, a
+        // peak would need the pieces run on past the vertex to their crossing, refused
+        if plain && law_varies(blend) && run.exact().is_some() {
             return Ok(EndAt::Corner(v));
+        }
+        if plain && law_varies(blend) && law_corner_at(body, plan, v) {
+            return match crate::law_corner::net_kind(body, plan, v, res) {
+                Some(crate::law_corner::Kind::Dip | crate::law_corner::Kind::Matching) => {
+                    Ok(EndAt::Corner(v))
+                }
+                _ => Err(GeomError::RollingBallLaw { edge: e }),
+            };
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
@@ -2097,8 +2107,13 @@ fn ready(
                 matches!(at, EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..))
                     || kind == Some(CornerKind::End(EndKind::Vanishes))
                     || (matches!(at, EndAt::Corner(..))
-                        && run.exact().is_some()
-                        && kind == Some(CornerKind::Join(JoinKind::Plain)))
+                        && kind == Some(CornerKind::Join(JoinKind::Plain))
+                        && match at {
+                            EndAt::Corner(v) => {
+                                run.exact().is_some() || law_corner_at(body, plan, *v)
+                            }
+                            _ => false,
+                        })
                     || (matches!(at, EndAt::Join(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain)))
             }))
