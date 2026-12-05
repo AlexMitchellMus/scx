@@ -8,8 +8,10 @@
 //!
 //! - built at 2 (round) and 5 (chamfer), in both orders;
 //! - asked 6, refused naming 5 (the rim's length), and built at 5;
-//! - a boss on the floor across the sweep (at x = 10.5): built at 0.25, refused without a fit
-//!   from 4.75 up (5 would not build either); a boss away from it does not change the answers;
+//! - a boss on the floor across the sweep (at x = 10.5): built at 0.25; from 4.75 up the boss
+//!   lies in the foot round's band and stands through its fill (a kept boss, ruled 12-05), so
+//!   it builds at 4.75 and 5 and is refused naming 5 at 6, as without the boss; a boss away
+//!   from it does not change the answers;
 //! - two posts with openings, one rim 3 long: asked 6, refused naming 3 at the short rim's
 //!   edge, and built at 3; with equal openings both corners build in one call;
 //! - with no opening the turn is the ordinary mitre: `13000 + arms + mitre`, the mitre's
@@ -31,7 +33,7 @@ use scx_curve::Line;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{asin, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -335,13 +337,13 @@ fn foot_blends_name_no_fit_past_a_boss_across_the_sweep() {
             for asked in [0.25, 4.75, 5.0, 6.0] {
                 let what = format!("{kind:?} boss at {at:?}, {asked}");
                 let got = run(&b, &[kind.ask(&es, asked)]);
-                if across && asked >= 4.75 {
-                    // the section reaches the boss (the round's arc over its top; the
-                    // chamfer's wedge holds it whole, which the caps alone do not see):
-                    // refused, and past the rim no fit is named through it (the pin's
-                    // corridor)
-                    let e = got.expect_err(&what);
-                    assert!(!matches!(e, InsertError::TooLarge { .. }), "{what}: {e}");
+                if across && (4.75..6.0).contains(&asked) {
+                    // the boss lies in the band of the foot round along x = 10 and stands
+                    // through its fill (a kept boss; the pin refuses it in its corridor):
+                    // the plate, post and strips, and the boss's part above the fill
+                    let built = got.unwrap();
+                    let under = under_fill(kind, asked, |_| 2.0, 0.5, 1.5);
+                    assert_vol(&built, 12_904.0 + 20.0 * kind.area(asked) - under, &what);
                 } else if asked == 6.0 {
                     let (_, fits) = too_large(&got.expect_err(&what));
                     assert!((fits - 5.0).abs() <= 1e-9, "{what}: {fits}");
@@ -352,6 +354,47 @@ fn foot_blends_name_no_fit_past_a_boss_across_the_sweep() {
                 }
             }
         }
+    }
+}
+
+/// The fill of the foot round (or chamfer) of size `s` along x = 10 inside a boss on the floor:
+/// the integral over `d = x - 10` from `a` to `b` of `width(d)` times the fill's height over
+/// the floor, capped at the boss's height 2: `s - sqrt(s^2 - (s - d)^2)` for a round, `s - d`
+/// for a chamfer. Simpson's rule on each side of the kink where the fill is 2 high, with
+/// `d = c + h sin(phi)` (`c`, `h` the interval's middle and half-width), which takes a disc's
+/// chord `width(d) = 2 sqrt(h^2 - (d - c)^2)` to a smooth integrand.
+fn under_fill(kind: Kind, s: f64, width: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let height = |d: f64| {
+        let h = match kind {
+            Kind::Round => s - (s * s - (s - d) * (s - d)).sqrt(),
+            Kind::Chamfer => s - d,
+        };
+        h.clamp(0.0, 2.0)
+    };
+    let (c, half) = (0.5 * (a + b), 0.5 * (b - a));
+    let g = |phi: f64| {
+        let d = c + half * sin(phi);
+        width(d) * height(d) * half * cos(phi)
+    };
+    let kink = match kind {
+        Kind::Round => s - (s * s - (s - 2.0) * (s - 2.0)).sqrt(),
+        Kind::Chamfer => s - 2.0,
+    };
+    let simpson = |lo: f64, hi: f64| {
+        let n = 4000_u32;
+        let h = (hi - lo) / f64::from(n);
+        let inner: f64 = (1..n)
+            .map(|i| g(lo + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (g(lo) + g(hi) + inner) * h / 3.0
+    };
+    let (lo, hi) = (-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+    let k = (kink - c) / half;
+    if k.abs() < 1.0 {
+        let m = asin(k);
+        simpson(lo, m) + simpson(m, hi)
+    } else {
+        simpson(lo, hi)
     }
 }
 
@@ -499,9 +542,10 @@ fn foot_blends_name_no_fit_past_a_cylinder_boss_across_the_sweep() {
     // an upright cylinder boss of radius 0.5 at (11, 5) on the floor: inside the sweep of
     // the round along x = 10 from size 1.5 up (its near side at x = 10.5, its top at z =
     // 6). Its wall and its cap (a plane bounded by a circle) are curved-bounded faces the
-    // pin leaves unproven; here they are proved inside the sweep, so the corner refuses
-    // and no fit is named through it, as for the block boss. At 0.25 it is proved off the
-    // sweep and the body is the plate, post and boss with the two strips
+    // pin leaves unproven. From 4.75 it lies in the foot round's band and stands through its
+    // fill (a kept boss, ruled 12-05): built at 4.75, refused naming 5 at 6 as without it.
+    // At 0.25 it is proved off the sweep and the body is the plate, post and boss with the
+    // two strips
     let boss = upright_cylinder(11.0, 5.0, 0.5);
     let b = combine(&post_foot(true), &boss, BooleanOp::Union);
     let es = foot_edges(&b);
@@ -510,9 +554,18 @@ fn foot_blends_name_no_fit_past_a_cylinder_boss_across_the_sweep() {
         for asked in [0.25, 4.75, 6.0] {
             let what = format!("{kind:?} {asked}");
             let got = run(&b, &[kind.ask(&es, asked)]);
-            if asked > 1.0 {
-                let e = got.expect_err(&what);
-                assert!(!matches!(e, InsertError::TooLarge { .. }), "{what}: {e}");
+            if asked == 6.0 {
+                let (_, fits) = too_large(&got.expect_err(&what));
+                assert!((fits - 5.0).abs() <= 1e-9, "{what}: {fits}");
+            } else if asked > 1.0 {
+                let built = got.unwrap();
+                let chord = |d: f64| 2.0 * (0.25 - (d - 1.0) * (d - 1.0)).max(0.0).sqrt();
+                let under = under_fill(kind, asked, chord, 0.5, 1.5);
+                assert_vol(
+                    &built,
+                    12_900.0 + pi * 0.5 + 20.0 * kind.area(asked) - under,
+                    &what,
+                );
             } else {
                 let built = got.unwrap();
                 assert_vol(&built, 12_900.0 + pi * 0.5 + 20.0 * kind.area(asked), &what);
@@ -548,7 +601,7 @@ fn foot_blends_build_beside_a_curved_face_their_box_test_cannot_clear() {
     let b = combine(&post_foot(true), &held, BooleanOp::Union);
     let es = foot_edges(&b);
     let a: f64 = 0.3;
-    let overlap = 6.0 * (a * (1.0 - a * a).sqrt() + scx_num::fmath::asin(a));
+    let overlap = 6.0 * (a * (1.0 - a * a).sqrt() + asin(a));
     let extra = 6.0 * std::f64::consts::PI + 0.6 * 6.0 * 2.8 - overlap;
     for kind in [Kind::Round, Kind::Chamfer] {
         let built = run(&b, &[kind.ask(&es, 2.0)]).unwrap();
