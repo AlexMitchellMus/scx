@@ -275,23 +275,24 @@ pub(crate) fn build(
     selected(ops, m, ff, cls, rule, labels, cells, doc, budget, stop).map_err(|e| ff.after_feet(e))
 }
 
-/// The partner of `b`'s lone piece `f` (a piece of its face `of`) found on `a`'s face `g`
-/// ([`Labels::kept_patch`]): the one piece of `g` across an edge of `f` that is no
-/// coincident piece itself (one that is stands for another place). `None` (the piece goes,
-/// as before) where there is no such piece or more than one, and where the two faces' surfaces
-/// are not of other analytic kinds ([`other_kinds`]): the pin takes only such a pair for a
-/// tangent patch.
+/// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other
+/// operand's face `g` ([`Labels::kept_patch`], [`Labels::kept_patch_of_a`]): the one piece
+/// of `g` across an edge of `f` that is no coincident piece itself (one that is stands for
+/// another place). `None` (the piece keeps its rule from before) where there is no such piece
+/// or more than one, and where the two faces' surfaces are not of other analytic kinds
+/// ([`other_kinds`]): the pin takes only such a pair for a tangent patch.
 fn partner(
     ops: Operands<'_>,
     m: &Imprint,
     cls: &Classes,
+    side: Side,
     (f, of): (FaceId, FaceId),
     g: FaceId,
 ) -> Result<Option<FaceId>, BooleanError> {
-    let (Some(fb), Some(ga)) = (ops.b.face(of), ops.a.face(g)) else {
+    let (Some(mine), Some(theirs)) = (ops.of(side).face(of), ops.of(side.other()).face(g)) else {
         return Err(defect());
     };
-    if !other_kinds(fb.surface(), ga.surface()) {
+    if !other_kinds(mine.surface(), theirs.surface()) {
         return Ok(None);
     }
     let face = m.draft.face(f).ok_or_else(defect)?;
@@ -300,7 +301,7 @@ fn partner(
         let edge = m.draft.edge(u.record().edge).ok_or_else(defect)?;
         for fin in edge.fins() {
             let p = fin.face;
-            if cls.owner.get(&p) == Some(&(Side::A, g))
+            if cls.owner.get(&p) == Some(&(side.other(), g))
                 && !matches!(cls.class.get(&p), Some(Class::On { .. }))
             {
                 partners.insert(p);
@@ -342,30 +343,28 @@ fn selected(
     stop: &Stop,
 ) -> Result<Built, BooleanError> {
     let mut kept: BTreeMap<FaceId, Kept> = BTreeMap::new();
-    // A lone piece of `b` on a face of `a` goes by its partner's selection, so after it.
-    // Where `a` has a lone piece of that face lying on the piece's own face, the two are
-    // copies of each other, a coincident pair: `a`'s copy goes by the pair's rule
-    // ([`Labels::sides`]) and `b`'s goes, as for any coincident pair (PF1156: the screw's
-    // inner wall and the block's face touching it each leave a sliver on the other).
+    // A lone piece on a face of the other operand goes by its partner's selection, so after
+    // it (partners are never lone). Where the other operand has a lone piece of that face
+    // lying on the piece's own face, the two are copies of each other, a coincident pair:
+    // `a`'s copy goes by the pair's rule ([`Labels::sides`]) and `b`'s goes, as for any
+    // coincident pair (PF1156: the screw's inner wall and the block's face
+    // touching it each leave a sliver on the other).
     let copied = |f: &FaceId, g: FaceId| {
-        cls.owner.get(f).is_some_and(|&(_, of)| {
+        cls.owner.get(f).is_some_and(|&(side, of)| {
             cls.lying
                 .iter()
-                .any(|(h, &k)| k == of && cls.owner.get(h) == Some(&(Side::A, g)))
+                .any(|(h, &k)| k == of && cls.owner.get(h) == Some(&(side.other(), g)))
         })
     };
-    let lone = |f: &FaceId| {
-        cls.owner.get(f).is_some_and(|o| o.0 == Side::B)
-            && cls.lying.get(f).is_some_and(|&g| !copied(f, g))
-    };
+    let lone = |f: &FaceId| cls.lying.get(f).is_some_and(|&g| !copied(f, g));
     // Each one's partner, read before the selection removes the pieces it drops.
     let mut partners: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for (&f, &g) in &cls.lying {
-        let Some(&(_, of)) = cls.owner.get(&f) else {
+        let Some(&(side, of)) = cls.owner.get(&f) else {
             continue;
         };
         if lone(&f)
-            && let Some(p) = partner(ops, &m, cls, (f, of), g)?
+            && let Some(p) = partner(ops, &m, cls, side, (f, of), g)?
         {
             partners.insert(f, p);
         }
@@ -386,6 +385,16 @@ fn selected(
                     labels.kept_patch(rule, partner, same, back)
                 }
                 None => None,
+            },
+            (Some(_), Class::On { same }) => match partners.get(&f) {
+                Some(p) => labels.kept_patch_of_a(
+                    rule,
+                    labels.face_cells(ops.a, of)?,
+                    kept.contains_key(p),
+                    same,
+                    back,
+                ),
+                None => labels.sides(ops, side, of, c, back)?,
             },
             _ => labels.sides(ops, side, of, c, back)?,
         };
@@ -966,9 +975,9 @@ fn spliced(
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
         };
-        // A pole is no edge inside: the pieces meet there at a point, and the face goes on
-        // passing it (each pass its own collapsed edge, [`pole_use`]).
-        if p.0 == q.0 || is_collapsed(m, e) || slits.contains(&e) {
+        // Uses on two faces of the group are twins; a collapsed edge's are the pole's
+        // (below).
+        if p.0 == q.0 || slits.contains(&e) {
             continue;
         }
         let fins_inside = m
@@ -1057,6 +1066,35 @@ fn spliced(
             }
             cycles.push(cycle);
         }
+    }
+    // Two passes of one pole in a row (each piece's own collapsed edge, the pieces met at
+    // the pole): the merged face's loop runs on along the pole's line in uv, one pass over
+    // both on the first's edge, as a loop of one face passes a pole once there; the loops
+    // are made again from the edges (the other edge, bounding no face, goes).
+    let pole_at = |at: At| {
+        record(at)
+            .filter(|u| is_collapsed(m, u.edge))
+            .and_then(|u| Some(m.draft.edge(u.edge)?.geometry().ends[0]))
+    };
+    for c in &mut cycles {
+        let at: Vec<Option<VertexId>> = c.iter().map(|&a| pole_at(a)).collect();
+        let n = at.len();
+        let again = |i: usize| {
+            let prev = at.get((i + n - 1) % n).copied().flatten();
+            at.get(i)
+                .copied()
+                .flatten()
+                .is_some_and(|v| Some(v) == prev)
+        };
+        if n < 2 || !(0..n).any(again) || (0..n).all(again) {
+            continue;
+        }
+        let mut i = 0;
+        c.retain(|_| {
+            i += 1;
+            !again(i - 1)
+        });
+        shifted = true;
     }
     if (one_face || seam_kept) && !shifted && slits.is_empty() {
         let mut loops = cycles

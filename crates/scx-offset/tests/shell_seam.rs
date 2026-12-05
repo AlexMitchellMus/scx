@@ -129,3 +129,66 @@ fn a_drum_drilled_short_of_its_seam_shells_closed() {
         scx_record::encode(&run()).unwrap()
     );
 }
+
+/// The pin's case `shell/25115-shell-half-torus-notched-at-its-seam`: the upper half of a
+/// torus (major radius 500, tube 0.5) with a vertical notch (a cylinder of radius 0.06 about
+/// `(500.5 cos a, 500.5 sin a)`, up to 0.25) at its outer rim, shelled 0.05 inward with its
+/// flat annulus open. The pin turns the torus band's seam clear of the notch first
+/// (`shell_seams::placement_with`, `Clearance::TorusRims`); scx's shell needs no turn and
+/// builds it with the notch on the seam (`a = 0`) and off it alike. Truth: the pin case's
+/// analytic volume, `π² 500 (0.5² - 0.45²)` less the notch's overlap with the outer tube plus
+/// its overlap with the cavity, enclosed in [234.40342077459, 234.40342080273] (the case's
+/// tolerance, 2.5e-7, includes the enclosure).
+#[test]
+fn a_half_torus_notched_at_its_seam_shells_open() {
+    let frame = |o: [f64; 3]| Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+    let torus = scx_make::torus(
+        &frame([0.0; 3]),
+        mm(500.0),
+        mm(0.5),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let upper = scx_make::block(
+        &frame([-600.0, -600.0, 0.0]),
+        [mm(1200.0), mm(1200.0), mm(1.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let half = with_cx(|cx| boolean(&torus, &upper, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    for a in [0.0_f64, 1.0] {
+        let notch = scx_make::cylinder(
+            &frame([500.5 * fmath::cos(a), 500.5 * fmath::sin(a), -0.1]),
+            mm(0.06),
+            mm(0.35),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        let body = with_cx(|cx| boolean(&half, &notch, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let open: Vec<_> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(open.len(), 1, "a {a}");
+        let done = with_cx(|cx| shell(&body, &open, mm(-0.05), Join::Extend, cx)).unwrap();
+        let v = vol(&done.body);
+        assert!(
+            (v - 234.403_420_788_661_86).abs() <= 2.5e-7,
+            "a {a}: volume {v}"
+        );
+        let class = with_cx(|cx| {
+            scx_check::check(&done.body, cx, Scope::Import)
+                .unwrap()
+                .class
+        });
+        assert_eq!(class, Class::Solid, "a {a}");
+    }
+}
