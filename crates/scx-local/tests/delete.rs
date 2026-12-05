@@ -254,6 +254,58 @@ fn a_prism_top_over_three_parallel_walls_is_refused() {
     ));
 }
 
+/// An L prism's top deleted (PF1245): six walls all hold the vertical lines, and the
+/// top's normal is vertical, so they never enclose the gap, however far they run on. This is
+/// the pin's `NotEnclosed`, decided before any closure is tried.
+#[test]
+fn an_l_prism_top_over_six_vertical_walls_is_not_enclosed() {
+    let m = extrude(
+        polygon(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ]),
+        vec![],
+        2.0,
+    );
+    let err = delete(&m.body, &[m.faces.end]).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            faces: vec![m.faces.end],
+            why: NoClosure::NotEnclosed,
+        }))
+    );
+}
+
+/// A block with one chamfered vertical edge, its top deleted (PF1245): five walls, the
+/// chamfer among them, hold the vertical lines, so the gap is refused as not enclosed.
+#[test]
+fn a_chamfered_block_top_over_five_walls_is_not_enclosed() {
+    let m = extrude(
+        polygon(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 8.0],
+            [8.0, 10.0],
+            [0.0, 10.0],
+        ]),
+        vec![],
+        20.0,
+    );
+    let err = delete(&m.body, &[m.faces.end]).unwrap_err();
+    assert!(matches!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            why: NoClosure::NotEnclosed,
+            ..
+        }))
+    ));
+}
+
 #[test]
 fn bad_input_is_refused() {
     let block = block_at([0.0; 3], [10.0; 3]);
