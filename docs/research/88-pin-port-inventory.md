@@ -37192,3 +37192,11 @@ retries: none. sampled: none. solidcore bugs: none. slow-downs: case-cost (fille
 
 retries: none. sampled: none. solidcore bugs: none. slow-downs: see the slice report (case-cost).
 
+## blend-misc11 port slice 3 as built (12-05): feature-body volumes in the feature-executive replay
+
+**What.** `t_defeature_replay` now compares the feature bodies the pin recorded (`feature_volumes`, from `into_feature_breps`) on every feature-executive case whose base matches the pin and keeps no feature. Each feature comes off in turn by `scx_local::separate`, and its body's volume (the filled material plus the stood-out material) is compared with the pin's within 1e-8 relative. The result is a note on the row, `+features_<x>`, and the row's outcome is unchanged. `match`: every recorded volume matches. `unsupported_<i>_<cause>`: scx does not make feature i's body (one of `separate`'s Booleans is unsupported). `differ_<i>_<rel>` / `volume_<i>_<why>`: the body is made but its volume is off or not measured.
+
+**Rows (30 base matches).** 14 match. 12 `unsupported_0_Boolean:Unsupported:Nurbs` and 3 `unsupported_0_Boolean:Unsupported:SsiPair` (the Booleans of `separate` on NURBS fillets and on the extrusion fixtures). 1 `differ_0_4e-7`: `fillet_group_fillet1019_rb23`, whose base matches but feature 0's body is 4e-7 off.
+
+retries: none. sampled: none. solidcore bugs: none. slow-downs: test-only (replay 2.35 s -> 3.72 s for the whole replay); no corpus code changed, case-cost not run.
+
