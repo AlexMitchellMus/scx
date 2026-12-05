@@ -24428,6 +24428,40 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 
 **Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
 
+## nurbs port slice 17 as built
+
+The pin's curve extensions by a distance and to a parameter (`crv_adv::p1::Curve::extend_by_dist_at_depth`,
+`extend_by_param_dist_at_depth`; SMLib's `N_CrvExtendByDist`, `N_CrvExtendByParamDist`) as
+`scx_nurbs::extend_by`: `NurbsCurve::extended_to_parameter` and `NurbsCurve<3>::extended_by_length`,
+with a typed `Continuation` (tangent, mirrored, polynomial), `Reach` (absolute, relative to the
+arc length) and `ExtendError`.
+
+- Tangent (`NL_G1`): a straight piece along the end leg, degree-raised, the joint knot of
+  multiplicity `p`, the new end point's weight its neighbour's, as the pin.
+- Mirrored (`NL_G2`): the end piece reflected in the plane at the end point normal to the end
+  leg and run back, its knots mirrored about the end; the pin's two-step limits (`0.9313` of
+  the length, `0.9213` of the domain), depth limits (50, 10), knot snapping (`1e-6` of the
+  domain) and the 5% step search with four secant steps, at most 100000 steps.
+- Polynomial (`NL_CMAX`): the existing `NurbsCurve::extended` continuation, then the joint knot
+  removed up to `p` times within `1e-7` (certified removal), weights outside `[1e-3, 100]`
+  refused; by a length, up to five secant steps to 3%, a bad weight halving the step.
+- The start is extended as the end of the reversed curve (exact) where the pin has mirrored code
+  for each end. Arc lengths are middles of certified brackets as wide as the pin's relative
+  tolerances (`0.01` whole, `0.005` pieces) where the pin estimates them.
+- Goldens: the 90 `nlib.crv_adv_p2` extend cases (45 by parameter, 45 by a fifth of the length)
+  are inline in `crates/scx-nurbs/tests/data/crv_extend.txt` and all match: the parameter cases
+  knot for knot, the length cases within `2e-3` of the domain (13 differ, by at most `9.6e-4` of
+  it, on rational and multi-span curves, from the length estimate) and add the reach within 5%.
+  Their control points are block sums in the expected file and are not compared.
+- The pin's `extensions_keep_the_original_curve` is ported (its depth-51 call has no public
+  entry: the depth is private). Of `extensions_reject_huge_degree_and_vanishing_g2_distance`, a
+  huge degree has no knot vector in scx; the vanishing mirrored length still refuses at the end
+  (the step stalls at parameter 1), while at the start the reversed curve's end parameter is 0,
+  the step moves it and the extension is the pin's smallest step (a millionth of the domain),
+  the old curve kept. Truth over the pin; the test records both.
+- Ledger: 21 keys (the two extensions ported, `p2::extend_by_dist` and the 18 helpers and flags
+  retargeted to `scx_nurbs::extend_by`). `b_spline_curve_n_lib` callers are area curve.
+- Sampled: none. Solidcore bugs: none.
 
 ## PF1059 as built (12-05): a horn's cusp drafted outward (record-small slice 13)
 
