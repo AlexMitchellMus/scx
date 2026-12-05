@@ -7,6 +7,7 @@ mod ball_wider;
 mod bands_cross;
 mod basin_walls;
 mod bend_ends;
+mod boss_seam;
 mod cap_at_cliff;
 mod cap_on_end_face;
 mod carried;
