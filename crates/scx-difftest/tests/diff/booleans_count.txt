@@ -9,7 +9,7 @@ booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16 built sampled owed=
 booleans/1355-concentric-hole-through-drilled-recess#6 built truth+pin pin=built
 booleans/1647-box-cylinder-general-intersect#6 built truth+pin pin=built
 booleans/1649-crossing-cylinders-union-far-from-origin#6 built truth+pin pin=built
-booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 built sampled owed=RunAlongSampled pin=built
+booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 built truth+pin pin=built
 booleans/17167-cylinder-touching-a-spheres-seam#8 built truth+pin pin=built
 booleans/17167-cylinder-touching-a-torus-seam-r10#8 built truth+pin pin=built
 booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built truth+pin pin=built
@@ -59,7 +59,7 @@ booleans/2904-countersunk-hole-with-distant-body#7 built pin pin=built
 booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 built truth+pin pin=built
 booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 built truth+pin pin=built
 booleans/3012-filleted-boxes-1e-4-apart-cut-reversed#12 built truth+pin pin=built
-booleans/3012-filleted-boxes-1e-4-apart-cut#12 built sampled owed=RunAlongSampled pin=built
+booleans/3012-filleted-boxes-1e-4-apart-cut#12 built truth+pin pin=built
 booleans/3027-pin-seated-line-to-line-in-bore#6 built truth+pin pin=built
 booleans/307-tangent-hole-contacts-ring-against-grid#6 built truth+pin pin=built
 booleans/308-blind-cut-ending-inside-a-cylinder#6 built truth+pin pin=built
@@ -203,7 +203,7 @@ ladder/02-booleans/019-notch-flush-with-end-face#6 built truth+pin pin=built
 ladder/02-booleans/020-part-back-wall#6 built truth+pin pin=built
 ladder/02-booleans/021-holes-touching-at-a-point#6 built truth+pin pin=built
 ladder/02-booleans/022-cylinder-grazing-a-hole-edge#6 built truth+pin pin=built
-ladder/02-booleans/023-lips-1e-4-off-the-walls-joined#6 built sampled owed=RunAlongSampled pin=built
+ladder/02-booleans/023-lips-1e-4-off-the-walls-joined#6 built truth+pin pin=built
 ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=built
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built

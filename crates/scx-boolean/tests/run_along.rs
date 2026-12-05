@@ -30,10 +30,11 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     Frame::new(
@@ -148,4 +149,186 @@ fn a_cylinder_sunk_the_coincidence_into_a_block_owes_its_run_along() {
     let v = volume(&u);
     assert!((v - want).abs() <= 1e-9 * want, "volume {v}, want {want}");
     assert!(owes_run_along(&u), "{:?}", sampled_warnings(&u));
+}
+
+/// One tube of WR-580: radius 16, `length` along its axis from `base`, the axis Z turned
+/// `y_deg` about Y, the seam at X turned `z_deg` about Z and then `y_deg` about Y.
+struct Tube {
+    base: [f64; 3],
+    length: f64,
+    z_deg: f64,
+    y_deg: f64,
+}
+
+impl Tube {
+    fn axis(&self) -> [f64; 3] {
+        let y = self.y_deg.to_radians();
+        [fmath::sin(y), 0.0, fmath::cos(y)]
+    }
+
+    fn build(&self, doc: Document) -> Brep {
+        let (y, z) = (self.y_deg.to_radians(), self.z_deg.to_radians());
+        let x = [
+            fmath::cos(z) * fmath::cos(y),
+            fmath::sin(z),
+            -fmath::cos(z) * fmath::sin(y),
+        ];
+        cylinder(
+            &frame(self.base, self.axis(), x),
+            Length::from_mm(TUBE_R),
+            Length::from_mm(self.length),
+            &doc,
+        )
+        .unwrap()
+        .body
+    }
+
+    /// The `rho` interval in `[0, R]` over which `p + rho u` is inside this tube.
+    fn ray_inside(&self, p: Vec3, u: Vec3) -> Option<(f64, f64)> {
+        let [ax, ay, az] = self.axis();
+        let a = Vec3::new(ax, ay, az);
+        let d = p - Vec3::new(self.base[0], self.base[1], self.base[2]);
+        let (h0, h1) = (d.dot(a), u.dot(a));
+        let (mut lo, mut hi) = (0.0_f64, TUBE_R);
+        let (t0, t1) = (-h0 / h1, (self.length - h0) / h1);
+        lo = lo.max(t0.min(t1));
+        hi = hi.min(t0.max(t1));
+        let (w0, w1) = (d - a * h0, u - a * h1);
+        let (qa, qb, qc) = (w1.dot(w1), 2.0 * w0.dot(w1), w0.dot(w0) - TUBE_R * TUBE_R);
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc < 0.0 {
+            return None;
+        }
+        let s = disc.sqrt();
+        lo = lo.max((-qb - s) / (2.0 * qa));
+        hi = hi.min((-qb + s) / (2.0 * qa));
+        (hi > lo).then_some((lo, hi))
+    }
+}
+
+const TUBE_R: f64 = 16.0;
+
+/// The top tube, from (-150, 0, 820) towards (600, 0, 860).
+const TOP: Tube = Tube {
+    base: [-150.0, 0.0, 820.0],
+    length: 751.066,
+    z_deg: 125.128_042_419_470_79,
+    y_deg: 86.947_097_650_863_74,
+};
+
+/// The seat tube, from (0, 0, 300) towards (-150, 0, 820).
+const SEAT: Tube = Tube {
+    base: [0.0, 0.0, 300.0],
+    length: 541.202,
+    z_deg: 35.128_042_419_470_77,
+    y_deg: -16.090_829_052_954_405,
+};
+
+/// The volume the tubes share, by the midpoint rule over stations along the top tube's
+/// axis (to 140, past every seat point) and angles about it; each ray from the axis meets
+/// the seat in one interval, whose integral of `rho` is exact.
+fn tube_overlap(n: u32) -> f64 {
+    let [ax, ay, az] = TOP.axis();
+    let a = Vec3::new(ax, ay, az);
+    let e1 = a.cross(Vec3::new(0.0, 1.0, 0.0));
+    let e1 = e1 * (1.0 / e1.dot(e1).sqrt());
+    let e2 = a.cross(e1);
+    let base = Vec3::new(TOP.base[0], TOP.base[1], TOP.base[2]);
+    let (dt, dphi) = (140.0 / f64::from(n), core::f64::consts::TAU / f64::from(n));
+    let mut sum = 0.0;
+    for i in 0..n {
+        let p = base + a * ((f64::from(i) + 0.5) * dt);
+        for j in 0..n {
+            let phi = (f64::from(j) + 0.5) * dphi;
+            let u = e1 * fmath::cos(phi) + e2 * fmath::sin(phi);
+            if let Some((lo, hi)) = SEAT.ray_inside(p, u) {
+                sum += 0.5 * (hi * hi - lo * lo);
+            }
+        }
+    }
+    sum * dt * dphi
+}
+
+/// WR-580 (tangency-labs/solidcore#1519; the pin's `wr580_tube_joint_no_coincident_edges`):
+/// a bicycle frame's seat and top tubes joined. The top tube's wall, cut by the seat's end
+/// plane, runs within the tolerance of the seat's end circle between two of the joint's
+/// vertices; that run is the circle's edge, not a second edge beside it. The union is one
+/// solid of the two tubes less their overlap, one face per bounding surface.
+#[test]
+#[ignore = "WR-580: the union is refused LooseSection (a section along the seat's end circle)"]
+fn a_tube_wall_cut_beside_the_other_tubes_end_circle_joins_without_a_second_edge() {
+    let doc = Document::default();
+    let u = run(&TOP.build(doc), &SEAT.build(doc), BooleanOp::Union);
+    let overlap = tube_overlap(2000);
+    assert!((overlap - tube_overlap(1000)).abs() < 0.01);
+    let tube = |t: &Tube| core::f64::consts::PI * TUBE_R * TUBE_R * t.length;
+    let want = tube(&TOP) + tube(&SEAT) - overlap;
+    let v = volume(&u);
+    let counts = [u.faces().len(), u.edges().len(), u.vertices().count()];
+    assert_eq!(solids(&u), 1);
+    assert!((v - want).abs() < 0.1, "volume {v}, want {want}");
+    assert_eq!(u.faces().len(), 6, "faces, edges, vertices {counts:?}");
+}
+
+/// The pin's closed-form volume of the cut tube (#24933).
+const CUT_TUBE: f64 = 2_932.707_732_997;
+
+/// The tube r 6 to 12 about the x axis from x = -4 to 5, its seam on +y.
+fn seam_tube(doc: Document) -> Brep {
+    let o = Point2::new(0.0, 0.0);
+    let region = Region::new(
+        vec![Segment::circle(o, 12.0, Sense::Forward)],
+        vec![vec![Segment::circle(o, 6.0, Sense::Reversed)]],
+        doc.resolution(),
+    )
+    .unwrap();
+    extrude(
+        &region,
+        &frame([-4.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        Span::new(Length::from_mm(0.0), Length::from_mm(9.0)),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// The tilted r 2.5 cutter, 8 long, `offset` along z.
+fn seam_cutter(offset: f64, doc: Document) -> Brep {
+    let length = (0.984_808_f64 * 0.984_808 + 0.173_648_f64 * 0.173_648).sqrt();
+    let (s, c) = (0.173_648 / length, 0.984_808 / length);
+    let centre = [0.910_402 - 1.939_873 * c, 5.163_145 + 1.939_873 * s, offset];
+    cylinder(
+        &frame(centre, [s, c, 0.0], [c, -s, 0.0]),
+        Length::from_mm(2.5),
+        Length::from_mm(8.0),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// #24933 (the pin's `a_tilted_extrusion_cuts_the_tube_just_off_its_seam`; area classify's
+/// case, `PF1109`): a tube less a tilted cut ending beside the tube's inner seam. At an offset
+/// of exactly the coincidence, a piece of the inner wall 1e-5 long from the cut's seam to a
+/// point past the coincidence of the tube's seam edge does not run along that edge, though
+/// its first end is on the cut's seam: one solid of the pin's closed-form volume throughout.
+#[test]
+fn a_tilted_cut_ending_the_coincidence_off_a_tubes_seam_gives_the_closed_form_solid() {
+    let mut failures = Vec::new();
+    for offset in [0.0, 5e-6, 10e-6, -10e-6, 12e-6, 20e-6] {
+        let doc = Document::default();
+        let cut = run(
+            &seam_tube(doc),
+            &seam_cutter(offset, doc),
+            BooleanOp::Subtract,
+        );
+        let v = volume(&cut);
+        if solids(&cut) != 1 || (v - CUT_TUBE).abs() > 1e-6 {
+            failures.push(format!(
+                "offset {offset}: {} solids, volume {v}",
+                solids(&cut)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
