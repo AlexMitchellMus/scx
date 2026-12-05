@@ -626,7 +626,7 @@ impl Size {
             }
             Self::ChordWidth(w) => {
                 // feet `w` apart at equal setbacks: `w = 2 d sin(a/2)`, `r = d tan(a/2)`
-                let d = positive(w)? / (2.0 * fmath::sin(0.5 * wedge));
+                let d = chord_setback(w, wedge)?;
                 return Ok(ball(d * half_tan, DefSize::ChordWidth(w)));
             }
             Self::Chamfer(chamfer) => chamfer,
@@ -635,11 +635,69 @@ impl Size {
         if section != Section::Chord {
             return Err(SizeError::ChamferNeedsChord { section });
         }
+        if let Chamfer::Equal(d) = chamfer {
+            let r = positive(d)? * half_tan;
+            return Ok(ball(r, DefSize::Constant(Length::from_mm(r))));
+        }
+        let [d1, d2] = Self::chamfer_setbacks(chamfer, edge, faces, wedge)?;
+        let offsets = [(d2 - d1 * c) / s, (d1 - d2 * c) / s];
+        if !offsets.iter().all(|r| r.is_finite() && *r > 0.0) {
+            return Err(SizeError::Folds { edge, offsets });
+        }
+        let [r1, r2] = offsets;
+        Ok(AtWedge {
+            size: DefSize::Offsets([Length::from_mm(r1), Length::from_mm(r2)]),
+            offsets,
+            setbacks: [d1, d2],
+        })
+    }
+
+    /// A chamfer's or a chord width's setbacks at `edge`, whose faces are `faces` in the
+    /// trace's support order, across a wedge of angle `wedge` (radians): the distances given,
+    /// an angle's second setback by the law of sines, a chord's `w / (2 sin(a/2))` (module
+    /// docs); `None` for a radius or a law. Read before the offsets, which may fold (the pin's
+    /// `ChamferDefinition::setbacks`).
+    ///
+    /// # Errors
+    ///
+    /// [`SizeError::NotPositive`], [`SizeError::AngleOutOfRange`], [`SizeError::AngleTooLarge`]
+    /// and [`SizeError::NotAlong`], as [`Size::at_wedge`].
+    pub fn setbacks(
+        &self,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        wedge: f64,
+    ) -> Result<Option<[f64; 2]>, SizeError> {
+        match *self {
+            Self::Radius(_) | Self::Law(_) => Ok(None),
+            Self::ChordWidth(w) => {
+                let d = chord_setback(w, wedge)?;
+                Ok(Some([d, d]))
+            }
+            Self::Chamfer(chamfer) => Self::chamfer_setbacks(chamfer, edge, faces, wedge).map(Some),
+        }
+    }
+
+    /// [`Size::setbacks`] of a chamfer.
+    fn chamfer_setbacks(
+        chamfer: Chamfer,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        wedge: f64,
+    ) -> Result<[f64; 2], SizeError> {
+        let positive = |l: Length| -> Result<f64, SizeError> {
+            let x = l.mm();
+            if x.is_finite() && x > 0.0 {
+                Ok(x)
+            } else {
+                Err(SizeError::NotPositive { size: l })
+            }
+        };
         // the setbacks along the asked face and the other, then in the support order
         let (d, along) = match chamfer {
             Chamfer::Equal(d) => {
-                let r = positive(d)? * half_tan;
-                return Ok(ball(r, DefSize::Constant(Length::from_mm(r))));
+                let d = positive(d)?;
+                return Ok([d, d]);
             }
             Chamfer::Distances {
                 first,
@@ -668,22 +726,25 @@ impl Size {
                 )
             }
         };
-        let [d1, d2] = match faces {
-            [f, _] if f == along => d,
-            [_, f] if f == along => [d[1], d[0]],
-            _ => return Err(SizeError::NotAlong { edge, face: along }),
-        };
-        let offsets = [(d2 - d1 * c) / s, (d1 - d2 * c) / s];
-        if !offsets.iter().all(|r| r.is_finite() && *r > 0.0) {
-            return Err(SizeError::Folds { edge, offsets });
+        match faces {
+            [f, _] if f == along => Ok(d),
+            [_, f] if f == along => Ok([d[1], d[0]]),
+            _ => Err(SizeError::NotAlong { edge, face: along }),
         }
-        let [r1, r2] = offsets;
-        Ok(AtWedge {
-            size: DefSize::Offsets([Length::from_mm(r1), Length::from_mm(r2)]),
-            offsets,
-            setbacks: [d1, d2],
-        })
     }
+}
+
+/// The equal setbacks of feet `w` apart across a wedge of angle `wedge`: `w = 2 d sin(a/2)`.
+///
+/// # Errors
+///
+/// [`SizeError::NotPositive`] for a width not finite and above zero.
+fn chord_setback(w: Length, wedge: f64) -> Result<f64, SizeError> {
+    let x = w.mm();
+    if !(x.is_finite() && x > 0.0) {
+        return Err(SizeError::NotPositive { size: w });
+    }
+    Ok(x / (2.0 * fmath::sin(0.5 * wedge)))
 }
 
 /// A law's size at spine parameter `t` across a wedge of angle `wedge` (radians): the
@@ -735,6 +796,15 @@ pub enum SizeError {
     NotPositive {
         /// The length.
         size: Length,
+    },
+    /// A chamfer's setback, given or computed from its angle or chord at the wedge, is
+    /// below the smallest size a round builds, eight of the body's zones: its rail lies on
+    /// the edge within the zone, a sliver (the pin's `SizeBelowResolution`, #21004).
+    BelowResolution {
+        /// The setback.
+        size: Length,
+        /// The body's zone.
+        zone: Length,
     },
     /// A chamfer's angle is not finite and above zero.
     AngleOutOfRange {
@@ -876,6 +946,7 @@ impl SizeError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NotPositive { .. } => "size_not_positive",
+            Self::BelowResolution { .. } => "size_below_resolution",
             Self::AngleOutOfRange { .. } => "size_angle_out_of_range",
             Self::NoWedge { .. } => "size_no_wedge",
             Self::AngleTooLarge { .. } => "size_angle_too_large",
@@ -904,6 +975,12 @@ impl fmt::Display for SizeError {
             Self::NotPositive { size } => {
                 write!(f, "the size {} mm is not finite and above zero", size.mm())
             }
+            Self::BelowResolution { size, zone } => write!(
+                f,
+                "the chamfer's setback {} mm is below eight of the body's zones of {} mm",
+                size.mm(),
+                zone.mm()
+            ),
             Self::AngleOutOfRange { angle } => {
                 write!(
                     f,

@@ -332,6 +332,27 @@ fn a_chord_width_sets_equal_setbacks() {
     }
 }
 
+/// The unit block with its corner at `(1, 1)` cut off from `(1, 0.5)` to `(0.5, 1)`, from
+/// `z = 0` to 1, and its upright edge that is either the block's square edge on `x = 1, y = 0`
+/// (a wedge of 90 degrees) or the cut's obtuse edge on `x = 1, y = 0.5` (135 degrees): the
+/// pin's `cut_box` (`two_offsets.rs`).
+fn cut_block(obtuse: bool) -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let pts = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 1.0]];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(1.0)), &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, p(1.0, if obtuse { 0.5 } else { 0.0 }, 0.5));
+    (body, e)
+}
+
 /// The trace's refusal of ask 0, by its size cause.
 fn size_cause(err: InsertError) -> SizeError {
     match err {
@@ -396,6 +417,83 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
     let zero = Size::Chamfer(Chamfer::Equal(mm(0.0)));
     let cause = size_cause(run(&body, &[chamfer(vec![e], &zero)]).unwrap_err());
     assert!(matches!(cause, SizeError::NotPositive { .. }), "{cause:?}");
+}
+
+/// The pin's `a_setback_an_angle_gives_below_resolution_is_refused_alike_along_either_face`
+/// (#21004): a distance and an angle so small that the second setback, `d sin θ / sin(a +
+/// θ)`, is far below the zone (0.001 and 1e-300: about 1.4e-303 on the obtuse 135-degree edge,
+/// 1e-303 on the square one) is refused as a distance that small is, naming the edge and the
+/// computed setback, alike along either face; the same distance at 22.5 degrees (setbacks
+/// 0.001 and 0.0004 on the square edge) is not.
+#[test]
+fn a_setback_an_angle_gives_below_resolution_is_refused_alike_along_either_face() {
+    for obtuse in [true, false] {
+        let (body, e) = cut_block(obtuse);
+        let faces: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+        assert_eq!(faces.len(), 2);
+        for along in faces {
+            let sliver = Size::Chamfer(Chamfer::DistanceAngle {
+                distance: mm(0.001),
+                angle: 1e-300,
+                along,
+            });
+            let err = run(&body, &[chamfer(vec![e], &sliver)]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Refused);
+            let InsertError::Plan(PlanError::Trace {
+                cause: TraceError::Size { edge, cause },
+                ..
+            }) = err
+            else {
+                panic!("obtuse {obtuse}, along {along:?}: {err:?}");
+            };
+            assert_eq!(edge, e);
+            let SizeError::BelowResolution { size, zone } = cause else {
+                panic!("obtuse {obtuse}, along {along:?}: {cause:?}");
+            };
+            // the second setback, not the distance asked: positive, finite, a sliver
+            assert!(size.mm() > 0.0 && size.mm() < 1e-302, "{size:?}");
+            assert_eq!(zone, Document::default().resolution().zone());
+            assert_eq!(cause.name(), "size_below_resolution");
+            let good = Size::Chamfer(Chamfer::DistanceAngle {
+                distance: mm(0.001),
+                angle: PI / 8.0,
+                along,
+            });
+            match run(&body, &[chamfer(vec![e], &good)]) {
+                Ok(done) => sound(&done.done.body),
+                Err(err) => panic!("obtuse {obtuse}, along {along:?}: {err:?}"),
+            }
+        }
+    }
+}
+
+/// Distances, an equal chamfer and a chord width at the zone, all below eight zones, are
+/// refused naming the edge and the setback, the given distance as it is (#21004).
+#[test]
+fn a_setback_at_the_zone_is_refused_below_resolution() {
+    let body = block();
+    let (e, top, _) = top_front(&body);
+    let zone = Document::default().resolution().zone();
+    for (size, setback) in [
+        (Size::Chamfer(Chamfer::Equal(zone)), zone.mm()),
+        (
+            Size::Chamfer(Chamfer::Distances {
+                first: mm(1.0),
+                second: zone,
+                along: top,
+            }),
+            zone.mm(),
+        ),
+        // equal setbacks `w / (2 sin 45°)` at the right-angled edge
+        (Size::ChordWidth(zone), zone.mm() / 2.0_f64.sqrt()),
+    ] {
+        let cause = size_cause(run(&body, &[chamfer(vec![e], &size)]).unwrap_err());
+        let SizeError::BelowResolution { size: got, zone: z } = cause else {
+            panic!("{size:?}: {cause:?}");
+        };
+        assert!((got.mm() - setback).abs() <= 1e-15, "{size:?}: {got:?}");
+        assert_eq!(z, zone);
+    }
 }
 
 #[test]

@@ -471,12 +471,14 @@ fn rounds_mitre_at_near_straight_turns_on_drafted_walls() {
 /// over-side bound, and calls the corner of rounds by a cubic law whose control radii are all
 /// 1 the Turn (its bound takes no varying offset). scx reads no gap bound: each top edge
 /// rounded by that law (a cross-section law of four values 1 from the edge's start) is the
-/// Turn too, the mitre, which scx takes through the setback route and refuses by name there,
-/// a round's size not one radius. The pin's own build of that Turn fails as well (its
+/// Turn too, the mitre of two law rounds (row `PF712`: two nets whose side rails leave at one
+/// point), which refuses by name: the rounds' crossing is not resolved where the side rails
+/// run near straight. The pin's own build of that Turn fails as well (its
 /// `find_fillet_brep_edge`, probed on the pin 12-05), so neither builds it.
 #[test]
 fn a_constant_law_round_at_a_near_straight_corner_is_refused_like_the_pin() {
-    use scx_blend::{CornerEvent, EdgeLaw, SetbackWhy, TurnKind};
+    use scx_blend::EdgeLaw;
+    use scx_ssi::SsiError;
     use scx_surface::blend::{LawRound, Measure};
     let p = plate(0.35, true, 0.0);
     let asks: Vec<BlendAsk> = p
@@ -500,9 +502,8 @@ fn a_constant_law_round_at_a_near_straight_corner_is_refused_like_the_pin() {
     assert!(
         matches!(
             e,
-            InsertError::ViaSetback {
-                event: CornerEvent::Turn(TurnKind::Mitre),
-                why: SetbackWhy::SizeNotRadius,
+            InsertError::Mitre {
+                cause: SsiError::Unresolved { .. },
                 ..
             }
         ),

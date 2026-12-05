@@ -266,7 +266,7 @@ fn read_spans(c: &Curve, over: Extent1d) -> Option<Vec<Segment>> {
         let q = c.point(t);
         p(q.x, q.y)
     };
-    edge_segments(c, over, &xy(3.0), [at(over.min()), at(over.max())], ZONE)
+    edge_segments(c, over, &xy(3.0), [at(over.min()), at(over.max())], ZONE).map(|r| r.segments)
 }
 
 /// The Bezier `[a, b, c, d]` at `t`.
@@ -322,6 +322,11 @@ fn two_polynomial_spans_read_as_two_cubics() {
     let two = read_spans(&c, whole(&c)).unwrap();
     assert_eq!(two.len(), 2, "{two:?}");
     assert!(two.iter().all(|s| matches!(s, Segment::Cubic { .. })));
+    // the read span by span is the pin's retry after the whole read refused (RD3)
+    let at = |t: f64| p(c.point(t).x, c.point(t).y);
+    let over = whole(&c);
+    let read = edge_segments(&c, over, &xy(3.0), [at(over.min()), at(over.max())], ZONE);
+    assert_eq!(read.unwrap().retried, Some(scx_num::cert::Owed::PinRetry));
     assert_eq!(two[0].end(), p(0.0, 720.0));
     assert_eq!(two[1].start(), p(0.0, 720.0));
     for (k, s) in two.iter().enumerate() {

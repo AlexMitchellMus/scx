@@ -34,13 +34,14 @@
 
 use scx_bodyq::{PointClass, classify_point, face_contains, face_straying, tight_box};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins, RegionId, VertexId,
 };
 use scx_curve::{Curve, Line, Meeting};
 use scx_make::Span;
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -53,7 +54,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::insert::{Blended, InsertError, MadeFace, reported};
+use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
 use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size, trace};
 
@@ -707,7 +708,11 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
             Ok(Some(x)) if x <= approx => continue,
             Ok(_) => {}
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(false),
+            Err(_) => {
+                // not proved a prism: the pin's next slab (RD5, PF1205)
+                cx.scratch.owe(Owed::PinRetry, None);
+                return Ok(false);
+            }
         }
         // a cap: a plane square to the normal over its size, every vertex at one level
         let Some(face) = b.face(f) else {
@@ -720,7 +725,11 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
         let bounds = match tight_box(b, Entity::Face(f), cx) {
             Ok(x) => x,
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(false),
+            Err(_) => {
+                // no box: not a prism, the pin's next slab (RD5, PF1205)
+                cx.scratch.owe(Owed::PinRetry, None);
+                return Ok(false);
+            }
         };
         let tilt = n.cross(normal).length() * bounds.size().length();
         if tilt.is_nan() || tilt > zone {
@@ -756,7 +765,11 @@ fn op(
     match boolean(a, b, how, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(None),
+        Err(_) => {
+            // the pin's next slab, or the moved faces' fill (RD6, PF1205)
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
 
@@ -780,7 +793,11 @@ fn prism(
     match scx_make::extrude(&region, &frame, span, cx) {
         Ok(made) => Ok(Some(made.body)),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(None),
+        Err(_) => {
+            // the pin's next slab, or the moved faces' fill (RD7, PF1205)
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
 
@@ -1024,7 +1041,11 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
         ) {
             Ok(done) => done.body,
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => continue,
+            Err(_) => {
+                // the pin's next face (RD8, PF1205)
+                cx.scratch.owe(Owed::PinRetry, None);
+                continue;
+            }
         };
         let Some(prism) = p.prism(cx)? else {
             return Ok(None);
@@ -1046,6 +1067,11 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
 /// gives nothing. The changes are the Booleans' composed, the faces the blends made (those
 /// holding the middle of a blend's face at its edge's middle) made from their edges.
 ///
+/// It runs only as the pin's own retry: the blend refused, its blend is tried again as a
+/// run-out (insert's `blend`, as the pin's ops `blend` calls `blend_running_out` on the
+/// kernel's refusal). Each face it makes is therefore recorded owing [`Owed::PinRetry`] (RD47, PF1234),
+/// on one of its edges that owes nothing else ([`settle`]).
+///
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`] only.
@@ -1055,6 +1081,7 @@ pub(crate) fn carry_on(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
     let Some((kind, each)) = asked(asks, opts) else {
         return Ok(None);
     };
@@ -1136,7 +1163,12 @@ pub(crate) fn carry_on(
         return Ok(None);
     }
     let changes = own(changes, &made);
-    let report = reported(&out, budget.used());
+    // the pin's run-out, tried after the blend's refusal (RD47, PF1234)
+    for m in &made {
+        cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+    }
+    let warnings = settle(&mut out, cx.scratch, mark);
+    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
     Ok(Some(Blended {
         done: Done::new(out, changes, report),
         made,

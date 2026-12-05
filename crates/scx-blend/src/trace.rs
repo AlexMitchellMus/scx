@@ -1776,6 +1776,37 @@ fn run<R: Reach>(
         }
         _ => None,
     };
+    // a chamfer's setback below the smallest size a round builds puts its rail on the edge
+    // within the zone: refused naming it, before its offsets are read (which may fold), the
+    // given distances as they are (a knife edge's too) and an angle's or a chord's at the
+    // chain's wedge (the pin's `setback_below_resolution` in `prepare_chamfers_along`,
+    // #21004). Not a retry or a swallowed refusal: a size whose setbacks are not read here
+    // (a cause from `held` or `setbacks`) is refused by the reading just below
+    // (`at_wedge`), which reads the same setbacks first and returns that cause; a cusp's
+    // non-equal sizes are refused by `in_cusp` above
+    if section == Section::Chord {
+        let setbacks = match asked.held(e, reading.faces) {
+            Ok(Some(held)) => Some(held.map(Length::mm)),
+            // a distance and angle beside a curved face: its true feet's setbacks
+            Ok(None) if cusp.is_none() && true_feet.is_some() => {
+                true_feet.as_ref().map(|t| t.at.setbacks)
+            }
+            Ok(None) if cusp.is_none() => asked
+                .setbacks(e, reading.faces, m.wedge.unwrap_or(theta))
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let zone = body.resolution().zone();
+        if let Some(s) =
+            setbacks.and_then(|s| crate::too_small::setback_below_resolution(s, zone.mm()))
+        {
+            return Err(size_err(SizeError::BelowResolution {
+                size: Length::from_mm(s),
+                zone,
+            }));
+        }
+    }
     let at = match (cusp, law, true_feet) {
         (Some(at), _, _) => at,
         (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
