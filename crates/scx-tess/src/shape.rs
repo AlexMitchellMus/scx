@@ -25,6 +25,10 @@
 //! toward the face from which it is seen at half a turn less twice the angle, so the triangle on
 //! it keeps the angle at both ends.
 //!
+//! **Creases.** A side of a crease line laid in the face ([`crate::grid`]) is no edge's either:
+//! a point that would cut one has it halved in the face, on the crease, by the same
+//! [`SHORTEST`] rule as an edge's segment, never asked of the edges.
+//!
 //! **Ending.** At most [`ROUNDS`] rounds a face and [`crate::face::CUT_ROUNDS`] rounds of
 //! cuts a body; a segment no longer than [`SHORTEST`] zones in space is not cut. What is
 //! left sharper is named, never hidden ([`crate::PlanStats::unshaped`]). The chord bound is
@@ -86,7 +90,7 @@ fn scans(n: usize) -> u64 {
 
 /// Adds to `added` (in `uv`) the circumcentres a round takes for the triangles `tris` of `s`
 /// sharper than `min`, to `s.splits` the boundary segments it would cut, and to `halve` the pole
-/// caps' ring sides it halves in the face. `budget` is charged
+/// caps' ring sides and the creases' sides it halves in the face. `budget` is charged
 /// for every segment and every point taken that a circumcentre is held against ([`scans`]).
 ///
 /// # Errors
@@ -162,7 +166,14 @@ pub(crate) fn points(
             } else {
                 let mid = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
                 let near = dist2(cc, mid) < 0.25 * dist2(*p, *q) || crosses(g, cc, *p, *q);
-                if near && let Some(ends) = cuttable(s, i, j, zone) {
+                if near && s.creases.iter().any(|c| *c == [i, j] || *c == [j, i]) {
+                    // A crease's side is no edge's: halved in the face.
+                    if long_enough(s, i, j, zone)?
+                        && !halve.iter().any(|h| *h == [i, j] || *h == [j, i])
+                    {
+                        halve.push([i, j]);
+                    }
+                } else if near && let Some(ends) = cuttable(s, i, j, zone) {
                     s.splits.push(Split { ends, at: 0.5 });
                 }
                 near
@@ -568,15 +579,21 @@ fn sorted_segments(s: &Points) -> Vec<(u32, u32)> {
     segs
 }
 
+/// Whether the side `[i, j]` of `s` is longer than [`SHORTEST`] zones in space, so a point may
+/// cut it.
+fn long_enough(s: &Points, i: u32, j: u32, zone: f64) -> Result<bool, CdtError> {
+    let at = |k: u32| s.at.get(k as usize).copied().ok_or(CdtError::Lost);
+    Ok((at(j)? - at(i)?).length() > SHORTEST * zone)
+}
+
 /// The segment `[i, j]` of `s` as the mesh index pair of its edge's points, where it may be
 /// cut: both ends on an edge, off a pole, and longer than [`SHORTEST`] zones in space.
 fn cuttable(s: &Points, i: u32, j: u32, zone: f64) -> Option<[u32; 2]> {
-    let (i, j) = (i as usize, j as usize);
-    if *s.pole.get(i)? || *s.pole.get(j)? {
+    if !long_enough(s, i, j, zone).ok()? {
         return None;
     }
-    let (p, q) = (*s.at.get(i)?, *s.at.get(j)?);
-    if (q - p).length() <= SHORTEST * zone {
+    let (i, j) = (i as usize, j as usize);
+    if *s.pole.get(i)? || *s.pole.get(j)? {
         return None;
     }
     let (a, b) = ((*s.mesh.get(i)?)?, (*s.mesh.get(j)?)?);
@@ -753,6 +770,44 @@ mod tests {
                     add,
                     "{corner} {away}"
                 );
+            }
+        }
+    }
+
+    /// A sharp triangle's circumcentre in the diametral circle of its side `0 1`: as a crease's
+    /// side that side is halved in the face, as an edge's segment it is asked of the edges, and
+    /// no point is placed either way.
+    #[test]
+    fn a_crease_side_a_point_would_cut_is_halved_in_the_face() {
+        for crease in [true, false] {
+            let (mut s, on) = flat(&SHARP);
+            s.segments.push([0, 1]);
+            if crease {
+                s.creases.push([1, 0]);
+            } else {
+                s.mesh[0] = Some(7);
+                s.mesh[1] = Some(3);
+            }
+            let (mut added, mut halve) = (Vec::new(), Vec::new());
+            let budget = &mut Budget::unlimited();
+            let done = points(
+                &mut s,
+                &TRIS,
+                0.15,
+                (1.0, 1.0),
+                1e-6,
+                &on,
+                &mut added,
+                &mut halve,
+                budget,
+            );
+            assert_eq!(done, Ok(()));
+            assert!(added.is_empty(), "{crease}");
+            let asked: Vec<_> = s.splits.iter().map(|x| x.ends).collect();
+            if crease {
+                assert_eq!((halve, asked), (vec![[0, 1]], vec![]));
+            } else {
+                assert_eq!((halve, asked), (vec![], vec![[3, 7]]));
             }
         }
     }

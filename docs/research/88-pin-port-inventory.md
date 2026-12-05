@@ -30378,6 +30378,61 @@ PF1112 evidence: the only pin case that reaches the crossing join is #20656's be
 **Cost.** No new work: the face and point are values the fits already found. case-cost 4339bfdd to 00057ade (the same code as the tip): total 4652.6 to 4652.8 Ginstr (ratio 1.000), no case over the threshold.
 
 Sampled: none. Solidcore bugs: none.
+
+## offset-loops port slice 5 as built (2026-12-05): reach R1, certified shift
+
+Second slice of the reach plan (coord notes area-offset-loops-handoff), after the R1 scope ruling of 12-05 (option a).
+
+**Scope ruling.** scx's local reach (`scx_local::replace::reach`, `Work::local_reach`) runs only from `Work::widen`, and `widen` continues only a kept `Surface::Nurbs` face (crates/scx-local/src/replace.rs:1486): an analytic surface is cut unbounded and never continued. The kept face is therefore always the pin's `Exact::Net`, and the pin's arms for a kept plane or quadric have no case in scx. Those rows are not-needed with that evidence: `AlongLine::{new, centred, on_nappe}`, `along_line`, `quadric_gap`, `discriminant`, `roots`, `plan_of`, `planned`, `plane_quadric_piece`, `trace_quadric_piece`, `quadric_pair_piece`, `attained`, `plane_pair`, `parallel_quadrics`, `near_parallel_cones`, `line_distance`, `meeting_near`. What scx does reach is the new surface beside the kept face: its move (the shift, this slice) and its meeting with the kept net (the reach, R5 and R6's net pieces).
+
+**Built.** `scx_local::replace::reach::bound`:
+- `Class` is the pin's `Exact` for a new surface: a plane (its frame), or a cylinder, cone or sphere as `scx_ssi::general::axial::Axial` (`Implicit::of` + `axial`).
+- `edge_maximum` is the pin's `edge_interval_maximum` at `Slack::Tolerance`: the edge's parameters cut at its knots, every piece decided first, then the largest bound halved while it exceeds the largest middle value by more than the tolerance, under the pin's caps (40 halvings, 2^14 pieces). Points over a piece are `Vec3<Jet2>` from `Curve::enclose_derivs_over::<2>`.
+- `distance_piece`: a plane's signed height by its second-order form over the piece, with `plane_distance`'s rounding (`height_rounding`, the pin's); this replaces the pin's control-point hull (`edge_maximum`, `edge_pieces`, `euclidean`, `split_at`, `lerp`, `edge_nurbs`). The height is linear in the point, so a straight edge is bounded in one piece, as by the hull of its two control points. (A first try on the corners of the piece's point box was not: a slanted straight edge on its own plane in the fillets corpus hit the 2^14 piece cap at 1.1e-3; test `a_slanted_edge_on_its_plane_moves_nothing`.) A quadric's is the pin's `quadric_distance_piece`, padded by `Implicit::shift` (the frame's rounding) and the cone slope's one rounding (`tan` of the half angle).
+- **Differs from the pin, cheaper, same answer:** each quadric piece is enclosed by its second-order form about the middle (`g(tm) + g'(tm) dt + g''(xi) dt^2/2`), met with the mean-value form. On a round moved out by 2 (radius 3 to 5 over 6 radians), the mean-value form alone stops only at the 2^14 piece cap (16383 pieces) and still exceeds the tolerance; the second-order form settles within the tolerance in 1411 pieces (analytic circle) and 2634 (its NURBS form). The bound is certified either way.
+- `point_distance` (the pin's) bounds a new plane's or quadric's move at a vertex.
+
+`Work::local_reach` takes the certified shift for each edge and vertex beside a new plane, cylinder, cone or sphere, and reads it at the stations only for any other new surface. The meetings (the reach) are still read at stations.
+
+**EdgeBounds.** The pin memoises an edge's bound because it bounds each edge from both faces. In scx only the kept face beside an edge is widened and the replaced one never is, so each bound is asked once: `bound_inputs`, `exact_bits` and `EdgeBounds::clear` are not-needed (this replaces the approved per-op memo in `Work`, which would hold nothing a second ask reads).
+
+**Owed ReachSampled shrinks** to the reach (the meetings at edge stations and vertices) and the shift beside a new surface that is not a plane or axial quadric (a NURBS or torus new surface), plus `shortest_across`. The shift beside a new plane, cylinder, cone or sphere is certified.
+
+**Ledger.** Ported: `interval_maximum`, `edge_interval_maximum`, `spans`, the three `Bounded` order impls, `quadric_distance_piece`, `plane_distance`, `height_rounding`, `point_distance`, `exact_class`. Partial: `edge_interval_maximum_to` (`Slack::Attained` with R5). Replaced: `edge_maximum`, `edge_pieces`, `euclidean`, `split_at`, `lerp`, `edge_nurbs`, `point_and_tangent`, `Di::sqrt`, `Dv::{constant, of, add, sub, scale, cross}`. Not-needed: the 18 own-analytic rows above and the 3 EdgeBounds rows. Trace infrastructure (`plane_trace`, `section_trace`, `planes_line`, `line_of`) is left for R5, where `plane_net_piece` and `corner_with_net` call it.
+
+**Note on OL4.** `axial::{meet, Radical, quadric_pair}` were ported for the pin's own-quadric arms (`quadric_pair_piece`, the radical trace, `corner_with_cylinders`), which this ruling makes not-needed. Whether R6's quadric-and-net meetings use them is decided in R6.
+
+**Tests.** `scx-local` `replace::reach::bound::tests`, against closed forms: `a_plane_raised_over_a_line_is_as_far_as_it_rose`, `a_tilted_plane_is_farthest_at_the_lines_far_end`, `a_round_moved_out_is_as_far_as_its_radius_grew` (the pin's `a_round_moved_out_is_reached_on_its_cylinder` at the bound, analytic and NURBS edge), `a_sphere_is_farthest_from_a_lines_far_end`, `a_cones_distance_at_a_point_is_along_its_meridian`, `a_line_is_one_piece`, `a_slanted_edge_on_its_plane_moves_nothing`. The pin's driver tests (`a_round_moved_out_is_reached_on_its_cylinder`, `a_seamed_cylinder_moved_out_...`) build an analytic kept face, which scx does not widen: not portable as driver tests. Removed: none.
+
+**Cost.** `coord/case-cost.sh` main f8d3c9a76 against the branch (same code as the tip): 980 cases, net 4652.6 to 4652.5 Ginstr (1.000), none over the thresholds. In the fillets corpus the certified shift is asked 10 times, each a slanted degree-1 edge on a new plane, decided in one piece; the offset replay asks it nowhere.
+
+**Sampled.** No new site; `ReachSampled` narrows as above. **Solidcore bugs.** None.
+## tess port slice 5 as built (2026-12-05): a crease side halved in the face (PF1096)
+
+**Scope.** `1207-fillet-bar-top-edge-after-boss-arc-round#3` face f9 stayed under the asked angle 0.2 (0.1601 at chord 0.005, 0.0981 at 0.02) where the pin meets it. Traced: f9 is a sided face whose grid lays a crease slit straight between boundary points on two different edges. When a shaping point would cut that slit, `cuttable` saw two mesh ids and asked the edges to cut it; no wire has such a segment, so `face::halves` dropped the ask, and the face asked again every cut round up to `CUT_ROUNDS` and was left sharp. The pin has no such constraint in its shaping path.
+
+**Built.**
+- `curved::Points::creases`: the crease sides the grid lays (`grid`), renumbered by `drop` and carried to the halves by `split`.
+- `shape::points`: a crease side a point would cut goes to `halve` and is halved in the face at its `uv` middle, which is on the crease, by the same `SHORTEST` rule as an edge's segment (`long_enough`, now shared with `cuttable`). It is never asked of the edges.
+- Test: `a_crease_side_a_point_would_cut_is_halved_in_the_face` (a crease side goes to `halve`; the same side as an edge's segment is asked of the edges).
+
+**Result.** PF910's probe, main (9ed0b8b7) against this branch, at angle 0.2 on 3e7 units:
+
+| Body | Chord | Unshaped, main / now | Cut rounds, main / now | Units, main / now |
+|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.005 | f9 0.1601 / none | 17 (to the cap) / 7 | 105,129 / 40,736 |
+| same | 0.02 | f9 0.0981 / none (sharpest 0.2035) | 17 / 6 | 66,857 / 20,590 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.005 | f4 0.1850, f5 0.1282 / none | 17 / 10 | 494,220 / 347,806 |
+| same | 0.02 | f4 0.1560 / none | 17 / 10 | 206,094 / 141,044 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 0.005 | f9 0.0449 / none | | 61,438 / 77,267 |
+| same | 0.02 | f9 0.0516 / none | | 29,647 / 33,994 |
+| `cov-junction-tee-equal-round#3` | 0.005 | f5 0.1573 / none | 7 / 7 | 104,955 / 110,096 |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | 0.005 | f5 0.1888, f7 0.1088 / none | 5 / 5 | 163,267 / 177,841 |
+| same | 0.02 | none / none | 6 / 6 | 69,297 / 70,910 |
+
+Every other probe body and chord is the same to the triangle and unit. All 22 of PF910's face entries now meet 0.2 (21 before). No mesh in the probe is named unshaped any more.
+
+**PF1101 (not built).** A straight port of the pin's in-place `Mesh::insert` with local flips was tried and does not settle: on the sphere the cut-round asks go 440, 51, 116 … 1511 at round 16 (main: 4, 86, 1, 0). The points cascade at pairs of inner points that already sit close together near the pole cap's ring. Ruled 12-05: keep the re-CDT per round, parity first; PF1101 stays open with the data.
 ## blend-solver port slice 16 as built (2026-12-05): the #24995 chamfer along a notch through a rounded rim
 
 The pin's `a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim` is
@@ -30461,3 +30516,45 @@ of `corner_fill`'s curved path are left for 4c-2b.
 
 **Sampled.** None. **Solidcore bugs.** None recorded. The pin's plain-f64 sign decisions
 sit inside their own rounding (above); scx's do not.
+## blend-exec2 port slice 1 as built (12-05): PF1087 (c), the start at a proved section
+
+Row `PF1087`, part (c), first of three (then (a), then (b)). Fuzz body b27's edge 28 (the crease of an R3 convex round with a spherical pocket, #14846) rounded below the past-an-end cutoff: the pin builds 1.94, 1.9 and 1.7 by tracing the offsets' intersection (the centre curve) from its end sections (`fillet_solver` p4 `c3_trace_start`, the trace starting at the first through point) and rolling the round over the far tangent edge z = 7.5 part way along (p5 `ProcessRollOver`, `Recovery::segments`).
+
+**Cause on main.** scx marches stations in the edge's normal planes from the edge's middle. Below the cutoff those planes fold over the link: in closed form (the ball touching the cylinder at angle t and the sphere from outside), the normal planes of edge 28 at 110 to 175 degrees of its arc meet no ball at r 1.9 (125 to 150 at r 1.7), only the planes near its ends do. The first station at the middle (t 2.574) was refused `Station` Undecided in under 0.1 ms.
+
+**Built.** `trace::run` decides the route from the first station: the station is solved first (`first_station`, split out of `march_run`, which now takes it). Where the edge's middle plane holds no proved section, a whole run (not the `FirstStation`/`AtFirst` reads, not a start off the middle, not a conic centre) is the centre curve's from the start: `centre_spine` (row `PF1029`), whose middle station is solved and proved on it. This is the pin's route (it traces the centre curve, never the edge's planes). No retry: the edge-plane march is not run once the middle has no section. The existing fold/stall fallback onto the centre spine is unchanged. The centre-started run ends at the link's ends (`centre_lims`): past them the spine is its fit's continuation, not the centre curve, and its planes fold before a knot shows it. Without that limit r 1.9 crept to `MAX_SPANS` past both ends (37 s). The pin runs its extension on the centre curve itself, so this limit is a gap left for part (b).
+
+**Results (b27 edge 28).** Main → branch:
+- cutoff − 1e-2: `Station` → `Corner` End AtSmooth (edge 22) at vertex 17.
+- 1.94: `Station` → `Corner` End AtSmooth.
+- 1.9: `Station` → `Folds` t 5.098.
+- 1.7: `Station` → `Folds` t 5.135.
+
+1.5 (`Corner`) and 1.0 (`Stalled` after 47 s at `MAX_SPANS`, past V) are unchanged. The 1.0 stall is on main already, on the edge's own planes: part (a)'s case. None builds yet. On the centre spine, the cylinder rail leaves its face at t ≈ 2.93, across edge 20 onto the plane z = 7.5: part (b)'s split point.
+
+**Cost.** Refused cases: 1.9 goes from 0.08 ms to 169 ms, and 1.7 from 0.06 ms to 209 ms (wall time, one run each, the centre spine and the march up to its fold). The other two refusals stay under 0.5 ms. No corpus case is refused `Station` (count files: none), so the change reaches no corpus case. These rises are over main's cost. They go away once (b) builds these cases; they are recorded here and not optimised.
+
+**Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved`. The pin PR's other b27 tests (the sliver, bend-back and irregular-ball tests) wait for (b) (test-gaps line from blend-feet 23).
+
+**Sampled:** none. **Solidcore bugs:** none.
+
+## blend-exec3 port slice 1 as built (12-05): PF1087 (a) and (b) refused by name, cheaply
+
+Area builder blend-exec3, branch `area-blend-exec3-1`, on blend-exec2 slice 1 (PF1087 (c), carried in this branch). Fuzz body b27, edge 28 (#14846), below the past-an-end cutoff.
+
+**(b), the partial roll-over, found before the march.** On slice 1's centre-started route the trace now looks at the centres of the open centre spine before marching it. `centre_spine` returns the feet of every centre it solved (`Centres`). `trace::rolls_over` checks each foot against its face. Where one lies outside, the face's smooth seam nearest that foot (`neighbour::smooth_neighbours`, the distance by `Curve::invert_within`) is the seam the rail crosses. The run is then refused `TraceError::RollOn { edge, boundary: seam, face: beyond }` with no march. This is the pin's `fillet_solver` p5 `ProcessRollOver` / `Recovery::segments` split, which is still not built here. A foot outside with no smooth seam to cross is left to the march, as before. Only the centre-started route asks this, and no corpus case reaches that route (none is refused `Station` on main). The fold/stall fallback onto the centre spine does not ask it: there a seam crossing toward a join is the `BL47b` roll-on piece (ladder_021).
+
+b27 edge 28, slice 1 → this slice: the size named (cutoff less the fit margin) and 1.94 go from `Corner` End AtSmooth (edge 22) to `RollOn` (edge 20 onto the plane z = 7.5). 1.9 and 1.7 go from `Folds` (t 5.098 / 5.135) to the same `RollOn`. Main refused all four `Station`.
+
+**(a), the creep past an end.** At r 1.0 the middle has a section. The march on the edge's planes runs past both ends with the R3 round's rail already off its face. Instrumented on this branch: past the end on x = 0 the fold test's `g = |C'|^2 - (P - C).C''` stays near 910, and past the other end near 6.4, far from zero. The creep is a limit point of the sections, not a fold. The centre's rate along the spine, `g / (T . C')` with `T` the centre curve's tangent, grows without bound as the edge's plane turns tangent to the centre curve. `folds()` cannot see that, so the steps shrink geometrically (to about 1e-14) until `MAX_SPANS`. The march now marks a leg as creeping at the first span past the edge's end, with a rail already exited on that leg, where each foot moves less than the tolerance. The leg then ends exactly as the `MAX_SPANS` limit ends it: the #2406 run-out where the plan settles that end by its roll-on to an End, else `Stalled`. Same answer, reached earlier. r 1.0: `Stalled` at t -0.3604 in 1.2 s, where main took 47 to 67 s. The remaining second is the edge-plane march (about 0.1 s, `Folds` at t 5.82) and the fallback centre-spine and neighbour marches. Building it needs (b).
+
+**Not done (b's build).** Building these cases needs the split at the crossing, with the plane z = 7.5 as the support past it to W (the existing `roll_on` `Toward::End` piece is the nearest machinery, row `PF1002`). It also needs the End at V (vertex 17, edge 22). There `corner::smooth_cap` finds no crossing of the cap plane on the centre-spine run's rail. At 1.5 and 1.6 the plan has no trace at all (`Overflow::Off`: the middle station's cylinder foot is already past z = 7.5), so the cap has no run. Instrumented: freeing the centre spine's end tangents (the centre curve's own instead of the edge's) lets r 1.9 trace through to the same `Corner` refusal and r 1.7 to `Geom EndPlane` (face 10). The forced end tangents are what fold the spine's planes near tb (spine length 0.70 against the edge's 5.15: the end tangents differ from the centre curve's by about 67 and 16 degrees).
+
+**Cost** (instructions:u, one pinned core, best of 3; main 9ed0b8b77):
+- `t_past_end::a_round_partly_between_the_ends_is_not_refused_past_an_end` (the four radii): main 57.34M, slice 1 3,553.7M (coordinator's figure), this slice 63.40M. That is +6.06M over main, about 1.5M per radius: the open centre spine's centres (about 0.1 ms), its first station and the feet test. This is the cost of naming the roll-over instead of `Station`. The feet are told only once the spine's first station is proved (a spine with no proved middle station keeps `Station`, as `still_ball::a_nurbs_round_is_read_to_a_share_of_the_tolerance` asks).
+- `a_round_partly_between_the_ends_starts_where_a_section_is_proved` (same four radii, plus the seam and face reads): 70.49M.
+- `a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once` (r 1.0): 13.11G. On main the same refusal took 47 to 67 s wall (not counted).
+
+**Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved` now asserts the `RollOn` (seam x = 3, z = 7.5, face the plane z = 7.5) for the four radii. New: `t_past_end::a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once`. The pin's b27 build tests (`the_size_the_past_an_end_refusal_names_builds`, `a_round_partly_between_the_ends_is_not_refused_past_an_end`, `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`, `a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap`, `an_irregular_ball_refusal_names_the_past_an_end_size_when_that_is_smaller`) wait for (b)'s build. `a_round_whose_balls_bend_back_between_the_ends_is_not_refused_past_an_end` (oblique cut bar) is not yet ported. Removed: none.
+
+**Sampled:** none. **Solidcore bugs:** none.

@@ -716,6 +716,10 @@ pub(crate) struct Points {
     /// a row a segment: renumbered when points are taken out ([`Points::drop`]) and given the
     /// middle where a side on one is cut ([`split`]), so they stay the triangles' sides.
     pub(crate) guides: Vec<Vec<u32>>,
+    /// The sides of the crease lines laid in the face ([`crate::grid`]), each as its segments
+    /// name it: no edge's, so a point that would cut one has it halved in the face ([`split`]),
+    /// not asked of the edges.
+    pub(crate) creases: Vec<[u32; 2]>,
     /// Each triangle the faces' meshing wrote, with its corners' `uv`, when asked for
     /// (the display isoparm lines, [`crate::isoparms`]).
     pub(crate) written: Option<Vec<Written>>,
@@ -776,6 +780,7 @@ impl Points {
         self.fans.clear();
         self.ring.clear();
         self.guides.clear();
+        self.creases.clear();
         self.sided = false;
         self.unshaped = None;
         self.averaged.clear();
@@ -843,6 +848,9 @@ impl Points {
             *i = *at.get(*i as usize)?;
         }
         for i in self.guides.iter_mut().flatten() {
+            *i = *at.get(*i as usize)?;
+        }
+        for i in self.creases.iter_mut().flatten() {
             *i = *at.get(*i as usize)?;
         }
         for i in self.fans.iter_mut().flatten() {
@@ -1571,6 +1579,10 @@ pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Op
             }
         }
         split_chains(&mut s.guides, [p, q], m);
+        if let Some(k) = s.creases.iter().position(|c| *c == [p, q] || *c == [q, p]) {
+            let [a, b] = s.creases.swap_remove(k);
+            s.creases.extend([[a, m], [m, b]]);
+        }
         split_fans(&mut s.fans, [p, q], m);
         if let Some(k) = s.ring.iter().position(|r| r.0 == [p, q] || r.0 == [q, p]) {
             let ([a, b], depth) = s.ring.swap_remove(k);
