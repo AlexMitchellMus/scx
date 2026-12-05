@@ -25016,3 +25016,13 @@ No tests were removed.
 **Sampled.** None: the planes, the cylinder and the certified Boolean.
 
 **Solidcore bugs.** None.
+
+## brep port slice 21 as built (2026-12-05): shell walk and the edge-on-face form mapped
+
+Docs only, 2 keys.
+- `topology_traverser::shell_connectivity` (`sm_ShellConnectivity`, the marking walk behind `ShellTraversal`): replaced by the scx-brep views, as `ShellTraversal` is.
+  - The pin's walk marks everything a shell joins to a start vertex.
+  - scx reads a shell's faces from its records. Where an edit needs connected pieces (`scx_local::remove`, `scx_boolean::cells::shells`), it splits them itself, with no marks.
+- `edge::edge_form::is_on_face_edge_form` (AssertValid 13): replaced by `scx_brep::check::geometry::check`.
+  - The pin compares each use's cached edge-to-face gap with the cross-section tolerance.
+  - scx bounds each use's gap against its own reach, its one tolerance model.
