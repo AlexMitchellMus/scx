@@ -15,7 +15,7 @@
 //!
 //! **The body** ([`morph`]). The topology and ids are kept. A zero scale is the body itself.
 //! Where the map is one rigid motion over the body's box (an identical base and control,
-//! or plane to plane inside the domain with matching frames) the body moves by that
+//! under a direction only where the map over the whole box is enclosed, or plane to plane inside the domain with matching frames) the body moves by that
 //! [`Affine`] and keeps its exact kinds, as the pin's `exact_rigid_matrix`. Otherwise, as
 //! the pin's `deform_brep`:
 //!
@@ -434,25 +434,55 @@ impl SurfaceMorph {
     }
 
     /// The rigid motion the map is over `body` (the pin's `exact_rigid_matrix`): the
-    /// identity at zero scale, or for an identical base and control read the same way
-    /// under the nearest-point projection; and for two planes whose projection of `body`
-    /// stays inside the base domain, a translation where the frames' tangents and the
-    /// carried normal agree, or at full scale with the nearest point and the normal carry a
-    /// rotation taking the base's frame to the control's where their sizes agree. `None`
-    /// otherwise.
-    #[must_use]
-    pub fn rigid(&self, body: &Extent3d) -> Option<Affine> {
+    /// identity at zero scale, or for an identical base and control read the same way,
+    /// under the nearest-point projection or under a direction whose projection of every
+    /// point of `body` is proved (an enclosure of the map over the whole box, the pin's
+    /// `enclose_box`); and for two planes whose projection of `body` stays inside the base
+    /// domain, a translation where the frames' tangents and the carried normal agree, or at
+    /// full scale with the nearest point and the normal carry a rotation taking the base's
+    /// frame to the control's where their sizes agree. `None` otherwise.
+    ///
+    /// Under the nearest point the identity needs no proof of the base's normal over its
+    /// domain (the pin asks for one): with the base and control the same, every image is
+    /// the point itself wherever the map is defined.
+    ///
+    /// # Errors
+    ///
+    /// The directional enclosure's budget and stop.
+    pub fn rigid(
+        &self,
+        body: &Extent3d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Affine>, MorphError> {
         if self.scale == 0.0 {
-            return Some(Affine::IDENTITY);
+            return Ok(Some(Affine::IDENTITY));
         }
         let normal = self.projection == Projection::Normal;
         let same_uv = self.base.domain.min() == self.control.domain.min()
             && self.base.domain.max() == self.control.domain.max()
             && self.uv == UvMatch::SAME
             && self.base.forward == self.control.forward;
-        if same_uv && normal && self.base.surface == self.control.surface {
-            return Some(Affine::IDENTITY);
+        if same_uv && self.base.surface == self.control.surface {
+            let proved = normal || {
+                let (lo, hi) = (body.min(), body.max());
+                let x = Vec3::new(
+                    Ivl::new(lo.x, hi.x),
+                    Ivl::new(lo.y, hi.y),
+                    Ivl::new(lo.z, hi.z),
+                );
+                self.enclose_point(x, None, budget, stop)?.is_some()
+            };
+            if proved {
+                return Ok(Some(Affine::IDENTITY));
+            }
         }
+        Ok(self.plane_motion(body))
+    }
+
+    /// [`Self::rigid`] between two planes.
+    fn plane_motion(&self, body: &Extent3d) -> Option<Affine> {
+        let normal = self.projection == Projection::Normal;
         let (Surface::Plane(pb), Surface::Plane(pc)) = (&self.base.surface, &self.control.surface)
         else {
             return None;
@@ -1342,7 +1372,7 @@ pub fn morph(
         return finished(body.edit(), cx, budget.used());
     }
     if let Some(b) = body.bounding_box().and_then(|b| unpadded(body, b))
-        && let Some(a) = map.rigid(&b)
+        && let Some(a) = map.rigid(&b, &mut budget, cx.stop)?
         && (!partial || a == Affine::IDENTITY)
     {
         let mut draft = body.edit();
