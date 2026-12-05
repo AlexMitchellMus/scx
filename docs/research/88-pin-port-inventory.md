@@ -27610,3 +27610,45 @@ No test removed. The pin's D pocket, knife edge, sphere and cone frustum cases c
 **Cost.** At an all-planar corner: one pass over the blended edges' faces and a surface match each, then the planar route bit for bit. At a curved corner: the Newton solves (at most 60 steps each, three rounds) and three length brackets.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## boolean-strips port slice 1 as built (12-05): extrusions meet cylinders and planes closed form (ruling 12-05 Extrusion SSI route)
+
+**Scope.** The pin's #18166 drops (`curved_strip`, `duplicate_edge_run`, WR-647) remove copies that a near-tangent SSI leaves along a boundary edge. The pin's own case is a G2 round, a rational NURBS face whose rows along u are z-translates of one profile, against the cylinder of the body it was carried on. The profile ends exactly on the circle with G2 contact. scx's general SSI refused the pair: Unresolved over the whole window and over every u-slice, empty over v-slices 0 to 6, Unresolved at the tangent end. Per the ruling, scx solves the pair closed form instead, so the copies never form.
+
+**Built.** `scx_ssi::analytic::swept` is a new module. The dispatcher takes two new arms (NURBS against cylinder, either order), and `section` makes one call before the plane general path.
+- **Recognition.** A non-periodic net is an extrusion along u or v when every row is the first row moved by `lambda_i e`. The weights must be `alpha_i w_0j` within 4 epsilon, and `lambda` must be strictly monotone. The largest point off the translate must be within the resolution. Any degree is allowed. Anything else falls through unchanged.
+- **The section.** The profile is taken at the middle of `lambda`. The other surface's tilt across the sweep, times half the range, must stay within tol/4, or the pair falls through. The width is that lean plus the profile's distance off the translate, plus rounding.
+- **Roots.** Over the hull of each piece's control points, an enclosure of the signed distance to the cylinder or plane classes the piece:
+  - Band: within tol.
+  - Clear: past tol/2 on one side, "near" when it is not past tol.
+  - Otherwise the piece is split, at knots and then by halving, down to 2^-30, with at most 4096 pieces.
+- **Rulings.** A band run between opposite signs is a Transversal root, found by bisection. A run with the same sign on both sides, or an end with no clear sign change, is a Tangent ruling at its deepest point. A near run that touches no band, or a window that lies wholly in the band, falls through.
+- **Clipping and orientation.** Each ruling is clipped to the other surface's part. A span within tol is an `IntersectionPoint`. Transversal curves are oriented by `n_a x n_b`.
+- **Imprint ordering at G2 contact.** `imprint::next` broke direction and curvature ties by chords over 1/64 of each half-edge. At a G2 contact the chords' angles differ by the curvature times the difference in the half-edges' lengths, so the chords ordered the edges by length. With the closed SSI, the g2_round subtract reached imprint. On the plane `z = 0`, the round's profile edge and the cylinder rim arc cut leave one vertex in G2 contact, and the walk did not close (`Defect(Trace)`, shown to the caller as `Nurbs` at the profile edge). The chords now run one common length from the vertex. That length is the shortest of the half-edges' 1/64 chords there, found by bisection (`Imprint::chord_at`). At a common length, two curves in second-order contact separate by their third-order terms.
+
+**Not built.** Same-sweep extrusion pairs (two NURBS extrusions on one sweep direction, a 2D curve-curve root problem) are deferred. No case needs them yet, and they are in coord/test-gaps.md. A Procedural extrusion against a cylinder is not routed here either.
+
+**Ledger.** The 31 `curved_strip` rows and 10 `duplicate_edge_run` rows are `not-needed`, with target `scx_ssi::analytic::swept`: scx's SSI never produces the copies. `apart::certified_union_box` is `replaced` by `nary::Split::of`, which uses the operands' `Brep::bounding_box`, grown by accuracy and resolution, and `are_disjoint`. `apart::finish_side_by_side_tail` is `replaced` by `nary::compose`/`append` (BO28). Boxes that are apart cannot nest, and the slit loops and zero-area faces the pin cleans up are residue of its merge that scx's build never makes. The proto_topology rows stay `partial`: the chain case is refused `Chain` (PT62).
+
+**Tests.**
+- New in `scx-ssi` (`analytic/swept/tests.rs`):
+  - a profile crossing a cylinder meets it along two rulings (±√3/2, length 5);
+  - a profile touching a cylinder meets it along one tangent ruling;
+  - a profile ending where it touches a cylinder meets it along its end ruling (a rational quarter arc, the #18166 shape);
+  - a profile clear of a cylinder misses it;
+  - a plane along the sweep meets the profile along a ruling;
+  - a net whose rows are not translates falls through.
+- New in `scx-difftest` (`t_boolean_inputs`), on the pin's own bodies converted from its #18166 test files (Apache-2.0, see the NOTICE):
+  - a G2 round less the body it was carried on cuts exactly that body (to 1e-8 of the volume);
+  - a blend leaving a cone tangentially joins its body as one solid (volume equals the sum to 2.5e-6).
+- Changed: `tangent.rs` `cylinder_is_tangent_to_a_plane_along_a_line`. A B-spline cylinder or plane is an extrusion along the axis, so the swept closed form now answers it with one exact Tangent line, and the test accepts that answer with the same checks (on the truth, x in [-0.7, 1.3]).
+- Removed: none.
+
+**Cost.**
+- Corpora (case-cost against main): fillets, blend_replay and booleans each change by under 0.1% in total, with no status changes and none flagged. The largest single change is 4305-sweep-cut-groove-round-rounded-pocket-wall at +3.2%.
+- The common-length chords are searched only where a tie asks for them. An earlier version computed them at every step and cost up to +6.5% on cylinder-heavy boolean cases.
+- scx-ssi tests: same pass counts and the same times within noise.
+
+**Sampled.** None: the roots are bracketed by enclosures over control hulls, and recognition is proved within the resolution.
+
+**Solidcore bugs.** None.

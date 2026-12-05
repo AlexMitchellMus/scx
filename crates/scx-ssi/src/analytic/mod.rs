@@ -121,6 +121,7 @@ mod overlap;
 mod quadric;
 mod screw;
 mod section;
+mod swept;
 mod touch;
 
 pub use nodal::tangent_tee;
@@ -248,9 +249,17 @@ pub fn intersect(
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     match (a, b) {
-        (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, Order::PlaneSecond),
+        (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
-            section::section(b, be, p, ae, tol, Order::PlaneFirst).map(Intersection::swapped)
+            section::section(b, be, p, ae, tol, res, Order::PlaneFirst).map(Intersection::swapped)
+        }
+        (Surface::Nurbs(n), Surface::Cylinder(c)) => {
+            swept::cylinder(n, ae, (b, c), be, tol.mm(), res.zone().mm(), true)
+                .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
+        }
+        (Surface::Cylinder(c), Surface::Nurbs(n)) => {
+            swept::cylinder(n, be, (a, c), ae, tol.mm(), res.zone().mm(), false)
+                .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
         }
         (Surface::Procedural(w), Surface::Cylinder(c)) => {
             match screw::screw_cylinder(w, ae, (b, c), be, tol.mm(), true) {
@@ -284,7 +293,7 @@ pub fn section_by_plane(
     pe: &Extent2d,
     tol: Resolution,
 ) -> Closed<Intersection> {
-    section::section(s, se, plane, pe, tol.zone(), Order::PlaneSecond)
+    section::section(s, se, plane, pe, tol.zone(), tol, Order::PlaneSecond)
 }
 
 #[cfg(test)]
