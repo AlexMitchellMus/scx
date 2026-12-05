@@ -29866,7 +29866,12 @@ The row stays partial. On a body with a curved face, a split face is still refus
 **The pin.** In `calc_end_cap_edges`, `side_edge_in_cap` checks whether the rail's end lies on the side face's own edge at the vertex, and whether that edge lies in the cap's plane from there to the vertex (three samples). If both hold, the cap's edge on that face is a piece of that edge (`SM_FE_ON_EDGE`), not a new curve laid on it.
 
 **Built.**
-- `corner::curved_in_plane`: for a curved next edge with `lean` zero, it inverts the foot onto the edge and samples the edge between the vertex and the foot against the plane. The spoke is `Split` where the edge runs on past the foot and `Whole` where the foot is its far end.
+- `corner::curved_in_plane`: for a curved next edge with `lean` zero, it inverts the foot onto the edge and proves the edge between the vertex and the foot in the plane (`proved_in_plane`, a proof, not samples):
+  - a line by its two ends;
+  - a circle or ellipse by its centre's distance plus its larger semi-axis times `|n x m|`, its frame's normal against the plane's;
+  - a NURBS curve with positive weights by the control points of its piece (`NurbsCurve::trimmed`, the convex hull);
+  - any other kind is refused.
+  The spoke is `Split` where the edge runs on past the foot and `Whole` where the foot is its far end.
 - `insert::piece_of_next` (was `piece_of_line`) takes the curved edge's piece. Where the edge runs from the vertex to the foot, the piece is reversed, and the next edge's pcurves are then not reused.
 - A curved next edge that leaves along the plane and bends away from it (the torus's circle on the top at `c = 0`) is still refused. Its spoke is the plane's spiric section, which the general intersector returns `Unresolved` at the vertex (row `PF1131`).
 
