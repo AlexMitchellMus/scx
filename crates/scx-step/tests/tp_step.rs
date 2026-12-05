@@ -3992,7 +3992,9 @@ fn bezier_block(span: f64, split: f64) -> Exchange {
     let e = |k: usize| edges[k + 1];
     // Each face's loop as (pair, forward), its outward normal and a point on it; pair 0 is
     // written as its two edges, 12 standing for the rest.
-    let faces: [(Vec<(usize, bool)>, [f64; 3], [f64; 3]); 6] = [
+    /// A face: its loop, a point on its plane and its outward normal.
+    type Face = (Vec<(usize, bool)>, [f64; 3], [f64; 3]);
+    let faces: [Face; 6] = [
         (
             vec![(3, false), (2, false), (1, false), (12, false), (0, false)],
             [0.0; 3],
