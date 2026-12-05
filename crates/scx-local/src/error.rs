@@ -502,6 +502,10 @@ impl fmt::Display for DeleteRefusal {
             Self::LoopDoesNotSplit { .. } => {
                 "a feature's loop edge does not part its faces from the rest of the body"
             }
+            Self::Disconnected { .. } => "the faces are not one connected group",
+            Self::LoopCount { .. } => {
+                "the faces' boundary has other than the loops the removal is for"
+            }
         })
     }
 }
