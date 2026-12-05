@@ -19,10 +19,14 @@
 //! Deviations: the pin drops points on each base surface's domain extended as its offset
 //! surface is ([`scx_surface::Surface::invert`] finds the nearest point over the whole
 //! surface, which for the analytic kinds is the same and for a NURBS surface is its own
-//! domain). A rolled rail (the pin's `rolled_faces`, a rail rolled over a smooth far edge)
-//! is not sized: scx's blend refuses before such a rail exists.
+//! domain).
+//!
+//! A rail rolled over a smooth far edge of its face the whole length (the pin's
+//! `rolled_faces`, scx's [`crate::tangent_roll`]) rolls on the face beyond, and is sized on
+//! that face's boundary ([`Rolled`], the pin's solidcore-native branch of
+//! `largest_size_on_its_faces`).
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -87,6 +91,8 @@ pub(crate) struct Ball<'a> {
 pub(crate) struct Through {
     pub(crate) rho: f64,
     pub(crate) chord: f64,
+    /// The blended edge's parameter the ball's centre lies square to.
+    pub(crate) t: f64,
 }
 
 /// A stop or a spent budget, the only failures a fit answers with; anything else is no fit.
@@ -222,6 +228,7 @@ pub(crate) fn ball_through(
         return Ok(inside.then_some(Through {
             rho,
             chord: (q - f).length(),
+            t,
         }));
     }
     Ok(None)
@@ -291,6 +298,20 @@ pub(crate) fn ball_gap(
     Ok(inside.then_some((c - f).dot(nj) - rho))
 }
 
+/// A ball whose rails rolled over a smooth far edge of their faces the whole length
+/// ([`crate::tangent_roll`], the pin's `rolled_faces`): the ball's faces and surfaces are the
+/// faces it rolls on, and this says which it rolled off, with what [`rolls_through`] reads.
+pub(crate) struct Rolled {
+    /// For each rail, the face it rolled off, where it rolled.
+    pub(crate) off: [Option<FaceId>; 2],
+    /// The ball's radius as asked (the smoothness of the edges rolled over is read at it).
+    pub(crate) radius: f64,
+    /// The 3D tolerance a contact is matched within (the pin's solver `approx_tol_3d`).
+    pub(crate) tolerance: f64,
+    /// The blended edge's accuracy: a section settles to a share of it.
+    pub(crate) accuracy: f64,
+}
+
 /// The pin's `largest_size_on_its_faces` (`SmFilletSolver::LargestSizeOnItsFaces`): the
 /// least size of the blend's ball, or of its two offsets scaled together, that touches one
 /// face at a point of that face's boundary (an edge neither the blended one nor at its ends)
@@ -300,9 +321,20 @@ pub(crate) fn ball_gap(
 /// offsets' ratio ([`FitKind::Scale`]) or `[1, 1]`. `None` where no boundary point bounds it.
 /// With the size, where it is least (#24997): the face and the point of its boundary.
 ///
+/// A rail rolled over a smooth far edge (`rolled`, the pin's solidcore-native branch) rolls
+/// on the face beyond, which is the ball's face for it: that face's boundary bounds it, less
+/// the edges it rolled over (those it shares with the face rolled off that are smooth), whose
+/// vertices are taken as the rail's ends, as the blended edge's are. The face rolled off lies
+/// inside the band and does not bound it. With a rolled rail, each boundary point sizes the
+/// ball only where the blend's own ball of that size touches it, or where that cannot be told
+/// ([`rolls_through`]): the ball through it may touch the surface rolled onto on another
+/// sheet (beyond a boss, against the other face's surface extended), where the blend's ball
+/// never rolls. Only a ball's radius is sized so ([`FitKind::Radius`]; `None` otherwise).
+///
 /// # Errors
 ///
 /// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)] // the pin's inputs, each read
 pub(crate) fn largest_size_on_its_faces(
     body: &Brep,
     edge: EdgeId,
@@ -310,32 +342,55 @@ pub(crate) fn largest_size_on_its_faces(
     kind: FitKind,
     own: f64,
     ratio: [f64; 2],
+    rolled: Option<&Rolled>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, FitSite)>, InsertError> {
     let Some(blended) = body.edge(edge) else {
         return Ok(None);
     };
+    if rolled.is_some() && kind != FitKind::Radius {
+        // the confirmation rolls the blend's ball: a rolled rail of another kind is not sized
+        return Ok(None);
+    }
     let ends = [blended.start().id(), blended.end().id()];
     let max = match kind {
         FitKind::Radius => 2.0 * own,
         FitKind::Chord => 20.0 * own,
         FitKind::Scale => 2.0,
     };
+    // the supports of the confirming sections, shared by every trial radius
+    let supports = rolled.map(|_| ball.surfaces.map(|s| std::sync::Arc::new(s.clone())));
     let mut found: Option<(f64, FitSite)> = None;
     for (rail, &face) in ball.faces.iter().enumerate() {
         let Some(f) = body.face(face) else {
             continue;
         };
+        // the edges the rail rolled over, and the rail's ends: the blended edge's and theirs
+        let mut over: Vec<EdgeId> = Vec::new();
+        let mut rail_ends: Vec<VertexId> = ends.to_vec();
+        if let Some((r, off)) = rolled.and_then(|r| Some((r, r.off.get(rail).copied().flatten()?)))
+        {
+            for u in f.uses() {
+                let e = u.edge();
+                if over.contains(&e.id()) || !e.fins().any(|fin| fin.face == off) {
+                    continue;
+                }
+                if smooth(body, e.id(), r.radius, budget, stop)? {
+                    rail_ends.extend([e.start().id(), e.end().id()]);
+                    over.push(e.id());
+                }
+            }
+        }
         let mut seen: Vec<EdgeId> = Vec::new();
         for u in f.uses() {
             let e = u.edge();
-            if e.id() == edge || seen.contains(&e.id()) {
+            if e.id() == edge || seen.contains(&e.id()) || over.contains(&e.id()) {
                 continue;
             }
             seen.push(e.id());
             // a side edge at an end of the rail: the rail ends on it
-            if ends.contains(&e.start().id()) || ends.contains(&e.end().id()) {
+            if rail_ends.contains(&e.start().id()) || rail_ends.contains(&e.end().id()) {
                 continue;
             }
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -346,13 +401,24 @@ pub(crate) fn largest_size_on_its_faces(
             };
             let mut size_at = |s: f64, budget: &mut Budget| -> Result<f64, InsertError> {
                 let q = at(s);
-                Ok(
-                    match ball_through(ball, rail, q, max, ratio, budget, stop)? {
-                        Some(through) if kind == FitKind::Chord => through.chord,
-                        Some(through) => through.rho,
-                        None => f64::INFINITY,
-                    },
-                )
+                let Some(through) = ball_through(ball, rail, q, max, ratio, budget, stop)? else {
+                    return Ok(f64::INFINITY);
+                };
+                if let (Some(r), Some(supports)) = (rolled, &supports) {
+                    // no bound where the blend's own ball does not touch q; kept where its
+                    // section is not found
+                    let rolls = rolls_through(ball, supports, rail, q, through, r, budget, stop)?;
+                    return Ok(if rolls == Some(false) {
+                        f64::INFINITY
+                    } else {
+                        through.rho
+                    });
+                }
+                Ok(if kind == FitKind::Chord {
+                    through.chord
+                } else {
+                    through.rho
+                })
             };
             let (least, s) = least_along(&mut size_at, budget)?;
             if least.is_finite() && found.is_none_or(|(f, _)| least < f) {
@@ -365,6 +431,91 @@ pub(crate) fn largest_size_on_its_faces(
         }
     }
     Ok(found)
+}
+
+/// Whether edge `e` is smooth at a ball of `radius` (the pin's
+/// `test_manifold_tangent_rollover`, scx's [`crate::plan::character`]); a stop or a spent
+/// budget is the error, and an edge that does not read is not smooth.
+fn smooth(
+    body: &Brep,
+    e: EdgeId,
+    radius: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use crate::PlanError;
+    use crate::plan::{Character, character};
+    match character(body, e, radius, budget, stop) {
+        Ok(c) => Ok(c == Character::Smooth),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The pin's `rolls_through` (solidcore-native, its tangent roll-over): whether the blend's
+/// own ball of radius `through.rho`, in its section at the blended edge's `through.t`,
+/// touches the face of rail `rail` at `q`, within the tolerance; `None` where that cannot be
+/// told (no section found). A ball through a boundary point that touches the other face's
+/// surface ([`ball_through`]) is not always the blend's: past a boss a rail rolled onto, it
+/// may touch that surface on the boss's far side and the other face's surface extended
+/// beyond the face, where the blend's ball never rolls. The section is solved from the
+/// edge's point dropped on each surface, unproved as the pin's is, and one that does not
+/// settle to a share of the edge's accuracy is not found.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)] // the pin's inputs, each read
+fn rolls_through(
+    ball: &Ball<'_>,
+    supports: &[std::sync::Arc<Surface>; 2],
+    rail: usize,
+    q: Point3,
+    through: Through,
+    rolled: &Rolled,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    use scx_curve::{Curve2, Line2};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
+    use scx_surface::blend::{Blend, Section, Size, Support};
+    let (curve, _, _) = ball.spine;
+    // the supports' rails are not read: the section is solved from its own seed
+    let Ok(line) = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)) else {
+        return Ok(None);
+    };
+    let [s0, s1] = supports;
+    let [side0, side1] = ball.sides;
+    let Ok(blend) = Blend::new(
+        [
+            Support::new(s0.clone(), side0, Curve2::Line(line)),
+            Support::new(s1.clone(), side1, Curve2::Line(line)),
+        ],
+        curve.clone(),
+        Size::Constant(Length::from_mm(through.rho)),
+        Section::Circle,
+    ) else {
+        return Ok(None);
+    };
+    let p = curve.point(through.t);
+    let mut seed = [Point2::ORIGIN; 2];
+    for (slot, surface) in seed.iter_mut().zip(ball.surfaces) {
+        match foot(surface, p, None, budget, stop)? {
+            Some(uv) => *slot = uv,
+            None => return Ok(None),
+        }
+    }
+    budget.charge(1)?;
+    let section = match blend.feet_from(through.t, seed) {
+        Ok(n) if n.residual <= crate::trace::SETTLED * rolled.accuracy => n,
+        _ => return Ok(None),
+    };
+    Ok(section
+        .feet
+        .get(rail)
+        .map(|&on| (on - q).length() <= rolled.tolerance))
 }
 
 /// The least of `f` over `[0, 1]` and where it is, as the pin finds it: at the [`STEPS`] + 1

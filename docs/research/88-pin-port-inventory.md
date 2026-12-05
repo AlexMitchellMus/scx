@@ -32787,6 +32787,27 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
   - duplicate: nurbs_form -> `scx_curve::Curve::nurbs_form`;
   - partial: pole_seam (revolution and spline starts are S4).
 - Sampled: none added. The existing `SeamWinding` read is no longer reached on cylinders, cones and spheres. Solidcore bugs: none.
+
+## fillet-corner port slice 6 as built (12-05): a round rolled onto a boss names the size that fits it (#16016)
+
+**Scope.** The pin's `tangent_rollover.rs::a_boss_round_too_large_names_the_size_that_fits_the_boss`. The round at the arm's inner corner, 38 and 40 on a side 25 long, rolls over the side's tangent edge onto the boss. The pin refuses it as too large (`RailLeavesFace`), naming 3217/86 - 0.01, the radius at which the ball's contact on y = -65 reaches that face's end x = 0, and that size builds. scx refused it as `Unrolled { Off, OffFace }` with no size: the rail on y = -65 runs past the sharp edge at x = 0, and the edge roll (`on_edge::roll`) proves the ball's foot off the side face (which the rolled rail no longer touches).
+
+**Built.**
+- `fit::largest_size_on_its_faces` takes the pin's rolled branch (`fit::Rolled`): a rail rolled over a smooth far edge (the plan's own `tangent_roll::decide`) is sized on the face beyond, with the ball's surface and side there; the edges of that face shared with the face rolled off that are smooth are left out, and their vertices join the rail's ends.
+- `fit::rolls_through` (the pin's `rolls_through`): with a rolled rail, a boundary point bounds the size only where the blend's own ball of that radius, solved at the ball's `t` (unproved, from the edge's point dropped on each surface, settled to `trace::SETTLED` of the edge's accuracy), touches it within the trace tolerance; a section that does not settle keeps the bound, as in the pin. Without it the boss's far tangent edge (-72, -90) would name 25, a ball touching the boss's far side and y = -65 extended.
+- `fit::Through` carries the ball's `t`.
+- `insert::blend_turned` asks `faces_fit` on `Unrolled { why: OffFace }` too, sizing only edges with a rolled rail (`rolled_only`); the pin's `refuse_rollover_past_its_fit`. Without a rolled rail (WR-631's concave round 8, which the pin refuses as `ConcaveOverflow`) the refusal stays as it is. The Trim/Rib/Finish fit sizes a rolled edge the same way.
+- A rolled rail of another kind than a radius (a chamfer, #3465) is not sized, as in the pin.
+
+**Mapping.**
+- `fit_size::largest_size_on_its_faces -> scx_blend::fit::largest_size_on_its_faces` (partial: the `only` face filter left, its one caller `note_fit_on_face`).
+- `fit_size::rolls_through -> scx_blend::fit::rolls_through` (whole).
+
+**Tests.** New `boss_round_fit::a_boss_round_too_large_names_the_size_that_fits_the_boss`, the pin's test: r 38 and 40 refused `TooLarge` naming 3217/86 - 0.01 within 1e-9 at the face y = -65's end x = 0; 32 to 37.4 and the named sizes build sound solids with the closed-form volume (the pin's `boss_round_area`). No tests removed. Gap noted in coord/test-gaps.md (a section that does not settle; a rolled chamfer).
+
+**Cost** (instructions:u, best of 3, one pinned core, op alone). Refused r 38: main 5.10M (`Unrolled`), branch 41.6M (`TooLarge` with the fit); r 40: 5.12M -> 41.4M. The rise is the pin's fit search (33 stations and 120 golden steps per boundary edge, each a 92-step radius search), only on this refusal; built cases are unchanged. The pin's op, same refusal and fit (`TooLarge` 37.39697674418604, `RailLeavesFace`): r 38 2221M, r 40 2037M; built r 37.4: scx 4.90M, pin 123M.
+
+Sampled: the fit is the existing `Owed::FitSize` (`fit::FIT_BASIS`); `rolls_through` only drops bounds under that same basis. No new site. Solidcore bugs: none.
 ## bodyq port slice 2-1 as built (2026-12-05): the curve probe of closest_to_members
 
 **`scx_bodyq::curve_contact`** (new `contact/probe.rs`): how near a curve over its range comes to chosen faces (trimmed, their edges and vertices included) and edges (over their intervals, vertices included) of a body. It ports the pin's `query::api_queries::closest_to_members` with `Probe::Curve` (`TopologySolver::shape_curve_solve` for `Minimize`), which scx lacked: only the point probe (`closest_to_point`) was there, although the kernel row read ported.
