@@ -1,0 +1,418 @@
+// Written for solidcorex. Apache-2.0.
+//! A candidate node where the field path or the survey leaves the intersection unresolved
+//! because the two surfaces touch there, classified before the march runs (row PF1102,
+//! #21215).
+//!
+//! The offsets of two rounds that are both tangent to one plane (a tube's round and a
+//! flare's, each tangent to the side the tube and the flare share) cross along curves that
+//! pass where both touch the plane's offset: the surfaces are tangent there. The field path
+//! cannot resolve the square around it, the survey's critical solve cannot isolate it, and
+//! the march, which steps along `n_A x n_B`, cannot step onto it. The pin marches from its
+//! transverse seeds (it skips a seed whose normals lie within 5 degrees, per seed) and ends
+//! the trace where it stops. Here the point is first proved a common tangency, then
+//! classified by the relative second fundamental form (the difference of the two surfaces'
+//! shape operators in the common tangent plane), certified by interval enclosure
+//! ([`Contact`], 12-05 ruling):
+//!
+//! - indefinite ([`Contact::Crossing`]): two branches cross there. The march traces the
+//!   branches into it from both sides and joins them at a crossing node; it never ends a
+//!   branch there;
+//! - definite ([`Contact::Point`]): an isolated point contact, no curve passes;
+//! - anything else ([`Contact::Undecided`]): a semi-definite form has a zero eigenvalue,
+//!   which no enclosure proves, so it is never decided here, and the refusal stands.
+//!
+//! The point is found by Newton from the feet of the unresolved square's middle on each
+//! surface: the feet's difference and the unit normals' difference have no part across the
+//! common normal (four equations in the four parameters; a simple root wherever the two
+//! surfaces' curvatures differ there, as they do where two tangent lines cross). Alternating
+//! projection does not find it: where the two surfaces stay within the coincidence of each
+//! other over a wide patch, it stops wherever it starts. The proof, at the point `P`
+//! between the feet found (each inside its extent):
+//!
+//! - the surfaces are in contact: the gap's enclosure (the feet's distance, widened by the
+//!   rounding of the points, the march's own allowance of `1024 eps` of their size) lies
+//!   within the resolution (12-05 ruling: #21215's gaps of 4e-10 at a resolution of 1e-5
+//!   are contact). An enclosure above the resolution is no contact and one straddling it is
+//!   not decided: either way no touch is made, and the caller's refusal stands, as on main;
+//! - the node's reach `r` covers the whole square: `P`'s distance from the square's middle
+//!   plus the square's size, at least the resolution (the tangency need not lie inside the
+//!   square: where the surfaces part only quadratically about it, the field path leaves a
+//!   square anywhere in the patch within the coincidence of both), and at most the reach of
+//!   a touch, the square root of the resolution times the points' size (the march's own
+//!   bound beside a node);
+//! - the normals at the feet are parallel to within the resolution over `r`:
+//!   `|n_A x n_B| r` plus the rounding of the cross product is within the resolution, so
+//!   the two tangent planes part by no more than it anywhere within the reach.
+//!
+//! The node's distance to the intersection is then `r`.
+
+use scx_algo::krawczyk::solve4;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+use super::sampled::turn;
+
+/// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
+/// less than the one before (it has reached the rounding).
+const STEPS: usize = 8;
+
+/// A proved common tangency of the two surfaces, a crossing node the march's branches
+/// arrive at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TouchEnd {
+    /// The point, between the feet on the two surfaces.
+    pub(crate) point: Point3,
+    /// The feet's parameters on each surface, in the march's order.
+    pub(crate) uv: [Point2; 2],
+    /// The node's distance to the intersection: its reach.
+    pub(crate) err: f64,
+}
+
+impl TouchEnd {
+    /// The same end for the surfaces the other way round.
+    pub(crate) const fn swapped(self) -> Self {
+        Self {
+            uv: [self.uv[1], self.uv[0]],
+            ..self
+        }
+    }
+}
+
+/// The common tangency at the unresolved square of middle `at` and size `size`, and how the
+/// surfaces meet there, at resolution `res` (module docs); `None` where no contact is proved.
+pub(crate) fn touch_end(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    at: Point3,
+    size: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(TouchEnd, Contact)> {
+    if !(size.is_finite() && res > 0.0) {
+        return None;
+    }
+    let mut foot = |s: &Surface, e: &Extent2d| {
+        s.invert(at, None, Some(e), budget, stop)
+            .ok()
+            .map(|f| f.into_foot().at)
+    };
+    let (ua, ub) = tangency([a, b], [foot(a, ae)?, foot(b, be)?])?;
+    if !(ae.contains_point(ua, 0.0) && be.contains_point(ub, 0.0)) {
+        return None;
+    }
+    let (pa, pb) = (a.point(ua), b.point(ub));
+    let p = pa + (pb - pa) * 0.5;
+    let scale = [pa, pb]
+        .iter()
+        .map(|q| q.x.abs().max(q.y.abs()).max(q.z.abs()))
+        .fold(0.0_f64, f64::max);
+    let rounding = 1024.0 * f64::EPSILON * scale;
+    // Contact only where the gap's enclosure lies within the resolution.
+    let gap_hi = (pa - pb).length() + rounding;
+    // The node covers the whole square, wherever in it the tangency lies.
+    let reach = res.max((p - at).length() + size);
+    if gap_hi > res || reach > (res * scale).sqrt() {
+        return None;
+    }
+    let na = a.normal(ua, [Approach::Above; 2])?;
+    let nb = b.normal(ub, [Approach::Above; 2])?;
+    let turn = na.as_vec().cross(nb.as_vec()).length() + 16.0 * f64::EPSILON;
+    if turn * reach > res {
+        return None;
+    }
+    let end = TouchEnd {
+        point: p,
+        uv: [ua, ub],
+        err: reach,
+    };
+    Some((end, contact([a, b], [ua, ub], reach)))
+}
+
+/// How the two surfaces meet at a common tangency, by their relative second fundamental
+/// form (the difference of their shape operators in the common tangent plane).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Contact {
+    /// Definite: an isolated point contact, no curve passes.
+    Point,
+    /// Indefinite: two branches cross there.
+    Crossing,
+    /// Neither sign is proved over the reach (a semi-definite form among them).
+    Undecided,
+}
+
+/// The relative second fundamental form's kind at the feet `uv`, certified over the reach
+/// (module docs). Over a uv box on each surface holding every point within `reach` of its
+/// foot, the height of the surface over the common tangent plane at the feet (frame
+/// `e1, e2, n` there) has its Hessian in the plane's coordinates enclosed from the
+/// surface's certified partials ([`Surface::jet_over`]); at the true common tangency, which
+/// lies in both boxes, that Hessian is the surface's second fundamental form. The
+/// difference's determinant is then proved positive (definite: [`Contact::Point`]), proved
+/// negative (indefinite: [`Contact::Crossing`]), or neither ([`Contact::Undecided`]). A
+/// semi-definite form has a zero eigenvalue, which no enclosure proves, so it is undecided.
+fn contact([a, b]: [&Surface; 2], uv: [Point2; 2], reach: f64) -> Contact {
+    let Some(ta) = turn(a, uv[0]) else {
+        return Contact::Undecided;
+    };
+    let Some(e1) = ta.su.normalized().map(Vec3::from) else {
+        return Contact::Undecided;
+    };
+    let (n, e2) = (ta.n, ta.n.cross(e1));
+    let (Some(ha), Some(hb)) = (
+        height_hessian(a, uv[0], reach, [e1, e2, n]),
+        height_hessian(b, uv[1], reach, [e1, e2, n]),
+    ) else {
+        return Contact::Undecided;
+    };
+    let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+    let det = m[0] * m[2] - m[1] * m[1];
+    if det.lo > 0.0 {
+        Contact::Point
+    } else if det.hi < 0.0 {
+        Contact::Crossing
+    } else {
+        Contact::Undecided
+    }
+}
+
+/// The Hessian `[h_11, h_12, h_22]` of `s`'s height along `n` over the plane of `e1, e2`,
+/// in that plane's coordinates, enclosed over a uv box about `uv` that holds every point of
+/// the surface within `reach` of `s(uv)`; `None` where the box or its partials cannot be
+/// had, or the plane's coordinates are not proved a chart of the surface over it.
+///
+/// With `x_k = S . e_k` and `h = S . n` over `(u, v)`, `A = [dx_k/du_i]`: the gradient
+/// `y = A^-1 (S_i . n)` and the Hessian `A^-1 (S_ij . n - y_k S_ij . e_k) A^-T`.
+fn height_hessian(s: &Surface, uv: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -> Option<[Ivl; 3]> {
+    let t = turn(s, uv)?;
+    let (g11, g12, g22) = (t.su.dot(t.su), t.su.dot(t.sv), t.sv.dot(t.sv));
+    // The least stretch of the parameters: a uv step of `reach / least` moves the point by
+    // at least `reach` to first order; twice that for the second order over the box.
+    let d = g11 - g22;
+    let least = (0.5 * (g11 + g22) - (0.25 * d * d + g12 * g12).sqrt())
+        .max(0.0)
+        .sqrt();
+    // NaN partials give 0 here (`max` drops NaN), so this also refuses them.
+    if least <= 0.0 {
+        return None;
+    }
+    let w = 2.0 * reach / least;
+    let bx = Extent2d::from_bounds(uv.x - w, uv.y - w, uv.x + w, uv.y + w)?;
+    let j = s.jet_over(bx)?;
+    let iv = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let (e1, e2, n) = (iv(e1), iv(e2), iv(n));
+    // A = [[Su.e1, Su.e2], [Sv.e1, Sv.e2]] and its inverse.
+    let (a11, a12, a21, a22) = (j.su.dot(e1), j.su.dot(e2), j.sv.dot(e1), j.sv.dot(e2));
+    let det = a11 * a22 - a12 * a21;
+    if !(det.lo > 0.0 || det.hi < 0.0) {
+        return None;
+    }
+    let inv = [
+        a22 / det,
+        Ivl::from(0.0) - a12 / det,
+        Ivl::from(0.0) - a21 / det,
+        a11 / det,
+    ];
+    let (gu, gv) = (j.su.dot(n), j.sv.dot(n));
+    let y1 = inv[0] * gu + inv[1] * gv;
+    let y2 = inv[2] * gu + inv[3] * gv;
+    let sec = |d: Vec3<Ivl>| d.dot(n) - y1 * d.dot(e1) - y2 * d.dot(e2);
+    let (q11, q12, q22) = (sec(j.suu), sec(j.suv), sec(j.svv));
+    // H = B Q B^T with B = A^-1.
+    let (b11, b12, b21, b22) = (inv[0], inv[1], inv[2], inv[3]);
+    let row = |p: Ivl, q: Ivl| [p * q11 + q * q12, p * q12 + q * q22];
+    let (r1, r2) = (row(b11, b12), row(b21, b22));
+    Some([
+        r1[0] * b11 + r1[1] * b12,
+        r1[0] * b21 + r1[1] * b22,
+        r2[0] * b21 + r2[1] * b22,
+    ])
+}
+
+/// The feet of the common tangency nearest `uv` by Newton (module docs), or `None` where a
+/// surface has no normal.
+fn tangency([a, b]: [&Surface; 2], mut uv: [Point2; 2]) -> Option<(Point2, Point2)> {
+    let mut frame: Option<(Vec3, Vec3, f64)> = None;
+    let mut last = f64::INFINITY;
+    for _ in 0..STEPS {
+        let [ta, tb] = [turn(a, uv[0])?, turn(b, uv[1])?];
+        let (e1, e2, same) = if let Some(f) = frame {
+            f
+        } else {
+            let e1 = Vec3::from(ta.su.normalized()?);
+            let f = (
+                e1,
+                ta.n.cross(e1),
+                if ta.n.dot(tb.n) < 0.0 { -1.0 } else { 1.0 },
+            );
+            *frame.insert(f)
+        };
+        let d = ta.p - tb.p;
+        let off = ta.n - tb.n * same;
+        let row = |e: Vec3| [ta.su.dot(e), ta.sv.dot(e), -tb.su.dot(e), -tb.sv.dot(e)];
+        let bend = |e: Vec3| {
+            [
+                ta.nu.dot(e),
+                ta.nv.dot(e),
+                -same * tb.nu.dot(e),
+                -same * tb.nv.dot(e),
+            ]
+        };
+        let j = [row(e1), row(e2), bend(e1), bend(e2)];
+        let r = [-d.dot(e1), -d.dot(e2), -off.dot(e1), -off.dot(e2)];
+        // Singular where the surfaces touch along a line (the curvatures agree across it):
+        // every foot pair on the line is a tangency, and the feet stay where they are.
+        let Ok([du, dv, ds, dt]) = solve4(&j, &r) else {
+            break;
+        };
+        let moved = (ta.su * du + ta.sv * dv)
+            .length()
+            .max((tb.su * ds + tb.sv * dt).length());
+        if moved.is_nan() || moved >= last {
+            break;
+        }
+        last = moved;
+        uv = [
+            Point2::new(uv[0].x + du, uv[0].y + dv),
+            Point2::new(uv[1].x + ds, uv[1].y + dt),
+        ];
+    }
+    Some((uv[0], uv[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The proof and the classes against closed forms: a cylinder resting on a plane touches
+    //! it along a line (semi-definite: undecided), a sphere resting on it at a point
+    //! (definite), and the saddle `z = xy` crosses it along two lines through the origin
+    //! (indefinite), each off the origin (the reach is capped by the points' size). A cylinder lifted by three resolutions and a plane crossing at 10
+    //! degrees are no contact.
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Cylinder, Plane, Sphere};
+
+    const RES: f64 = 1e-6;
+
+    fn ground() -> Surface {
+        Surface::Plane(Plane::new(Frame::WORLD))
+    }
+
+    fn plane_extent() -> Extent2d {
+        Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap()
+    }
+
+    /// The cylinder of radius 1 along x, its axis at height `h`.
+    fn roller(h: f64) -> Surface {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, h),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+    }
+
+    fn on_ground(b: &Surface, be: &Extent2d, at: Point3) -> Option<(TouchEnd, Contact)> {
+        touch_end(
+            [&ground(), b],
+            [&plane_extent(), be],
+            at,
+            1e-5,
+            RES,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    fn turn_extent() -> Extent2d {
+        Extent2d::from_bounds(0.0, -5.0, core::f64::consts::TAU, 5.0).unwrap()
+    }
+
+    #[test]
+    fn a_cylinder_resting_on_a_plane_touches_it_along_an_undecided_line() {
+        let at = Point3::new(0.3, 2e-6, 1e-7);
+        let (t, c) = on_ground(&roller(1.0), &turn_extent(), at).unwrap();
+        // Within the reach of the line of contact (y = 0, z = 0), on the plane.
+        assert!(t.point.y.abs() < 1e-5 && t.point.z.abs() < 1e-9, "{t:?}");
+        assert!((t.point.x - 0.3).abs() < 1e-5);
+        // The reach covers the square: its size past the point's distance from its middle.
+        assert!((t.err - 1e-5 - (t.point - at).length()).abs() < 1e-18);
+        assert_eq!(t.swapped().swapped(), t);
+        // Semi-definite: one curvature is zero, which no enclosure proves.
+        assert_eq!(c, Contact::Undecided);
+    }
+
+    #[test]
+    fn a_sphere_resting_on_a_plane_is_a_point_contact() {
+        // Radius 1 about (3, 2, 1), its axis along x so that the contact is off its poles.
+        let f = Frame::new(
+            Point3::new(3.0, 2.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (t, c) = on_ground(&ball, &e, Point3::new(3.0 + 2e-6, 2.0 - 1e-6, 0.0)).unwrap();
+        assert!(
+            (t.point - Point3::new(3.0, 2.0, 0.0)).length() < 1e-9,
+            "{t:?}"
+        );
+        assert_eq!(c, Contact::Point);
+    }
+
+    #[test]
+    fn a_saddle_crosses_its_tangent_plane() {
+        // z = (x - 3)(y - 2) over [2, 4] x [1, 3]: a bilinear patch is an exact saddle.
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(
+            2,
+            2,
+            vec![
+                [2.0, 1.0, 1.0],
+                [2.0, 3.0, -1.0],
+                [4.0, 1.0, -1.0],
+                [4.0, 3.0, 1.0],
+            ],
+        )
+        .unwrap();
+        let saddle = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+        let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (t, c) = on_ground(&saddle, &e, Point3::new(3.0 + 3e-6, 2.0 + 1e-6, 0.0)).unwrap();
+        assert!(
+            (t.point - Point3::new(3.0, 2.0, 0.0)).length() < 1e-9,
+            "{t:?}"
+        );
+        assert_eq!(c, Contact::Crossing);
+    }
+
+    #[test]
+    fn a_lifted_cylinder_and_a_crossing_plane_are_no_contact() {
+        let at = Point3::new(0.3, 0.0, 0.0);
+        assert_eq!(
+            on_ground(&roller(1.0 + 3.0 * RES), &turn_extent(), at),
+            None
+        );
+        let (s, c) = scx_num::fmath::sin_cos(10f64.to_radians());
+        let tilted = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, -s, c),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        assert_eq!(on_ground(&tilted, &plane_extent(), at), None);
+    }
+}

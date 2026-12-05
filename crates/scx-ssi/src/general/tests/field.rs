@@ -485,6 +485,13 @@ fn the_field_path_traces_the_sm0_truths() {
 /// certificates, the pcurves within theirs, every truth sample within the accuracy of a
 /// chord; no touch or coincident piece.
 fn holds(case: &Case, t: &Traced) {
+    holds_with(case, t, ACC);
+}
+
+/// [`holds`] with the certificates' bound allowed up to `cap`; the curve is still held on
+/// both closed-form surfaces within the accuracy at every vertex and span middle (and
+/// within its certificate where that is tighter).
+fn holds_with(case: &Case, t: &Traced, cap: f64) {
     assert!(!t.branches.is_empty(), "{}", case.name);
     assert!(
         t.touches.is_empty() && t.coincident.is_empty(),
@@ -494,7 +501,8 @@ fn holds(case: &Case, t: &Traced) {
     let mut chords = Vec::new();
     for b in &t.branches {
         let bound = b.certificate.curve.to_surfaces().mm();
-        assert!(bound <= ACC, "{}: {bound}", case.name);
+        assert!(bound <= cap, "{}: {bound}", case.name);
+        let held = bound.min(ACC);
         let c = &b.curve;
         // A cubic through the vertices (a span may stay a chord): the vertices are at the
         // distinct knots; the curve is held at them and at each span's middle.
@@ -527,7 +535,7 @@ fn holds(case: &Case, t: &Traced) {
                 .distance([p.x, p.y, p.z])
                 .abs()
                 .max(case.surfs[1].distance([p.x, p.y, p.z]).abs());
-            assert!(r <= bound + 1e-12, "{}: {r} > {bound}", case.name);
+            assert!(r <= held + 1e-12, "{}: {r} > {held}", case.name);
             for (side, pc) in b.pcurves.iter().enumerate() {
                 let on = case.pair[side].0.point(pc.point(k));
                 let within = match b.certificate.on_surface[side] {
@@ -1477,15 +1485,16 @@ fn node_cases() -> Vec<(Case, Point3)> {
         let a = fmath::atan2(p.z, fmath::hypot(p.x, p.y) - 3.0) / TAU;
         a.rem_euclid(1.0)
     };
+    // The NURBS form's `v` is not the tube's angle (its rational quarter arcs run unevenly:
+    // `v = 0.15` is the angle 0.1513 turns), so the cut is read on the surface itself.
+    let cut = nurbs(&torus, rect(0.0, 0.15, 1.0, 0.9));
+    let [lo, hi] = [0.15, 0.9].map(|v| tube(cut.0.point(Point2::new(0.5, v))));
     out.push((
         truth_case(
             "torus figure eight, node inside a piece",
-            [
-                (plane, rect(-5.0, -2.0, 5.0, 2.0)),
-                nurbs(&torus, rect(0.0, 0.15, 1.0, 0.9)),
-            ],
+            [(plane, rect(-5.0, -2.0, 5.0, 2.0)), cut],
             &t,
-            |p| (0.15..=0.9).contains(&tube(p)),
+            |p| (lo..=hi).contains(&tube(p)),
             |p| p,
         ),
         p3(t.nodes[0].point),
@@ -1495,17 +1504,21 @@ fn node_cases() -> Vec<(Case, Point3)> {
 
 /// A figure eight is traced with a crossing node at its node, the branches meeting there
 /// and holding to the truth as any branch does; or it is refused as unresolved at the node.
-/// All three are refused for now (73 §26): `g`'s rounding is fixed while its signal near a
-/// node shrinks as the square of the distance, so the saddle cells within reach of the
-/// rounding span more than the coincidence (2.7e-6 for Viviani's, 1.2e-6 for the torus's
-/// inside a piece); the torus's at the common corner of four pieces is refused where the
-/// pieces' node ends are matched.
+/// Both of the torus's figure eights are traced (row PF1102: the node's square is a proved
+/// crossing touch); Viviani's may still be refused (73 §26: `g`'s rounding is fixed while
+/// its signal near a node shrinks as the square of the distance, so the saddle cells within
+/// reach of the rounding span more than the coincidence). A span that ends at a node keeps the node's bound (the
+/// march's certifier concedes such a span its distance to the node once it is within 256
+/// coincidences, `certify.rs` `near`: no Krawczyk test runs at a node), so the
+/// certificates may reach that far; the curve itself is held on both closed-form surfaces
+/// within the accuracy (the torus's: 1.04e-7 at worst, away from the node).
 #[test]
 fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
+    let near = 256.0 * zone().mm();
     for (case, at) in node_cases() {
         let t = match trace(&case.pair, &mut Budget::unlimited()) {
             Ok(t) => t,
-            Err(SsiError::Unresolved { at: p, .. }) => {
+            Err(SsiError::Unresolved { at: p, .. }) if case.name == "viviani" => {
                 assert!(dist(p, at) <= 1e-5, "{}: refused at {p:?}", case.name);
                 continue;
             }
@@ -1523,7 +1536,7 @@ fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
             case.name,
             crossings[0].point
         );
-        holds(&case, &t);
+        holds_with(&case, &t, near);
     }
 }
 

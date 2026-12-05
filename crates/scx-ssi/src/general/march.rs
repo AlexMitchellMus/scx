@@ -157,6 +157,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
 use super::net::up;
+use super::touch_end::TouchEnd;
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
@@ -665,6 +666,9 @@ struct March<'a, 'b> {
     made: Vec<Node>,
     /// The curves an exit may end on ([`Along`]).
     along: &'b [Along<'b>],
+    /// The proved crossing nodes where the surfaces touch, which a branch arriving within two
+    /// steps joins ([`TouchEnd`], row PF1102).
+    touch: &'b [TouchEnd],
     budget: &'b mut Budget,
     stop: &'b Stop,
     /// The steps tried so far, against [`MAX_MARCH_TRIES`].
@@ -697,6 +701,7 @@ impl<'a, 'b> March<'a, 'b> {
             nodes: Vec::new(),
             made: Vec::new(),
             along,
+            touch: &[],
             budget,
             stop,
             tries: 0,
@@ -837,6 +842,7 @@ pub(crate) fn march(
     seeds: &[Seed],
     nodes: &[&Critical],
     along: &[Along<'_>],
+    touch: &[TouchEnd],
     tol: f64,
     res: f64,
     swap: bool,
@@ -846,14 +852,20 @@ pub(crate) fn march(
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
     let mut m = March::new([sa, sb], [ea, eb], along, tol, res, budget, stop);
+    m.touch = touch;
     for s in seeds {
+        // A seed within a touch end's reach is the end itself: the curve has no tangent
+        // there to march along, and the branches through it arrive from the others.
+        let at_touch = touch
+            .iter()
+            .any(|t| (t.point - s.point).length() <= NEAR * t.err);
         let st = m.state(s.uv).ok_or_else(|| stalled(s.point, 0.0))?;
         let rim = m.rim_of(&st);
         m.seeds.push(SeedRec {
             point: s.point,
             uv: s.uv,
             rim,
-            used: false,
+            used: at_touch,
         });
     }
     let mut by_x: Vec<usize> = (0..m.seeds.len()).collect();
@@ -872,10 +884,16 @@ pub(crate) fn march(
         let reach = st.j[0].p.max_dimension().max(st.j[1].p.max_dimension());
         let gap = (st.gap - 64.0 * 16.0 * f64::EPSILON * reach).max(0.0);
         let off = (2.0 * gap / least).sqrt();
+        // A node within a touch end's reach is that end: no arc leaves it (the curve has
+        // no direction to step along there), and the branches through it arrive from the
+        // seeds (row PF1102).
+        let at_touch = touch
+            .iter()
+            .any(|t| (t.point - c.point).length() <= NEAR * t.err);
         m.nodes.push(NodeRec {
             point: c.point,
             uv: c.uv,
-            slots: dirs.map(|d| (d, false)),
+            slots: dirs.map(|d| (d, at_touch)),
             err: if off.is_finite() {
                 m.tol.max(up(1.01 * off))
             } else {
@@ -1671,6 +1689,100 @@ impl March<'_, '_> {
         self.walk(q, sign, Cut::Node(n), None, Some((start, h)))
     }
 
+    /// The touch end ahead of `st` within two steps `h` along `dir`, and its distance.
+    fn touch_ahead(&self, st: &State, dir: Vec3, h: f64) -> Option<(TouchEnd, f64)> {
+        self.touch.iter().find_map(|t| {
+            let d = t.point - st.p;
+            let dist = d.length();
+            (dist > 0.0 && dist <= 2.0 * h && d.dot(dir) >= 0.7 * dist).then_some((*t, dist))
+        })
+    }
+
+    /// The seeds on the last span of an arc, from `st` along `d0` into touch end `t` at its
+    /// vertex `end`, taken as used, as a step's are; one already used there is a second arc along
+    /// the same curve, the march's stall. The seeds within the end's reach are the end's
+    /// own (taken at the start).
+    fn touch_seeds(
+        &mut self,
+        st: &State,
+        d0: Vec3,
+        t: &TouchEnd,
+        end: &Vert,
+    ) -> Result<(), SsiError> {
+        let c = Hermite::new(st.p, d0, t.point, end.t);
+        for (_, i) in self.seeds_near(&c, &st.uv, &end.uv) {
+            let Some(s) = self.seeds.get(i) else { continue };
+            if (s.point - t.point).length() <= NEAR * t.err
+                || (s.point - st.p).length() <= NEAR * self.tol
+            {
+                continue;
+            }
+            if s.used {
+                return Err(stalled(s.point, (t.point - st.p).length()));
+            }
+            self.use_seed(i);
+        }
+        Ok(())
+    }
+
+    /// The touch end whose reach holds `st`: the walk has arrived.
+    fn touch_within(&self, st: &State) -> Option<TouchEnd> {
+        self.touch
+            .iter()
+            .find(|t| (t.point - st.p).length() <= t.err)
+            .copied()
+    }
+
+    /// The last vertex of an arc that arrives at touch end `t` from `st` along about the unit
+    /// `d`, and its node ([`NodeKind::Crossing`], made if new: the branches through it are
+    /// joined there). An end on a periodic seam is
+    /// read on the seam's side nearer `st`, so the last span does not cross the period.
+    fn touch_vert(&mut self, st: &State, t: &TouchEnd, d: Vec3) -> Option<(Vert, usize)> {
+        let mut uv = t.uv;
+        for k in 0..2 {
+            let sd = self.side(k);
+            for axis in 0..2 {
+                if !sd.seam.get(axis).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (lo, hi) = (sd.lo(axis), sd.hi(axis));
+                let (x, from) = (coord(&uv, k, axis), coord(&st.uv, k, axis));
+                let near = self.uv_tol(st, k, axis);
+                let other = if (x - lo).abs() <= near {
+                    hi
+                } else if (hi - x).abs() <= near {
+                    lo
+                } else {
+                    continue;
+                };
+                if (other - from).abs() < (x - from).abs() {
+                    set_coord(&mut uv, k, axis, other);
+                }
+            }
+        }
+        let at = self.state(uv)?;
+        // The curve arrives along the null direction nearest `d` (the branches through a
+        // tangency cross along them, as at a node); a touch along a line has none.
+        let d = null_directions(&at)
+            .and_then(|(dirs, _)| {
+                dirs.into_iter()
+                    .filter(|w| w.dot(d) > 0.0)
+                    .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
+            })
+            .unwrap_or(d);
+        let [ja, jb] = at.j;
+        let v = Vert {
+            p: t.point,
+            uv,
+            t: d,
+            vel: [ja.velocity(d)?, jb.velocity(d)?],
+            node: Some(t.err),
+            arrive: None,
+            sided: false,
+        };
+        Some((v, self.made_node(&at, NodeKind::Crossing)))
+    }
+
     /// The node ahead of `st` within two steps `h` along `dir`, the slot it arrives by and
     /// its distance.
     fn node_ahead(&self, st: &State, dir: Vec3, h: f64) -> Option<(usize, usize, f64)> {
@@ -1726,6 +1838,25 @@ impl March<'_, '_> {
             let dir = fr.t * sign;
             let bound = self.bound(&fr);
             let mut h = last_h.map_or(bound, |l: f64| bound.min(2.0 * l));
+            // A touch end ahead: halfway first, then the arc ends on it (row PF1102).
+            if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
+                if dist > h {
+                    h = 0.5 * dist;
+                } else {
+                    let d = (t.point - st.p) * (1.0 / dist);
+                    let (v, n) = self
+                        .touch_vert(&st, &t, d)
+                        .ok_or_else(|| stalled(st.p, h))?;
+                    self.touch_seeds(&st, dir, &t, &v)?;
+                    verts.push(v);
+                    runs.push(Run {
+                        verts,
+                        start: run_start,
+                        end: Cut::Node(n),
+                    });
+                    return Ok(runs);
+                }
+            }
             let ahead = self.node_ahead(&st, dir, h);
             if let Some((_, _, dist)) = ahead
                 && dist > h
@@ -1784,6 +1915,22 @@ impl March<'_, '_> {
                     _ => h *= 0.5,
                 }
             };
+            // A step that lands within a touch end's reach has arrived: the arc ends on it,
+            // with the tangent it arrives by (row PF1102). There the surfaces' normals agree,
+            // so the point has no frame of its own.
+            if let Some(t) = self.touch_within(&next) {
+                let (v, n) = self
+                    .touch_vert(&st, &t, fr.t * sign)
+                    .ok_or_else(|| stalled(next.p, h))?;
+                self.touch_seeds(&st, fr.t * sign, &t, &v)?;
+                verts.push(v);
+                runs.push(Run {
+                    verts,
+                    start: run_start,
+                    end: Cut::Node(n),
+                });
+                return Ok(runs);
+            }
             let Some(nfr) = frame(&next) else {
                 // A curve that runs into a stretch meets it where the normals agree (two curves
                 // of the intersection meet): no tangent there, and the arc ends at the node.
