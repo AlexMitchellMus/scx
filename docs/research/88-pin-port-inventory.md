@@ -36355,6 +36355,18 @@ All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pa
 **Tests.** Moved to `Scope::Full` (were `Scope::Import`): every check in `loft_runs` (seven, including the corner cuts, the weights, the rectangle against a spline, the rounded rectangles, the square against a smooth section, the joined spans), every check in `loft_connectors` (its `clean` helper; `clean_in` folded into it), and in `loft_sheet` the halved zigzag and the three rings (the `UNBANDED` scope, `held_in` and `opened_in` folded into `held` and `opened`). `loft_runs`' `made` and `clean` lose their scope argument. Added `cross::band::tests::the_bands_sides_bound_a_smooth_joint_and_not_a_fold` (a smooth joint with zero determinant bounded to `e`, a right crease to `sqrt 2 e`, a fold refused, a turning tangent still first order). None removed.
 
 **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
+
+## brepmake6 port slice 3 as built (12-05): a closed section's start under leaves
+
+Ruling 12-05 ("skinned_sheet start under leaves"). The pin's `loft_sheet_leaving` skins with `matched` (`create_skin_primitive_with_ends`): a closed profile whose plane turns from the one before keeps its start as given and is only wound the way the one before winds. Without `matched` (plain `loft_sheet`), the start moves to the one nearest the profile before. scx's `loft_sheet` always moved it (the OPS3-4 departure).
+
+**Built** (`scx_make::loft::sheet`): `rows` and `turn` take a `Starts` (`Nearest` or `Kept`). `loft_sheet` passes `Kept` when the leaves condition the sheet (`leaves_of` gives `Some`), else `Nearest`. Reversal of a section that runs back against the one before is unchanged in both. `free_sheet_of`, the sheet `loft_sheet_end_frames` reads, passes `Kept`: the pin's `loft_end_frames` reads the matched skin too ("the skin of matched sections, as a leave conditions it: starts kept"), so a frame and the sheet its leave makes agree. `loft_capped_loops` keeps `Nearest`.
+
+**Mapping:** `solidcore_ops::sweep::skinned_sheet` -> `scx_make::loft::sheet::loft_sheet` (whole: the departure is closed). `solidcore::sweep::loft_end_frames` skin -> `free_sheet_of` (kept starts, as the pin).
+
+**Test** (scx-make `loft_leave`): `a_sheets_leaves_keep_a_closed_sections_start`. A square above another that runs back and starts one corner on: with no leaves it is restarted, so faces trace `[[0,6],[1,5],[2,4],[3,7]]`; with leaves `(0 deg, 1.5)` at both ends, its start is kept, so its walls twist a quarter turn: `[[0,7],[1,6],[2,5],[3,4]]`. The existing `loft_sheet` and frames tests are unchanged and pass.
+
+**Cost:** the free path (`Nearest`) runs the same code as main. No corpus case passes leaves, so case-cost is skipped. sampled: none. solidcore bugs: none.
 ## boolean7 port slice 1 as built (12-05): PF1156, a piece between merged points held to their gap
 
 **Case.** `screw_boolean::a_block_touching_the_inner_wall_unites_in_either_order`: the square thread (pitch 2, 0.5 and 0.75 turns) united with a unit block at `(4, 0, -0.01)`. The block's face `x = 5` touches the thread's inner wall (radius 5) along a ruling, and its bottom lies 0.01 under the thread's start. The pin builds both orders: 18.27875956143 and 26.91813935880. On main, block first built these volumes. Thread first was refused `Unsupported(Nurbs { operand 1, Face 3 })`.
