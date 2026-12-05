@@ -743,7 +743,9 @@ fn plan(
         // strip round a rim, not the box over the whole rim: two pieces that meet one corner
         // round's box from either side reach no farther than each does with it); else the
         // one hull.
-        let (zones, gaps) = if added.split {
+        let (zones, gaps) = if added.fine {
+            (added.parts.clone(), boxes.clone())
+        } else if added.split {
             let mut zones: Vec<Extent3d> = Vec::new();
             for b in &boxes {
                 zones.push(*b);
@@ -807,12 +809,20 @@ fn plan(
         }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
+        // What the heal adds lies in these boxes: its pieces' and the deleted faces'.
+        let reached: Vec<Extent3d> = if split { zones.clone() } else { vec![hull] };
         if !near.is_empty() {
             let (carriers, every) = carriers(body, cycles, &faces)?;
             let mut rest = near.as_slice();
-            while let Some((at, r)) =
-                patch_meets(work, rest, &meets, (&carriers, every), &gaps, &zones)?
-            {
+            while let Some((at, r)) = patch_meets(
+                work,
+                rest,
+                &meets,
+                (&carriers, every),
+                &gaps,
+                &zones,
+                added.fine.then_some(reached.as_slice()),
+            )? {
                 let f = *nth(rest, at)?;
                 let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? else {
                     return Err(r.into());
@@ -822,15 +832,14 @@ fn plan(
                 rest = rest.get(at + 1..).unwrap_or_default();
             }
         }
-        // A face on a cylinder about a neighbour cylinder's axis, wider than the hull's
-        // farthest corner from that axis, is clear of everything the heal adds (CO28: the
-        // tube's outer wall round a bore groove).
-        let reached: Vec<Extent3d> = if split { zones.clone() } else { vec![hull] };
+        // A face whose surface keeps out of every box the heal adds to is clear of it (CO28:
+        // the tube's outer wall round a bore groove; PF1129: a ball round a cup's floor).
         for &f in &meets {
             if clear.contains(&f) {
                 continue;
             }
-            if beyond(body, f, cycles, &hull, work.tol)? {
+            let surface = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+            if misses_boxes(surface, &reached, work.tol) {
                 clear.insert(f);
             } else if let Some(rests) = clears(body, f, cycles, gone, &hull, work.tol)? {
                 clear.insert(f);
@@ -946,45 +955,6 @@ fn bounds_region(made: &Brep, f: FaceId) -> bool {
     }
     let outer = loops.remove(0);
     scx_planar::Region::new(outer, loops, made.resolution()).is_ok()
-}
-
-/// Whether face `f` lies on a cylinder whose axis line is exactly a neighbour cylinder's
-/// ([`on_axis`]) and whose radius exceeds, by more than `tol`, the farthest corner of `hull`
-/// from that axis: every point of `f` is then outside the hull, so the material the heal adds
-/// (bounded by the deleted faces and the patch, so inside their boxes' hull) never reaches it.
-fn beyond(
-    body: &Brep,
-    f: FaceId,
-    cycles: &[Vec<Bound>],
-    hull: &Extent3d,
-    tol: f64,
-) -> Result<bool, LocalError> {
-    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let Surface::Cylinder(q) = face.surface() else {
-        return Ok(false);
-    };
-    let seen: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
-    for n in seen {
-        let nf = body.face(n).ok_or_else(|| absent(n.into()))?;
-        let Surface::Cylinder(c) = nf.surface() else {
-            continue;
-        };
-        if on_axis(c.frame(), q.frame()).is_none() {
-            continue;
-        }
-        let (o, z) = (c.frame().origin(), *c.frame().z());
-        let far = box_corners(hull)
-            .iter()
-            .map(|p| {
-                let d = *p - o;
-                (d - z * d.dot(z)).length()
-            })
-            .fold(0.0_f64, f64::max);
-        if q.radius().mm() > far + tol {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Whether face `f` keeps out of every box of `reached` grown by `by` (a negative `by`, as
@@ -1159,7 +1129,12 @@ fn carriers(
 /// with its place in `near`. Certificates only, from the face's own vertices and box: vertices strictly
 /// on both sides of a carrier, or one on it and inside the hull, mean the face meets the
 /// patch; a face whose box lies strictly on the material side of a carrier, with every
-/// vertex there, is swallowed. A face with no certificate is left to the box test.
+/// vertex there, is swallowed. A face with no certificate is left to the box test. Where the
+/// reach is a ring's pieces (`pieces`, [`ring_pieces`]), a face whose surface keeps out of
+/// every piece is not named as met, wherever its vertices lie. Over one coarse box the
+/// exclusion is not drawn here: a face it clears there is still left to the box test, which
+/// cannot clear what such a box crosses (the sleeve over a groove,
+/// `issue_3218_defeature_limits.rs`, would go from a refusal to unsupported).
 fn patch_meets(
     work: &Work<'_, '_>,
     near: &[FaceId],
@@ -1167,6 +1142,7 @@ fn patch_meets(
     (carriers, every): (&[Carrier], bool),
     gaps: &[Extent3d],
     zones: &[Extent3d],
+    pieces: Option<&[Extent3d]>,
 ) -> Result<Option<(usize, DeleteRefusal)>, LocalError> {
     let body = work.body;
     let tol = work.tol;
@@ -1183,7 +1159,12 @@ fn patch_meets(
                         .is_some_and(|e| gaps.iter().any(|g| !e.are_disjoint(g, 0.0)))
             });
             let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);
-            if on_in_hull || (wide && both) || ball_meets(body, f, c, gaps, tol)? {
+            // A face whose surface keeps out of every box the heal adds to cannot meet the
+            // patch, however its vertices fall about a carrier (PF1129: a ball crossing the
+            // floor's plane far outside the round between the floor and a boss on it).
+            if (on_in_hull || (wide && both) || ball_meets(body, f, c, gaps, tol)?)
+                && !pieces.is_some_and(|p| misses_boxes(face.surface(), p, tol))
+            {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
             // Wholly on the material side: every corner of the box (the farthest point of a
@@ -1199,6 +1180,7 @@ fn patch_meets(
                     .all(|p| c.dist(*p).is_some_and(|x| x * side > tol))
                 && zones
                     .iter()
+                    .chain(gaps)
                     .any(|z| corners.iter().all(|p| z.contains_point(*p, 0.0)));
             if inner && c.inside < 0.0 {
                 return Ok(Some((at, DeleteRefusal::PatchEnclosesFace { face: f })));
@@ -1223,6 +1205,29 @@ fn patch_meets(
         }
     }
     Ok(None)
+}
+
+/// Whether `surface` keeps strictly out of every box in `boxes`: a plane with each box's
+/// corners strictly on one side of it, a sphere or cylinder with them strictly inside (the
+/// inside is convex, so the box lies in it and the surface misses the box). Certificates
+/// only; any other surface, or a corner within `tol`, is not cleared.
+fn misses_boxes(surface: &Surface, boxes: &[Extent3d], tol: f64) -> bool {
+    if !matches!(
+        surface,
+        Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_)
+    ) {
+        return false;
+    }
+    let own = Carrier {
+        surface: surface.clone(),
+        inside: 1.0,
+    };
+    let plane = matches!(surface, Surface::Plane(_));
+    !boxes.is_empty()
+        && boxes.iter().all(|g| {
+            let d: Vec<f64> = box_corners(g).iter().filter_map(|p| own.dist(*p)).collect();
+            d.len() == 8 && (d.iter().all(|&x| x < -tol) || (plane && d.iter().all(|&x| x > tol)))
+        })
 }
 
 /// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that
@@ -1478,6 +1483,9 @@ fn gap_face(body: &Brep, gone: &BTreeSet<FaceId>, b: Bound) -> Result<FaceId, Lo
 struct Reach {
     parts: Vec<Extent3d>,
     split: bool,
+    /// The parts hold the deleted faces too (a ring's spans, [`ring_pieces`]), so they stand
+    /// for the deleted faces' boxes as well.
+    fine: bool,
     /// The middle of a shaft nothing the closure adds or takes off reaches.
     core: Option<mouths::Core>,
 }
@@ -1487,6 +1495,7 @@ impl Reach {
         Self {
             parts: vec![b],
             split: false,
+            fine: false,
             core: None,
         }
     }
@@ -1665,7 +1674,7 @@ fn close(
         && b0.face != b1.face
     {
         let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
-        return ring(work, faces, [*b0, *b1], [&[], &[]], measure, plan).map(Reach::whole);
+        return ring(work, faces, [*b0, *b1], [&[], &[]], measure, plan);
     }
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut rails = [None, None];
@@ -1686,7 +1695,7 @@ fn close(
             && b0.face != b1.face
         {
             let measure = ring_reach(work, faces, [*b0, *b1], reach)?;
-            return ring(work, faces, [*b0, *b1], [r0, r1], measure, plan).map(Reach::whole);
+            return ring(work, faces, [*b0, *b1], [r0, r1], measure, plan);
         }
     }
     if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
@@ -1894,6 +1903,7 @@ fn banded(
         Ok(Some(parts)) => Ok(Reach {
             parts,
             split: true,
+            fine: false,
             core: None,
         }),
         Err(
@@ -1917,7 +1927,7 @@ fn ring(
     rest: [&[Bound]; 2],
     reach: Option<&BTreeMap<FaceId, Length>>,
     plan: &mut Plan,
-) -> Result<Extent3d, LocalError> {
+) -> Result<Reach, LocalError> {
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let refuse = || -> LocalError {
@@ -1972,7 +1982,9 @@ fn ring(
     let pieces = match work.section(gap, b[0].face, b[1].face, &corners)? {
         NewCurve::Pieces(pieces, _) => pieces,
         NewCurve::Coincident if rest.iter().all(|r| r.is_empty()) => {
-            return ring_fuse(work, b, &rails, &spokes, plan)?.ok_or_else(refuse);
+            return ring_fuse(work, b, &rails, &spokes, plan)?
+                .map(Reach::whole)
+                .ok_or_else(refuse);
         }
         _ => return Err(refuse()),
     };
@@ -2075,12 +2087,26 @@ fn ring(
         ring_grown(work, faces, [r0, r1], (&curve, ivl), &extended, reach)?;
     }
     let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
+    let mut grown_parts = Vec::new();
     for (e, (c, i)) in extended {
         if let Some(grown) = spoke_growth(body, e, &c, i)? {
             patch = patch.union(grown);
+            grown_parts.push(grown);
         }
         plan.spokes.insert(e, (c, i));
     }
+    let added = match ring_pieces(work, faces, &curve, ivl)? {
+        Some(mut parts) => {
+            parts.extend(grown_parts);
+            Reach {
+                parts,
+                split: true,
+                fine: true,
+                core: None,
+            }
+        }
+        None => Reach::whole(patch),
+    };
     for x in b.iter().chain(rest.iter().copied().flatten()) {
         if x.from != keep {
             plan.merges.insert(x.from, keep);
@@ -2102,9 +2128,126 @@ fn ring(
             .or_default()
             .push((Ins::New(idx), sense));
     }
-    Ok(patch)
+    Ok(added)
 }
 
+/// The most pieces a ring's reach is cut into ([`ring_pieces`]): spans past it are taken
+/// together, consecutive ones in each piece.
+const RING_PIECES: usize = 64;
+
+/// A ring's reach in pieces along it (PF1129): each Bezier patch of each deleted face's
+/// exact NURBS image (its knot spans; at most [`RING_PIECES`] pieces, consecutive patches
+/// taken together past that), its control points' box grown as [`gap_box`] grows it,
+/// with the box of the arc of the new closed edge `curve` (over `ivl`) between the feet of
+/// the patches' corners. The whole box (today's premise: what a neighbour gains between a
+/// rail and the new edge lies in their boxes) holds piece by piece: each piece holds its
+/// part of the face and of the new edge, so a face beside a curved ring, inside the one box
+/// over the whole ring but apart from every piece, is not named. `None` where a face has
+/// no such image (no uv box, a weight not positive) or a piece's feet span half the closed
+/// edge or more: the one box then.
+fn ring_pieces(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    curve: &Curve,
+    ivl: Extent1d,
+) -> Result<Option<Vec<Extent3d>>, LocalError> {
+    let period = ivl.length();
+    if period.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return Ok(None);
+    }
+    let zone = work.res.zone().mm();
+    let mut out = Vec::new();
+    for &g in faces {
+        let face = work.body.face(g).ok_or_else(|| absent(g.into()))?;
+        let Some(over) = face.uv_box() else {
+            return Ok(None);
+        };
+        let s = face.surface();
+        let over = match s {
+            Surface::Nurbs(n) => match over.intersect(n.domain()) {
+                Some(x) => x,
+                None => return Ok(None),
+            },
+            other => crate::blend::one_turn(other, over),
+        };
+        let Ok(net) = s.to_nurbs(&over) else {
+            return Ok(None);
+        };
+        let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+        let (ku, kv) = (net.knots(ParamAxis::U), net.knots(ParamAxis::V));
+        let patches = net.patch_tree().patches();
+        let each = patches.len().div_ceil(RING_PIECES).max(1);
+        for group in patches.chunks(each) {
+            let mut piece: Option<Extent3d> = None;
+            let mut feet = Vec::with_capacity(4 * group.len());
+            for &[su, sv] in group {
+                if work.budget.charge(1).is_err() {
+                    return Ok(None);
+                }
+                let b = patch_box(&net, su, sv);
+                if b.weights[0].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                    return Ok(None);
+                }
+                let (lo, hi) = (b.bbox.lo, b.bbox.hi);
+                let Some(pb) = Extent3d::hull([
+                    Point3::new(lo[0], lo[1], lo[2]),
+                    Point3::new(hi[0], hi[1], hi[2]),
+                ])
+                .and_then(|x| x.expanded(grow)) else {
+                    return Ok(None);
+                };
+                piece = Some(piece.map_or(pb, |x| x.union(pb)));
+                let (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) =
+                    (ku.get(su), ku.get(su + 1), kv.get(sv), kv.get(sv + 1))
+                else {
+                    return Ok(None);
+                };
+                for (u, v) in [(u0, v0), (u0, v1), (u1, v0), (u1, v1)] {
+                    let p = s.point(Point2::new(u, v));
+                    feet.push(work.foot_on(curve, p)?.foot().at);
+                }
+            }
+            let (Some(piece), Some(&t0)) = (piece, feet.first()) else {
+                return Ok(None);
+            };
+            // Each foot taken within half a turn of the first: the arc through them.
+            let half = 0.5 * period;
+            let (mut lo, mut hi) = (t0, t0);
+            for &t in &feet {
+                let t = t0 + (t - t0 + half).rem_euclid(period) - half;
+                (lo, hi) = (lo.min(t), hi.max(t));
+            }
+            if hi - lo >= half {
+                return Ok(None);
+            }
+            out.push(piece.union(enclose_arc(curve, ivl, lo, hi)?));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The box of the closed curve `c` over `[a, b]`, a range within one turn of its domain
+/// `ivl` that may run past either end: the part past it is taken a turn back.
+fn enclose_arc(c: &Curve, ivl: Extent1d, a: f64, b: f64) -> Result<Extent3d, LocalError> {
+    let (lo, hi, period) = (ivl.min(), ivl.max(), ivl.length());
+    let (a, b) = if a < lo && b <= lo {
+        (a + period, b + period)
+    } else if a >= hi {
+        (a - period, b - period)
+    } else {
+        (a, b)
+    };
+    if a < lo {
+        Ok(enclose(c, a + period, hi)?.union(enclose(c, lo, b.max(lo))?))
+    } else if b > hi {
+        Ok(enclose(c, a, hi)?.union(enclose(c, lo, b - period)?))
+    } else if b > a {
+        enclose(c, a, b)
+    } else {
+        let p = c.point(a);
+        Extent3d::hull([p, p]).ok_or_else(|| LocalDefect::NoBox.into())
+    }
+}
 /// The piece within its reach of every point of `on`, each given with that reach.
 fn piece_through<'p>(
     work: &mut Work<'_, '_>,

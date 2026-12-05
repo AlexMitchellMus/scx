@@ -2441,16 +2441,10 @@ fn fixture_cases(cs: &mut Vec<Case>) {
                     Err(e) => return Ok(Out::Differs(format!("volume_{e}").replace(' ', "_"))),
                 }
             }
-            // PF1129: scx refuses PatchIntersectsFace where the pin builds.
-            Ok(
-                match judge(
-                    r,
-                    &Want::default().faces(n).note("volume_below_the_input_s"),
-                ) {
-                    Out::Differs(why) => Out::Differs(format!("{why}_PF1129")),
-                    other => other,
-                },
-            )
+            Ok(judge(
+                r,
+                &Want::default().faces(n).note("volume_below_the_input_s"),
+            ))
         },
     );
 }
