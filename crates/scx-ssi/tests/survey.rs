@@ -492,12 +492,12 @@ fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
 }
 
 #[test]
-fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
+fn an_isolated_contact_of_order_four_is_a_touch() {
     // z = (x - 1/2)^4 + (y - 1/2)^4 on the plane z = 0: they touch at (1/2, 1/2, 0) alone,
-    // where the relative form vanishes. The pin reads such a point as a touch when it meets
-    // one (`adv_compute_singularity_point`), but its search does not meet this one and it
-    // answers nothing (bug:flat-contact-misread); the touch and a curve of such contacts
-    // (the strip above) are not told apart here, so both are refused.
+    // where the relative form vanishes (a flat valley). The box of a touch's reach around it
+    // is shallow and holds every critical point, so it is the touch (row PF1072). The pin
+    // reads such a point as a touch when it meets one, but its search does not meet this one
+    // and it answers nothing (bug:flat-contact-misread).
     let c = |i: usize| {
         if i.is_multiple_of(2) {
             1.0 / 16.0
@@ -519,18 +519,25 @@ fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
         [[-0.5, -0.5, 0.0], [-0.5, 1.5, 0.0]],
         [[1.5, -0.5, 0.0], [1.5, 1.5, 0.0]],
     ]);
-    let [e, swapped] = refusals(&bump, &plane);
-    assert!(
-        matches!(
-            e,
-            SsiError::Singular {
-                kind: scx_ssi::SingularKind::DegenerateForm,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
-    let (p, q) = (refused_at(&e), refused_at(&swapped));
+    let run = |(a, ae): &(Surface, Extent2d), (b, be): &(Surface, Extent2d)| {
+        intersect(
+            a,
+            ae,
+            b,
+            be,
+            acc(),
+            res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
+            &mut Budget::new(200_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (t, swapped) = (run(&bump, &plane), run(&plane, &bump));
+    assert!(t.branches.is_empty() && t.nodes.is_empty(), "{t:?}");
+    assert_eq!(t.touches.len(), 1, "{t:?}");
+    assert_eq!(swapped.touches.len(), 1, "{swapped:?}");
+    let (p, q) = (t.touches[0].point, swapped.touches[0].point);
     assert_eq!(arr(p).map(f64::to_bits), arr(q).map(f64::to_bits));
     // Where the gap is within the coincidence, each of |x - 1/2| and |y - 1/2| is at most
     // its fourth root.
@@ -538,6 +545,10 @@ fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
         (p.x - 0.5).abs() <= 1e-2 && (p.y - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9,
         "{p:?}"
     );
+    for (k, s) in [&bump, &plane].iter().enumerate() {
+        let on = s.0.point(t.touches[0].uv[k]);
+        assert!((on - p).length() <= 1e-9, "uv {k}: {on:?}");
+    }
 }
 
 /// Two walls that leave the same straight side smoothly, `gap` apart across it, in a frame no

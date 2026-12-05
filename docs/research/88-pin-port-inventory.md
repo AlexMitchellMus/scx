@@ -27628,6 +27628,44 @@ No test removed. The pin's D pocket, knife edge, sphere and cone frustum cases c
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## ssi port slice 7 as built (2026-12-05): an isolated contact of order four is a touch
+
+Row PF1072, first part. Slice 5 refused every flat valley (a contact whose relative form is
+zero) as `Singular::DegenerateForm`. The truth for an isolated one is a touch. It is now
+answered as a certified touch when `Survey::confined` proves three things (module docs of
+`general::loops`, "Flat contacts"):
+
+1. The box around the valley point whose sides reach at most `sqrt(tol size)` in space (a
+   touch's reach) has a height bound `k . (S_A - S_B)` within the coincidence. The bound is
+   the mean value form from the point, and at an order-4 contact the partials along `k` are
+   cubic in the distance.
+2. No edge of the pair meets the other piece. This is checked first, because a curve of
+   contacts that leaves the pair meets an edge, and those solves are one dimension fewer.
+3. The critical system has no root and no undecided box over the pair outside the box (at most
+   eight slabs), within `CONFINE` (16384) boxes. Past that bound, the refusal stands.
+
+Both pieces are graphs across `k`, so a loop of the pair surrounds a critical point, which
+lies in the box. The lens it bounds is then no deeper than the box's height bound, which is
+the definite touch's thin-lens argument. With no edge seed there is no arc.
+
+| Case (plane z = 0, tolerance 5e-6) | Pin | scx slice 5 | scx now |
+|---|---|---|---|
+| z = (x-1/2)^4 + (y-1/2)^4 | nothing | `DegenerateForm` | one touch at (1/2, 1/2, 0), certified, same bits both orders |
+| z = (x-1/2)^4 (a line of contact) | 2 touches at the line's ends | `DegenerateForm` | `DegenerateForm` (an edge meets it) |
+| z = (x-1/2)^2 / 2 (order 2 line) | the line, Tangent | the line, `Owed::TangentTrace` | the same |
+
+Cost: only at a flat valley, where scx used to refuse. The bump takes about 6000 solver boxes
+for the shell, and the valley is examined twice (the valleys pass and the pair's plan): 0.08 s
+in all. The strip's edge test refuses in 0.006 s.
+
+Tests: `survey.rs` `an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular`
+is changed on purpose into `an_isolated_contact_of_order_four_is_a_touch`. It expects one touch
+near (1/2, 1/2, 0), the same bits under a swap, and on both surfaces. The refusal it used to
+check was the stand-in for this answer.
+
+Sampled. None new. Solidcore bugs. `flat-contact-misread` updated: scx is right on the
+isolated case.
+
 ## boolean-strips port slice 1 as built (12-05): extrusions meet cylinders and planes closed form (ruling 12-05 Extrusion SSI route)
 
 **Scope.** The pin's #18166 drops (`curved_strip`, `duplicate_edge_run`, WR-647) remove copies that a near-tangent SSI leaves along a boundary edge. The pin's own case is a G2 round, a rational NURBS face whose rows along u are z-translates of one profile, against the cylinder of the body it was carried on. The profile ends exactly on the circle with G2 contact. scx's general SSI refused the pair: Unresolved over the whole window and over every u-slice, empty over v-slices 0 to 6, Unresolved at the tangent end. Per the ruling, scx solves the pair closed form instead, so the copies never form.
