@@ -32277,3 +32277,23 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none. Solidcore bugs: none.
 
+## offset-exec port slice 1 as built (12-05): the length across a continued side bounded from the control rows
+
+Branch `area-offset-exec-1`. The margin a face's surface is continued by (`scx_surface::extend_by_margin`, shared by `scx_offset::meets` and `scx_local::replace`) is asked again where the continuation reaches less than the margin across a side. The length across was read at nine stations a side (`Owed::ReachSampled`); it is now the pin's `shortest_across`: a lower bound from the control rows.
+
+**The bound.** For a NURBS surface, at each side the continuation moved, the iso rows at the old and the new side (`NurbsSurface::iso`), cut to the face box's other range (`NurbsCurve::trimmed`), share knots and weights. Their difference is then a convex combination of the differences of their control points, and its length is at least the least of those along their mean direction. This is a proof up to the rounding of the insertions, and it only sizes the continuation (callers certify what they cut on it). Where the rows differ in knots or weights, or the bound is not positive, the surface is not asked again, as in the pin.
+
+**Kinds.** As the pin does, analytic surfaces and revolutions are not asked again. An extrusion's rows never narrow: each side's two rows are translates, or lines along the sweep. An offset surface is not continued by `extend`, so it never reaches the bound. Before this slice scx asked analytic surfaces again from stations too.
+
+**ReachSampled** now covers the local reach only (`scx_local::replace::reach`, the pin's `local_extension_reach` and `corner`). Its doc says so, and `MARGIN_BASIS`'s doc drops the length across. The sampled-ledger site count is unchanged: `MARGIN_BASIS` is one site.
+
+**Test.** `scx-surface` `extend::a_margin_is_reached_where_the_rows_narrow_between_stations` is new. The rows are quadratic in u and least at u = 6/7, between the stations. The old reading reached 0.9986 of the margin at the waist; now both v sides reach it at every one of 421 stations. The pin's test (`a_narrowing_side_is_short_of_its_distance_where_it_narrows`) checks the bound on the pin's own ruled continuation of a bilinear basin, met at each side's middle. scx grows the box at the least chord speed, so a bilinear side never comes up short, and the new test covers the same branch (a side short where its rows narrow). Nothing was removed.
+
+**collapsed_face_radius** is replaced, not ported. The radius a collapse refusal reports is `OffsetSurfaceError::Collapses { part, radius, at }`, carried by `OffsetError::Faces`: each kind's closed form, and a NURBS fold's radius from the offset definition's fold check (77 PK2). The pin's sampled `proved_singular` search and its `|distance|` fallback have no caller here.
+
+| pin | scx |
+|---|---|
+| `reach::shortest_across` | `scx_surface::extend::shortest_across` (whole) |
+| `p2::collapsed_face_radius` | replaced by `scx_offset::surface::from_surface` (the Collapses radius) |
+
+**Sampled.** One site fewer in effect: the length across is no longer read at stations (the tag stays for the local reach). **Solidcore bugs.** None.

@@ -34,6 +34,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 
@@ -187,16 +188,14 @@ pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
     }
 }
 
-/// The stations each side of a box is read at by [`extend_by_margin`] (the pin's
-/// `EDGE_SAMPLES` intervals).
+/// The stations an edge is read at when an extension margin is sized (the pin's
+/// `EDGE_SAMPLES` intervals: `scx_local`'s local reach, `scx_offset`'s face reach).
 pub const MARGIN_STATIONS: u32 = 8;
 
 /// The basis of the extension margins scx reads at stations where the pin bounds them:
 /// `scx_local`'s local reach round a replacement, read at [`MARGIN_STATIONS`] stations per
 /// edge and at the vertices (the pin bounds it over each edge piece and corner,
-/// `local_extension_reach`, `corner`), and the length across a side ([`extend_by_margin`]'s,
-/// read at stations of the box where the pin bounds it from the control rows,
-/// `shortest_across`). Each sizes the continuation only; a short margin is the gap refusal,
+/// `local_extension_reach`, `corner`). It sizes the continuation only; a short margin is the gap refusal,
 /// never a wrong body. (`scx_offset`'s face reach is read at stations as the pin reads it,
 /// `extension_reach`: no proof is owed there.)
 pub const MARGIN_BASIS: Basis = Basis::Sampled {
@@ -207,42 +206,67 @@ pub const MARGIN_BASIS: Basis = Basis::Sampled {
 /// extension margin is sized (they add no reach): the pin's executive default, two degrees.
 pub const MARGIN_ANGLE: f64 = 2.0 * core::f64::consts::PI / 180.0;
 
-/// The least distance from the side of `fb` to the same side of `to` on `s`, over stations
-/// along each side that `to` moved (the pin's `shortest_across`, read at stations of the
-/// box rather than bounded from the control rows); `None` where no side moved or the least
-/// is not positive.
+/// A lower bound of the distance from each side of `fb` to the same side of `to` on the
+/// continued NURBS surface `s`, over the side's stations on `fb` (the pin's
+/// `shortest_across`, `offset_executive/reach.rs`): `None` where `s` is no NURBS surface
+/// (the pin asks again only for a B-spline), no side moved, a side's two rows differ in
+/// weights or knots, or the bound is not positive.
+///
+/// **The bound.** Each row is the iso curve at the side ([`NurbsSurface::iso`]), cut to the
+/// other direction's range of `fb` ([`scx_nurbs::NurbsCurve::trimmed`]): the two rows of a side are
+/// curves in the same parameter and basis, with the same weights, so their difference at a
+/// station is a convex combination of the differences of their control points, and its
+/// length is at least the least of those along their mean direction. It is a proof, not a
+/// reading at stations, up to the rounding of the insertions (it sizes the continuation
+/// only: callers certify what they build over the box they get). Past the box's corners
+/// the rows go on narrowing; the margin's one offset past the reach stands for them, as in
+/// the pin.
+///
+/// [`NurbsSurface::iso`]: scx_nurbs_surface::NurbsSurface::iso
 fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
+    let Surface::Nurbs(n) = s else {
+        return None;
+    };
     let (u, v, tu, tv) = (
         fb.x_interval(),
         fb.y_interval(),
         to.x_interval(),
         to.y_interval(),
     );
-    let stations = |e: Extent1d| {
-        (0..=MARGIN_STATIONS)
-            .map(move |i| e.min() + e.length() * f64::from(i) / f64::from(MARGIN_STATIONS))
-    };
     let mut least = f64::INFINITY;
-    let mut side = |near: f64, far: f64, along: Extent1d, swap: bool| {
+    let mut moved = false;
+    // `axis` is the parameter held at the side, `along` the other's range on `fb`.
+    for (axis, near, far, along) in [
+        (ParamAxis::U, u.min(), tu.min(), v),
+        (ParamAxis::U, u.max(), tu.max(), v),
+        (ParamAxis::V, v.min(), tv.min(), u),
+        (ParamAxis::V, v.max(), tv.max(), u),
+    ] {
         if near == far {
-            return;
+            continue;
         }
-        for t in stations(along) {
-            let at = |a: f64| {
-                if swap {
-                    s.point(Point2::new(t, a))
-                } else {
-                    s.point(Point2::new(a, t))
-                }
-            };
-            least = least.min(at(near).distance(at(far)));
+        moved = true;
+        let row = |at: f64| n.iso(axis, at).ok()?.trimmed(along).ok();
+        let (a, b) = (row(near)?, row(far)?);
+        if a.points().len() != b.points().len()
+            || a.weights() != b.weights()
+            || a.knot_vector() != b.knot_vector()
+        {
+            return None;
         }
-    };
-    side(u.min(), tu.min(), v, false);
-    side(u.max(), tu.max(), v, false);
-    side(v.min(), tv.min(), u, true);
-    side(v.max(), tv.max(), u, true);
-    (least.is_finite() && least > 0.0).then_some(least)
+        let diffs: Vec<Vec3> = a
+            .points()
+            .iter()
+            .zip(b.points())
+            .map(|(&p, &q)| Point3::from_array(q) - Point3::from_array(p))
+            .collect();
+        let mean = diffs.iter().fold(Vec3::ZERO, |m, &d| m + d);
+        let (_, direction) = mean.length_and_unit()?;
+        for &d in &diffs {
+            least = least.min(d.dot(direction.as_vec()));
+        }
+    }
+    (moved && least.is_finite() && least > 0.0).then_some(least)
 }
 
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
@@ -295,13 +319,14 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
 
 /// `s` continued past a face's box `fb` by `margin` (model length) on every side, and the
 /// box it is continued over (the pin's `extended_by_margin`): the box is grown at the
-/// face's least chord speed across it, and where the continuation reaches less than
-/// `margin` at some station of a side ([`MARGIN_STATIONS`]), it is asked again by
-/// `margin^2 / shortest`; a continuation refused that far keeps the first. A margin of 0,
-/// or a continuation refused, is `s` over `fb`.
+/// face's least chord speed across it, and where the continuation of a NURBS surface may
+/// reach less than `margin` across a side (a lower bound from the control rows, as the
+/// pin's `shortest_across`), it is asked again by `margin^2 / shortest`; a continuation
+/// refused that far keeps the first. Other kinds are not asked again, as in the pin. A
+/// margin of 0, or a continuation refused, is `s` over `fb`.
 ///
-/// **Sampled sizing.** The chord speeds and the shortest reach are read at stations, as the
-/// pin reads them. The result is the same surface over a wider domain ([`extend`]); callers
+/// **Sizing.** The chord speeds are read at the box's ends and middle (the pin extends
+/// by a distance met at each side's middle). The result is the same surface over a wider domain ([`extend`]); callers
 /// certify whatever they build on it over the domain it has, so a short continuation costs
 /// them a refusal, never a wrong result.
 #[must_use]
