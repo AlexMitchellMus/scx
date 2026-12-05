@@ -212,9 +212,9 @@ pub use round_face::{
     stands_over, whole_band,
 };
 pub use round_joint::{
-    Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder, along_axis_to_plane,
-    area_left, band_coverage, circle_joint_bands, circle_off_plane, circle_on_plane,
-    ellipse_in_frame, onto_cylinder, plane_meets_cylinder,
+    CircleJoints, Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder,
+    along_axis_to_plane, area_left, band_coverage, circle_joint_bands, circle_off_plane,
+    circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder, plane_meets_cylinder,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{ShellSide, shell_box, shell_side};
