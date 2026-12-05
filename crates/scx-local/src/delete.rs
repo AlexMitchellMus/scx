@@ -106,7 +106,8 @@ use scx_surface::{Plane, Surface};
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
 use crate::replace::{
-    NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic, uses_within,
+    NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, closure, is_analytic, run_holding,
+    uses_within,
 };
 pub(crate) use held::Held;
 
@@ -3398,7 +3399,9 @@ fn collapse(
         } else {
             let a = work.foot_on(&curve, own.point(old.min()))?.foot().at;
             let b = work.foot_on(&curve, own.point(old.max()))?.foot().at;
-            Extent1d::new(a.min(b), a.max(b)).ok_or(LocalDefect::Boundary)?
+            let m = work.foot_on(&curve, own.point(old.mid()))?.foot().at;
+            let (lo, hi) = run_holding(&curve, a, b, m, work.tol);
+            Extent1d::new(lo, hi).ok_or(LocalDefect::Boundary)?
         };
         // The part added to the spoke, with the new interval taken in the old one's period
         // (a closed spoke's new interval may come a whole turn on: a quarter turn's cap
@@ -4998,9 +5001,10 @@ fn run_on(
     let on = pc.curve.clone();
     let a = work.foot_on(&on, ends[0])?.foot().at;
     let b = work.foot_on(&on, ends[1])?.foot().at;
-    // Its run from the first end toward the second, as the spoke's; a closed meet by its
-    // direction there.
-    let ahead = if on.domain().period().is_none() {
+    // Its run from the first end toward the second, as the spoke's; a closed meet (a period,
+    // or a curve closed on a point, whose point there has two parameters) by its direction
+    // there.
+    let ahead = if on.domain().period().is_none() && closure(&on, work.tol).is_none() {
         b > a
     } else {
         let d = curve.jet::<1>(t0, Approach::Above).d[0];

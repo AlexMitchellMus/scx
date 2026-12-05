@@ -556,11 +556,11 @@ pub(crate) fn crease(
                 InsertError::Unrolled {
                     why:
                         RollWhy::ConeWall {
-                            cause: Some(WallCause::Folds { t }),
+                            cause: Some(WallCause::Folds { t, centre }),
                             ..
                         },
                     ..
-                } => Some(*t),
+                } => Some((*t, *centre)),
                 _ => None,
             };
             return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
@@ -601,8 +601,12 @@ struct Ready {
 /// edge the other end trims, which the insert does not build ([`InsertError::PastFace`]).
 /// Where every chain is the crease trim's (straight circular rounds and chords of line edges
 /// between planes) and every two regions are proved apart or meet back to back on that face,
-/// the body less each region, as [`crease`]. `None`, and nothing charged past the plan's
-/// corners, where the test fails: the insert then answers as before.
+/// the body less each region, as [`crease`] ([`Met::Made`]). [`Met::Apart`], and nothing
+/// charged past the plan's corners, where no two such ends meet: the insert then answers as
+/// before. [`Met::Refused`] where they meet but the crease's checks refuse them: the insert
+/// falls back to its routed path (row `PF1219`, a retry scx added: the crease's refusal is
+/// dropped for the routed path's answer; kept, docs/research/88 blend-exec9 slice 2), and the
+/// result is to owe `Owed::ScxRetry` once the shared sink records it.
 ///
 /// # Errors
 ///
@@ -615,18 +619,29 @@ pub(crate) fn meet(
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Creased>, InsertError> {
+) -> Result<Met, InsertError> {
     let Some(overflow) = met_ends(body, plan) else {
-        return Ok(None);
+        return Ok(Met::Apart);
     };
     match prepare(body, plan, asks, overflow, Entry::Meet, budget, cx) {
-        Ok(ready) => take(body, plan, ready, budget, cx).map(Some),
+        Ok(ready) => take(body, plan, ready, budget, cx).map(|made| Met::Made(Box::new(made))),
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         // retry: PF1219: any refusal of the crease's checks (`prepare`) falls back to the
-        // insert's routed path for the met ends, which answers as it did before this route;
-        // the crease's own refusal is dropped (kept, docs/research/88 blend-exec9 slice 2)
-        Err(_) => Ok(None),
+        // insert's routed path for the met ends (`Met::Refused`); the crease's own refusal is
+        // dropped (kept, docs/research/88 blend-exec9 slice 2)
+        Err(_) => Ok(Met::Refused),
     }
+}
+
+/// What [`meet`] answers.
+pub(crate) enum Met {
+    /// The body less each met end's region.
+    Made(Box<Creased>),
+    /// No two run-out ends of different chains meet on one planar end face.
+    Apart,
+    /// They meet, but the crease's checks refuse them: the insert's routed path answers
+    /// instead (row `PF1219`).
+    Refused,
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
@@ -1817,24 +1832,25 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
         return RollWhy::Section;
     };
     let reach = 2.0 * at.setbacks[0].max(at.setbacks[1]) + at.offsets[0].max(at.offsets[1]);
-    if let Some(u) = folds(wall, bis, r.mm())
+    if let Some((u, centre)) = folds(wall, bis, r.mm())
         .into_iter()
         .flatten()
         .flatten()
-        .find(|&(u, least)| {
+        .find(|&(u, least, _)| {
             if least {
                 u > -reach
             } else {
                 u < wall.len + reach
             }
         })
-        .map(|(u, _)| u)
+        .map(|(u, _, centre)| (u, centre))
     {
         let [t0, t1] = wall.span;
         return RollWhy::ConeWall {
             face,
             cause: Some(WallCause::Folds {
                 t: t0 + (t1 - t0) * u / wall.len,
+                centre,
             }),
         };
     }
@@ -1843,14 +1859,15 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
 
 /// The stations along the edge of `wall` (from its start) where the centres of a ball of
 /// radius `r` fold back, each with whether it is the least station on its branch (no ball
-/// before it) or the greatest (none after). The ball lies toward `bis`, between the faces.
+/// before it) or the greatest (none after), and the ball's centre there. The ball lies
+/// toward `bis`, between the faces.
 ///
 /// In the offset plane, `c = c0 + u d + v e` (`d` the edge's direction, `e` square to it),
 /// the offset cone (`rho = r_off + k h`, radius at height `h` along the axis) is the conic
 /// `g(u, v) = |q|^2 - h^2 - (r_off + k h)^2 = 0`, `q = c - O`, on its nappe
 /// `r_off + k h > 0`. The station `u` is extreme where `dg/dv = 0`, a line; on it `g` is a
 /// quadratic in one unknown, solved in closed form. `None` where the conic has no such line.
-fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
+fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool, Point3)>; 2]> {
     let cone = &wall.cone;
     let frame = cone.frame();
     let z: Vec3 = frame.z().into();
@@ -1903,7 +1920,8 @@ fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
         // on the nappe the ball's cone offset lies on, and a true turn of the station there
         let on = r_off + k * (h0 + u * hd + v * he) > 0.0;
         let gu = a * u + b * v + dl;
-        (on && gu != 0.0).then_some((u, -c / gu > 0.0))
+        let centre = wall.start + np * (side(np) * r) + d * u + e * v;
+        (on && gu != 0.0).then_some((u, -c / gu > 0.0, centre))
     }))
 }
 
