@@ -50,7 +50,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised, RoundKind};
 use scx_num::units::Length;
-use scx_surface::blend::{Section, Size};
+use scx_surface::blend::{Blend, Section, Size};
 use scx_surface::{Definition, Surface, same_surface};
 
 use crate::error::{
@@ -199,7 +199,7 @@ type Read = Option<([FaceId; 2], AskSize, Section)>;
 
 /// A stored blend's supports (the faces across its edges on the definition's support
 /// surfaces, one face each) and its size as the blend asks it.
-fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<Read, OffsetError> {
+fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -363,6 +363,16 @@ fn rules(round: &Surface, edge: &EdgeShape) -> bool {
     }
 }
 
+/// A constant round's radius offset by `along` along its own normal: `r - s_0 along`, the
+/// first support's side `s_0` (module docs); `None` for a round whose size varies.
+pub(crate) fn round_radius(blend: &Blend, along: f64) -> Option<f64> {
+    let Size::Constant(r) = blend.size() else {
+        return None;
+    };
+    let [s0, _] = blend.supports();
+    Some(r.mm() - s0.side().sign() * along)
+}
+
 /// The radius of a constant circular round offset by `d` away from the material, `None`
 /// where it collapses.
 fn exact_radius(
@@ -376,15 +386,14 @@ fn exact_radius(
         && let Definition::Blend(b) = p.definition()
     {
         let blend = b.base().blend();
-        let Size::Constant(r) = blend.size() else {
+        if !matches!(blend.size(), Size::Constant(_)) {
             return Err(unsupported(f, BlendWhy::NotExact));
-        };
+        }
         let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
             .map_err(OffsetError::Faces)?
             .first()
             .map_or(d, |m| m.2);
-        let [s0, _] = blend.supports();
-        let r1 = r.mm() - s0.side().sign() * along.mm();
+        let r1 = round_radius(blend, along.mm()).unwrap_or(0.0);
         return Ok((r1 > 0.0).then(|| Length::from_mm(r1)));
     }
     let aim = body.resolution().xsect().mm();
