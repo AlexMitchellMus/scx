@@ -2213,9 +2213,22 @@ fn run<R: Reach>(
                 && let Some(from) =
                     end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)? =>
         {
-            match on_centre(None, Some(from), budget) {
-                Some(r) => r,
-                None => marched(&tracer, at_first, lims, budget),
+            // row PF1171: between two planes along a straight edge the centre curve is the
+            // edge's line moved, so the edge's own spine has the same normal planes and
+            // stations; on it the run is the exact cylinder, its face no net
+            if centre_is_edge_line(curve, tracer.blend.supports()) {
+                let (t, uv) = from;
+                budget.charge(1)?;
+                let first = tracer
+                    .blend
+                    .station_from(t, uv)
+                    .map_err(|cause| TraceError::Station { edge: e, cause })?;
+                marched_from(&tracer, t, first, lims, budget)
+            } else {
+                match on_centre(None, Some(from), budget) {
+                    Some(r) => r,
+                    None => marched(&tracer, at_first, lims, budget),
+                }
             }
         }
         // row `PF1144` (coordinator ruling (a)): past an open end of a link whose curve is a
@@ -2345,6 +2358,18 @@ fn feet_off(
         }
     }
     Ok(None)
+}
+
+/// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is
+/// `curve`'s line moved, decided from their kinds: both supports planes and the edge a line
+/// (the offsets of two planes meet in a line parallel to the planes' own meeting). The edge's
+/// own spine then has the centre curve's normal planes, and a run on it is the closed-form
+/// cylinder.
+fn centre_is_edge_line(curve: &Curve, supports: &[Support; 2]) -> bool {
+    matches!(curve, Curve::Line(_))
+        && supports
+            .iter()
+            .all(|s| matches!(s.surface(), Surface::Plane(_)))
 }
 
 /// Row `PF1087`: whether a foot of `first` is off its face ([`feet_off`]) across a smooth
