@@ -831,21 +831,16 @@ fn blocks_flush_with_a_flat_nurbs_top_are_built() {
     let on = cuboid([1.0, 1.0, 4.0], [3.0, 3.0, 6.0], doc);
     // A bulge is read while the plane nearest the wall stays within half the zone of it, so
     // up to the whole zone; a block standing on the bulge's top stops a little sooner. Past
-    // that, the flush block's walls are refused where they meet the bulge. The block standing
+    // that, the pin refuses the flush block's walls where they meet the bulge; scx traces the
+    // crossing node there in either order (PF1148) and the union is the block's 76 and the
+    // whole bulge (4 d, above the flush top). The block standing
     // on it meets the bulge along its foot's sides only, lying in its plane, which the pin's
     // boundary step takes (PF907 group 2); the pin then refuses the bulge under its foot as a
     // thin wall, where scx proves the bulge lies on the foot's plane within the coincidence
     // (PF686) and shares the region, so union and cut are built as within the zone.
-    for (what, b, volumes, inside, outside, refused) in [
-        (
-            "flush",
-            &flush,
-            [76.0, 52.0, 12.0],
-            1.98,
-            2.02,
-            Some("ssi_pair"),
-        ),
-        ("on", &on, [72.0, 64.0, 0.0], 1.3, 1.4, None),
+    for (what, b, volumes, inside, outside) in [
+        ("flush", &flush, [76.0, 52.0, 12.0], 1.98, 2.02),
+        ("on", &on, [72.0, 64.0, 0.0], 1.3, 1.4),
     ] {
         for d in [0.0, inside * half] {
             let a = bulged(&block, d);
@@ -885,20 +880,15 @@ fn blocks_flush_with_a_flat_nurbs_top_are_built() {
         }
         let a = bulged(&block, outside * half);
         for (x, y) in [(&a, b), (b, &a)] {
-            if let Some(refused) = refused {
-                let e = run(x, y, BooleanOp::Union, doc).map(|_| ()).unwrap_err();
-                assert_eq!(e.name(), refused, "{what}: {e:?}");
-            } else {
-                let body = run(x, y, BooleanOp::Union, doc).unwrap();
-                checked(&body);
-                let v = volume(&body).unwrap();
-                let d = outside * half;
-                assert!(
-                    (v - volumes[0]).abs() <= 1e-9 + 16.0 * d,
-                    "{what}: {v} want {}",
-                    volumes[0]
-                );
-            }
+            let body = run(x, y, BooleanOp::Union, doc).unwrap();
+            checked(&body);
+            let v = volume(&body).unwrap();
+            let d = outside * half;
+            assert!(
+                (v - volumes[0]).abs() <= 1e-9 + 16.0 * d,
+                "{what}: {v} want {}",
+                volumes[0]
+            );
         }
     }
 }
