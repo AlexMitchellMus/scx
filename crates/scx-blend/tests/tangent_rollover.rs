@@ -412,9 +412,6 @@ fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
 /// `x < w0 + k z` (`k = (w1 - w0) / L`), so the strip is `w0 + k z` wide, then that rim rounded
 /// at 1.
 fn slanted_step(w0: f64, w1: f64) -> Brep {
-    use scx_boolean::{BooleanOp, boolean};
-    use scx_num::vector3d::Vec3;
-    let doc = Document::default();
     let body = prism(&[
         [-10.0, -5.0],
         [8.0, -5.0],
@@ -423,6 +420,37 @@ fn slanted_step(w0: f64, w1: f64) -> Brep {
         [0.0, 10.0],
         [-10.0, 10.0],
     ]);
+    slanted(&body, w0, w1)
+}
+
+/// Row `PF1171` with a cylinder: [`slanted_step`] with its wall `x = 0` replaced by the arc of
+/// radius `sqrt(50)` about `(-5, 5)` from `(0, 0)` to `(0, 10)`, the wall bulging over the
+/// strip and meeting it at 45 degrees along the line edge at the origin.
+fn slanted_arc_step(w0: f64, w1: f64) -> Brep {
+    use scx_num::frame::Sense;
+    let doc = Document::default();
+    let p = Point2::new;
+    let segs = vec![
+        Segment::line(p(-10.0, -5.0), p(8.0, -5.0)),
+        Segment::line(p(8.0, -5.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), p(0.0, 0.0)),
+        Segment::arc(p(-5.0, 5.0), p(0.0, 0.0), p(0.0, 10.0), Sense::Forward),
+        Segment::line(p(0.0, 10.0), p(-10.0, 10.0)),
+        Segment::line(p(-10.0, 10.0), p(-10.0, -5.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
+        .unwrap()
+        .body;
+    slanted(&body, w0, w1)
+}
+
+/// `body`'s strip rim cut slanted by the half-space `x < w0 + k z` (`k = (w1 - w0) / L`),
+/// then that rim rounded at 1 ([`slanted_step`]).
+fn slanted(body: &Brep, w0: f64, w1: f64) -> Brep {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::vector3d::Vec3;
+    let doc = Document::default();
     let k = (w1 - w0) / L;
     // the half-space as a prism along y over its (x, z) quad (the frame's x is z, its y is x)
     let pts = [
@@ -449,7 +477,7 @@ fn slanted_step(w0: f64, w1: f64) -> Brep {
         .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = boolean(&body, &cut, BooleanOp::Intersect, &mut cx)
+    let body = boolean(body, &cut, BooleanOp::Intersect, &mut cx)
         .unwrap()
         .body;
     run(&body, edge_at(&body, 0.5 * (w0 + w1), 0.0), 1.0)
@@ -634,6 +662,34 @@ fn the_whole_length_roll_owes_its_sections_proof() {
             .pin_method()
             .ends_with("tangent_rollover::sides_wholly_off")
     );
+}
+
+/// Row `PF1171` with a cylinder: between a plane and a cylinder on an axis parallel to it,
+/// along a straight edge (a ruling), the centre curve is a line along the axis too, so the
+/// part of the partial roll on the faces is the exact cylinder of the ball's radius, not a
+/// net. The edge meets the arc wall at 45 degrees, so the foot of a ball of 1 is 2.41 out on
+/// the strip, past the strip's flat at one end and short of it at the other.
+#[test]
+fn a_partial_roll_between_a_plane_and_a_cylinder_is_their_exact_cylinder() {
+    use scx_surface::Surface;
+    for (w0, w1) in [(2.0, 4.0), (2.5, 3.5)] {
+        let rim = slanted_arc_step(w0, w1);
+        let got = run(&rim, edge_at(&rim, 0.0, 0.0), 1.0).unwrap();
+        let cylinders = got
+            .done
+            .body
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 1.0).abs() < 1e-12)
+            })
+            .count();
+        // the rim's round of 1 and the round between the plane and the cylinder
+        assert_eq!(
+            cylinders, 2,
+            "{w0}->{w1}: the rim round and the round on the faces"
+        );
+        sound(&got.done.body);
+    }
 }
 
 /// Row `PF1171`: the part of a partial roll that runs between the two planes is their exact
