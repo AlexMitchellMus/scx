@@ -50,8 +50,10 @@ use scx_surface::blend::Support;
 
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
+mod over_end;
 mod past_side;
 
+pub(crate) use over_end::fit as over_end_fit;
 pub(crate) use past_side::fit as past_side_fit;
 
 /// The samples of the scan for the crossing's sign change.
@@ -478,6 +480,28 @@ fn on_surface(
         lo = (t, g);
     }
     Err(Missed::NoCrossing)
+}
+
+/// Whether rail `k` of `run` crosses end face `f`'s surface, continued past the face, over
+/// `[a, b]` of its trace: the pin's search for the rail's end on that surface
+/// (`rail_crossing_nearest`), whose failure is the corner's vertices failing.
+pub(crate) fn meets_end_surface(
+    run: &Run,
+    k: usize,
+    body: &Brep,
+    f: FaceId,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let (Some(s), Some(face)) = (run.blend().supports().get(k), body.face(f)) else {
+        return Ok(false);
+    };
+    match on_surface(s, face.surface(), [a, b], budget, stop) {
+        Ok(_) => Ok(true),
+        Err(Missed::NoCrossing) => Ok(false),
+        Err(m) => Err(m),
+    }
 }
 
 /// The end of a rail `s` (on face `support`) that runs past the vertex `v` along its edge on
