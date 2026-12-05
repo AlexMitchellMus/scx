@@ -27210,3 +27210,24 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
+
+## local-make port slice 23 as built (2026-12-05): a closed free-form path (PF921)
+
+`scx_paths::sweep_point_path` sweeps a region along a closed free-form path (its end within the zone of its start), where it refused `PathSweepCause::Closed`. This is the pin's `curve_swept` stitch round a closed path (#2192). The variant is gone; `PathSweepCause::Stitch` is new.
+
+- **Closing.** The path must close smoothly, or the closing join is `PathSweepCause::Corner { join: last }`. The frame is carried round as before. At the end, the last section is measured against the first, by the points that fix each profile segment: line ends, arc ends and centres, a circle's centre and start.
+  - Within the zone, the last section becomes the first.
+  - The frame's closing turn about the tangent is spread evenly over the path before the profile is placed, as the pin's `create_b_vectors_closing` does (#18117). It uses `scx_surface::frames::spread_closing`, now pub and shared with `curve_frames`, so every profile closes.
+  - A twist or end scale law that leaves the profile off itself is `Refusal::ClosedTurned`. The pin has no such law on this route.
+- **The tube.** Each loop's sections, placed in space, are lofted round by `scx_make::loft::loft_sheet`, which closes a sheet whose last section is its first. The sheet is sewn into a solid by `scx_stitch::sew(Want::Solid)`, the pin's `stitch_faces`. There are no caps. Holes are subtracted as on an open path.
+- **Mapping.**
+  - `construct::sweep_ends_coincide` -> `scx_paths::path_sweep::close` (whole: points of the sections rather than the iso curves' control points).
+  - `construct::path_leaves_its_start`, `EnclosedNet::new`, `EnclosedNet::point` -> replaced by `Walk::new`'s closed test. A loop of no length is refused by `loft_sheet` (`SectionsTogether`).
+  - `curve_sweep`, `create_curve_sweep`: partial, closed stitch done. Left: corners between free-form runs, and rails.
+  - `create_curve_sweep_with_placements`: ported.
+- **Tests.** `crates/scx-paths/tests/path_sweep.rs`, judged by Pappus (area times the loop's length):
+  - `a_closed_planar_spline_closes_on_itself`: circle and square tubes; the square has 4 walls and no caps.
+  - `a_closed_space_spline_spreads_its_turn`: on a loop with no mirror, the frame brings a square back 0.39 mm turned. With the turn spread, the square, the circle and a bored ring all close. A twist law of 0.3 rad is refused.
+  - `what_a_free_form_path_refuses_is_named`: its closed-spline refusal is replaced by a loop closing at a corner.
+
+**Sampled.** Unchanged: `Owed::PathSkin` (the integrated frame and the skin between stations). **Solidcore bugs.** None new.
