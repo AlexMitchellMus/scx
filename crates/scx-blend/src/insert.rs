@@ -3702,7 +3702,7 @@ fn once_routed(
                     // rows BL14g, PF1005)
                     // a join of unequal radii no fill takes names the smaller as the size
                     // that builds (row PF1137, the pin's `join::unequal_blends`)
-                    let via = match unequal_join_fit(plan, asks, c, *why) {
+                    let via = match unequal_join_fit(body, plan, asks, c, *why) {
                         Some((edge, fits)) => InsertError::too_large(edge, fits),
                         None => InsertError::ViaSetback {
                             vertex: *vertex,
@@ -4016,14 +4016,21 @@ struct SetbackCorner {
     ends: Vec<At>,
 }
 
-/// A join of two rounds of unequal radii (row `PF1137`, the pin's `join::unequal_blends`,
-/// solidcore-blend `fillet_corner/topology/join.rs`): each round is on its own radius, so no
-/// section ends both at the join. Where the setback fill does not take it, the round of the
-/// larger radius is too large and the smaller is the size that builds: the join is then a
-/// plain one. The larger edge and the smaller radius; `None` for any other corner, other
-/// sizes (a chamfer, a chord, a law) or radii the plan did not part (`why` not
-/// [`SetbackWhy::UnequalSizes`]).
+/// A join of two blends of unequal sizes (row `PF1137`, the pin's `join::unequal_blends`,
+/// solidcore-blend `fillet_corner/topology/join.rs`): each blend is on its own offsets, so no
+/// section ends both at the join. Where the setback fill does not take it, the blend of the
+/// larger size is too large and the smaller is the size that builds: the join is then a
+/// plain one. The larger edge and the smaller size; `None` for any other corner, other sizes
+/// (a law, a chord width, unequal distances or a distance and angle) or sizes the plan did
+/// not part (`why` not [`SetbackWhy::UnequalSizes`]).
+///
+/// The pin compares, side by side, the two blends' offsets from each face. A circular round's
+/// offset from either face is its radius, so the comparison is the radii's. Equal chamfers
+/// (the pin's constant-distance blends) compare their distances, and only at a tangent cliff
+/// join (row `FC12-2`, the pin's `cliff_join`, [`crate::cliff::tangent`]); elsewhere the
+/// pin's comparison leaves them alone.
 fn unequal_join_fit(
+    body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     c: &crate::plan::Corner,
@@ -4035,19 +4042,27 @@ fn unequal_join_fit(
     let [a, b] = c.blended() else {
         return None;
     };
-    let radius = |e: EdgeId| match corner::ask_of(plan, asks, e)? {
+    let size = |e: EdgeId| match corner::ask_of(plan, asks, e)? {
         BlendAsk {
             size: crate::Size::Radius(r),
             section: scx_surface::blend::Section::Circle,
             ..
-        } => Some(r.mm()),
+        } => Some((r.mm(), false)),
+        BlendAsk {
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(d)),
+            section: scx_surface::blend::Section::Chord,
+            ..
+        } => Some((d.mm(), true)),
         _ => None,
     };
-    let (ra, rb) = (radius(*a)?, radius(*b)?);
-    if ra > rb {
-        Some((*a, rb))
-    } else if rb > ra {
-        Some((*b, ra))
+    let ((sa, chord_a), (sb, chord_b)) = (size(*a)?, size(*b)?);
+    if chord_a != chord_b || (chord_a && !crate::cliff::tangent(body, plan, c)) {
+        return None;
+    }
+    if sa > sb {
+        Some((*a, sb))
+    } else if sb > sa {
+        Some((*b, sa))
     } else {
         None
     }
