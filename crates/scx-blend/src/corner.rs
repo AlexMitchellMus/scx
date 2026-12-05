@@ -418,7 +418,8 @@ pub fn classify(
                 && (crate::turn::plane_turn(body, plan, corner)
                     || (!lines() && crate::turn::closes(body, plan, corner))
                     || crate::turn::side_face_turn(body, plan, corner)
-                    || crate::turn::exact_turn(body, plan, corner)))
+                    || crate::turn::exact_turn(body, plan, corner)
+                    || crate::turn::mixed_round_turn(body, plan, corner)))
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
