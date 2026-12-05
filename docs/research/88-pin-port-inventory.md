@@ -32788,3 +32788,11 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
   - ported: wound_band_seam -> `Assembler::wound_band`; meets -> `about::meets`; Piece::heights_between -> `about::Piece::heights_between`; uses_about -> inside `Assembler::wound_band`;
   - replaced: ruling_crossing -> `about::Perpendicular::meet`.
 - Sampled: none added; the wound band's seam is untagged. Solidcore bugs: none.
+
+## STEP assembly port slice 4 as built (12-05): seams.rs helpers decided (ledger and test only)
+
+- **`seat_torus_seams` -> not needed.** The pin turns a torus face's frame so its tube and its longitude start at the face's seams, because it reads a face's box from where the form starts. scx reads the chart from the lifted loops. New test `a_torus_bounded_by_seams_off_its_start_is_the_whole_torus` (tp_step): a whole torus bounded by its seams at longitude 1 rad and tube angle 0.7 rad is one face of volume `2 pi^2 R r^2`. It passes on main.
+- **`drop_inner_slits` -> not needed.** The pin leaves an inner slit out of its face because its portable B-rep refuses a loop of no area. scx's B-rep holds the slit as an inner bound (`tp_kernel::a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed`, 81 §39). The point set is the same; scx keeps the file's slit edges where the pin drops them. A port was tried and reverted: it changed that test's counts and nothing else.
+- **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
+- **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
+- Sampled: none. Solidcore bugs: none.
