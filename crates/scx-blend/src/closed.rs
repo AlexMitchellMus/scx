@@ -387,6 +387,9 @@ pub(crate) struct Made {
     pub(crate) blend: Blend,
     pub(crate) exact: ExactRound,
     pub(crate) closed: Closed,
+    /// The proof owed where the run's ball was read by its face's curvature (a still ball
+    /// on a NURBS face, [`still`]).
+    pub(crate) sampled: Option<scx_num::cert::Owed>,
 }
 
 /// The ball's centre along the spine.
@@ -476,13 +479,21 @@ pub(crate) fn run(
     });
     if shape.is_none()
         && still.is_none()
-        && let Some((face, fits)) = still::open_zone(ask, budget, stop)?
+        && let Some(still::Open {
+            face,
+            fits,
+            partial,
+        }) = still::open_zone(ask, budget, stop)?
     {
         // just below the face's radius the ball rolls, but its round may still have no
         // section between the edge's ends: then the size named is the one at which it first
-        // has one (#14846)
-        let past = past_end::past_an_end(ask, Some(fits + margin), budget, stop)?
-            .filter(|p| p.radius < fits + margin);
+        // has one (#14846); not read for a face as wide along part of the edge only (#2652)
+        let past = if partial {
+            None
+        } else {
+            past_end::past_an_end(ask, Some(fits + margin), budget, stop)?
+                .filter(|p| p.radius < fits + margin)
+        };
         let fits = match past {
             Some(p) => past_end::fit(ask, p.radius, margin, budget, stop)?.unwrap_or(fits),
             None => fits,
@@ -504,6 +515,7 @@ pub(crate) fn run(
         });
     }
     let mut centre = None;
+    let mut sampled = None;
     let own;
     let ask = match still {
         Some(Turned {
@@ -512,9 +524,11 @@ pub(crate) fn run(
             lims,
             tm,
             shape: turned,
+            sampled: owed,
         }) => {
             shape = Some(turned);
             centre = Some(c);
+            sampled = owed;
             own = blend;
             &Ask {
                 lims,
@@ -741,6 +755,7 @@ pub(crate) fn run(
             pole,
             still: centre,
         },
+        sampled,
     }))
 }
 

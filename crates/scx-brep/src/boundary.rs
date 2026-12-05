@@ -58,8 +58,11 @@ pub enum UvSide {
 
 /// The parts a curved pcurve is cut into for its boxes.
 const PARTS: usize = 4;
-/// The most halvings of a part whose box is not finite: up to 64 pieces per part.
-const SPLITS: u32 = 6;
+/// The most halvings of a part whose box is not finite: up to 1024 pieces per part. A
+/// pcurve through a closed-form chart inverse is enclosed only in pieces of less than a
+/// turn, so a helix of 150 turns (PF1132) needs about 128 per part; only a part whose box
+/// is not finite is halved, so a pcurve enclosed at once does no more work.
+const SPLITS: u32 = 10;
 /// The further cuts of each part, in turn, until the signed area's sign shows (up to 256
 /// parts per use), and whether a smooth part takes the second-order form too
 /// ([`part_area`]): a loop whose sign shows at once does no more work than the mean value
