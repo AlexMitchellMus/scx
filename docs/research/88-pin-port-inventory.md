@@ -30076,6 +30076,7 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+
 ## io-2 port slice 1 as built (12-05): control lines that turn back within the allowance are unfolded
 
 **The pin.** `topology::unfold_line`, `unfolded_curve`, `unfolded_surface` and `moved_points` (#19471). An exporter's refinement can leave a spline's control polygon, or a row or column of its net, stepping back on itself by a fraction of the file's uncertainty. The pin's check then refused the body: "Bad NonMonotonic CPts" on the surface, and a cusp on the pcurve made from the curve. The reader moves such steps out before anything is measured. The ledger had these rows as ported or partial under `build_closing_gaps`, but scx had no counterpart: a folded net was read as written, and its face failed `Flaw::Folds` (test 5) in the import check.
@@ -30107,7 +30108,7 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
 - Gap (test-gaps.md): no body-level case of a non-planar folded face that main refuses with `Flaw::Folds`.
 - No tests removed.
 
-**Cost.** One pass over each NURBS edge curve's polygon and each B-spline face's net as it is read, with one copy of the points. `tp_step` measured as a whole, below.
+**Cost.** One pass over each NURBS edge curve's polygon and each B-spline face's net as it is read, with one copy of the points. `tp_step` measured as a whole (instructions:u, one core, three runs each, the new test left out): main 2120278422614, 2121273002518, 2120822897151; slice 1 2120147606670, 2120842615137, 2119919680362. Medians 2120822897151 and 2120147606670, -0.03%, within run-to-run noise (0.05%).
 
 **Sampled.** None. Every move is exact, and its bound is the farthest control point move: the curve or surface is a convex combination of its control points.
 
