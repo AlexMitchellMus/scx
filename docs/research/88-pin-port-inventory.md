@@ -28609,3 +28609,25 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+## blend-solver port slice 12 as built
+
+**Scope.** In the pin's `spline_seam_in_gap` (#19691), a closed B-spline face whose seam has one end on a rim and the other on a feature of the face. The case here is the floor of a notch cut over the seam. The pin's `turn_seam` carries such a seam to the gap. For a cone, scx's `seam::lift` (#24728) already does this: the end leaves the feature and lands on the rim's arc at the new place.
+
+**main.** `seam/spline.rs` read the end on the notch's floor as a rim, through the iso-line test of its two edges. Those edges' pcurves on the wall are fitted cubics, so the face was refused `SeamShape`. So were faces where the floor arcs read as a broken rim but the new place lies off them.
+
+**Built.**
+- `spline::wrap`, when one end's rim reads and the other's does not (`Region::Features` only), lays the seam out as a lift (`lifting`). The arcs it may land on are the iso-line uses of the seam's loop off the good rim's `v` that do not end at the feature vertex. Every other use stays in the gap's hull, the feature's edges among them.
+- `spline::turn` first finds the one arc whose `u` span holds the new place (`landing`). That arc's parameter there is its pcurve's own, which is the edge's. The turn then splits the arc, ends the seam at the new vertex and moves the seam's side of the loop with it (`lift::carry_onto`, split out of `Lift::carry` so it can be used for either surface). It reads the face again and moves it as before, with the rim's two new pieces as a broken rim whose new place is their joint, so nothing slides. The edges at the vertex the end left are then joined where the exact writer takes them (`chain::join_inner`, as for a cone). On the B-spline wall it does not take them, because their pcurves are fitted, so that vertex stays.
+- Turn back: the lift is checked first (`lift::plan_back`), then the records are restored. The end is then carried back to the vertex it left, and the arc's two pieces are joined as one pcurve running on (`Joint::join_running_on`, `Draft::join_edges_at`). The cone's `join_edges_at_anew` rewrites every pcurve of the wall, which a fitted pcurve refuses (`Left(Uses)`).
+
+**Results.** New tests in `seam_turn.rs`:
+- `a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back` and `an_extruded_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back`. They cover a notch at 0, 3 and -3 degrees, and notches at 0 and 180 degrees. In each, `Region::Loops` refuses the face and `Region::Features` turns it lifted. The turned body is valid with the same measures and its seam is clear. The turn back gives the input's ids, counts and measures, with the seam on the floor again.
+- On the extruded wall the check's undecided orders at procedural edges may grow by the edges the lift adds (one), and by no more (`same_wall`).
+
+**Costs.** Counted with temporary prints, not committed. Over the fillets corpus and the blend replays, no closed B-spline face reaches the spline turn or the lift layout (0 calls each). No corpus body changes.
+
+**Ledger.** `spline_seam_in_gap` stays partial. Its feature-end arm is now built. Left: the pin's chain-only gap. scx reads every edge of the face, so its gap is also clear of edges outside the chain.
+
+**Sampled.** None new.
+
+**Solidcore bugs.** None.
