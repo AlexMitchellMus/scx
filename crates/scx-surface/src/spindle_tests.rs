@@ -332,3 +332,285 @@ fn an_apple_far_off_has_no_crease_at_its_apex() {
         }
     }
 }
+
+/// The revolution of a part, and its spindle view.
+fn view_of(s: &SpindlePart) -> (Revolution, SpindleView) {
+    let crate::Definition::Revolution(r) = s.surface().definition() else {
+        panic!("a spindle part is a revolution");
+    };
+    let v = r
+        .spindle()
+        .expect("a spindle part reads as a spindle torus");
+    (r.clone(), v)
+}
+
+/// `PF1080a`: each part of a spindle torus (`R` either sign, the askew frame) reads back as the
+/// spindle torus it was made from: `|R|` and `r`, the axis, the frame's origin on the axis,
+/// and the part from the generator's arc between its apexes (the closed form `cos t = -R/r`).
+#[test]
+fn a_spindle_part_reads_back_its_torus() {
+    for (major, minor) in [(1.0, 2.0), (-1.0, 2.0), (0.3, 5.0), (4.9, 5.0)] {
+        for p in [TorusPart::Apple, TorusPart::Lemon] {
+            let s = part(major, minor, p);
+            let (r, v) = view_of(&s);
+            let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * minor;
+            assert!(
+                close(v.major().mm(), f64::abs(major)),
+                "{major} {minor} {p:?}"
+            );
+            assert!(close(v.minor().mm(), minor), "{major} {minor} {p:?}");
+            let f = frame();
+            assert!(v.frame().z().as_vec().dot(f.z().as_vec()) > 1.0 - 1e-15);
+            let off = v.frame().origin() - f.origin();
+            assert!((off - f.z().as_vec() * off.dot(f.z().as_vec())).length() <= 1e-12);
+            // Short arcs of the generator round the circle: the part is the side of the
+            // axis every sampled point lies on (signed distance along the view's x).
+            let crate::procedural::Generator::Conic { origin, a, b } = r.generator() else {
+                panic!("a circle generator");
+            };
+            let fx = v.frame().x().as_vec();
+            for k in 0..24 {
+                let mid = f64::from(k) * PI / 12.0;
+                let arc = Extent1d::new(mid - 0.2, mid + 0.2).unwrap();
+                let side: Vec<f64> = (0..=32)
+                    .map(|i| {
+                        let t = arc.min() + 0.4 * f64::from(i) / 32.0;
+                        let pt = origin + a * fmath::cos(t) + b * fmath::sin(t);
+                        (pt - v.frame().origin()).dot(fx)
+                    })
+                    .collect();
+                let want = if side.iter().all(|&d| d > 1e-9) {
+                    Some(TorusPart::Apple)
+                } else if side.iter().all(|&d| d < -1e-9) {
+                    Some(TorusPart::Lemon)
+                } else if side.iter().any(|&d| d > 1e-9) && side.iter().any(|&d| d < -1e-9) {
+                    None
+                } else {
+                    continue;
+                };
+                assert_eq!(v.part(arc), want, "{major} {minor} {p:?} arc at {mid}");
+            }
+            // The whole circle crosses the axis.
+            assert_eq!(
+                v.part(Extent1d::new(-PI, PI).unwrap()),
+                None,
+                "{major} {minor} {p:?}"
+            );
+            let _ = r;
+        }
+    }
+}
+
+/// Revolutions that are no spindle torus: a ring torus's meridian, a circle centred on the
+/// axis (a sphere), an ellipse, and a circle whose plane misses the axis.
+#[test]
+fn other_revolutions_have_no_spindle_view() {
+    let f = frame();
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let o = f.origin();
+    let range = Extent1d::new(-0.5 * PI, 0.5 * PI).unwrap();
+    let rev = |c: Curve| Revolution::new(&c, range, o, z).unwrap();
+    let circle = |at: Point3, cx: Vec3, cz: Vec3, r: f64| {
+        Curve::Circle(
+            Circle::new(Frame::from_axes(at, cx, cz).unwrap(), mm(r), Sense::Forward).unwrap(),
+        )
+    };
+    // ring: centre 3 out, radius 1
+    assert!(rev(circle(o + x * 3.0, x, -y, 1.0)).spindle().is_none());
+    // sphere: centre on the axis
+    assert!(rev(circle(o + z * 0.5, x, -y, 1.0)).spindle().is_none());
+    // a plane square to the axis's direction but off it by 0.25
+    assert!(
+        rev(circle(o + x * 0.5 + y * 0.25, x, -y, 1.0))
+            .spindle()
+            .is_none()
+    );
+    // a plane tilted off the axis
+    let tilted = (z * 0.3 - y).normalized().unwrap().as_vec();
+    assert!(rev(circle(o + x * 0.5, x, tilted, 1.0)).spindle().is_none());
+    // the spindle itself, for contrast
+    assert!(rev(circle(o + x * 0.5, x, -y, 1.0)).spindle().is_some());
+}
+
+/// The pin's `spindle_minor_iso_circle_from_axis_start_keeps_the_tube_centre` and
+/// `..._from_folded_start_...` (#17008): on the spindle torus R 1, r 2, the meridian at a
+/// turn `u` is centred `R` out along `cos u X + sin u Y`, whatever side of the axis the tube
+/// piece lies on (120..240 starts on the axis, 150..210 and 140..200 on the folded part):
+/// each of its points at `v0`, the mid angle and `v1` is the torus formula's.
+#[test]
+fn the_meridian_keeps_the_tube_centre_on_the_folded_part() {
+    let s = part(1.0, 2.0, TorusPart::Apple);
+    let (_, v) = view_of(&s);
+    let f = *v.frame();
+    for u in [0.0, 0.125, 0.4] {
+        let c = v.meridian(u).unwrap();
+        let a = u * core::f64::consts::TAU;
+        let d = f.x().as_vec() * fmath::cos(a) + f.y().as_vec() * fmath::sin(a);
+        assert!((c.frame().origin() - (f.origin() + d)).length() <= 1e-12);
+        for (v0, v1) in [(120.0_f64, 240.0_f64), (150.0, 210.0), (140.0, 200.0)] {
+            for deg in [v0, 0.5 * (v0 + v1), v1] {
+                let t = deg.to_radians();
+                let want = f.origin()
+                    + d * (1.0 + 2.0 * fmath::cos(t))
+                    + f.z().as_vec() * (2.0 * fmath::sin(t));
+                let got = c.point(t);
+                assert!(
+                    (got - want).length() <= 1e-12,
+                    "u {u} v {deg}: {got:?} {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `PF1080a`: the view's formula normal is the made part's own normal (the torus formula's,
+/// [`SpindlePart`]) at every grid point off the axis, for either part, and it is `None` at the
+/// apexes. The view's torus has `R > 0`; a part made with `R < 0` has the opposite normal (the
+/// torus formula's normal turns with the sign of `R`).
+#[test]
+fn the_formula_normal_is_the_parts_normal() {
+    for (major, minor) in [(1.0, 2.0), (-1.0, 2.0), (0.3, 5.0), (4.9, 5.0)] {
+        for p in [TorusPart::Apple, TorusPart::Lemon] {
+            let s = part(major, minor, p);
+            let (_, v) = view_of(&s);
+            let mut seen = 0;
+            for uv in grid(&s) {
+                let at = s.surface().point(uv);
+                let Some(m) = s.surface().normal(uv, ABOVE) else {
+                    continue;
+                };
+                let Some(n) = v.formula_normal(p, at) else {
+                    continue;
+                };
+                let n = n * (major.signum() / n.length());
+                assert!((*m - n).length() <= 1e-9, "{major} {minor} {p:?} {uv:?}");
+                seen += 1;
+            }
+            assert!(seen > 100, "{major} {minor} {p:?}: {seen}");
+            let o = s.over();
+            let apex = s.surface().point(Point2::new(0.25, o.y_min()));
+            assert!(v.formula_normal(p, apex).is_none(), "{major} {p:?}");
+        }
+    }
+}
+
+/// The rational quadratic arc of the circle `centre + r (cos t x + sin t y)` from `t0` to `t1`
+/// in `pieces` equal Bezier pieces (each under half a turn), interior knots doubled, as
+/// `scx_make::revolve` writes a spindle's arc; `bend` scales the middle weights.
+fn nurbs_arc(
+    centre: Point3,
+    x: Vec3,
+    y: Vec3,
+    r: f64,
+    (t0, t1): (f64, f64),
+    pieces: usize,
+    bend: f64,
+) -> Curve {
+    let step = (t1 - t0) / pieces as f64;
+    let w = fmath::cos(0.5 * step);
+    let at = |t: f64, s: f64| centre + (x * fmath::cos(t) + y * fmath::sin(t)) * (r * s);
+    let mut pts = vec![at(t0, 1.0).to_array()];
+    let mut ws = vec![1.0];
+    let mut knots = vec![0.0; 3];
+    for i in 0..pieces {
+        let t = t0 + step * i as f64;
+        pts.push(at(t + 0.5 * step, 1.0 / w).to_array());
+        pts.push(at(t + step, 1.0).to_array());
+        ws.extend([w * bend, 1.0]);
+        let k = (i + 1) as f64;
+        knots.extend(if i + 1 == pieces {
+            vec![k; 3]
+        } else {
+            vec![k; 2]
+        });
+    }
+    let kv = scx_nurbs::KnotVector::new(2, knots).unwrap();
+    Curve::Nurbs(std::sync::Arc::new(
+        scx_nurbs::NurbsCurve::new(kv, pts, Some(ws)).unwrap(),
+    ))
+}
+
+/// `PF1080a`: a revolution of a rational quadratic NURBS arc of a circle through the axis (the
+/// generator `scx_make::revolve` writes) reads as its spindle torus, the part from the arc's
+/// control points: the apple's arc (centre 4 off the axis, radius 5, between the apexes), the
+/// lemon's (centre 1 across, radius 2), and a band of the apple short of the axis. An arc
+/// reaching across the axis has a view but no part; a middle weight off the circle's, or a
+/// middle point off the tangents, is no view.
+#[test]
+fn a_nurbs_arc_revolution_reads_as_its_spindle_torus() {
+    let f = frame();
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let o = f.origin();
+    let rev = |c: Curve| {
+        let range = match &c {
+            Curve::Nurbs(n) => n.domain(),
+            _ => unreachable!(),
+        };
+        Revolution::new(&c, range, o, z).unwrap()
+    };
+    // In the plane of x and z: the arc's own x is `x`, its y `z`.
+    let apex = |c: f64, r: f64| fmath::acos(-c / r);
+    let cases = [
+        (
+            4.0,
+            5.0,
+            (-apex(4.0, 5.0), apex(4.0, 5.0)),
+            Some(TorusPart::Apple),
+        ),
+        (4.0, 5.0, (-1.0, 1.5), Some(TorusPart::Apple)),
+        (
+            -1.0,
+            2.0,
+            (-apex(-1.0, 2.0), apex(-1.0, 2.0)),
+            Some(TorusPart::Lemon),
+        ),
+        (4.0, 5.0, (0.0, 3.0), None),
+    ];
+    for (c, r, span, want) in cases {
+        let centre = o + x * c;
+        // The lemon's arc runs on the near side of a centre across the axis: angle from `x`.
+        let v = rev(nurbs_arc(centre, x, z, r, span, 4, 1.0))
+            .spindle()
+            .unwrap_or_else(|| panic!("{c} {r} {span:?}"));
+        assert!((v.major().mm() - c.abs()).abs() <= 1e-12, "{c} {r}");
+        assert!((v.minor().mm() - r).abs() <= 1e-12, "{c} {r}");
+        assert_eq!(v.generator_part(), want, "{c} {r} {span:?}");
+        // The view's formula normal is the revolution's normal up to one sign over the arc.
+        let p = Procedural::new(rev(nurbs_arc(centre, x, z, r, span, 4, 1.0))).unwrap();
+        let d = p.net().domain();
+        let s = crate::Surface::Procedural(std::sync::Arc::new(p));
+        if let Some(p) = want {
+            let signs: Vec<bool> = (1..8)
+                .filter_map(|i| {
+                    let uv = Point2::new(
+                        0.3,
+                        d.y_min() + (d.y_max() - d.y_min()) * f64::from(i) / 8.0,
+                    );
+                    let n = s.normal(uv, ABOVE)?;
+                    Some(n.as_vec().dot(v.formula_normal(p, s.point(uv))?) > 0.0)
+                })
+                .collect();
+            assert!(
+                signs.len() == 7 && signs.iter().all(|&b| b == signs[0]),
+                "{c} {r}: {signs:?}"
+            );
+        }
+    }
+    let s = (-1.0, 1.0);
+    assert!(
+        rev(nurbs_arc(o + x * 4.0, x, z, 5.0, s, 4, 1.0 + 1e-6))
+            .spindle()
+            .is_none()
+    );
+    assert!(
+        rev(nurbs_arc(o + x * 4.0, x, z, 5.0, s, 4, 1.0))
+            .spindle()
+            .is_some()
+    );
+    // A plane that misses the axis: the circle's plane shifted along y.
+    assert!(
+        rev(nurbs_arc(o + x * 4.0 + y * 0.5, x, z, 5.0, s, 4, 1.0))
+            .spindle()
+            .is_none()
+    );
+}

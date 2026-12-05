@@ -219,7 +219,7 @@ pub use recognize::{
 pub use revolution::{Profile, Turned};
 pub use same::same_surface;
 pub use sphere::Sphere;
-pub use spindle::{SpindlePart, TorusPart};
+pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
