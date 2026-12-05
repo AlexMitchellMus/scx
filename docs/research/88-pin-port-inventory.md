@@ -33610,6 +33610,21 @@ Lines and circular arcs in a plane through the axis keep their analytic surfaces
 
 sampled: none. solidcore bugs: none.
 
+## blend-removal 5 port slice 1 as built (12-05): ring pieces for every ring closure, the sleeve's groove picked as the pin picks it
+
+**Ring pieces everywhere a ring closes** (scx-local `delete.rs`). BRM19 cut a ring's reach into certified pieces (`ring_pieces`) only in `ring`. `ring_chain` (CO34b, the split ring) and `ring_fuse` (LO12, both neighbours on one surface) still gave one box. All three now end in one helper, `ring_added`: the closed edge's pieces where `ring_pieces` cuts them, plus what the spokes gain, else the one box as before. `ring_chain`'s copy of the spoke-growth code is replaced by `spoke_growth`. The per-face work of `ring_pieces` moved into `surface_pieces` (the same code, now testable alone). The premise holds for both closures as it does for `ring`: each piece holds its deleted-face patches and the arc of the new (or, for a fuse, the kept) edge between their feet, so what a neighbour gains between its rail and that edge lies in the piece.
+
+**The sleeve (BRM19b).** The replay picked the sleeve's blocked groove by box (`x` inside 5.1), which also took the lip's r = 4.5 bore. The pin picks the faces in the band with a point nearer the axis than 4.25: the floor and its two walls only. With the bore taken, the lip's planes became neighbours, which the gate never tests; that was the "wrong face" of BRM19b. The replay now picks as the pin does (`sleeve_groove`), and `blocked_alone` checks the face the pin asserts: the refusal must name a face in the lip's band with points on both sides of r = 5. scx names the lip's plane (the healed r = 5 cylinder's carrier has its vertices on both sides), so the row stays `refused-by-name PatchIntersectsFace`, now for the pin's face. The two `two_grooves` steps use the same pick (their kept-feature check is unchanged).
+
+**Rows.** No defeature-replay row moves (78 rows compared by name after re-blessing). The ring-piece extension moves no corpus row: the ring_chain and ring_fuse cases in the replay were not refused by a box.
+
+**Mapping.**
+- `blend::fillet_removal::run_on_drop` -> replaced by `scx_local::replace::Work::edge` (through `delete::extend`): the spoke reaches the moved vertex by a certified foot within the tolerance, else the closure refuses `GapDoesNotClose` `NoMeet`. The pin's split into refused and stopped (by the drop's status) has no counterpart: no unproved stop arises.
+- `blend::fillet_removal::curved_side_edge` -> replaced by the same: a curved spoke that cannot reach the new corner refuses `NoMeet`, decided.
+
+**Tests.** scx-local `delete::tests` (BRM19a): a torus's inner quarter as exact NURBS (4 patches, 4 pieces, each holding the surface); the same net with 19 knots inserted along the tube (80 patches, over the cap of 64): 40 pieces, each holding its part, none reaching across the axis; a square across the axis, whose patch's feet span more than half the circle, falls back to the one box. The non-positive-weight fallback has no test (a net with such a weight is refused by the NURBS constructor).
+
+sampled: none. solidcore bugs: none.
 ## brepmake3 port slice 1 as built (12-05): N_CreateSweepScale helpers decided (ledger only)
 
 The 14 partial helper rows of `nurbs::srf_adv::p6` (pin `N_CreateSweepScale` and `N_FillNSidedHole`), whose parents are already mapped (`sweep_scale` ported to `scx_make::sweep::sweep`, `fill_n_sided_hole` to `scx_make::patch::n_sided`), are decided:
