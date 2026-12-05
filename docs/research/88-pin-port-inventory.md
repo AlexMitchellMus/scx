@@ -37012,3 +37012,15 @@ Also in slice 3: slice 1's `corner::open_cut` used to find each rail's crossing 
 - `calc_end_cap_edges` stays partial. New test `run_out.rs` `a_smooth_end_beside_a_cubic_wall_matches_the_pin`: a block whose right wall is an extruded cubic, its top edge rounded 3, ending at the smooth vertex where the cubic runs into the back line. The body matches the pin's 1757.308209476742 to 1e-10 relative. The spoke on the NURBS wall there is the wall's upright edge (`side_edge_in_cap`). Still untested: a cap plane that cuts a NURBS face in a curve.
 - Found: the same block's front edge on the round, rounded 1 or 0.5, is refused in the trace (`Station { cause: Undecided { t: 0.5 } }` on the edge), where the pin builds 1756.263867473248 and 1757.051483515603. This is a trace gap, not an End. It is reported to the coordinator for a PF row.
 - Retries: none. Sampled: none. Slow-downs: none (test and ledger only; no corpus code changed).
+
+## bc-ends3 slice 5 as built (12-05): run-out reads that fail now refuse (retry audit PF1219)
+
+The retry audit (PF1219) found home-grown swallows in `runout`. Each now propagates as a new `runout::Missed::Unread`, which the run-out end's judgement refuses (`fit_missed`, `RunOut`):
+- `runout.rs` `side_of_surface`: a foot not read was "no side", read as no crossing.
+- `runout/over_end.rs` `Walk::on_face`: an edge foot not read fell through to the region test, and a region test that failed was read as off the face.
+- `runout/past_side.rs` `foot_on`: an inversion that failed was read as off the surface. It now returns the foot, not an Option.
+- `runout/past_side.rs` `overflow`: an edge whose bend is not read was taken as having no convexity. Now it refuses, as the pin's `same_convexity_edges` fails with `?`.
+
+`geom::least_over_end`'s skip of an End whose fit is not read is the pin's own (`end_passing_over_end_face`, `Err(_) => None`). It is declared at the site; the RD row comes from the coordinator.
+
+Tests: all 1129 scx-blend tests pass unchanged. Retries: one declared (above). Slow-downs: see the slice report (case-cost).

@@ -1139,6 +1139,12 @@ fn least_over_end(
                         return Err(GeomError::Exhausted(x));
                     }
                     Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
+                    // Retry, declared (retry audit PF1219, the pin's own; Owed::PinRetry once
+                    // it is in the tree, RD row from the coordinator): an End whose fit is
+                    // not read is skipped while the least fit is named, as the pin's
+                    // `end_passing_over_end_face` does (`Err(_) => None`: another End's
+                    // failed judgement proves nothing). It only names the refusal; nothing
+                    // is built from it.
                     Ok(_) | Err(_) => {}
                 }
             }
