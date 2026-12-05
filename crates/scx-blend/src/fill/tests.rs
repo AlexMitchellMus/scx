@@ -624,3 +624,25 @@ fn a_hole_inside_the_corners_piece_of_a_face_is_refused() {
     let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
     assert_eq!(off_at(&body, &plan, &asks, 1.0), (None, None));
 }
+
+/// Setbacks asked at 0.8 times the corner's beside the cylinder are too short for the curved
+/// graph fill to certify: they grow (unheld at their rooms) to the least scale of them on the
+/// thousandths grid that certifies, and the corner is refused naming it (the pin's
+/// `grow_curved` asked, `SetbackTooShort` `ConcaveFill`). Asked at the setbacks it names,
+/// the corner builds.
+#[test]
+fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
+    let (body, asks, plan) = curved_corner();
+    let v = p(15.0, 5.0, 4.0);
+    let corner = corner_at(&body, &plan, v);
+    let opts = BlendOptions::default();
+    let short = scaled_options(&body, &plan, &asks, corner, &opts, 0.8).unwrap();
+    let (made, _) = routed(&body, &asks, &plan, v, &short);
+    let Err(FillError::Curved(CurvedFillWhy::SetbackTooShort { builds: Some(k) })) = made else {
+        panic!("{made:?}")
+    };
+    assert!(k > 1.0 && k <= 1.25, "{k}");
+    let named = scaled_options(&body, &plan, &asks, corner, &opts, 0.8 * k).unwrap();
+    let (made, _) = routed(&body, &asks, &plan, v, &named);
+    assert_eq!(made.unwrap().faces.len(), 6);
+}

@@ -127,6 +127,14 @@ pub enum CurvedFillWhy {
         /// The scale the growth reached.
         grown: f64,
     },
+    /// The setbacks asked at the corner are too short for the fill to certify; grown, it
+    /// certifies from `builds` times them (the pin's `SetbackTooShort` with `ConcaveFill`).
+    SetbackTooShort {
+        /// The least scale of the asked setbacks on the thousandths grid up to 2 at which the
+        /// fill certifies, its neighbour below failing; `None` where the setbacks there do
+        /// not fit on their edges.
+        builds: Option<f64>,
+    },
 }
 
 impl CurvedFillWhy {
@@ -150,6 +158,7 @@ impl CurvedFillWhy {
             Self::GrownSpringLeaves { .. } => "curved_fill_grown_spring_leaves",
             Self::PieceHolds { .. } => "curved_fill_piece_holds",
             Self::GrownPieceHolds { .. } => "curved_fill_grown_piece_holds",
+            Self::SetbackTooShort { .. } => "curved_fill_setback_too_short",
         }
     }
 }
@@ -219,6 +228,18 @@ impl core::fmt::Display for CurvedFillWhy {
                 "the fill certifies only from {grown} times the setbacks, where the corner's \
                  piece of a face may hold another edge of it"
             ),
+            Self::SetbackTooShort { builds } => match builds {
+                Some(k) => write!(
+                    f,
+                    "the asked setbacks are too short for the fill to stay no more concave than \
+                     its faces: {k} times them builds it"
+                ),
+                None => write!(
+                    f,
+                    "the asked setbacks are too short for the fill to stay no more concave than \
+                     its faces, and those that would be do not fit on their edges"
+                ),
+            },
             Self::SpineNotSymmetric { round } => {
                 write!(
                     f,

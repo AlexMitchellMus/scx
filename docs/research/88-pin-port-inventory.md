@@ -32281,3 +32281,28 @@ Sampled: none. Solidcore bugs: none.
   - No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None recorded.
+
+## blend-setback port slice 4c-4 as built (12-05): asked setbacks beside curved faces name the scale that builds
+
+The asked half of the pin's `grow_curved`: `SetbackTooShort` with `ConcaveFill`.
+
+- **Growth.** At a curved corner, setbacks asked there now grow as the rule's do, by the
+  same thousandths search. They are not held at their rooms (the pin's unbounded `most`
+  where asked).
+  - A trial whose setbacks are not placed counts as failing.
+- **The refusal.** Where the grown fill certifies, the corner is refused, typed
+  `CurvedFillWhy::SetbackTooShort { builds }`.
+  - `builds` is that scale of the asked setbacks, where each grown setback fits within its
+    edge's room. Otherwise it is `None`.
+  - The pin names one setback length (its ask is one setback with an ease). scx asks
+    setbacks per edge with no ease, so it names the scale.
+- **Order of checks.** The springs check of 4c-3 (both conditions) runs first, so a grown
+  fill whose spring leaves its face is still refused that way. Asked setbacks at a planar
+  corner are still not grown, as before.
+- **Tests.** In `asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds`,
+  the wall into a quarter cylinder is asked 0.8 times its setbacks.
+  - It is refused naming a scale in (1, 1.25].
+  - Asked at the setbacks named, it builds.
+  - No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None recorded.

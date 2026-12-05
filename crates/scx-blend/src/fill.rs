@@ -636,7 +636,9 @@ pub(crate) fn corner_fill(
 /// to the least scale on the grid of thousandths up to 2 whose fill builds, its neighbour
 /// below failing ([`search_scale`], not proved least), each setback held at its most, the
 /// edge's room less a quarter of its radius, or its own where that is longer. Setbacks asked
-/// at the corner are not grown: their fill is refused. The fills the search builds are kept,
+/// at a planar corner are not grown: their fill is refused. Asked beside curved faces they
+/// grow unheld and the corner is refused, naming the scale of them that builds where those
+/// fit on their edges ([`CurvedFillWhy::SetbackTooShort`]). The fills the search builds are kept,
 /// so the one taken is not built again. Beside curved faces (`curved`, the pin's
 /// `grow_curved` with `Growth::trial`) the fill is the curved graph fill, each trial's
 /// certified by more than its rounding (#2243), so that the fill the growth takes is
@@ -670,12 +672,17 @@ fn grown_fill(
         made => return made,
     }
     let v = corner.vertex();
-    if corner.blended().iter().any(|&e| opts.asked(e, v).is_some()) {
+    // setbacks asked at a planar corner are not grown; beside curved faces they grow, not
+    // held at their rooms, so that the refusal names the setbacks that build (the pin's
+    // `grow_curved` with a setback asked)
+    let asked = corner.blended().iter().any(|&e| opts.asked(e, v).is_some());
+    if asked && curved.is_none() {
         return Err(not_certified);
     }
     // each round's most: its room less a quarter of its radius, or its own setback
     let hole = setback_hole(body, plan, asks, corner, opts)?;
     let mut most = Vec::with_capacity(hole.sections.len());
+    let mut rooms = Vec::with_capacity(hole.sections.len());
     for (section, set) in hole.sections.iter().zip(&hole.setbacks) {
         let SectionForm::Arc { radius, .. } = section.form else {
             return Err(not_certified);
@@ -685,7 +692,13 @@ fn grown_fill(
             Some(end) => end.room,
             None => room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?,
         };
-        most.push((set.edge, set.chosen.mm().max(room - 0.25 * radius.mm())));
+        rooms.push((set.chosen.mm(), room));
+        let held = if asked {
+            f64::INFINITY
+        } else {
+            set.chosen.mm().max(room - 0.25 * radius.mm())
+        };
+        most.push((set.edge, held));
     }
     let at = |k: f64| -> Result<BlendOptions, FillError> {
         let mut at = scaled_options(body, plan, asks, corner, opts, k)?;
@@ -713,6 +726,8 @@ fn grown_fill(
                 | FillError::Curved(_)
                 | FillError::Hole(HoleError::Pinched { .. }),
             ) => Ok(false),
+            // asked setbacks grown past where they are placed
+            Err(FillError::Hole(_)) if asked => Ok(false),
             Err(e) => Err(e),
         }
     })?;
@@ -747,6 +762,14 @@ fn grown_fill(
                     }
                     None => {}
                 }
+            }
+            // setbacks asked: refused, naming the scale of them that builds where those fit
+            // on their edges (the pin's `SetbackTooShort` `ConcaveFill`)
+            if asked {
+                let fits = rooms.iter().all(|&(chosen, room)| scale * chosen < room);
+                return Err(FillError::Curved(CurvedFillWhy::SetbackTooShort {
+                    builds: fits.then_some(scale),
+                }));
             }
             Ok(fill)
         }
