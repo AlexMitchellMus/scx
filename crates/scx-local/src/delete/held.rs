@@ -1,13 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! The frame the heal's reach is held in (PF808). Every box the heal's gate reads (what a
 //! closure adds, the deleted faces' boxes, the boxes of the faces it tests) is an axis box in
-//! one frame, picked for each piece up front from the piece's first deleted face: its
-//! surface's own frame. A body turned in space has its rounds, holes and walls along that
-//! frame, as the same body unturned has them along the axes, so its boxes are as tight as the
-//! unturned body's; along the world axes they are loose (a turned round's box spans its
-//! whole rim), and the gate named faces the heal never reaches.
+//! one frame, picked for each piece up front from all its deleted faces: a surface's own
+//! frame along whose axes every deleted face lies. A body turned in space has its rounds,
+//! holes and walls along that frame, as the same body unturned has them along the axes, so
+//! its boxes are as tight as the unturned body's; along the world axes they are loose (a
+//! turned round's box spans its whole rim), and the gate named faces the heal never reaches.
 //!
-//! Where that frame's axes are the world axes up to order and sign (every body built along
+//! Where no frame holds every deleted face (mitred chamfers deleted together), or that frame's
+//! axes are the world axes up to order and sign (every body built along
 //! the axes), the reach is held in world coordinates and every box is the one it was, bit for
 //! bit. Any frame is correct: each box holds what it bounds in its own frame, and every test
 //! reads points and boxes in the same frame. The choice only makes the boxes tight.
@@ -38,6 +39,15 @@ pub(crate) struct Held {
     into: Option<Turn>,
 }
 
+/// The first of `frames` (each its x, y and z axes) along whose axes every direction of
+/// `dirs` lies, within [`ALONG_AXES`]; `None` where none holds them all.
+fn shared(frames: Vec<[Vec3; 3]>, dirs: &[Vec3]) -> Option<[Vec3; 3]> {
+    let parallel = |a: &Vec3, b: &Vec3| (1.0 - a.dot(*b).abs()).abs() <= ALONG_AXES;
+    frames
+        .into_iter()
+        .find(|axes| dirs.iter().all(|d| axes.iter().any(|a| parallel(a, d))))
+}
+
 /// A rotation about the origin and its inverse.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
@@ -49,22 +59,30 @@ impl Held {
     /// World coordinates.
     pub(crate) const WORLD: Self = Self { into: None };
 
-    /// The frame of the piece whose first deleted face is `faces[0]`: its surface's frame
-    /// (a plane, cylinder, cone, sphere or torus), turned about the origin; world
-    /// coordinates for a NURBS or procedural surface, or a frame along the axes.
+    /// The frame of the piece whose deleted faces are `faces`, decided from all of them: the
+    /// first of their surfaces' frames (a plane, cylinder, cone, sphere or torus), turned about
+    /// the origin, along whose axes every face's own direction lies (a plane's normal, a
+    /// cylinder's, cone's or torus's axis; a sphere, a NURBS or procedural surface has none).
+    /// World coordinates where no frame holds them all (mitred chamfers deleted together), or
+    /// where it lies along the axes: the boxes then are the ones they were, bit for bit.
     pub(crate) fn of(body: &Brep, faces: &[FaceId]) -> Self {
-        let Some(face) = faces.first().and_then(|&f| body.face(f)) else {
+        let mut frames = Vec::with_capacity(faces.len());
+        let mut dirs = Vec::with_capacity(faces.len());
+        for f in faces.iter().filter_map(|&f| body.face(f)) {
+            let (frame, dir) = match f.surface() {
+                Surface::Plane(s) => (s.frame(), Some(*s.frame().z())),
+                Surface::Cylinder(s) => (s.frame(), Some(*s.frame().z())),
+                Surface::Cone(s) => (s.frame(), Some(*s.frame().z())),
+                Surface::Sphere(s) => (s.frame(), None),
+                Surface::Torus(s) => (s.frame(), Some(*s.frame().z())),
+                _ => continue,
+            };
+            frames.push([*frame.x(), *frame.y(), *frame.z()]);
+            dirs.extend(dir);
+        }
+        let Some(axes) = shared(frames, &dirs) else {
             return Self::WORLD;
         };
-        let frame = match face.surface() {
-            Surface::Plane(s) => s.frame(),
-            Surface::Cylinder(s) => s.frame(),
-            Surface::Cone(s) => s.frame(),
-            Surface::Sphere(s) => s.frame(),
-            Surface::Torus(s) => s.frame(),
-            _ => return Self::WORLD,
-        };
-        let axes = [*frame.x(), *frame.y(), *frame.z()];
         let along = |v: &Vec3| {
             let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
             (1.0 - m).abs() <= ALONG_AXES
@@ -197,5 +215,32 @@ impl Held {
             .and_then(|b| b.expanded(grow))
             .and_then(|b| b.intersect(loose));
         Some(tight.unwrap_or(loose))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plane's frame: `z` its unit normal, `x` a unit vector square to it.
+    fn plane(x: Vec3, z: Vec3) -> [Vec3; 3] {
+        [x, z.cross(x), z]
+    }
+
+    /// Four mitred chamfers round a block's top, deleted together: no one frame holds all
+    /// four normals, so the piece stays in world coordinates (PF808). Two of them, facing
+    /// each other across the top, share the frame of either.
+    #[test]
+    fn faces_along_different_frames_share_none() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let chamfers = [
+            plane(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, s, s)),
+            plane(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -s, s)),
+            plane(Vec3::new(0.0, 1.0, 0.0), Vec3::new(s, 0.0, s)),
+            plane(Vec3::new(0.0, 1.0, 0.0), Vec3::new(-s, 0.0, s)),
+        ];
+        let normals: Vec<Vec3> = chamfers.iter().map(|f| f[2]).collect();
+        assert!(shared(chamfers.to_vec(), &normals).is_none());
+        assert!(shared(chamfers[..2].to_vec(), &normals[..2]).is_some());
     }
 }

@@ -10,8 +10,7 @@
 //! has a smooth edge `T` away from the asked edge, names `B` the face the rail rolls onto.
 //! The trace then puts that side's support on `B`'s surface ([`crate::closed::Rims`]'s
 //! `onto`), and the leaves read after the trace proves the rail on `B` (the pin's
-//! `rail_within_face`): a rail that leaves `B` (across `T`, as where only part of the edge
-//! rolls over) is an overflow the plan refuses as before. Where the face beyond is an earlier
+//! `rail_within_face`): a rail that leaves `B` is an overflow the plan refuses as before. Where the face beyond is an earlier
 //! round, its support is that round's net, which is its points exactly at the same `uv`
 //! ([`crate::geom::exact_net`]); the net carries a knot line at each of its own stations, so
 //! the rails on it are the pin's sampled trace (`Owed::TraceOnRound`). The insert consumes
@@ -23,12 +22,14 @@
 //! `nurb_offset_unfolded`): a side whose face beyond is not proved so is not rolled (a convex
 //! ball larger than the cylinder it would roll inside).
 //!
-//! The pin solves the section at a number of points along the edge and rolls a side over
-//! only where every one is off its face and carried by the face beyond. The one section here
-//! is the proposal; the certified trace on `B` and its leaves are the proof, so a proposal
-//! that only some sections would make is refused by the rail leaving `B`, where the pin's
-//! sections would not have proposed it (and its recovery after the trace would roll part of
-//! the edge, not built here either). The pin tries the face's tangent edges in order until
+//! As the pin does, the section is solved at the edge's ends and [`SAMPLES`] - 1 points
+//! between, and a side rolls over the whole length only where the contact is off its face at
+//! every one ([`off_all_along`], the pin's `sides_wholly_off`). These sections are the
+//! proposal; the certified trace on `B` and its leaves are the proof. A side off its face
+//! only part way along (row `PF1157`) is not rolled here: the trace starts where its feet
+//! are on their faces (`trace::rolls_across`, `end_on_faces`), and where its rail crosses
+//! `T` the roll-on piece carries it on `B` to the run's end (the plan's `onto_ends`), the
+//! pin's recovery after the trace (`Recovery::segments`). The pin tries the face's tangent edges in order until
 //! one carries the ball; here an edge with an end at the asked edge's ends (a side edge,
 //! which never carries it) is not a candidate, and of the rest the one nearest the contact
 //! is taken.
@@ -214,13 +215,81 @@ pub(crate) fn decide(
             onto,
             far,
         };
-        if offset_unfolded(&surface, d, uv_box, budget, stop)? {
-            out.rolled.push(side);
-        } else {
+        if !offset_unfolded(&surface, d, uv_box, budget, stop)? {
             out.folded.push(side);
+            continue;
+        }
+        // row `PF1157`: the whole length rolls only where the contact is off `F` at every
+        // section along the edge (the pin's `sides_wholly_off`); part way along, the trace
+        // starts where the feet are on their faces and swaps the support where the rail
+        // crosses `T` (`trace::rolls_across`, the roll-on pieces: the pin's recovery). A face
+        // beyond that cannot carry the ball is folded either way (row `PF1143`: the round is
+        // refused past its fit).
+        if off_all_along(body, e, size, section, tolerance, *f, budget, stop)? {
+            out.rolled.push(side);
         }
     }
     Ok(out)
+}
+
+/// The intervals the edge is cut into to tell where the ball's contacts lie, its section
+/// solved at each cut, the edge's ends among them: the pin's `SAMPLES`.
+const SAMPLES: u32 = 16;
+
+/// Whether the ball's contact on face `f`'s surface lies off `f` at every section of edge `e`
+/// at the cuts of [`SAMPLES`] but the middle, which [`decide`] read (the pin's
+/// `sides_wholly_off`). A section not solved, or not on `f`'s surface, is not off. The
+/// sections only propose the roll: the certified trace on the face beyond and its leaves
+/// prove it, as at the middle.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)] // `decide`'s reads, and the face
+fn off_all_along(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let read_err = |cause: TraceError| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        TraceError::Stopped => PlanError::Stopped,
+        cause => PlanError::Read { edge: e, cause },
+    };
+    let (Some(face), Ok((_, [a, z]))) = (body.face(f), curve_of(body, e)) else {
+        return Ok(false);
+    };
+    let at: Vec<Option<f64>> = (0..=SAMPLES)
+        .filter(|&i| 2 * i != SAMPLES)
+        .map(|i| Some(a + (z - a) * f64::from(i) / f64::from(SAMPLES)))
+        .collect();
+    let mut off = true;
+    let mut failed = None;
+    crate::trace::contacts_at(body, e, size, section, tolerance, &at, budget, stop, |c| {
+        let uv = c.and_then(|c| {
+            let k = c.faces.iter().position(|g| *g == f)?;
+            c.station.uv().get(k).copied()
+        });
+        off = match uv.map(|uv| crate::trace::side_on(face, uv, None)) {
+            Some(Ok(side)) => side == UvSide::Outside,
+            Some(Err(cause)) => {
+                failed = Some(cause);
+                false
+            }
+            None => false,
+        };
+        off
+    })
+    .map_err(read_err)?;
+    if let Some(cause) = failed {
+        return Err(read_err(cause));
+    }
+    Ok(off)
 }
 
 /// Both directions read from above a knot line.

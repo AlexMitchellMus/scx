@@ -676,7 +676,27 @@ fn onto_ends(
             (*s, *f) = (at_smooth, at_free);
         }
     }
-    let skip = [0, 1].map(|end| smooth.get(end) != Some(&true) && free.get(end) != Some(&true));
+    // row PF1157: any other open end where the chain ends: a rail that crosses a smooth
+    // seam of its face part way along the link (not at the end's vertex), short of the End's
+    // plane, rolls on over it to the end (the pin's recovery after the trace,
+    // `Recovery::segments`, splits the rail at its tangent hit and retraces on the face
+    // beyond)
+    let mut mid = [false, false];
+    for (end, &o) in open.iter().enumerate() {
+        let bridged_here = bridged.get(end).copied().unwrap_or(false);
+        if o && !bridged_here
+            && smooth.get(end) != Some(&true)
+            && free.get(end) != Some(&true)
+            && let Some(slot) = mid.get_mut(end)
+        {
+            *slot = true;
+        }
+    }
+    let skip = [0, 1].map(|end| {
+        smooth.get(end) != Some(&true)
+            && free.get(end) != Some(&true)
+            && mid.get(end) != Some(&true)
+    });
     if skip == [true, true] {
         return Ok(Vec::new());
     }
@@ -709,7 +729,10 @@ fn onto_ends(
         if fresh
             && let Some(&v) = vertices.get(l.end())
             && ((rolls(l.end(), &smooth) && before_cap(body, run, v, &l))
-                || (rolls(l.end(), &free) && splits(body, run, v, &l)))
+                || (rolls(l.end(), &free) && splits(body, run, v, &l))
+                || (rolls(l.end(), &mid)
+                    && mid_link(body, run, v, &l)
+                    && holds_ball(body, &l, scale, bend_of.get(&run.edge()), budget, stop)))
         {
             more.push(l);
         }
@@ -825,6 +848,65 @@ fn before_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
         return false;
     }
     ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead > body.resolution().approx().mm())
+}
+
+/// Row `PF1157`: whether the smooth crossing `l` of a rail of `run` is a roll-on part way
+/// along the link toward its open end `v` (the pin's `Recovery::segments`): the seam crossed
+/// is not at `v`, it lies between two surfaces (a seam of one surface is no roll-on), and the
+/// crossing lies short of the End's plane through `v`, so the ball rolls on over it onto the
+/// face beyond before the cap.
+fn mid_link(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+    if body.edge(l.edge()).is_none_or(|g| g.ends().contains(&v)) {
+        return false;
+    }
+    let from = run.faces().get(l.rail()).and_then(|&f| body.face(f));
+    if from.is_none_or(|f| {
+        body.face(l.onto())
+            .is_none_or(|g| g.surface() == f.surface())
+    }) {
+        return false;
+    }
+    ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead > body.resolution().approx().mm())
+}
+
+/// Whether the face the crossing `l` rolls onto holds a ball of radius `scale` there: it
+/// curves no tighter than the ball on the ball's side (inside the material for a convex
+/// edge, outside for a concave one; the trace's focal test, [`TraceError::TooTight`]). Where
+/// it does not, the part-way roll is not planned and the round is refused past its fit as
+/// the pin does (row `PF1143`, `run_out` `a_rail_leaving_partway_onto_a_round_is_too_large`).
+fn holds_ball(
+    body: &Brep,
+    l: &Leave,
+    scale: f64,
+    bend: Option<&Bend>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let (Some(face), Some(&bend)) = (body.face(l.onto()), bend) else {
+        return false;
+    };
+    let s = face.surface();
+    if budget.charge(1).is_err() {
+        return false;
+    }
+    let Ok(inv) = s.invert(l.point(), None, None, budget, stop) else {
+        return false;
+    };
+    let uv = inv.foot().at;
+    let j = s.jet::<1>(uv, [Approach::Above, Approach::Above]);
+    let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+        return false;
+    };
+    let Some(n) = su.cross(sv).normalized() else {
+        return false;
+    };
+    let out = if face.shell(FaceSide::Front).region().is_solid() {
+        -*n
+    } else {
+        *n
+    };
+    let to = if bend == Bend::Convex { -out } else { out };
+    1.0 - scale * crate::trace::curvature_toward(s, uv, to) >= -crate::trace::FOCAL
 }
 
 /// Whether the smooth crossing `l` of a rail of `run` lies on the End's plane at the smooth
@@ -1680,9 +1762,13 @@ fn plan_body(
                     for l in &ls {
                         // row BL16-cove: a rail run past its end face onto the face beyond
                         // ends on that face, the end faces' cut crossing it too
+                        // row PF1157: a rail rolled on part way along to the end (its
+                        // piece traced there) ends with that piece, not here
+                        let rolled_on = ends_to.iter().any(|(j, m, _)| *j == k && m == l);
                         let ends_there = match ev.get(l.end()).copied() {
                             Some(v) => {
-                                face_holds(body, l.onto(), v)
+                                rolled_on
+                                    || face_holds(body, l.onto(), v)
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?

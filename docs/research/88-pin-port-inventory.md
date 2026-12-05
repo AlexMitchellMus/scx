@@ -34574,19 +34574,20 @@ The sweep's own work outside the Boolean is the same, 11.3M against 11.1M: readi
 - The body is in closed form: 1900 - 5 * integral of (8 - w) dz - 10 s (1 - pi/4), with s = sqrt(1 + k^2). Each z-slice of the slanted rim round is an ellipse with semi-axes s and 1.
 - The material the round adds is integrated per z-slice: the area between the body's top and the envelope of the balls, from the wall to the contact.
   - The envelope is `min_t [c_y(t) - sqrt(h^2 - (z - t)^2)]`, with `h^2 = r^2 - (x - r)^2`.
-  - The centres are `x = r` and `c_y = r` while the contact x = r is on the flat (w - 1 >= r). Past that, `c_y = -1 + sqrt((1 + r)^2 - (r + 1 - w)^2 / s^2)`, at distance 1 + r from the rim's slanted axis.
+  - The centres are `x = r` and `c_y = r` while the contact x = r is on the flat (w - s >= r). Past that, `c_y = -1 + sqrt((1 + r)^2 - (r + s - w)^2 / s^2)`, at distance 1 + r from the rim's slanted axis.
+  - The rim round's axis lies at y = -1, x = w - s in each z-slice, s from the slanted face (corrected by blend-roll slice 1; the first script placed it at w - 1).
 - Gauss-Legendre is used throughout: x = u^2 at the wall, panels split at the flat's end and at the z where the roll starts, and golden-section minimisation. It is converged to 1e-9 (20 vs 32 nodes, 4 vs 8 panels). The script is kept beside the pin probe.
 
 | case | truth | pin | scx (main) |
 |---|---|---|---|
-| 2->4, r1 (no roll) | 1649.957500 | 1649.957497 | (builds) |
-| 2->4, r1.2 | 1650.898418 | 1650.897356 | (not run) |
-| 2->4, r1.5 | 1652.586650 | TooLarge RailLeavesFace, fit 0.0368 | Crossing |
-| 2->4, r1.8 | 1654.541996 | 1654.526231 | (not run) |
-| 2->4, r2 | 1655.956736 | 1655.932264 | RibNeedsGeneral |
-| 2.5->3.5, r2 | 1656.303010 | 1656.299389 | RibNeedsGeneral |
+| 2->4, r1 (rolls over z < 0.1) | 1649.957497 | 1649.957497 | (builds) |
+| 2->4, r1.2 | 1650.897356 | 1650.897356 | (not run) |
+| 2->4, r1.5 | 1652.580390 | TooLarge RailLeavesFace, fit 0.0368 | Crossing |
+| 2->4, r1.8 | 1654.526231 | 1654.526231 | (not run) |
+| 2->4, r2 | 1655.932264 | 1655.932264 | RibNeedsGeneral |
+| 2.5->3.5, r2 | 1656.299389 | 1656.299389 | RibNeedsGeneral |
 
-The pin is wrong at r1.5: it builds 1.2, 1.8, 2 and 2.5 around it, and a ball of radius 1 never rolls. This is recorded in docs/12 as `partial-roll-over-refused-between-built-sizes`. The pin's rolled volumes lie under the truth by up to 1.5e-5 relative. Still open: whether that is the pin's sampled fit or a limit of the truth (end caps on the extended centre curve). scx's port should match the truth within its accuracy.
+The pin is wrong at r1.5: it builds 1.2, 1.8, 2 and 2.5 around it. This is recorded in docs/12 as `partial-roll-over-refused-between-built-sizes`. The pin's built volumes match the truth to every printed digit (truth corrected in blend-roll slice 1; the Rust form is `partial_roll_truth` in tests/tangent_rollover.rs).
 
 **Route for PF1157 (not started).** The roll's extent is decided from geometry before the trace: the side rolls where the flat's contact is off the flat (`w - 1 < r` here, in general the section's foot past the smooth far edge), over the parameter run where that holds, found from the contact read along the edge. The rail is cut into pieces at those parameters, on the flat and on the face beyond. Check first whether PF1087's roll-on pieces (`trace::rolls_across`, `end_on_faces`, support swapped where a rail crosses a smooth seam) already carry the swap mid-link. If they do, `tangent_roll::decide` only has to stop refusing a partial proposal and hand the run to them, with no second route.
 
@@ -35107,6 +35108,19 @@ The pin has no unit tests of these functions; its case test is the wedge test ab
 
 sampled: none. solidcore bugs: none.
 
+## PF fixes 8 slice 1 as built (12-05): PF945, bands along a crease in the full check
+
+**Was.** `Scope::Full` asked the general intersector for the whole of each pair of faces that share an edge. At a crease the narrow strip's side runs within the coincidence of the other surface, so the seed solve along it (`general::loops`, `Survey::edges`) has no isolated root and splits the side down to the resolution: the turned square's sheet took 17.2 s (5.56M work), the waisted band 41 s, the later square 40 s. The pin runs no face-crossing check (`check_brep` in `assert_valid.rs`), so `Scope::Full` here is beyond the pin and this is a cost row only.
+
+**Now.** `cross::band::banded`, decided from geometry before any intersector call, with no retry: for one shared crease edge (`crate::crease`, the angle between the fins' leaving directions in `(TIED, PI - SMOOTH)`) whose pcurve on each face runs the whole length of one side of the face's uv box (to its enclosure's rounding), each face gets a band along that side 4096 allowances over `sin theta` wide in space (at most a quarter of the box). The two bands are proved to hold no common point farther than the allowance from the edge: the edge parameter is cut into 8, 16, ... 512 pieces, and for each pair of pieces whose certified boxes meet, the mean value theorem along the edge and across the bands gives `(t - t') tau + s alpha - s' beta = delta`, solved by Cramer's rule in interval arithmetic for `|s|` and `|s'|`; the pieces' slack carries the pcurve's overshoot past the parameters it is known to reach, times the speed along, and its offset from the box side, times the speed across. With the bands proved, the pair is asked as `(a less band_a) x b` and `band_a x (b less band_b)`; otherwise whole, as before. Planar twins whose edges are short sides (a triangle in its box) are not tried.
+
+**Cost.** Check alone, test profile: the turned square 17.2 s / 5.56M work to 19 ms / 4227, the waisted band 41 s / 7.08M to 56 ms / 10196, the later square 40 s / 13.6M to 26 ms / 8946. `valid_twins_are_clean` stays under its eight-times-Import bound (Prism raise 0 was 2651 against 1888 while a failed band still refined to 512 pieces; the up-front side-length test removed that).
+
+**Tests.** `cross::band::tests::a_band_and_the_rest_meet_at_its_far_side` (the band and the rest of a box share the far side to the bit, on all four sides); `faces_cross_shared::walls_that_cross_beside_a_crease_are_found` (a wall turned back over a crease is found crossing at 1 mm and 0.1 mm from the edge within 200k work, and is clean turned ten allowances past the edge); `loft_sheet` tests `a_sheet_through_closed_sections_is_a_band`, `a_sheet_to_a_turned_square_is_a_band`, `closed_sections_are_turned_and_restarted` and `a_sheet_whose_last_section_is_its_first_closes` now check at `Scope::Full` (were `Scope::Import`). None removed.
+
+**Left.** The halved zigzag (`open_sections_with_fewer_segments_are_halved`): its two lower faces meet flat at the shared edge's ends, so no band is taken and the pair stays undecided at `Scope::Full`; the test keeps `Scope::Import` (`UNBANDED`), as does the sheet through three rings in `sheets_through_circles_are_cones` (its cones meet at a ring that is not a side of their boxes; 15-50 s at `Scope::Full`). A crossing ten allowances from a crease still spends past 200k work. The other lofts held to `Scope::Import` for PF945 in this document (PF123 slices, tapered and cornered lofts) are not rechecked in this slice.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-corner-ends slice 19 (2026-12-05): the run-on's condition made geometric; a crossing further inside the vertex
 
 Slice 17 ran a run-out rail on past a short first run only where its side fell by a third or more over the run, a threshold picked to keep the window rim's near-tangent joins out (they refuse `Unrolled NotLine` when run on). Every case that threshold kept out is an edge continuing the run's within the pin's 10 degree tangency (`plan::continues_at`), the smooth vertex's End, which the slice already skipped; the threshold is replaced by the geometric condition: the secant crossing within the reach the pin extends the round over (the edge's range), and the side falling all the way over the run (its value at the run's middle between its ends). The pin has no such test: it extends the round surface by the edge's range and intersects. Corpora unchanged (no flips, no case over 1.2).
@@ -35138,6 +35152,46 @@ Ruled 12-05 (coordinator, revising (b)): the generator stays the hyperbola's exa
 
 **Tests.** Added: the scx-curve `boost_line` tests (piece count, spline at the map is the hyperbola, chain-rule jets, interval enclosure, foreign splines, points and feet); the record round trip covers the kind; `a_hyperbola_revolved_builds_its_hyperboloid_band` (scx-step: reads, builds with no findings, volume against the closed form, and writes back). None removed. **Sampled.** None. **Solidcore bugs.** None.
 
+## area-blend-roll slice 1 as built (12-05): a round that rolls over part way along (PF1157)
+
+Branch `area-blend-roll-1`. Row PF1157: the pin builds a round whose ball rolls over its face's smooth far edge for part of the edge only; scx refused it (`RibNeedsGeneral`, `Crossing`).
+
+**The pin.** `roll_over_tangent_edges` swaps a side's support for the face beyond before the trace only where the contact is off the face at every one of its sections (`rails_wholly_past`, `sides_wholly_off`: the edge's ends and `SAMPLES` = 16 cuts). A side off its face part way along is traced as it is, and its rail is split where it hits the tangent edge and traced again on the face beyond after the trace (`ProcessRollOver`, `Recovery::segments`).
+
+**scx.** One route, the roll's extent decided from geometry before any march, no retry:
+- `tangent_roll::decide` reads the contact at the same 17 sections (`off_all_along` over `trace::contacts_at`, which builds the section solver once and solves each cut) and rolls the whole length only where every one is off the face. A face beyond whose offset folds is still folded first, so a convex ball larger than the round it would roll inside is refused past its fit as before (PF1143).
+- Part way along, the trace starts from the end whose feet are on their faces (`trace::rolls_across`, `end_on_faces`). The plan reads the rail's smooth crossing (`plan::onto_ends`, its new mid gate: an open plain end, the seam not at the end's vertex, between different surfaces, ahead of the cap, and a face beyond that holds the ball there, `holds_ball`) and traces the roll-on piece to the run's end (`roll_on_to_end`, `Toward::End`). That crossing is not an overflow.
+- The insert removes the strip's end edge the rail rolled past, and its far vertex (`insert::rolled_past`, then `run_past`).
+
+**Truth.** `partial_roll_truth` (tests/tangent_rollover.rs) is the blend-pf2 slice 3 integration in Rust: the body in closed form plus, per z-slice, the area between the body's top and the envelope of the balls (20-point Gauss-Legendre panels, golden-section minima). The rim round's axis is at `x = w - s`, `s = sqrt(1 + k^2)`; the first script placed it at `w - 1`, which is why its numbers sat above the pin's. Corrected, the truth matches the pin to every printed digit.
+
+| case (rim 2->4 unless noted) | truth | pin | scx before | scx after |
+|---|---|---|---|---|
+| r1 (rolls over z < 0.1) | 1649.957497 | 1649.957497 | built | 1649.957497 |
+| r1.2 | 1650.897356 | 1650.897356 | refused | 1650.897356 |
+| r1.5 | 1652.580390 | TooLarge, fit 0.0368 | Crossing | 1652.580390 |
+| r1.8 | 1654.526231 | 1654.526231 | refused | 1654.526231 |
+| r2 | 1655.932264 | 1655.932264 | RibNeedsGeneral | 1655.932264 |
+| 2.5->3.5, r2 | 1656.299389 | 1656.299389 | RibNeedsGeneral | 1656.299389 |
+
+All sound, 11 faces, within 3e-10 relative of the truth.
+
+**Cost** (instructions:u of the foot round alone, the rim body's cost taken off; scx in the test profile):
+
+| case | pin | scx main | scx after |
+|---|---|---|---|
+| 2->4 r2 | 1.49 G | 2.19 G (refused) | 4.80 G |
+| 2.5->3.5 r2 | 0.96 G | 1.30 G (refused) | 4.72 G |
+| 2->4 r1.5 | 3.69 G (refused) | 0.08 G (refused) | 0.72 G |
+| 2->4 r1.2 | (not run) | 0.09 G (refused) | 0.37 G |
+
+scx is 3 to 5 times the pin at r2, where the rail rolls onto the rim round's net (`Owed::TraceOnRound`, a knot line at each of the net's stations). Left for a follow-up. case-cost: total 1.000; 4 flagged, each under 0.01 G in absolute terms (the 16 extra sections in `decide`): `a_round_past_a_side_running_into_a_boss` 0.026 -> 0.035 (refused both), `full_length_convex_rollover_builds#4_3` 0.021 -> 0.025, `21936-chamfer-slot-edge-just-short-of-slot-corner` 0.151 -> 0.161 (refused both).
+
+**Tests.** Added `a_round_past_a_slanted_strip_rolls_onto_the_rim_part_way` (six cases against the truth) and `the_partial_roll_truth_holds_where_nothing_rolls` (the body's closed form, and r 0.9, which never rolls, against the flat round's closed form, built and integrated). No tests removed. `run_out` `a_rail_leaving_partway_onto_a_round_is_too_large` holds unchanged (the pin's refusal past its fit).
+
+**Ledger.** `roll_over_tangent_edges` stays partial (left: no lone-straight closed form, no round_apart); `rails_wholly_past` ported; notes on `carried`, `end_inset_clear_of`, `side_edgeuse_across_rolled_edge`. `blend_corner::end::end_face_runs_on_past_a_side_edge` not-needed: its only caller, `session::end_running_on_past_end_face`, is not-needed (blend-session4 slice 2); BCE13 mapped the per-edge `end_face_runs_on_past_side_edge`.
+
+Sampled: none new (the roll onto an earlier round's net is the existing `Owed::TraceOnRound`). Solidcore bugs: `partial-roll-over-refused-between-built-sizes` (numbers corrected).
 
 ## blend reach port slice 2 as built (12-05): a touch along an edge is meshed, not refused as a crack (snap_touches)
 
@@ -35172,3 +35226,29 @@ Removed: none (one renamed and changed on purpose, above). Sampled: none. Solidc
 - The paraboloid bowl from its vertex (one pole) and step-asm2's spline spindle slit along its profile (two poles, ignored at about 30 s before) build at their closed-form volumes; the analytic suite runs in 0.6 s.
 
 **Tests.** Added: `a_revolutions_pole_lines_are_its_generators_ends_on_the_axis` (scx-surface), `a_parabola_revolved_from_its_vertex_builds_its_paraboloid_bowl` (scx-step), and a whole lemon in `a_spindle_torus_part_is_written_as_its_degenerate_torus` (scx-step write). Un-ignored: `a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole`. None removed. **Sampled.** None. **Solidcore bugs.** None.
+## blend misc 7 port slice 3 as built (12-05): PF808, one frame for all of a piece's deleted faces
+
+**The regression.** Slice 1 picked a piece's frame from its first deleted face alone. offset-finish2's slice 1 deletes four mitred 45 degree chamfers together (scx-offset `chamfers_consumed.rs`: `a_pocket_floor_raised_past_its_chamfers_consumes_them`, `a_block_top_lowered_past_its_chamfers_cuts_them_away`). Their piece was held in the first chamfer's frame, where the other three are loose, and the heal refused `TopologyChanges` where it built in world coordinates.
+
+**The fix.** `scx-local` `delete/held.rs`, `Held::of` decides the frame from all the piece's deleted faces up front: the first of their surfaces' frames along whose axes every face's own direction lies (a plane's normal; a cylinder's, cone's or torus's axis; a sphere, NURBS or procedural face has none), within `ALONG_AXES`. Where no frame holds them all, the piece is held in world coordinates, as on main before slice 1, bit for bit. A turned body's holes, rim rounds and walls share one frame, so slice 1's 22 turned cases keep it.
+
+**Tests.** Added: scx-local `delete::held::tests::faces_along_different_frames_share_none` (four mitred chamfer frames share none; two facing chamfers share either's). Checked on offset-finish2 slice 1's tip with this change: its two chamfer tests, scx-offset `pin_move_pm1_5c`, scx-local `delete::`. None removed.
+
+**Mapping.** None (scx's heal gate; the pin has no box gate).
+## fillet-corner p3 port slice 2 as built (12-05): the cone wall along a ruling is recognised and refused by its cause (PT17)
+
+The last arm of the pin's `fillet_cliff_overflow::continued_surface` continues a cone as itself under a round whose ball is off its face. scx refused such a cone at the crease section as `RollWhy::NotPlane`. Now `crease::section` recognises a cone face holding the straight edge as a ruling (`crease::ruling`: the edge's ends and middle on the cone; a line meets a cone in at most two points unless it is a ruling), the other support a plane, and refuses `RollWhy::ConeWall { face, cause }` (`crease::cone_wall`).
+
+- **The fold, decided first.** The ball's centres lie on the plane offset by r and the cone offset by r (same axis and half-angle, radius `r0 + delta sqrt(1 + k^2)` at height 0, `delta` the signed offset toward the ball). In the offset plane, with coordinates along the edge `u` and square to it `v`, the offset cone is a conic `g(u, v) = 0` (a hyperbola: the plane holds a ruling's direction and one other). The station `u` is extreme where `dg/dv = 0`, a line; on it `g` is a quadratic in one unknown (`crease::folds`, closed form, no march). A root on the ball's nappe is a fold: least (no ball before it) or greatest (none after). When a fold cuts the run the trace would march, the edge lengthened by the WR-609 reach (twice the setback plus the radius) past each end, the cause is `WallCause::Folds { t }` (the edge parameter of the fold) at once, with no trace. Coordinator ruling 12-05: decide the fold up front from the closed form; the WIP's widened creep stop in trace.rs is dropped.
+- **Otherwise** the cause is `None`: only the region (a pipe about the hyperbola, stitched rather than extruded) is not built. Nothing is traced for the refusal: the WIP traced the run on the continued cone (`trace_past`) to name a cause, which cost r 1.5 (fold past the reach) 2.7x main's refusal for no change of answer; the region's build will trace it. The ruling test is closed form too (meridian distance from the generator), not three `Cone::closest` inversions.
+- **The probe.** The trapezoid (0,0) (5,0) (10,10) (0,10), turned 0.4 rad about y, with the ruling (5,0,0)-(10,10,0) between the cone and the plane z = 0 through the axis. For a ball of radius r the centres run on `x^2 + r^2 = (a0 + y'/2)^2`, `a0 = 5 - r sqrt(5)/2`; their station along the edge is least at `x = -r/sqrt(15)`: `t* = ((5 sqrt(15) + 10 sqrt(5)) r - 125)/125` (normalised edge station). r 4, 3, 2.5 fold at t* = 0.3352, 0.0014, -0.1655, the last in the reach past the start (reach 3r here). Before this slice's closed form, a trace on the continued cone stalled 8e-6 to 1.5e-5 above t*, after creeping to the span limit (32.7 s at r 4).
+- **Leaves.** r 1.5 and 2 leave the cone partway over its far side edge (`Overflow::Leaves`, as before). The crease's reason under it changes from `NotPlane` to `ConeWall`: r 2 folds at t* = -0.3324, inside the reach (3r = 6 mm, 0.537 of the edge), r 1.5 has no fold in the run (`cause: None`). r 1 builds as before.
+- **API.** New `scx_blend::WallCause { Folds { t }, Trace(TraceError) }`. `RollWhy` loses `Eq` (the cause holds floats); it keeps `Copy` and `PartialEq`.
+- **Tests.** New tests/cone_wall.rs:
+  - `the_fold_lies_where_its_tangent_turns_square_to_the_edge`: the closed form against a sampled station.
+  - `a_round_too_large_for_the_cone_wall_is_refused_where_its_centres_fold`: r 4, 3, 2.5 are Off the cone, refused `ConeWall` with `Folds` at t* within 1e-9.
+  - `smaller_rounds_on_the_cone_wall_keep_their_answers`: r 1 builds; r 1.5, 2 stay `Leaves`, r 2 `Folds` at t*, r 1.5 `cause: None`.
+- **Cost** (instructions:u, op alone, one pinned core, best of 3, main b177146ef against this branch, same host). Refused r 4: 716960 -> 720000 (+0.42%); r 3: 740877 -> 743718 (+0.38%); r 2.5: 717140 -> 719801 (+0.37%); r 2 (Leaves): 390526672 -> 390529764; r 1.5 (Leaves): 293209034 -> 293211923; r 1 (built): 1762377679 -> 1762377191. The WIP took 32.7 s at r 4. case-cost (fillets, booleans, blend_replay): ratio 1.000, no case over threshold. No pin comparison: no built case changes.
+- Ledger: `continued_surface` stays partial; its note names the cone arm's recognition, the fold refusal and the region left.
+
+sampled: none. solidcore bugs: none.

@@ -407,3 +407,218 @@ fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
         );
     }
 }
+
+/// Row `PF1157`'s body: the L step of [`step`], its strip's rim cut slanted by the half-space
+/// `x < w0 + k z` (`k = (w1 - w0) / L`), so the strip is `w0 + k z` wide, then that rim rounded
+/// at 1.
+fn slanted_step(w0: f64, w1: f64) -> Brep {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::vector3d::Vec3;
+    let doc = Document::default();
+    let body = prism(&[
+        [-10.0, -5.0],
+        [8.0, -5.0],
+        [8.0, 0.0],
+        [0.0, 0.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+    ]);
+    let k = (w1 - w0) / L;
+    // the half-space as a prism along y over its (x, z) quad (the frame's x is z, its y is x)
+    let pts = [
+        [-20.0, 5.0],
+        [w0 - 5.0 * k, 5.0],
+        [w0 + (L + 5.0) * k, -L - 5.0],
+        [-20.0, -L - 5.0],
+    ];
+    let segs = (0..4)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cut = made::extrude(&region, &frame, Span::new(mm(-20.0), mm(20.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&body, &cut, BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body;
+    run(&body, edge_at(&body, 0.5 * (w0 + w1), 0.0), 1.0)
+        .unwrap()
+        .done
+        .body
+}
+
+/// The golden-section least of `f` on `[a, b]`, to `tol` relative: where, and its value.
+fn least(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64, tol: f64) -> (f64, f64) {
+    let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let (mut c, mut d) = (b - g * (b - a), a + g * (b - a));
+    let (mut fc, mut fd) = (f(c), f(d));
+    while b - a > tol * (1.0 + a.abs()) {
+        if fc < fd {
+            (b, d, fd) = (d, c, fc);
+            c = b - g * (b - a);
+            fc = f(c);
+        } else {
+            (a, c, fc) = (c, d, fd);
+            d = a + g * (b - a);
+            fd = f(d);
+        }
+    }
+    let x = 0.5 * (a + b);
+    (x, f(x))
+}
+
+/// `f` integrated over `[a, b]` by `panels` panels of 20-point Gauss-Legendre.
+fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64, panels: u32) -> f64 {
+    let nodes = crate::knife_tip_loop::gauss_legendre(20);
+    (0..panels)
+        .map(|i| {
+            let lo = a + (b - a) * f64::from(i) / f64::from(panels);
+            let hi = a + (b - a) * f64::from(i + 1) / f64::from(panels);
+            let (m, h) = (0.5 * (lo + hi), 0.5 * (hi - lo));
+            nodes.iter().map(|(u, w)| w * f(m + h * u)).sum::<f64>() * h
+        })
+        .sum()
+}
+
+/// The volume of [`slanted_step`] with its wall's foot rounded `r`, by another route than the
+/// blend's: the body in closed form, plus the material the round adds, integrated over
+/// z-slices (blend-pf2 slice 3's integration, its rim axis placed as here, blend-roll slice 1).
+/// - The body: `190 L` less the cut `5 ∫(8 - w) dz`, less the rim round: its section normal
+///   to the slanted edge is `1 - pi/4`, over the edge's length `L s`, `s = sqrt(1 + k^2)`.
+/// - The rim round's axis lies 1 from both faces: at `y = -1` and `x = w - s` in each z-slice
+///   (the slanted face's normal distance), where its slice is the ellipse of semi-axes `s`
+///   (along x) and 1. The flat runs to `x = w - s`.
+/// - The ball's centre at `t` is `(r, c(t), t)`: `c = r` while its foot `x = r` is on the flat
+///   (`w - s <= r`), else `1 + r` from the rim's axis, `c = -1 + sqrt((1 + r)^2 - e^2 / s^2)`
+///   with `e = r + s - w`.
+/// - In the slice at `z`, the round's face is the envelope of the balls,
+///   `y(x) = min_t [c(t) - sqrt(h^2 - (z - t)^2)]`, `h^2 = r^2 - (x - r)^2`; the material it
+///   adds lies between the body's top and `y(x)`, from the wall to where they touch.
+/// - Composite Gauss-Legendre throughout: `x = u^2` at the wall, panels cut at the flat's end
+///   and at the `z` where the roll starts; each minimum by golden section.
+fn partial_roll_truth(w0: f64, w1: f64, r: f64) -> f64 {
+    let k = (w1 - w0) / L;
+    let s = (1.0 + k * k).sqrt();
+    let w = |z: f64| w0 + k * z;
+    let c = |t: f64| {
+        let e = r + s - w(t);
+        if e <= 0.0 {
+            r
+        } else {
+            -1.0 + ((1.0 + r) * (1.0 + r) - (e / s) * (e / s)).sqrt()
+        }
+    };
+    let envelope = |x: f64, z: f64| {
+        let h2 = r * r - (x - r) * (x - r);
+        if h2 <= 0.0 {
+            return f64::INFINITY;
+        }
+        let h = h2.sqrt();
+        least(
+            |t| c(t) - (h2 - (z - t) * (z - t)).max(0.0).sqrt(),
+            z - h,
+            z + h,
+            1e-13,
+        )
+        .1
+    };
+    let top = |x: f64, z: f64| {
+        let q = (x - (w(z) - s)) / s;
+        if q <= 0.0 {
+            0.0
+        } else if q <= 1.0 {
+            -1.0 + (1.0 - q * q).sqrt()
+        } else {
+            f64::NEG_INFINITY
+        }
+    };
+    let area = |z: f64| {
+        let gap = |x: f64| envelope(x, z) - top(x, z);
+        let (xc, touch) = least(gap, 0.3 * r, 2.0 * r - 1e-9, 1e-12);
+        assert!(touch.abs() < 1e-7, "{z} {xc} {touch}");
+        let near_wall = |u: f64| 2.0 * u * gap(u * u);
+        let kink = w(z) - s;
+        if 0.0 < kink && kink < xc {
+            integral(near_wall, 0.0, kink.sqrt(), 4) + integral(gap, kink, xc, 4)
+        } else {
+            integral(near_wall, 0.0, xc.sqrt(), 6)
+        }
+    };
+    let zt = if k == 0.0 {
+        None
+    } else {
+        Some((r + s - w0) / k)
+    };
+    let mut cuts = vec![0.0];
+    cuts.extend(zt.filter(|z| 0.0 < *z && *z < L));
+    cuts.push(L);
+    let added: f64 = cuts
+        .windows(2)
+        .map(|ab| integral(area, ab[0], ab[1], 4))
+        .sum();
+    let cut = 5.0 * integral(|z| 8.0 - w(z), 0.0, L, 1);
+    190.0 * L - cut - L * s * (1.0 - PI / 4.0) + added
+}
+
+/// The truth's closed-form part against the rim-rounded body, and the truth of a ball that
+/// never rolls (r 0.9: the strip, `w - s` wide, is at least 0.98 wide all along) against the
+/// closed form, as is the round built.
+#[test]
+fn the_partial_roll_truth_holds_where_nothing_rolls() {
+    let (w0, w1, r) = (2.0, 4.0, 0.9);
+    let s = (1.0 + 0.04_f64).sqrt();
+    let rim = slanted_step(w0, w1);
+    let body = 1900.0 - 5.0 * L * (8.0 - 3.0) - L * s * (1.0 - PI / 4.0);
+    close(vol(&rim), body);
+    let flat = body + L * r * r * (1.0 - PI / 4.0);
+    assert!((partial_roll_truth(w0, w1, r) - flat).abs() <= 1e-9 * flat);
+    let got = run(&rim, edge_at(&rim, 0.0, 0.0), r).unwrap();
+    sound(&got.done.body);
+    close(vol(&got.done.body), flat);
+}
+
+/// Row `PF1157`: the wall's foot rounded past the slanted strip's width over part of the edge
+/// only. Toward `z = 0` the strip narrows below the ball's reach and the ball rolls on onto the
+/// rim's round; toward `z = L` it rests on the strip. The pin builds these (its
+/// `roll_over_tangent_edges` leaves a partial roll to its recovery after the trace,
+/// `Recovery::segments`); here the plan rolls the whole length only where the contact is off
+/// the strip at every section (`tangent_roll::off_all_along`), and the trace starts at the end
+/// on the strip and swaps the support where the rail crosses onto the rim's round (the roll-on
+/// pieces). Each is sound, its volume the independent truth [`partial_roll_truth`]; the pin's
+/// volumes agree with it to 1e-9 (2->4 r2 1655.932264, 2.5->3.5 r2 1656.299389, r1.2
+/// 1650.897356, r1.8 1654.526231). The pin refuses r1.5 (`TooLarge`, docs/12
+/// `partial-roll-over-refused-between-built-sizes`); its truth is 1652.580390. A ball of
+/// radius 1 rolls too, over the first 0.1 of the edge, where the strip is under 1 wide.
+#[test]
+fn a_round_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
+    for (w0, w1, r) in [
+        (2.0, 4.0, 2.0),
+        (2.5, 3.5, 2.0),
+        (2.0, 4.0, 1.0),
+        (2.0, 4.0, 1.2),
+        (2.0, 4.0, 1.5),
+        (2.0, 4.0, 1.8),
+    ] {
+        let rim = slanted_step(w0, w1);
+        let got = run(&rim, edge_at(&rim, 0.0, 0.0), r)
+            .unwrap_or_else(|e| panic!("{w0}->{w1} r{r}: {e:?}"));
+        sound(&got.done.body);
+        let truth = partial_roll_truth(w0, w1, r);
+        let v = vol(&got.done.body);
+        assert!(
+            (v - truth).abs() <= 1e-7 * truth,
+            "{w0}->{w1} r{r}: {v} vs truth {truth}"
+        );
+    }
+}

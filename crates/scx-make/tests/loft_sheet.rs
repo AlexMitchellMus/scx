@@ -86,10 +86,11 @@ fn spline(degree: usize, knots: &[f64], at: &[P]) -> PatchSide {
     PatchSide::new(Curve::Nurbs(c.into()), on)
 }
 
-/// The contract without the search for faces that cross. On neighbouring walls of a ring that
-/// are bent or twisted that search takes over a minute or is left undecided (docs/13, "The full check of
-/// twisted walls"): an ordinary solid loft's walls are as slow.
-const BENT: Scope = Scope::Import;
+/// The contract without the search for faces that cross, where neighbouring walls meet with
+/// no band along their edge (docs/13, "The full check of twisted walls"): the halved zigzag's
+/// two lower faces meet flat at the edge's ends and that search leaves the pair undecided; the
+/// three rings' cones meet at a ring that is not a side of their boxes and it takes 15-50 s.
+const UNBANDED: Scope = Scope::Import;
 
 #[track_caller]
 fn made(sections: &[Vec<PatchSide>], degree: usize, scope: Scope) -> Made<LoftSheet> {
@@ -255,7 +256,7 @@ fn waisted() -> [Vec<PatchSide>; 3] {
 /// trapezia.
 #[test]
 fn a_sheet_through_closed_sections_is_a_band() {
-    let m = held_in(BENT, &waisted(), 2, ([4, 12, 8], 8), 0, 356.25160234013526);
+    let m = held(&waisted(), 2, ([4, 12, 8], 8), 0, 356.25160234013526);
     assert_eq!(
         traced(&m, 4),
         [[0, 4, 8], [1, 5, 9], [2, 6, 10], [3, 7, 11]]
@@ -275,7 +276,7 @@ fn a_sheet_to_a_turned_square_is_a_band() {
         [0.0, 5.0, 5.0],
     ]);
     let sections = [square(0.0, 0.0, 10.0, 0.0), diamond];
-    let m = held_in(BENT, &sections, 1, ([4, 12, 8], 8), 0, 180.1424437593631);
+    let m = held(&sections, 1, ([4, 12, 8], 8), 0, 180.1424437593631);
     assert_eq!(traced(&m, 4), [[0, 4], [1, 5], [2, 6], [3, 7]]);
 }
 
@@ -420,7 +421,7 @@ fn closed_sections_are_turned_and_restarted() {
         [0.0, 10.0, 10.0],
         [0.0, 0.0, 10.0],
     ]);
-    let m = held_in(BENT, &later, 1, ([4, 12, 8], 8), 0, 360.2848875187262);
+    let m = held(&later, 1, ([4, 12, 8], 8), 0, 360.2848875187262);
     assert_eq!(traced(&m, 4), [[0, 4], [1, 5], [2, 6], [3, 7]]);
     // The square turned upright beside it, however it starts and runs.
     let [p, q, r, s] = [
@@ -477,7 +478,7 @@ fn sheets_through_circles_are_cones() {
     assert_eq!(traced(&m, 1), [[0, 1]]);
     let cones = PI * (8.0 * 104f64.sqrt() + 9.0 * 109f64.sqrt());
     let three = [ring(5.0, 0.0), ring(3.0, 10.0), ring(6.0, 20.0)];
-    held_in(BENT, &three, 1, ([2, 5, 3], 2), 0, cones);
+    held_in(UNBANDED, &three, 1, ([2, 5, 3], 2), 0, cones);
     for split in [FRAC_PI_2, PI / 3.0] {
         let half = |r: f64, z: f64| vec![arc(r, z, 0.0, split), arc(r, z, split, PI)];
         let m = held(
@@ -633,8 +634,8 @@ fn a_sheet_whose_last_section_is_its_first_closes() {
         ring(&[(10.0, 0.0), (14.0, 0.0), (14.0, 4.0), (10.0, 4.0)].map(|(r, y)| [r * c, y, r * s]))
     };
     let round = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)].map(bead);
-    held_in(BENT, &round, 1, ([16, 32, 16], 0), 16, 927.0580079512688);
-    held_in(BENT, &round, 3, ([4, 8, 4], 0), 0, 1227.5920736758562);
+    held(&round, 1, ([16, 32, 16], 0), 16, 927.0580079512688);
+    held(&round, 3, ([4, 8, 4], 0), 0, 1227.5920736758562);
 }
 
 /// The control points of #23056's two ellipses (the spline the pin's thickening tests loft).
@@ -782,7 +783,7 @@ fn open_sections_with_fewer_segments_are_halved() {
     let zigzag = level(12.0, &[[0.0, 0.0], [4.0, 3.0], [6.0, -3.0], [10.0, 0.0]]);
     for (bend, halved) in [([7.0, 2.0], 0), ([5.0, 2.0], 1)] {
         let low = level(0.0, &[[0.0, 0.0], bend, [10.0, 0.0]]);
-        let m = opened_in(BENT, &[low, zigzag.clone()]);
+        let m = opened_in(UNBANDED, &[low, zigzag.clone()]);
         let first: Vec<_> = m.faces.faces.iter().map(|f| f.sources[0].curve).collect();
         assert_eq!(first, if halved == 0 { [0, 0, 1] } else { [0, 1, 1] });
     }

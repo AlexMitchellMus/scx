@@ -5053,6 +5053,11 @@ impl Insert<'_> {
                 if ran {
                     continue;
                 }
+                if let Some(shared) = self.rolled_past(v, x)
+                    && self.run_past(v, x, shared, budget)?
+                {
+                    continue;
+                }
                 match self.reend(x, v, v, budget) {
                     Err(e @ InsertError::Trim { .. }) => {
                         extended.push(self.extend_past(x, v, budget)?.ok_or(e)?);
@@ -5769,6 +5774,39 @@ impl Insert<'_> {
             .iter()
             .find(|s| s.next.is_none() && runs.get(s.run).is_some_and(|r| r.edge() == e))
             .map(|s| (s.boundary, s.at.vertex))
+    }
+
+    /// Row `PF1157`: where a chain's run at its end `v` rolled on part way along its link
+    /// over a seam not at `v` ([`Self::end_seam`]), the edge `x` at `v` of the face rolled
+    /// off that runs to the seam's end `W` lies inside the round, as the face's part between
+    /// the seam and `v` does: the edge at `W` that is neither `x` nor the seam (the end
+    /// face's edge with the face rolled onto), for [`Self::run_past`] to take `x` and `W`
+    /// away and re-end the seam and that edge at the rails' new ends. `None` elsewhere.
+    fn rolled_past(&self, v: VertexId, x: EdgeId) -> Option<EdgeId> {
+        let w = match self.draft.edge(x)?.ends() {
+            [a, b] if a == v && b != v => b,
+            [a, b] if b == v && a != v => a,
+            _ => return None,
+        };
+        let at_v: Vec<EdgeId> = self
+            .draft
+            .vertex(v)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .collect();
+        let seam = at_v.iter().find_map(|&e| {
+            let (seam, to) = self.end_seam(e)?;
+            let ends = self.draft.edge(seam)?.ends();
+            (to == v && !ends.contains(&v) && ends.contains(&w)).then_some(seam)
+        })?;
+        let mut others = self
+            .draft
+            .vertex(w)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&g| g != x && g != seam);
+        let shared = others.next()?;
+        others.all(|g| g == shared).then_some(shared)
     }
 
     /// A roll-on piece's rail (row `BL47b`) put in its support's loop: between the two uses
