@@ -32,10 +32,8 @@
 //!   does an open sheet's side whose curves start, or end, at one point.
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId, FinishCause, OrientationCause};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Stop;
-use scx_num::frame::{Frame, Sense};
-use scx_surface::{Plane, Surface};
 
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -47,7 +45,7 @@ use super::build::LoftEnd;
 use super::build::{LoftCertificate, MAX_DEGREE};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Grid, Points, mean, one_point};
+use super::grid::{Cap, Grid, Points, cap_face, finish_solid, mean, one_point};
 use super::leave::{Leave, leaves_of, left};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
@@ -57,7 +55,7 @@ use super::slab::{SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
-use crate::error::{Defect, MakeError};
+use crate::error::MakeError;
 use crate::nurbs_form::{FormFault, exact_form};
 use crate::{Made, PatchSide};
 
@@ -883,35 +881,24 @@ fn written(
             0 => rows.first(),
             _ => rows.last(),
         });
-        let (Some((origin, z)), Some(row)) = (cap, row) else {
+        let (Some((origin, out)), Some(row)) = (cap, row) else {
             continue;
         };
         // The cap's x along the row's start, from the plane's point.
-        let x = end(&row.curve, End::Start) - origin;
-        let frame = Frame::new(origin, z, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-        // The first rows' edges run against the cap's outward normal, the last's with it; a
-        // hole, wound the other way round, so bounds the cap from inside.
-        let rings: Vec<Vec<(EdgeId, Sense)>> = edges
+        let cap = Cap {
+            origin,
+            out,
+            x: end(&row.curve, End::Start) - origin,
+        };
+        let rings: Vec<&[EdgeId]> = edges
             .iter()
-            .filter_map(|e| e.get(k))
-            .map(|edges| {
-                if k == 0 {
-                    edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
-                } else {
-                    edges.iter().map(|&e| (e, Sense::Forward)).collect()
-                }
-            })
+            .filter_map(|e: &[Vec<EdgeId>; 2]| e.get(k).map(Vec::as_slice))
             .collect();
         if let Some(slot) = ends.get_mut(k) {
-            *slot = Some(asm.face(Surface::Plane(Plane::new(frame)), &rings)?);
+            *slot = Some(cap_face(&mut asm, cap, k != 0, &rings)?);
         }
     }
-    let body = asm.finish().map_err(|e| match e {
-        MakeError::Defect(Defect::Finish(FinishCause::Orientation(OrientationCause::Inward {
-            ..
-        }))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
-        e => e,
-    })?;
+    let body = finish_solid(asm)?;
     Ok((body, walls, ends))
 }
 
