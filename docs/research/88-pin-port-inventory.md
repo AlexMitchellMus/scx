@@ -29523,6 +29523,28 @@ Widened: `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_
 - On main these cases were refused.
 
 Sampled: none. Solidcore bugs: none.
+
+## io port slice 26 as built
+
+- **Before.** An edge on a closed B-spline with no period, between two vertices both within the allowance of the closing point and running across it, was decided by the end vertex alone: the edge ran from its start to the domain's end.
+  - **Long edge.** An edge from a vertex 0.2 µm before the closing point round to one 0.8 µm before it (a rim whose 0.6 µm between the two is a second edge) was taken for the 0.2 µm. The face was refused.
+- **Now.** `Assembler::add_edge` takes the pin's rule in `open_or_closed`.
+  - Both vertices are near the closing point when each one's parameter is at the domain's end or start, or its point is within the allowance of the closing point.
+  - Then the edge's two pieces either side of the closing point are measured by certified length (`Curve::length_at_most`, at most `SEAM_PIECE_PIECES` = 64 pieces, the pin's constant).
+    - **Both at most twice the allowance:** the edge is the few µm across the closing point, on the curve restarted at its start (slice 23's `restarted`).
+    - **Otherwise:** the edge is the whole curve, its two vertices at the closing point.
+  - **Not settled.** A length the enclosures do not settle waits (`Pending`, `Waits::BSplineCurve`), as the pin refuses it.
+  - Only one vertex near the closing point keeps slice 23's rule.
+- **Tests (added).**
+  - `tp_step::edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths` (pins `an_edge_round_a_closed_spline_between_two_vertices_at_its_seam_is_the_whole_curve` and `a_short_edge_across_a_closed_splines_seam_is_that_edge_not_the_whole_curve`). A square sheet of side 10, bounded by two edges on one closed degree-1 spline.
+    - With vertices 0.2 and 0.8 µm before the closing point, it builds with area 100 to 1e-9, counts [1, 2, 2]. It was refused before.
+    - With vertices 0.5 µm either side, it builds with no turned edge, area 100, counts [1, 2, 2].
+- **Ledger.** `topology::open_or_closed` stays partial.
+  - Left: turn-back lines, and a loop on an open curve (`loop_on_open_curve`).
+  - The note's "sides collapsed within tolerance" item was `poles_within`, done in slice 25.
+- **Cost.** Only an edge across the closing point of a closed spline with no period, both vertices near the closing point, does more: up to two certified length checks.
+- **Sampled.** None.
+- **Solidcore bugs.** None.
 ## offset-steps port slice 1 as built (2026-12-05): step_gaps rows scx's design already covers
 
 **Before.** 47 `offset/offset_executive/step_gaps.rs` rows were partial or not-ported (2462 pin lines). These are the pin's loop-gap repair after an extended offset. The pin works on a sheet B-rep: it splits, trims and squeezes edges and deletes the faces that close. scx's `replace_faces` decides each of those cases up front, from closed-form meets: `cap`, `split`, `flip` and `step`, with `passes::landing` and the planar winding route in scx-offset.
