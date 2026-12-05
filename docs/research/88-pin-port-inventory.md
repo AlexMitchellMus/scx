@@ -25914,3 +25914,28 @@ The certified branches are deleted from the body before the offset (`scx_local::
 **Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
+
+## nurbs port slice 22 as built (12-05): a surface's size constants for a mesher
+
+**Built.** `scx_nurbs_surface::constants` (`constants.rs`):
+- `NurbsSurface<3>::net_constants(zone_tol, ConstantsRequest) -> NetConstants` is the pin's `nurbs_srf::compute_net_constants` without a surface. It walks the chord heights and turning angles of the control polygons along v (rows) and u (columns). The diagonal chord height comes from five evaluations along each domain diagonal and from the net's two diagonals.
+- `surf_constants(eval, &Extent2d, ConstantsRequest) -> Result<NetConstants, E>` is the pin's `compute_surf_constants`: a 5 x 5 grid of a caller's evaluator, with its error type passed through.
+- The pin's `compute_net_constants(Some((eval, dom)), ..)` only forwards to `compute_surf_constants`. Here that is the caller's call.
+- The pin's quirks are kept: the turning angle past `LIMIT_ANG_RAD` (10, the pin's constant) is scaled by an integer quotient; a row with no chord base skips its angle walk; and a failed evaluation on the net's diagonal reuses the point the earlier walks left (the pin's function-scope variables, a `Carry` here).
+- `chord_sq` reads `scx_algo::geom::line::line_closest_point`. That differs from the pin's only for a line with no direction, which no walk passes (each walk skips such a base first), or for a non-finite foot.
+
+**Result.** The pin's 36 golden cases match within 1e-9 (relative above 1). They run on its three upstream test surfaces (`Surface.sms`, `offset_nurb.sms`, `DropCurveSurface.sms`, as inline data).
+
+**Ledger.** `compute_net_constants`, `compute_surf_constants`, `chord_sq` and `turn` move from not-ported to ported.
+
+**Tests.** New, in `tests/net_constants.rs`:
+- the pin's unit tests: `plane_has_zero_chord_heights`, `request_selects_outputs`, `surf_constants_of_a_plane` and `angle_length_diagnostic_uses_differences_not_positions`;
+- `an_evaluator_error_is_returned`;
+- `a_turn_past_the_limit_is_scaled_by_an_integer_quotient`;
+- `the_pins_goldens`.
+
+The pin's `net_constants_delegate_to_surface` is not ported on purpose: there is no forwarding branch to test.
+
+**Cost.** One pass over the net (one copy of the columns) and 6 to 14 evaluations for the diagonal. The grid version makes the pin's evaluations. There is no caller yet; the pin's caller is the mesher's size constants.
+
+**Sampled.** Owed 132 `SizeSamples` (coordinator, 12-05). The mesher's chord accuracy rests on these estimates. Proof owed: a certified chord-height and turning bound over the domain from the Bernstein enclosures. Pin method: `compute_surf_constants`. **Solidcore bugs.** None.
