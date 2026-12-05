@@ -33163,6 +33163,18 @@ The threshold is the zone, not the file's uncertainty: a face wider than the zon
 `measure_edges`: the off-form allowance (`form_box`, `off_form`) is not needed: `Assembler::gaps` certifies each edge against the exact surface, with no form box. `joint_groups`: not needed: only `onto_form` uses it (moving a form pcurve's control points beside a joint), and scx has no form pcurves. `add_face_with_pcurves` stays PF848.
 
 Tests (tp_step): `a_face_narrower_than_the_tolerance_that_cannot_be_read_is_left_out_its_sides_made_one`, `a_face_of_no_size_that_cannot_be_read_is_left_out_and_named`, `a_face_of_two_pairs_of_coincident_edges_that_cannot_be_read_is_left_out_and_named`, `a_face_that_runs_twice_the_same_way_round_a_triangle_is_not_a_sliver`, `a_splines_excursion_between_samples_is_not_a_short_edge`, `a_hole_goes_on_the_turn_of_the_strip_it_is_inside`, `a_hole_low_in_the_strip_stays_on_the_first_turn`. The pin's `a_splines_excursion_between_samples_is_not_within_the_long_edges_tolerance` is `curve_curve_gap`'s own certification (scx-surface gap tests).
+
+## STEP wound port slice 2 as built (12-05): long wound strips need no split (PF1132)
+
+On PF1132 (io3 slice 4: the body check follows a pcurve of any number of turns), the pin's 24-turn strip (r 4.2, pitch 1.25, 96 rational quarters, uncertainty 0.1) builds as one face with the file's four edges at the strip's area. The 150-turn strip does too (io3 slice 4 ported `a_cylinder_face_that_winds_150_turns_is_read`). Both were refused before only by the check's period-jump sampling, so nothing else fails. Splitting gives no more correct body either: the pin splits so its Hermite pcurve fit holds at its construction tolerance, and scx's pcurves are the helices' exact charts.
+
+| pin | scx |
+|---|---|
+| `Assembly::split_long_wound_edges` | not needed: no pcurve fit to hold (was mapped to `sew`) |
+| `Assembly::wound_pcurves`, `onto_form` | not needed: exact OnChart pcurves and `seam::lift` (were mapped to `sew`) |
+| `wound::pcurve`, `piece_ends`, `points_of`, `hermite_pieces` | not needed: the Hermite fit along a non-closing form |
+
+Test (tp_step): `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit` (scx: no split, four edges, area 0.5 · 96 · π/2 · 4.2). Slice 1's `a_cylinder_face_that_winds_is_written_as_its_cylinder` is removed on purpose: it duplicated io3 slice 4's `a_cylinder_face_that_winds_is_its_cylinder` (the same ten-quarter strip from each quarter, which checks the cylinder; slice 1's checked the area). Slice 1's `wound_strip` helper gave way to io3's (gap before rise).
 ## blend-setback port slice 4c-6 as built (12-05): a curved corner's round jets on any spine, and its feet on cones
 
 The pin's `round_jets`, ported in full.
@@ -33254,3 +33266,33 @@ FC6 case-cost (corpus, whole process): total ratio 1.000; the two `tangent_rollo
 **Tests.** New `unequal_join_chain`: the chain on one radius (0.4, 0.473) builds sound solids taking the closed form (two prisms of the section `(1 - pi/4) r^2` along 27 and 17, and the section turned a quarter about the arc's axis, Pappus at `R - c`, `c = r (5/6 - pi/4)/(1 - pi/4)`); 0.4/0.6/0.4 and 0.6/0.4/0.6 are refused `TooLarge` naming 0.4 on a larger edge. Changed on purpose: `insert::unequal_sizes_at_a_join_go_to_the_vertex_blend` (now `unequal_sizes_at_a_join_name_the_smaller`, also building at the named 0.5) and `join_setback::a_seam_off_the_springs_middle_stays_refused_by_name` (now `..._names_the_smaller_round`) expect `TooLarge` naming the smaller instead of `ViaSetback`. No tests removed.
 
 Sampled: none. Solidcore bugs: none.
+## io4 port slice 1 as built (12-05): swept surfaces of spline and askew profiles
+
+- **Ruling (coordinator, 12-05).** Extrusions use the exact NURBS net. Revolutions use the procedural `Revolution`, the one implementation, with its axis kept for seams and closed forms.
+- **Extrusions** (pin `topology::swept::extrusion`, `extruded`). A `SURFACE_OF_LINEAR_EXTRUSION` of a B-spline or polyline profile, or of a conic whose section is no cylinder, is now the exact NURBS net of the procedural `Extrusion` (`Procedural::to_nurbs`). It has the same points at the same `(u, v)` and the normal `G' x A`, as the pin's degree-1 spline. Before, it waited as `Waits::Extrusion`.
+  - **Departure: no margin.** `v` spans the face's certified box projected on the vector, less the profile's hull. The pin instead pads the sampled face span by `MARGIN` 0.1 + 1e-3/|d|.
+- **Revolutions** (pin `revolution_of`, `revolved`, `whole`). A B-spline or polyline profile, or a conic that sweeps no quadric, is the procedural `Revolution` of the whole turn. In it, `u` is the pin's quarter-arc turn parameter over [0, 1] and `v` is the profile's own parameter. A skew line uses the box's piece of its run.
+  - The surface is built only for a caller that gives the box (the build). Other callers, such as an offset base, still wait as `Waits::Revolution`.
+  - The build then stops, typed, at `gap_procedural`. The gap to a procedural surface, on the PF1135 pcurves, is io4 slice 2.
+- **The box** (pin `bounded`). For a face on a swept surface (`geom::reaches`, which sees through replicas), `build::face` hulls these into a `reach` box:
+  - each edge's certified enclosure over its interval (`Assembly::edge_box`, `Curve::enclose_over`);
+  - each `VERTEX_LOOP` point.
+
+  The extreme of a face along a direction is on its boundary, so the box holds the face. An edge with no box gives no box, so the face waits.
+- **Trimmed profiles.** A trimmed `.F.` profile is run reversed with `Curve::reversed`, which covers every kind. This replaces the local line/circle/ellipse helper, under which a reversed spline waited. The pin's `whole` ignores the trim's sense. That is not claimed as a pin bug: no file is known to differ.
+- **Still waiting:** parabola and hyperbola profiles (`ProceduralError::Generator`); the offset of a swept base.
+- **Tests.**
+  - `swept_truth` updated: the hyperboloid, the skewed torus and the ellipse revolution are procedural; the askew circle is the exact extrusion.
+  - `swept_truth` new: `a_spline_profile_revolves_to_its_exact_surface` (both senses), `a_spline_profile_extrudes_to_its_exact_surface_over_the_box`, `a_polyline_profile_extrudes_to_its_exact_strip`, `an_ellipse_extruded_askew_is_its_exact_extrusion` (the pin's askew 9 x 4).
+  - `analytic` built bodies:
+    - `a_circle_extruded_askew_builds_its_sheared_cylinder` (volume 200 pi);
+    - `a_spline_extruded_builds_its_prism` (400/3);
+    - `a_spline_revolved_builds_its_solid_of_revolution`, which asserts `gap_procedural` until slice 2. Its closed-form volume is kept in `spline_revolved_volume`.
+  - Removed on purpose: `a_circle_extruded_askew_waits_as_an_extrusion`, which proved the old wait. Its case now builds.
+- **Cost** (instructions:u, best of 3, one core). The existing analytic suite went from 16,608.6M to 16,607.4M, and the cube from 0.758M to 0.766M. Faces on no swept surface pay one `reaches` match.
+  - New bodies: prism 15.8M; spline revolved 2.0M (to the refusal); sheared cylinder 1,883M.
+  - The sheared cylinder's cost is the general certified gap and inversion on a rational periodic net (Bernstein products, `nurbs_invert`). This slice adds no work of its own there.
+- **Mapping:**
+  - ported: extrusion, extruded -> `geom::swept::{extrude, exact}`; whole -> `generator` (with `Curve::reversed`); bounded -> `build::face` reach box and `Assembly::edge_box`;
+  - partial: revolution_of, revolved (face waits at `gap_procedural`, slice 2); parabola_spline, hyperbola_spline (still wait).
+- Sampled: none added. Solidcore bugs: none.
