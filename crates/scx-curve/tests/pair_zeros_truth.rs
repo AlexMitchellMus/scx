@@ -140,19 +140,78 @@ fn a_cubic_and_a_line() {
     }
 }
 
+/// A line of answers is a stretch: concentric circles in one plane are square to every
+/// gap along a ray, `t = s` and `t = s ± π`.
 #[test]
-fn concentric_circles_run_out_of_budget() {
+fn concentric_circles_are_stretches() {
     let (a, b) = (circle(1.0), circle(3.0));
-    let r = a.pair_zeros(
-        ext(0.0, TAU),
-        &b,
-        ext(0.0, TAU),
-        PairEquations::Normal(Seen::Whole),
-        TOL,
-        &mut Budget::new(2000),
-        &Stop::new(),
+    let tol = 1e-3;
+    let mut budget = Budget::new(1 << 20);
+    let r = a
+        .pair_zeros(
+            ext(0.0, TAU),
+            &b,
+            ext(0.0, TAU),
+            PairEquations::Normal(Seen::Whole),
+            tol,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 3, "{r:?}");
+    let mut r = r;
+    r.sort_by(|p, q| {
+        let key = |z: &PairZero| [z.at[0].round(), z.at[1].round()];
+        key(p)[0]
+            .total_cmp(&key(q)[0])
+            .then(key(p)[1].total_cmp(&key(q)[1]))
+    });
+    let want = [
+        [[0.0, 0.0], [TAU, TAU]],
+        [[0.0, PI], [PI, TAU]],
+        [[PI, 0.0], [TAU, PI]],
+    ];
+    for (z, [from, to]) in r.iter().zip(want) {
+        let end = z.to.unwrap();
+        assert!(z.proved, "{z:?}");
+        for (got, want) in [(z.at, from), (end, to)] {
+            assert!(
+                (got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3,
+                "{z:?}"
+            );
+        }
+    }
+}
+
+/// Parallel segments overlapping: one stretch, proved in one piece.
+#[test]
+fn parallel_segments_are_a_stretch() {
+    let a = segment(p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let b = segment(p(2.0, 3.0, 0.0), p(6.0, 3.0, 0.0));
+    let mut budget = Budget::new(1 << 20);
+    let r = a
+        .pair_zeros(
+            ext(0.0, 1.0),
+            &b,
+            ext(0.0, 1.0),
+            PairEquations::Normal(Seen::Whole),
+            TOL,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 1, "{r:?}");
+    let z = r[0];
+    // s from 0.5 to 1 against t from 0 to 0.5: x from 2 to 4
+    let end = z.to.unwrap();
+    assert!(
+        (z.at[0] - 0.5).abs() < 1e-6 && z.at[1].abs() < 1e-6,
+        "{z:?}"
     );
-    assert!(matches!(r, Err(PropertyError::Exhausted(_))), "{r:?}");
+    assert!(
+        (end[0] - 1.0).abs() < 1e-6 && (end[1] - 0.5).abs() < 1e-6,
+        "{z:?}"
+    );
 }
 
 #[test]

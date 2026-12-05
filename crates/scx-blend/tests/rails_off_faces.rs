@@ -459,7 +459,6 @@ fn finite_concave_crash_bar(extra_cliff: bool) -> Brep {
 /// `A = 9 (1 - pi/4)`, the middle one, clipped at x = 5, adds
 /// `B = 6 - 9 pi/4 + sqrt 2 + 4.5 asin(1/3)`, so the volume is `1550 + 10 A + 10 B`.
 #[test]
-#[ignore = "Open: the concave crease trim (B with the round's region added) is not built; refused as RollWhy::Concave (row BL36d)"]
 fn a_concave_round_crossing_a_finite_wall_is_trimmed_at_its_creases() {
     let body = finite_concave_crash_bar(false);
     let e = swept(&body, 7.0, 5.0);
@@ -470,6 +469,38 @@ fn a_concave_round_crossing_a_finite_wall_is_trimmed_at_its_creases() {
     let got = got.unwrap_or_else(|err| panic!("{err:?} ({err})"));
     let b = &got.done.body;
     assert!(solid(b));
+    // the pin's topology: the round one face cut at the creases on z = 5 and z = 15 (arcs)
+    // and x = 5 (a line); the floor in two pieces; 14 faces, 36 edges, 24 vertices
+    assert_eq!(b.faces().count(), 14);
+    assert_eq!(b.edges().count(), 36);
+    assert_eq!(b.vertices().count(), 24);
+    // the made face is the exact cylinder of 3 about the line through (4, 8) along z, its
+    // eight edges on it
+    let [m] = got.made.as_slice() else {
+        panic!("made {:?}", got.made.len());
+    };
+    let f = b.face(m.face()).expect("the made face");
+    let scx_surface::Surface::Cylinder(c) = f.surface() else {
+        panic!("{:?}", f.surface());
+    };
+    let axis: Vec3 = c.frame().z().into();
+    let o = c.frame().origin();
+    assert!(axis.cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-12);
+    assert!(
+        (o.x - 4.0).abs() < 1e-9 && (o.y - 8.0).abs() < 1e-9,
+        "{o:?}"
+    );
+    assert!((c.radius().mm() - 3.0).abs() < 1e-12);
+    assert_eq!(f.uses().count(), 8);
+    for u in f.uses() {
+        if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+            for t in [interval.min(), interval.mid(), interval.max()] {
+                let p = curve.point(t);
+                let d = Point3::new(p.x - 4.0, p.y - 8.0, 0.0) - Point3::new(0.0, 0.0, 0.0);
+                assert!((d.length() - 3.0).abs() < 1e-9, "{p:?}");
+            }
+        }
+    }
     let v = vol(b);
     assert!((v - expected).abs() < 1e-8 * expected, "{v} vs {expected}");
 }
