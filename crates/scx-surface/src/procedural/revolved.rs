@@ -117,7 +117,7 @@ pub struct RevolvedOffset {
 
 /// Why a revolution's offset is not built ([`offset_revolved`]). Errors follow research 62
 /// §10: a kind, a stable name, a one-frame Display.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum RevolvedError {
     /// The generator does not lie in one half-plane bounded by the axis. `Unsupported`.
@@ -182,7 +182,7 @@ pub enum RevolvedError {
 impl RevolvedError {
     /// The kind (62 §10).
     #[must_use]
-    pub fn kind(&self) -> ErrorKind {
+    pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OffPlane | Self::Periodic | Self::Apex { .. } => ErrorKind::Unsupported,
             Self::NoTangent { .. }
@@ -285,7 +285,7 @@ pub fn offset_revolved(
 ) -> Result<Option<RevolvedOffset>, RevolvedError> {
     match surface {
         Surface::Procedural(p) => match p.definition() {
-            Definition::Revolution(r) => procedural(r, d, within, budget, stop).map(Some),
+            Definition::Revolution(r) => revolution_offset(r, d, within, budget, stop).map(Some),
             _ => Ok(None),
         },
         Surface::Nurbs(n) => match NurbsRevolution::of(n) {
@@ -361,7 +361,7 @@ pub fn collapses_everywhere(
 }
 
 /// A procedural revolution's offset: the revolution of the fitted meridian.
-fn procedural(
+pub(crate) fn revolution_offset(
     r: &Revolution,
     d: f64,
     within: f64,

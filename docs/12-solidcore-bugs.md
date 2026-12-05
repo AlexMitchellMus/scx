@@ -85,6 +85,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Files in and out**
 
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
+- [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
@@ -846,6 +847,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: refuses or reports it, and takes the largest uncertainty.
 - Evidence: `t_p21.rs` (`PinUnits`); research 74 §23; solidcore `solidcore-step/src/units.rs`.
 - Seen: current pin.
+
+### `step-offset-past-curvature`
+
+**A STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.**
+
+- Input: an `OFFSET_SURFACE` 2.5 in (against STEP's normal) of the ellipse 9 by 4 extruded along z, over the angles -1 to 2 (solidcore's own test `offset_of_a_spline_is_its_certified_offset`).
+- Truth: the ellipse's radius of curvature at the ends of its major axis is `4^2 / 9 = 16 / 9 < 2.5` (closed form), so the offset passes the centre of curvature at angle 0 and folds there; the file's `self_intersect .F.` is wrong too.
+- solidcore: `swept::offset` takes the kernel's certified offset of the sweep's spline, which bounds the distance from `S + d N` but not the fold, and reads the folded surface.
+- scx: refuses it, `Offset(Definition(SelfIntersecting))` (the fold check of `scx_surface::Offset`); 2.5 out and 1.5 in build.
+- Evidence: `crates/scx-step/src/geom/swept_truth.rs`, `an_offset_of_an_extruded_ellipse_is_its_certified_offset`; research 88, "io5 port slice 2 as built"; solidcore `solidcore-step/src/topology/swept.rs` (`spline_offset`).
+- Seen: current pin (source read).
 
 ### `part21-grammar-accepted-or-garbled`
 
