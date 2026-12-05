@@ -37,15 +37,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{Along, BodyqError, BodyqUnsupported, PointClass, classify_point, sides_along};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, Surface};
+use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
@@ -652,22 +654,27 @@ fn strips(
                 let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
                     continue;
                 };
-                // One of the two a cylinder, read before the edges: no other pair is a strip.
-                let (walk, piece, to) = match (sa.surface(), sb.surface()) {
+                // One of the two a cylinder, or both planes, read before the edges: no other
+                // pair is a strip.
+                let read = match (sa.surface(), sb.surface()) {
                     (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
-                        (c, pa, s)
+                        Read::Wall(c, pa, s)
                     }
-                    (s @ Surface::Plane(_), Surface::Cylinder(c)) => (c, pb, s),
+                    (s @ Surface::Plane(_), Surface::Cylinder(c)) => Read::Wall(c, pb, s),
+                    (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
                     _ => continue,
                 };
                 if edges(pa) != edges(pb) {
                     continue;
                 }
-                let Some((gap, with)) = m
-                    .draft
-                    .face(piece)
-                    .and_then(|f| strip_gap(walk, &f.uv_box()?, to))
-                else {
+                let gap = match read {
+                    Read::Wall(walk, piece, to) => m
+                        .draft
+                        .face(piece)
+                        .and_then(|f| strip_gap(walk, &f.uv_box()?, to)),
+                    Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
+                };
+                let Some((gap, with)) = gap else {
                     continue;
                 };
                 if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
@@ -678,6 +685,42 @@ fn strips(
         }
     }
     Ok(out)
+}
+
+/// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
+/// cylinder, or a plane's piece against a plane.
+enum Read<'a> {
+    Wall(&'a Cylinder, FaceId, &'a Surface),
+    Flat(FaceId, &'a Plane, &'a Plane),
+}
+
+/// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,
+/// and whether their normals agree. `None` where an edge of the piece is not a line.
+///
+/// Bounded by lines, the piece is a polygon of its plane, and the distance from `to` is
+/// affine along it: its largest size is at a corner. Each corner's distance carries its
+/// rounding (the pin's `PlanePos::signed_distance` bound).
+fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f64, bool)> {
+    let face = draft.face(piece)?;
+    let origin = to.frame().origin();
+    let normal = to.frame().z().as_vec();
+    let mut gap: f64 = 0.0;
+    for u in face.uses() {
+        let edge = u.edge()?;
+        if !matches!(
+            edge.shape()?,
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) {
+            return None;
+        }
+        let x = u.start()?.point();
+        let rounding = gamma(16) * (x.to_vec().length() + origin.to_vec().length());
+        gap = gap.max((x - origin).dot(normal).abs() + rounding);
+    }
+    Some((gap, own.frame().z().dot(*to.frame().z()) > 0.0))
 }
 
 /// The farthest any point of the cylinder `c` over `uv` lies from `s`, a plane or a cylinder
