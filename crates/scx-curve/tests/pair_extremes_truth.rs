@@ -264,6 +264,26 @@ fn a_corner_of_a_polyline_is_an_edge() {
     assert!((r[3].answer.distance - 10f64.sqrt()).abs() < 1e-12);
 }
 
+/// Parallel segments overlapping are nearest along a stretch.
+#[test]
+fn parallel_segments_are_nearest_along_a_stretch() {
+    let a = segment(p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let b = segment(p(2.0, 3.0, 0.0), p(6.0, 3.0, 0.0));
+    let r = all(&a, &b, PairGoal::Nearest, Seen::Whole, 1e-6, None).unwrap();
+    assert_eq!(r.len(), 1, "{r:?}");
+    let e = r[0];
+    let to = e.to.unwrap();
+    assert!(!e.proved && (e.answer.distance - 3.0).abs() < 1e-9, "{e:?}");
+    assert!(
+        (e.answer.at[0] - 0.5).abs() < 1e-6 && e.answer.at[1].abs() < 1e-6,
+        "{e:?}"
+    );
+    assert!(
+        (to[0] - 1.0).abs() < 1e-6 && (to[1] - 0.5).abs() < 1e-6,
+        "{e:?}"
+    );
+}
+
 #[test]
 fn bad_inputs_are_refused() {
     let a = segment(p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0));

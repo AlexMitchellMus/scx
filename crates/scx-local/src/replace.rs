@@ -259,7 +259,49 @@ pub fn replace_faces(
 ) -> Result<Done<Replaced>, LocalError> {
     // No loop check here: a caller such as offset meets faces through crossing loops and
     // judges the result itself; the edit stages check ([`replace_carrying`], draft).
-    replace_open(body, with, Known::default(), cx).map(|(done, _)| done)
+    let known = Known {
+        carry: lone_sheet_carry(body, with),
+        given: BTreeMap::new(),
+    };
+    replace_open(body, with, known, cx).map(|(done, _)| done)
+}
+
+/// The carry of a lone sheet face given a plane parallel to its own, the same way round:
+/// the translation along the normal onto it (the pin's `a_lone_lamina_face` with
+/// `moved_surface_on_own_frame`). Every edge of such a face is its alone, so none is met
+/// again from a neighbour's surface; the face moves whole, as the pin's keeps its own
+/// parameterisation moved along the normal. `None` for anything else: one pair, a plane face,
+/// a plane whose normal is its own to the bit, and a face no other face meets at an edge or
+/// a vertex.
+fn lone_sheet_carry(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
+    let [(g, Surface::Plane(new))] = with else {
+        return None;
+    };
+    let face = body.face(*g)?;
+    let Surface::Plane(old) = face.surface() else {
+        return None;
+    };
+    let n = new.frame().z();
+    if n != old.frame().z() {
+        return None;
+    }
+    for u in face.uses() {
+        let edge = u.edge();
+        for v in edge.ends() {
+            let vx = body.vertex(v)?;
+            if !vx.edges().all(|e| e.fins().all(|f| f.face == *g)) {
+                return None;
+            }
+        }
+        if !edge.fins().all(|f| f.face == *g) {
+            return None;
+        }
+    }
+    let by = n.as_vec() * (new.frame().origin() - old.frame().origin()).dot(n.as_vec());
+    Some(Carry {
+        map: Affine::translation(by),
+        faces: BTreeSet::from([*g]),
+    })
 }
 
 /// [`replace_faces`], with the new curve of each edge of `given` taken as it is instead of
@@ -1085,7 +1127,9 @@ impl Work<'_, '_> {
             }
         }
         for &e in &changed {
-            if is_collapsed(body, e)? {
+            // A carried edge is not met again: its faces need not be two (a sheet's open
+            // edge, carried with its one face).
+            if is_collapsed(body, e)? || self.carries_edge(e)? {
                 continue;
             }
             let [a, b] = self.fins(e)?;

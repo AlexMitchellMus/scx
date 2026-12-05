@@ -1503,7 +1503,7 @@ impl Build<'_> {
         let cycles = if live.is_empty() && !pinches.is_empty() {
             pinched_cycles(&halves, pinches)
         } else {
-            self.walked_cycles(surface, &halves, poles, budget, stop)?
+            self.walked_cycles(surface, &halves, poles, operand, f, budget, stop)?
         }
         .ok_or_else(trace_err)?;
         // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
@@ -1627,12 +1627,16 @@ impl Build<'_> {
     }
 
     /// The cycles of `halves`, walked from each unused one by the turn at each vertex
-    /// ([`next`]); `None` where a walk does not close.
+    /// ([`next`], or [`fan_next`] where the surface has no normal); `None` where a walk does
+    /// not close.
+    #[expect(clippy::too_many_arguments, reason = "the face's read-only context")]
     fn walked_cycles(
         &self,
         surface: &Surface,
         halves: &[Half],
         poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
+        operand: scx_brep::Operand,
+        f: FaceId,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Vec<Vec<usize>>>, BooleanError> {
@@ -1640,20 +1644,53 @@ impl Build<'_> {
         for (i, h) in halves.iter().enumerate() {
             out.entry(h.from).or_default().push(i);
         }
+        let mut foot = |q: Point3| -> Result<Point2, BooleanError> {
+            budget.charge(1)?;
+            Ok(surface
+                .invert(q, None, None, budget, stop)
+                .map_err(|e| BooleanError::of_surface(e, operand, f))?
+                .into_foot()
+                .at)
+        };
+        // Each vertex's view: the surface's normal there, else (a pole of the face, a point
+        // where the surface has no normal) the order of its half-edges in uv.
         let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
-        for &v in out.keys() {
-            let n = self.normal(
-                surface,
-                v,
-                poles.contains_key(&v),
-                halves,
-                &out,
-                budget,
-                stop,
-            )?;
-            normals.insert(v, n);
+        let mut fans: BTreeMap<VertexId, Fan> = BTreeMap::new();
+        for (&v, leaving) in &out {
+            let p = self
+                .draft
+                .vertex(v)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+                .point();
+            let at = foot(p)?;
+            // A sphere is smooth at its poles: its normal there orders the half-edges.
+            let pole = poles.contains_key(&v) && !matches!(surface, Surface::Sphere(_));
+            if !pole && let Some(n) = surface.normal(at, [Approach::Above; 2]) {
+                normals.insert(v, n.as_vec());
+                continue;
+            }
+            let first = leaving.first().and_then(|&h| halves.get(h));
+            let off = first.map(|h| foot(p + h.out_chord)).transpose()?;
+            fans.insert(v, Fan::new(surface, p, at, pole, off));
+        }
+        // Each half-edge's place in the fan at either end it has one: along its tangent and
+        // at its chord's end.
+        let mut lead: Vec<Option<[f64; 2]>> = vec![None; halves.len()];
+        let mut trail: Vec<Option<[f64; 2]>> = vec![None; halves.len()];
+        for (i, h) in halves.iter().enumerate() {
+            for (end, dir, chord, slot) in [
+                (h.from, h.out, h.out_chord, lead.get_mut(i)),
+                (h.to, h.back, h.back_chord, trail.get_mut(i)),
+            ] {
+                let (Some(fan), Some(slot)) = (fans.get(&end), slot) else {
+                    continue;
+                };
+                let tan = fan.place(foot(fan.point + dir * chord.length())?);
+                *slot = Some([tan, fan.place(foot(fan.point + chord)?)]);
+            }
         }
         // The cycles.
+        let zone = self.doc.resolution().zone().mm();
         let mut used = vec![false; halves.len()];
         let mut cycles: Vec<Vec<usize>> = Vec::new();
         for start in 0..halves.len() {
@@ -1672,11 +1709,15 @@ impl Build<'_> {
                 let Some(at) = halves.get(h) else {
                     return Ok(None);
                 };
-                let (Some(cand), Some(&n)) = (out.get(&at.to), normals.get(&at.to)) else {
+                let Some(cand) = out.get(&at.to) else {
                     return Ok(None);
                 };
-                let zone = self.doc.resolution().zone().mm();
-                let Some(nh) = next(halves, h, cand, n, zone) else {
+                let nh = match (normals.get(&at.to), fans.get(&at.to)) {
+                    (Some(&n), _) => next(halves, h, cand, n, zone),
+                    (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
+                    (None, None) => None,
+                };
+                let Some(nh) = nh else {
                     return Ok(None);
                 };
                 h = nh;
@@ -1742,61 +1783,6 @@ impl Build<'_> {
                 back_slack: l0,
             },
         })
-    }
-
-    /// The surface's normal at vertex `v` (`S_u x S_v`); at a pole of the face (`pole`, a
-    /// cone's apex), or where the surface has none, the sum of the unit normals a little
-    /// along each half-edge leaving `v`.
-    ///
-    /// The normal along one generator alone is square to that generator: viewed along it,
-    /// a cone steeper than 45 degrees folds, the generator opposite pointing the same way
-    /// as the first, so the turn order of the half-edges round the apex was wrong. Every
-    /// generator of a convex cone lies behind each of its normals, the generator itself
-    /// excepted, so it lies strictly behind the sum of two or more distinct ones, and
-    /// viewed along that sum the generators keep their order round the apex.
-    fn normal(
-        &self,
-        surface: &Surface,
-        v: VertexId,
-        pole: bool,
-        halves: &[Half],
-        out: &BTreeMap<VertexId, Vec<usize>>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec3, BooleanError> {
-        let p = self
-            .draft
-            .vertex(v)
-            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
-            .point();
-        let mut at = |q: Point3| -> Result<Option<Vec3>, BooleanError> {
-            budget.charge(1)?;
-            let uv = surface
-                .invert(q, None, None, budget, stop)
-                .map_err(|_| BooleanError::Defect(BooleanDefect::Draft))?
-                .into_foot()
-                .at;
-            Ok(surface
-                .normal(uv, [Approach::Above; 2])
-                .map(UnitVec3::as_vec))
-        };
-        // At a pole the point's foot is on some iso line through it, whose normal it gets
-        // (an apex's foot within rounding of it has the normal along one generator).
-        if !pole && let Some(n) = at(p)? {
-            return Ok(n);
-        }
-        let mut sum: Option<Vec3> = None;
-        for h in out
-            .get(&v)
-            .into_iter()
-            .flatten()
-            .filter_map(|&h| halves.get(h))
-        {
-            if let Some(n) = at(p + h.out_chord)? {
-                sum = Some(sum.map_or(n, |s| s + n));
-            }
-        }
-        sum.ok_or(BooleanError::Defect(BooleanDefect::Draft))
     }
 }
 
@@ -2123,6 +2109,163 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option
         }
     }
     best.map(|(c, _, _, _, _)| c).or_else(|| {
+        cand.iter()
+            .copied()
+            .find(|&c| halves.get(c).is_some_and(twin))
+    })
+}
+
+/// How the half-edges round a vertex where the surface has no normal are ordered: by where
+/// each lies in uv, as the pin's uv sector orders them (`vertexuse::compute_uv_sector`).
+///
+/// At a pole of the face (a collapsed iso line: a cone's apex) each half-edge leaves the
+/// pole line at its own place along it, the parameter that runs along the line; the pin
+/// steps each edge's uv point onto the pole line along its tangent
+/// (`find_degen_param_for_direction`), and here each half-edge is placed by the foot of a
+/// point along its tangent. No view along one normal orders them: a cone steeper than 45
+/// degrees folds along any one generator's normal. Elsewhere (a point the chart passes
+/// regularly but where the surface has no normal) they are ordered by their angle about the
+/// vertex's uv point.
+#[derive(Debug, Clone, Copy)]
+struct Fan {
+    /// The vertex.
+    point: Point3,
+    /// The vertex's uv point.
+    at: Point2,
+    /// The parameter that places a half-edge: `Some(0)` u (a pole line at constant v),
+    /// `Some(1)` v, `None` the angle about `at`.
+    along: Option<usize>,
+    /// `1` where the place grows clockwise about the normal `S_u x S_v`, `-1` where it
+    /// shrinks.
+    sign: f64,
+    /// The period of the place, if it wraps.
+    period: Option<f64>,
+    /// The periods of u and v, to bring a point across a seam beside `at`.
+    seams: [Option<f64>; 2],
+}
+
+impl Fan {
+    /// The fan at `point`, whose uv point is `at`, at a pole of the face (`pole`) or
+    /// elsewhere, `off` the uv point of some point a little along a half-edge leaving it.
+    fn new(surface: &Surface, point: Point3, at: Point2, pole: bool, off: Option<Point2>) -> Self {
+        let domain = surface.domain();
+        let seams = [domain.u.period(), domain.v.period()];
+        let mut fan = Self {
+            point,
+            at,
+            along: None,
+            // The angle grows counter-clockwise in uv, so about `S_u x S_v`.
+            sign: -1.0,
+            period: Some(TAU),
+            seams,
+        };
+        if !pole {
+            return fan;
+        }
+        // The pole line runs along the parameter whose partial vanishes there. Near it, a
+        // point stands off the line along the other partial, `S_r` times its step `dr`, so
+        // the place grows about the normal as `(S_r dr) x S_along` does: for u along,
+        // `S_v x S_u` is the normal reversed, clockwise for `dv > 0`; for v along,
+        // `S_u x S_v` is the normal, counter-clockwise for `du > 0`.
+        let j = surface.jet::<1>(at, [Approach::Above; 2]);
+        let size = |i: usize, k: usize| j.get(i, k).map_or(0.0, Vec3::length);
+        let along_u = size(1, 0) <= size(0, 1);
+        let step = off.map(|q| {
+            let q = fan.beside(q);
+            if along_u { q.y - at.y } else { q.x - at.x }
+        });
+        fan.along = Some(usize::from(!along_u));
+        fan.period = if along_u { seams[0] } else { seams[1] };
+        fan.sign = match (along_u, step.is_some_and(|d| d > 0.0)) {
+            (true, true) | (false, false) => 1.0,
+            (true, false) | (false, true) => -1.0,
+        };
+        fan
+    }
+
+    /// `q`, moved by whole periods to lie beside `at` across any seam.
+    fn beside(&self, q: Point2) -> Point2 {
+        let near = |x: f64, to: f64, period: Option<f64>| match period {
+            Some(p) if p > 0.0 => x - p * ((x - to) / p).round(),
+            _ => x,
+        };
+        let [pu, pv] = self.seams;
+        Point2::new(near(q.x, self.at.x, pu), near(q.y, self.at.y, pv))
+    }
+
+    /// The place of the uv point `q` in the fan.
+    fn place(&self, q: Point2) -> f64 {
+        match self.along {
+            Some(0) => q.x,
+            Some(_) => q.y,
+            None => {
+                let q = self.beside(q);
+                atan2(q.y - self.at.y, q.x - self.at.x)
+            }
+        }
+    }
+
+    /// How far clockwise place `a` lies from place `b`, as a key that sorts the nearest
+    /// first: within one period where the place wraps, else the places after `b` before
+    /// those at or before it.
+    fn key(&self, a: f64, b: f64) -> FanKey {
+        let d = self.sign * (a - b);
+        match self.period {
+            Some(p) => {
+                let r = d.rem_euclid(p);
+                (false, if r > 0.0 { r } else { p })
+            }
+            None => (d <= 0.0, d),
+        }
+    }
+}
+
+/// How far clockwise one place lies from another in a fan ([`Fan::key`]): whether it
+/// wraps past the other, then the distance.
+type FanKey = (bool, f64);
+
+/// The half-edge after `h` among `cand` (leaving `h`'s end) at a vertex with fan `fan`:
+/// the first clockwise from the way back by its place, its twin only when it is the only
+/// one. `lead` and `trail` hold each half-edge's places at its start and end, along its
+/// tangent and at its chord's end. Directions that tie (closer than [`TIE`] plus their
+/// [`slack`]s, as [`next`] ties them) are ordered by their chords' places.
+fn fan_next(
+    halves: &[Half],
+    h: usize,
+    cand: &[usize],
+    lead: &[Option<[f64; 2]>],
+    trail: &[Option<[f64; 2]>],
+    fan: &Fan,
+) -> Option<usize> {
+    let at = halves.get(h)?;
+    let [b_tan, b_chord] = (*trail.get(h)?)?;
+    let twin = |c: &Half| c.edge == at.edge && c.sense != at.sense;
+    let angle = |a: Vec3, b: Vec3| atan2(a.cross(b).length(), a.dot(b));
+    // The candidate, its key, its chord's key, its direction and its slack.
+    let mut best: Option<(usize, FanKey, FanKey, Vec3, f64)> = None;
+    for &c in cand {
+        let x = halves.get(c)?;
+        if twin(x) {
+            continue;
+        }
+        let [x_tan, x_chord] = (*lead.get(c)?)?;
+        let chord = fan.key(x_chord, b_chord);
+        // Along the way back, the tangent decides nothing: the chord does.
+        let tan = if angle(at.back, x.out) < TIE + at.back_slack + x.out_slack {
+            chord
+        } else {
+            fan.key(x_tan, b_tan)
+        };
+        let better = match best {
+            None => true,
+            Some((_, _, bc, bo, bs)) if angle(bo, x.out) < TIE + bs + x.out_slack => chord < bc,
+            Some((_, bt, ..)) => tan < bt,
+        };
+        if better {
+            best = Some((c, tan, chord, x.out, x.out_slack));
+        }
+    }
+    best.map(|(c, ..)| c).or_else(|| {
         cand.iter()
             .copied()
             .find(|&c| halves.get(c).is_some_and(twin))
