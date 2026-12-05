@@ -36081,3 +36081,30 @@ sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed
 | 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
 
 sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
+## STEP assembly port slice 12 as built (12-05): a meridian slit across a pole is seated (PF1185)
+
+Branch `area-step-asm4-1` (step-asm4).
+
+**Cause.** A slit along a sphere's meridian across its pole is split at the pole first (`split_at_poles`), so its path is two edges, one each side of the pole, on half meridians a half turn apart. `meridian_slit` checked each circle edge alone (in a plane through the axis, no pole inside its arc), so both halves passed. The slit was then run on from its lower end to the south pole and from its upper end to the north round the other half, and the loop came out open in uv (`loop_open_in_uv`, 0.5 apart). The pin's `on_meridian` asks for every sample on one longitude, so it rejects this slit and seats the sphere on it (`seated`).
+
+**Fix (`scx_step::assemble::seam::slit::meridian_slit`).** One half meridian holds the whole slit: the one through the edge middle farthest from the axis (the pin reads its longitude at the sample farthest from the axis). A circle edge must lie on that half meridian's circle (`Ring::holds`) with its middle on that half, and no pole inside its arc. Any other curve lies on that half meridian, pole to pole, by the certified distance, as before. A slit through a pole is no meridian's. If it is a great circle, the sphere is seated on it with its pole at the slit's start, and it builds. Otherwise it waits `Seamless`, as the pin refuses it.
+
+**Mapping.** `seams::Assembly::on_meridian` (sphere arm) -> `slit::Assembler::meridian_slit` (one longitude for the whole path, now as the pin). `meridian_slit` and `seated` are unchanged otherwise. Ledger notes: `meridian_slit`, `on_meridian`, `seated`.
+
+**Tests (`tp_step`).**
+- New: `a_slit_along_a_meridian_across_the_pole_seats_the_sphere`. This is the PF1185 repro: arcs 1.2 to 1.9 rad through the north pole, written as a circle, a rational arc and a cubic, both face senses. Each builds to `4/3 pi r^3` within 1e-9 with no findings. On main all six were `loop_open_in_uv`.
+- New: `a_slit_bent_at_the_pole_onto_another_meridian_waits_for_a_seam`. Two meridian arcs meet at the pole on longitudes 0 and 210 degrees. It waits `Seamless`; main ran it round both halves.
+- Removed: none.
+
+**Cost** (tp_step test binary, instructions:u, one pinned core, best of 3, same host; main = this branch's tests with main's `slit.rs`):
+
+| test | main | branch |
+|---|---|---|
+| a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface (14 builds) | 959.23M | 959.24M |
+| a_slit_written_as_a_plain_spline_on_its_seam_line_bounds_its_whole_closed_surface | 10495.48M | 10495.48M |
+| across the pole (6 builds) | refused at the first, 3.8M | 3467.5M, all built |
+| bent at the pole | 12.7M, not Seamless | 1.4M, Seamless |
+
+None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
+
+Sampled: none. Solidcore bugs: none.
