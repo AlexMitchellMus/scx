@@ -48936,3 +48936,23 @@ tests:
 
 retries: none. slow-downs: the extra centre-curve march at rolled-onto joins (see the slice
 report for the numbers). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## check15 port slice 1 as built (12-06)
+
+PF1629 (blocks PF1212). With PF1212's centre-spine join, 1207's r0.5 round (`fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3`) builds one net face, F9, where main built two: F9 plus the BL47b roll-on piece F11. The check then refused 3 pairs where main refused 1.
+
+The join is correct. F9 now meets the straight round's cylinder F10 on edge e25. That edge is an exact quarter circle, given as a rational quadratic (weights 1, 1/sqrt 2, 1, centred on F10's axis, radius 0.5). Main's roll-on piece met F10 on a `Circle` with an `AngleLine` pcurve. On the branch, the pcurve is the cylinder chart of the rational arc (`OnChart`). Its enclosure over the whole quarter turn is unbounded, because the arc's control box touches the axis. So F10's uv box (built from 4-piece enclosures) runs 0.028 rad past the edge's ends.
+
+`band::proved` stretched the outermost pieces out to the box's ends, which gave a slack of 0.085 mm against an allowance of 1e-5 at every count up to 512. F9/F10 was therefore never banded, and the pair was refused as procedural.
+
+The check fix is in scx-check `cross/band.rs` `proved`. At each count, wherever the pieces' reach (the hull of their pcurve enclosures) falls short of an end of the box by more than the allowance allows (gap times the along-side speed, plus the side's accuracy, at least the allowance), the side band is cut to the reach at that end. The box's strip past it is asked with the rest of the box. This is the existing "short edges" rule (PF1503), decided per count instead of from the whole pcurve's enclosure, which `band_of` could not use here.
+
+Proof: every point of the cut band's side lies within a piece's reach. Each piece's slack still bounds its distance from an image of the pcurve, because the parameters known to be reached are those between its neighbours' end images, as before. The proof's other terms are unchanged. The strip past the cut lies outside the band and is asked like any other box.
+
+The fix only adds proofs. Where the cut applies, stretching the piece to the box end gives `slack >= gap * speed`, so `da >= slack + acc >= allowance`, and such a band could never be proved before. Cases that were proved before keep their route. F9/F10 is now decided in 4 asks.
+
+Left over (row PF1653, tier P): F1/F9 and F2/F9 are refused `Unresolved` near the bar corner, where the straight bar edge comes in. The tube's first two of 16 pieces drop there and are asked whole. F2/F9 is main's own refusal. F1/F9 is new because the merged edge e20 is longer (it takes in main's e24), so its dropped stretch is longer. Starting at more pieces was tried and not kept: F1/F9 was still refused at 32, 64 and 128 pieces and decided only at 256 (check 3 s -> 18 s), and F2/F9 was never decided. Main's other undecided pair, F7/F11 at the allowance, is gone along with F11. The total is 2 undecided pairs on the branch and 2 on main (ruled 12-06: land).
+
+retries: none. slow-downs: see the slice report (round + check of r0-5#3, main vs branch). sampled: none. solidcore bugs: none. pin-shape: none.
+
+Not ready (WIP): PF1212's run-on at rolled-onto joins also fires in run_out's tiles (the line and the corner arc of the wall's foot, a tangent chain whose two other faces meet at a smooth seam). At the fit radius 1/2 the arc's round should have no extent and refuse, naming the radius that fits (PassesOverEndFace). With the run-on it builds a piece instead, and the finish refuses EdgeTooShort (7.3e-8), so `passes_over` is never asked. Two scx-blend tests fail: `run_out::a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing` and `run_out::a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`. The pin test pt-2e57669b827b73cc#0 is very likely the same. The PF1017 pass is not reached there (no crossing ball), and clamping the run's limit at the join to the centres' own limit does not change it, so the difference comes from the longer spine's fit.
