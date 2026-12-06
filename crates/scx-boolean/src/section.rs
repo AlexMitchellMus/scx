@@ -138,8 +138,9 @@ pub fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItem
 /// - [`SectionUnsupported::SheetRegions`] for a sheet (its section is a wire), and
 ///   [`section`]'s causes.
 /// - [`BooleanUnsupported::PlanarEdge`] for a section edge not read exactly as a line, an
-///   arc, an ellipse arc or a cubic (a cone's parabola or hyperbola, a free-form section of
-///   several spans), and [`BooleanRefusal::BadProfile`] for a
+///   arc, an ellipse arc or a cubic, or span by span as those (a cone's parabola or
+///   hyperbola); a free-form section edge of several spans is read span by span after its
+///   whole read refused (PF1479, the pin's retry: the operation owes `PinRetry`), and [`BooleanRefusal::BadProfile`] for a
 ///   face whose loops are no region at the resolution.
 pub fn plane_section_regions(
     body: &Brep,
@@ -151,10 +152,16 @@ pub fn plane_section_regions(
     }
     let done = section(body, &Surface::Plane(*plane), cx)?;
     let res = cx.doc.resolution();
-    done.body
-        .faces()
-        .map(|f| face_region_reading(f, Side::A, plane.frame(), res, Reads::WithEllipses))
-        .collect()
+    let mut out = Vec::new();
+    for f in done.body.faces() {
+        let (region, owed) =
+            face_region_reading(f, Side::A, plane.frame(), res, Reads::WithEllipses)?;
+        if let Some(owed) = owed {
+            cx.scratch.owe(owed, None);
+        }
+        out.push(region);
+    }
+    Ok(out)
 }
 
 /// The section of `face` of `body` by the surface `by`: the wire where the plane crosses

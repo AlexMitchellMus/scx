@@ -2630,9 +2630,11 @@ const FE_ON_PURPOSE: &[(&str, &str)] = &[
 /// `extended_surface_9_Platte` (`bug:inside-out-void-shells-counted-as-material`): the pin's
 /// base less the four voids it counted as material instead of taking off, `8 pi 2.1^2 18`
 /// (each void is a cylinder of radius 2.1 and length 18): the opened input's certified volume
-/// plus the pin's feature volume, which holds no void, gives the same to 1e-9.
+/// plus the pin's feature volume, which holds no void, gives the same to 1e-9. Its `feat_rb0`
+/// variant changes only how the feature body is rebuilt, so its base has the same truth.
 const FE_TRUTH: &[(&str, f64)] = &[
     ("extended_surface_9_Platte", 1_335_386.464_174_251),
+    ("extended_surface_9_Platte_feat_rb0", 1_335_386.464_174_251),
     ("ext_dist_0.0_box_with_large_fillet", 1000.0),
     ("ext_dist_0.001_box_with_large_fillet", 1000.0),
     ("single_face_box_with_large_fillet_1", 860.972_173_143_980_4),

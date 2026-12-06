@@ -1,0 +1,77 @@
+# 93. Pin-shaped ports: where scx copied solidcore's approach
+
+Status: started 12-06. This is a list to revisit after the SolidCraft swap. Nothing here is
+scheduled.
+
+For parity, scx sometimes ports solidcore's method as it stands, when a method designed for scx
+would take longer. This doc lists those places, so they can be redone in scx's design later.
+
+Other catalogues already cover the debts that show up in results. This doc does not repeat them;
+it points to them:
+
+- **Sampled results** carry an `Owed` code (`crates/scx-num/src/cert/owed.rs`). Each is in the
+  ledger with the pin method and the proof still owed.
+- **Retries** carry `Owed::PinRetry` or `Owed::ScxRetry`, each with an RD row.
+- **Slow-downs** go in `13-slower-than-solidcore.md`.
+- **Wrong in solidcore too** goes in `12-solidcore-bugs.md`.
+
+This doc adds what those miss: ports that are exact, or certified, or simply working, but shaped
+like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-conventions.md`).
+
+## How entries get here
+
+- **Builders:** every slice report has a `pin-shape:` line. It is `none`, or one line per place
+  where the slice ported the pin's approach and an scx-idiom design was considered and deferred.
+  That line says what was ported, what the scx-idiom version would be, and what it would gain.
+- **The coordinator:** checks the line at vetting and adds the entry below.
+- **The ledger:** the row's `note` column starts with `pin-shape:` and points here.
+
+## Entries
+
+| # | Area | Ported as the pin does | scx-idiom alternative | Gain | Refs |
+|---|---|---|---|---|---|
+| PS1 | blend | `fillet_two_distances` on a cylinder rim: a conic-section blend fitted as a net (pin `prepare_conics_along`) | an exact revolved-conic surface class | 48x op cost (SD32); exactness | PF1391, NC3-1, SD32 |
+| PS2 | hlr | spline edges and traced silhouettes imaged as chords, crossings found on chords plus one 16-sub-chord refinement (pin `screen_samples`) | certified Bezier crossings on the exact image (`scx_planar` Bezier pairs, PF1378 2b/2c) | retires `Owed::SplineChords` | PF1462 |
+| PS3 | planar | a near-tangent touch inside a joint's reach read as the joint's end (`boolean::at_end_near`), standing in for the pin's 1e-3 sampling and `merge_nearby_endpoints` | certified tangency clustering in `cross.rs` (a lens narrower than the resolution decided as one touch) | one rule instead of a special case | PF1464, PL1-4 |
+| PS4 | planar | near-tangent turns at a vertex ordered by the pin's angle rule (`first_turn` / `leave_same_way`), its fixed 1e-3 scaled to the zone | turn order from certified curvature comparison | no threshold | PF1441, PL1-2 |
+| PS5 | surfaces | `Definition::Offset` and `DraftWall` faces stripped to raw NURBS before `replace_faces` (5 sites: `scx-offset` meets, read_nets, thicken; `scx-local` motion, draft/wall), as the pin keeps nets | procedural faces through the general SSI and `replace_faces`, with a C1 net certificate | the PF1107 12.7x offset-sheet cost; exactness | architecture gist 12-06 (credit: brett19's analysis gist), SD rows for PF1107/PF1116 |
+| PS6 | curves | offset, intersection and helix edges fitted to `Curve::Nurbs` up front, as the pin does | a procedural 3D curve kind with a lazy certified net | per-edge fitting cost (PF1107); several `Owed` fit kinds | same gist |
+| PS7 | step | a procedural face exported as its stored net with no gap test (pin `as_form`) | exact STEP forms (`OFFSET_SURFACE`, revolution, extrusion) where one exists | lossless exchange | PF1477, `Owed::ExportNetGap` |
+| PS8 | tess | a face every method refuses filled leniently (pin `stats.rs` lenient) | a certified fallback mesh, or a typed hole the app can show | retires `Owed::LenientFill` | PF1475 |
+| PS9 | blend | a chamfer on curved supports takes the pin's fixed offsets at one wedge per chain; on a closed rim the middle measure depends on where the seam is, as in the pin | offsets read from the chain's own certified definition, so the seam position cannot matter | seam-independent result; no wedge special case | BL54a, BL54b, BL33b |
+| PS10 | blend | three chamfers mitred at a vertex with one reflex plane support are built as the pin's #23136 mitre, and the too-wide refusal runs the bisection to name the fit as the pin does (+1.9% over a blind refusal) | the fit named from the mitre's closed form | no bisection on a refusal | BL22b, PF65 |
+| PS11 | blend | a Gⁿ setback corner and a one-convexity G2 corner are the pin's order-2 `fill_hole_to`, with its `cert_axis` and `PLANE_SIDE_ROUNDING` (1e-14) in the certificate | the corner fill certified from interval normal bounds with no rounding constant | one corner certificate for all convexities; no 1e-14 | PT12, PF911, BL14c |
+| PS12 | blend | the Mixed corner (chamfer: `coons_chamfer` patch; round: `calc_mixed_edge_geom` steps in the pin's order, piecewise-Bezier algebra) built as a separate path | Mixed corners through the same certified corner fill as PS11 | one corner construction instead of three; retires `Owed::MixedCorner` | BL65, BL65b, BL65c, PT11e |
+| PS13 | blend | a blended chain runs on at the pin's tangency tolerance, a cited constant (not a `BlendOptions` field) | tangency decided by a certified angle bound, or a caller option | no hidden constant in the options contract | PF979 |
+| PS14 | blend | a two-end-face end cuts over the round's domain grown across (v only) by its own width on each side, as the pin's end patch does; the width is scx's choice | the grown domain taken from the crossing's certified extent | no chosen width; fewer refusals turned built-or-refused by the width | PT11g |
+| PS15 | blend | the seam run-on (pin #2864) in two narrowed forms: only where the seam walk closes, with a span guard | a run-on decided by a certified march of the seam over open and closed walks | lifts both narrowings | PT6 |
+| PS16 | ssi | the SSI march where the field path cannot resolve a square is bounded by the pin's trace limits (5000 steps a walk, `MAX_TRACE_POINTS`, 50,000 steps over the march) | bounds taken from the survey's certified cell count and the caller's `Budget` | no inherited magic limits; budget units everywhere | PT13, PF1434 |
+| PS17 | ssi | the tangent pass: 12 refinement passes splitting Hermite spans more than half a coincidence from a contact solved on the plane across, capped at 6000 points (pin constants) | spans split by the certified bound on the Hermite error | no pass count or point cap | ssi port slice 1 (88), BO40b |
+| PS18 | boolean | a procedural face read as its certified net with the net's bound added to reach and accuracy (pin `net_of`), in face-face, edge-face and stated incidences | the procedural face through the general SSI (the PS5 alternative) | the added bound; exactness | BO32, PS5 |
+| PS19 | boolean | a curve's lying on a NURBS surface answered by the pin's `coincident_drop` stretches: 3(degree+5)+1 stations with bisected ends (Sampled, `Owed::NurbsEdgeFoot` at the foot sites) | certified lying-on by interval enclosure of the curve against the surface, as `lying` does for boundary edges | retires the station count and the sampled foot | BO23m, BO23k, PR1i |
+| PS20 | boolean | `nurbs_hits` asks the pin's `simple_coincidence_checker` before searching and refuses a coincident curve; lines skip the check by the pin's `IsLine(10, EFF_ZERO)` test | coincident stretches reported by the search itself, lines recognised by kind | no pre-check; no `EFF_ZERO` line test | BO41, BO41b |
+| PS21 | boolean | loose traced branches refit as the pin does: Newton onto both surfaces for span ends, Hermite spans halved until within tolerance | certified spans from the march used directly (as on the main path) | one trace representation | BO40b |
+| PS22 | local | a vertex gap capped as the pin's `cap_vertex_gaps`, `cap_gap_polygon` and `make_cap_face` do, with straight cap sides only, on Sampled work after `GapDoesNotClose` | a gap fill as a first-class typed record with curved sides and a certified patch | curved cap sides; no retry after a refusal | PT16c |
+| PS23 | local | `delete_faces` closes round strips by per-feature closures: the pin's round junction, ball end, ridge slide and ball-corner extension | one general heal that extends neighbours to meet (the LO14 shape) for every strip | fewer special cases | PT14, PT14b, LO14 |
+| PS24 | repair | `Step::Rebuild` is one entry in a caller-ordered step list; the pin's order (heal, rebuild, sew) is documented, not enforced | a planner that orders steps by what each reports | right order without caller knowledge | RP7b, RP8 |
+| PS25 | sketch | the 3-D wire solve is the pin's `wire_solve`: per-group Levenberg-Marquardt, stall nudges and a private forward-mode `Dual` with the pin's cut-offs (sqrt below 1e-150, atan2 above r² 1e-300), so the steps match bit for bit | scx's `Grad` with certified solves | one autodiff type; a certified result | PT25 |
+| PS26 | sketch | `find_profiles` takes ellipse arcs and cubics as chords at the pin's densities, then Newton onto each crossing; a tangent touch inside a chord's sagitta can be misjudged | certified Bezier crossings on the exact curves (the PS2 alternative) | no chord density; the sagitta gap closes | PT26b, PS2 |
+| PS27 | sketch | sketch spline fits are the pin's natural cubic and cyclic (Sherman-Morrison) interpolation with chord-length parameters | the certified `fit_within` cubic (as CO32c) | a stated error bound | PT26, CO32c |
+| PS28 | sketch | the sketch projection keeps the pin's fixed tolerances; `geodesic_offset` is the pin's sampled method | tolerances as caller options; a certified geodesic offset | no fixed tolerance in the API | IN3 |
+| PS29 | revolve | every scx-make revolve joins each run of arcs of one circle into one wall by default, as the pin's `join_profile_arcs` does; no opt-out | the layout a typed option (joined or per-arc) | the caller picks the face layout | PM1-2e |
+| PS30 | sweep | a free-form span swept the pin's curve-sweep way: double-reflection frame, stations as `fractions` (Sampled, `Owed::PathSkin`) | an exact rational frame along the path | retires `Owed::PathSkin` | PT41c, PF1276 |
+| PS31 | sweep | an oblique profile goes by `sweep::oblique`, the pin's rigid carry of procedural extrusion and revolution walls | oblique walls through the general sweep with the certified crossing check | one sweep route | PF1046 |
+| PS32 | curves | end deformation takes the pin's constants: odd degree of at least 3, two knots per end region, end regions at 15% of the domain | region and degree chosen from a certified deviation bound, or a caller option | no fixed 15% | curve port slice 6 (88) |
+| PS33 | surfaces | lattice breaks within the pin's UVW tolerance `EFF_ZERO (1 + max(lattice size, curve size))` are one break, joined as the rougher | breaks clustered by a certified resolution | no tolerance formula | surface port slice 7 (88) |
+| PS34 | forms | the pin's tolerance range (1e-9 to 0.1), its caps of 8192 corners and 16384 rim edges, and its cut-plane path | limits as `Budget` units; range from the resolution | no inherited caps | Forms port slice 5 (88) |
+| PS35 | blend | constants kept for parity: `SIDES_CHAIN_TURN` two degrees, `SIDES_LEAN_APART` 1e-9, `CORNER_PEAK` 0.171, `MAX_PIECES` 1<<16, the 1e-9 / 16-coincidence growth in the planar overlap proof | each decided by a certified bound or a typed option | no unexplained constants | blend-solver slice 2, nurbs slice 4, curve slice 3, bodyq slice 2 (88) |
+
+Pending (decided when the slice lands):
+
+- **PF1465** (thicken loft-sheet creases): if the pin's march is ported, the alternative is a
+  crease-guided meet, solved in the plane normal to the crease at each station.
+
+## Backfill
+
+Ports landed before 12-06 are being tagged from the `04-decisions.md` For/Against rows, the 88
+sections and the ledger notes. PS9 to PS35 are the first backfill pass (12-06), taken from the `04-decisions.md` For/Against rows and the 88 as-built sections. The backfill is not finished, so this list is incomplete.
