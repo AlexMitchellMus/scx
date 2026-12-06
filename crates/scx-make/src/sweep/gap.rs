@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, SplitError, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -58,7 +58,7 @@ use scx_surface::frames::Rotation;
 use scx_surface::{Plane, Surface};
 
 use crate::assembly::Assembly;
-use crate::error::{Defect, MakeError, Unsupported};
+use crate::error::{Defect, MakeError, Refusal, Unsupported};
 
 /// An arc piece next to the corner: its centre, unit axis and signed turn.
 pub(super) type ArcPiece = (Point3, UnitVec3, f64);
@@ -255,8 +255,10 @@ impl Corner<'_> {
     /// a Bézier, a hyperbola arc), by [`scx_planar::crossings`] against the stretch of the line
     /// spanning the segment's control points (the segment lies in their hull): each meet's
     /// parameter, the middle of its bracket. A meet the arithmetic does not settle (a cluster
-    /// whose count is not exact) or a stretch lying on the line is refused, as is a pair the
-    /// method cannot take; nothing is guessed.
+    /// whose count is not exact), a stretch lying on the line, or a range the method leaves
+    /// undecided or pending is [`Unsupported::CornerOnArc`]; nothing is guessed. A spent
+    /// budget and a stop pass through typed, and numbers the method cannot take (not finite,
+    /// out of range, degenerate) are [`Refusal::MitreCrossing`].
     fn certified_crossings(
         &self,
         s: &Segment,
@@ -308,11 +310,33 @@ impl Corner<'_> {
             end: Point2::ORIGIN + along,
         };
         let mut budget = cx.budget();
+        let input = |cause| {
+            MakeError::Refused(Refusal::MitreCrossing {
+                corner: self.number,
+                cause,
+            })
+        };
+        // the input causes are named, not left to the arm a non-exhaustive enum needs
+        #[allow(clippy::match_same_arms)]
         let found =
             match scx_planar::crossings(&curve, &line, cx.doc.resolution(), &mut budget, cx.stop) {
                 Ok(f) => f,
                 Err(CrossError::Stopped(e)) => return Err(e.into()),
-                Err(_) => return Err(self.refused()),
+                Err(CrossError::Exhausted(e)) => {
+                    return Err(MakeError::Defect(Defect::Curve(CurveError::Exhausted(e))));
+                }
+                // what the certified arithmetic leaves open: the documented refusal
+                Err(CrossError::Undecided { .. } | CrossError::Pending(_)) => {
+                    return Err(self.refused());
+                }
+                // the segment's numbers, carried typed
+                Err(
+                    cause @ (CrossError::NotFinite { .. }
+                    | CrossError::OutOfRange { .. }
+                    | CrossError::Degenerate { .. }),
+                ) => return Err(input(cause)),
+                // a cause scx-planar adds later (the enum is non-exhaustive), carried typed too
+                Err(cause) => return Err(input(cause)),
             };
         if !found.overlaps.is_empty() || found.meets.iter().any(|m| !m.exact) {
             return Err(self.refused());

@@ -1115,7 +1115,7 @@ arriving run's cut over the stretch where the runs meet is the trim's fitted cur
 leaving run's exact cubic, so the search must close a bracket a hundredth of the gap it bounds. The same pair without
 a gap (the chain wholly behind the plane, main) takes about 0.3 s, its fit within 1e-9. Fixes: an exact cut of the
 lead's extrusion on the mitre plane (an affine image of the profile segment), or a relative width for `tightened`
-when the lower bound is far above `GAP_WIDTH`. SD row asked.
+when the lower bound is far above `GAP_WIDTH`. SD60.
 
 ## Known, not accepted
 
