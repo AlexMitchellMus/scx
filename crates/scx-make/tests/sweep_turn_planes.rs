@@ -293,25 +293,16 @@ fn hull_truth(corners: &[Point3], rings: &[Vec<usize>], angle: f64) -> f64 {
 
 /// The brep-bench creased bar: a drafted bar as a convex polyhedron (sections at heights
 /// -4, 0 and 4 along `n` rectangles, joined by two caps and eight trapezoids), leaning 20
-/// degrees, 10 out from `z`, set at -140 degrees and turned 280 degrees about `z`, as the
-/// bench places it. Its whole front (wholly front faces and cut faces' front pieces, joined)
-/// is met twice by orbits just past its outer face, so the certificate refuses it whole
-/// and it is split up front into sub-patches that each pass: more than one piece. The
-/// volume is the slice truth. (Placed at 0 degrees instead, the union of the same pieces
-/// refuses where two sub-patches meet, PF1560.)
-#[test]
-#[ignore = "wide sweep, about 2 minutes in the test profile: CI's slow tier"]
-fn the_creased_bar_turned_splits_its_front_into_once_met_patches() {
+/// degrees, 10 out from `z`, set at `set` degrees about `z`: its corners and faces, and the
+/// body.
+fn creased_bar(set: f64) -> (Vec<Point3>, Vec<Vec<usize>>, Brep) {
     let t = fmath::tan(2f64.to_radians());
     let (c20, s20) = (
         fmath::cos(20f64.to_radians()),
         fmath::sin(20f64.to_radians()),
     );
     let (v, n) = (Vec3::new(0.0, c20, -s20), Vec3::new(0.0, s20, c20));
-    let (c, s) = (
-        fmath::cos(-140f64.to_radians()),
-        fmath::sin(-140f64.to_radians()),
-    );
+    let (c, s) = (fmath::cos(set.to_radians()), fmath::sin(set.to_radians()));
     let mut corners = Vec::new();
     for h in [-4.0_f64, 0.0, 4.0] {
         let d = h.abs() * t;
@@ -336,6 +327,19 @@ fn the_creased_bar_turned_splits_its_front_into_once_met_patches() {
     let body = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
+    (corners, rings, body)
+}
+
+/// The brep-bench creased bar ([`creased_bar`]) set at -140 degrees and turned 280 degrees
+/// about `z`, as the bench places it. Its whole front (wholly front faces and cut faces' front pieces, joined)
+/// is met twice by orbits just past its outer face, so the certificate refuses it whole
+/// and it is split up front into sub-patches that each pass: more than one piece. The
+/// volume is the slice truth. (Placed at 0 degrees instead, two sub-patches' walls are one
+/// surface: [`the_creased_bar_turned_from_zero_reads_its_twin_walls_as_one_surface`].)
+#[test]
+#[ignore = "wide sweep, about 2 minutes in the test profile: CI's slow tier"]
+fn the_creased_bar_turned_splits_its_front_into_once_met_patches() {
+    let (corners, rings, body) = creased_bar(-140.0);
     let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 280f64.to_radians());
     let got = turn_about(&body, o, k, angle).unwrap();
     assert_eq!(got.route, Route::TurnFaces);
@@ -344,15 +348,15 @@ fn the_creased_bar_turned_splits_its_front_into_once_met_patches() {
     close(volume(&got.body), hull_truth(&corners, &rings, angle));
 }
 
+/// The slice truths of the two turns below ([`hull_truth`], [`slice_truth`]), each over a
+/// minute in the test profile, so taken once here (the bar end's is the pin's volume too,
+/// 631.98609752 from a probe of its `swept_volume`).
+const CREASED_FROM_ZERO: f64 = 1_609.881_863_532_215;
+const BAR_END: f64 = 631.986_097_519_878;
+
 /// The brep-bench bar end: a bar 3 x 4 x 3 leaning 20 degrees from `z` and turned 5 degrees
-/// about its own axis, a corner 10 out, turned 280 degrees about `z`. Four of its five front
-/// faces are cut by their characteristic; the front (the wholly front face and the four
-/// front pieces, joined edge to edge) meets orbits past its outer face twice, so it splits
-/// into once-met sub-patches, and the union refuses where they meet (PF1560, as the creased
-/// bar). Pinned as a named refusal until PF1560 lands; it should then build at the slice
-/// truth.
-#[test]
-fn the_bar_end_turned_is_refused_where_its_sub_patches_meet() {
+/// about its own axis, a corner 10 out: its frame.
+fn bar_end() -> Frame {
     let (c20, s20) = (
         fmath::cos(20f64.to_radians()),
         fmath::sin(20f64.to_radians()),
@@ -363,17 +367,47 @@ fn the_bar_end_turned_is_refused_where_its_sub_patches_meet() {
     let ep = Vec3::new(c5 * u.x, s5, c5 * u.z);
     let eq = Vec3::new(-s5 * u.x, c5, -s5 * u.z);
     let corner = Point3::new(10.0, 0.0, 0.0) - eq * 2.0;
-    let frame = Frame::new(corner, n, ep).unwrap();
-    let body = tilted_block(&frame, [3.0, 4.0, 3.0]);
-    let got = turn_about(
-        &body,
-        Point3::new(0.0, 0.0, 0.0),
-        Vec3::Z,
-        280f64.to_radians(),
-    );
-    let why = format!("{got:?}");
-    assert!(
-        matches!(got, Err(SweepSolidError::Boolean(_))) && why.contains("SsiPair"),
-        "{why}"
+    Frame::new(corner, n, ep).unwrap()
+}
+
+/// The bar end turned 280 degrees about `z`. Four of its five front faces are cut by their
+/// characteristic, and the front splits into once-met sub-patches; an edge split where they
+/// meet stands a wall on each collinear piece. Those two walls are one surface touching
+/// along the split point's orbit, which the union reads from their records (PF1560), so it
+/// builds: the slice truth.
+#[test]
+fn the_bar_end_turned_reads_its_twin_walls_as_one_surface() {
+    let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 280f64.to_radians());
+    let s = turn_about(&tilted_block(&bar_end(), [3.0, 4.0, 3.0]), o, k, angle).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    close(volume(&s.body), BAR_END);
+}
+
+/// The creased bar set at 0 degrees and turned 280 degrees about `z`: two sub-patches' walls
+/// stand on one record, and others on collinear pieces of one edge, so the union meets twin
+/// walls, one surface each, which it reads from their records (PF1560): the slice truth.
+/// The pin refuses this turn (docs/12 `creased-bar-turned-refused`).
+#[test]
+fn the_creased_bar_turned_from_zero_reads_its_twin_walls_as_one_surface() {
+    let (_, _, body) = creased_bar(0.0);
+    let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 280f64.to_radians());
+    let s = turn_about(&body, o, k, angle).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    close(volume(&s.body), CREASED_FROM_ZERO);
+}
+
+/// The two truths above are the slice integrals.
+#[test]
+#[ignore = "the slice integrals, about two minutes in the test profile: CI's slow tier"]
+fn the_twin_wall_turns_truths_are_the_slice_integrals() {
+    let (corners, rings, _) = creased_bar(0.0);
+    let angle = 280f64.to_radians();
+    close(CREASED_FROM_ZERO, hull_truth(&corners, &rings, angle));
+    let (o, k) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z);
+    close(
+        BAR_END,
+        slice_truth(&bar_end(), [3.0, 4.0, 3.0], o, k, angle),
     );
 }
