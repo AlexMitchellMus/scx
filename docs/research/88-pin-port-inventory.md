@@ -46966,3 +46966,37 @@ retries: none. sampled: the existing `Owed::RailEnd` sites, now holding the buil
   bound. Volumes per case were not measured in this slice. All 1280 scx-blend tests and
   the rig fillets pass unchanged.
 - Test: `insert::tests::a_use_bound_inside_the_tolerance_is_recorded`.
+
+### mass2 port slice 1 as built (12-06, PF1582 knock-on in scx-check bands)
+
+- Rebased mass1 slices 2-3 (PF1583, PF1582) on main after PF1603. The CI failure
+  (`t_rig::rig_1207_r0_5_blend_pairs_banded_on_their_nets`) became, on the new main, one
+  extra refusal: the two rounds' faces F9/F11 `SsiRefused { Procedural }`. The F7/F11
+  `AtAllowance` pair (bracket [0, 7.385e-5] at allowance 4e-5) is on main too.
+- Cause: the band along the smooth joint F9/F11 share (e27) read each face's whole
+  accuracy, the largest bound over all its uses, edges and vertices. PF1582 now records
+  F11's bound on its circle edge e28 (4.36e-6). F9's comes from its edge e26 (4.93e-6).
+  Against the allowance (1e-5, the zone) the two left no margin, so no piece count proved
+  the band. The pair was then refused as procedural (PF1579's rule).
+- Truth (independent, sampled): e27's pcurve images lie within 0 and 3.3e-13 mm of the edge
+  on F9 and F11 (20001 points each). A sweep of each face's uv box (151 rows each way,
+  bisection on the signed distance to the other surface) finds every common point on the
+  joint, with depth at most 9.2e-7 mm against the allowance 1e-5. They do not cross. F7/F11
+  (plane against the second round): every common point lies on the plane's boundary, depth
+  at most 2.2e-13 mm (800 rows, F11's feet at its corner). They do not cross either, so the
+  AtAllowance bracket is loose, not a hidden crossing. That pair is unchanged by this slice
+  and as on main.
+- Built (scx-check `cross::band::band_of`): each side's accuracy is the face's accuracy on
+  the shared edge. That is the largest of the use's recorded bound, the edge's and its end
+  vertices': the terms `Face::accuracy` takes for that one use. It is no longer the whole
+  face's. The proof reads only `|S(p(t)) - C(t)|` along this edge and `sd` to it, which these
+  bound. `banded` and `band_of` drop their `accs` argument. No tolerance or allowance
+  changed, PF1582's records are kept, and the test is not loosened.
+- Rows: 1207 r0-5#3 F9/F11 is decided again (refused 2 -> 1, as on main).
+- Cost: 1207 r0-5 round + check (the rig test, instructions:u, one core, best of 3),
+  PF1582 alone -> this slice: 76.85e9 -> 69.20e9 (-10%). The band proves in place of the
+  refused ask. Main was not rebuilt for the same figure.
+- Tests: `rig_1207_r0_5_blend_pairs_banded_on_their_nets` also asserts F9/F11 is not
+  refused, with the doc noting PF1582. Removed: none.
+- retries: none. sampled: none. slow-downs: none measured (the check is cheaper on 1207);
+  no added work. solidcore bugs: none. pin-shape: none.

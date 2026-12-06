@@ -23,7 +23,10 @@
 //! in the enclosure of `S_a`'s partial across the band over the band's piece, and so for
 //! `b` with `beta`. `S_a(x, c_a)` is the image of the edge's pcurve at some `t` (or within
 //! a piece's slack `d |S_x|` of one, where the pcurve's enclosure overshoots the parameters
-//! it is known to reach), so it lies within the face's accuracy of the edge's point `C(t)`;
+//! it is known to reach), so it lies within the face's accuracy on the edge of the edge's
+//! point `C(t)`: the largest of the use's recorded bound, the edge's and its end vertices'
+//! (row `PF1582`: the terms `Face::accuracy` takes for this one use, not its largest over the
+//! whole face, which a bound recorded on another edge would set);
 //! likewise `S_b(y, c_b)` of `C(t')`, and `C(t) - C(t') = (t - t') tau` with `tau` in the
 //! enclosure of `C'` over both pieces' parameters. So `(t - t') tau - s alpha + s' beta` is
 //! within `e`, the two accuracies, slacks and rounding, of zero, and where the determinant
@@ -288,7 +291,7 @@ enum Kind<'a> {
 
 /// One face's side of the proof.
 struct Side<'a> {
-    /// The face's accuracy, in mm.
+    /// The face's accuracy on the edge, in mm (module doc).
     acc: f64,
     kind: Kind<'a>,
 }
@@ -329,8 +332,7 @@ fn axes() -> [Vec3; 3] {
 
 /// The two faces' bands along each edge they share whose pcurves are sides of the faces'
 /// boxes and whose bands are proved (module doc), in the order of `shared`; an edge with no
-/// band is left to the pair's asks. `boxes` are the faces' uv boxes, `accs` their
-/// accuracies in mm.
+/// band is left to the pair's asks. `boxes` are the faces' uv boxes.
 pub(super) fn banded(
     body: &Brep,
     faces: [Face<'_>; 2],
@@ -338,14 +340,11 @@ pub(super) fn banded(
     boxes: [Extent2d; 2],
     shared: &[EdgeId],
     allowed: f64,
-    accs: [f64; 2],
     budget: &mut Budget,
 ) -> Vec<(EdgeId, [Strip; 2])> {
     shared
         .iter()
-        .filter_map(|&e| {
-            band_of(body, faces, surfaces, boxes, e, allowed, accs, budget).map(|b| (e, b))
-        })
+        .filter_map(|&e| band_of(body, faces, surfaces, boxes, e, allowed, budget).map(|b| (e, b)))
         .collect()
 }
 
@@ -361,7 +360,6 @@ fn band_of(
     boxes: [Extent2d; 2],
     e: EdgeId,
     allowed: f64,
-    accs: [f64; 2],
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
     let edge = body.edge(e)?;
@@ -379,7 +377,17 @@ fn band_of(
     let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
-    for (((face, surface), bx), acc) in faces.into_iter().zip(surfaces).zip(boxes).zip(accs) {
+    // The edge's own and its end vertices' recorded accuracies, the terms of a face's
+    // accuracy that do not depend on the use.
+    let own = [
+        edge.accuracy(),
+        edge.start().accuracy(),
+        edge.end().accuracy(),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
+    for ((face, surface), bx) in faces.into_iter().zip(surfaces).zip(boxes) {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
             if u.edge().id() == e {
@@ -387,9 +395,9 @@ fn band_of(
             }
         }
         let found = found?;
-        // The edge lies within the pcurve's recorded bound of its image, and within the
-        // face's accuracy.
-        let acc = found.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
+        // The edge lies within the pcurve's recorded bound of its image: the face's accuracy
+        // on this edge (module doc), not over the whole face.
+        let acc = found.bound().map_or(own, |r| own.max(r.acc.length().mm()));
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,
