@@ -40722,3 +40722,26 @@ sampled: none. retries: none. slow-downs: none added (a cheaper curve read). sol
   12.4G instructions per Platte case vs the pin's op (do_defeature, feature body included) 3.4G: about 3.7x, op alone
   not separated (a flat profile puts the largest share in the volume's series products and NURBS evaluation). Work
   added: one face, one draft and one split_faces per neighbour, only on cycles that refused before.
+
+## defeature3 port slice 2 as built (12-06): PF1239 slice 2 part, rings of cylinder neighbours
+- `solidcore::blend::feature_executive::ext_surface_rebuild` -> `scx_local::delete::extended::close` (partial, wider):
+  a cylinder neighbour short of the whole turn takes a ring, its uv box grown along the axis by `ext` and round it by
+  `ext` of arc, at most a quarter of the open turn (`analytic_extended_sides`), with the face's own loop as its hole
+  as for a plane. The built-region check (`bounds_region`, planes only) is asked for plane neighbours only. Left: a
+  cylinder face round the whole turn (flathead_screw_top: its box ring splits with a Trace defect, so it waits for the
+  axis-only ring), two neighbours on one surface (torii_b_rb23's half cylinders: overlapping rings refuse ToolsOverlap;
+  the pin merges them), cones, spheres, tori, NURBS, and the inner-loop disc.
+- `open_piece_limit` -> unchanged; with cylinder rings it now reaches the pin's TangentNeighbours.
+- Moved (defeature_replay_count): single_face_filleted_box_4/5 NeighbourCount -> refused-by-name TangentNeighbours
+  (the pin's cause); single_face_fillet1019_4/7 NeighbourCount -> refused-by-name NotEnclosed (the pin refuses with
+  TangentNeighbours: scx tests only the open piece's own edges to other rings, the pin every non-lamina edge of the
+  open face; both refuse); single_face_fillet1019_1 unsupported NeighbourCount -> unsupported Boolean Nurbs (pin
+  refused TangentNeighbours); single_face_fillet1019_6 unsupported NeighbourCount -> unsupported MeetsOtherFaces
+  (pin built: the patch is planned, but the box gate cannot clear face 5 at the bottom corner). No built row moved.
+- Tests: the six replay rows above.
+- retries: none. sampled: none. solidcore bugs: none.
+- pin-shape: the ring-and-cut closure is the pin's (`ext_surface_rebuild`); an scx-idiom closure would meet adjacent
+  neighbours pairwise along their surface-surface curves (as lens/band do) and write the patch edges directly: exact
+  edges, no extended sheets or per-neighbour split_faces, none of the ring limits above.
+- slow-downs: none on built cases (only cycles that refused before take the route). Refusals: scx case run
+  filleted_box_4 0.43G, fillet1019_4 2.79G instructions vs the pin's op 51.5G and 21.0G.

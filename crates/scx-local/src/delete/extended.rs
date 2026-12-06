@@ -4,7 +4,8 @@
 //! `validate_patch`, `open_piece_limit`; PF1239 slices 1 and 2, PF1361, PF1245).
 //!
 //! **When.** One gap cycle over two, or five or more, neighbours, each along one run of the
-//! cycle on the one loop it has, every neighbour a plane (its edges any curves). This is
+//! cycle on the one loop it has, every neighbour a plane or a cylinder that leaves part of its
+//! turn open (its edges any curves), no two on one surface. This is
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
 //! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
 //! no lens does); what then does not close is refused. Any other cycle is `None`, and the
@@ -35,10 +36,15 @@
 //!    draft finish as for the other closures; the patch box is the hull of the kept pieces'
 //!    boxes.
 //!
-//! Not yet: a neighbour that is not a plane (the rings of analytic and NURBS faces: a
-//! cylinder's ring is grown round its axis by at most a quarter of the open turn, the pin's
-//! `analytic_extended_sides`), and a neighbour holding the gap on an inner loop (the pin
-//! makes the disc of that loop).
+//! A cylinder's ring grows along its axis by `ext` and round it by `ext` of arc, at most a
+//! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). The region
+//! check after the build (`bounds_region`) reads planes only; a cylinder's pieces are judged
+//! by the body check.
+//!
+//! Not yet: the rings of cones, spheres, tori and NURBS faces; a cylinder face round the
+//! whole turn (its ring runs on along the axis only); two neighbours on one surface, whose
+//! rings overlap (the pin merges them, `piecewise_merge`); and a neighbour holding the gap on
+//! an inner loop (the pin makes the disc of that loop).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -56,8 +62,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
+use scx_surface::{Surface, same_surface};
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, bound_curves, box_corners, nth,
@@ -121,6 +128,25 @@ pub(super) fn close(
             return Ok(None);
         };
         holes.push(h);
+    }
+    // Two neighbours on one surface (the halves of a cylinder) would give rings that overlap,
+    // which no cut takes: the pin merges such extensions (`piecewise_merge`); not yet here.
+    let mut boxes = Vec::with_capacity(runs.len());
+    for r in &runs {
+        let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
+        boxes.push((
+            face.surface(),
+            face.bounding_box().ok_or(LocalDefect::NoBox)?,
+        ));
+    }
+    for (i, (a, ba)) in boxes.iter().enumerate() {
+        for (b, bb) in boxes.iter().skip(i + 1) {
+            let over = Extent3d::hull(box_corners(ba).into_iter().chain(box_corners(bb)))
+                .ok_or(LocalDefect::NoBox)?;
+            if same_surface(a, b, &over, body.resolution()) {
+                return Ok(None);
+            }
+        }
     }
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
@@ -368,7 +394,10 @@ pub(super) fn close(
             ins.push((Ins::New(base + idx), sense));
         }
         plan.touched.insert(r.face);
-        plan.apart.insert(r.face, None);
+        // The built region is checked for a plane (`bounds_region` reads planes only).
+        if matches!(nth(&rings, i)?.surface, Surface::Plane(_)) {
+            plan.apart.insert(r.face, None);
+        }
         let ed = plan.edits.entry((r.face, first.lp)).or_default();
         ed.out.extend(r.bounds.iter().map(|b| b.pos));
         ed.new.entry(first.pos).or_default().extend(ins);
@@ -381,14 +410,17 @@ pub(super) fn close(
 }
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
-/// builds (step 1): on a plane, each of its edges a curve. `None` for other kinds (the rings
-/// of cylinders, cones, spheres, tori and NURBS faces wait), a collapsed edge, or a region
-/// whose extent is not found.
+/// builds (step 1): on a plane, or on a cylinder short of the whole turn, each of its edges a
+/// curve. `None` for other kinds (the rings of cones, spheres, tori and NURBS faces wait), a
+/// cylinder face round the whole turn, a collapsed edge, or a region whose extent is not
+/// found.
 fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    if !matches!(face.surface(), Surface::Plane(_)) {
-        return Ok(None);
-    }
+    let open = match face.surface() {
+        Surface::Plane(_) => None,
+        Surface::Cylinder(c) => Some(core::f64::consts::TAU * c.radius().mm()),
+        _ => return Ok(None),
+    };
     for u in face.uses() {
         let e = u.record().edge;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -396,7 +428,15 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
             return Ok(None);
         }
     }
-    Ok(face.record().uv_extent())
+    let uv = face.record().uv_extent();
+    // A cylinder face round the whole turn: its ring runs on along the axis only (the pin
+    // leaves a closed direction as it is); not yet here.
+    if let (Some(turn), Some(uv)) = (open, uv)
+        && uv.x_length() >= turn - body.resolution().xsect().mm()
+    {
+        return Ok(None);
+    }
+    Ok(uv)
 }
 
 /// Face `f`'s ring (module docs, step 1): its surface over `uv`, the box of its region,
@@ -415,7 +455,17 @@ fn ring(
 ) -> Result<Ring, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     let surface = face.surface().clone();
-    let grown = uv.expanded(ext).ok_or(LocalDefect::NoBox)?;
+    // A cylinder grows round its axis by `ext` of arc, but no more than a quarter of the
+    // turn the face leaves open (the pin's `analytic_extended_sides`: it never laps itself).
+    let du = match &surface {
+        Surface::Cylinder(c) => {
+            ext.min(0.25 * (core::f64::consts::TAU * c.radius().mm() - uv.x_length()))
+        }
+        _ => ext,
+    };
+    let grown = uv
+        .expanded_vec(Vec2::new(du, ext))
+        .ok_or(LocalDefect::NoBox)?;
     let made = scx_make::face(&surface, &Trim::Box(grown), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
     // The face's loop, copied in reverse: a hole of the grown face.

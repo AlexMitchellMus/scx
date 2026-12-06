@@ -115,20 +115,20 @@ feature_executive/generated::single_face_defillet_6 refused-by-name Refused:Dele
 feature_executive/generated::single_face_defillet_7 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_defillet_8 match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:Nurbs
 feature_executive/generated::single_face_fillet1019_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_fillet1019_1 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_face_fillet1019_1 unsupported Boolean:Unsupported:Nurbs pin=refused
 feature_executive/generated::single_face_fillet1019_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_fillet1019_3 match-pin pin_volume+features_match
-feature_executive/generated::single_face_fillet1019_4 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_face_fillet1019_4 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_fillet1019_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_fillet1019_6 unsupported Unsupported:Delete:NeighbourCount pin=built
-feature_executive/generated::single_face_fillet1019_7 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_face_fillet1019_6 unsupported Unsupported:Delete:MeetsOtherFaces pin=built
+feature_executive/generated::single_face_fillet1019_7 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_fillet1019_8 match-pin pin_volume+truth_features_match
 feature_executive/generated::single_face_filleted_box_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_filleted_box_1 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_filleted_box_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_filleted_box_3 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_filleted_box_4 unsupported Unsupported:Delete:NeighbourCount pin=refused
-feature_executive/generated::single_face_filleted_box_5 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_face_filleted_box_4 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours
+feature_executive/generated::single_face_filleted_box_5 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours
 feature_executive/generated::single_face_filleted_box_6 match-pin pin_volume+features_match
 feature_executive/generated::single_face_filleted_box_7 match-pin pin_volume+features_match
 feature_executive/generated::single_face_filleted_box_8 match-pin pin_volume+features_match
