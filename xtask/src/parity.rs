@@ -8,6 +8,11 @@
 //! bless variables set) and, where given, the outcome tables `t_booleans` and `t_fillets` write
 //! beside them (the pin's volume against the truth). No tolerance is set here.
 //!
+//! `t_rig` (`rig_count.txt`, SolidCraft's rig cases) gives two kinds of row: a whole case,
+//! judged by scx's chain against the case's truth and SolidCraft's own rig run (the pin side,
+//! `rig@8ddce901`); and each call alone on the pin's recorded operands, kept only where no
+//! other suite already holds the call.
+//!
 //! **Groups.**
 //! - `SAME`: both build, and the suite found them agreeing (or both meeting the truth).
 //! - `SCX-BETTER`: the pin refuses, misses the truth, or the case names a docs/12 slug, and scx
@@ -160,10 +165,18 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
     for (suite, file) in SUITES {
         let path = counts.join(file);
         let text = read(&path)?;
+        let held: BTreeSet<String> = rows.iter().map(|r: &Row| r.case.clone()).collect();
         for line in text
             .lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         {
+            if suite == "rig" {
+                let key = line.split(' ').next().unwrap_or("");
+                let short = key.split_once('/').map_or(key, |(_, s)| s);
+                if key.contains('#') && (held.contains(key) || held.contains(short)) {
+                    continue;
+                }
+            }
             rows.push(row(suite, line, &pin_verdicts, &areas));
         }
     }
@@ -214,7 +227,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
 }
 
 /// Each suite whose count file the table reads.
-const SUITES: [(&str, &str); 8] = [
+const SUITES: [(&str, &str); 9] = [
     ("booleans", "booleans_count.txt"),
     ("fillets", "fillets_count.txt"),
     ("offset_replay", "offset_replay_count.txt"),
@@ -223,6 +236,8 @@ const SUITES: [(&str, &str); 8] = [
     ("sketch_replay", "sketch_replay_count.txt"),
     ("step_replay", "step_replay_count.txt"),
     ("cadir_replay", "cadir_replay_count.txt"),
+    // last: its per-call lines another suite already holds are left out
+    ("rig", "rig_count.txt"),
 ];
 
 /// The pin's verdict against the truth, by case, from the outcome tables (`truth`, `MISSED`).
@@ -342,6 +357,8 @@ fn row(
         "booleans" => booleans(rest, verdicts.get(key).map(String::as_str)),
         "fillets" => fillets(rest, verdicts.get(key).map(String::as_str)),
         "offset_replay" => offset(rest),
+        "rig" if key.contains('#') => rig_call(rest),
+        "rig" => rig_case(rest),
         _ => replay(suite, rest),
     };
     let base = key.split('#').next().unwrap_or(key);
@@ -351,6 +368,8 @@ fn row(
     };
     let scx = if suite == "offset_replay" {
         field(rest, "scx=").unwrap_or(rest)
+    } else if suite == "rig" && !key.contains('#') {
+        rest.split(" rig=").next().unwrap_or(rest)
     } else {
         rest.split(" pin=").next().unwrap_or(rest)
     };
@@ -365,6 +384,95 @@ fn row(
         cause: j.cause,
         slug: String::new(),
         pf: String::new(),
+    }
+}
+
+/// The cause of a `t_rig` landing that did not build: its words without the call's index.
+fn rig_cause(scx: &str) -> String {
+    cause_of(
+        &scx.split(' ')
+            .filter(|w| !w.starts_with('#') && *w != "truth")
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// `t_rig`'s whole-case line: `<landing> rig=<status>`, the pin side SolidCraft's own rig run
+/// (`rig@8ddce901`): `pass` where the rig's answer met the case, `fail` or `unsupported`
+/// where it did not, `none` where the export holds no run.
+fn rig_case(rest: &str) -> Judged {
+    let status = field(rest, "rig=").unwrap_or("none");
+    let scx = rest.split(" rig=").next().unwrap_or(rest);
+    let pin = format!("rig@8ddce901 {status}");
+    let mut w = scx.split(' ');
+    let (cat, verdict) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+    let truth = match (cat, verdict) {
+        (_, "truth") => "closed-form",
+        _ => "none",
+    };
+    let right = status == "pass";
+    let built = cat == "built";
+    match (status, cat, verdict) {
+        ("none", _, _) if built => judged(Group::NotCompared, &pin, truth, "no rig run"),
+        ("none", _, _) => judged(Group::NotCompared, &pin, truth, &rig_cause(scx)),
+        (_, "built", "unchecked") => {
+            judged(Group::Undecided, &pin, truth, "no truth, no rig volume")
+        }
+        (_, "built", _) if right => judged(Group::Same, &pin, truth, ""),
+        (_, "built", "truth") => judged(Group::ScxBetter, &pin, truth, "rig misses the case"),
+        (_, "built", _) => judged(
+            Group::Undecided,
+            &pin,
+            truth,
+            "rig misses the case, no truth",
+        ),
+        (_, "refused", "truth") if right => judged(Group::Same, &pin, "refusal", ""),
+        (_, "refused", "truth") => judged(Group::ScxBetter, &pin, "refusal", "rig misses the case"),
+        (_, "differs", "truth") if right => judged(Group::GapWrong, &pin, truth, scx),
+        (_, "differs", _) if right => judged(Group::Undecided, &pin, truth, scx),
+        (_, "differs", _) => judged(
+            Group::BothRefuse,
+            &pin,
+            truth,
+            "scx off, rig misses the case",
+        ),
+        _ if right => judged(Group::GapRefuse, &pin, truth, &rig_cause(scx)),
+        _ => judged(Group::BothRefuse, &pin, truth, &rig_cause(scx)),
+    }
+}
+
+/// `t_rig`'s per-call line: `<op> <landing> pin=<built|refused>`, the call alone on the pin's
+/// recorded operands; the pin side is the traced call (refused where it holds the kernel's
+/// error). No volume is compared here (the whole-case line judges the result).
+fn rig_call(rest: &str) -> Judged {
+    let pin = field(rest, "pin=").unwrap_or("?");
+    let scx = rest.split(" pin=").next().unwrap_or(rest);
+    let (op, landing) = scx.split_once(' ').unwrap_or((scx, ""));
+    let built = landing.starts_with("built");
+    match (pin, built) {
+        ("built", true) => judged(
+            Group::NotCompared,
+            pin,
+            "none",
+            "both build the call (judged by its case)",
+        ),
+        ("built", false) => judged(
+            Group::GapRefuse,
+            pin,
+            "none",
+            &rig_cause(&format!(
+                "{} {op} {}",
+                landing.split(' ').next().unwrap_or(""),
+                landing.split_once(' ').map_or("", |x| x.1)
+            )),
+        ),
+        (_, true) => judged(
+            Group::Undecided,
+            pin,
+            "none",
+            "pin refuses the call, no truth",
+        ),
+        _ => judged(Group::BothRefuse, pin, "none", &rig_cause(landing)),
     }
 }
 
@@ -799,7 +907,9 @@ pub fn diff(old: &str, new: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Group, booleans, cause_of, diff, fillets, has_word, offset, replay};
+    use super::{
+        Group, booleans, cause_of, diff, fillets, has_word, offset, replay, rig_call, rig_case,
+    };
 
     #[test]
     fn a_boolean_the_pin_builds_and_scx_refuses_is_a_refusal_gap() {
@@ -825,6 +935,33 @@ mod tests {
             booleans("refused truth X pin=built", None).group,
             Group::PinWrongScxRefuses
         );
+    }
+
+    #[test]
+    fn a_rig_case_lands_by_the_rig_run_and_the_truth() {
+        assert_eq!(rig_case("built truth rig=pass").group, Group::Same);
+        assert_eq!(rig_case("built truth rig=fail").group, Group::ScxBetter);
+        assert_eq!(
+            rig_case("refused truth #3 shell X rig=pass").group,
+            Group::Same
+        );
+        let gap = rig_case("unsupported #2 thicken op thicken rig=pass");
+        assert_eq!(gap.group, Group::GapRefuse);
+        assert_eq!(gap.cause, "unsupported thicken op thicken");
+        assert_eq!(gap.pin, "rig@8ddce901 pass");
+        assert_eq!(
+            rig_case("differs truth 1e-2 rig=pass").group,
+            Group::GapWrong
+        );
+        assert_eq!(
+            rig_case("refused #1 boolean X rig=fail").group,
+            Group::BothRefuse
+        );
+        assert_eq!(rig_case("built truth rig=none").group, Group::NotCompared);
+        let call = rig_call("shell refused OffsetError::NoSolid pin=built");
+        assert_eq!(call.group, Group::GapRefuse);
+        assert_eq!(call.cause, "refused shell OffsetError::NoSolid");
+        assert_eq!(rig_call("shell built pin=built").group, Group::NotCompared);
     }
 
     #[test]

@@ -40,6 +40,7 @@ scx-make = { path = "../scx-make" }
 scx-blend = { path = "../scx-blend" }
 # The record reader, for the fillets corpus (`t_fillets`): the rig's records opened as scx bodies.
 scx-import-sc = { path = "../scx-import-sc" }
+scx-rig = { path = "../scx-rig" }
 scx-planar = { path = "../scx-planar" }
 scx-drawing = { path = "../scx-drawing" }
 scx-record = { path = "../scx-record" }

@@ -1,0 +1,422 @@
+// Written for solidcorex. Apache-2.0.
+//! One traced operation run through scx.
+//!
+//! Each op the rig traces maps to one scx call ([`run`]); the doc line of each mapping names
+//! it. An op with no scx mapping yet lands `unsupported op <name>`, and a parameter the
+//! mapping does not take yet (an extrude's draft, a sweep along a curved path) lands
+//! `unsupported <op> <what>`: each is a gap of the swap from solidcore to scx.
+
+use scx_boolean::{BooleanError, BooleanOp};
+use scx_brep::Brep;
+use scx_brep::op::{Cx, Done};
+use scx_import_sc::Value as Json;
+use scx_make::{Made, MakeError};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
+use scx_planar::{Region, find_profiles};
+
+use crate::json::{field, get, num};
+
+use crate::profile::{point, points, segments, vector};
+use crate::{Land, Operand, input, landed};
+use scx_num::vector3d::Point3;
+
+/// The ops [`run`] maps; any other lands `unsupported op <name>`.
+pub const MAPPED: &[&str] = &[
+    "extrude",
+    "revolve",
+    "sweep",
+    "loft",
+    "make_sphere",
+    "boolean",
+    "boolean_tagged",
+    "union_all",
+    "blend_dropping",
+    "blend_setback",
+    "blend_setback_open",
+    "chamfer_sides",
+    "fillet_variable",
+    "shell",
+];
+
+/// A traced op scx built.
+#[derive(Debug, Clone)]
+pub struct Ran {
+    /// The body.
+    pub body: Brep,
+    /// The work the scx call reports (its `Report::work`); 0 for a maker, which reports none.
+    pub work: u64,
+}
+
+impl Ran {
+    const fn made(body: Brep) -> Self {
+        Self { body, work: 0 }
+    }
+}
+
+/// The traced op `op` with `params` on `inputs` (the operand bodies, in the trace's order),
+/// through scx. A pick in `params` is read on its operand by record index where the operand
+/// was opened from a traced record, else by its place ([`crate::pick`]).
+///
+/// # Errors
+///
+/// How the call landed ([`Land`]): scx's refusal, `unsupported op <name>` for an op with no
+/// mapping, `unsupported <op> <what>` for a parameter the mapping does not take, or
+/// [`Land::Input`] for a call that is not well formed.
+pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let none = |cx: &mut Cx<'_>, f: fn(&Json, &mut Cx<'_>) -> Result<Brep, Land>| {
+        if inputs.is_empty() {
+            f(params, cx).map(Ran::made)
+        } else {
+            Err(input(op, "takes no operands"))
+        }
+    };
+    match op {
+        "extrude" => none(cx, extrude),
+        "revolve" => none(cx, revolve),
+        "sweep" => none(cx, sweep),
+        "loft" => none(cx, loft),
+        "make_sphere" => none(cx, sphere),
+        "boolean" | "boolean_tagged" => boolean(op, params, &bodies(inputs), cx),
+        "union_all" => union_all(&bodies(inputs), cx),
+        _ if crate::blend::OPS.contains(&op) => blend(op, params, inputs, cx),
+        "shell" => shell(params, inputs, cx),
+        other => Err(Land::Unsupported(format!("op {other}"))),
+    }
+}
+
+fn bodies<'a>(inputs: &[Operand<'a>]) -> Vec<&'a Brep> {
+    inputs.iter().map(|o| o.body).collect()
+}
+
+fn made<X>(r: Result<Made<X>, MakeError>) -> Result<Brep, Land> {
+    r.map(|m| m.body).map_err(|e| landed(e.kind(), e.name()))
+}
+
+fn booleaned(r: Result<Done<scx_boolean::NoItems>, BooleanError>) -> Result<Ran, Land> {
+    r.map(|d| Ran {
+        body: d.body,
+        work: d.report.work,
+    })
+    .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// The regions `profile`'s pieces bound in `frame`'s plane, taken even-odd as the rig's
+/// kernel takes a profile's loops: a region filling another's hole is left out, a region
+/// inside that one's hole is kept, and so on ([`find_profiles`]).
+fn regions(op: &str, profile: &Json, frame: &Frame, cx: &mut Cx<'_>) -> Result<Vec<Region>, Land> {
+    let res = cx.doc.resolution();
+    let segs = segments(profile, frame, res.zone().mm())?;
+    let mut budget = cx.budget();
+    let found = find_profiles(&segs, res, &mut budget, cx.stop)
+        .map_err(|e| Land::Refused(format!("{op} profile {e}").replace(' ', "_")))?;
+    let ps = found.profiles;
+    // depth: how many holes a profile's outer loop fills, by the input pieces bounding them
+    let filling: Vec<Option<usize>> = ps
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            ps.iter()
+                .enumerate()
+                .position(|(j, q)| j != i && q.hole_pieces.contains(&p.outer_pieces))
+        })
+        .collect();
+    let depth: Vec<usize> = (0..ps.len())
+        .map(|i| {
+            let mut d = 0;
+            let mut at = filling.get(i).copied().flatten();
+            while let Some(j) = at {
+                d += 1;
+                at = if d > ps.len() {
+                    None
+                } else {
+                    filling.get(j).copied().flatten()
+                };
+            }
+            d
+        })
+        .collect();
+    let kept: Vec<Region> = ps
+        .into_iter()
+        .zip(depth)
+        .filter(|(_, d)| d % 2 == 0)
+        .map(|(p, _)| p.region)
+        .collect();
+    if kept.is_empty() {
+        return Err(Land::Refused(format!("{op}_profile_bounds_no_region")));
+    }
+    Ok(kept)
+}
+
+/// Each region's body, joined into one when there are several (`scx_boolean::boolean_all`
+/// union).
+fn joined(mut bodies: Vec<Brep>, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    if bodies.len() == 1 {
+        return bodies.pop().ok_or_else(|| Land::Input("no bodies".into()));
+    }
+    let [first, rest @ ..] = bodies.as_slice() else {
+        return Err(Land::Input("no bodies".into()));
+    };
+    let rest: Vec<&Brep> = rest.iter().collect();
+    booleaned(scx_boolean::boolean_all(first, &rest, BooleanOp::Union, cx)).map(|r| r.body)
+}
+
+/// `extrude` (profile, direction, distance, draft, corner, cap): `scx_make::extrude` of each
+/// region the profile bounds in the plane normal to `direction`, over `0..distance`. A draft,
+/// an open (uncapped) extrude, and a profile not normal to the direction are not mapped yet.
+fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let (Some(d), Some(len)) = (vector(get(p, "direction")), num(get(p, "distance"))) else {
+        return Err(input("extrude", "direction or distance"));
+    };
+    if num(get(p, "draft")).unwrap_or(0.0) != 0.0 {
+        return Err(Land::Unsupported("extrude draft".into()));
+    }
+    if get(p, "cap").as_bool() == Some(false) {
+        return Err(Land::Unsupported("extrude open".into()));
+    }
+    let origin = *points(get(p, "profile"))
+        .first()
+        .ok_or_else(|| input("extrude", "profile"))?;
+    let hint = if d.x.abs() < 0.9 * d.length() {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let frame = Frame::new(origin, d, hint).ok_or_else(|| input("extrude", "direction"))?;
+    let span = if len >= 0.0 {
+        scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len))
+    } else {
+        scx_make::Span::new(Length::from_mm(len), Length::from_mm(0.0))
+    };
+    let mut bodies = Vec::new();
+    for r in regions("extrude", get(p, "profile"), &frame, cx)? {
+        bodies.push(made(scx_make::extrude(&r, &frame, span, cx))?);
+    }
+    joined(bodies, cx)
+}
+
+/// `revolve` (profile, origin, direction, angle, cap): `scx_make::revolve` of each region the
+/// profile bounds, in its plane through the axis, by `angle` about `direction` (a whole turn
+/// from 2 pi). An open (uncapped) partial revolve is not mapped yet.
+fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let (Some(o), Some(axis), Some(angle)) = (
+        point(get(p, "origin")),
+        vector(get(p, "direction")).and_then(Vec3::normalized),
+        num(get(p, "angle")),
+    ) else {
+        return Err(input("revolve", "origin, direction or angle"));
+    };
+    let axis = axis.as_vec();
+    let whole = angle.abs() >= core::f64::consts::TAU - 1e-12;
+    if !whole && get(p, "cap").as_bool() == Some(false) {
+        return Err(Land::Unsupported("revolve open".into()));
+    }
+    // the profile's plane: through the axis and the profile point farthest from it
+    let off = points(get(p, "profile"))
+        .into_iter()
+        .map(|q| {
+            let d = q - o;
+            d - axis * d.dot(axis)
+        })
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .ok_or_else(|| input("revolve", "profile"))?;
+    let normal = axis
+        .cross(off)
+        .normalized()
+        .ok_or_else(|| Land::Refused("revolve_profile_on_its_axis".into()))?
+        .as_vec();
+    // frame: y along the axis, x out towards the profile
+    let frame =
+        Frame::new(o, normal, axis.cross(normal)).ok_or_else(|| input("revolve", "frame"))?;
+    let turn = if whole {
+        scx_make::Turn::Full
+    } else if angle > 0.0 {
+        scx_make::Turn::Partial {
+            from: 0.0,
+            to: angle,
+        }
+    } else {
+        scx_make::Turn::Partial {
+            from: angle,
+            to: 0.0,
+        }
+    };
+    let mut bodies = Vec::new();
+    for r in regions("revolve", get(p, "profile"), &frame, cx)? {
+        bodies.push(made(scx_make::revolve(&r, &frame, turn, cx))?);
+    }
+    joined(bodies, cx)
+}
+
+/// `sweep` (profile, path, frame, cap): `scx_make::sweep` along a path of lines with the
+/// profile kept normal to it (`frame: follow`). A curved path, another frame rule and an open
+/// sweep are not mapped yet.
+fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    if get(p, "frame").as_str() != Some("follow") {
+        return Err(Land::Unsupported("sweep frame".into()));
+    }
+    if get(p, "cap").as_bool() == Some(false) {
+        return Err(Land::Unsupported("sweep open".into()));
+    }
+    let mut pieces = Vec::new();
+    for piece in get(p, "path").as_array().into_iter().flatten() {
+        let Some(l) = field(piece, "line") else {
+            return Err(Land::Unsupported("sweep curved path".into()));
+        };
+        let (Some(from), Some(to)) = (point(get(l, "start")), point(get(l, "end"))) else {
+            return Err(input("sweep", "path"));
+        };
+        pieces.push(scx_make::Piece::Line { from, to });
+    }
+    let Some(&scx_make::Piece::Line { from, to }) = pieces.first() else {
+        return Err(input("sweep", "path"));
+    };
+    let t = to - from;
+    let hint = if t.z.abs() < 0.9 * t.length() {
+        Vec3::Z
+    } else {
+        Vec3::X
+    };
+    let frame = Frame::new(from, t, hint).ok_or_else(|| input("sweep", "frame"))?;
+    let path = scx_make::Path::new(&pieces, cx.doc.resolution())
+        .map_err(|e| Land::Refused(format!("sweep_path {e:?}").replace(' ', "_")))?;
+    let mut bodies = Vec::new();
+    for r in regions("sweep", get(p, "profile"), &frame, cx)? {
+        bodies.push(made(scx_make::sweep(
+            &r,
+            &frame,
+            &path,
+            &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
+            cx,
+        ))?);
+    }
+    joined(bodies, cx)
+}
+
+/// `make_sphere` (center, radius): `scx_make::sphere`.
+fn sphere(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let (Some(c), Some(r)) = (point(get(p, "center")), num(get(p, "radius"))) else {
+        return Err(input("make_sphere", "center or radius"));
+    };
+    let frame = Frame::new(c, Vec3::Z, Vec3::X).ok_or_else(|| input("make_sphere", "frame"))?;
+    made(scx_make::sphere(&frame, Length::from_mm(r), cx))
+}
+
+/// `boolean` and `boolean_tagged` (op: union, subtract or intersect) of two operands:
+/// `scx_boolean::boolean`. The tags SolidCraft puts on `boolean_tagged`'s operands name its
+/// faces' features; scx's result keeps its own face history, so the op is the Boolean alone.
+fn boolean(op: &str, p: &Json, inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let kind = match get(p, "op").as_str() {
+        Some("union") => BooleanOp::Union,
+        Some("subtract") => BooleanOp::Subtract,
+        Some("intersect") => BooleanOp::Intersect,
+        _ => return Err(input(op, "op")),
+    };
+    let [a, b] = inputs else {
+        return Err(input(op, "two operands"));
+    };
+    booleaned(scx_boolean::boolean(a, b, kind, cx))
+}
+
+/// `union_all` of every operand: `scx_boolean::boolean_all` union.
+fn union_all(inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let [first, rest @ ..] = inputs else {
+        return Err(input("union_all", "operands"));
+    };
+    booleaned(scx_boolean::boolean_all(first, rest, BooleanOp::Union, cx))
+}
+
+/// `blend_dropping`, `blend_setback(_open)`, `chamfer_sides` and `fillet_variable` on one
+/// operand: `scx_blend::blend_with` of the asks [`crate::blend::asks`] reads from the call.
+fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let [o] = inputs else {
+        return Err(input(op, "one operand"));
+    };
+    let (asks, opts) = crate::blend::asks(op, p, *o, cx)?;
+    scx_blend::blend_with(o.body, &asks, &opts, cx)
+        .map(|b| Ran {
+            body: b.done.body,
+            work: b.done.report.work,
+        })
+        .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `shell` (`open_faces`, `thickness`) of one operand: `scx_offset::shell` with the picked faces
+/// open, the wall inside for a negative thickness, its faces' offsets extended to meet
+/// ([`scx_offset::Join::Extend`], the pin's natural join).
+fn shell(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let [o] = inputs else {
+        return Err(input("shell", "one operand"));
+    };
+    let t = num(get(p, "thickness")).ok_or_else(|| input("shell", "thickness"))?;
+    let sel = get(p, "open_faces");
+    let open = if get(sel, "picked").as_array().is_some_and(|a| !a.is_empty()) {
+        crate::pick::faces(sel, *o, cx).map_err(|l| match l {
+            Land::Input(w) => input("shell", &w),
+            l => l,
+        })?
+    } else {
+        Vec::new()
+    };
+    scx_offset::shell(
+        o.body,
+        &open,
+        Length::from_mm(t),
+        scx_offset::Join::Extend,
+        cx,
+    )
+    .map(|d| Ran {
+        body: d.body,
+        work: d.report.work,
+    })
+    .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `loft` (sections, degree, cap): `scx_make::loft::loft` through the sections, each a closed
+/// planar loop of profile pieces, free at both ends. scx's skin is of degree one less than
+/// the sections' count, at most cubic: a traced degree other than that, and an open
+/// (uncapped) loft, are not mapped yet.
+fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let sections = get(p, "sections")
+        .as_array()
+        .ok_or_else(|| input("loft", "sections"))?;
+    if get(p, "cap").as_bool() == Some(false) {
+        return Err(Land::Unsupported("loft open".into()));
+    }
+    let n = sections.len();
+    if get(p, "degree").as_u64() != Some((n.saturating_sub(1)).min(3) as u64) {
+        return Err(Land::Unsupported("loft degree".into()));
+    }
+    let zone = cx.doc.resolution().zone().mm();
+    let mut out = Vec::new();
+    for s in sections {
+        let frame = plane_of(&points(s)).ok_or_else(|| input("loft", "section not planar"))?;
+        out.push(scx_make::loft::Section::new(
+            frame,
+            segments(s, &frame, zone)?,
+        ));
+    }
+    made(scx_make::loft::loft(&out, &scx_make::loft::Loft::new(), cx))
+}
+
+/// A frame in the plane through `pts` (Newell's normal about their mean), its x towards the
+/// first point; `None` for fewer than three points or points on one line.
+fn plane_of(pts: &[Point3]) -> Option<Frame> {
+    let first = *pts.first()?;
+    let k = pts.len() as f64;
+    let sum = pts
+        .iter()
+        .fold([0.0; 3], |a, p| [a[0] + p.x, a[1] + p.y, a[2] + p.z]);
+    let c = Point3::new(sum[0] / k, sum[1] / k, sum[2] / k);
+    let mut n = Vec3::new(0.0, 0.0, 0.0);
+    for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+        n += (*a - c).cross(*b - c);
+    }
+    let x = pts
+        .iter()
+        .map(|p| *p - c)
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .unwrap_or(first - c);
+    Frame::new(c, n, x)
+}
