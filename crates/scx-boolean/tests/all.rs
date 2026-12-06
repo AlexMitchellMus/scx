@@ -29,6 +29,7 @@ mod imprint_curves;
 mod interference;
 mod intersect;
 mod join;
+mod lens_near_pole;
 mod lumps;
 mod mass_memo;
 mod merge;

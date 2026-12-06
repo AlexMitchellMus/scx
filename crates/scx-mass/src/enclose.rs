@@ -631,13 +631,31 @@ fn set_box(faces: &[(Face<'_>, f64)]) -> Result<Option<Extent3d>, MassError> {
     Ok(b)
 }
 
-/// The most halvings of a pcurve span whose enclosure is not finite: up to 64 pieces.
-const SPLITS: u32 = 6;
+/// The deepest halving of a pcurve span whose enclosure is not finite, and the most
+/// halvings of one span ([`SPLIT_BUDGET`], the 64 pieces six levels of a whole tree make): a
+/// circle passing a hair from a sphere's pole is not finite only in the chain of pieces next
+/// to the pass, two a level, which six levels do not reach.
+const SPLITS: u32 = 40;
+/// The most halvings of one span ([`SPLITS`]).
+const SPLIT_BUDGET: u32 = 63;
 
 /// A box holding `surface` over the uv image of `curve` on `[lo, hi]`: the whole span's
 /// enclosure, or the hull of its halves' where that is not finite (a pcurve seen through a
 /// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings.
 fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
+    let mut left = SPLIT_BUDGET;
+    strip_box_within(surface, curve, lo, hi, depth, &mut left)
+}
+
+/// [`strip_box`], at most `left` halvings in all.
+fn strip_box_within(
+    surface: &Surface,
+    curve: &Curve2,
+    lo: f64,
+    hi: f64,
+    depth: u32,
+    left: &mut u32,
+) -> Option<Extent3d> {
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
         .map(|uv| within_domain(surface, uv))
@@ -646,11 +664,12 @@ fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) ->
         return whole;
     }
     let mid = 0.5 * (lo + hi);
-    if depth == 0 || !(lo < mid && mid < hi) {
+    if depth == 0 || *left == 0 || !(lo < mid && mid < hi) {
         return None;
     }
-    let a = strip_box(surface, curve, lo, mid, depth - 1)?;
-    let b = strip_box(surface, curve, mid, hi, depth - 1)?;
+    *left -= 1;
+    let a = strip_box_within(surface, curve, lo, mid, depth - 1, left)?;
+    let b = strip_box_within(surface, curve, mid, hi, depth - 1, left)?;
     Some(a.union(b))
 }
 
