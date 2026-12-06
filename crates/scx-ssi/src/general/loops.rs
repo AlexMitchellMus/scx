@@ -131,6 +131,21 @@
 //! caller's budget, so the halving only ever removes work the solve would have proved
 //! empty. The trial is a choice of method, not a cap: what is answered never depends on it.
 //!
+//! # Split before the sweep
+//!
+//! Two surfaces a constant distance apart about one axis (a wall of revolution and its
+//! shell's offset) have a whole circle of critical points, the distance between them, so the
+//! solve of a pair that holds an arc of it sweeps the arc box by box to the resolution
+//! (thousands of seconds for one eighth of a turn, row `PF1486`), and halving [`APART_NODES`]
+//! times does not shrink the pieces below that distance. When the trial and the halving have
+//! both failed, the search of the valleys runs from the middle of the pair: where it finds a
+//! critical point whose gap is above the tolerance, and the larger piece is longer than that
+//! gap (its box cannot then be proved apart from the other's), the pair is split as one no
+//! proof settles, and its parts are surveyed again; parts smaller than the gap are dropped by
+//! [`Candidates::apart`] or proved in their trial. A search that finds no point, or one within
+//! the tolerance, leaves the pair to the solve as before. The split only changes which pairs
+//! are asked, never what is answered: every part is surveyed by the same proofs.
+//!
 //! # Seeds
 //!
 //! Each piece's four edges (u low, u high, v low, v high: [`Side`]) are intersected with the
@@ -881,6 +896,14 @@ impl<'s> Survey<'s> {
                 if self.apart_by_halving(p, e.as_vec(), APART_NODES, budget, stop)? {
                     return Ok(Ok(None));
                 }
+                // Pieces larger than the gap at a critical point the search finds cannot be
+                // proved apart by their boxes, so the pair is halved (module docs, "Split
+                // before the sweep").
+                if let Some(gap) = self.critical_gap(&sys, &start, budget, stop)?
+                    && p.a.bbox.max_length().max(p.b.bbox.max_length()) > gap.max(floor)
+                {
+                    return Ok(Err(larger(p)));
+                }
                 solve::roots(&sys, start, floor, budget, stop)?
             }
             r => r?,
@@ -897,6 +920,27 @@ impl<'s> Survey<'s> {
             points.push(c);
         }
         Ok(Ok(Some(Loops::Critical { across, points })))
+    }
+
+    /// A lower bound of the gap `|S_A - S_B|` at a critical point the search finds from the
+    /// middle of the pair, when it is above the tolerance (module docs, "Split before the
+    /// sweep"); `None` when the search finds none, or one within the tolerance (a contact,
+    /// left to the solve as before). One unit per step of the search.
+    fn critical_gap(
+        &self,
+        sys: &Crit<'_>,
+        start: &[Ivl; 4],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, SsiError> {
+        let Some(x) = descend(sys, start, budget, stop)? else {
+            return Ok(None);
+        };
+        let Some((a, b)) = sys.jets(&x.map(Ivl::from)) else {
+            return Ok(None);
+        };
+        let gap = (a.p - b.p).norm().lo;
+        Ok((gap.is_finite() && gap > self.found.tolerance()).then_some(gap))
     }
 
     /// The valley of a pair (module docs, "Valleys"), or `None` when none is proved: the
