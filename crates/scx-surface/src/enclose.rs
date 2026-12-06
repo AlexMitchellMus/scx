@@ -25,7 +25,7 @@ use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, 
 
 use crate::patch::{Jet, Jet1, Patch};
 use crate::surface::Surface;
-use crate::{Definition, Generator, Procedural, cone, sphere, torus};
+use crate::{Definition, Generator, Motion, Procedural, Sweep, cone, sphere, torus};
 
 /// The parts each arc is cut into. An interval form's excess shrinks with the part's width
 /// (first order); on a full turn of a tilted unit cylinder a quarter arc whole gives sides
@@ -406,6 +406,9 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
     if let Some(n) = p.exact_net() {
         return nurbs_normal(n, uv);
     }
+    if let Definition::Sweep(s) = p.definition() {
+        return screw_normal(p, s, uv);
+    }
     if !matches!(
         p.definition(),
         Definition::Revolution(_) | Definition::Extrusion(_)
@@ -449,6 +452,59 @@ fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
             })
         }
         _ => None,
+    }
+}
+
+/// `S_u x S_v` of a screw sweep over `uv`: `u` cut where [`Procedural::cuts`] cuts it, `v`
+/// at the generator's arcs; over each part the generator's point and first derivative are
+/// enclosed (a line's and a conic's closed forms in [`Ivl`], a NURBS generator's interval
+/// jet, as the revolution arm) and carried by the screw's partials
+/// ([`Screw::partials_over`](crate::Screw), each station span `u` meets joined). `None` for
+/// a sweep along a path, whose frame has no enclosure here.
+fn screw_normal(p: &Procedural, s: &Sweep, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    let Motion::Screw(m) = s.motion() else {
+        return None;
+    };
+    let g = s.generator();
+    let (cu, cv) = p.cuts(1);
+    let us = parts((uv.min().x, uv.max().x), cu)?;
+    let vs = parts((uv.min().y, uv.max().y), cv)?;
+    let mut out: Option<Vec3<Ivl>> = None;
+    for &(v0, v1) in &vs {
+        let (pt, dp) = generator_jet(&g, Ivl::new(v0, v1));
+        for &(u0, u1) in &us {
+            let (su, sv) = m.partials_over(Ivl::new(u0, u1), pt, dp);
+            let n = finite_vec(su.cross(sv))?;
+            out = Some(out.map_or(n, |o| vec_hull(o, n)));
+        }
+    }
+    out
+}
+
+/// A generator's point and first derivative enclosed over `t` (a conic's `t` in turns, on
+/// one quarter arc: [`Procedural::cuts`] cuts there).
+fn generator_jet(g: &Generator, t: Ivl) -> (Point3<Ivl>, Vec3<Ivl>) {
+    match g {
+        Generator::Line { origin, direction } => {
+            let d = direction.map(Ivl::from);
+            (origin.map(Ivl::from) + d * t, d)
+        }
+        Generator::Conic { origin, a, b } => {
+            // the profile's turn parameter: the quarter arcs' rational form, carried in
+            // [`Grad`] along `v` for its derivative
+            let g = Grad {
+                f: t,
+                u: Ivl::from(0.0),
+                v: Ivl::from(1.0),
+            };
+            let (c, s) = torus::TURN.cos_sin(g, torus::TURN.piece(t.lo, Approach::Above));
+            let (a, b) = (a.map(Ivl::from), b.map(Ivl::from));
+            (origin.map(Ivl::from) + a * c.f + b * s.f, a * c.v + b * s.v)
+        }
+        Generator::Nurbs(n) => {
+            let ([px, py, pz], [[dx, dy, dz]]) = n.jet_over::<Ivl, 1>(t, Approach::Above);
+            (Point3::new(px, py, pz), Vec3::new(dx, dy, dz))
+        }
     }
 }
 
@@ -1369,6 +1425,88 @@ mod tests {
                 uv(mid, 0.5, mid, 0.5),
             ] {
                 normal_holds(&s, b);
+            }
+        }
+    }
+
+    /// A screw sweep's normal box (PF523: the screw's partials over each station span, the
+    /// generator's closed form or interval jet) holds its normal and points its way: a line
+    /// (a thread flank), a circle arc and a non-planar cubic, swept one and a half turns of
+    /// pitch 6, without and with a radial law; over a part of a span, many spans, the turn's
+    /// ends and a point.
+    #[test]
+    fn procedural_screw_sweep_normal_boxes_hold_the_normal() {
+        use crate::{RadialLaw, Screw, Sweep};
+        use scx_curve::{Circle, Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Resolution;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| panic!("range"));
+        let flank = Curve::Line(
+            Line::through(Point3::new(47.0, 0.0, -2.5), Point3::new(50.0, 0.0, -0.4))
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let cf = Frame::new(Point3::new(4.0, 0.0, 0.0), Vec3::Y, Vec3::X)
+            .unwrap_or_else(|| panic!("frame"));
+        let circle = Curve::Circle(
+            Circle::new(cf, mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}")),
+        );
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let pts = vec![
+            [2.0, 0.0, 0.0],
+            [2.5, 0.4, 0.5],
+            [3.2, -0.2, 1.7],
+            [2.7, 0.3, 3.0],
+        ];
+        let cubic = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(k, pts, None).unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let turn = ext(0.0, 3.0 * core::f64::consts::PI);
+        let law = RadialLaw::new(Vec3::X, vec![0.0, 2.0, 5.0], vec![0.0, 0.3, -0.2])
+            .unwrap_or_else(|e| panic!("{e}"));
+        for law in [None, Some(law)] {
+            let screw = Screw::new(Point3::ORIGIN, Vec3::Z, 6.0, turn, law, Resolution::DEFAULT)
+                .unwrap_or_else(|e| panic!("{e}"));
+            let st = screw.stations().to_vec();
+            // a conic's range in radians, its `v` in turns
+            for (g, range, (v0, v1)) in [
+                (&flank, ext(0.0, 1.0), (0.0, 1.0)),
+                (
+                    &circle,
+                    ext(-core::f64::consts::FRAC_PI_2, core::f64::consts::PI),
+                    (-0.25, 0.5),
+                ),
+                (&cubic, ext(0.0, 1.0), (0.0, 1.0)),
+            ] {
+                let sw = Sweep::new(g, range, screw.clone()).unwrap_or_else(|e| panic!("{e}"));
+                let s: Surface = Procedural::new(sw).unwrap_or_else(|e| panic!("{e}")).into();
+                let mid = 0.5 * (v0 + v1);
+                let (t0, t1) = (turn.min(), turn.max());
+                let a = st[1];
+                for b in [
+                    uv(t0 + 0.1 * a, v0, t0 + 0.6 * a, mid),
+                    uv(0.4, mid, 4.0, v1),
+                    uv(t0, v0, t0 + 0.2 * a, v1),
+                    uv(t1 - 0.2 * a, v0, t1, v1),
+                    uv(2.0, mid, 2.0, mid),
+                ] {
+                    normal_holds(&s, b);
+                    // and points the surface's way, not only along it
+                    let q = Point2::new(b.min().x, b.min().y);
+                    let at = s
+                        .normal_over(
+                            Extent2d::from_bounds(q.x, q.y, q.x, q.y)
+                                .unwrap_or_else(|| panic!("box")),
+                        )
+                        .unwrap_or_else(|| panic!("no point normal at {q:?}"));
+                    let unit = s
+                        .normal(q, [Approach::Above, Approach::Above])
+                        .unwrap_or_else(|| panic!("no normal at {q:?}"))
+                        .as_vec();
+                    let m = Vec3::new(at.x.mid(), at.y.mid(), at.z.mid());
+                    assert!(m.dot(unit) > 0.0, "{m:?} against {unit:?} at {q:?}");
+                }
             }
         }
     }

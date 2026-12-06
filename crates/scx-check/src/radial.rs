@@ -77,7 +77,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Surface, one_period};
 
 use crate::TIED;
 use crate::error::CheckError;
@@ -622,11 +622,13 @@ const fn open(a: f64, b: f64, why: Why) -> Verdict {
     }
 }
 
-/// The normal box of `leg`'s face over its use's uv over `[a, b]`.
+/// The normal box of `leg`'s face over its use's uv over `[a, b]`, the box cut to the
+/// surface's domain ([`one_period`]): an enclosure of a pcurve ending on the domain's edge
+/// may poke past it by its rounding, where a bounded surface has no normal.
 fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
     let uv = leg.pc.enclose_over(a, b);
     let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
-    leg.surface.normal_over(bx)
+    leg.surface.normal_over(one_period(leg.surface, bx))
 }
 
 /// Whether every component's interval holds zero.

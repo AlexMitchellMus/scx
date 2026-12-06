@@ -62,8 +62,14 @@
 //!   (`RailFit::Stretch`) makes its sections affine images of it, not similar ones: each
 //!   section is the profile carried into a frame on it by that map, its arcs ellipse arcs, and
 //!   a whole circle is cut in halves at its seam and the opposite point in every section, so
-//!   the loft pairs the halves. Rails along a path with a corner are
-//!   `Unsupported::RailsAtCorner`, as along lines and arcs.
+//!   the loft pairs the halves. Along a path with corners the rails are cut at each one (the
+//!   pin's `run_rails`): a degree 1 rail's control point on the corner's mitre plane, where
+//!   the rail turns as the path does about the same axis, ends one run's rail and starts the
+//!   next's. Each run's section starts as the run before's arriving one turned through the
+//!   corner about its point, and its own rails carry it on (the pin's `cornered_controlled`);
+//!   the mitre is the arriving section half turned and stretched onto the mitre plane, as for
+//!   shape laws. A rail that does not turn there is `RailFault::NoCorner`, and rails along a
+//!   closed path closing on a corner `RailFault::ClosingCorner`, as the pin refuses them.
 //!
 //! The answer is [`Basis::Sampled`] with [`Owed::PathSkin`]: nothing bounds the integrated
 //! frame's drift or the skin between stations (the pin's sweep returns no bound either).
@@ -78,7 +84,7 @@
 //! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); a start off the profile's plane, or a plane not square to it, `Refusal::Placement` (the pin carries such a profile rigidly; a departure) |
 //! | `profile_motions` (the fork's `pOptPlacements`) | [`PathSwept::placed`] |
 //! | `sweep_end_curves` (cap curves as the side faces' iso curves at the ends) | the open path's caps are the end sections themselves: `loft`'s, or `scx_make::sheet` of the end section stitched on |
-//! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner `Unsupported::RailsAtCorner` (the pin's `run_rails` cuts rails turning with the path there) |
+//! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
 
 use core::f64::consts::TAU;
 use std::sync::Arc;
@@ -90,7 +96,7 @@ use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, PatchSide, PathFrame,
-    Placement, RailFit, RailGuide, Refusal, Shape, Station, Stop, Unsupported, corner_turn,
+    Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop, corner_turn,
     is_smooth_joint, placement_at, placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
@@ -221,8 +227,8 @@ pub struct PathSwept {
 /// for none or more than [`MAX_PATH_SEGMENTS`]; along lines and arcs by shape laws,
 /// `scx_make::sweep`'s refusals as [`PathSweepCause::Make`]; along a free-form path or by
 /// rails, `Refusal::MitresMeet`, `Refusal::Placement` and the laws' or the rails' refusals
-/// (`scx_make::placement_at`, `scx_make::RailGuide`), `Unsupported::RailsAtCorner` for rails
-/// along a path with a corner, [`PathSweepCause::Segment`], the loft's refusals, and
+/// (`scx_make::placement_at`, `scx_make::RailGuide`, `scx_make::Rails::cut_at`),
+/// [`PathSweepCause::Segment`], the loft's refusals, and
 /// [`PathSweepCause::Boolean`] for a hole; along a closed or cornered one or by rails,
 /// `Refusal::ClosedTurned`, [`PathSweepCause::Stitch`] and [`PathSweepCause::Cap`] too.
 pub fn sweep_point_path(
@@ -275,21 +281,41 @@ pub fn sweep_point_path(
         .first()
         .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?)))
         .ok_or(PathCause::Interval)?;
-    let (laws, most) = match frame {
-        PathFrame::Shaped(shape) => (Laws::Shaped(shape), shape.end_scale.max(1.0)),
-        PathFrame::Railed { rails, fit } => {
-            (Laws::Railed(RailGuide::new(rails, *fit, start, zone)?), 1.0)
-        }
+    let most = match frame {
+        PathFrame::Shaped(shape) => shape.end_scale.max(1.0),
+        PathFrame::Railed { .. } => 1.0,
     };
     let walk = Walk::new(&segs, res, reach * most)?;
-    if matches!(laws, Laws::Railed(_)) && !walk.corners.is_empty() {
-        return Err(MakeError::Unsupported(Unsupported::RailsAtCorner).into());
-    }
+    // rails along a path with corners: each run's own, cut at the corners (the pin's
+    // `run_rails`), the rails up to a corner and the rails on from it
+    let cut = match frame {
+        PathFrame::Railed { rails, .. } => walk.run_rails(rails)?,
+        PathFrame::Shaped(_) => Vec::new(),
+    };
+    let laws = match frame {
+        PathFrame::Shaped(shape) => Laws::Shaped(shape),
+        PathFrame::Railed { rails, fit } => {
+            let mut guides = Vec::with_capacity(cut.len());
+            for (k, run) in cut.iter().enumerate() {
+                let from = match k.checked_sub(1) {
+                    None => start,
+                    Some(j) => {
+                        walk.leaving(*walk.corners.get(j).ok_or(PathSweepCause::Station)?)?
+                    }
+                };
+                guides.push(RailGuide::new(run, *fit, from, zone)?);
+            }
+            let points = rails_points(rails);
+            Laws::Railed { guides, points }
+        }
+    };
     // a circle stretched across is an ellipse, which a section holds as two halves: every
     // section's circle is cut there, so the loft pairs them
     let halved;
     let region = match &laws {
-        Laws::Railed(guide) if guide.fit() == RailFit::Stretch => {
+        Laws::Railed { guides, .. }
+            if guides.first().is_some_and(|g| g.fit() == RailFit::Stretch) =>
+        {
             halved = halves(region, res)?;
             &halved
         }
@@ -555,7 +581,43 @@ fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
 /// read from the path's start.
 enum Laws<'a> {
     Shaped(&'a Shape),
-    Railed(RailGuide<'a>),
+    /// Each run's guide, from the path's start and then from each corner, and the most control
+    /// points of a whole rail (the stations' least count).
+    Railed {
+        guides: Vec<RailGuide<'a>>,
+        points: usize,
+    },
+}
+
+/// `g` after `t` (the profile placed by `t`, then carried by `g` from where `g` reads it
+/// drawn): `t`'s alone where there is none.
+fn after(g: &Placement, t: Option<&Placement>) -> Placement {
+    match t {
+        None => *g,
+        Some(t) => Placement {
+            from: t.from,
+            at: g.at + g.apply(t.at - g.from),
+            m: t.m.map(|v| g.apply(v)),
+        },
+    }
+}
+
+/// `p` then the linear map `f` about the point `x`.
+fn about(p: &Placement, x: Point3, f: impl Fn(Vec3) -> Vec3) -> Placement {
+    Placement {
+        from: p.from,
+        at: x + f(p.at - x),
+        m: p.m.map(&f),
+    }
+}
+
+/// The most control points of any of the rails.
+fn rails_points(rails: &Rails) -> usize {
+    let n = |r: &Rail| r.control_points();
+    match rails {
+        Rails::One(a) => n(a),
+        Rails::Two(a, b) => n(a).max(n(b)),
+    }
 }
 
 /// A free-form path's segments with their lengths, its corners, and whether it ends where it
@@ -613,6 +675,61 @@ impl<'a> Walk<'a> {
             corners,
             closed,
         })
+    }
+
+    /// The corner at join `join` (segment `join` to `join + 1`; a closed path's closing join
+    /// is the last segment to the first), as `corner_turn` reads it.
+    fn corner(&self, join: usize) -> Result<scx_make::Corner, PathSweepCause> {
+        let (at, t0) = self.arriving(join)?;
+        let (_, t1) = self.leaving(join)?;
+        Ok(corner_turn(t0, t1, at, join + 1)
+            .map_err(MakeError::from)?
+            .0)
+    }
+
+    /// The point of join `join` and the unit tangent arriving there.
+    fn arriving(&self, join: usize) -> Result<(Point3, UnitVec3), PathSweepCause> {
+        let seg = self.segs.get(join).ok_or(PathCause::Interval)?;
+        let (_, t) = seg.tangents().ok_or(PathCause::Interval)?;
+        Ok((seg.end(), t.normalized().ok_or(PathCause::Interval)?))
+    }
+
+    /// The point of join `join` and the unit tangent leaving there.
+    fn leaving(&self, join: usize) -> Result<(Point3, UnitVec3), PathSweepCause> {
+        let at = self.segs.get(join).ok_or(PathCause::Interval)?.end();
+        let next = self.segs.get(join + 1).or_else(|| self.segs.first());
+        let (t, _) = next
+            .and_then(PathSeg::tangents)
+            .ok_or(PathCause::Interval)?;
+        Ok((at, t.normalized().ok_or(PathCause::Interval)?))
+    }
+
+    /// Each run's rails (the pin's `run_rails`): the rails cut at each corner in turn, the
+    /// rails up to it one run's and the rest going on; along a path with no corner, the rails.
+    ///
+    /// # Errors
+    ///
+    /// The rails' [`RailFault::NoCorner`](scx_make::RailFault::NoCorner) where a rail does not
+    /// turn with the path, and [`RailFault::ClosingCorner`](scx_make::RailFault::ClosingCorner)
+    /// for a closed path that closes on a corner (a rail runs from start to end).
+    fn run_rails(&self, rails: &Rails) -> Result<Vec<Rails>, PathSweepCause> {
+        if self.closes_on_corner() {
+            let fault = scx_make::LawFault::Rail {
+                rail: 0,
+                stop: Stop::Corner(self.corners.len() - 1),
+                fault: scx_make::RailFault::ClosingCorner,
+            };
+            return Err(MakeError::Refused(Refusal::Law(fault)).into());
+        }
+        let mut out = Vec::with_capacity(self.corners.len() + 1);
+        let mut rest = rails.clone();
+        for (j, &join) in self.corners.iter().enumerate() {
+            let (head, tail) = rest.cut_at(&self.corner(join)?, j)?;
+            out.push(head);
+            rest = tail;
+        }
+        out.push(rest);
+        Ok(out)
     }
 
     /// Whether a closed path closes on a corner.
@@ -696,7 +813,7 @@ impl<'a> Walk<'a> {
         }
         let (twist, rail_points) = match laws {
             Laws::Shaped(shape) => (shape.twist.abs(), 0),
-            Laws::Railed(guide) => (0.0, guide.control_points()),
+            Laws::Railed { points, .. } => (0.0, *points),
         };
         let by_turn = ((twist + self.turn()).to_degrees()).ceil();
         let n = if by_turn.is_finite() && by_turn >= 0.0 {
@@ -707,7 +824,13 @@ impl<'a> Walk<'a> {
         .max(rail_points.saturating_sub(1))
         .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
         let joints = self.joints();
-        let mut at: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
+        // the even fractions, but one within `zone` of a joint along the path, which the joint
+        // stands for (two stations there would be one section twice)
+        let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
+        let mut at: Vec<f64> = (0..=n)
+            .map(|j| j as f64 / n as f64)
+            .filter(|&u| !near_joint(u))
+            .collect();
         at.extend(joints.iter().copied());
         at.sort_by(f64::total_cmp);
         at.dedup();
@@ -760,7 +883,7 @@ impl<'a> Walk<'a> {
             if let Some((join, _, leaving)) = turn {
                 let (corner, whole, half) =
                     corner_turn(unit(t)?, unit(leaving)?, x, join + 1).map_err(MakeError::from)?;
-                mitres.push((chain.len() - 1, corner, half));
+                mitres.push((chain.len() - 1, corner, half, whole));
                 (r, t) = (whole.apply(r), leaving);
                 chain.push(CurveStation {
                     param: u,
@@ -788,7 +911,7 @@ impl<'a> Walk<'a> {
                 tangent: unit(leaving)?,
                 normal: unit(whole.apply(last.normal.as_vec()))?,
             };
-            mitres.push((chain.len() - 1, corner, half));
+            mitres.push((chain.len() - 1, corner, half, whole));
             chain.push(station);
         }
         if self.closed {
@@ -802,27 +925,50 @@ impl<'a> Walk<'a> {
                     .ok_or(PathSweepCause::Station)?,
             })
         };
-        let law = |c: &CurveStation| -> Result<Placement, PathSweepCause> {
+        // Rails: the section each run starts from, the run before's arriving section turned
+        // through the corner about its point, then carried by the run's own rails (the pin's
+        // `cornered_controlled`, `at_start`); the first run starts from the profile as drawn.
+        let mut starts: Vec<Option<Placement>> = vec![None];
+        if let Laws::Railed { guides, .. } = laws {
+            for (k, &(m, corner, _, whole)) in mitres.iter().enumerate() {
+                let c = chain.get(m).ok_or(PathSweepCause::Station)?;
+                let guide = guides.get(k).ok_or(PathSweepCause::Station)?;
+                let carried = guide.place((c.at, c.tangent), Stop::At(c.param))?;
+                let arriving = after(&carried, starts.get(k).copied().flatten().as_ref());
+                starts.push(Some(about(&arriving, corner.at, |v| whole.apply(v))));
+            }
+        }
+        // station `i`'s run: the mitres before it (a mitre's leaving station is the next run's)
+        let run_of = |i: usize| mitres.iter().filter(|(m, ..)| *m < i).count();
+        let law = |i: usize| -> Result<Placement, PathSweepCause> {
+            let c = chain.get(i).ok_or(PathSweepCause::Station)?;
             Ok(match laws {
                 Laws::Shaped(shape) => {
                     let station = place(c, c.tangent, c.normal.as_vec())?;
                     placement_at(&station, plane.z(), shape, (p0, t0), c.param)?
                 }
-                Laws::Railed(guide) => guide.place((c.at, c.tangent), Stop::At(c.param))?,
+                Laws::Railed { guides, .. } => {
+                    let k = run_of(i);
+                    let guide = guides.get(k).ok_or(PathSweepCause::Station)?;
+                    let carried = guide.place((c.at, c.tangent), Stop::At(c.param))?;
+                    after(&carried, starts.get(k).copied().flatten().as_ref())
+                }
             })
         };
-        let square = |c: &CurveStation| -> Result<Placed, PathSweepCause> {
-            Ok(Placed::of(&law(c)?, plane, c.param, c.tangent.as_vec()))
+        let square = |i: usize| -> Result<Placed, PathSweepCause> {
+            let c = chain.get(i).ok_or(PathSweepCause::Station)?;
+            Ok(Placed::of(&law(i)?, plane, c.param, c.tangent.as_vec()))
         };
         // the profile's placements at the start, the station nearest half way and the end
         // (three more of the laws' closed forms, not one a station)
         let half = chain
             .iter()
-            .min_by(|a, b| (a.param - 0.5).abs().total_cmp(&(b.param - 0.5).abs()));
-        let (Some(first), Some(half), Some(end)) = (chain.first(), half, chain.last()) else {
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (a.param - 0.5).abs().total_cmp(&(b.param - 0.5).abs()));
+        let (Some((h, half)), false) = (half, chain.is_empty()) else {
             return Err(PathSweepCause::Station);
         };
-        let placed = [law(first)?, law(half)?, law(end)?];
+        let placed = [law(0)?, law(h)?, law(chain.len() - 1)?];
         let middle = half.param;
         let mut runs = vec![Vec::new()];
         let mut slides: Vec<[Option<Slide>; 2]> = vec![[None, None]];
@@ -831,25 +977,35 @@ impl<'a> Walk<'a> {
             if core::mem::take(&mut skip) {
                 continue;
             }
-            let Some((_, corner, half)) = mitres.iter().find(|(m, _, _)| *m == i) else {
+            let Some((_, corner, half, _)) = mitres.iter().find(|(m, ..)| *m == i) else {
                 runs.last_mut()
                     .ok_or(PathSweepCause::Station)?
-                    .push(square(c)?);
+                    .push(square(i)?);
                 continue;
             };
             // the leaving station is the mitre's too
             skip = true;
-            let Laws::Shaped(shape) = laws else {
-                return Err(MakeError::Unsupported(Unsupported::RailsAtCorner).into());
-            };
-            let leaving = chain.get(i + 1).ok_or(PathSweepCause::Station)?;
             let bisector = unit(half.apply(c.tangent.as_vec()))?;
-            let station = place(c, bisector, half.apply(c.normal.as_vec()))?;
-            let placed =
-                placement_at_corner(&station, corner, plane.z(), shape, (p0, t0), c.param)?;
+            let placed = match laws {
+                Laws::Shaped(shape) => {
+                    let station = place(c, bisector, half.apply(c.normal.as_vec()))?;
+                    placement_at_corner(&station, corner, plane.z(), shape, (p0, t0), c.param)?
+                }
+                // the arriving section half turned and stretched onto the mitre plane, as
+                // `placement_at_corner` places a shaped one (the pin carries the run's section
+                // on as a prism and cuts it there: the same section)
+                Laws::Railed { .. } => {
+                    let b = (corner.to.as_vec() - corner.from.as_vec())
+                        .normalized()
+                        .ok_or(PathSweepCause::Station)?
+                        .as_vec();
+                    let stretch = |v: Vec3| v + b * ((corner.stretch - 1.0) * v.dot(b));
+                    about(&law(i)?, corner.at, |v| stretch(half.apply(v)))
+                }
+            };
             let mitre = Placed::of(&placed, plane, c.param, bisector.as_vec());
-            let arriving = Slide::onto(&square(c)?, &mitre, reach);
-            let left = Slide::onto(&square(leaving)?, &mitre, reach);
+            let arriving = Slide::onto(&square(i)?, &mitre, reach);
+            let left = Slide::onto(&square(i + 1)?, &mitre, reach);
             runs.last_mut().ok_or(PathSweepCause::Station)?.push(mitre);
             if let Some(ends) = slides.last_mut() {
                 ends[1] = Some(arriving);
@@ -861,12 +1017,12 @@ impl<'a> Walk<'a> {
             // the run the closing mitre started is the first one's start: the profile placed
             // by the laws at the start must come back onto itself at the end
             let wrap = runs.pop();
-            let (Some(&[mitre]), Some([left, _]), Some(start), Some(end)) =
-                (wrap.as_deref(), slides.pop(), chain.first(), chain.last())
+            let (Some(&[mitre]), Some([left, _]), Some(last)) =
+                (wrap.as_deref(), slides.pop(), chain.len().checked_sub(1))
             else {
                 return Err(PathSweepCause::Station);
             };
-            let off = gap(&square(start)?, &square(end)?, loops)?;
+            let off = gap(&square(0)?, &square(last)?, loops)?;
             if off > zone {
                 return Err(MakeError::Refused(Refusal::ClosedTurned { off }).into());
             }
