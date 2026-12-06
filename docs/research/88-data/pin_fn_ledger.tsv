@@ -657,7 +657,7 @@ solidcore::geom::nurbs_enclosure::is_iz	solidcore-kernel	geom/nurbs_enclosure.rs
 solidcore::geom::nurbs_enclosure::add_nz	solidcore-kernel	geom/nurbs_enclosure.rs	86	9	nurbs-surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::geom::nurbs_enclosure::is_span_non_rational	solidcore-kernel	geom/nurbs_enclosure.rs	98	21	nurbs-surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::geom::nurbs_enclosure::middle_derivatives_into	solidcore-kernel	geom/nurbs_enclosure.rs	124	107	nurbs-surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::geom::plane_height::three_planes_meet	solidcore-kernel	geom/plane_height.rs	118	9	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::geom::plane_height::three_planes_meet	solidcore-kernel	geom/plane_height.rs	118	9	surface	ported	scx_algo::geom::cylinder_circle::three_planes_meet	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3; pin DEPENDENT 1e-9 kept
 solidcore::geom::polar_box::PolarBox::bits	solidcore-kernel	geom/polar_box.rs	161	20	num	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::geom::polar_box::PolarBox::add_vector_memo	solidcore-kernel	geom/polar_box.rs	703	22	num	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::geom::polar_box::Clearance::of	solidcore-kernel	geom/polar_box.rs	950	31	num	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -890,22 +890,22 @@ solidcore::surface::cone::p1::Cone::distance_lower_bound	solidcore-kernel	surfac
 solidcore::surface::cone::p1::Cone::misses_by	solidcore-kernel	surface/cone/p1.rs	1267	5	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::cone::p2::Cone::moved_parameter_gap	solidcore-kernel	surface/cone/p2.rs	962	80	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::cone::p2::Cone::moved_parameter_gap::split	solidcore-kernel	surface/cone/p2.rs	965	12	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::height	solidcore-kernel	surface/cylinder_circle.rs	23	3	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::centre_at	solidcore-kernel	surface/cylinder_circle.rs	29	3	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::frame_at	solidcore-kernel	surface/cylinder_circle.rs	35	5	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::on_circle	solidcore-kernel	surface/cylinder_circle.rs	43	4	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::is_circle_at	solidcore-kernel	surface/cylinder_circle.rs	51	14	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::same_circle	solidcore-kernel	surface/cylinder_circle.rs	68	3	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::is_ruling	solidcore-kernel	surface/cylinder_circle.rs	74	3	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::plane_circle	solidcore-kernel	surface/cylinder_circle.rs	81	11	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::same_cylinder	solidcore-kernel	surface/cylinder_circle.rs	95	6	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::on_wall	solidcore-kernel	surface/cylinder_circle.rs	104	3	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::runs_along_axis	solidcore-kernel	surface/cylinder_circle.rs	110	3	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::line_hits	solidcore-kernel	surface/cylinder_circle.rs	117	11	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::Cylinder::round_side	solidcore-kernel	surface/cylinder_circle.rs	132	7	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::plane_pair_line	solidcore-kernel	surface/cylinder_circle.rs	144	15	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::arc_toward	solidcore-kernel	surface/cylinder_circle.rs	179	31	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::cylinder_circle::circle_arc_through	solidcore-kernel	surface/cylinder_circle.rs	213	10	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::surface::cylinder_circle::Cylinder::height	solidcore-kernel	surface/cylinder_circle.rs	23	3	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::height	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::centre_at	solidcore-kernel	surface/cylinder_circle.rs	29	3	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::centre_at	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::frame_at	solidcore-kernel	surface/cylinder_circle.rs	35	5	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::frame_at	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3; None on the axis (pin divides by zero)
+solidcore::surface::cylinder_circle::Cylinder::on_circle	solidcore-kernel	surface/cylinder_circle.rs	43	4	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::on_circle	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::is_circle_at	solidcore-kernel	surface/cylinder_circle.rs	51	14	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::is_circle_at	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::same_circle	solidcore-kernel	surface/cylinder_circle.rs	68	3	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::same_circle	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::is_ruling	solidcore-kernel	surface/cylinder_circle.rs	74	3	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::is_ruling	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::plane_circle	solidcore-kernel	surface/cylinder_circle.rs	81	11	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::plane_circle	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::same_cylinder	solidcore-kernel	surface/cylinder_circle.rs	95	6	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::same_cylinder	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::on_wall	solidcore-kernel	surface/cylinder_circle.rs	104	3	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::on_wall	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::runs_along_axis	solidcore-kernel	surface/cylinder_circle.rs	110	3	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::is_ruling	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3; the pin's is_ruling and runs_along_axis are one test
+solidcore::surface::cylinder_circle::Cylinder::line_hits	solidcore-kernel	surface/cylinder_circle.rs	117	11	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::line_hits	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::Cylinder::round_side	solidcore-kernel	surface/cylinder_circle.rs	132	7	surface	ported	scx_algo::geom::cylinder_circle::Cylinder::round_side	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::plane_pair_line	solidcore-kernel	surface/cylinder_circle.rs	144	15	surface	ported	scx_algo::geom::cylinder_circle::plane_pair_line	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::arc_toward	solidcore-kernel	surface/cylinder_circle.rs	179	31	surface	ported	scx_algo::geom::cylinder_circle::arc_toward	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
+solidcore::surface::cylinder_circle::circle_arc_through	solidcore-kernel	surface/cylinder_circle.rs	213	10	surface	ported	scx_algo::geom::cylinder_circle::circle_arc_through	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): plain-number delete-face helper on Point3/UnitVec3
 solidcore::surface::extend::Surface::natural_turn_across	solidcore-kernel	surface/extend.rs	517	23	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::extend::turn_across	solidcore-kernel	surface/extend.rs	548	29	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::extend::Local::natural_turn	solidcore-kernel	surface/extend.rs	1838	17	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1450,7 +1450,7 @@ solidcore_ops::body::Body::take_from_unchanged	solidcore-ops	body.rs	449	13	ops	
 solidcore_ops::body::Body::copy_counted	solidcore-ops	body.rs	527	22	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::body::Body::copy_counted_with_order	solidcore-ops	body.rs	581	41	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::body::Body::from_record_bare	solidcore-ops	body.rs	878	38	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cap::three_planes_point	solidcore-ops	cap.rs	58	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::cap::three_planes_point	solidcore-ops	cap.rs	58	3	ops	replaced	scx_algo::geom::cylinder_circle::three_planes_meet	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder
 solidcore_ops::check::take_blend_gaps_side_by_side	solidcore-ops	check.rs	304	24	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::conic_projection::classify_pieces_within	solidcore-ops	conic_projection.rs	239	9	ops	ported	scx_planar::sketch_projection::classify_pieces	JUDGED	PI-ledger	area-swap-proj1-1 (12-06): whole; one entry with the plain form: merge charged k n before it runs (departure: pin classifies a spline it cannot pay unmerged; scx refuses Exhausted)
 solidcore_ops::conic_projection::classify_pieces_unbudgeted	solidcore-ops	conic_projection.rs	250	50	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1458,24 +1458,24 @@ solidcore_ops::curve_fit::refine_circle	solidcore-ops	curve_fit.rs	35	9	ops	unma
 solidcore_ops::curve_knots::remove_one	solidcore-ops	curve_knots.rs	133	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::curve_knots::reduce_to_points	solidcore-ops	curve_knots.rs	164	30	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::curve_knots::long_nurb_of	solidcore-ops	curve_knots.rs	197	28	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::vec	solidcore-ops	cylinder_circle.rs	6	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::kernel	solidcore-ops	cylinder_circle.rs	26	7	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::height	solidcore-ops	cylinder_circle.rs	36	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::centre_at	solidcore-ops	cylinder_circle.rs	42	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::frame_at	solidcore-ops	cylinder_circle.rs	48	4	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::on_circle	solidcore-ops	cylinder_circle.rs	55	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::is_circle_at	solidcore-ops	cylinder_circle.rs	61	12	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::same_circle	solidcore-ops	cylinder_circle.rs	76	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::is_ruling	solidcore-ops	cylinder_circle.rs	82	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::plane_circle	solidcore-ops	cylinder_circle.rs	89	12	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::same_cylinder	solidcore-ops	cylinder_circle.rs	103	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::on_wall	solidcore-ops	cylinder_circle.rs	109	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::runs_along_axis	solidcore-ops	cylinder_circle.rs	115	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::line_hits	solidcore-ops	cylinder_circle.rs	121	7	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::Cylinder::round_side	solidcore-ops	cylinder_circle.rs	131	12	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::plane_pair_line	solidcore-ops	cylinder_circle.rs	147	9	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::arc_toward	solidcore-ops	cylinder_circle.rs	173	15	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::cylinder_circle::circle_arc_through	solidcore-ops	cylinder_circle.rs	191	15	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::cylinder_circle::vec	solidcore-ops	cylinder_circle.rs	6	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::kernel	solidcore-ops	cylinder_circle.rs	26	7	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::height	solidcore-ops	cylinder_circle.rs	36	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::height	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::centre_at	solidcore-ops	cylinder_circle.rs	42	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::centre_at	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::frame_at	solidcore-ops	cylinder_circle.rs	48	4	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::frame_at	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::on_circle	solidcore-ops	cylinder_circle.rs	55	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::on_circle	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::is_circle_at	solidcore-ops	cylinder_circle.rs	61	12	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::is_circle_at	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::same_circle	solidcore-ops	cylinder_circle.rs	76	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::same_circle	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::is_ruling	solidcore-ops	cylinder_circle.rs	82	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::is_ruling	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::plane_circle	solidcore-ops	cylinder_circle.rs	89	12	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::plane_circle	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::same_cylinder	solidcore-ops	cylinder_circle.rs	103	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::same_cylinder	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::on_wall	solidcore-ops	cylinder_circle.rs	109	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::on_wall	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::runs_along_axis	solidcore-ops	cylinder_circle.rs	115	3	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::is_ruling	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::line_hits	solidcore-ops	cylinder_circle.rs	121	7	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::line_hits	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::Cylinder::round_side	solidcore-ops	cylinder_circle.rs	131	12	ops	replaced	scx_algo::geom::cylinder_circle::Cylinder::round_side	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::plane_pair_line	solidcore-ops	cylinder_circle.rs	147	9	ops	replaced	scx_algo::geom::cylinder_circle::plane_pair_line	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::arc_toward	solidcore-ops	cylinder_circle.rs	173	15	ops	replaced	scx_algo::geom::cylinder_circle::arc_toward	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
+solidcore_ops::cylinder_circle::circle_arc_through	solidcore-ops	cylinder_circle.rs	191	15	ops	replaced	scx_algo::geom::cylinder_circle::circle_arc_through	JUDGED	newcalls1-2	newcalls1 slice 2 (12-06): ops forwarder on [f64;3]; scx types carry it
 solidcore_ops::develop::<DevelopRefusal as Display>::fmt	solidcore-ops	develop.rs	46	6	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::develop::Placement::turn	solidcore-ops	develop.rs	64	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::develop::Placement::shifted	solidcore-ops	develop.rs	70	4	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)

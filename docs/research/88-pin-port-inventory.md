@@ -39819,3 +39819,21 @@ sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-
 B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
 
 Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
+### newcalls1 slice 2 as built (12-06, area-newcalls1-2): delete-face cylinder helpers (PF1394)
+
+SolidCraft's Delete Face calls `solidcore_ops::cylinder_circle` (Cylinder, plane_pair_line,
+arc_toward, circle_arc_through) and `cap::three_planes_point`. They are ported whole into
+`scx_algo::geom::cylinder_circle`, on `Point3`/`UnitVec3` so a non-unit axis cannot be passed.
+- `Cylinder::frame_at` gives `None` for a point on the axis; the pin divides by zero there.
+- The pin's `is_ruling` and `runs_along_axis` are one test: `is_ruling`.
+- `line_hits` meets the line with the cylinder's circle by `smgu_LineCoPlanarCircleIntersect`
+  as the pin runs it, with one tolerance and no contact tolerance. It is a private copy:
+  the scx line/circle closed forms (scx-ssi, scx-planar) are private to crates above
+  scx-algo.
+- `three_planes_meet` keeps the pin's `DEPENDENT = 1e-9` on the triple product, then
+  `intersect_three_planes`.
+- Not mapped by PF1394: scx-local's own delete works on the face curves and does not need
+  these helpers. They are for SolidCraft's composed Delete Face.
+- Tests: the pin's 19 cylinder_circle tests and its three_planes_meet test, in `crates/scx-algo/tests/cylinder_circle.rs`, plus a check for a
+  point on the axis.
+- Retries none, sampled none, slow-downs none, solidcore bugs none.
