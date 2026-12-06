@@ -83,6 +83,110 @@ fn a_square_in_a_square_extrudes_as_the_ring_between_them() {
     close(volume(&b), 2.0 * (100.0 - 16.0));
 }
 
+/// `untrim_face` (`surfaces/cov-untrim-solid-top-face-copied-out`'s shape): the top face of a
+/// square ring (10 x 10 less a 4 x 4 hole, height 2), its hole taken away and copied out, is
+/// the one whole square face with its 4 outer edges. In place in the solid is not mapped.
+#[test]
+fn a_square_rings_top_face_untrimmed_is_its_whole_square() {
+    let mut p = square(0.0, 10.0, 0.0);
+    p.extend(square(3.0, 4.0, 0.0));
+    let ring = go("extrude", &extrude(&p, 2.0), &[]).unwrap();
+    let call = |in_place: bool| {
+        format!(
+            r#"{{"face": {{"kind": "face", "picked": [{{"at": [], "index": 99}}],
+            "points": [[1.0, 1.0, 2.0]], "tolerance": 0.1}}, "holes": null,
+            "in_place": {in_place}, "outer": false}}"#
+        )
+    };
+    let b = go("untrim_face", &call(false), &[&ring]).unwrap();
+    assert_eq!(b.faces().count(), 1);
+    assert_eq!(b.edges().count(), 4);
+    assert!(matches!(
+        go("untrim_face", &call(true), &[&ring]),
+        Err(Land::Unsupported(_))
+    ));
+}
+
+/// `extend_sheet` (`surfaces/cov-extend-*`'s call): that whole square sheet, its edge on
+/// `x = 10` grown 5 outward, reaches `x = 15` over the same `y` span and stays one face.
+#[test]
+fn a_square_sheets_edge_extended_moves_out_by_its_distance() {
+    let mut p = square(0.0, 10.0, 0.0);
+    p.extend(square(3.0, 4.0, 0.0));
+    let ring = go("extrude", &extrude(&p, 2.0), &[]).unwrap();
+    let face = r#"{"face": {"kind": "face", "picked": [{"at": [], "index": 99}],
+        "points": [[1.0, 1.0, 2.0]], "tolerance": 0.1}, "holes": null, "in_place": false,
+        "outer": false}"#;
+    let sheet = go("untrim_face", face, &[&ring]).unwrap();
+    let call = |how: &str| {
+        format!(
+            r#"{{"distance": 5.0, "edge": {{"kind": "edge", "picked": [{{"at": [[10.0, 0.0, 2.0],
+            [10.0, 10.0, 2.0]], "index": 99}}], "points": [[10.0, 5.0, 2.0]],
+            "tolerance": 0.5}}, "how": "{how}"}}"#
+        )
+    };
+    let b = go("extend_sheet", &call("natural"), &[&sheet]).unwrap();
+    assert_eq!(b.faces().count(), 1);
+    let xs: Vec<f64> = b.edges().map(|e| e.start().point().x).collect();
+    close(xs.iter().copied().fold(f64::MIN, f64::max), 15.0);
+    assert!(matches!(
+        go("extend_sheet", &call("sideways"), &[&sheet]),
+        Err(Land::Input(_))
+    ));
+}
+
+/// `screw_sweep` (`sweeps/3862`'s shape): a 4 x 4 square wire in the xz half-plane, 20 to 24
+/// from the z axis, carried 2 turns at pitch 8 (the wire's height 4 apart from the next coil),
+/// a coil of volume `turns 2 pi 22 16` (Pappus for a screw motion of an axial section). A
+/// tolerance not positive is not a well-formed call.
+#[test]
+fn a_square_wire_screwed_two_turns_is_its_coil() {
+    let sq = [[20.0, -2.0], [24.0, -2.0], [24.0, 2.0], [20.0, 2.0]];
+    let profile: Vec<String> = (0..4)
+        .map(|i| {
+            let (a, b) = (sq[i], sq[(i + 1) % 4]);
+            line([a[0], 0.0, a[1]], [b[0], 0.0, b[1]])
+        })
+        .collect();
+    let call = |tol: f64| {
+        format!(
+            r#"{{"direction": [0.0, 0.0, 1.0], "origin": [0.0, 0.0, 0.0], "pitch": 8.0,
+            "tolerance": {tol:?}, "turns": 2.0, "profile": {}}}"#,
+            list(&profile)
+        )
+    };
+    let b = go("screw_sweep", &call(1e-3), &[]).unwrap();
+    close(volume(&b), 2.0 * TAU * 22.0 * 16.0);
+    assert!(matches!(
+        go("screw_sweep", &call(0.0), &[]),
+        Err(Land::Input(_))
+    ));
+}
+
+/// An open (uncapped) extrude: the walls alone. An open square of three sides extruded 5 is
+/// three walls (no caps); a square closed but uncapped is a tube
+/// of four walls; a profile with a gap is not one chain, not mapped yet.
+#[test]
+fn an_open_extrude_is_its_walls_as_a_sheet() {
+    let open = |p: &[String], d: f64| extrude(p, d).replace(r#""cap": true"#, r#""cap": false"#);
+    let sq = square(0.0, 10.0, 0.0);
+    let b = go("extrude", &open(&sq[..3], 5.0), &[]).unwrap();
+    assert_eq!(
+        (b.faces().len(), b.edges().len(), b.vertices().len()),
+        (3, 10, 8)
+    );
+    let b = go("extrude", &open(&sq, -5.0), &[]).unwrap();
+    assert_eq!(
+        (b.faces().len(), b.edges().len(), b.vertices().len()),
+        (4, 12, 8)
+    );
+    let gap = [sq[0].clone(), sq[2].clone()];
+    assert!(matches!(
+        go("extrude", &open(&gap, 5.0), &[]),
+        Err(Land::Unsupported(w)) if w == "extrude open several chains"
+    ));
+}
+
 #[test]
 fn a_whole_circle_extruded_is_its_cylinder() {
     let arc = format!(
@@ -115,6 +219,75 @@ fn a_rectangle_revolved_whole_is_its_ring() {
     close(volume(&go("revolve", &sixth, &[]).unwrap()), want / 6.0);
 }
 
+fn round(centre: [f64; 3], axis: [f64; 3], reference: [f64; 3], r: f64) -> String {
+    format!(
+        r#"{{"arc": {{"axis": {axis:?}, "center": {centre:?}, "radius": {r:?},
+        "reference": {reference:?}, "start": 0.0, "end": {TAU:?}}}}}"#
+    )
+}
+
+/// sweeps/2667: a half disc whose arc's ends and centre all lie on the axis is read in its
+/// plane by the arc's middle, and turns whole to its ball.
+#[test]
+fn a_half_disc_on_its_axis_revolves_to_its_ball() {
+    let arc = r#"{"arc": {"axis": [0.0, -1.0, 0.0], "center": [0.0, 0.0, 0.0], "radius": 6.0,
+        "reference": [1.0, 0.0, 0.0], "start": -1.5707963267948966, "end": 1.5707963267948966}}"#;
+    let p = list(&[arc.to_owned(), line([0.0, 0.0, 6.0], [0.0, 0.0, -6.0])]);
+    let whole = format!(
+        r#"{{"angle": {TAU:?}, "cap": true, "direction": [0.0, 0.0, -1.0],
+        "origin": [0.0, 0.0, 0.0], "profile": {p}}}"#
+    );
+    close(
+        volume(&go("revolve", &whole, &[]).unwrap()),
+        4.0 / 3.0 * PI * 216.0,
+    );
+}
+
+/// sweeps/2820: a ring swept along a line, a quarter arc and a line (Pappus: the area times
+/// the path's length).
+#[test]
+fn a_ring_sweeps_along_lines_and_an_arc() {
+    let profile = list(&[
+        round([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0),
+        round([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], 3.0),
+    ]);
+    let arc = r#"{"arc": {"axis": [0.0, 1.0, 0.0], "center": [20.0, 0.0, 30.0], "radius": 20.0,
+        "reference": [-1.0, 0.0, 0.0], "start": 0.0, "end": 1.5707963267948966}}"#;
+    let path = list(&[
+        line([0.0, 0.0, 0.0], [0.0, 0.0, 30.0]),
+        arc.to_owned(),
+        line([20.0, 0.0, 50.0], [50.0, 0.0, 50.0]),
+    ]);
+    let p = format!(r#"{{"cap": true, "frame": "follow", "path": {path}, "profile": {profile}}}"#);
+    let length = 60.0 + 10.0 * PI;
+    close(volume(&go("sweep", &p, &[]).unwrap()), PI * 16.0 * length);
+}
+
+/// ladder 003: a disc swept along a planar cubic Bezier (Sampled, `Owed::PathSkin`), within
+/// the skin's accuracy of Pappus.
+#[test]
+fn a_disc_sweeps_along_a_bezier() {
+    let path = r#"[{"nurbs": {"degree": 3, "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        "points": [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 20.0, 1.0], [20.0, 0.0, 20.0, 1.0],
+        [20.0, 0.0, 40.0, 1.0]]}}]"#;
+    let profile = list(&[round([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 2.0)]);
+    let p = format!(r#"{{"cap": true, "frame": "follow", "path": {path}, "profile": {profile}}}"#);
+    let v = volume(&go("sweep", &p, &[]).unwrap());
+    let want = PI * 4.0 * 46.220_575_543;
+    assert!((v - want).abs() < 1e-4 * want, "{v} against {want}");
+}
+
+/// sweeps/1269: a disc carried as drawn (`frame: translate`) along a slanted line is the
+/// oblique cylinder of the disc's area times the height.
+#[test]
+fn a_translated_disc_along_a_slant_is_its_oblique_cylinder() {
+    let profile = list(&[round([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0)]);
+    let path = list(&[line([0.0, 0.0, 0.0], [20.0, 0.0, 20.0])]);
+    let p =
+        format!(r#"{{"cap": true, "frame": "translate", "path": {path}, "profile": {profile}}}"#);
+    close(volume(&go("sweep", &p, &[]).unwrap()), PI * 25.0 * 20.0);
+}
+
 #[test]
 fn a_sphere_less_a_box_corner_is_seven_eighths() {
     let s = go(
@@ -131,17 +304,8 @@ fn a_sphere_less_a_box_corner_is_seven_eighths() {
 #[test]
 fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
-        go("extend_sheet", "{}", &[]).err(),
-        Some(Land::Unsupported("op extend_sheet".into()))
-    );
-    assert_eq!(
-        go(
-            "extrude",
-            r#"{"cap": false, "direction": [0.0, 0.0, 1.0], "distance": 1.0}"#,
-            &[]
-        )
-        .err(),
-        Some(Land::Unsupported("extrude open".into()))
+        go("transform_face", "{}", &[]).err(),
+        Some(Land::Unsupported("op transform_face".into()))
     );
 }
 
