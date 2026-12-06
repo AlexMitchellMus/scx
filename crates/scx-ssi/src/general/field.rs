@@ -2155,6 +2155,97 @@ enum Proof {
     Refused,
 }
 
+/// A seam node's point solved on the seam line ([`super::march::seam_point`]): its uv on the
+/// net side, on the field side, its point and the surfaces' gap there.
+#[derive(Clone, Copy, Debug)]
+struct SeamPoint {
+    uv: Point2,
+    q: Point2,
+    p: Point3,
+    gap: f64,
+}
+
+/// `vs`, a run the dense cubic writes, with each end at a seam node (of `nodes`) moved to the
+/// node's point solved on the seam line as the march solves a proved arc's end there
+/// ([`super::march::seam_point`], PF1528), once per node (`solved`), so the arcs on the node's
+/// two sides meet on the net side (row PF970: a proved arc's end was solved there and the
+/// dense cubic's next to it was not, 7e-8 apart in the net's uv, so the Boolean could not join
+/// their pcurves and fitted the screw face's own over 7.7 turns).
+/// The end keeps its field coordinate across the seam exactly, the edge of the extent it
+/// lies on; its distance bound grows by how far it moved. An end that will not solve there,
+/// or would move further than the march lets a traced point (a curve near tangent to the
+/// seam line), stays.
+fn on_seams(
+    out: &Out<'_>,
+    mut vs: Vec<Placed>,
+    ends: [End; 2],
+    nodes: &[Node],
+    solved: &mut BTreeMap<usize, Option<SeamPoint>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, SsiError> {
+    let (surfaces, extents) = if out.nside == 0 {
+        ([out.ns, out.fs], [out.ne, out.fe])
+    } else {
+        ([out.fs, out.ns], [out.fe, out.ne])
+    };
+    let last = vs.len().saturating_sub(1);
+    for (end, i) in ends.into_iter().zip([0, last]) {
+        let End::Node(n) = end else { continue };
+        if nodes.get(n).is_none_or(|x| x.kind != NodeKind::Seam) {
+            continue;
+        }
+        let Some(v) = vs.get(i).copied() else {
+            continue;
+        };
+        let at = if let Some(at) = solved.get(&n) {
+            *at
+        } else {
+            let uv = if out.nside == 0 {
+                [v.uv, v.q]
+            } else {
+                [v.q, v.uv]
+            };
+            let tol = out.bar / PROVED_SHARE;
+            let got =
+                super::march::seam_point(surfaces, extents, uv, v.p, tol, out.floor, budget, stop)?
+                    .map(|(uv, p, gap)| {
+                        let [a, b] = uv;
+                        let (uv, q) = if out.nside == 0 { (a, b) } else { (b, a) };
+                        SeamPoint { uv, q, p, gap }
+                    });
+            solved.insert(n, got);
+            got
+        };
+        let Some(at) = at else { continue };
+        // The field coordinate across the seam stays this end's own extent edge (the other
+        // side's end is a period away, past half the extent).
+        let keep = |own: f64, solved: f64, lo: f64, hi: f64| {
+            if (own - solved).abs() > 0.5 * (hi - lo) {
+                own
+            } else {
+                solved
+            }
+        };
+        let fe = out.fe;
+        let q = Point2::new(
+            keep(v.q.x, at.q.x, fe.x_min(), fe.x_max()),
+            keep(v.q.y, at.q.y, fe.y_min(), fe.y_max()),
+        );
+        if let Some(slot) = vs.get_mut(i) {
+            *slot = Placed {
+                uv: at.uv,
+                p: at.p,
+                q,
+                inside: v.inside,
+                err: up(v.err + (at.p - v.p).length()),
+                residual: v.residual.max(at.gap),
+            };
+        }
+    }
+    Ok(vs)
+}
+
 /// The branch through a crossing run's vertices `vs` (oriented, with `ends`: [`prepared`]) as
 /// the march writes its own (module docs, "Proved branches"): the vertices thinned to the
 /// march's step and proved span by span by its certificate at an eighth of the bar
@@ -3194,6 +3285,8 @@ pub(super) fn traced(
             }
         }
     }
+    // Each seam node's point, solved once for the arcs on both its sides.
+    let mut seam_at: BTreeMap<usize, Option<SeamPoint>> = BTreeMap::new();
     for (k, chain) in chains.iter().enumerate() {
         if chain.verts.len() < 2 || joined.get(k) == Some(&true) {
             continue;
@@ -3224,6 +3317,10 @@ pub(super) fn traced(
                 Proof::Cubic => false,
                 Proof::Refused => true,
             };
+            // The march solved its ends on the seam itself (PF1528); the cubic's are moved
+            // there the same way, so the arcs either side of a seam node meet.
+            let vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
+            let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             if let Some(b) = branch(&out, vs, ends, closed, chain, CurveBound::ToIntersection)? {
                 if refused {
                     // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's

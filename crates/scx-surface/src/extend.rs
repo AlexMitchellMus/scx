@@ -273,12 +273,71 @@ fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
     (moved && least.is_finite() && least > 0.0).then_some(least)
 }
 
+/// How far (in model length) a face's box is grown past each of its sides
+/// ([`grown_by_sides`], [`extend_by_side_margins`]): a side whose margin is not finite and
+/// positive is not grown.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SideMargins {
+    /// Past the side at the least `u`.
+    pub u_min: f64,
+    /// Past the side at the greatest `u`.
+    pub u_max: f64,
+    /// Past the side at the least `v`.
+    pub v_min: f64,
+    /// Past the side at the greatest `v`.
+    pub v_max: f64,
+}
+
+impl SideMargins {
+    /// `margin` past every side.
+    #[must_use]
+    pub const fn all(margin: f64) -> Self {
+        Self {
+            u_min: margin,
+            u_max: margin,
+            v_min: margin,
+            v_max: margin,
+        }
+    }
+
+    /// The largest of the four that grows its side (0 where none does).
+    #[must_use]
+    pub fn largest(&self) -> f64 {
+        [self.u_min, self.u_max, self.v_min, self.v_max]
+            .into_iter()
+            .map(grows)
+            .fold(0.0, f64::max)
+    }
+
+    /// Each side's margin times `k`.
+    fn scaled(self, k: f64) -> Self {
+        Self {
+            u_min: self.u_min * k,
+            u_max: self.u_max * k,
+            v_min: self.v_min * k,
+            v_max: self.v_max * k,
+        }
+    }
+}
+
+/// `m` where it is finite and positive, else 0 (the side is not grown).
+fn grows(m: f64) -> f64 {
+    if m.is_finite() && m > 0.0 { m } else { 0.0 }
+}
+
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
 /// least chord speed across the box in each direction, the same `scale` in both. A direction
 /// that repeats is grown to one period at most, and a side that is one point (a pole) is
 /// not grown: past it the surface turns over itself.
 #[must_use]
 pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
+    grown_by_sides(s, fb, SideMargins::all(margin))
+}
+
+/// [`grown_by`] with a margin of its own past each side: each side grown by its margin at the
+/// least chord speed across the box in its direction.
+#[must_use]
+pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent2d {
     let (u, v) = (fb.x_interval(), fb.y_interval());
     let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
     // The least chord speed across the box in one direction, at the other's ends and middle.
@@ -297,9 +356,9 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
             .fold(f64::INFINITY, f64::min)
     };
     // A direction with no speed (a box collapsed to a pole) is not grown.
-    let by = |sp: f64| {
+    let by = |margin: f64, sp: f64| {
         if sp.is_finite() && sp > 0.0 {
-            margin / sp
+            grows(margin) / sp
         } else {
             0.0
         }
@@ -309,14 +368,14 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
             .map_or(f64::INFINITY, |p| (0.5 * (p - e.length())).max(0.0))
     };
     let d = s.domain();
-    let mu = by(speed(u, v, false)).min(room(d.u, u));
-    let mv = by(speed(v, u, true)).min(room(d.v, v));
+    let (su, sv) = (speed(u, v, false), speed(v, u, true));
+    let (ru, rv) = (room(d.u, u), room(d.v, v));
     let past = |side: Boundary, by: f64| if s.collapsed_side(side) { 0.0 } else { by };
     Extent2d::from_bounds(
-        u.min() - past(Boundary::UMin, mu),
-        v.min() - past(Boundary::VMin, mv),
-        u.max() + past(Boundary::UMax, mu),
-        v.max() + past(Boundary::VMax, mv),
+        u.min() - past(Boundary::UMin, by(margins.u_min, su).min(ru)),
+        v.min() - past(Boundary::VMin, by(margins.v_min, sv).min(rv)),
+        u.max() + past(Boundary::UMax, by(margins.u_max, su).min(ru)),
+        v.max() + past(Boundary::VMax, by(margins.v_max, sv).min(rv)),
     )
     .unwrap_or(fb)
 }
@@ -335,17 +394,31 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
 /// them a refusal, never a wrong result.
 #[must_use]
 pub fn extend_by_margin(s: &Surface, fb: Extent2d, margin: f64) -> (Surface, Extent2d) {
-    if !(margin.is_finite() && margin > 0.0) {
+    extend_by_side_margins(s, fb, SideMargins::all(margin))
+}
+
+/// [`extend_by_margin`] with a margin of its own past each side ([`grown_by_sides`]): a side
+/// whose margin is 0 is not grown. Where the continuation may reach less than the largest
+/// margin across a side (`shortest`), every side is asked again by its margin times
+/// `largest / shortest`, which is the pin's `margin^2 / shortest` where the four agree.
+#[must_use]
+pub fn extend_by_side_margins(
+    s: &Surface,
+    fb: Extent2d,
+    margins: SideMargins,
+) -> (Surface, Extent2d) {
+    let largest = margins.largest();
+    if largest <= 0.0 {
         return (s.clone(), fb);
     }
-    let to = grown_by(s, fb, margin);
+    let to = grown_by_sides(s, fb, margins);
     let Ok(made) = extend(s, to) else {
         return (s.clone(), fb);
     };
     let first = (made.surface, to);
     match shortest_across(&first.0, fb, to) {
-        Some(shortest) if shortest < margin * (1.0 - 1.0e-9) => {
-            let wider = grown_by(s, fb, margin * margin / shortest);
+        Some(shortest) if shortest < largest * (1.0 - 1.0e-9) => {
+            let wider = grown_by_sides(s, fb, margins.scaled(largest / shortest));
             extend(s, wider).map_or(first, |x| (x.surface, wider))
         }
         _ => first,

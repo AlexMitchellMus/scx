@@ -29,9 +29,9 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, Sphere, Surface, SurfaceError,
-    Torus, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_offset_by_distance, extend_sides,
+    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
+    SurfaceError, Torus, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
+    extend_by_side_margins, extend_offset_by_distance, extend_sides,
 };
 
 fn frame() -> Frame {
@@ -352,6 +352,41 @@ fn a_closed_net_is_continued_past_its_rims_only() {
     let (_, to) = extend_by_margin(&s, boxed(0.0, 0.0, 1.0, 1.0), 1.0);
     assert_eq!(to.x_interval(), n.domain().x_interval());
     assert!(to.y_interval().min() < 0.0 && 1.0 < to.y_interval().max());
+}
+
+/// Each side grown by its own margin (the offset's net sized by its meets, 4567 #3): a side
+/// with none stays where it is, one with a margin goes as far as the one margin for every
+/// side takes it, and four alike are the pin's one margin.
+#[test]
+fn a_box_is_grown_past_each_side_by_its_own_margin() {
+    let s = parabola();
+    let fb = boxed(0.0, 0.0, 1.0, 1.0);
+    let (_, all) = extend_by_margin(&s, fb, 0.5);
+    let (_, alike) = extend_by_side_margins(&s, fb, SideMargins::all(0.5));
+    assert_eq!(all, alike);
+    // Only past the least u: the other three sides stay.
+    let one = SideMargins {
+        u_min: 0.5,
+        ..SideMargins::default()
+    };
+    let (x, to) = extend_by_side_margins(&s, fb, one);
+    assert_eq!(to.x_interval().min(), all.x_interval().min());
+    assert_eq!(to.x_interval().max(), 1.0);
+    assert_eq!(to.y_interval(), fb.y_interval());
+    assert_eq!(x.domain().v, s.domain().v);
+    // None anywhere: the surface and box as they are.
+    let (same, at) = extend_by_side_margins(&s, fb, SideMargins::default());
+    assert_eq!(at, fb);
+    assert_eq!(same, s);
+    // A margin not finite or below zero grows nothing.
+    let odd = SideMargins {
+        u_min: f64::NAN,
+        u_max: -1.0,
+        v_min: f64::INFINITY,
+        v_max: 0.0,
+    };
+    assert_eq!(odd.largest(), 0.0);
+    assert_eq!(extend_by_side_margins(&s, fb, odd).1, fb);
 }
 
 /// The parabola `y = x^2`, `x` in `[0, 1]` along u, extruded along z over `[0, 1]` in v (the

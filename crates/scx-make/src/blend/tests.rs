@@ -397,3 +397,212 @@ fn the_rail_bound_proves_each_section() {
     );
     assert!(blend.section(4).is_none());
 }
+
+/// `S^(i, 0)` at `(u, v)` from `side` along `u`.
+fn run_partial(b: &super::Blended, u: f64, v: f64, i: usize, side: Approach) -> Arr {
+    let jet = b.surface.jet::<3>([u, v], [side, Approach::Below]).unwrap();
+    jet.get(i, 0).unwrap()
+}
+
+/// `n` stations of the circle of radius `r` about z at height `z`, at even angles `TAU s / n`.
+fn circle(r: f64, z: f64, n: u32) -> Vec<SectionFrame> {
+    (0..n)
+        .map(|s| {
+            let a = core::f64::consts::TAU * f64::from(s) / f64::from(n);
+            frame([r * fmath::cos(a), r * fmath::sin(a), z])
+        })
+        .collect()
+}
+
+fn diff(a: Arr, b: Arr) -> f64 {
+    (0..3)
+        .map(|k| fmath::powi(a[k] - b[k], 2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// The pin's `three_sections_run_through_every_station` (its interior joint): three circles,
+/// the middle one smaller, G2 ends. The run's knots repeat at the middle section (one Bezier
+/// span per pair of sections, degree `3 + 3 - 1`), the surface runs through every station, and
+/// at the middle the two spans agree in the tangent and curvature (the secant and second
+/// difference of the stations) but not in the change of curvature: no fourth section to take a
+/// third difference over, so the joint is C2, not C3.
+#[test]
+fn three_sections_join_at_c2_on_bezier_spans() {
+    let n = 9;
+    let mut sections = vec![
+        circle(10.0, 0.0, n),
+        circle(8.0, 10.0, n),
+        circle(12.0, 20.0, n),
+    ];
+    for f in &mut sections[0] {
+        f.leave = v3([0.0, 0.0, 1.0]);
+    }
+    for f in &mut sections[2] {
+        f.leave = v3([0.0, 0.0, -1.0]);
+    }
+    let orders = [EndOrder::G2, EndOrder::G2];
+    let blend = section_blend(&sections, orders, [0.0, 0.0]).unwrap();
+    let u = blend.surface.knot_vector(scx_nurbs_surface::ParamAxis::U);
+    assert_eq!(u.degree(), 5);
+    let want: Vec<f64> = [vec![0.0; 6], vec![0.5; 5], vec![1.0; 6]].concat();
+    assert_eq!(u.knots(), want.as_slice());
+    assert_eq!(blend.through, 0.0);
+    for (k, section) in sections.iter().enumerate() {
+        for (s, f) in section.iter().enumerate() {
+            let (uk, vs) = (f64::from(k as u32) / 2.0, f64::from(s as u32) / 8.0);
+            let p = [f.p.x, f.p.y, f.p.z];
+            assert!(
+                diff(at(&blend, uk, vs), p) < 1e-12,
+                "section {k} station {s}"
+            );
+        }
+    }
+    for s in [0usize, 4, 8] {
+        let v = f64::from(s as u32) / 8.0;
+        let p = |k: usize| {
+            let q = sections[k][s].p;
+            [q.x, q.y, q.z]
+        };
+        let secant = [0, 1, 2].map(|c| p(2)[c] - p(0)[c]);
+        let second = [0, 1, 2].map(|c| (p(2)[c] - 2.0 * p(1)[c] + p(0)[c]) * 4.0);
+        for side in [Approach::Below, Approach::Above] {
+            let d1 = run_partial(&blend, 0.5, v, 1, side);
+            let d2 = run_partial(&blend, 0.5, v, 2, side);
+            assert!(
+                close(d1, secant, 1e-12),
+                "station {s}: {d1:?} vs {secant:?}"
+            );
+            assert!(
+                close(d2, second, 1e-11),
+                "station {s}: {d2:?} vs {second:?}"
+            );
+        }
+        let below = run_partial(&blend, 0.5, v, 3, Approach::Below);
+        let above = run_partial(&blend, 0.5, v, 3, Approach::Above);
+        assert!(
+            diff(below, above) > 0.05,
+            "a C2 joint is not C3: {below:?} vs {above:?}"
+        );
+    }
+}
+
+/// The pin's `four_sections_join_at_c3`: four circles, G3 ends. Every interior section has a
+/// fourth to take the third difference over, so both joints are C3, and what they hold are the
+/// stations' own differences: the secant, the second difference and (both joints reading the
+/// same four sections, forward at the first and backward at the second, #13447) one third
+/// difference.
+#[test]
+fn four_sections_join_at_c3() {
+    let n = 9;
+    let mut sections: Vec<Vec<SectionFrame>> =
+        [(10.0, 0.0), (9.0, 10.0), (8.0, 20.0), (11.0, 30.0)]
+            .iter()
+            .map(|&(r, z)| circle(r, z, n))
+            .collect();
+    for f in &mut sections[0] {
+        f.leave = v3([0.0, 0.0, 1.0]);
+    }
+    for f in &mut sections[3] {
+        f.leave = v3([0.0, 0.0, -1.0]);
+    }
+    let blend = section_blend(&sections, [EndOrder::G3, EndOrder::G3], [0.0, 0.0]).unwrap();
+    let u = blend.surface.knot_vector(scx_nurbs_surface::ParamAxis::U);
+    assert_eq!(u.degree(), 7);
+    let h = 1.0 / 3.0;
+    for (i, s) in [(1usize, 0usize), (1, 4), (1, 8), (2, 0), (2, 4), (2, 8)] {
+        let t = f64::from(i as u32) * h;
+        let v = f64::from(s as u32) / 8.0;
+        let p = |k: usize| {
+            let q = sections[k][s].p;
+            [q.x, q.y, q.z]
+        };
+        let d1 = [0, 1, 2].map(|c| (p(i + 1)[c] - p(i - 1)[c]) / (2.0 * h));
+        let d2 = [0, 1, 2].map(|c| (p(i + 1)[c] - 2.0 * p(i)[c] + p(i - 1)[c]) / (h * h));
+        let d3 =
+            [0, 1, 2].map(|c| (-p(0)[c] + 3.0 * p(1)[c] - 3.0 * p(2)[c] + p(3)[c]) / (h * h * h));
+        for side in [Approach::Below, Approach::Above] {
+            let got = [1, 2, 3].map(|k| run_partial(&blend, t, v, k, side));
+            assert!(
+                close(got[0], d1, 1e-12),
+                "joint {i} station {s}: {:?} vs {d1:?}",
+                got[0]
+            );
+            assert!(
+                close(got[1], d2, 1e-11),
+                "joint {i} station {s}: {:?} vs {d2:?}",
+                got[1]
+            );
+            assert!(
+                close(got[2], d3, 1e-10),
+                "joint {i} station {s}: {:?} vs {d3:?}",
+                got[2]
+            );
+        }
+    }
+}
+
+/// The pin's `interior_sections_hold_a_cubics_third_derivative`: five sections of the cubic
+/// cylinder `(2 v, t, t^3)` at `t = 0, 1/4, .., 1`, G0 ends. A third difference is exact on a
+/// cubic (forward at the second section, central at the middle, backward at the fourth: #13447
+/// held the backward one's sign wrong), so the surface runs through every station and its
+/// change of curvature along the run is `(0, 0, 6)` from both sides of every joint. (The central
+/// first difference is not exact on a cubic, so between the sections it is not the cylinder.)
+#[test]
+fn interior_sections_hold_a_cubics_third_derivative() {
+    let point = |t: f64, v: f64| [2.0 * v, t, t * t * t];
+    let sections: Vec<Vec<SectionFrame>> = (0..5)
+        .map(|i| {
+            let t = f64::from(i) / 4.0;
+            (0..3)
+                .map(|s| frame(point(t, f64::from(s) / 2.0)))
+                .collect()
+        })
+        .collect();
+    let blend = section_blend(&sections, G0, [0.0, 0.0]).unwrap();
+    for i in 0..=4 {
+        for j in 0..=2 {
+            let (t, v) = (f64::from(i) / 4.0, f64::from(j) / 2.0);
+            let got = at(&blend, t, v);
+            assert!(close(got, point(t, v), 1e-12), "({t}, {v}): {got:?}");
+        }
+    }
+    for u in [0.25, 0.5, 0.75] {
+        for v in [0.0, 0.5, 1.0] {
+            for side in [Approach::Below, Approach::Above] {
+                let d3 = run_partial(&blend, u, v, 3, side);
+                assert!(close(d3, [0.0, 0.0, 6.0], 1e-9), "({u}, {v}): {d3:?}");
+            }
+        }
+    }
+}
+
+/// solidcore's `interior_joints_are_c3_from_four_sections_and_c2_at_three`: with five sections
+/// each interior joint agrees from both sides in the run's derivatives up to the third; with
+/// three, up to the second.
+#[test]
+fn interior_joints_are_c3_from_four_sections_and_c2_at_three() {
+    let section = |x: f64, y: f64| vec![frame([x, y, 0.0]), frame([x + 0.3, y, 2.0])];
+    let five = [(0.0, 0.0), (1.0, 0.5), (2.0, 1.7), (3.0, 1.1), (4.0, 2.4)];
+    for (run, order) in [(5u32, 3usize), (3, 2)] {
+        let sections: Vec<_> = five
+            .iter()
+            .take(run as usize)
+            .map(|&(x, y)| section(x, y))
+            .collect();
+        let blend = section_blend(&sections, G0, [0.0, 0.0]).unwrap();
+        for i in 1..run - 1 {
+            let joint = f64::from(i) / f64::from(run - 1);
+            for v in [0.0, 0.4, 1.0] {
+                for o in 1..=order {
+                    let l = run_partial(&blend, joint, v, o, Approach::Below);
+                    let r = run_partial(&blend, joint, v, o, Approach::Above);
+                    assert!(
+                        close(l, r, 1e-9),
+                        "run {run}, joint {joint}, order {o}, v {v}: {l:?} vs {r:?}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -115,6 +115,7 @@ mod sweep_stations;
 mod sweep_turn;
 mod sweep_turn_planes;
 mod sweep_two_rails;
+mod thread_on_shank;
 mod torus_profiles;
 mod tp_kernel_d;
 mod vertex_on_spline_rim;

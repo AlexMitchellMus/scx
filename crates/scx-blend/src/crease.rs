@@ -167,7 +167,7 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
-use scx_num::budget::{Budget, Stopped};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -181,7 +181,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, Support, linear,
 };
-use scx_surface::{ProceduralError, Surface, SurfaceError, pcurve_of};
+use scx_surface::{ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::flat::{Flats, line_of};
@@ -1557,14 +1557,13 @@ fn strip_below_resolution(
     let s = face.surface();
     let stop = cx.stop;
     // the gap of `p` off the round and its signed side along the round's normal; `None` where
-    // the foot lies off the face or the search fails inside
+    // the foot lies off the face or is undecided (a failed search is refused, row `PF1555`)
     let drop = |p: Point3, budget: &mut Budget| -> Result<Option<(f64, f64)>, InsertError> {
-        let foot = match s.invert(p, None, None, budget, stop) {
-            Ok(inv) => inv.into_foot(),
-            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
-            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
-            Err(_) => return Ok(None),
+        // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+        let Some(inv) = crate::foot::on_surface(s.invert(p, None, None, budget, stop))? else {
+            return Ok(None);
         };
+        let foot = inv.into_foot();
         if face.contains_uv(foot.at) == Some(UvSide::Outside) {
             return Ok(None);
         }

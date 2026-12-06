@@ -13,11 +13,19 @@
 //!   included; otherwise [`NetWhy::Uncertified`].
 //! - **Room to grow.** An outward offset moves a face's edges past its old box. The base is
 //!   continued past its domain where it must be ([`scx_surface::extend`], the same surface
-//!   on the old domain), and the net is fitted over the face's box grown on every side by the
-//!   face's extension margin (row `PT80`, [`crate::margin`]): the farthest its neighbours'
-//!   offsets meet its own, read along each edge and at each corner, plus the offset; a
-//!   continuation that falls short of the margin at a station of a side is asked again
-//!   farther. The net is certified however far it reaches, folds included.
+//!   on the old domain), and the net is fitted over the face's box grown past each side by
+//!   the part of the face's extension margin (row `PT80`, [`crate::margin`]) that side's meets
+//!   need: the farthest its neighbours' offsets meet its own on that side, read along each
+//!   edge and at each corner, plus the offset; nothing past a side whose edges no section
+//!   meets (a seam, a lamina edge, an edge whose faces move alike along it, which the join
+//!   moves to its image over the edge's own `uv`). A continuation that falls short of the
+//!   margin at a station of a side is asked again farther. The net is fitted and certified,
+//!   folds included, over that box and no farther: a fold past it lies where no face reaches
+//!   (the 12-06 ruling OFFSET MARGIN SIZED BY THE MEETS; 4567 #3, where the pin's one margin
+//!   for every side reached a fold of the revolved wall's continuation that no meet needs).
+//! - **A whole turn.** The fit opens a periodic base, so its net has no period; where the box
+//!   is one whole period of the base and the net's end rows are proved one curve, the net
+//!   takes the period back, so a seam on it has its two uses a period apart.
 //! - **Within the net.** The replacement takes a new surface over the domain it is given
 //!   (it continues only the kept neighbours, `LO3n`), so every face ends inside its net: an
 //!   edge that would run past it does not close, and is refused as a gap.
@@ -27,11 +35,13 @@ use std::sync::Arc;
 
 use scx_brep::{Face, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
-use scx_surface::{Definition, Surface};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Definition, SideMargins, Surface};
 
 use crate::error::{NetWhy, OffsetSurfaceError};
-use crate::margin::extension_margin;
+use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
 use crate::surface::{Apex, Route, clamped, offset_with};
 
@@ -68,6 +78,7 @@ pub(crate) fn meet_surface(
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
     aim: f64,
+    zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Meet, OffsetSurfaceError> {
@@ -80,10 +91,11 @@ pub(crate) fn meet_surface(
     let (base, over) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-            let margin = extension_margin(face, distances).unwrap_or(0.0);
+            let margins = extension_margins(face, distances, zone)
+                .map_or_else(SideMargins::default, |m| m.sides);
             // A continuation refused (a rational end whose weight would not stay positive)
             // leaves the base as it is: the net then ends at its domain.
-            let (base, to) = scx_surface::extend_by_margin(s, fb, margin);
+            let (base, to) = scx_surface::extend_by_side_margins(s, fb, margins);
             let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
             (base, Some(over))
         }
@@ -108,9 +120,33 @@ pub(crate) fn meet_surface(
     if !(o.proof().is_certified() && o.bound() <= aim) {
         return Ok(Meet::No(NetWhy::Uncertified));
     }
-    let net = Surface::Nurbs(Arc::new(o.net().clone()));
+    let net = Surface::Nurbs(Arc::new(closed_where_base_is(o.net(), &base, o.over())));
     Ok(Meet::Net {
         net,
         exact: made.surface.clone(),
     })
+}
+
+/// `net`, fitted over `over` on `base`, with `base`'s period along each axis where `over` spans
+/// exactly one period of it and [`NurbsSurface::with_period`] proves the net's two end rows one
+/// curve (as [`scx_surface::Procedural`] records a net's periods). The fit opens a periodic
+/// base, so its net carries no period; a face with a seam on it needs one (its two seam uses
+/// lie a period apart). Elsewhere `net` as it is.
+fn closed_where_base_is(net: &NurbsSurface<3>, base: &Surface, over: Extent2d) -> NurbsSurface<3> {
+    let d = base.domain();
+    let mut net = net.clone();
+    for (axis, own, len) in [
+        (ParamAxis::U, d.u, over.x_interval().length()),
+        (ParamAxis::V, d.v, over.y_interval().length()),
+    ] {
+        #[allow(clippy::float_cmp)] // the box is the domain itself, not a computed span
+        let whole = own.period() == Some(len);
+        if net.period(axis).is_none()
+            && whole
+            && let Ok(closed) = net.clone().with_period(axis)
+        {
+            net = closed;
+        }
+    }
+    net
 }

@@ -50,7 +50,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_ssi::general::Implicit;
-use scx_surface::{Cylinder, Plane, Surface, SurfaceError, Torus};
+use scx_surface::{Cylinder, Plane, Surface, Torus};
 
 use super::Candidate;
 use crate::TraceError;
@@ -202,12 +202,11 @@ pub(super) fn ruling_normal(
     }
     let [(_, p), (_, q)] = c.ends;
     let mid = p + (q - p) * 0.5;
-    let foot = match support.invert(mid, None, None, budget, stop) {
-        Ok(i) => i.into_foot(),
-        Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-        Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
-        Err(_) => return Ok(None),
+    // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+    let Some(i) = crate::foot::on_surface(support.invert(mid, None, None, budget, stop))? else {
+        return Ok(None);
     };
+    let foot = i.into_foot();
     if !(foot.distance <= c.accuracy) {
         return Ok(None);
     }

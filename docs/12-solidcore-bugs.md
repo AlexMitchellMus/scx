@@ -1736,6 +1736,10 @@ Evidence: reading of the pin's solver and generator at the current pin (research
 
 Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built").
 
+### `roll-over-across-end-face-refused`
+
+**A round whose roll-over crosses the end face is refused as too large, naming the radius at which it reaches its side edge, though the round exists.** The part is the pin's `narrowing_wall_between(a, b)`: a bar 32 long, its section 10 by 7 with the top outer corner rounded 3, cut below a plane rising from height a at one end face to b at the other. The edge between that plane and the outer wall is rounded r. Near the high end the round rolls onto the corner's arc, and the end face cuts it there. The pin refuses all six of its test's sizes (`TooLarge`, its own `tangent_rollover.rs` `a_round_whose_roll_over_crosses_the_end_face_stays_refused_naming_the_radius_reaching_its_side_edge`, SolidCraft #15767): (a, b, r) = (0, 3.8, 0.2), (0, 3, 1), (0, 3.95, 0.05), (1, 3.9, 0.1), (0, 2, 2), (2, 3.6, 0.4). The ball fits everywhere along the edge, and the end face only cuts the round, as an end face cuts any round. scx builds all six. Their removed volumes meet an independent integral of the rolling ball's envelope to 2.2e-11 (`crates/scx-difftest/tests/diff/t_fillets/rollover.rs`). A refusal by solidcore is not a bug where it does not claim the input. This one is listed because scx answers differently on purpose. Evidence: row PF1377, research 88, "blend-wrong2 port slice 2 as built". Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

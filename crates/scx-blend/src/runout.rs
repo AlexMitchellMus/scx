@@ -985,12 +985,9 @@ fn side(
     let Some(n) = s.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(None);
     };
-    let foot = match curve.invert_within(p, None, budget, stop) {
-        Ok(i) => i.foot().at,
-        Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
-        Err(CurveError::Stopped) => return Err(Missed::Stopped),
-        Err(_) => return Ok(None),
-    };
+    // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+    let i = crate::foot::on_curve(curve.invert_within(p, None, budget, stop))?;
+    let foot = i.foot().at;
     let Some(tau) = curve.tangent_dir(foot, Approach::Above) else {
         return Ok(None);
     };
