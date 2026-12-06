@@ -1,4 +1,5 @@
-// Ported from solidcore `solidcore/crates/solidcore-kernel/src/surface/cylinder_circle.rs`
+// Written for solidcorex. Apache-2.0.
+// A port of solidcore `solidcore/crates/solidcore-kernel/src/surface/cylinder_circle.rs`
 // (its plain-number facade `solidcore-ops/src/cylinder_circle.rs`) at pin 303f928276, and
 // the upstream line/circle meeting it calls (`smgu_LineCoPlanarCircleIntersect`, the pin's
 // `geom_utility::p1::line_coplanar_circle_intersect`).

@@ -1,5 +1,6 @@
-// Ported from solidcore `solidcore/crates/solidcore-kernel/src/surface/cylinder_circle.rs`
-// (its tests module) at pin 303f928276. Apache-2.0.
+// Written for solidcorex. Apache-2.0.
+// A port of solidcore `solidcore/crates/solidcore-kernel/src/surface/cylinder_circle.rs`
+// (its tests module) at pin 303f928276.
 //! The delete-face cylinder helpers: circles and rulings of a cylinder, the line two planes
 //! share, and the arc between two points of a circle on the side asked.
 #![allow(clippy::expect_used)]
