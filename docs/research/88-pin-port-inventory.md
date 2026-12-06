@@ -40930,6 +40930,17 @@ sampled: none. retries: none. slow-downs: none added: one more affine product pe
 - **The trimmed-surface senses (slice 1, PF1476) probed against the pin.** `topology::read_solids` of the four sense pairs of slice 1's test file: all built, but (`.F.`, `.T.`) and (`.T.`, `.F.`) report the face turned over (its loops disagree with its same_sense). Confirmed: docs/12 `step-trimmed-surface-senses-ignored`.
 - sampled: `crates/scx-step/src/write.rs` (the loose-face loop), Owed::ExportNetGap (151), no case reaches it (none of the corpora's procedural nets is past the zone); the proof owed is a bound on the net's distance from the definition over the face within the file's resolution, too costly to certify at write time beyond the net's recorded bound. retries: none. slow-downs: none added (the same net is written; one list scan per loose face). solidcore bugs: `step-trimmed-surface-senses-ignored`.
 
+## swap-misc3 slice 2 as built (12-06): a grown side keeps the period along it (PF1469 part)
+
+**Found on.** PF1469 (`shell/4567-shell-spline-revolved-vase` #3). The pin's `extended_by_margin` continues a face's surface Ruled (`extended_sides_keeping_parameters(.., Continuity::Ruled, ..)`). A revolved spline face grown that way past a meridian end through scx's port of the construction (`SideRows::grown`) came back with its round direction `Bounded`: the net was rebuilt from rows and lost the period it states. A surface grown past a side is the source along it, so the period along the side goes on (`with_periods_of` in `SideRows::finish`, the Tangent, Curvature and Ruled paths; Natural already kept it through `extended_bounded`).
+
+Mapping: pin `surface::extend` (`extended_sides`, the Tangent/Curvature/Ruled constructions) -> `scx_nurbs_surface::SideRows::grown` (whole as before; the period on the result fixed).
+
+**Rig.** No line moved (full t_rig run). 4567 stays refused: the Ruled margin itself (`scx_surface::extend_by_margin` is still Natural) and the vase bottom's cone-point pole are the open parts of PF1469 (hand-back of swap-misc3).
+
+**Tests.** scx-nurbs-surface `extend_exact::a_period_along_the_side_goes_on_past_it` (a closed rational cylinder grown past either end by Tangent, Curvature and Ruled keeps its period round; fails on main). None removed.
+
+sampled: none. retries: none. slow-downs: none (one field set on the grown net). solidcore bugs: none. pin-shape: none.
 ## ssi15 slice 1 as built (2026-12-06, area-ssi15-1): crossing nodes on the NURBS-NURBS route (PF1256)
 
 - Case: scx-boolean tests/split_nurbs.rs, the half tube cut by a NURBS tube of radius 2 about y = 3, z = 5 and the plane z = 5. The tube touches the face at (0, 5, 5), where the two surfaces are tangent and their intersection, a figure eight, crosses itself. On main `split_faces` refused `SsiPair Unresolved` at (0, 5, 5).
@@ -41094,6 +41105,39 @@ that measure, independent of how the arc is stored, at the cost of differing fro
 sampled: none. retries: none. slow-downs: none expected (the twin arc is one to four spans, the
 quarter grid one to five; the comb's loft makes 20 walls instead of 24; not measured, batch
 case-cost). solidcore bugs: none.
+
+## swap hlr 1 slice 1 as built (12-06, area-swap-hlr1-1): spline edges, traced silhouettes and procedural faces in hidden lines (PF1462, PF1463)
+
+- **Pin**: `solidcore::hlr::screen_samples` images a spline edge or a traced silhouette as chords between exact points: cut at the knots, 32 chords a knot span, each span halved (up to 12 times, 65536 points in all) until its mid sag and its control-hull distance from the chord are within 1e-7 of the scene's diagonal. `crossings_past` finds crossings on the chords and re-crosses, as 16 sub-chords of the exact curves, chords that miss by no more than their sags. The result is `Sampled`.
+- **scx**: `scx_hlr::project::chorded` gives a NURBS curve's image as line pieces whose `sag` is the larger of the mid sag and the hull distance (`Spans::hull`: the Bezier span cut by de Casteljau on homogeneous points). Every piece's box is padded by its sag. `Work::image_cuts` runs the 16-sub-chord refinement (`Work::refined`, `project::finer`) where chords miss within their sags. Before, every NURBS edge and traced silhouette was `Pending::Curve`. A drawing that uses chords owes `Owed::SplineChords` (150), recorded on the op and listed in `Drawing::owed`. NURBS curves now move between body frames (`transfer`), and their boxes are their hulls (`curve_box`).
+- **Rays along an extruded wall**: a point on a face that is an extrusion along the line of sight (`extruded_along`: in one direction the net's columns are the first column moved along the sight, with equal weights, to rounding) has its ray lying in the surface. Such a ray is judged at once by `Work::along`, which also reads a NURBS face's normal now. Before, an overlap search of a line against the net ended `Undecided` after seconds per ray: 230 s for the top view of an extruded cubic, now 0.3 s.
+- **Procedural faces (PF1463)**: piercings, rays and `Run::quadric` read a procedural face through its net (`scx_surface::read_as`), adding the net's gap to the coincidence. A face that stays procedural is listed as freeform. Before, a drawing with such a face failed outright (`HlrError::Surface`). SolidCraft calls hidden lines with `freeform: false` and draws bodies with freeform faces from meshes, so this is not swap-blocking.
+- **Edge-on parabolas and hyperbolas**: a parabola or hyperbola whose plane is seen edge-on has no exact image (`NoImage::Pending`). It is now chorded by its middles alone, as the pin chords a curve that has no control points.
+- **Not done**: a NURBS face seen edge-on still has no outline (`Pending::Outline` on the lines on it, as on main). The rounded part's `prepare` (`scx_bodyq::tight_body_boxes`) runs for minutes, on main too.
+- **Census** (`t_hlr::hlr_census`, every 10th rig case, 220 bodies in 3 views). Main at the census's default budget: 4767 lines with a pending span (`Curve` 4257 spans, `Outline` 774, `TorusContour` 12, `Occluder` 3, `Crossing` 2) and no errors. This slice at a budget of 5M a drawing: 143 lines (`Outline` 155 spans, `TorusContour` 12, `Occluder` 7, `Crossing` 2, no `Curve`). 29 of the 660 drawings ran past 5M (11 refused, 18 exhausted): spans that newly reach a ray against a NURBS face. A ray's line-net search can end `Undecided` after seconds, so the hollow lofted tube of 1140 takes minutes a drawing where main takes 3 s with every spline line pending. A slow-down: those bodies have freeform faces, which SolidCraft draws from meshes (`freeform: false`).
+
+Mapping: pin `hlr::screen_samples` -> `scx_hlr::project::chorded` (whole); `hlr::curve::C3::hull` -> `project::Spans::hull`; `hlr::crossings_past` -> partial (`Work::refined`; the screen grid is replaced by `scx_planar::crossings`).
+
+Tests: scx-hlr `tests/drawings.rs` `a_tpipes_saddle_edge_is_drawn_and_agrees_with_the_closed_form` (a NURBS saddle in 12 views, against the cylinder pair's closed form; owes SplineChords); `project::tests::spline_chords_hold_the_curve_within_their_sags` (from the pin's `spline_points_and_hulls_come_from_their_own_knot_spans` and `chords_of_a_racing_circle_stay_within_their_stated_deviation`); edge-on conic chords in `open_conic_images_map_back_to_their_parameters`; `the_named_parts`: tpipe no longer waits. scx-difftest `t_hlr` (scx-hlr may not use scx-make or scx-blend): `an_extruded_cubic_draws_its_spline_edges` (4 views), the ignored `a_rounded_extruded_cubic_draws`, and the ignored census `hlr_census` (every rig record in three views, Pending tallied).
+## taper-corner1 port slice 1 as built (12-06): PF1473
+
+- **Sharp corners of a general taper ring follow the pin's offset method.** The pin's `taper::taper` builds a tangent-corner taper of a profile that is not all lines and arcs by `create_trimmed_offsets` and `ruled_surface_from_offset`. Each wall is ruled from its segment to its moved curve; at a closing corner, the moved curves are cut where they cross, and two neighbouring walls share the straight seam from the corner to the crossing. At an opening gap, the gap is closed by the walls' two tangent planes, which meet along the line from the corner to the meet of the moved end tangents. scx `scx_taper::extrude::general` `plan_ring` now does the same:
+  - A **closing corner** of two DraftWalls (or a DraftWall and a line) finds the crossing of the moved curves as the certified pair zero (`Curve::pair_zeros`, `PairEquations::Crossing`) of the walls' top rows. Each wall is built as the surface ruled from its net's bottom row to its top row cut at the crossing (`ruled_rows`, made compatible over the bottom row), and owes `Owed::RuledCorner` (154) on the face.
+  - An **opening gap** under the tangent rule is closed by two planar triangles (`CornerCut::Gap`), returned in `TaperFaces::corners`.
+  - The curvature rule (`CurveExtension`) at such a corner is still refused (`Seam`), as the pin refuses it.
+- **The clearance proof takes the cuts.** `scx_planar::walls_apart_cut` (`walls_apart` is the case with no cuts) proves the trimmed walls apart:
+  - Near each corner, a wedge cell about the bisector: the tangents within an open half turn of the bisector make the sections monotone along it, so the walls meet only at the seam.
+  - Away from the corner, swept boxes of the trimmed top ranges.
+  - Each gap triangle's box is tested against every wall piece and every other triangle.
+- Mapping:
+  - `solidcore::primitive::primitive_creation::p2::taper::taper` (the corner route) -> `scx_taper::extrude::general` (ported).
+  - `solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset` (the corner wall) -> `scx_taper` `ruled_rows` (partial, as before for the other uses).
+- Rig: `booleans/831-tapered-extrude-text-glyph` was `unsupported #0 extrude Seam` and is now `built rig`. It has 34 quadratic segments, five closing corners and one gap (a 0.4 degree kink). Its volume matches the rig's 27.2675; truth is [26.71, 27.83]. It ends `record=encode_no_record_surface`, because a DraftWall surface has no record kind. That gap was already there for every general taper body and is not part of this slice.
+- Tests (`scx-taper tests/general.rs`):
+  - `a_cubic_parting_from_a_line_at_a_corner_closes_by_tangent_planes`: the gap, against the offset integral to 1e-7.
+  - `a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing`: the closing corner under tangent and round, the ruled wall within 2e-3 of the drafted wall, and the volume.
+  - `a_cubic_corner_under_the_curvature_rule_is_refused`.
+- sampled: none. The crossing is a proved zero. `crates/scx-taper/src/extrude/general.rs` `draft_face` (the rule branch) owes Owed::RuledCorner (154): the pin's offset method, `ruled_surface_from_offset`, departs from the drafted wall by up to 1.43e-4 mm (closed-form test: a cubic meeting a line at 26.6 degrees, slope 0.1, height 2), which is past the zone. retries: none. slow-downs: none added. The corner work (pair zeros, the cell search, the compatible refit) takes about 10 ms on the glyph. The op's 6 s, against the pin's 0.33 s, is the 34 DraftWall nets (`Procedural::new`), built once per wall as before. pin-shape: the straight seam and the ruled wall at a closing corner. The alternative is the DraftWalls trimmed by their certified SSI seam, which would give an exact draft surface with no owed proof.
 ## stitch-self1 port slice 1 as built (12-06): PF1467, a sheet's own pass
 
 The rig case surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring stitches one
@@ -41235,3 +41279,21 @@ Mapping:
 - None removed.
 
 sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD53, where they owed their caller's code). retries: ScxRetry (RD53) on the existing step-failed close in `rib_march::march`. Its bound-cut close at the end of that branch is part of the same declared fallback, checked once. slow-downs: see the slice report. solidcore bugs: none. pin-shape: none.
+## defeature4 port slice 2 as built (12-06): PF1239, a fuse carries its side face's seam
+- `solidcore::blend::feature_executive::ext_surface_rebuild` (the pin builds `extended_surface_5_flathead_screw_top` by
+  it) -> `scx_local::delete::fuse_pair` (wider, exact): a slot across a screw head whose floor stands on the head's
+  seam is a four-run cycle with the head's side on both opposite runs (`wraps`). Before, the seam's vertex inside the
+  side run refused Junction. Now the seam is carried up its line to the fused top's plane (as a collapse's
+  `meet_edge` carries one, PF645) and cuts the side's new arc there (`side_cuts`); the seam's new interval goes in
+  `plan.spokes`, its vertex in `plan.points`, its growth in the side face's reach. The exact fuse is asked before the
+  extended route, as the band is, so the whole-turn axis-only ring is not needed for this case and stays unported.
+- Moved (defeature_replay_count): extended_surface_5_flathead_screw_top unsupported Junction (pin=built) -> match-pin
+  (base and feature volumes the pin's). No other row moved; the pin-refused flathead rows keep their causes.
+- Tests: scx-local delete_gaps::a_slot_across_a_head_over_its_seam_deleted_gives_the_head (fails before),
+  a_slot_across_a_head_off_its_seam_deleted_gives_the_head; the replay row. None removed.
+- Cost (instructions:u, one pinned core): scx whole replay case 0.081G (less the empty run's 0.029G) vs the pin's op
+  alone (do_defeature, less the load) 2.095G. Work added: one hit and one foot per carried seam on a fuse; no other
+  case reaches it.
+- retries: none. sampled: none. slow-downs: none.
+- solidcore bugs: none.
+- pin-shape: none (scx's exact fuse, not the pin's ring route).

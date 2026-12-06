@@ -26,21 +26,25 @@
 use core::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+use scx_brep::op::Cx;
 use scx_brep::{EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2, CurveError, Ellipse, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Ellipse, Line, Line2, PairEquations, PropertyError};
 use scx_make::Defect;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
-    Clearance, Corner, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece, Region, Segment,
-    SegmentRef, smooth_joint, walls_apart,
+    Clearance, Corner, CornerCut, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece, Region,
+    Segment, SegmentRef, smooth_joint, walls_apart_cut,
 };
-use scx_surface::{DraftWall, Fold, Procedural, ProceduralError, Surface, SurfaceError};
+use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, SurfaceError};
 
 use super::{Build, TaperFaces};
 use crate::error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
@@ -52,17 +56,35 @@ const QUARTER_SLACK: f64 = 1e-12;
 /// An edge and the sense a loop runs along it.
 type Use = (EdgeId, Sense);
 
-/// A loop's wall faces, one a segment, and its rim uses at the start and at the top.
-type RingFaces = (Vec<FaceId>, Vec<Use>, Vec<Use>);
+/// A loop's wall faces, one a segment, its rim uses at the start and at the top, and the
+/// faces a gap's tangent planes add, each with the segment whose wall it continues.
+type RingFaces = (Vec<FaceId>, Vec<Use>, Vec<Use>, Vec<(SegmentRef, FaceId)>);
 
 /// One loop as the build reads it.
 struct Ring {
     in_loop: LoopId,
     segs: Vec<Segment>,
-    /// The joint at each segment's end, moved to the top.
+    /// Where the wall of each segment ends at the top: its joint moved to the top.
     tops: Vec<Point2>,
-    /// Each general segment's wall, checked.
-    walls: Vec<Option<DraftWall>>,
+    /// Where the wall of the next segment starts at the top: the same point, but at a gap
+    /// (the moved end of the next segment).
+    outs: Vec<Point2>,
+    /// At a gap, the meet of the two moved end tangents, where the two tangent planes'
+    /// faces meet at the top.
+    meets: Vec<Option<Point2>>,
+    /// Each general segment's wall, checked, with the range of its net's top row the wall
+    /// is ruled to where a closing corner cuts it (`None`: the drafted wall itself).
+    walls: Vec<Option<(Procedural, Option<Extent1d>)>>,
+    /// The corners for [`walls_apart_cut`].
+    cuts: Vec<CornerCut>,
+}
+
+/// One side of a sharp corner as its crossing reads it: its moved curve at the top, the
+/// range searched, and the parameter there at the joint.
+struct Side {
+    top: Curve,
+    over: Extent1d,
+    at_joint: f64,
 }
 
 /// The faces of `region`'s tapered extrusion with ellipse arcs or cubics, into `b`.
@@ -70,7 +92,9 @@ pub(super) fn solid(
     b: &mut Build<'_>,
     region: &Region,
     corner: Corner,
+    cx: &mut Cx<'_>,
 ) -> Result<TaperFaces, TaperError> {
+    let mut budget = cx.budget();
     let loops = core::iter::once((LoopId::Outer, region.outer()))
         .chain(
             region
@@ -79,18 +103,27 @@ pub(super) fn solid(
                 .enumerate()
                 .map(|(i, l)| (LoopId::Hole(i), l)),
         )
-        .map(|(id, l)| b.plan_ring(id, l.segments(), corner))
+        .map(|(id, l)| b.plan_ring(id, l.segments(), corner, (&mut budget, cx.stop)))
         .collect::<Result<Vec<Ring>, TaperError>>()?;
     // The farthest any point moves: the offset, or a corner's travel.
     let d = b.slope * b.h_top;
     let mut reach = d.abs();
+    let mut cuts = Vec::new();
     for r in &loops {
-        for (s, q) in r.segs.iter().zip(&r.tops) {
+        for (k, s) in r.segs.iter().enumerate() {
             let p = s.end();
-            reach = reach.max(fmath::hypot(q.x - p.x, q.y - p.y));
+            let moved = [
+                r.tops.get(k),
+                r.outs.get(k),
+                r.meets.get(k).and_then(Option::as_ref),
+            ];
+            for q in moved.into_iter().flatten() {
+                reach = reach.max(fmath::hypot(q.x - p.x, q.y - p.y));
+            }
         }
+        cuts.extend_from_slice(&r.cuts);
     }
-    if let Clearance::Undecided { between } = walls_apart(region, d, reach) {
+    if let Clearance::Undecided { between } = walls_apart_cut(region, d, reach, &cuts) {
         return Err(TaperError::Unsupported(TaperUnsupported::Undecided {
             between,
         }));
@@ -98,18 +131,20 @@ pub(super) fn solid(
     let mut walls = Vec::with_capacity(loops.len());
     let mut bottoms = Vec::with_capacity(loops.len());
     let mut uppers = Vec::with_capacity(loops.len());
+    let mut corners = Vec::new();
     for r in loops {
-        let (faces, bottom, upper) = b.build_ring(r)?;
+        let (faces, bottom, upper, gap_faces) = b.build_ring(r)?;
         walls.push(faces);
         bottoms.push(bottom);
         uppers.push(upper);
+        corners.extend(gap_faces);
     }
     let (start, end) = b.caps(Some(bottoms), uppers, false)?;
     Ok(TaperFaces {
         start: start.ok_or_else(defect)?,
         ends: end.into_iter().collect(),
         walls,
-        corners: Vec::new(),
+        corners,
     })
 }
 
@@ -117,6 +152,20 @@ pub(super) fn solid(
 fn left(v: Vec2) -> Option<Vec2> {
     let l = fmath::hypot(v.x, v.y);
     (l > 0.0 && l.is_finite()).then(|| Vec2::new(-v.y / l, v.x / l))
+}
+
+/// The meet of the lines through `p` along `ta` and `tc`, each moved `d` to its left.
+fn meet(p: Point2, ta: Vec2, tc: Vec2, d: f64) -> Option<Point2> {
+    let (na, nc) = (left(ta)?, left(tc)?);
+    let det = na.x * nc.y - na.y * nc.x;
+    if det.abs() <= 1e-12 {
+        return None;
+    }
+    let (ra, rc) = (na.x * p.x + na.y * p.y + d, nc.x * p.x + nc.y * p.y + d);
+    Some(Point2::new(
+        (ra * nc.y - rc * na.y) / det,
+        (na.x * rc - nc.x * ra) / det,
+    ))
 }
 
 fn defect() -> TaperError {
@@ -144,59 +193,148 @@ fn on_line(
 
 impl Build<'_> {
     /// One loop's tops, refusals and walls, before anything is written.
+    ///
+    /// A sharp corner that is not two lines meeting (PF1473) is moved as the pin's offset
+    /// method moves it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`)
+    /// when its two segments are lines or Béziers (a cubic, a hyperbola arc or a Bézier) and
+    /// the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
+    /// that is neither a line nor an arc, `sm_DraftInput`):
+    /// - where the moved segments cross ([`Self::crossing`]), each wall is ruled from its
+    ///   segment to its moved curve cut at the crossing, so the two share the straight seam
+    ///   from the joint to it;
+    /// - where they part, under [`Corner::Tangent`], each wall is its own and the gap is
+    ///   closed by the two walls' tangent planes at the joint, meeting along the line from the
+    ///   joint to the meet of the moved end tangents (the pin's `LinearExtension` pieces ruled
+    ///   to the corner, `corner_offset`).
+    ///
+    /// Any other sharp corner is refused by name ([`TaperUnsupported::Seam`]).
     fn plan_ring(
         &self,
         in_loop: LoopId,
         segs: &[Segment],
         corner: Corner,
+        (budget, stop): (&mut Budget, &Stop),
     ) -> Result<Ring, TaperError> {
         let n = segs.len();
         let d = self.slope * self.h_top;
         let at = |segment: usize| SegmentRef { in_loop, segment };
+        let mut walls = Vec::with_capacity(n);
+        for (k, s) in segs.iter().enumerate() {
+            walls.push(if s.is_general() {
+                let wall = self.draft_wall(s, at(k))?;
+                Some((
+                    Procedural::new(wall).map_err(SurfaceError::Procedural)?,
+                    None,
+                ))
+            } else {
+                None
+            });
+        }
         let mut tops = Vec::with_capacity(n);
+        let mut outs = Vec::with_capacity(n);
+        let mut meets = vec![None; n];
+        let mut cuts = Vec::new();
         if let [whole @ Segment::Circle { .. }] = *segs {
             // its seam
             tops.push(whole.start());
+            outs.push(whole.start());
         } else {
             for (j, (s, t)) in segs.iter().zip(segs.iter().cycle().skip(1)).enumerate() {
-                let between = [at(j), at((j + 1) % n)];
+                let next = (j + 1) % n;
+                let between = [at(j), at(next)];
                 let p = s.end();
-                let top = if smooth_joint(s, t) {
-                    let (a, c) = (s.derivative_at(1.0), t.derivative_at(0.0));
-                    let ua = left(a).ok_or_else(defect)?;
-                    let uc = left(c).ok_or_else(defect)?;
+                let (ta, tc) = (s.derivative_at(1.0), t.derivative_at(0.0));
+                if smooth_joint(s, t) {
+                    let ua = left(ta).ok_or_else(defect)?;
+                    let uc = left(tc).ok_or_else(defect)?;
                     // The unit sum of the two left normals: `left` of it turned right.
                     let nrm = left(Vec2::new(ua.y + uc.y, -(ua.x + uc.x))).ok_or_else(defect)?;
-                    Point2::new(p.x + d * nrm.x, p.y + d * nrm.y)
-                } else {
-                    let seam = TaperError::Unsupported(TaperUnsupported::Seam { between });
-                    let (Segment::Line { start: a0, .. }, Segment::Line { end: c1, .. }) = (*s, *t)
-                    else {
-                        return Err(seam);
-                    };
-                    let (ta, tc) = (p - a0, c1 - p);
-                    let cross = ta.x * tc.y - ta.y * tc.x;
+                    let top = Point2::new(p.x + d * nrm.x, p.y + d * nrm.y);
+                    tops.push(top);
+                    outs.push(top);
+                    continue;
+                }
+                let seam = TaperError::Unsupported(TaperUnsupported::Seam { between });
+                let cross = ta.x * tc.y - ta.y * tc.x;
+                let lines = matches!((s, t), (Segment::Line { .. }, Segment::Line { .. }));
+                let cuttable = |x: &Segment| {
+                    matches!(
+                        x,
+                        Segment::Line { .. }
+                            | Segment::Cubic { .. }
+                            | Segment::Hyperbola { .. }
+                            | Segment::Bezier(_)
+                    )
+                };
+                if lines {
                     if corner == Corner::Round && cross * d < 0.0 {
                         return Err(seam);
                     }
-                    // The meet of `n_a·x = n_a·p + d` and `n_c·x = n_c·p + d`.
-                    let (na, nc) = (left(ta).ok_or_else(defect)?, left(tc).ok_or_else(defect)?);
-                    let det = na.x * nc.y - na.y * nc.x;
-                    if det.abs() <= 1e-12 {
-                        return Err(seam);
+                    let top = meet(p, ta, tc, d).ok_or(seam)?;
+                    tops.push(top);
+                    outs.push(top);
+                } else if corner == Corner::Extend || !cuttable(s) || !cuttable(t) {
+                    return Err(seam);
+                } else if cross * d > 0.0 {
+                    // closing: the moved curves cross
+                    let (top, [ua, uc]) = self
+                        .crossing([s, t], [j, next], &walls, (budget, stop))?
+                        .ok_or(seam)?;
+                    let ascending = self.place.g > 0.0;
+                    let mut end = ua;
+                    let mut start = uc;
+                    if let Some(Some((w, rule))) = walls.get_mut(j) {
+                        let r = rule.get_or_insert(w.net().domain().x_interval());
+                        *rule = if ascending {
+                            Extent1d::new(r.min(), ua)
+                        } else {
+                            Extent1d::new(ua, r.max())
+                        };
+                        let _ = rule.ok_or(Defect::Interval)?;
+                        if !ascending {
+                            end = 1.0 - ua;
+                        }
                     }
-                    let (ra, rc) = (na.x * p.x + na.y * p.y + d, nc.x * p.x + nc.y * p.y + d);
-                    Point2::new((ra * nc.y - rc * na.y) / det, (na.x * rc - nc.x * ra) / det)
-                };
-                tops.push(top);
+                    if let Some(Some((w, rule))) = walls.get_mut(next) {
+                        let r = rule.get_or_insert(w.net().domain().x_interval());
+                        *rule = if ascending {
+                            Extent1d::new(uc, r.max())
+                        } else {
+                            Extent1d::new(r.min(), uc)
+                        };
+                        let _ = rule.ok_or(Defect::Interval)?;
+                        if !ascending {
+                            start = 1.0 - uc;
+                        }
+                    }
+                    cuts.push(CornerCut::Closing {
+                        at: at(j),
+                        end,
+                        start,
+                    });
+                    tops.push(top);
+                    outs.push(top);
+                } else if corner == Corner::Tangent {
+                    // a gap: closed by the two walls' tangent planes
+                    let ua = left(ta).ok_or_else(defect)?;
+                    let uc = left(tc).ok_or_else(defect)?;
+                    let m = meet(p, ta, tc, d).ok_or(seam)?;
+                    tops.push(Point2::new(p.x + d * ua.x, p.y + d * ua.y));
+                    outs.push(Point2::new(p.x + d * uc.x, p.y + d * uc.y));
+                    if let Some(slot) = meets.get_mut(j) {
+                        *slot = Some(m);
+                    }
+                    cuts.push(CornerCut::Gap { at: at(j), meet: m });
+                } else {
+                    return Err(seam);
+                }
             }
         }
-        let mut walls = Vec::with_capacity(n);
         for (k, s) in segs.iter().enumerate() {
             let prev = (k + n - 1) % n;
             match *s {
                 Segment::Line { start, end } => {
-                    let (Some(&q0), Some(&q1)) = (tops.get(prev), tops.get(k)) else {
+                    let (Some(&q0), Some(&q1)) = (outs.get(prev), tops.get(k)) else {
                         return Err(defect());
                     };
                     let (dx, dy) = (end.x - start.x, end.y - start.y);
@@ -215,7 +353,6 @@ impl Build<'_> {
                             between: [at(prev), at((k + 1) % n)],
                         }));
                     }
-                    walls.push(None);
                 }
                 Segment::Arc {
                     centre,
@@ -227,7 +364,6 @@ impl Build<'_> {
                         * (fmath::hypot(start.x - centre.x, start.y - centre.y)
                             + fmath::hypot(end.x - centre.x, end.y - centre.y));
                     self.radius_stays(r, sense, centre, at(k))?;
-                    walls.push(None);
                 }
                 Segment::Circle {
                     centre,
@@ -236,17 +372,106 @@ impl Build<'_> {
                     ..
                 } => {
                     self.radius_stays(radius, sense, centre, at(k))?;
-                    walls.push(None);
                 }
-                _ => walls.push(Some(self.draft_wall(s, at(k))?)),
+                _ => {}
             }
         }
         Ok(Ring {
             in_loop,
             segs: segs.to_vec(),
             tops,
+            outs,
+            meets,
             walls,
+            cuts,
         })
+    }
+
+    /// The crossing nearest the joint of the moved curves of `s`, ending at the joint, and
+    /// `t`, starting there (segments `[j, next]`): the point at the top in the plane, and the
+    /// parameters of the walls' nets' top rows (a line's own, `[0, 1]`) at it. Each crossing
+    /// of the two top curves is a zero of [`PairEquations::Crossing`] seen along the span,
+    /// proved unique in its ranges by the Krawczyk test; the one nearest the joint along both
+    /// is taken (the pin trims its offsets at their intersection, `create_trimmed_offsets`).
+    /// `None` where none is proved: refused by the caller.
+    fn crossing(
+        &self,
+        [s, t]: [&Segment; 2],
+        [j, next]: [usize; 2],
+        walls: &[Option<(Procedural, Option<Extent1d>)>],
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Option<(Point2, [f64; 2])>, TaperError> {
+        let ascending = self.place.g > 0.0;
+        let side = |seg: &Segment, k: usize, at_end: bool| -> Result<Side, TaperError> {
+            if let Segment::Line { start, end } = *seg {
+                let nrm = left(end - start).ok_or_else(defect)?;
+                let d = self.slope * self.h_top;
+                let a = Point2::new(start.x + d * nrm.x, start.y + d * nrm.y);
+                let dir = end - start;
+                let line = Line::new(self.place.at(a, self.h_top), self.place.dir(dir.x, dir.y))?;
+                let over = Extent1d::new(0.0, 1.0).ok_or(Defect::Interval)?;
+                return Ok(Side {
+                    top: Curve::Line(line),
+                    over,
+                    at_joint: if at_end { 1.0 } else { 0.0 },
+                });
+            }
+            let Some(Some((w, _))) = walls.get(k) else {
+                return Err(defect());
+            };
+            let net = w.net();
+            let dom = net.domain();
+            let row = net
+                .iso(ParamAxis::V, dom.max().y)
+                .map_err(SurfaceError::Nurbs)?;
+            let over = dom.x_interval();
+            // `u` runs along the loop when the span ascends
+            let at_joint = if at_end == ascending {
+                over.max()
+            } else {
+                over.min()
+            };
+            Ok(Side {
+                top: Curve::Nurbs(Arc::new(row)),
+                over,
+                at_joint,
+            })
+        };
+        let (a, c) = (side(s, j, true)?, side(t, next, false)?);
+        let zeros = match a.top.pair_zeros(
+            a.over,
+            &c.top,
+            c.over,
+            PairEquations::Crossing {
+                view: self.place.up(),
+            },
+            self.tol,
+            budget,
+            stop,
+        ) {
+            Ok(z) => z,
+            Err(PropertyError::Stopped) => {
+                stop.check()?;
+                return Ok(None);
+            }
+            Err(_) => return Ok(None),
+        };
+        let far =
+            |x: &Side, u: f64| (u - x.at_joint).abs() / x.over.length().max(f64::MIN_POSITIVE);
+        let best = zeros
+            .iter()
+            .filter(|z| z.proved && z.to.is_none())
+            .min_by(|p, q| {
+                let fp = far(&a, p.at[0]) + far(&c, p.at[1]);
+                let fq = far(&a, q.at[0]) + far(&c, q.at[1]);
+                fp.total_cmp(&fq)
+            });
+        let Some(z) = best else {
+            return Ok(None);
+        };
+        let m = a.top.point(z.at[0]) - self.place.at(Point2::new(0.0, 0.0), self.h_top);
+        let top = Point2::new(m.dot(self.place.x), m.dot(self.place.y));
+        Ok(Some((top, z.at)))
     }
 
     /// A moved arc's radius stays above the resolution up to the end, or the walls meet
@@ -458,38 +683,58 @@ impl Build<'_> {
                 .w
                 .vertex(self.place.at(Point2::new(centre.x + rho, centre.y), h))?;
             let (f, (bottom, upper)) = self.whole_circle(&p, &[t], None)?;
-            return Ok((vec![f], bottom, upper));
+            return Ok((vec![f], bottom, upper, Vec::new()));
         }
         let mut base = Vec::with_capacity(n);
         let mut top = Vec::with_capacity(n);
+        let mut out = Vec::with_capacity(n);
         let mut seams = Vec::with_capacity(n);
-        for (s, &q) in ring.segs.iter().zip(&ring.tops) {
+        let mut seams_out = Vec::with_capacity(n);
+        let mut gaps = Vec::new();
+        for (k, s) in ring.segs.iter().enumerate() {
+            let (Some(&q), Some(&o), Some(&m)) =
+                (ring.tops.get(k), ring.outs.get(k), ring.meets.get(k))
+            else {
+                return Err(defect());
+            };
             let b = self.w.vertex(self.place.at(s.end(), 0.0))?;
             let t = self.w.vertex(self.place.at(q, h))?;
+            let seam = self.w.line(b, t)?;
+            let (t_out, seam_out) = if let Some(m) = m {
+                let to = self.w.vertex(self.place.at(o, h))?;
+                let tm = self.w.vertex(self.place.at(m, h))?;
+                gaps.push((k, b, [t, tm, to]));
+                (to, self.w.line(b, to)?)
+            } else {
+                (t, seam)
+            };
             base.push(b);
             top.push(t);
-            seams.push(self.w.line(b, t)?);
+            out.push(t_out);
+            seams.push(seam);
+            seams_out.push(seam_out);
         }
         let mut faces = Vec::with_capacity(n);
         let mut bottom = Vec::with_capacity(n);
-        let mut upper = Vec::with_capacity(n);
+        let mut upper = Vec::with_capacity(n + 2 * gaps.len());
+        let mut corners = Vec::with_capacity(2 * gaps.len());
         for (k, (s, wall)) in ring.segs.iter().zip(ring.walls).enumerate() {
             let prev = (k + n - 1) % n;
             let (Some(&b0), Some(&b1), Some(&t0), Some(&t1), Some(&q0), Some(&q1)) = (
                 base.get(prev),
                 base.get(k),
-                top.get(prev),
+                out.get(prev),
                 top.get(k),
-                ring.tops.get(prev),
+                ring.outs.get(prev),
                 ring.tops.get(k),
             ) else {
                 return Err(defect());
             };
-            let (Some(&s0), Some(&s1)) = (seams.get(prev), seams.get(k)) else {
+            let (Some(&s0), Some(&s1)) = (seams_out.get(prev), seams.get(k)) else {
                 return Err(defect());
             };
-            let (f, lo, hi) = if let Some(w) = wall {
-                self.draft_face(w, [b0, b1, t0, t1], [s0, s1])?
+            let (f, lo, hi) = if let Some((w, rule)) = wall {
+                self.draft_face(&w, rule, [b0, b1, t0, t1], [s0, s1])?
             } else {
                 let (carrier, upper_seg) = match *s {
                     Segment::Line { start, end } => {
@@ -537,31 +782,85 @@ impl Build<'_> {
             faces.push(f);
             bottom.push(lo);
             upper.push(hi);
+            if let Some(&(_, b, [t, tm, to])) = gaps.iter().find(|g| g.0 == k) {
+                // the gap after this segment: its wall's tangent plane, then the next one's
+                let next = (k + 1) % n;
+                let (Some(sa), Some(sc)) = (seams.get(k), seams_out.get(k)) else {
+                    return Err(defect());
+                };
+                let (ta, tc) = (s.derivative_at(1.0), {
+                    let t_seg = ring.segs.get(next).ok_or_else(defect)?;
+                    t_seg.derivative_at(0.0)
+                });
+                let sm = self.w.line(b, tm)?;
+                for (from, to_v, side_seam, end_seam, tangent, source) in
+                    [(t, tm, *sa, sm, ta, at(k)), (tm, to, sm, *sc, tc, at(next))]
+                {
+                    let rim = self.w.line(from, to_v)?;
+                    let plane = self.tangent_plane(b, tangent)?;
+                    let uses = vec![
+                        end_seam,
+                        (rim.0, rim.1.reversed()),
+                        (side_seam.0, side_seam.1.reversed()),
+                    ];
+                    let f = self.face(Surface::Plane(plane), uses)?;
+                    corners.push((source, f));
+                    upper.push(rim);
+                }
+            }
         }
-        Ok((faces, bottom, upper))
+        Ok((faces, bottom, upper, corners))
+    }
+
+    /// The plane through the base vertex `b` that a drafted wall whose segment runs along
+    /// `tangent` there is tangent to: it holds the segment's tangent and the wall's ruling,
+    /// its front facing out as a line's wall does ([`Self::wall`]).
+    fn tangent_plane(&self, b: VertexId, tangent: Vec2) -> Result<Plane, TaperError> {
+        let n = left(tangent).ok_or_else(defect)?;
+        let pl = &self.place;
+        let normal: Vec3 = pl.dir(-n.x, -n.y) + pl.up() * self.slope;
+        let frame =
+            Frame::new(self.w.point(b)?, normal, pl.dir(n.y, -n.x)).ok_or(Defect::PlaneFrame)?;
+        Ok(Plane::new(frame))
     }
 
     /// A drafted wall's face between the joints' base vertices `b0, b1`, top vertices
     /// `t0, t1` and seams (the uses from base to top) at the segment's start and end; returns
-    /// it and its rim uses at the start and the top, along the loop.
+    /// it and its rim uses at the start and the top, along the loop. Where a closing corner
+    /// cuts its moved curve (`rule`, the range of its net's top row), the face is instead the
+    /// surface ruled from the net's bottom row to that part of its top row, the two made
+    /// compatible over the bottom row's parameter (the pin's `ruled_surface_from_offset`, its
+    /// offset reparameterised onto its generator): its seams are its straight end rulings.
     fn draft_face(
         &mut self,
-        wall: DraftWall,
+        surface: &Procedural,
+        rule: Option<Extent1d>,
         [b0, b1, t0, t1]: [VertexId; 4],
         [s0, s1]: [Use; 2],
     ) -> Result<(FaceId, Use, Use), TaperError> {
         let h = self.h_top;
-        let surface = Procedural::new(wall).map_err(SurfaceError::Procedural)?;
         let net = surface.net();
         let range = net.domain();
         let (u0, u1) = (range.min().x, range.max().x);
         let along = Extent1d::new(u0, u1).ok_or(Defect::Interval)?;
-        let row = |v: f64| -> Result<Curve, TaperError> {
-            Ok(Curve::Nurbs(Arc::new(
-                net.iso(ParamAxis::V, v).map_err(SurfaceError::Nurbs)?,
-            )))
+        let iso = |v: f64| net.iso(ParamAxis::V, v).map_err(SurfaceError::Nurbs);
+        let (bottom_row, top_row) = (iso(range.min().y)?, iso(range.max().y)?);
+        let (face_surface, bottom_curve, top_curve) = match rule {
+            None => (
+                Surface::Procedural(Arc::new(surface.clone())),
+                bottom_row,
+                top_row,
+            ),
+            Some(r) => {
+                let cut = top_row.trimmed(r).map_err(CurveError::Nurbs)?;
+                let (ruled, lo, hi) = ruled_rows(&bottom_row, &cut, h)?;
+                (Surface::Nurbs(Arc::new(ruled)), lo, hi)
+            }
         };
-        let (bottom_curve, top_curve) = (row(range.min().y)?, row(range.max().y)?);
+        let (bottom_curve, top_curve) = (
+            Curve::Nurbs(Arc::new(bottom_curve)),
+            Curve::Nurbs(Arc::new(top_curve)),
+        );
         // `u` runs along the loop when the span ascends, against it when it descends.
         let ascending = self.place.g > 0.0;
         let ([bu0, bu1], [tu0, tu1], [left_seam, right_seam]) = if ascending {
@@ -599,10 +898,14 @@ impl Build<'_> {
             )?,
             seam(left_seam, u0, left_seam.1.reversed())?,
         ];
-        let f = self.w.face_records(
-            Surface::Procedural(Arc::new(surface)),
-            vec![LoopRecord::new(uses)],
-        )?;
+        let f = self
+            .w
+            .face_records(face_surface, vec![LoopRecord::new(uses)])?;
+        if rule.is_some() {
+            // The ruled wall departs from the drafted one (up to 1.43e-4 mm on the
+            // closed-form test): owed until bounded within the zone (PF1473).
+            self.owed.push((Owed::RuledCorner, f));
+        }
         let along_loop = if ascending {
             Sense::Forward
         } else {
@@ -610,4 +913,39 @@ impl Build<'_> {
         };
         Ok((f, (lo, along_loop), (hi, along_loop)))
     }
+}
+
+/// The surface ruled from `bottom` to `top` (the rows of a drafted wall's net at the start
+/// and at height `h`, `top` cut at a closing corner), linear in `v` over `[0, h]`, the rows
+/// made compatible over `bottom`'s parameter ([`CompatibleCurves::from_curves`]: `top`'s
+/// parameter mapped affinely onto it, both elevated and refined exactly); returns it and its
+/// rows as made compatible, its edges.
+fn ruled_rows(
+    bottom: &NurbsCurve<3>,
+    top: &NurbsCurve<3>,
+    h: f64,
+) -> Result<(NurbsSurface<3>, NurbsCurve<3>, NurbsCurve<3>), TaperError> {
+    let nurbs = |e| TaperError::from(CurveError::Nurbs(e));
+    let both = CompatibleCurves::from_curves(&[bottom.clone(), top.clone()]).map_err(nurbs)?;
+    let (Some(lo), Some(hi)) = (both.curve(0), both.curve(1)) else {
+        return Err(defect());
+    };
+    let mut points = Vec::with_capacity(2 * lo.points().len());
+    for (p, q) in lo.points().iter().zip(hi.points()) {
+        points.push(*p);
+        points.push(*q);
+    }
+    let rows = lo.points().len();
+    let net = Net::new(rows, 2, points).map_err(SurfaceError::Nurbs)?;
+    let weights = match (lo.weights(), hi.weights()) {
+        (Some(wa), Some(wb)) => {
+            let w: Vec<f64> = wa.iter().zip(wb).flat_map(|(a, b)| [*a, *b]).collect();
+            Some(Net::new(rows, 2, w).map_err(SurfaceError::Nurbs)?)
+        }
+        _ => None,
+    };
+    let v = KnotVector::new(1, vec![0.0, 0.0, h, h]).map_err(nurbs)?;
+    let surface = NurbsSurface::new(lo.knot_vector().clone(), v, net, weights)
+        .map_err(SurfaceError::Nurbs)?;
+    Ok((surface, lo, hi))
 }

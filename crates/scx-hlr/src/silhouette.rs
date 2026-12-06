@@ -38,7 +38,9 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, recognize};
+use scx_surface::{
+    CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as, recognize,
+};
 
 use crate::contour::{self, TorusContour};
 use crate::error::HlrError;
@@ -381,7 +383,11 @@ impl Run<'_, '_> {
         let tol = Tolerances::of(&fbox, self.res).ok_or(HlrError::Defect {
             reason: "a resolution's approximation accuracy is not an accuracy",
         })?;
-        let (surface, accuracy) = match face.surface() {
+        // A procedural face is read through its net, as the Boolean reads it
+        // (`scx_surface::read_as`): recognised as a quadric within the net's gap, or freeform.
+        let (read, gap) = read_as(face.surface(), &uv, self.res.zone().mm());
+        let (surface, accuracy) = match read.as_ref() {
+            Surface::Procedural(_) => return Ok(Err(Why::Freeform)),
             Surface::Nurbs(n) => {
                 // The face's uv box is padded by its pcurves' rounding; recognition is
                 // asked only over the surface's own domain.
@@ -389,7 +395,7 @@ impl Run<'_, '_> {
                     return Ok(Err(Why::Freeform));
                 };
                 let found = recognize(
-                    face.surface(),
+                    read.as_ref(),
                     &over,
                     tol.recognition(),
                     self.budget,
@@ -400,7 +406,7 @@ impl Run<'_, '_> {
                     Some(r) => (
                         r.surface,
                         Exactness::Recognized {
-                            deviation: r.deviation,
+                            deviation: Length::from_mm(r.deviation.mm() + gap),
                         },
                     ),
                     None => return Ok(Err(Why::Freeform)),

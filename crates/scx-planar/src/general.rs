@@ -894,6 +894,116 @@ struct Slot {
     /// Its moved points stay on its normals: not a line at a corner of two lines, whose
     /// moved end runs past them to the meet.
     on_normals: bool,
+    /// The part of its moved curve its wall is ruled to, `[0, 1]` unless a closing corner
+    /// cuts it ([`CornerCut::Closing`]): its section over `[s0, s1]` then lies between the
+    /// piece and the moved curve over the affine image of `[s0, s1]` in this range.
+    top: (f64, f64),
+}
+
+impl Slot {
+    /// The affine image of `s` in the slot's ruled range.
+    fn mapped(&self, s: f64) -> f64 {
+        let (b, e) = self.top;
+        b + s * (e - b)
+    }
+
+    /// The parameters whose tangents a corner cell's sections over `[s0, s1]` turn
+    /// through: the piece's and its ruled image's.
+    fn turned(&self, s0: f64, s1: f64) -> (f64, f64) {
+        (s0.min(self.mapped(s0)), s1.max(self.mapped(s1)))
+    }
+}
+
+/// How a taper moves a sharp corner that is not two lines meeting, for [`walls_apart_cut`]:
+/// the pin's offset method (`CreateTaperExtrude` with its trimmed offsets, PF1473).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum CornerCut {
+    /// The moved segments cross: the segment ending at the joint, `at`, is ruled to its moved
+    /// curve over `[0, end]`, the next segment to its moved curve over `[start, 1]` (both
+    /// segments' own parameters), so the two walls share the straight seam from the joint to
+    /// the crossing.
+    Closing {
+        /// The segment ending at the joint.
+        at: SegmentRef,
+        /// Where the first moved curve is cut.
+        end: f64,
+        /// Where the next moved curve is cut.
+        start: f64,
+    },
+    /// The moved segments part: each wall is its segment's own, and the gap between their
+    /// moved ends is closed by the two walls' tangent planes, which meet at `meet` at the
+    /// full offset (the meet of the moved end tangents).
+    Gap {
+        /// The segment ending at the joint.
+        at: SegmentRef,
+        /// The moved end tangents' meet at the full offset.
+        meet: Point2,
+    },
+}
+
+impl CornerCut {
+    const fn at(&self) -> SegmentRef {
+        match *self {
+            Self::Closing { at, .. } | Self::Gap { at, .. } => at,
+        }
+    }
+}
+
+/// A corner's neighbourhood where its two walls are proved to meet only on their seam: slot
+/// `a` over `[alpha, 1]` and slot `c` over `[0, gamma]` (a path along them through the joint
+/// keeps its tangents, and the tangents of every section of their walls, within an open
+/// half turn: every section is monotone along one direction, so the two sections meet only
+/// where they join).
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    a: usize,
+    c: usize,
+    alpha: f64,
+    gamma: f64,
+}
+
+impl Cell {
+    /// The pair of pieces lies inside the cell.
+    fn holds(&self, (i, s0): (usize, f64), (j, t1): (usize, f64)) -> bool {
+        i == self.a && j == self.c && s0 >= self.alpha && t1 <= self.gamma
+    }
+}
+
+/// The halvings of a corner's neighbourhood tried before its corner is left undecided.
+const CELL_HALVINGS: usize = 40;
+
+/// The cell of the corner from slot `a`'s end to slot `c`'s start, or `None` where no
+/// neighbourhood is found whose tangents keep within an open half turn about the bisector
+/// of the joint's two tangents.
+fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
+    let (sa, sc) = (slots.get(a)?, slots.get(c)?);
+    let unit = |s: &Slot, t: f64| {
+        let d = s.param.deriv(Iv::exact(t));
+        let (x, y) = (0.5 * (d.x.0.lo + d.x.0.hi), 0.5 * (d.y.0.lo + d.y.0.hi));
+        let l = fmath::hypot(x, y);
+        (l > 0.0 && l.is_finite()).then(|| (x / l, y / l))
+    };
+    let (ta, tc) = (unit(sa, 1.0)?, unit(sc, 0.0)?);
+    let w = (ta.0 + tc.0, ta.1 + tc.1);
+    let wl = fmath::hypot(w.0, w.1);
+    if !(wl > 0.0 && wl.is_finite()) {
+        return None;
+    }
+    let w = IP::exact(Point2::new(w.0 / wl, w.1 / wl));
+    let ahead = |s: &Slot, (t0, t1): (f64, f64)| {
+        let d = s.param.deriv(Iv(Ivl::new(t0, t1)));
+        (d.x * w.x + d.y * w.y).pos() == Verdict::Yes
+    };
+    let mut len = 1.0;
+    for _ in 0..=CELL_HALVINGS {
+        let (alpha, gamma) = (1.0 - len, len);
+        if ahead(sa, sa.turned(alpha, 1.0)) && ahead(sc, sc.turned(0.0, gamma)) {
+            return Some(Cell { a, c, alpha, gamma });
+        }
+        len *= 0.5;
+    }
+    None
 }
 
 /// Whether every segment of `region`, each point `p` moved to `p + v offset n(p)` for `v`
@@ -916,6 +1026,18 @@ struct Slot {
 /// a sixteenth of the resolution, is reported [`Clearance::Undecided`].
 #[must_use]
 pub fn walls_apart(region: &Region, offset: f64, reach: f64) -> Clearance {
+    walls_apart_cut(region, offset, reach, &[])
+}
+
+/// [`walls_apart`] for a taper whose sharp corners other than two lines meeting are moved as
+/// `cuts` says (the pin's offset method, PF1473): at each such corner the two walls are
+/// proved to meet only on their seam in a neighbourhood of the joint ([`Cell`]), a wall
+/// ruled to a cut moved curve is enclosed between its piece and the moved curve over the
+/// piece's image, and a gap's two tangent-plane faces (within the box of the joint, the two
+/// moved ends and the meet) are proved apart from every other piece and from each other.
+/// A corner with no such neighbourhood is [`Clearance::Undecided`] between its segments.
+#[must_use]
+pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerCut]) -> Clearance {
     let res = region.resolution().zone().mm();
     let mut slots: Vec<Slot> = Vec::new();
     let mut chains: Vec<(Vec<usize>, bool)> = Vec::new();
@@ -972,6 +1094,7 @@ pub fn walls_apart(region: &Region, offset: f64, reach: f64) -> Clearance {
                 chain,
                 pos,
                 on_normals: true,
+                top: (0.0, 1.0),
             });
         }
     }
@@ -982,34 +1105,208 @@ pub fn walls_apart(region: &Region, offset: f64, reach: f64) -> Clearance {
             }
         }
     }
+    // Each cut corner: its two slots, cut ranges, and its cell; a gap's faces' box.
+    let mut cells: Vec<Cell> = Vec::with_capacity(cuts.len());
+    let mut gaps: Vec<(usize, usize, IP)> = Vec::new();
+    let mut ends: Vec<(usize, usize)> = Vec::with_capacity(cuts.len());
+    for cut in cuts {
+        let at = cut.at();
+        let Some(a) = slots.iter().position(|s| s.at == at) else {
+            return Clearance::Undecided { between: [at, at] };
+        };
+        let len = match at.in_loop {
+            LoopId::Outer => region.outer().segments().len(),
+            LoopId::Hole(h) => region.holes().get(h).map_or(0, |l| l.segments().len()),
+        };
+        let next = SegmentRef {
+            in_loop: at.in_loop,
+            segment: (at.segment + 1) % len.max(1),
+        };
+        let Some(c) = slots.iter().position(|s| s.at == next) else {
+            return Clearance::Undecided {
+                between: [at, next],
+            };
+        };
+        ends.push((a, c));
+        match *cut {
+            CornerCut::Closing { end, start, .. } => {
+                for (k, set_end) in [(a, true), (c, false)] {
+                    if let Some(sl) = slots.get_mut(k) {
+                        if set_end {
+                            sl.top.1 = end;
+                        } else {
+                            sl.top.0 = start;
+                        }
+                    }
+                }
+            }
+            CornerCut::Gap { meet, .. } => {
+                let (Some(sa), Some(sc)) = (slots.get(a), slots.get(c)) else {
+                    return Clearance::Undecided {
+                        between: [at, next],
+                    };
+                };
+                let joint = sa.param.enclose(1.0, 1.0);
+                let moved = |s: &Slot, t: f64| {
+                    let d = s.param.deriv(Iv::exact(t));
+                    let l = d.norm2().sqrt();
+                    joint.add(d.perp().scale(Iv::exact(offset).div(l)))
+                };
+                let b = [moved(sa, 1.0), moved(sc, 0.0), IP::exact(meet)]
+                    .iter()
+                    .fold(joint, |h, q| box_hull(&h, q));
+                gaps.push((a, c, b));
+            }
+        }
+    }
+    for &(a, c) in &ends {
+        let Some(cell) = corner_cell(&slots, a, c) else {
+            let at = |k: usize| slots.get(k).map(|x| x.at);
+            return match (at(a), at(c)) {
+                (Some(x), Some(y)) => Clearance::Undecided { between: [x, y] },
+                _ => Clearance::Undecided {
+                    between: [SegmentRef {
+                        in_loop: LoopId::Outer,
+                        segment: 0,
+                    }; 2],
+                },
+            };
+        };
+        cells.push(cell);
+    }
     let gap = Iv::exact(2.0 * reach + res);
+    let ires = Iv::exact(res);
     for (i, a) in slots.iter().enumerate() {
         for (j, b) in slots.iter().enumerate().skip(i) {
             let simple = matches!(
                 a.seg,
                 Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
-            );
+            ) && a.top == (0.0, 1.0);
             if (i == j && simple) || corners.iter().any(|c| *c == [i, j] || *c == [j, i]) {
                 continue;
             }
-            if !pair_apart(a, b, &chains, &slots, [gap, Iv::exact(offset)], res) {
+            let pair = Pair {
+                ids: [i, j],
+                chains: &chains,
+                slots: &slots,
+                cells: &cells,
+            };
+            if !pair_apart(a, b, &pair, [gap, Iv::exact(offset)], res) {
                 return Clearance::Undecided {
                     between: [a.at, b.at],
                 };
             }
         }
     }
+    for (g, &(ga, gc, tri)) in gaps.iter().enumerate() {
+        for (k, s) in slots.iter().enumerate() {
+            if !piece_clear(s, k, &tri, (ga, gc), &cells, [gap, Iv::exact(offset)], res) {
+                return Clearance::Undecided {
+                    between: [slots.get(ga).map_or(s.at, |x| x.at), s.at],
+                };
+            }
+        }
+        for &(oa, _, other) in gaps.iter().skip(g + 1) {
+            if !boxes_apart(&tri, &other, ires) {
+                let at = |k: usize| slots.get(k).map(|x| x.at);
+                if let (Some(x), Some(y)) = (at(ga), at(oa)) {
+                    return Clearance::Undecided { between: [x, y] };
+                }
+            }
+        }
+    }
     Clearance::Apart
 }
 
-fn pair_apart(
-    a: &Slot,
-    b: &Slot,
-    chains: &[(Vec<usize>, bool)],
-    slots: &[Slot],
+/// The smallest box holding both.
+fn box_hull(a: &IP, b: &IP) -> IP {
+    IP {
+        x: a.x.hull(b.x),
+        y: a.y.hull(b.y),
+    }
+}
+
+/// What [`pair_apart`] reads besides the two slots: their indices, the chains, every slot
+/// and the corner cells.
+struct Pair<'a> {
+    ids: [usize; 2],
+    chains: &'a [(Vec<usize>, bool)],
+    slots: &'a [Slot],
+    cells: &'a [Cell],
+}
+
+/// The box holding every section over `[s0, s1]` of the slot's wall: the swept box of its
+/// moved points (`None` off its normals), and where its wall is ruled to a cut moved curve,
+/// that box met with the swept box of the image piece.
+fn wall_box(s: &Slot, (s0, s1): (f64, f64), b: &IP, offset: Iv) -> Option<IP> {
+    if !s.on_normals {
+        return None;
+    }
+    if s.top == (0.0, 1.0) {
+        return swept_box(&s.param, (s0, s1), b, offset);
+    }
+    let (m0, m1) = (s.mapped(s0), s.mapped(s1));
+    let mb = s.param.enclose(m0, m1);
+    let moved = swept_box(&s.param, (m0, m1), &mb, offset)?;
+    Some(box_hull(b, &moved))
+}
+
+/// Every piece of slot `s` (index `k`) is proved apart from a gap's faces' box `tri`: by
+/// the corner's cell for the gap's own slots `(ga, gc)`, else its wall's box more than the
+/// resolution away (its box more than `gap` away off its normals).
+fn piece_clear(
+    s: &Slot,
+    k: usize,
+    tri: &IP,
+    (ga, gc): (usize, usize),
+    cells: &[Cell],
     [gap, offset]: [Iv; 2],
     res: f64,
 ) -> bool {
+    let small = res / 16.0;
+    let ires = Iv::exact(res);
+    let cell = cells.iter().find(|c| c.a == ga && c.c == gc);
+    let mut stack = vec![(0.0, 1.0)];
+    let mut count = 0usize;
+    while let Some((s0, s1)) = stack.pop() {
+        count += 1;
+        if count > MAX_PIECE_PAIRS {
+            return false;
+        }
+        if let Some(c) = cell
+            && ((k == ga && s0 >= c.alpha) || (k == gc && s1 <= c.gamma))
+        {
+            continue;
+        }
+        let b = s.param.enclose(s0, s1);
+        if boxes_apart(&b, tri, gap) {
+            continue;
+        }
+        if let Some(w) = wall_box(s, (s0, s1), &b, offset)
+            && boxes_apart(&w, tri, ires)
+        {
+            continue;
+        }
+        if width(&b) < small {
+            return false;
+        }
+        let m = s0 + 0.5 * (s1 - s0);
+        if m <= s0 || m >= s1 {
+            return false;
+        }
+        stack.push((s0, m));
+        stack.push((m, s1));
+    }
+    true
+}
+
+fn pair_apart(a: &Slot, b: &Slot, pair: &Pair<'_>, [gap, offset]: [Iv; 2], res: f64) -> bool {
+    let Pair {
+        ids: [i, j],
+        chains,
+        slots,
+        cells,
+    } = *pair;
     let small = res / 16.0;
     let ires = Iv::exact(res);
     let mut stack = vec![((0.0, 1.0), (0.0, 1.0))];
@@ -1024,14 +1321,18 @@ fn pair_apart(
         if boxes_apart(&ba, &bb, gap) {
             continue;
         }
-        if a.on_normals && b.on_normals {
-            let sa = swept_box(&a.param, (a0, a1), &ba, offset);
-            let sb = swept_box(&b.param, (b0, b1), &bb, offset);
-            if let (Some(sa), Some(sb)) = (sa, sb)
-                && boxes_apart(&sa, &sb, ires)
-            {
-                continue;
-            }
+        if cells
+            .iter()
+            .any(|c| c.holds((i, a0), (j, b1)) || c.holds((j, b0), (i, a1)))
+        {
+            continue;
+        }
+        let sa = wall_box(a, (a0, a1), &ba, offset);
+        let sb = wall_box(b, (b0, b1), &bb, offset);
+        if let (Some(sa), Some(sb)) = (sa, sb)
+            && boxes_apart(&sa, &sb, ires)
+        {
+            continue;
         }
         if a.chain == b.chain && chained(a, (a0, a1), b, (b0, b1), chains, slots) {
             continue;

@@ -50,6 +50,7 @@ pub mod t_fillets;
 pub mod t_gsolve;
 pub mod t_gutil;
 pub mod t_hash;
+pub mod t_hlr;
 pub mod t_interval;
 pub mod t_kraw;
 pub mod t_line_family;

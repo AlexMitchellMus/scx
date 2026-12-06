@@ -566,3 +566,190 @@ fn traced_nurbs_pieces_taper_as_their_offset_integral() {
         }
     }
 }
+
+// ---- PF1473: sharp corners of Béziers (the pin's offset method) ----------------------------
+
+/// The taper at slope `t` with the corner rule `corner`.
+fn cornered_taper(
+    r: &Region,
+    h: f64,
+    t: f64,
+    corner: Corner,
+) -> Result<(Brep, TaperFaces), TaperError> {
+    let doc = doc();
+    extrude(
+        r,
+        &plain(),
+        Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+        Taper::new(fmath::atan(t), corner),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| (m.body, m.faces))
+}
+
+/// [`built`] for [`cornered_taper`].
+fn cornered_built(r: &Region, h: f64, t: f64, corner: Corner) -> (Brep, TaperFaces) {
+    let (b, f) = cornered_taper(r, h, t, corner).unwrap();
+    for e in b.edges() {
+        let fins: Vec<_> = e.fins().collect();
+        assert_eq!(fins.len(), 2, "{:?}", e.id());
+        assert_ne!(fins[0].sense, fins[1].sense, "{:?}", e.id());
+    }
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let doc = doc();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let class = scx_check::check(&b, &mut cx, Scope::Import).unwrap().class;
+    assert_eq!(class, Class::Solid);
+    (b, f)
+}
+
+/// The cubic of [`cornered`]: it leaves the line below it at a sharp corner of
+/// `atan(1/2)` and reaches the line after it smoothly.
+const CORNER_CUBIC: [Point2; 4] = [
+    Point2::new(5.0, 2.0),
+    Point2::new(4.5, 3.0),
+    Point2::new(3.0, 4.0),
+    Point2::new(2.0, 4.0),
+];
+
+/// Line, quarter arc, line, cubic, line, line: a sharp corner of a line and a cubic at
+/// `(5, 2)`, two right angles of lines at `(0, 4)` and `(0, 0)`, the other joints smooth.
+fn cornered() -> Vec<Segment> {
+    let [a, b, c, d] = CORNER_CUBIC;
+    vec![
+        Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+        Segment::arc(p(4.0, 1.0), p(4.0, 0.0), p(5.0, 1.0), Sense::Forward),
+        Segment::line(p(5.0, 1.0), p(5.0, 2.0)),
+        Segment::cubic(a, b, c, d),
+        Segment::line(p(2.0, 4.0), p(0.0, 4.0)),
+        Segment::line(p(0.0, 4.0), p(0.0, 0.0)),
+    ]
+}
+
+/// The offset coefficient of [`cornered`]: `tan(θ/2)` over its mitred corners (two right
+/// angles and the cubic's turn `θ = atan(1/2)`) and half the smooth turning, `(π - θ) / 2`.
+fn cornered_c() -> f64 {
+    let theta = fmath::atan(0.5);
+    2.0 + fmath::tan(0.5 * theta) + 0.5 * (PI - theta)
+}
+
+/// Leaning out under the tangent rule, the line and the cubic part at their sharp corner:
+/// the gap is closed by the two walls' tangent planes, which meet on the meet of the moved
+/// end tangents (the pin's `LinearExtension` corner pieces). Every section is then exactly
+/// the offset with that corner mitred, so the volume is the offset integral to the net's
+/// accuracy, and the two planes are two faces more, listed as corners.
+#[test]
+fn a_cubic_parting_from_a_line_at_a_corner_closes_by_tangent_planes() {
+    let r = region(cornered(), vec![]);
+    // the profile's length: lines 4 + 1 + 2 + 4, the quarter arc, the cubic
+    let len = 11.0 + FRAC_PI_2 + cubic_length(CORNER_CUBIC);
+    let (t, h) = (-0.2, 1.5);
+    let (body, f) = cornered_built(&r, h, t, Corner::Tangent);
+    assert_eq!(body.faces().len(), 10);
+    assert_eq!(f.walls[0].len(), 6);
+    assert_eq!(f.corners.len(), 2);
+    let planes = f
+        .corners
+        .iter()
+        .filter(|(_, c)| {
+            matches!(
+                body.face(*c).unwrap().surface(),
+                scx_surface::Surface::Plane(_)
+            )
+        })
+        .count();
+    assert_eq!(planes, 2);
+    close(
+        volume(&body, Point3::new(2.5, 2.0, h / 2.0)),
+        offset_volume(r.area(), len, cornered_c(), t, h),
+        REL,
+    );
+}
+
+/// The largest distance, over a grid of the ruled face's surface, from the drafted wall it
+/// stands for: a point at height `z` is off the wall by how far its distance from the
+/// cubic (its foot found by Newton from the nearest of 2000 samples) differs from `|t| z`.
+fn ruled_off_wall(body: &Brep, face: scx_brep::FaceId, t: f64) -> f64 {
+    let scx_surface::Surface::Nurbs(n) = body.face(face).unwrap().surface() else {
+        panic!("not ruled");
+    };
+    let seg = Segment::cubic(
+        CORNER_CUBIC[0],
+        CORNER_CUBIC[1],
+        CORNER_CUBIC[2],
+        CORNER_CUBIC[3],
+    );
+    let dom = n.domain();
+    let (u0, u1) = (dom.x_interval().min(), dom.x_interval().max());
+    let (v0, v1) = (dom.y_interval().min(), dom.y_interval().max());
+    let mut worst: f64 = 0.0;
+    for i in 0..=40 {
+        for k in 0..=10 {
+            let u = u0 + (u1 - u0) * f64::from(i) / 40.0;
+            let v = v0 + (v1 - v0) * f64::from(k) / 10.0;
+            let q = n
+                .point(
+                    [u, v],
+                    [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above],
+                )
+                .unwrap();
+            let x = p(q[0], q[1]);
+            let mut s = (0..=2000)
+                .map(|j| f64::from(j) / 2000.0)
+                .min_by(|a, b| {
+                    (seg.point_at(*a) - x)
+                        .length()
+                        .total_cmp(&(seg.point_at(*b) - x).length())
+                })
+                .unwrap();
+            for _ in 0..20 {
+                let (g, d1) = (seg.point_at(s), seg.derivative_at(s));
+                let w = g - x;
+                let ds = (w.x * d1.x + w.y * d1.y) / (d1.x * d1.x + d1.y * d1.y);
+                s = (s - ds).clamp(0.0, 1.0);
+            }
+            let dist = (seg.point_at(s) - x).length();
+            worst = worst.max((dist - t.abs() * q[2]).abs());
+        }
+    }
+    worst
+}
+
+/// Leaning in, the line and the cubic cross at their sharp corner: as the pin's offset
+/// method builds it, the cubic's wall is the surface ruled from the cubic to its moved
+/// curve cut at the crossing, and the two walls share the straight seam from the corner to
+/// it. The volume is the mitred offset integral within the ruled wall's departure from the
+/// drafted one, measured here (the pin-shape cost, PF1473), and under the round rule the
+/// closing corner is built the same way.
+#[test]
+fn a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing() {
+    let r = region(cornered(), vec![]);
+    let len = 11.0 + FRAC_PI_2 + cubic_length(CORNER_CUBIC);
+    let (t, h) = (0.1, 2.0);
+    let mut vols = Vec::new();
+    for corner in [Corner::Tangent, Corner::Round] {
+        let (body, f) = cornered_built(&r, h, t, corner);
+        assert_eq!(body.faces().len(), 8);
+        assert!(f.corners.is_empty());
+        let off = ruled_off_wall(&body, f.walls[0][3], t);
+        eprintln!("ruled wall off the drafted wall by at most {off:e} mm");
+        assert!(off < 2e-3, "{off}");
+        let v = volume(&body, Point3::new(2.5, 2.0, h / 2.0));
+        close(v, offset_volume(r.area(), len, cornered_c(), t, h), 1e-4);
+        vols.push(v);
+    }
+    assert_eq!(vols[0], vols[1]);
+}
+
+/// Under the curvature rule a cubic's sharp corner is refused as the pin's
+/// `CurveExtension` refuses a curve that is neither a line nor an arc.
+#[test]
+fn a_cubic_corner_under_the_curvature_rule_is_refused() {
+    let r = region(cornered(), vec![]);
+    for t in [0.1, -0.2] {
+        let e = cornered_taper(&r, 1.0, t, Corner::Extend).unwrap_err();
+        assert_eq!(e.name(), "Seam", "{e}");
+    }
+}
