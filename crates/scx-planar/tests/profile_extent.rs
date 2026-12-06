@@ -185,3 +185,24 @@ fn a_loop_through_a_point_twice_splits_into_simple_loops_carrying_its_data() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].0.segs.len(), 2);
 }
+
+// The pin's `a_whole_arc_is_four_quarter_turn_conics` (solidcore-ops profile.rs), for
+// `Seg2::spans`, which answers the app's `solidcore_ops::profile::seg_spans` (row PF1396).
+#[test]
+fn a_whole_arc_is_four_quarter_turn_conics() {
+    let arc = |sweep: f64| Seg2::Arc {
+        centre: Point2::new(50.0, 30.0),
+        radius: 10.0,
+        start: 0.0,
+        sweep,
+    };
+    let spans = arc(2.0 * PI).spans().unwrap();
+    assert_eq!(spans.len(), 4);
+    for (s, next) in spans.iter().zip(spans.iter().cycle().skip(1)) {
+        assert_eq!(s.len(), 3);
+        assert!((s[1][2] - FRAC_1_SQRT_2).abs() <= 1e-15, "{s:?}");
+        let (end, start) = (s[2], next[0]);
+        assert!((end[0] - start[0]).abs() <= 1e-12 && (end[1] - start[1]).abs() <= 1e-12);
+    }
+    assert!(arc(6.0 * PI).spans().is_none());
+}

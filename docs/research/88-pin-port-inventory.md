@@ -39433,3 +39433,40 @@ disc named by both twins (the pin lists the disc once per twin).
 - Tests added: scx-planar `find_profiles::arcs_shorter_than_the_zone_beside_a_touching_line_are_points`;
   61 replay lines. None removed.
 - retries: none. sampled: none new. solidcore bugs: none.
+
+## swap seg1 slice 1 as built (12-06, area-swap-seg1-1): profile NURBS curves as their segments (PF1041, PF1274 rest)
+
+**Scope (ruled 12-06, coordinator).** No general NURBS `Segment` kind. Survey of what SolidCraft (main, 12-06) hands the pin's profile sweeps: its pieces are `Seg2` (line, arc, cubic, conic of weight `w`, Bézier up to degree 9); `kernel::smlib_sweeps::curves` joins each run of pieces into one B-spline by the pin's `ops::sweep::join_profile_pieces` (every inner knot at full multiplicity), after `unfolded` halves a piece whose control polygon turns back (de Casteljau, the same curve). Rational spans other than conics never reach a profile (SolidCraft's `prism_curve::free_form` refuses them), nor degrees past 9. The 29 traced rig cases with NURBS profile pieces hold: degree 3 one span (135 pieces), degree 2 one span plain (33) or rational (3), degree 3 eight spans at multiplicity 3 (5), rational degree 2 four spans at multiplicity 2 (20, ellipse quarters), degrees 5, 7, 9 one span (1 each). Every one is a run of existing segment kinds. Cutting the curve at its knots and extruding the pieces as one run (`extrude_joined`, PF1042) gives the one wall the pin makes; wall provenance per input piece is `ExtrudeFaces::walls`. The only general-knot NURBS SolidCraft passes (sheet skins, railed-loft rows) go to the skin APIs, not to planar profiles.
+
+**Built.**
+- `scx_planar::nurbs_segments(&NurbsCurve<2>)`: the curve's Bézier spans (`scx_nurbs::bezier::bezier_spans`; inner knots below full multiplicity cut by knot insertion), each as the kind that holds it exactly: degree 1 a line, polynomial 2-3 a cubic, 4-9 a Bézier, rational 2 the conic (`Segment::conic`). Typed refusals `NurbsSegmentsError::{NotClamped, Degree, Rational, Span}`. The one implementation: the rig calls it (coordinator, 12-06).
+- `Segment::conic(start, apex, end, w)`: the pin's `Seg2::Conic` as Ellipse (w < 1), parabola Cubic (w = 1) or Hyperbola (w > 1); `sketch_projection::conic_segment` now calls it (same construction, bodies unchanged).
+
+**Not met (pin wider than SolidCraft's use).** The pin's `ops::sweep::nurbs` accepts rational curves of any degree up to 25 as profile pieces; scx refuses a rational span past degree 2 and a degree past 9 by name. No SolidCraft call sends them; no row unless one appears.
+
+Mapping: pin `solidcore_ops::sweep::nurbs` (a profile piece as an SMLib B-spline) -> `scx_planar::nurbs_segments` + `scx_make::extrude_joined` (partial: rational past degree 2 and degree past 9 refused by name); pin `Seg2::Conic` reading -> `Segment::conic` (whole).
+
+Tests added: scx-planar tests/nurbs_segments.rs (`joined_cubics_come_back_exactly`, `simple_knots_cut_by_insertion`, `rational_quarters_are_conic_arcs`, `hyperbola_and_parabola_spans`, `high_degree_and_linear`, `refusals`); scx-make tests/extrude_runs.rs `a_closed_c2_spline_curve_is_one_wall`, `an_ellipse_of_four_rational_quarters_is_one_wall` (one wall, contract, exact volume). The pin has no test for the profile NURBS route. Tests removed: none.
+
+sampled: none. retries: none. slow-downs: none added to existing routes (a new entry point); not measured, batch case-cost. solidcore bugs: none.
+## swap offset2 port slice 1 as built (12-06, area-swap-offset2-1): curved creases in thicken (PF1049 part), thicken_closed checked
+
+The pin thickens a sheet through its general shell executive, which meets every pair of moved neighbours with its surface intersector. scx's hand-built `thicken` made a crease's image only where both faces are planes (`plane_meet`) and refused every other crease with `SheetWhy::Crease`.
+
+- **Crease meet.** A crease between faces not both planes now takes the closed-form curve (line, circle or ellipse) where the two faces' offsets meet (`crease_meet`, through `scx_ssi::analytic::intersect`). The intersection is looked for over each face's uv box and the crease's ends moved up, half as large again on each side. The piece nearest both moved-up ends is kept and turned to run as the source edge does. Pairs with no closed form (a traced meet) still refuse with `Crease`.
+- **Crease ends.** `corner` now crosses a circle or ellipse image with the wall plane or a third face's offset plane in closed form (`conic_on_plane`), as well as a line. The refit loop reads a conic's ends in the turn nearest the image's interval.
+- **thicken_closed (pin #26164, new in pin 303f928276).** scx has no separate entry. One-sided is `shell(body, &[], t, Join::Extend)`, and symmetric is `offset_sheet(t/2)` then `shell(-t)`. The pin's sphere, cube and torus cases give the pin's volumes, areas and counts. One difference: at a wall exactly as thick as the room inside, a ball or a cube comes back as the solid with no cavity, where the pin refuses. The torus refuses there as in the pin. This is recorded in test-gaps, not asserted.
+
+Mapping: pin `solidcore_ops::offset::thicken` (shell executive on a sheet) -> `scx_offset::thicken::thicken`. It is partial: curved creases with closed-form meets are built. Not built yet: traced meets, creases sharp over only part of their length (#15282's hood corner, also Mixed PF715), and closed creases. Pin `thicken_closed` -> `scx_offset::shell` / `offset_sheet` (whole, apart from the exact-room difference).
+
+Tests added (scx-offset): `thicken_creases::a_floor_creased_into_a_quarter_cylinder_thickens_inside_its_corner`, `..._outside_its_corner`, `a_half_disc_creased_into_its_standing_half_cylinder_thickens_each_way`. These check closed-form volumes, `Solid`, and equal bytes on a second run. `thicken_closed::{a_ball,a_cube,a_torus}_thickens_closed_out_in_and_both_ways`, `a_closed_thicken_past_the_room_inside_is_refused` and `a_hollow_body_is_not_thickened_closed_again` are ported from the pin. No tests removed.
+
+sampled: none. retries: none. slow-downs: none on existing cases. A crease between planes takes `plane_meet` as before. Only a curved crease, which was refused before, calls the analytic intersector once.
+## swap-recheck1 slice 1 as built (12-06, area-swap-recheck1-1): PF1387, PF1396
+
+**PF1387.** `scx_planar::line_split::opposed_segment_splits` ports the pin's `line_split::opposed_segment_splits` (new at pin 303f928276). It is where a straight mate running back along a straight support cuts the support, for SolidCraft's sheet-metal flat pattern. The formulas are the pin's, operation for operation: the feet clamped to the support, both ends within `tol`, the dot product of directions below zero, interior cuts clear of the ends, of the existing cuts and of the first end's cut. The pin answers `None` for a bad `tol` or a coordinate that is not a number. Here these are named refusals, `LineSplitError::{Tolerance, NotFinite}`, while `Ok(None)` still means nothing to cut. The ops forwarder maps to the same function.
+
+**PF1396.** These are SolidCraft's new ops prism/profile calls. `segment_point` is `Segment::point_at`, `loop_distance` is `loop_nearest` and `seg_spans` is `Seg2::spans`, all already built. `segment_crossings` is the new `scx_planar::carrier_crossings`, which gives where the carriers of two line, arc or circle segments meet. It is placement's own certified line and circle crossing, and it answers `None` for other segment kinds, which the pin does not take.
+
+Tests: the pin's `an_opposed_mate_splits_only_interior_ends_on_its_support`, `segment_crossings_are_where_the_lines_or_circles_meet` (plus a pair of lines meeting off both segments) and `a_whole_arc_is_four_quarter_turn_conics` are ported. New tests cover both ends cutting, close ends, a short support and the refusals. None removed.
+sampled: none. retries: none. slow-downs: none (new functions; no existing path changed). solidcore bugs: none.
