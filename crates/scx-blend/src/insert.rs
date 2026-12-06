@@ -1783,8 +1783,9 @@ fn blend_seams(
 ) -> Result<Blended, InsertError> {
     let first = blend_asks(body, asks, opts, cx);
     // a round refused at an End at a smooth vertex or a run-out, where an asked edge runs on
-    // across a seam's vertex (pin #2864): blended again with each asked edge run on across
-    // such vertices, so no round ends at a seam. Asked only after that refusal: where the plan
+    // across a seam's vertex (pin #2864; `Owed::ScxRetry`, RD55): blended again with each
+    // asked edge run on across such vertices, so no round ends at a seam. Asked only after
+    // that refusal: where the plan
     // already passes the seam (a roll-on across it, row `BL47b`) the first blend stands, and
     // no blend that builds pays for the walk.
     let Err(InsertError::Corner {
@@ -1795,7 +1796,14 @@ fn blend_seams(
         return first;
     };
     match runs_on_across_seams(body, asks)? {
-        Some(more) => blend_asks(body, &more, opts, cx),
+        Some(more) => {
+            // scx's own retry (RD55, its removal PF1515): the pin runs on across seams before
+            // it plans, once; scx blends again with the run on only after the End refusal,
+            // and the result owes `ScxRetry`
+            let done = blend_asks(body, &more, opts, cx)?;
+            cx.scratch.owe(Owed::ScxRetry, None);
+            Ok(done)
+        }
         None => first,
     }
 }

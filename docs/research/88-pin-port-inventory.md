@@ -41907,6 +41907,27 @@ sampled: none. retries: RD56, RD57 (above). slow-downs: none (0.94x the pin; cas
 **Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
 
 sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+## blend-roll6 slice 2 as built (12-06): PF1272 (#21938 open shaft flat), RD55 tag
+- `solidcore::blend::fillet_executive::session::runs_on_across_seams` (#2864) -> `scx_blend::chain::across_seam_vertices`
+  (partial): every walk across seams' vertices is now kept, open ones too, as the pin keeps it. Before, a walk was
+  kept only where it closed on the run (PT6, 12-02), so a round on one piece of #21938's flat side edge, refused
+  at its End at the seam's vertex, was not run on into the other piece. scx still asks the run on only after that
+  End refusal (`insert::blend_seams`); the pin runs it on before it plans. That refuse-then-run-on is scx's own
+  retry: it is now tagged `Owed::ScxRetry` on the result (RD55; its removal, the pin's order, is PF1515, which
+  needs the crease trim to take a two-piece concave chain: `fin_top_round::a_fin_top_round_past_the_fins_sides`
+  refuses `Concave` with both pieces asked).
+- Moved: see the slice report (fillets_pin_tests, fillets, blend_replay count files). Rows that already took the
+  run on now read `sampled owed=ScxRetry` where they read truth/built: the tag, not a change of result.
+- Tests: scx-blend `open_shaft_flat` (the pin's `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`):
+  round 3 on one piece at the pin's volume and counts; the fits 3.9704 and 0.9774 on both pieces at the pin's
+  volumes; 4, 5.05, chamfers 1 and 2 refused. On one piece the fits still refuse (BL16 NotLine): coord test-gaps.
+  None removed.
+- retries: `insert::blend_seams` (existing, now tagged ScxRetry, RD55). sampled: ScxRetry on the run-on results.
+- slow-downs: work added: a round refused at an End whose walk across a seam stays open is now blended a second
+  time with the run on (dropped before). PT6 measured that second blend on every-block's partial chain at 1.47G
+  -> 2.39G; that case now builds at the first blend, so it does not take it. Not measured per case (case-cost is
+  the coordinator's, per gate batch).
+- solidcore bugs: none. pin-shape: none.
 
 ## local6 slice 4 as built (12-06, area-local6-4): KC-19, a cap on a support face
 
