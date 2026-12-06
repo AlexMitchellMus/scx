@@ -39893,3 +39893,23 @@ Finishes parity3's slice 2 (handed back as WIP).
 - retries: none. The diff's `or_else` reads the rig's body count where the case states none; it is not a fallback after a refusal.
 - slow-downs: no kernel code changed. `t_rig`: 410 s wall and 1297 s user CPU on a 24-core server, set by the shell/21299 call above (scx's own time; the pin's was not measured; the case is small).
 - sampled: none. solidcore bugs: none.
+
+## parity4 slices 2-3 as built (12-06): the re-pin's rig cases; transform, make_torus, thicken, offset_faces, draft and merge_faces arms
+
+- **Cases**: sync-pin-cases copies the twelve shell and offset-face cases that pin 303f928276 adds: 16806, 18284 x2, 25721, 25733, 25734, 26099 x2, 26124 x2, 26328 x2. Its `--check` passes again.
+- **Arms**:
+  - `transform` -> `Draft::transform` by the `Affine` read from the pin's matrix in SMLib's `SmTransform` layout (`Affine::try_from`). A projective matrix is input.
+  - `make_torus` -> `scx_make::torus` about +Z.
+  - `thicken` -> `scx_offset::thicken`: `Out`, or `In` for a negative thickness, or `Both` half each way when symmetric; `Join::Extend`.
+  - `offset_faces` -> `scx_offset::offset_faces`, every picked face by the distance, `Join::Extend`.
+  - `draft` -> `scx_offset::draft_faces` on the neutral plane, with the same angle sense as the pin.
+  - `merge_faces` -> `Draft::heal`, with the kept edges protected. This is the pin's `RemoveTopologicalEdgesAndVertices`.
+  - Whole for each.
+- **Blessed on abafcc983** with slice 1, 1019 cases, 21299 skipped on the slow list: against main's file, 121 whole-case rows better (38 of them stitch, slice 1), one lower (18301, below).
+  - Against slice 1's own bless, 66 rows better. 27 cases now build through the new arms, 25 of them to truth: 1126, 18629, 19685 x2, 19699, 3011 and cov-draft (booleans); 007 and 008 (ladder); 3353 (sheet-metal); 12, 14412-walls-out, 2939, 3283, 4492 (built rig), 5326, 745 and cov-replace-face x2 (shell); cov-scale x2 (solids); and cov-thicken x2 (surfaces). One case built through the arms differs, below. The two cov-reverse-normal thickens (surfaces) and three cov-match stitches now build because main turns over a sheet face used backward (PF1040).
+  - The new cases: 18284 x2 and 26328 x2 build to truth. 26124 x2 are unsupported (offset_unsupported_topology_change). 26099 x2 fail offset_local, where the pin builds. 25733 is refused (offset_wall_too_thin). 25734 is unsupported (topology change). 25721's shell builds where the pin refuses. 16806's loft is unsupported (multi-span NURBS section).
+  - One row ranks lower: 18301 offset-face-cone-top. It moves from `unsupported op offset_faces` to `failed offset_local`. The pin recorded no result for it.
+  - 18252's draft is refused (offset_local) where the pin builds. 3468's offset differs from truth by 1e-2.
+- Tests (scx-rig ops): `a_cube_moved_by_a_column_major_matrix_keeps_its_volume_at_its_new_place`, `a_torus_is_two_pi_squared_r_r_squared`, `a_plate_thickened_lies_on_the_side_its_sign_and_symmetry_say`, `a_cube_top_offset_out_by_two_is_twelve_tall`, `a_cube_side_drafted_about_its_floor_leans_in_going_up`, `a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces`. None removed.
+- retries: none. sampled: none. solidcore bugs: none.
+- slow-downs: no kernel code changed. `t_rig`: 145 s wall on a 24-core server (21299 skipped). Its slowest call is the new 16806 #5 shell, at 116-131 s (SD28; not on the slow list, as the rig job still finishes before the tests job).
