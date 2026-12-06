@@ -39954,6 +39954,15 @@ sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-
 B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
 
 Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
+
+## budget2 slice 2 as built (12-06, area-budget2-2): the Mixed trimline trace and the tangent split charge and stop (PF1442)
+
+- `scx_blend` mixed/round.rs `trace_pin` (the pin's `TraceCurve` port: up to 5000 points, each after up to about 70 step shortenings, no budget before): one unit a step tried and the stop polled; `rounded` takes the corner's budget and stop from `mixed::corner` and returns `round::Halted` (the corner's cause, `Exhausted` or `Stopped`), which `corner` maps to `CornerError::Mixed`, `::Exhausted` or `::Stopped`. The route is unreachable today (`refuse_corners` refuses two rounds whose rails cross, as the pin does); the plumbing is for when it opens.
+- tangent_split.rs `interior_zeros` (the crease's zero search, halved down to the zone) and `bracketed` (a zero's bisection to neighbouring floats, up to about 1100 halvings): one unit a piece and a halving, the stop polled; `split` passes its op's budget (`cx.budget()`) and stop, and returns `InsertError::Exhausted` / `::Stopped`.
+
+Tests: `mixed::round::tests::the_trimline_trace_charges_and_stops` (a trimline across a bilinear square: a limit one below its work ends `Exhausted`, a set stop `Stopped` with nothing charged), `tangent_split::tests::a_zeros_bracket_charges_and_stops` (plane and cylinder about x along a line whose crease changes sign: at least 50 halvings charged, a limit of 10 ends `Exhausted`, a set stop `Stopped`).
+
+sampled: none. retries: none. slow-downs: one budget charge and one stop poll per loop turn, the only added work; not measured on a case (no rig case reaches the Mixed route; the mitre elbow tests run in the same time). solidcore bugs: none.
 ## blend cases1 slice 1 as built (12-06, area-blend-cases1-1): PF1436 short end in the crease trim, PF1437 skewed end face on a curved law's net
 
 **PF1436.** short_end.rs's boss on the end face (an `Overflow::End`, so the crease trim) refused `Crowded` at the blend's other end: a vertex of four edges where the round ends on the upright's end plane alone (the insert's PF820 short rail). `crease::end_cut` now takes such an end (a straight, untapered, unturned round at an `End(OnEndFace)` corner of four edges): `short_face` picks, of the two end faces, the plane both rails reach first coming along the edge, by more than the tolerance, and the region is capped on that plane (`plane_cap`). The rail on the support away from that face meets the plane inside its own face, through the body under the other face. Neither plane first, or a rail along a plane, stays `Crowded`. All 'across' and 'over' cases (both frames, 48) build valid at the plain take; the pin's volumes and face counts are equal (pin 303f928276 probe, world frame, 24 cases). A boss wholly on the corner cut off ('only') now refuses `Loose` instead of `Crowded` (the pin drops the boss, docs/12 `boss-on-chamfered-corner-dropped`).
@@ -40174,6 +40183,32 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
 - Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
 - retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
 
+
+## budget2 slice 2 as built (12-06, area-budget2-2): the Mixed trimline trace and the tangent split charge and stop (PF1442)
+
+- `scx_blend` mixed/round.rs `trace_pin` (the pin's `TraceCurve` port: up to 5000 points, each after up to about 70 step shortenings, no budget before): one unit a step tried and the stop polled; `rounded` takes the corner's budget and stop from `mixed::corner` and returns `round::Halted` (the corner's cause, `Exhausted` or `Stopped`), which `corner` maps to `CornerError::Mixed`, `::Exhausted` or `::Stopped`. The route is unreachable today (`refuse_corners` refuses two rounds whose rails cross, as the pin does); the plumbing is for when it opens.
+- tangent_split.rs `interior_zeros` (the crease's zero search, halved down to the zone) and `bracketed` (a zero's bisection to neighbouring floats, up to about 1100 halvings): one unit a piece and a halving, the stop polled; `split` passes its op's budget (`cx.budget()`) and stop, and returns `InsertError::Exhausted` / `::Stopped`.
+
+Tests: `mixed::round::tests::the_trimline_trace_charges_and_stops` (a trimline across a bilinear square: a limit one below its work ends `Exhausted`, a set stop `Stopped` with nothing charged), `tangent_split::tests::a_zeros_bracket_charges_and_stops` (plane and cylinder about x along a line whose crease changes sign: at least 50 halvings charged, a limit of 10 ends `Exhausted`, a set stop `Stopped`).
+
+sampled: none. retries: none. slow-downs: one budget charge and one stop poll per loop turn, the only added work; not measured on a case (no rig case reaches the Mixed route; the mitre elbow tests run in the same time). solidcore bugs: none.
+
+## budget3 slice 3 as built (12-06, area-budget3-3): the boolean, offset and blend insert loops charge and stop (PF1443)
+
+Finishes budget2's audit list (PF1443): every loop below charges its op's budget and polls its stop, returning the crate's `Exhausted` / `Stopped` (`Cancelled` in scx-boolean) refusal. scx-only plumbing; no pin function moves (the pin's loops count nothing but cancellation, 12-06 DEFAULT BUDGET ruling).
+
+- scx-offset planar.rs: `arrange` charges each segment the segments it is cut against, before the cuts (it charged nothing; `faces_on`'s charge for the pieces comes after the work and stays); `chain` charges kept^2 up front for its vertex matching and one unit a walk step; `assemble` charges its vertex scans. `faces_on` and `assemble` take the budget and stop.
+- scx-boolean faceface.rs `Found::traced`: one unit a seam/pole node (each scans the arcs) and one a `rim_join` search. build.rs `join_edges` (a join a turn, each scanning every edge's ends: quadratic in the joins) and `one_loop` (a unit each look at a face's loops) take the op's budget and stop. split_faces.rs `pruned`: a unit a round (each round scans every cut).
+- scx-blend insert.rs: `Insert` already held the stop; `all`'s per-face rib nest, the spoke/crest/turned/cap/run/lens/contact loops (which charged one unit and polled nothing) and `add_cap`'s per-spoke loop now charge one unit and poll the stop through one helper, `insert::spend` (moved from tangent_split.rs, which now uses it: one implementation). `add_spoke` is charged by its caller's loop; its own loops run over two faces.
+- Not charged, on purpose: split.rs `turned` (each face pushed once: linear), regions.rs `near` (one band a segment; the region boolean after it charges), corner.rs `faces_round` (each turn marks a pair used, so at most the vertex's edges) and the mitre walk in the chamfer end solve (at most the polygon's corners), crease.rs `wall_width` (doubling, ends at the float range).
+
+Tests: `planar::tests::the_arrangement_charges_before_its_work_and_stops` (a grid of 16 segments costs 16^2 units, one less ends `Exhausted`, a set stop `Stopped`), `planar::tests::the_chain_charges_and_stops` (a square's walk), `split_faces::tests::pruning_charges_a_round_and_stops`. The boolean and insert sites are covered only by the crates' existing runs (no test pins their unit counts; test-gaps lines added).
+
+Rig: shell/21299 (rig budget 10^9, near its limit) run alone on the final code: every line as rig_count.txt holds it (#9 shell built), so no charge was lowered.
+
+Work counts: `slice_work.txt` re-blessed (`SCX_BLESS_WORK=1`, t_slice and t_slice7). The new charges raise the units the Booleans report, though no geometry is added: plate-12 26496->37944 (1.43x), gear-60 26166->33718 (1.29x), plate-4 1.28x, and the small cases by a few units each (disjoint-union 6->19, box-cavity 8->21, off-seam-cylinder-sphere 4->9). Most of the rise is the faceface `rim_join` search (at least one unit for each face pair traced) and `join_edges`/`one_loop` turns. The same bless takes up falls from earlier merges that were never blessed (e.g. s7-blend-cylinder-rim 1645->35, coplanar-union 368->203).
+
+sampled: none. retries: none. slow-downs: one budget charge and one stop poll per loop turn, the only added work; not measured per op (each charge is one counter add and one atomic read; 21299 ran its rig alone in 463 s on one core, no main figure taken beside it). solidcore bugs: none.
 ## swap-sweeps4 slice 1 as built (12-06): rig sweep paths and frames, revolve on its axis
 
 SolidCraft's traced `sweep` and `revolve` calls (the pin's `solidcore_ops::sweep::{sweep_placed, revolve}`) through scx-rig, for the rig's per-call gaps where the pin built and scx did not.
@@ -40192,3 +40227,76 @@ SolidCraft's traced `sweep` and `revolve` calls (the pin's `solidcore_ops::sweep
 - Rows moved (rig per-call, pin=built): extrude open 4 (`surfaces/cov-extrude-line-symmetric`, `-legacy-per-side`, `cov-extrude-quarter-arc-is-a-cylinder`, `cov-fair-single-span-face-has-nothing-free-to-move`); all four are built rig as whole cases.
 - retries: none. slow-downs: none to existing calls (one bool per ring). sampled: none. solidcore bugs: none.
 - Left: revolve open (4 rig rows) and sweep open (2), now swap-open1's, on `Polycurve`.
+### swap offset 5 slice 1 as built (12-06): SO1-3 re-landed, mitred step corners (PF1404)
+
+SO1-3 (the shell's bridge removed, `scx_offset::bridge`) was reverted from main because
+`shell/316-shell-open-beside-a-bottom-round-r2-4-larger-than-the-wall-steps` (the pin builds
+it) fell back to `offset_unsupported_blend`. Re-landed here with two changes:
+
+- `scx_offset::blends::analytic`: a chain of rounds asked whole (a shell's rounds beside the
+  face that stays) is offset round by round, each as itself, as the pin's extended offset
+  offsets every asked face; `BlendWhy::Chain` stays for a chain asked in part.
+- `scx_local::replace::step`: mitre ends. A box rounded round its bottom by more than the
+  wall, shelled open at the bottom, steps every round down to the opening; at each corner
+  the two steps from the bottom meet where the mitred rounds' edge ends. Before, a vertex
+  two steps shared left both unstepped (`TopologyChanges`). Now such an end (the step edge,
+  the shared face's edge to the other step's round, and the mitre between the two rounds,
+  the side not a plane) keeps the edge with the shared face in both steps; the walls meet
+  along their planes' line; the vertex stays on the shared face's plane, one new vertex
+  on the rounds' new tangent planes takes the mitre, and one new edge up the corner is
+  both walls'. Each mitre end must match its partner's (same vertex, mitre and corners),
+  else neither step is built (refused as before). Pin -> scx:
+  `offset_geometry_creation::create_step_wall` (ruled walls) with the corner closed by
+  `step_gaps::close_loop_gap` -> `scx_local::replace::step` (closed-form planes, the corner
+  decided up front). Partial as before (other step shapes).
+
+Cases: rig `shell/316 ... r2-4-larger-than-the-wall-steps` builds 4446.399482908 against the
+analytic 4446.399483 (the pin 4446.399481578, raw counts 22/44/24, scx the same). Test
+`shell_open_smooth::a_box_rounded_round_its_bottom_more_than_the_wall_shells_open_there_with_mitred_steps`
+(r 2.4, 3, 4; closed form: the mitred outside less the cavity, a mitred box of radius r - 2
+on the slab under the bottom; counts 22/44/24). The same box shelled outward builds too,
+6722.208268, against 6722.218 from a column quadrature at h 0.01 (its error about 0.015);
+no assertion is made on it.
+
+sampled: none. retries: none (the mitre is decided from topology and planes before any build;
+the face order of a mitred step is chosen up front). slow-downs: one more vertex scan per step
+end (`mitre_shared`), not measured, batch case-cost. solidcore bugs: none.
+
+**PF1278 (shell RimSplits), closed as no gap.** `ShellWhy::RimSplits` is written only in the
+direct writer (`shell::inward`/`outward`), and `shell::direct` hands it a `Rim::Hole` only
+when the open face and its offset are one loop each on one surface: an open face with a hole
+(or an offset that keeps several loops) is never written directly; it goes to the Boolean
+(`by_boolean`), as the pin's `shell_brep_full`, which sets no rule on the open face's loops.
+So the refusal is not reached from any input. Test:
+`crossing_loops::a_plate_open_at_its_holed_top_shells_either_way` (#854's plate, its top
+holed, shelled 1.5 outward: the grown box 43 x 43 x 11.5 less the hole at r 0.5, less the
+plate, to 1e-9; inward is the 1442 case beside it). sampled: none. retries: none.
+slow-downs: none (test only). solidcore bugs: none.
+## swap offset6 port slice 3 as built (12-06, area-swap-offset6-3): traced crease meets in thicken (PF1049 part)
+
+Continues swap-offset4's WIP slice 3. The pin thickens a sheet through its general shell executive, whose surface intersector (`SurfaceIntersector`) marches every moved pair's meet and takes each span by its sampled test (`test_span_accuracy`). scx's `thicken` built a crease only where the offsets meet in a line, circle or ellipse.
+
+- **Traced meet.** Where `scx_ssi::analytic::intersect` answers `Closed::General`, `crease_meet` takes `scx_ssi::general::intersect`'s transversal branch nearest the crease's moved-up ends (`traced_meet`), traced within a quarter of the approximation tolerance. A certified branch is taken as is. A looser one is taken only where the pin's sampled span test passes on its Hermite refit (`general::refit`), recorded Sampled owing `Owed::TracedSpan`. scx tracing certified first is not a retry: one trace, read once; the sampled test only decides whether a loose branch is taken.
+- **NURBS feet.** The meet's ends, its direction and the refit of the edge's span read feet on the curve by `Curve::invert_within` (`curve_foot`), the certified search charged to the budget. `Curve::invert` refuses a NURBS curve of degree 2 or more, which had refused every traced crease.
+- **Corners.** A traced image crosses the wall plane by the certified curve-surface intersector (`nurbs_on_plane`). Layer faces take only proved pcurve fits (`held_fits`). Stop and budget pass up.
+- **Limit found (not built):** where the rims at a crease end have different wall planes and one rim runs into the other layer's material (a plate rim `x = 13` beside a torus equator, wall `z = 0`), `cut` still refuses `Corner`. That is the old limit where rims of two kinds meet, not the NURBS corner arm. It needs the walls trimmed by the other layer's offset, as the pin's shell executive does; left for a later PF1049 slice.
+
+Mapping: pin `solidcore_ops::offset::thicken` (shell executive on a sheet) -> `scx_offset::thicken::thicken`, still partial. Built now: traced crease meets. Left: creases sharp over part of their length (#15282 hood corner, `issue_1502_thicken_rim_halves`), closed creases, walls crossing at a crease end, Mixed spline sheets (PF715).
+
+Tests: `thicken_creases::a_plate_creased_into_a_torus_thickens_inside_its_corner_by_a_traced_meet` (plate `y = 0` with a half-disc notch creased into a quarter of a torus R10 r3's upper half, thickened 1 inside; the plate's rims beside the crease run along `z = 0` as the torus's equators do). It is held to the check (`Solid`), equal record bytes on a second run, a NURBS crease edge, and its volume to 1e-8 relative against an independent truth: the slab-and-shell union `|S| + |T| - |S n {d <= 4}|`, integrated in closed-form rows with Simpson's rule (agrees to 6e-14). The WIP's bounds-only volume check is replaced. No tests removed. The pin has no test of a traced crease; the Sampled path is not reached (test-gaps line added).
+
+Cost: the case was refused on main (`Crease`, before any trace). scx's thicken op alone, best of 3, `instructions:u` on one core: 813.3M (thicken 819.1M less the sheet 5.9M). Pin op not measured: the pin probe kit has no maker for a stitched plate-and-torus sheet. No existing case changes route.
+
+sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owed::TracedSpan, no test or rig case lands on it; the certified trace is tried for the proof, the pin's own route is sampled. retries: none (the certified trace and the sampled span test are one branch read once; `curve_foot`'s `Err(_) => None` refuses the crease, it does not try again). slow-downs: none on built cases (closed-form creases take the same route); the newly built traced crease costs 813M as above; batch case-cost not run (coordinator's). solidcore bugs: none.
+## newcalls2 slice 1 as built (12-06): PF1397 TrimmedFace
+
+- Pin (303f928276): `topology::face::p4::TrimmedFace` (`new`, `uv_bounds`, `v_spans`, `sample`, `boundary_samples`) and the ops wrapper `measure::TrimmedFace` with `Body::with_trimmed_face`, which SolidCraft's overhang measure calls.
+- scx: `scx_bodyq::trimmed_face(&Brep, FaceId) -> TrimmedFace` with `uv_bounds`, `v_spans(u, budget, stop)`, `sample(uv) -> FaceSample`, `boundary_samples(n, stop)`; `BOUNDARY_SAMPLES` is the pin's `2..=257`.
+- Differences, by design:
+  - A view of `&Brep`: no lock, no trim preparation (a body's face always has its pcurves).
+  - Box: `Face::uv_extent` (the extent the loops reach), as the pin's hull of the trim curves.
+  - `v_spans`: the iso-u line is cut at certified meetings with each pcurve (monotone pieces halved to adjacent floats; along-the-line and touch pieces cut at their ends), and pieces placed by `Face::contains_uv` at their middles. Pieces too short to place (`Near`) are left out, as the pin leaves out its On intervals. A rectangular trim is its whole box (the pin's shortcut).
+  - `sample`: a NURBS pole's normal is its limit (`NurbsSurface::pole_normal`) approached from the box middle; a cone's apex has `normal: None` (typed, no default). A both-sides-solid face is refused `NoMaterialSide` (the pin: `None`); a sheet faces along its surface normal (the pin's upward use).
+  - Typed errors instead of the ops wrapper's `Option`.
+- Tests: the pin's `trimmed_face_spans_keep_both_sides_of_a_round_hole` and `trimmed_face_samples_curvature_and_outward_normal_on_a_cylinder` ported (tests/trimmed_face.rs), plus the rectangular trim, refusals and a sphere's poles.
+- retries: none (the pole normal is a route chosen by the point: no normal of its own there). slow-downs: not measured: new query, no rig or corpus case reaches it; `v_spans` charges one unit per pcurve piece looked at. sampled: none. solidcore bugs: none.

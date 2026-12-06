@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_nurbs::Approach;
@@ -42,6 +43,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::error::{PlanError, TraceError};
+use crate::insert::spend;
 use crate::{BlendAsk, InsertError, Size};
 
 /// The body with each read edge cut at its interior tangent points, and the asks on it.
@@ -68,6 +70,7 @@ pub(crate) fn split(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Split>, InsertError> {
     let zone = body.resolution().approx().mm();
+    let mut budget = cx.budget();
     let mut cuts: Vec<(usize, EdgeId, Vec<f64>)> = Vec::new();
     for (i, ask) in asks.iter().enumerate() {
         if !matches!(
@@ -77,7 +80,7 @@ pub(crate) fn split(
             continue;
         }
         for &e in &ask.edges {
-            let at = interior_zeros(body, e, zone);
+            let at = interior_zeros(body, e, zone, &mut budget, cx.stop)?;
             if !at.is_empty() {
                 cuts.push((i, e, at));
             }
@@ -262,26 +265,38 @@ fn holds_zero(x: Ivl) -> bool {
 
 /// The parameters inside edge `e` where its faces' crease changes sign, each proved a simple
 /// zero (module docs), sorted; empty where there is none, or where the edge is not read
-/// here or a piece stays undecided down to `zone`.
-fn interior_zeros(body: &Brep, e: EdgeId, zone: f64) -> Vec<f64> {
+/// here or a piece stays undecided down to `zone`. Each piece read and each halving of a
+/// zero's bracket charges one unit of `budget` and polls `stop` (PF1442).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+fn interior_zeros(
+    body: &Brep,
+    e: EdgeId,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, InsertError> {
+    let none = Ok(Vec::new());
     let Some(edge) = body.edge(e) else {
-        return Vec::new();
+        return none;
     };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Vec::new();
+        return none;
     };
     let fins: Vec<_> = edge.fins().collect();
     let [f0, f1] = match fins.as_slice() {
         [a, b] if a.face != b.face => [a.face, b.face],
-        _ => return Vec::new(),
+        _ => return none,
     };
     let normal = |f| body.face(f).and_then(|x| Affine::of(x.surface()));
     let (Some(a), Some(b)) = (normal(f0), normal(f1)) else {
-        return Vec::new();
+        return none;
     };
     // two planes meet along a line, where the crease is constant
     if a.is_constant() && b.is_constant() {
-        return Vec::new();
+        return none;
     }
     let n = [&a, &b];
     let (lo, hi) = (interval.min(), interval.max());
@@ -293,6 +308,7 @@ fn interior_zeros(body: &Brep, e: EdgeId, zone: f64) -> Vec<f64> {
     let mut zeros = Vec::new();
     let mut stack = vec![(lo, hi)];
     while let Some((t0, t1)) = stack.pop() {
+        spend(budget, stop)?;
         let jet = curve.enclose_derivs_over::<2>(Ivl::new(t0, t1));
         let (s, ds) = crease(n, &jet);
         if !holds_zero(s) {
@@ -302,7 +318,7 @@ fn interior_zeros(body: &Brep, e: EdgeId, zone: f64) -> Vec<f64> {
             // monotone: one simple zero where the ends' signs are strictly opposite
             match (sign_at(curve, n, t0), sign_at(curve, n, t1)) {
                 (Some(x), Some(y)) if x != y => {
-                    let t = bracketed(curve, n, t0, t1, x);
+                    let t = bracketed(curve, n, t0, t1, x, budget, stop)?;
                     if !near_end(t) {
                         zeros.push(t);
                     }
@@ -330,7 +346,7 @@ fn interior_zeros(body: &Brep, e: EdgeId, zone: f64) -> Vec<f64> {
         };
         let reach = speed * (t1 - t0);
         if reach.is_nan() || reach <= zone {
-            return Vec::new();
+            return none;
         }
         let mid = 0.5 * (t0 + t1);
         stack.push((mid, t1));
@@ -338,21 +354,30 @@ fn interior_zeros(body: &Brep, e: EdgeId, zone: f64) -> Vec<f64> {
     }
     zeros.sort_by(f64::total_cmp);
     zeros.dedup();
-    zeros
+    Ok(zeros)
 }
 
 /// The zero of `s` in `[t0, t1]`, where `s` is monotone with the sign `at_t0` at `t0` and
 /// the other at `t1`: halved on its floating-point sign until the bracket is two
-/// neighbouring numbers.
-fn bracketed(curve: &Curve, n: [&Affine; 2], mut t0: f64, mut t1: f64, at_t0: bool) -> f64 {
+/// neighbouring numbers, a unit of `budget` a halving.
+fn bracketed(
+    curve: &Curve,
+    n: [&Affine; 2],
+    mut t0: f64,
+    mut t1: f64,
+    at_t0: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, InsertError> {
     loop {
         let mid = 0.5 * (t0 + t1);
         if !(mid > t0 && mid < t1) {
-            return mid;
+            return Ok(mid);
         }
+        spend(budget, stop)?;
         let (s, _) = crease(n, &curve.jet::<2>(mid, Approach::Above));
         if s == 0.0 {
-            return mid;
+            return Ok(mid);
         }
         if (s > 0.0) == at_t0 {
             t0 = mid;
@@ -392,5 +417,41 @@ mod tests {
             assert!((s - 4.0).abs() < 1e-12, "{t}: {s}");
             assert!(ds.abs() < 1e-12, "{t}: {ds}");
         }
+    }
+
+    /// A zero's bracket is halved a unit of budget at a time (PF1442): the plane `z = 0` and
+    /// a cylinder about x along the line `y = t - 1`, where the crease `-y` changes sign at
+    /// `t = 1`; a budget below the halvings ends it `Exhausted`, a set stop `Stopped`.
+    #[test]
+    fn a_zeros_bracket_charges_and_stops() {
+        use scx_num::vector3d::{Point3, Vec3};
+        let plane = Affine {
+            m: [[0.0; 3]; 3],
+            q: [0.0, 0.0, 1.0],
+        };
+        let cyl = Affine {
+            m: [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            q: [0.0; 3],
+        };
+        let line =
+            scx_curve::Line::new(Point3::new(0.0, -1.0, 1.0), Vec3::new(1.0, 1.0, 0.0)).unwrap();
+        let curve = Curve::Line(line);
+        let n = [&plane, &cyl];
+        let (t0, t1) = (0.0, 3.0);
+        let (Some(x), Some(y)) = (sign_at(&curve, n, t0), sign_at(&curve, n, t1)) else {
+            panic!("signs at the ends")
+        };
+        assert_ne!(x, y);
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let t = bracketed(&curve, n, t0, t1, x, &mut all, &stop).unwrap();
+        assert!(curve.point(t).y.abs() < 1e-12, "{t}");
+        assert!(all.used() >= 50, "{}", all.used());
+        let mut short = Budget::new(10);
+        let got = bracketed(&curve, n, t0, t1, x, &mut short, &stop);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+        stop.set();
+        let got = bracketed(&curve, n, t0, t1, x, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     }
 }

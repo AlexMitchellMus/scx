@@ -148,6 +148,7 @@ mod straight;
 mod tangent;
 mod thin;
 mod tight;
+mod trimmed_face;
 mod tube;
 
 pub use betti::{Betti, betti};
@@ -243,6 +244,7 @@ pub use straight::{
 pub use tangent::{Tangency, tangent_all_along};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{tight_body_box, tight_box, tight_box_charged};
+pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
 
 #[cfg(test)]

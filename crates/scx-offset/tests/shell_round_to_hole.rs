@@ -214,13 +214,12 @@ fn a_box_rounded_clear_of_its_hole_shells_open_at_its_top_to_its_closed_form() {
 }
 
 /// r 3.5 (the hole touches the round's tangent line) and r 4 (it cuts into the round). The pin
-/// builds both (866.317646007, 863.932065608). scx refuses: the open top is unasked, so the
-/// round's supports are asked apart from it (`BlendWhy::Distance`), and the bridge
-/// (`bridge::shell_bridged`) that settles this for r 3 shells the body with its top closed
-/// first, which refuses here: `WallsTouch` at r 3.5 (the top's two sides meet at the touch
-/// point), `TopologyChanges` naming the round and the hole at r 4.
+/// builds both (866.317646007, 863.932065608). scx refuses: the step under the open top that
+/// settles r 3 (the hole's tube cut along the step wall and the round, `scx_local` crossing's
+/// chain, PF1283) meets the tube where the walls touch on the top, and the lens is left:
+/// `TopologyChanges`.
 #[test]
-#[ignore = "PF70 #17892: the closed-top shell under the bridge refuses where the hole meets the round"]
+#[ignore = "PF70 #17892: the step under the open top refuses where the hole meets the round"]
 fn a_box_rounded_to_its_hole_s_edge_shells_open_at_its_top_to_its_closed_form() {
     for r in [3.5, 4.0] {
         shelled_to_its_closed_form(r).unwrap();
