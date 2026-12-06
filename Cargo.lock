@@ -352,6 +352,7 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-drawing",
+ "scx-hlr",
  "scx-import-sc",
  "scx-local",
  "scx-make",
