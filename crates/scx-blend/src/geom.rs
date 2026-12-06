@@ -343,6 +343,9 @@ pub struct Crest {
     /// The end face's crossing of the plane from `point` to the section's foot on the face,
     /// its pcurves on the plane and on the face.
     pub(crate) side: Rib,
+    /// The reach the cap's points were told apart with: the rib reach at the crest's station
+    /// alone (row `PF1599`).
+    pub(crate) reach: f64,
 }
 
 /// The lens past a chain's end (row `PF997`, [`FaceEnd::Lens`]): the end link's round, its
@@ -3701,6 +3704,7 @@ impl Ctx<'_> {
             d,
             plane,
             square,
+            reach,
         } = at;
         let other = rails.get(1 - k).ok_or(refused)?;
         let section = self.rib_between(surface, [d, tp], c, r)?;
@@ -3747,6 +3751,7 @@ impl Ctx<'_> {
                 plane,
                 sides,
                 side,
+                reach,
             }),
         })
     }
@@ -6266,7 +6271,10 @@ fn crest_at(
     if run.blend().section() != Section::Circle {
         return Err(refused);
     }
-    let reach = 4.0 * tol + run.bound();
+    // the rib reach at the crest's station: the run's bound there, not over the whole run
+    // (row PF1599: a loose span far along the run does not blur the cap at its end)
+    let at_end = if end == 0 { over.min() } else { over.max() };
+    let reach = 4.0 * tol + run.bound_at(at_end);
     let ek = body
         .vertex(vertex)
         .ok_or(refused)?
@@ -6367,6 +6375,7 @@ fn crest_at(
         d,
         plane,
         square,
+        reach,
     })
 }
 
@@ -6425,6 +6434,7 @@ struct CrestAt {
     d: Point3,
     plane: Surface,
     square: Extent2d,
+    reach: f64,
 }
 
 /// The box an end face's cut is traced over past the face (row `PT10c`, [`Ctx::end_box`]).
