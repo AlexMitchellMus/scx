@@ -206,6 +206,31 @@ fn a_closed_shell_has_a_void_region() {
     assert_eq!(open.face(m.faces.top).unwrap().loops().len(), 2);
 }
 
+/// PF1051: a body already hollow (a 20 block shelled closed 7 in: a cube void of 6 at its
+/// centre), shelled again 1 in, open at its top, is refused by name
+/// ([`ShellWhy::Shells`](scx_offset::ShellWhy::Shells)). The pin builds 2356 here, the void
+/// filled in (`bug:shell-of-hollow-body-fills-its-void`); the truth is 2140: the outer wall,
+/// 20^3 - 18^2 x 19 = 1844, and the void's wall, 8^3 - 6^3 = 296.
+#[test]
+fn a_hollow_body_shelled_again_is_refused_by_name() {
+    let m = block(20.0, 20.0, 20.0);
+    let hollow = shelled(&m.body, &[], -7.0).unwrap().body;
+    close(vol(&hollow), 8000.0 - 216.0);
+    for t in [-1.0, -2.0, 1.0] {
+        let made = shelled(&hollow, &[m.faces.top], t);
+        assert!(
+            matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    scx_offset::ShellWhy::Shells
+                )))
+            ),
+            "t {t}: {:?}",
+            made.map(|d| vol(&d.body))
+        );
+    }
+}
+
 #[test]
 fn a_block_open_at_two_opposite_faces_is_a_tube() {
     let (a, b, c) = (30.0, 20.0, 10.0);
