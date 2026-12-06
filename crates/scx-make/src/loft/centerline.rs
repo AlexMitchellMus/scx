@@ -212,14 +212,17 @@ pub fn loft_centerline_sheet(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mut budget = cx.budget();
     let made = skin_along(sections, centerline, cx, &mut budget).and_then(|s| {
-        let (body, walls) = s.plan.sheet(*cx.doc, &s.surface)?;
+        let (body, walls, cuts) = s.plan.sheet(*cx.doc, &s.surface)?;
+        if let Some(owed) = cuts.owed {
+            cx.scratch.owe(owed, None);
+        }
         Ok(Made {
             body,
             faces: LoftFaces {
                 start: None,
                 end: None,
                 walls,
-                sources: s.plan.sources.clone(),
+                sources: cuts.sources(&s.plan.sources),
                 certificate: s.certificate,
             },
         })
@@ -237,13 +240,16 @@ fn loft_centerline_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let s = skin_along(sections, centerline, cx, budget)?;
     let (body, faces) = s.plan.body(*cx.doc, &s.surface)?;
+    if let Some(owed) = faces.cuts.owed {
+        cx.scratch.owe(owed, None);
+    }
     Ok(Made {
         body,
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
-            sources: s.plan.sources.clone(),
+            sources: faces.cuts.sources(&s.plan.sources),
             certificate: s.certificate,
         },
     })

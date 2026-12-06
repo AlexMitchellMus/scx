@@ -111,13 +111,16 @@ pub fn loft_to_point_tangent(
     // only along the shared rulings and at the apex (PF1047).
     let wall = dome(&plan, apex)?;
     let (body, faces) = plan.body(*cx.doc, &wall)?;
+    if let Some(owed) = faces.cuts.owed {
+        cx.scratch.owe(owed, None);
+    }
     Ok(Made {
         body,
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
-            sources: plan.sources.clone(),
+            sources: faces.cuts.sources(&plan.sources),
             certificate: LoftCertificate {
                 // The wall's first row is the section's curve: it holds the section exactly.
                 through: 0.0,

@@ -44,7 +44,7 @@ use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
-use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailSpan};
+use super::build::{Cuts, Loft, LoftCertificate, LoftFaces, Plan, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::section::Section;
 use crate::Made;
@@ -165,7 +165,7 @@ fn loft_guided_within(
     super::leave::plain_only(how.ends)?;
     check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
-    guided(&plan, guides, tolerance, *doc, budget, stop)
+    guided(&plan, guides, tolerance, cx, budget)
 }
 
 /// Refuses a `tolerance` below the document's resolution.
@@ -182,10 +182,10 @@ pub(super) fn guided(
     plan: &Plan,
     guides: &dyn Guides,
     tolerance: Accuracy,
-    doc: Document,
+    cx: &mut Cx<'_>,
     budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let stop = cx.stop;
     let count = plan.v.len();
     let mut start = Vec::with_capacity(count);
     for (k, &v) in plan.v.iter().enumerate() {
@@ -210,10 +210,13 @@ pub(super) fn guided(
         budget,
         stop,
     )?;
-    let (body, faces) = plan.body(doc, &done.skinned.surface)?;
+    let (body, faces) = plan.body(*cx.doc, &done.skinned.surface)?;
+    if let Some(owed) = faces.cuts.owed {
+        cx.scratch.owe(owed, None);
+    }
     let mut worst: Vec<Option<f64>> = vec![None; faces.walls.len()];
     for (s, x) in unproved(&done.spans, tolerance.length().mm())? {
-        for j in crossed(s.nodes, faces.walls.len()) {
+        for j in crossed(s.nodes, &faces.cuts) {
             if let Some(w) = worst.get_mut(j) {
                 *w = Some(w.map_or(x, |y| y.max(x)));
             }
@@ -235,7 +238,7 @@ pub(super) fn guided(
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
-            sources: plan.sources.clone(),
+            sources: faces.cuts.sources(&plan.sources),
             certificate: LoftCertificate {
                 through: done.skinned.through,
                 wires: done.wires,
@@ -429,18 +432,19 @@ fn certify(
     Ok(out)
 }
 
-/// The walls of `count` a span between `nodes` crosses: those whose `[j, j + 1]` meets the
-/// nodes' `u` range, the seam at `u = 0` and `u = count` being one.
-fn crossed(nodes: [Node; 2], count: usize) -> Vec<usize> {
+/// The wall faces ([`Cuts`]) a span between `nodes` crosses: those whose `u` bounds meet the
+/// nodes' `u` range, the seam at the skin's first and last `u` being one.
+fn crossed(nodes: [Node; 2], cuts: &Cuts) -> Vec<usize> {
     let (lo, hi) = (
         nodes[0].uv.x.min(nodes[1].uv.x),
         nodes[0].uv.x.max(nodes[1].uv.x),
     );
-    let n = count as f64;
-    let mut out: Vec<usize> = (0..count)
-        .filter(|&j| (j as f64) <= hi && lo <= (j + 1) as f64)
-        .collect();
-    if count > 0 && (lo <= 0.0 || hi >= n) {
+    let mut out = cuts.meeting(lo, hi);
+    let (Some(&first), Some(&last)) = (cuts.us.first(), cuts.us.last()) else {
+        return out;
+    };
+    let count = cuts.of.len();
+    if count > 0 && (lo <= first || hi >= last) {
         out.extend([0, count - 1]);
     }
     out.sort_unstable();

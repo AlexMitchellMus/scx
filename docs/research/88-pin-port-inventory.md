@@ -43307,3 +43307,54 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 - Tried first: the 19692 cut ball with seven holes under Join::Round (closed form 2395827666.8991585; the pin's rounded offset refuses it, status 1001). scx ran more than 18 min with the unlimited test budget, in the Round offset's tube insertion (scx_blend room -> scx_check faces_cross -> scx_ssi general loops survey), so it was dropped as a test and reported.
 - Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
 - sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
+
+## make3 port slice 1 as built (12-06, area-make3-1): #24630 loft faces at the skin's creases (PF91)
+
+**Case.** The pin's `a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid`
+(#24630): a circle, an upright ellipse, a flat slot and a small upright ellipse at x = 0, 100,
+200, 300. On main scx built it, but scx_check found Crease at u = 1.5 and 3.5 and Folds on the two
+walls over the slot's half circles. A half circle is two conic spans, so the compatible skin has a
+full knot at the middle of those walls, where the ellipses' quarters are smooth and point another
+way: the skin is not G1 across it.
+
+**Route (ruling 12-06 LOFT FACE SPLITS AT SECTION BREAKS).** `Plan::cuts` cuts each wall at the
+interior full knots of the skin across which it creases, read by the surface check's own test 4
+(`scx_surface::creased_at`, factored out of `health::base::crease`, no new test). A knot every
+section is smooth across alike (a circle's quarter joints) stays inside one face, so circle lofts
+keep one wall. The pin cuts at every knot of continuity at most G1
+(`find_knots_by_max_continuity(G1)` in `create_faces_from_surface`); scx cuts only at creases, as
+ruled. Each face names its wall's sources (`Cuts::sources`); the guided loft maps unproved spans
+to faces by their `u` bounds (`Cuts::meeting`). Then `refined_across` (the pin's
+`refined_across_sections` and `net_turns_back`) halves every span across the sections, at most 3
+times (`REFINE_ACROSS`), while a face's net turns back (`scx_surface::net_turns_back` on each
+face, rows and columns open). Knot insertion keeps the surface. The case now builds the pin's 8
+faces, 18 edges and 12 vertices and passes scx_check (Import scope, no findings).
+
+**Mapping.**
+- `construct::refined_across_sections` -> `scx_make::loft::build::refined_across` (whole)
+- `construct::net_turns_back` -> `scx_make::loft::build::refined_across` with
+  `scx_surface::net_turns_back` per face (whole)
+- `create_faces_from_surface`'s cut at <= G1 knots -> `Plan::cuts` (only at creases, by ruling)
+
+**Tests.** Added `loft.rs` `a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid`
+(make2's draft, now asserting the pin's counts, 6 walls and 6 sources per section). Already
+covered: #23853 `a_loft_whose_net_turns_back_across_uneven_sections_is_valid`. No test removed.
+The 566 loft/sweep/skin/screw tests of scx-make pass; t_rig over every case with `loft` in its key
+(55 cases, 120 rows) is the same as rig_count.txt.
+
+**Cost.** Op alone, `instructions:u`, one pinned core, best of 3, the loft with the
+section building subtracted (scx: the same test with the loft skipped; pin: a probe on
+303f928276 running `match_loft_sections` then `loft(&sections, 3, true)`, minus the probe that skips
+the loft). #24630: main 12,487,533 (a body the check refuses) -> branch 14,147,423 (+13.3%: the cuts
+and up to 3 refinements); the pin 641,059,697, so scx is 0.022x the pin. Three circles (r 40, 30 off
+5, 50 off 3, 100 apart): main 5,164,494 -> branch 5,419,287 (+4.9%, test 4 at the quarter knots);
+the pin 163,060,176 (0.033x).
+
+sampled: `build.rs` `Plan::cuts`, Owed::SurfaceHealth (17) recorded on the loft (`cx.scratch.owe`)
+when a full knot inside a wall is read smooth by test 4's samples and left uncut (every circle loft:
+its quarter knots). The proof owed is the surface check's own (a crease between the lines test 4
+reads is not seen). retries: none (`refined_across` refines while a face's net turns back, the
+pin's own construction; the surface is unchanged, nothing is asked again: declared here for the
+vet). slow-downs: +4.9% on every loft with full knots inside a wall that are read and left whole
+(circle lofts: 5.16M -> 5.42M instructions), `// perf:` at `Plan::cuts`; +13.3% on #24630 (now
+valid). Case-cost not run (12-06 COMPUTE: per gate batch, by the coordinator). solidcore bugs: none. pin-shape: none.
