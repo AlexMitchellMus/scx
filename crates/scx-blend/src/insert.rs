@@ -1774,37 +1774,19 @@ fn in_turns(
     })
 }
 
-/// [`blend_with`] of `asks` at once, run on across seams where a round's end there is refused.
+/// [`blend_with`] of `asks` at once, each asked edge of a constant size first run on across
+/// the seams' vertices it reaches (the pin's parameter setup, `p2.rs`, #2864): a seam is the
+/// surface's parameterisation, not a feature, so no round ends at one. Decided once, before
+/// the plan, as the pin does (PF1515); a law is not run on.
 fn blend_seams(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let first = blend_asks(body, asks, opts, cx);
-    // a round refused at an End at a smooth vertex or a run-out, where an asked edge runs on
-    // across a seam's vertex (pin #2864; `Owed::ScxRetry`, RD55): blended again with each
-    // asked edge run on across such vertices, so no round ends at a seam. Asked only after
-    // that refusal: where the plan
-    // already passes the seam (a roll-on across it, row `BL47b`) the first blend stands, and
-    // no blend that builds pays for the walk.
-    let Err(InsertError::Corner {
-        kind: CornerKind::End(EndKind::AtSmooth { .. } | EndKind::RunsOut),
-        ..
-    }) = first
-    else {
-        return first;
-    };
     match runs_on_across_seams(body, asks)? {
-        Some(more) => {
-            // scx's own retry (RD55, its removal PF1515): the pin runs on across seams before
-            // it plans, once; scx blends again with the run on only after the End refusal,
-            // and the result owes `ScxRetry`
-            let done = blend_asks(body, &more, opts, cx)?;
-            cx.scratch.owe(Owed::ScxRetry, None);
-            Ok(done)
-        }
-        None => first,
+        Some(more) => blend_asks(body, &more, opts, cx),
+        None => blend_asks(body, asks, opts, cx),
     }
 }
 
@@ -3967,10 +3949,15 @@ fn once(
     }
     // a concave chain along a plane's whole boundary on a cylinder, ending where the
     // cylinder runs on into rounds at a rim (research 80 `BL15r`): built whole, where the
-    // routed path refuses its ends
-    if routes
+    // routed path refuses its ends or the crease trim would take the plan (an overflow that
+    // leaves). The pin classifies this Roll-over's second pass (`rollover::concave_chain_ends`)
+    // before it trims at creases; `read` decides it from the plan and the body, up front
+    // (PF1515: a fin's top round run on across the tube's seam asks both pieces, whose round
+    // is off the fin's top where the root round flares)
+    if (routes
         .iter()
         .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
+        || crate::crease::leaves(body, plan).is_some())
         && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
     {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
