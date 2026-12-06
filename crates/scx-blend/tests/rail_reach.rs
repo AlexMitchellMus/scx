@@ -299,14 +299,11 @@ impl DoubleD {
     }
 }
 
-/// The pin's `curved_setback_asked_growth_bounded_by_arc_rail_reach_names_and_builds`: with
-/// the far round at 2.5 the arc's cut is at `L_cut = 30 alpha = 2.502903`, so asked 2.2 grows
-/// within the reach (`2.2 < 2.2176 < reach < 4.4`) to the least scale that certifies and is
-/// refused naming it; asked at it, the corner at `V` is filled (`DoubleD::builds_at_v`). With
-/// the far round at 2.758 the reach (about 2.21647) falls between the least setback that
-/// certifies (about 2.21585) and the next step of the grid of thousandths of 2.18 above it:
-/// the growth from 2.18 is held there, names the reach itself, and asked there the corner at
-/// `V` is filled.
+/// The pin's `curved_setback_asked_growth_bounded_by_arc_rail_reach_names_and_builds`, its
+/// first half: with the far round at 2.5 the arc's cut is at `L_cut = 30 alpha = 2.502903`,
+/// so asked 2.2 grows within the reach (`2.2 < 2.2176 < reach < 4.4`) to the least scale that
+/// certifies and is refused naming it; asked at it, the corner at `V` is filled
+/// (`DoubleD::builds_at_v`).
 #[test]
 fn asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds() {
     let at_2_5 = DoubleD::new(2.5);
@@ -317,7 +314,15 @@ fn asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds() {
         at_2_5.reach
     );
     at_2_5.builds_at_v(named);
+}
 
+/// The same pin test's second half (a test of its own so the two run in parallel, PF1615):
+/// with the far round at 2.758 the reach (about 2.21647) falls between the least setback that
+/// certifies (about 2.21585) and the next step of the grid of thousandths of 2.18 above it:
+/// the growth from 2.18 is held there, names the reach itself, and asked there the corner at
+/// `V` is filled.
+#[test]
+fn asked_growth_held_at_an_arc_rail_reach_names_the_reach_and_builds() {
     let held = DoubleD::new(2.758);
     let named = held.named(2.18);
     let zone = held.body.resolution().zone().mm();

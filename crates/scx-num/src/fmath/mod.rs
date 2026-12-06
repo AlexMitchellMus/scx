@@ -264,6 +264,14 @@ pub fn hypot(x: f64, y: f64) -> f64 {
     root::hypot(x, y)
 }
 
+/// `(x, y) / sqrt(x^2 + y^2)` with each component correctly rounded, for finite `x` and `y`
+/// not both zero (the core of [`Vec2::normalized`](crate::vector2d::Vec2::normalized)).
+#[inline]
+#[must_use]
+pub(crate) fn unit2(x: f64, y: f64) -> (f64, f64) {
+    root::unit2(x, y)
+}
+
 /// The cube root (negative for negative `x`).
 #[inline]
 #[must_use]

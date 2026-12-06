@@ -625,10 +625,13 @@ pub(crate) fn read(
         };
         let nat = su.cross(sv);
         let len = nat.length();
-        if !(len > 0.0 && len.is_finite()) {
-            return Err(no_foot);
-        }
-        let nat = nat / len;
+        let nat = if len > 0.0 && len.is_finite() {
+            nat / len
+        } else {
+            // where the partials' cross product vanishes, a sphere's pole (one rim edge ending
+            // at a pole, row PF1624), the surface's own normal there
+            s.normal(foot, ABOVE).ok_or(no_foot)?.as_vec()
+        };
         let run = if fin.sense == Sense::Forward {
             tangent
         } else {
