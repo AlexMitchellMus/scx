@@ -8,7 +8,7 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_boolean::{BooleanError, BooleanUnsupported, NoItems, SplitUnsupported, Tool, split_faces};
+use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::{Turn, revolve_sheet};
@@ -96,27 +96,6 @@ fn area(body: &Brep, face: FaceId) -> f64 {
     )
     .unwrap()
     .value
-}
-
-/// The top cut by the walls.
-fn cut(
-    body: &Brep,
-    top: FaceId,
-    walls: &[Brep],
-) -> Result<scx_brep::op::Done<NoItems>, BooleanError> {
-    let tools: Vec<Tool<'_>> = walls
-        .iter()
-        .map(|w| Tool::Sheet {
-            sheet: w,
-            facing: w.faces().next().unwrap().id(),
-        })
-        .collect();
-    let doc = Document::default();
-    let settings = Settings::new();
-    let mut scratch = Scratch::new();
-    let stop = Stop::new();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    split_faces(body, &[top], &tools, &mut cx)
 }
 
 /// The top cut by the walls: its pieces' areas against `want`, and the body checked.
@@ -217,10 +196,10 @@ fn two_crossing_circles_cut_four_pieces_at_any_turn() {
 }
 
 #[test]
-fn touching_circles_are_not_answered_yet() {
-    // Two walls whose circles touch, outside or inside: stage 5 traced them wrong or not at
-    // all at most turns of a 17 degree touch (81 §12), so the split is refused rather than
-    // answered wrong, at every turn and direction.
+fn touching_circles_cut_three_pieces_at_any_turn() {
+    // Two walls whose circles touch, outside or inside: each cut is parted at the touch (a
+    // closed form) and stage 5 orders the four edges leaving it in one direction by their
+    // curvatures (PF1453; this test asserted the refusal before), at every turn and direction.
     for deg in (0..360).step_by(5) {
         let t = Turned::new(deg);
         let (body, top) = t.block();
@@ -234,18 +213,20 @@ fn touching_circles_are_not_answered_yet() {
                 t.wall((5.0, 5.0), 4.0, Turn::Full),
                 t.wall((5.0 + 3.0 * c, 5.0 + 3.0 * s), 1.0, Turn::Full),
             ];
-            for walls in [outside, inside] {
-                assert_eq!(
-                    cut(&body, top, &walls).err(),
-                    Some(BooleanError::Unsupported(BooleanUnsupported::Split(
-                        SplitUnsupported::Touching {
-                            tools: [0, 1],
-                            face: top
-                        }
-                    ))),
-                    "{dir} at {deg}"
-                );
-            }
+            assert_cut(
+                &format!("outside {dir} at {deg}"),
+                &body,
+                top,
+                &outside,
+                &[2.25 * PI, 4.0 * PI, 100.0 - 6.25 * PI],
+            );
+            assert_cut(
+                &format!("inside {dir} at {deg}"),
+                &body,
+                top,
+                &inside,
+                &[PI, 15.0 * PI, 100.0 - 16.0 * PI],
+            );
         }
     }
 }

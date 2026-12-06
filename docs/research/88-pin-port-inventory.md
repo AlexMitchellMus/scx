@@ -41501,6 +41501,77 @@ solidcore bugs: none. pin-shape: none.
 - solidcore bugs: none.
 - pin-shape: the disc keeps PS36's ring-and-cut route (no redesign).
 
+## dc-scx2 slice 1 as built (12-06): DC-316, colours and layers on STEP export (WG-E)
+- `solidcore_step::write::product::{ExportBody, products_with_face_names}` colour, face colour and layer ->
+  `scx_step::write::Body { colour, faces, layer }` (with `Body::new(name, body)` for none), written by
+  `scx_step::write::write`: the body's colour styles its solids and surface model, each face colour its
+  `ADVANCED_FACE`, all styled items in one `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`, and bodies on
+  one layer name (trimmed, any part) in one `PRESENTATION_LAYER_ASSIGNMENT`. Whole.
+- `solidcore_step::write::product::{Colour, style}` -> `scx_step::write::{Colour, BadColour}` and
+  `write::style::style`: the same shared chain (`COLOUR_RGB` named, fill area, `SURFACE_STYLE_TRANSPARENT` at
+  `1 - opacity` when not opaque, `SURFACE_STYLE_USAGE` BOTH). A colour is made only by `Colour::new` / `Colour::opaque`,
+  which refuse a component or opacity outside [0, 1] or NaN (`BadColour`), where the pin refuses at export
+  (`ExportError::Colour`). A face colour naming a face the body does not have is `BodyCause::NotItsFace` (the pin's
+  `ExportError::Face`); a face no shell writes has nothing to style, as the pin.
+- Serves SolidCraft's `crates/kernel/src/step_out.rs` `export_body` (paint colour, opacity, name, face colours, layer).
+- API: `write::Body` gains three fields; every literal in the workspace now uses `Body::new` (struct update for a look).
+- Tests: `colours_and_layers_round_trip_through_the_reader` (written, then read by `scx_step::presentation`: the
+  colour, name and opacity on the solid, the face colour on its face, one layer of both solids; the file still builds
+  two bodies) and `bad_colours_and_faces_are_refused` (the pin's test of the same name). The pin's
+  `bodies_on_a_layer_are_assigned_to_it` is covered by the first. None removed.
+- Cost: no kernel op; the writer adds one styled chain per coloured item (shared instances) only when a look is given.
+- retries: none. sampled: none. slow-downs: none (work only for bodies given a look).
+- solidcore bugs: none.
+- pin-shape: none.
+## split2 port slice 3 as built (2026-12-06, area-split2-3): touching circles, crossings on procedural faces, fitted procedural tools (PF1453, PF1454, PF1455)
+
+**Pin route.** `solidcore_ops::split::split_faces` cuts with one tool at a time (`cut_face`): the face's surface meets the tool's in one surface/surface intersection (a procedural tool as its net), and `merge_curves_on_surface_through_surface` merges each curve into the face, meeting it with the curves already there on the face's surface. A second circle touching the first is parted where it reaches it; crossings on any face kind are met on its surface.
+
+**scx.** `split_faces` keeps its one pass over every tool:
+- PF1453: two circles touching on a planar face meet at their touch, a closed form (`imprint_curves::touch`, decided up front from the kinds); each cut is parted there and stage 5 orders the two tangent pairs at that vertex by their curvatures. `SplitUnsupported::Touching` is removed (API change: the variant is gone).
+- PF1454: a procedural face's cuts are met in uv by their traced pcurves, as a NURBS face's are (`uv_meets` no longer refuses procedural faces). A closed traced cut (a loop with no ends and no period) is parted at its span's ends as well as at its marks, so its last arc does not wrap past the span.
+- PF1455: a procedural tool with no exact NURBS image (sweep, in-volume, offset, draft wall; decided from the definition, `iso_tool::fitted`) is written on its fitted net over the net's box, as the pin's `cut_face` intersects it as its net. The result owes `Owed::FitNetRead` (147, widened with one paragraph for this site) through `cx.scratch.owe`, in `split` and `split_faces`.
+
+**Mapping.** `split::split_faces` -> `scx_boolean::split_faces::split_faces` (ported); `split::split_body` -> `scx_boolean::split::split` (ported); `split::cut_face` -> `split_faces` (partial: a cut with no pcurve in one piece on a curved face is still `SplitUnsupported::Crossing`).
+
+**Tests.** scx-boolean `split_faces::a_top_face_by_two_cylinders_touching` (outside and inside touches at five turns, pieces against closed forms; main: Touching), `split_faces::crossings_on_a_procedural_face` (two spheres on a NURBS-generator extrusion sheet: four pieces, matching one tool at a time; main: Crossing), `split::a_box_by_a_fitted_offset_tool_is_split_within_its_nets_bound` (half a cylinder r 7 offset 1: sides within 200 x bound of the r 8 cylinder's split, FitNetRead owed; main: Surface(Procedural)). scx-make `split_by_sheets::touching_circles_are_not_answered_yet`, which asserted the Touching refusal over 432 cases (72 turns, three directions, outside and inside), is replaced on purpose by `touching_circles_cut_three_pieces_at_any_turn`: the same cases, each piece against its closed form and the body's contract. The pin has no tests for these. Removed: that refusal test only, as above. t_rig (SCX_RIG_ONLY=split, 62 lines) unchanged against rig_count.txt.
+
+**Cost** (scx-boolean `all`, instructions:u, one pinned core, best of 3, whole test processes; empty run 1.05M): touching test 496M (ten splits with area checks), procedural crossings 2,269M (the one-pass split plus the in-turn comparison and areas), fitted offset 5,730M (the quadric and the net split, volumes). Each case was refused on main; no built case changed route. Pin not measured (no pin case reaches these; the pin's cut_face would need a probe).
+
+Sampled: FitNetRead (147) at `iso_tool::sheet`'s fitted arm, owed by `split.rs` `by_surface_sheet` and `split_faces.rs` `held`; the offset test lands on it; the proof (cuts certified on the definition) is AR-1's. Retries: none (every route is chosen from the kinds up front). Slow-downs: none measured on built cases; added work only where main refused. Solidcore bugs: none. pin-shape: none.
+
+## split2 port slice 4 as built (2026-12-06, area-split2-4): touching circles in imprint_curves (PF1453)
+
+**Pin route.** `merge_curves_on_surface` merges each curve into the face in turn; a circle touching one already there is parted where it reaches it.
+
+**scx.** `imprint_curves` on a plane face notes each pair of touching circles at their touch (the closed form `touch`, decided up front from the kinds) on both cuts, and does not ask the certified crossings of that pair (they find the touch singular). Stage 5 orders the tangent pairs at the vertex by curvature. `CutUnsupported::Touching` is removed (API change), as `SplitUnsupported::Touching` was in slice 3. One rule for both entry points.
+
+**Mapping.** `topology::brep::p2::merge_curves_on_surface` -> `scx_boolean::imprint_curves` (ported; touching circles now traced).
+
+**Tests.** `imprint_curves::touching_circles_are_not_answered_yet` is replaced on purpose by `touching_circles_are_traced_at_their_touch`: the same 432 cases (72 turns of the face, three directions, outside and inside), which asserted the refusal, now assert each piece's area against its closed form and the body's contract. The pin has no test for this.
+
+**Cost.** Each case was refused on main; no built case changes route (the touch is asked only of two circles). Pin not measured (no pin case).
+
+Sampled: none. Retries: none. Slow-downs: none (one closed form per circle pair, as before). Solidcore bugs: none. pin-shape: none.
+## make-misc1 port slice 1 as built (12-06): PF1497 sheet-blend foot, PF1504 round tight box
+- PF1497. `scx_make::sheet_blend::fillet::uv_of` (scx-only; the rail seed of a sheet blend's rolling round) returned a
+  NaN foot as a sentinel for any inversion error other than a spent budget or a stop; the NaN reached the rail and
+  refused there as a Defect, or was passed over silently where only one side of the rail's step was NaN. Now every
+  inversion error goes on as `SheetBlendError::Surface` with its own cause, and a foot that is not finite (a point
+  that is not finite has none) refuses `SheetBlendRefusal::NotFinite`. No failing default is left. Test: scx-make
+  unit `sheet_blend::fillet::tests::a_point_with_no_foot_is_refused_not_a_nan_uv`.
+- PF1504. `scx_bodyq::tight_body_boxes` ran for minutes on a procedural round (on main: over 2^20 work units and
+  112 s, not finished). Cause: `Surface::along` on a procedural surface left both partials unbounded, so the tight
+  box's interior search could never prove a cell monotone and halved the round towards `MAX_DEPTH` near its extreme.
+  A surface that is exactly its net (a blend's, `Procedural::exact_net`) has the net's partials, so `procedural_along`
+  now reads the net's along whole, as `procedural_normal` already did; the range is unchanged (the bound was 0), only
+  the partials are now enclosed. The round's tight box now takes under 2^12 work and 10 ms. Tests: scx-difftest
+  `t_hlr::a_rounded_extruded_cubic_has_its_tight_box_within_a_small_budget` (budget 2^14; fails on main; the box
+  equals the unrounded part's). `t_hlr::a_rounded_extruded_cubic_draws` stays ignored with a new reason: it passes
+  but takes about 38 s, nearly all in the views' ray hits on the round (`Work::classify`, `nurbs_hits`), not the box.
+- retries: none (the NaN sentinel was a swallowed refusal; it is removed). sampled: none. slow-downs: none
+  (tight box: main over 2^20 units / 112 s -> 2^12 units / 10 ms; batch case-cost by the coordinator).
+- solidcore bugs: none. pin-shape: none.
 ## boolean port slice B16-2 as built (12-06): a curve into a pole along a meridian's line (PF1217 rest, 23057 op #4)
 
 - **What.** `nurbs_hits`' `Search::at_pole` proves a box at a pole of a NURBS sheet by the polar bound, which divides by the sine between `B` (the partial leaving the pole) and the curve's `C'`. On 23057 op #4 (square, tilted 1e-9 and 1e-10), the edge-face test reads b12's profile circle edge against b11's revolved face (through its net): the circle ends at b11's pole and arrives there along the line of b11's u = 0 meridian (the same circle runs on past the pole as b11's generator), so `B x C'` takes zero over the box and the box was undecided at the floor (`SurfaceError::Undecided` at the pole, shown as `Nurbs { operand 1, Face 0, EdgeSurface }`). Now a box whose `B x C'` does not exclude zero is read by the sides of a meeting (`Search::along_meridian_at_pole`): with `h = v - v0` of one sign on the patch and the box's `t` on one side of `r` (its end nearest the curve's nearest parameter to the pole), a meeting has `h B - (t - r) C' = (C(r) - P) - e`; where `h (t - r) (B . C')` is never positive over the enclosures the cross term of its square is not negative, so `|t - r| |C'| <= d + tol` (`d = |C(r) - P| <= tol`). A stretch that holds a curve end is one crossing there (as `at_pole` reads a touch it cannot tell from a crossing); one clear of the range proves the box empty; else undecided as before. The route is picked by which enclosure excludes zero (a second exact bound), not a retry.
@@ -41550,3 +41621,65 @@ sampled: none. retries: none. slow-downs: none (a table lookup per rig line off 
 Branch `area-offset-pf1-1236`. scx-local's `Work::edge` read an end at the closure of a curve closed on a point with no period at either end of the domain (`across_closure`) only for a given curve; a traced section kept its one-end read, and the half torus of `shell_periodic_seam` (drill at 37, wall -0.01) was refused there and built on the shell's second, seam-cleared read (the pin's retry, RD51). Every curve is now read across its closure. The half torus builds on its first read, owing no retry, to the pin's volume (47.4980209984037, 1e-9); its one seam stays turned clear of the drill. No pin function moves: the closure read is scx's own (BM11-1), so no ledger key changes.
 
 Sampled: none. Retries: one fewer run of the PinRetry seam step (RD51) for this case. Slow-downs: none (the same one call per edge). Pin-shape: none. Solidcore bugs: none.
+## ssi17 slice 1 as built (2026-12-06, area-ssi17-1): PF1256 part 2, edge touches, and an end face's continuation marched up front
+
+- **Edge touches** (ssi16's commit, rebased): an edge of a survey piece tangent to the other surface (an iso circle of one cylinder grazing the other) is a double root of the edge's seed solve, which no Krawczyk box isolates. `solve::roots_deciding` hands a floor box neither test decides to `Iso::touch`, the 4-unknown system `S(tau) - S_o = lambda N_o, S' . N_o = 0` over the touch's reach box; one simple root, gap within the coincidence, normals apart, is the seed. The pin's `wr75_steinmetz_crossing_points_are_reported` heights -2..2 build (scx-ssi `tests/survey.rs`). Cost: the Steinmetz SSI is 3.883e9 instructions:u against the pin's 2.335e9 (1.66x), measured by ssi16 on the same scx-ssi code (this slice does not change scx-ssi).
+- **The rail regression and its route** (ruled 12-06, route 2): with the touch, the cubic-end round's rib (run_out `a_rail_past_a_cubic_end_face_s_edge_ends_on_its_continuation`, dx 0 bow 2) was traced by the general intersector's march through the touch at (38.56, 12, 8), whose certificate is its own, four coincidences (1.86e-5 to the intersection, the loose spans near (38.59, 11.96, 8) and near the cubic's junction with its continuation at (40, 10, ~6)), looser than the part's accuracy 5e-6 the rib needs; the piece was loose and the round refused `RibTrace Uncertified`. On main the same pair refused `Unresolved` at the touch and the march on the continuation built it. Now `scx_blend::geom` `cut_between` decides up front: an end face taken on its grown continuation (`EndBox::off`, a round not on a net) has its rib marched on that continuation (`marched_rib`, the pin's route: `calc_end_edge_geom` marches the rib), owing `Owed::RibTrace` as before; no general cut is asked there. A march that finds no rib refuses `RibTrace Untraced` at the first rail end. A march certified to the caller's bound is PF1505 (post-swap).
+- **Certified -> sampled moves** (accepted as parity, ruling): only run_out cubic_end (dx 0, bow -2) and (dx 10, bow 3), each built certified before and now marched (RibTrace). Found by a debug hook over the whole scx-blend test program (the up-front arm fires in that test only). Why they cannot be told apart from (dx 0, bow 2) up front (asked 12-06): in all three the end face's top boundary (z 8) grazes the round along its rail, so the touch is offered in each; what fails (0, 2) is the march certificate's width on a few spans (near (38.59, 11.96, 8) and near the cubic's junction with its continuation), an outcome of the certification, not of a sign known before it. The one sign that splits these three (the continuation leaning back over the round, rail end x 38.56 < 40, against 41.44 and 40.34) is not the cause and would only fit the three tests. PF1505 owes their return to certified.
+- **Tube test** (ruling "PF1256 tube"): scx-boolean nurbs `a_tube_is_read_as_a_cylinder_up_to_half_the_zone`, the dent at 1.5 half-zones now builds in both orders: the union's volume is held within `d` times the dented wall's area of the closed form (one control point moved `d`, its basis at most 1), the full check has no finding and four undecided pairs (`SsiRefused Unresolved` at the two tangency points), asked in one order only (about 50 s).
+- Tests: changed `a_tube_is_read_as_a_cylinder_up_to_half_the_zone` (the outside case's ssi_pair refusal is replaced by the build and its bounds, on purpose, per the ruling); scx-ssi `solve` unit test for `roots_deciding` and `survey.rs` heights -2..2 (ssi16). Removed: none.
+- sampled: the two cubic_end cases above now land on the existing `Owed::RibTrace` site (`marched_rib`); no new site. retries: none (the route is chosen from `EndBox::off` before any cut; the old Unresolved -> march fallback on a continuation is gone). slow-downs: the cubic-end ribs skip the general intersector now (less work), not measured; the tube test's outside case now runs a full check (about 50 s, debug-opt test profile). solidcore bugs: none. pin-shape: PS for the up-front march (the pin marches end ribs; the scx-idiom alternative is a certified trace to the caller's bound, PF1505, which would make these ribs certified, not sampled).
+## swap hlr 2 slice 1 as built (12-06, area-swap-hlr2-1): torus contour lines in hidden lines (PF1506)
+
+- **Pin**: `hlr::silhouette::silhouettes` traces a torus's silhouette with `S3::rev_silhouette` (`hlr/surface.rs` `Rev::silhouette`): 720 profile samples, each chord halved (up to 40 passes, 65 536 points) until its middle lies within `1e-7 (1 + rmax + h)` of it, as a `C3::Polyline` whose accuracy is `Sampled` by that deviation; below `rho <= 1e-12` (the view along the axis) it gives the equators as exact arcs.
+- **scx**: `scx_hlr::contour::TorusContour` already gives both branches in closed form. Before, hidden lines left every span on them `Pending::TorusContour` and marked the face's outline unknown (so spans behind its box were `Pending::Outline`). Now `project::chorded` takes a `project::Drawn` (a kernel curve, or a torus contour) and chords the contour between its exact points by their middles, as it already chords an edge-on conic; crossings, the sub-chord refinement, classification and cuts use the exact points. Piercings by another body's faces are found along the chords (a body whose faces all miss the torus's box is skipped). A drawing with such chords owes `Owed::TorusChords` (155), recorded on the op and listed in `Drawing::owed`. `Pending::TorusContour` is removed (nothing makes it).
+- **Along the axis to rounding**: `contour::candidates` now takes the view as along the axis when `|(d1, d2)| <= PARALLEL`, the rule cylinders and cones follow (the pin's `1e-12`). The branches then lie within `r |(d1, d2)| / |da|` of the equators, under one rounding error of `r`. Before, an exact zero was needed; a bore fillet (R 69.2, r 1) of crashes/1219 seen from the top had `(d1, d2)` of 9e-17 from its frame's rounding, and its contour, rounding off the fillet's boundary circle, was drawn as 8192 chords, each overlapping the circle: 278 s for the case's six drawings, now 1.8 s. `silhouettes::a_torus_seen_along_its_axis_shows_its_equators` now expects circles on the tilted axis too (it pinned the old exact-zero rule).
+- **Chords bounded once**: `project::chorded` computes each chord's bound (and its middle) once, when the chord is made, instead of on every halving pass. Its output is bit-identical; the probe below fell from 238.4M to 196.0M instructions.
+- **Census** (`t_hlr::hlr_census`, every 10th rig case, budget 5M a drawing; it now also tallies pending spans on bodies with no NURBS or procedural face, which the pin draws under SolidCraft's `freeform: false`). Main after SH1-1: `Outline` 155 spans, `TorusContour` 12, `Occluder` 7, `Crossing` 2; 18 exhausted, 11 refused. This slice: `Outline` 114, `TorusContour` 0, `Occluder` 7, `Crossing` 2; 18 exhausted, 11 refused. On all-analytic bodies only the 2 `Crossing` spans remain; `Outline` and `Occluder` are all on bodies with NURBS or procedural faces.
+- **Cost** (instructions:u, one core, best of 3, less the empty run). Probe (torus R 3, r 1 and a block, 3 views): main 38.4M (contour left pending), branch 133.3M (contour drawn). The pin's `a_torus_seen_obliquely_spans_its_outer_diameter` (prepare and 3 drawings of R 20, r 5): pin 2762.7M, scx's port of it 135.3M.
+
+Mapping: pin `hlr::surface::Rev::silhouette` and `hlr::surface::S3::rev_silhouette` (torus) -> `scx_hlr::contour::TorusContour` (closed form) + `scx_hlr::project::chorded` (`Drawn::Torus`), whole for a torus; the general revolution has no scx route here (scx has no revolved analytic face besides the quadrics and the torus).
+
+Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_rays` (8 views, torus and block, each span's middle against a ray marched through the torus's implicit function and the block), `visibility::a_torus_seen_obliquely_spans_its_outer_diameter` (ported from the pin's test of that name). Removed on purpose: `visibility::a_torus_waits_on_step_five_where_its_contour_may_cross`, which asserted the contour stays `Pending::TorusContour`; the new ray test covers its scene. `drawings::the_named_parts_draw_with_no_uncertain_span` now requires no pending span on any part (the torus parts included). Not portable: the pin's `a_torus_in_two_halves_keeps_whole_outlines_with_fine_trims` (its `trim_samples` option has no scx twin).
+
+- sampled: `crates/scx-hlr/src/visibility.rs` (`hidden_lines_without`) owes `Owed::TorusChords` (155) whenever a torus contour is chorded: the chords' sag is checked at their middles only, as the pin's `Rev::silhouette` does; a certified bound needs the curvature of the offset-ellipse image over each chord, not built.
+- retries: none. slow-downs: a drawing that shows a torus contour now chords and classifies it (probe 38.4M -> 133.3M, 3.5x main, where main drew nothing); 0.05x the pin's op on the ported pin test. Census time 363 s (budgets cap it). Corpus case-cost: not measured, batch case-cost.
+- solidcore bugs: none.
+- pin-shape: the torus contour drawn as chords between exact points (the pin's sampled polylines); the scx-idiom alternative is certified crossings of the exact offset-ellipse image, which would drop Owed::TorusChords.
+## check1 slice 1 as built (12-06): PF1488 measured on shell/offset and booleans, PF1499/PF1500 triaged, PF1503 cost
+
+- **Measure (PF1488).** scx_check `Scope::Full` (budget 2^24 units per body) on every operand and every made body of
+  the rig's calls, against the pin's `check(All)` on the same recorded operands (`Body::from_record(.., true)`) and on
+  the pin's own results (its `kernel_cases` run). Offset family (shell, offset_faces, thicken, every area): operands
+  85 recorded, 79 clean, 6 not; results 81, 71 clean, 10 not. Booleans area (boolean, boolean_tagged, union_all,
+  split_body*): operands 513 recorded, 504 clean, 9 not (plus 41 built, 13 not); results 193, 169 clean, 24 not.
+  The pin: all 85 and all 513 operands valid; all 67 shell results valid; booleans 182 of 185 results valid. Every
+  scx miss is undecided except VertexNotManifold (see below), one FacesCross finding on scx's 3604 boolean result and
+  one budget stop (13462 #16 result, 2^24 units, 108 s). Time per body (wall, parallel rig run): offset operands
+  median 0.006 s, max 55 s (1525 b20); offset results median 0.014 s, max 74 s (15513 thicken x3, 67-74 s); boolean
+  operands median 0.001 s, max 180 s (4879 b14, clean); boolean results median 0.005 s, max 108 s. The pin checks
+  the 85 offset operands in 0.84 s and the 513 boolean operands in 8.7 s in all.
+- **Fillets re-run** (blend ops, every area; the predecessor's scx side was not kept): operands 390, 25 not clean;
+  results 380, 118 not clean (108 with SsiRefused). SsiRefused causes: `Procedural` (a blend's procedural face, which
+  the general intersector does not take) in 62 cases, `Unresolved` in 36, both in 15. Definite findings on results:
+  SurfaceFlaw (14283 chamfer, 22151 wing cusps), WideVertex (16654 tube joint), VerticesWithinCoincidence (16654
+  drum rim), as PF1502 lists.
+- **PF1499 (VertexNotManifold, 1390 b13 and the joined squares b12).** Real: from the record alone, the face corners
+  at each vertex make two cycles of three faces (a hole rim touching the bottom at two points; two blocks joined at
+  one point). The pin's `check(All)` has no vertex-manifold test. Recorded as `bug:check-passes-non-manifold-vertex`
+  (differences by choice); the same finding is on 307 (6 vertices), 24992 and the shell joined squares. No check
+  change.
+- **PF1500 (VerticesWithinCoincidence on 8 G2 corner inputs).** Not a defect of SolidCraft's bodies: every one is
+  the input of the `stitch` that closes a G2 corner patch inside the same fillet feature (`blend_setback_open`, then
+  `stitch`); the patch is a second shell whose vertices sit at distance 0 from the open rim's, unshared until the
+  stitch. SolidCraft's EachFeature check never sees that body. scx's finding is true; no change.
+- **PF1503 (233 s on report-fillet-curvature-three-edges-at-bar-corner b18).** perf: half the check's time was
+  `scx_ssi::general::valley::chains`, whose partner search asked every floor end for each end (quadratic in the
+  floors of the G2 patch's fields). Now the ends are sorted by axis and grid line and each asks only a window holding
+  every line `same_line` can match, then the same exact test. Four checks of that case (operand and result, plain and
+  solver-residues): 7827 G -> 3036 G instructions:u (-61%), same findings and units; the case's ops alone 138.55 G ->
+  138.58 G (noise). Still about 760 G per body against the pin's 1.7 G for both operands (SD row asked); what remains
+  is NURBS enclosure in the general intersector on the patch pairs (faces_cross, G-25).
+- Tests: scx-ssi `valley::tests::a_long_row_of_floors_chains_through_lines_a_rounding_apart`. None removed.
+- sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
+- solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.

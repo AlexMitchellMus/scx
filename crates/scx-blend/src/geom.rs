@@ -4209,35 +4209,37 @@ impl Ctx<'_> {
         {
             self.reaches_past(f, v, p, budget)?;
         }
-        // a rail end off a bounded end surface's domain: the cut on the surface's continuation
-        // stands, but where the general intersector left the crossing unresolved the march
-        // runs on that continuation, the one the face takes on (row `PT10c`); a cut that
-        // finds no piece there is refused, for the routes past the refusal. A round on a net
-        // keeps its marched rib in the face's box (row `BL7s`), so it is not marched there:
-        // the refusal stands, and a NURBS wall standing for a plane is blended on its plane
+        // a rail end off a bounded end surface's domain, the face taken on its continued
+        // surface: the rib is marched on that continuation, the pin's route
+        // (`calc_end_edge_geom` marches the rib), decided here before any cut, and owes the
+        // march's certificate ([`Owed::RibTrace`]). The general intersector's certificate
+        // there is its march's, four coincidences, looser than the part's accuracy the rib
+        // needs (row PF1256; a march certified to the caller's bound is PF1505). A round on
+        // a net keeps its marched rib in the face's box (row `BL7s`), so it is not marched
+        // there; a NURBS wall standing for a plane is blended on its plane
         let past = end
             .as_ref()
             .filter(|b| b.off)
             .map(|b| (b.surface.clone(), b.grown));
-        match (self.cut_through(surface, re, f, p, end, budget), past) {
-            (
-                Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })),
-                None,
-            ) => self
-                .marched_rib(surface, re, f, p, on, march, None, budget)?
-                .ok_or(refused),
-            (
-                Err(
-                    refused @ GeomError::RibTrace {
-                        cause: SsiError::Unresolved { .. },
-                        ..
-                    },
-                ),
-                Some((s, g)),
-            ) if !matches!(surface, Surface::Nurbs(_)) => self
-                .marched_rib(surface, re, f, p, on, march, Some((s.as_ref(), g)), budget)?
-                .ok_or(refused),
-            (found, _) => found,
+        let net = matches!(surface, Surface::Nurbs(_));
+        if let Some((s, g)) = past.as_ref().filter(|_| !net) {
+            let (edge, face) = (self.edge(), f);
+            return self
+                .marched_rib(surface, re, f, p, on, march, Some((s.as_ref(), *g)), budget)?
+                .ok_or(GeomError::RibTrace {
+                    edge,
+                    face,
+                    cause: SsiError::Untraced { at: p[0] },
+                });
+        }
+        match self.cut_through(surface, re, f, p, end, budget) {
+            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
+                if past.is_none() =>
+            {
+                self.marched_rib(surface, re, f, p, on, march, None, budget)?
+                    .ok_or(refused)
+            }
+            found => found,
         }
     }
 
@@ -4378,7 +4380,8 @@ impl Ctx<'_> {
     }
 
     /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
-    /// `p[1]` (row `BL7r`), where the certified cut gave none; `None` where the march
+    /// `p[1]` (row `BL7r`), where the certified cut gave none, or on an end face's
+    /// continuation, the route chosen there before any cut (PF1256); `None` where the march
     /// finds no rib between them. The rib is sampled: the march's span enclosures are the
     /// certificate it is owed.
     #[allow(clippy::too_many_arguments)]

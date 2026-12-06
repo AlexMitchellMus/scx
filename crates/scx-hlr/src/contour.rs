@@ -16,9 +16,13 @@
 //! outline is a circle of radius `r` about its centre's image.) `s` is never zero unless
 //! `da = 0`, where the branches become four circles: the top and bottom circles (radius `R`
 //! at heights `±r`) and the two meridians in the plane normal to `d` through the axis. With
-//! `d1 = d2 = 0` they are the two equators, radius `R ± r`. Both special forms are taken only
-//! on exact zeros, so no tolerance decides the form; near them the general form is exact
-//! too.
+//! `d1 = d2 = 0` they are the two equators, radius `R ± r`. The view is taken as across the
+//! axis only on an exact zero. It is taken as along the axis when `|(d1, d2)|` is below
+//! [`PARALLEL`], the rule cylinders and cones follow: the branches then lie within
+//! `r |(d1, d2)| / |da|`, under one rounding error of `r`, of the equators, and the general
+//! form would draw a circle that is rounding off the face's boundary circles as thousands of
+//! chords (the pin's `Rev::silhouette` takes the circles below `1e-12`). Near either form
+//! the general form is exact too.
 //!
 //! **Boundary crossings, in closed form.** A torus face is bounded by meridians (circles in
 //! a plane through the axis, `θ = θ0`) and parallels (circles about the axis at height `h`
@@ -241,8 +245,8 @@ pub(crate) fn candidates(
     };
     let (o, e1, a) = (f.origin(), *f.x(), *f.z());
     let mut out = Vec::new();
-    if m == 0.0 {
-        // Along the axis: the equators, parametrised by θ.
+    if m <= PARALLEL {
+        // Along the axis (to rounding): the equators, parametrised by θ.
         let splits = kinds.as_deref().map(meridians).map_err(|e| *e);
         out.push(circle(frame_at(o, e1, a)?, major + minor, splits.clone())?);
         if major > minor {

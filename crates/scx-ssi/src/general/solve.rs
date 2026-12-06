@@ -73,6 +73,29 @@ pub(crate) fn roots<S: System<N>, const N: usize>(
 where
     [[f64; N]; N]: Invert,
 {
+    roots_deciding(sys, start, floor, budget, stop, |_, _| Ok(None))
+}
+
+/// [`roots`], with a box at `floor` that neither test decides offered to `floor_box` before
+/// it is refused: `Some(root)` is a root proved by another system (a double root's, which
+/// no Krawczyk box of `sys` isolates) whose `region` holds the box, kept as [`roots`] keeps
+/// one; `None` keeps the refusal. It is a third test of the box, run only where the first
+/// two cannot decide, never a second try of a refused solve.
+///
+/// # Errors
+///
+/// As [`roots`], and those of `floor_box`.
+pub(crate) fn roots_deciding<S: System<N>, const N: usize>(
+    sys: &S,
+    start: [Ivl; N],
+    floor: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut floor_box: impl FnMut(&[Ivl; N], &mut Budget) -> Result<Option<ProvedRoot<N>>, SsiError>,
+) -> Result<Vec<ProvedRoot<N>>, SsiError>
+where
+    [[f64; N]; N]: Invert,
+{
     let mut found: Vec<ProvedRoot<N>> = Vec::new();
     let mut stack = vec![start];
     while let Some(x) = stack.pop() {
@@ -101,6 +124,14 @@ where
             Test::Open => {}
         }
         if e.size <= floor {
+            if let Some(root) = floor_box(&x, budget)?
+                && within(&x, &root.region)
+            {
+                if meets(&root.root, &start) && !found.iter().any(|r| meets(&r.root, &root.root)) {
+                    found.push(root);
+                }
+                continue;
+            }
             return Err(SsiError::Unresolved {
                 at: e.at,
                 size: Length::from_mm(e.size),
@@ -351,6 +382,34 @@ mod tests {
             1e-6,
             &mut Budget::new(10_000),
             &Stop::new(),
+        );
+        assert!(matches!(r, Err(SsiError::Unresolved { .. })), "{r:?}");
+        // A floor box another proof decides is kept as its root, once; one it leaves
+        // undecided keeps the refusal.
+        let zero = [Ivl::from(0.0); 2];
+        let mut asked = 0;
+        let r = roots_deciding(
+            &Double,
+            [Ivl::new(-1.0, 1.0); 2],
+            1e-6,
+            &mut Budget::new(10_000),
+            &Stop::new(),
+            |x, _| {
+                asked += 1;
+                let region = x.map(|i| Ivl::new(i.lo - 1e-6, i.hi + 1e-6));
+                Ok(meets(x, &zero).then_some(ProvedRoot { root: zero, region }))
+            },
+        )
+        .unwrap();
+        assert_eq!(r.len(), 1);
+        assert!(asked >= 1);
+        let r = roots_deciding(
+            &Double,
+            [Ivl::new(-1.0, 1.0); 2],
+            1e-6,
+            &mut Budget::new(10_000),
+            &Stop::new(),
+            |_, _| Ok(None),
         );
         assert!(matches!(r, Err(SsiError::Unresolved { .. })), "{r:?}");
         let start = [Ivl::new(-2.0, 2.0), Ivl::new(-2.0, 2.0)];
