@@ -44984,6 +44984,61 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
 
+## blend-roll13 port slice 1 as built (12-06): PF1545 part (a), a rim the curve only touches
+
+Pin #17016 (`pt-45445d632c949c75`): the round sheet's creases on the loft faces 8 and 12 run from
+corner to corner, where the round's rail crosses a sharp edge of the loft top (e31, e33). The sheet is
+tangent to the top along the rail, so each crease's tangent there is `n_top x n_face`, the sharp edge's
+own direction: the crease meets the face's rim in a touch at the corner, and lies within the seed
+coincidence of that rim for about 1e-4 mm before it (the two surfaces cross at about 0.12 deg). The
+general march took that rim as crossed: (1) at the corner seed, `inward` read the sign of a velocity
+across the rim of about 4e-11 (noise of the seed's place along a parabola) and called the seed a grazed
+corner (`Way::Corner`), so face 8 had no arc; (2) seeds beside the touch, up to 7e-8 in v inside the rim,
+were registered as rim seeds (`rim_of`), and a step's chord crossing the rim near the touch was taken as
+an exit and solved onto the rim (an ill-posed double root). Face 8 stalled 1.9e-4 short of its corner;
+face 12 stalled or was left Uncertified (blend-roll12's finding: certify put v=6 on such a seed, 1.09e-5
+off the net). The corner seeds themselves were on the root already (gap ~1e-14, rail coordinate within
+1e-11), so blend-roll12's rail solve (`March::on_rail`, three versions) is not needed and is dropped; the
+RAIL SEED ON THE TRUE ROOT ruling is met by the seeds as found.
+
+**Now** (scx-ssi `general/march.rs`), decided from the geometry at each point:
+- `uv_accel`: the curve's uv acceleration on each surface, from its curvature vector
+  (`C'' . n_A = k_A`, `C'' . n_B = k_B`, closed form in the normal plane) less each surface's second
+  derivative along the velocity, solved as the velocity is.
+- `March::touches`: the curve only touches an extent edge when, to second order, it turns back into the
+  extent and goes past the edge by no more than the seed coincidence (`depth - c^2 / 2a` within
+  `uv_tol`). Without a frame, the edge is taken as crossed, as before.
+- Seeds are on the rims they cross (`seed_rim`, `crossed_edge`), not on one the curve only touches;
+  `inward` skips a touched edge (it bounds neither way), so the corner's way in is the transversal rim's;
+  a step's chord crossing a touched edge, or a corrector iterate leaving across one, is no exit
+  (`first_edge` skips it; the iterate rejects the step, which the march halves as it does any rejected
+  step). Putting the iterate back on the edge and iterating on was tried and refused: on #17016 the
+  march then stalls 1.2e-5 short of face 8's corner.
+- An exit at a corner whose other rim the curve touches there ends the arc at the corner even with no
+  seed at it (`touched_corner`): the survey's root on the touched rim is a tangent root, placed along
+  that rim only to about the square root of the coincidence (scx-check `faces_cross_shared`: the seed
+  was 1.15e-4 from the corner, gap 3.3e-9, and is now inside, so the arc from it runs on to the corner).
+- Result on #17016: both creases march corner to corner, one branch each, `ToIntersection` 9.26e-6 and
+  1.83e-5, on-surface ~5e-8, owing nothing (face 8 was Stalled, face 12 Stalled/0 branches).
+- pin -> scx: the pin's SMLib marcher (`surface_intersector::p1` start points, tangent-type boundary
+  start points) is already `replaced` by the survey and the march (PI-ssi rows); this fixes scx's own
+  replacement. No ledger key changes.
+- Tests (scx-ssi `general/tests.rs`): `a_curve_touching_a_rim_at_its_corner_is_marched_from_the_corner`
+  (NURBS plane x NURBS cylinder, a half circle that touches the plane's rim y=0 at its corner on the
+  cylinder's rim: one certified branch corner to top), `a_seed_beside_a_touched_rim_is_inside_not_on_the_rim`
+  (a seed within the rim coincidence but 64 reaches from the touch is passed, not an end). Both fail on
+  main (no branch / stall), pass now. No tests removed. Count re-blessed: defeature replay
+  `fillet_group_torii_fillet_b_rb23` features `unsupported_0_Boolean:Unsupported:SsiPair` -> `match`.
+- Cost (instructions:u, one pinned core, best of 3, main -> branch): a_general_pair_is_marched_onto_its_curve
+  1,047.32M -> 1,047.36M; swapping_the_operands_gives_the_same_points 2,081.23M -> 2,081.19M;
+  a_curve_through_a_nets_pole_is_traced_to_it 525,702.03M -> 525,702.03M (the second order is only
+  computed for seeds within a rim coincidence and chords that cross an edge). With the corner exit:
+  1,047.36M, 2,081.30M, 525,702.02M (+0.004% at most; it runs only at an exit with no seed, where the
+  march stalled before). #17016's face 8/12 pairs were refused (Stalled)
+  and now build.
+- sampled: none. retries: none (the rejected step is the march's own step halving, chosen before any
+  solve from the second order; no re-ask). slow-downs: none measured (above). pin-shape: none.
+  solidcore bugs: none.
 ### boolean28 slice 2 as built (12-06, area-boolean28-2): PF763 on cylinders, cones and tori (test-only)
 - Question: `seam_through` (build.rs) keeps a merged group's seam pieces only on a sphere's group; should cylinders, cones
   and tori get it too, as the pin's `complete_merged_face_seam` (split_at_seam when a merged face's seam is crossed or
@@ -45485,6 +45540,48 @@ pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the 
 - solidcore bugs: none new.
 - pin-shape: none.
 
+## kc-make7 slice 1 as built (2026-12-06): a tilted chain along arc pieces and round closed paths
+
+KC-18 (tier S). A chain tilted from the path at its start was swept only along an open path of lines (kc-make6) or a
+smooth open one (the procedural walls, PF1046); along a path with corners and an arc piece, or round a closed path,
+it was refused `Placement`. SolidCraft's `sweep_sheet` sweeps both where the chain lies. `walls::Plan::new` now
+takes a tilted open chain along any path of lines and arcs (its plane still not holding the start's tangent): an
+arc piece turns the carried section about its axis, so each wall there is the exact revolution of the segment's
+form in the section (`nurbs_rim`: a line's degree-1 form, an arc's rational quadratic pieces), a procedural
+`Revolution` as a general segment's is; a line skew to the axis sweeps a hyperboloid, an arc a surface no torus.
+Those walls, and a tilted arc's ruled walls on line pieces, write their pcurves out (`general_wall`: a ruled wall's
+rail may run against its `v` round a closed path, which the exact writer leaves to a fit). Rims next to an arc piece
+are the same NURBS forms, so each is the wall's iso curve to the bit. Round a closed path the section closes as the
+square one does; at a closing corner the first section is the last line's moved along it onto the mitre plane (the
+kc-make6 argument). The walls are kept from folding by the procedural oblique walls' check, now shared
+(`along::one_way`): every piece carries every hull point of the section across its carried plane one way, the
+start's, which also keeps the section off every arc's axis; the square section's `TightArc` reach test is not used
+for a tilted one. An arc piece's whole-turn fit reads the tilted section's farthest hull point from the axis.
+
+- `surfaces.rs sweep_sheet (a tilted chain along arcs, or round a closed path) -> scx_make::sweep_open +
+  sweep::walls (whole for paths with no corner next to an arc piece; partial: corners next to an arc piece, slice 2)`.
+  No pin ledger key.
+
+**App probe** (`TILT2` in the app probe, pin 303f928276; areas to 1e-10, scx's faces fewer where the app splits
+its arc walls): the bent chain `(0,0)-(0,4)-(3,4)` in the frame tilted 0.1, facing the way / back: up 5, over 5
+along `-y`, a quarter on (`lla`) 195.709848734 / 53.931618336; the closed square (`sq`) 298.492882111 / refused
+(the app finds no faces, scx `MitresMeet`); the closed stadium (`stad`) 414.545025218 / 165.211917413; a whole
+turn (`ring`) 344.743537610 / 95.410429804. The chain with a half circle over its top: `lla` 266.385455358, `sq`
+422.421484421, `stad` 556.311820328, `ring` 469.503303646, all matched. Facing back that arc reaches past the arc
+pieces' axes and the walls fold: the app builds the folded sheet, scx refuses `Law` crossing, as the procedural
+oblique walls already did (truth over pin: a folded sheet is no valid body).
+
+**Tests.** scx-make `sweep_open::a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved` (new): `lla`, `sq`,
+`stad`, `ring` both ways, each area against an independent truth (`tilted_truth`: planar quadrilaterals between
+the carried points moved onto the mitre planes, and the revolution areas as the turn times the integral of
+`|(x (q - c)) x q'|`) to 1e-10 and against the app's; faces, free edges; the back square refused `MitresMeet`;
+the arched chain's `lla` against the app's area, and refused `Law` facing back. No test removed.
+
+**Cost.** Op alone, instructions:u, one pinned core (scx 1 and 11 calls in the test binary, the app 1 and 11):
+`lla` 803K vs the app's 109.2M, `sq` 591K vs 153.3M, `stad` 1.34M vs 2.44G, `ring` 469K vs 39.5M; back `lla` 805K.
+All were refused before. sampled: none. retries: none. slow-downs: none (paths that built before take the same
+code: every change is under the tilted chain's flag). solidcore bugs: none new (the folded back sheets are the app
+building past a fold, already refused by the procedural walls). pin-shape: none.
 ## surfacing7 slice 2 as built (12-06, area-surfacing7-2): PF1569, the section blend's per-pair Bezier spans
 
 - `scx_make::section_blend` through more than two sections now writes the pin's surface
@@ -45677,3 +45774,85 @@ of the case with the op minus the same case with the op skipped, one pinned core
 - The pin's volumes at t 0.5 are at the closed form to 1e-12 (one post 4726.425922036796, four posts
   5636.703688147171; four posts t 1 11033.880520828423), closer than scx's (slice 2's 4-post volume note).
 - retries: none. slow-downs: none (measurement only). sampled: none. pin-shape: none. solidcore bugs: none.
+## blend-corner1 port slice 3 as built (12-06)
+
+Row PF1297, crowded vertex. Three chamfers and one sharp edge at a vertex, with the Facet asked, now build the exact
+facet where both rails beside the sharp edge reach it at one point `P`. Before, scx refused this (route Unsupported
+Facet, BL22b).
+- `corner::facet_crossings`: a support whose other edge is the sharp edge has one rail. Its crossing is where that
+  rail meets the sharp edge (offset 0 on that edge). The two such points must agree to the resolution, and the facet
+  must hold every point, else the corner stays refused.
+- `corner::facet`: builds the facet through the crossings and `P`, using the rail's meeting with the sharp edge's line.
+- `chord_corner` routes the Facet with one sharp edge on plane supports.
+- The sharp edge re-ends at `P` the usual way.
+
+Ruled 12-06 (coordinator), beyond pin:
+- The pin fills this corner with a B-spline patch whatever type is asked (docs/12
+  `chamfer-corner-type-ignored-at-skew`, extended).
+- The Mitre there stays refused. Its target is the true mitre.
+
+The closed forms are exact convex polytopes. Take the octahedron `|x| + |y| + |z| <= 10`, three of its top's edges
+chamfered by 1 (ball radius), `d = 1/sqrt 3`:
+- the chamfers are `x + z <= 10 - d`, `y + z <= 10 - d` and `-x + z <= 10 - d`;
+- the crossings are `(+-d, d, 10 - 2d)` and `P = (0, -d, 10 - d)`.
+
+The polytope of the octahedron and the three half-spaces is the true mitre: 1323.750308527749, its roof meeting at
+`M = (0, 0, 10 - d)`. The facet also cuts off the tetrahedron of the crossings, `P` and `M`, of volume `d^3 / 3`,
+leaving 1323.686158497838; scx builds that value. The pin gives 1323.742013947002, which lies between the two. The
+pin's volumes on the same octahedron for one chamfer (1330.064150029910), two adjacent (1326.859116756397) and two
+opposite (1326.901883443004) match the half-space polytopes to 1e-12. scx builds the first; the two pairs are refused,
+route Turn, left as PF1297.
+
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: the crowded facet is built; the crowded
+  Mitre, two of four chamfers, BL29c x3, three of four rounds, RailsCross, BL10 and BL12 are left).
+- tests (`pf1297_pin_built_corners`):
+  - `three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`, the closed form, new;
+  - `three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly`, ignored, target the true mitre;
+  - `a_crowded_facet_whose_rails_reach_the_sharp_edge_apart_is_refused`, new.
+
+  The ignored `three_of_four_chamfers_at_an_octahedron_vertex_build_as_the_pin_s` is replaced on purpose by the
+  first two, which assert the exact corners instead of the pin's fill.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - pin `do_fillet` + `stitch_and_orient` 5266.8M (its spline fill); scx `blend_with` 170.0M (0.03x the pin; release builds of both).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none. slow-downs: none on built cases (only refused cases newly build).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended to the crowded vertex.
+- pin-shape: none.
+## tess-shape4 port slice 1 as built (12-06, area-tess-shape4-1): the pin's area floor in shaping (PF1553)
+
+**What.** `scx_tess::shape::points` leaves a sharp triangle of no more area than `(1e-3 chord)^2`
+as it is and names its face `ShapeLimit::Floor`: the pin's `floor` in
+`solidcore_tess::mesher::shape::shape` (#15446), checked after the Corner rule as the pin does.
+scx had only the "no circumcentre" floor.
+
+**Why it closes PF1553's case.** On 16654#12 (drum-rim round beside a boss flush with its top) the
+boss walls' tangent cusp ends at two vertices 4.5e-7 apart. On the drum's top a sliver between them
+and a shaping point (angle 1.6e-7, area far under the floor) asked its edge segments at both
+vertices halved every cut round: 4 segments a round, 16 asks, until `CUT_ROUNDS`; the walls f3/f5,
+whose edges were halved toward the cusp each round, then folded and were refused. With the floor the
+sliver is left (the top is named Floor), the run ends after 4 cut rounds, and no face is left out.
+`scx_testkit::mesh::body_violations` finds nothing (no fold, the cusp strips included) at 0.02
+diag / angle 0.2 and 0.005 diag / angle 0.35. Matched samples along the cusp (PF1553's option B,
+WIP area-tess-shape3-2 / area-tess-shape4-wip 699d8676d) are not needed for this case and are not
+merged: with matching on, the shaped run also converged only once its matched cuts were snapped to
+a sample within the pin's `CROWDED` of the segment and the floor was in; the floor alone is enough.
+
+**Mapping.** `solidcore_tess::mesher::shape::shape -> scx_tess::shape::points (replaced; the area
+floor now ported)`.
+
+**Cost** (instructions:u, one core, best of 3, the two `plan` calls alone: the probe less the
+same probe returning before planning):
+
+| case | main ebe469c3b | branch |
+|---|---|---|
+| 16654#12, 0.02 diag / 0.2 + 0.005 diag / 0.35 | 15,985M, f3/f5 refused Folded (16 cut rounds) | 4,912M, built 6,560 + 7,924 tris |
+
+The pin's tess on this body was not measured (no pin recorder entry for a shaped mesh of it).
+
+**Tests.** Added `shape::tests::a_triangle_within_the_floor_gets_no_point`. Changed
+`t_fillets::deviation::a_round_grazing_a_boss_is_not_cut_without_end`: f3/f5 are now meshed (it
+expected them refused Folded), the oracle finds no fold and the drum top is named Floor. scx-tess:
+195/195 pass.
+
+retries: none (diff checked). slow-downs: none; the measured case is 3.3x cheaper; case-cost not
+run (per gate batch, by the coordinator). sampled: none. solidcore bugs: none. pin-shape: none.

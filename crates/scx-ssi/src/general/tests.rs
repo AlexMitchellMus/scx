@@ -674,3 +674,122 @@ fn a_span_through_the_far_face_with_both_ends_outside_is_kept() {
         .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
     assert!(lo < -10.0 + 1e-6 && hi > 10.0 - 1e-6, "{lo} {hi}");
 }
+
+/// The pair of the touched-rim tests: the NURBS plane z = 0 over x in [-2, 2], y in [0, 3],
+/// and a NURBS cylinder of radius 1 about the line x = 0, y = 1 (its u arc length from the
+/// bottom line y = 0), over half a turn. They meet in the half circle from (0, 0, 0) to
+/// (0, 2, 0): it leaves the cylinder's extent across its rims u = 0 and u = pi, and at
+/// (0, 0, 0) it touches the plane's rim y = 0, running along it there (row PF1545: a
+/// crease ending where its round's rail crosses a sharp edge runs along that edge).
+fn touched_rim_pair() -> [(Surface, Extent2d); 2] {
+    let pe = Extent2d::from_bounds(-2.0, 0.0, 2.0, 3.0).unwrap();
+    let plane = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let cylinder = Cylinder::new(
+        frame([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let ce = Extent2d::from_bounds(0.0, -1.0, core::f64::consts::PI, 1.0).unwrap();
+    as_nurbs([
+        (Surface::Plane(plane), pe),
+        (Surface::Cylinder(cylinder), ce),
+    ])
+}
+
+/// The branch's two end points.
+fn ends(branch: &super::Branch) -> [Point3; 2] {
+    let ks = branch.curve.knots();
+    [ks[0], ks[ks.len() - 1]].map(|u| {
+        let [x, y, z] = branch.curve.point(u, scx_nurbs::Approach::Above).unwrap();
+        Point3::new(x, y, z)
+    })
+}
+
+#[test]
+fn a_curve_touching_a_rim_at_its_corner_is_marched_from_the_corner() {
+    // The curve runs along the plane's rim y = 0 at its end: its velocity across the rim is
+    // nothing there, so the way in is the cylinder rim's alone, and the steps beside the
+    // touch do not leave across it.
+    let pair = touched_rim_pair();
+    let mut budget = Budget::unlimited();
+    let t = run(&pair, &mut budget, &Stop::new()).unwrap();
+    let [branch] = t.branches.as_slice() else {
+        panic!("{:?}", t.branches);
+    };
+    assert!(
+        matches!(branch.certificate.curve, CurveBound::ToIntersection(_)),
+        "{:?}",
+        branch.certificate
+    );
+    let tol = zone().mm();
+    let mut got = ends(branch);
+    got.sort_by(|p, q| p.y.total_cmp(&q.y));
+    assert!(
+        (got[0] - Point3::new(0.0, 0.0, 0.0)).length() <= tol,
+        "{got:?}"
+    );
+    assert!(
+        (got[1] - Point3::new(0.0, 2.0, 0.0)).length() <= tol,
+        "{got:?}"
+    );
+    for p in points(&t) {
+        let r = (p.x * p.x + (p.y - 1.0) * (p.y - 1.0)).sqrt();
+        assert!((r - 1.0).abs().max(p.z.abs()) <= tol, "{p:?}");
+    }
+}
+
+#[test]
+fn a_seed_beside_a_touched_rim_is_inside_not_on_the_rim() {
+    // A seed on the curve a little way from the touch, within the seed coincidence of the
+    // plane's rim y = 0 (the circle is 1 - cos(phi) off it) but far past the seeds' reach
+    // from the touch: the curve does not leave there, so the seed is an inner point the
+    // arc from the corner passes, not an end of its own.
+    let pair = touched_rim_pair();
+    let [(a, ae), (b, be)] = &pair;
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let survey = super::Survey::new(a, ae, b, be, acc(), res(), &mut budget, &stop).unwrap();
+    let plans = survey.plans(&mut budget, &stop).unwrap();
+    let seeds: Vec<super::Seed> = plans.iter().flat_map(|p| p.seeds.clone()).collect();
+    let tol = survey.candidates().tolerance();
+    let phi = (2.0 * tol).sqrt();
+    let (sin, cos) = scx_num::fmath::sin_cos(phi);
+    let depth = 1.0 - cos;
+    assert!(depth < super::march::NEAR * tol && phi > 64.0 * super::march::NEAR * tol);
+    let p = Point3::new(sin, depth, 0.0);
+    let uv = [
+        scx_num::vector2d::Point2::new(p.x, p.y),
+        scx_num::vector2d::Point2::new(phi, 0.0),
+    ];
+    let site = seeds.first().unwrap().site;
+    let mut all = seeds.clone();
+    all.push(super::Seed::found(p, uv, site));
+    let m = super::march::march(
+        [a, b],
+        [ae, be],
+        &all,
+        &[],
+        &[],
+        &[],
+        tol,
+        1e-9,
+        false,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let [branch] = m.branches.as_slice() else {
+        panic!("{:?}", m.branches);
+    };
+    let mut got = ends(branch);
+    got.sort_by(|p, q| p.y.total_cmp(&q.y));
+    assert!(
+        (got[0] - Point3::new(0.0, 0.0, 0.0)).length() <= tol,
+        "{got:?}"
+    );
+    assert!(
+        (got[1] - Point3::new(0.0, 2.0, 0.0)).length() <= tol,
+        "{got:?}"
+    );
+}

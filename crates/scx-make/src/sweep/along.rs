@@ -669,41 +669,63 @@ fn crosses_one_way(
         else {
             return Err(MakeError::Defect(Defect::Interval));
         };
-        let n = pl.apply(normal);
-        let (lo, hi, size) = match *piece {
-            Piece::Line { from, to } => {
-                let d = to - from;
-                let g = n.dot(d);
-                (g, g, n.length() * d.length())
-            }
-            Piece::Arc { centre, axis, .. } => {
-                let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
-                for &q in hull {
-                    let r = pl.place(q) - centre;
-                    let g = n.dot(axis.as_vec().cross(r));
-                    (lo, hi) = (lo.min(g), hi.max(g));
-                    size = size.max(n.length() * r.length());
-                }
-                (lo, hi, size)
-            }
-            Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
-        };
-        let err = gamma(8) * size;
-        let s = if lo > err {
-            1.0
-        } else if hi < -err {
-            -1.0
-        } else {
-            0.0
-        };
-        if s == 0.0 || (sign != 0.0 && s != sign) {
-            return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
-                stop: Stop::At(f),
-            })));
-        }
-        sign = s;
+        let carried: Vec<Point3> = hull.iter().map(|&q| pl.place(q)).collect();
+        sign = one_way(piece, pl.apply(normal), &carried, sign, f)?;
     }
     Ok(())
+}
+
+/// The sign (`1` or `-1`) of the rate at which `piece` carries each of the `points` (the
+/// profile's hull carried to the piece's start) across the carried plane of normal `n`, which
+/// must be `sign`'s unless that is `0` (the first piece): along a line `n . d`, round an arc
+/// about `a` through `c` `n . (a x (q - c))`, linear in `q`, so its extremes are among the
+/// hull points. Proved of one sign past the rounding of the points and the products
+/// (`gamma(8)` of their size). Shared by the oblique profile's procedural walls
+/// ([`crosses_one_way`]) and the oblique chain's walls by kind (module `walls`, kc-make7).
+///
+/// # Errors
+///
+/// [`Refusal::Law`] [`LawFault::Crossing`] at the piece (`f` its start's fraction of the
+/// path) when not one sign, or not `sign`'s; a [`Defect`] for a helix piece.
+pub(super) fn one_way(
+    piece: &Piece,
+    n: Vec3,
+    points: &[Point3],
+    sign: f64,
+    f: f64,
+) -> Result<f64, MakeError> {
+    let (lo, hi, size) = match *piece {
+        Piece::Line { from, to } => {
+            let d = to - from;
+            let g = n.dot(d);
+            (g, g, n.length() * d.length())
+        }
+        Piece::Arc { centre, axis, .. } => {
+            let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+            for &q in points {
+                let r = q - centre;
+                let g = n.dot(axis.as_vec().cross(r));
+                (lo, hi) = (lo.min(g), hi.max(g));
+                size = size.max(n.length() * r.length());
+            }
+            (lo, hi, size)
+        }
+        Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
+    };
+    let err = gamma(8) * size;
+    let s = if lo > err {
+        1.0
+    } else if hi < -err {
+        -1.0
+    } else {
+        0.0
+    };
+    if s == 0.0 || (sign != 0.0 && s != sign) {
+        return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+            stop: Stop::At(f),
+        })));
+    }
+    Ok(s)
 }
 
 /// Whether `plane` is at `path`'s start along its tangent ([`on_start`]).

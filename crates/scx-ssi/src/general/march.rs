@@ -423,6 +423,31 @@ fn frame(st: &State) -> Option<Frame> {
     })
 }
 
+/// The uv accelerations along the curve at `st` (per unit length squared), one per surface:
+/// the curvature vector `C''` lies in the normal plane, with `C'' . n_A = k_A` and
+/// `C'' . n_B = k_B` (each surface's normal curvature along `t`), so
+/// `C'' = ((k_A - c k_B) n_A + (k_B - c k_A) n_B) / s^2` for `c = n_A . n_B` and
+/// `s^2 = 1 - c^2`; on each surface `S_u u'' + S_v v'' = C'' - S''(w)`, solved as the
+/// velocity is (least squares on `[S_u S_v]`).
+fn uv_accel(st: &State, fr: &Frame) -> Option<[Vec2; 2]> {
+    let [ja, jb] = st.j;
+    let (na, nb) = (ja.normal()?, jb.normal()?);
+    let [va, vb] = fr.vel;
+    let (ka, kb) = (na.dot(ja.second(va)), nb.dot(jb.second(vb)));
+    let c = na.dot(nb);
+    let s2 = na.cross(nb).length_squared();
+    if s2.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let cc = na * ((ka - c * kb) / s2) + nb * ((kb - c * ka) / s2);
+    let aa = ja.velocity(cc - ja.second(va))?;
+    let ab = jb.velocity(cc - jb.second(vb))?;
+    [aa.x, aa.y, ab.x, ab.y]
+        .iter()
+        .all(|x| x.is_finite())
+        .then_some([aa, ab])
+}
+
 /// The corrector's fourth equation.
 #[derive(Clone, Copy, Debug)]
 enum Fix {
@@ -929,7 +954,7 @@ pub(crate) fn march(
             .iter()
             .any(|t| (t.point - s.point).length() <= NEAR * t.err);
         let st = m.state(s.uv).ok_or_else(|| stalled(s.point, 0.0))?;
-        let rim = m.rim_of(&st);
+        let rim = m.seed_rim(&st);
         m.seeds.push(SeedRec {
             point: s.point,
             uv: s.uv,
@@ -1397,6 +1422,79 @@ impl March<'_, '_> {
         }
     }
 
+    /// Which rims the seed at `st` is on: those within [`NEAR`] coincidences
+    /// ([`Self::on_edge`]) that the curve crosses there, not one it only touches
+    /// ([`Self::touches`]).
+    fn seed_rim(&self, st: &State) -> Option<Rim> {
+        let on = |k| (0..2).any(|axis| self.crossed_edge(st, k, axis).is_some());
+        match (on(0), on(1)) {
+            (true, true) => Some(Rim::Both),
+            (true, false) => Some(Rim::A),
+            (false, true) => Some(Rim::B),
+            (false, false) => None,
+        }
+    }
+
+    /// Whether `st`, an exit across surface `k`'s `axis`, is also on another extent edge the
+    /// curve only touches there ([`Self::touches`]): a corner the curve leaves by grazing one
+    /// rim and crossing the other.
+    fn touched_corner(&self, st: &State, k: usize, axis: usize) -> bool {
+        (0..2)
+            .flat_map(|j| (0..2).map(move |ax| (j, ax)))
+            .filter(|&e| e != (k, axis))
+            .any(|(j, ax)| {
+                self.on_edge(st, j, ax)
+                    .is_some_and(|low| self.touches(st, j, ax, low))
+            })
+    }
+
+    /// [`Self::on_edge`], for an edge the curve crosses at `st`: `None` also where it only
+    /// touches it ([`Self::touches`]).
+    fn crossed_edge(&self, st: &State, k: usize, axis: usize) -> Option<bool> {
+        let low = self.on_edge(st, k, axis)?;
+        (!self.touches(st, k, axis, low)).then_some(low)
+    }
+
+    /// Whether the curve through `st` only touches surface `k`'s extent edge across `axis`
+    /// (low or high) rather than crossing it: to second order (its uv velocity and
+    /// acceleration, [`uv_accel`]) it turns back into the extent and goes past the edge by
+    /// no more than the [`NEAR`] coincidences a seed is taken as on it within
+    /// ([`Self::uv_tol`]). Such an edge is a tangent contact (row PF1545: a crease ending
+    /// where its round's rail crosses a sharp edge runs along that edge there, so it meets
+    /// it in a touch at the corner and lies within the coincidence of it for a long way
+    /// before): the curve leaves the extent elsewhere, and a seed beside the contact is
+    /// inside, not on the rim. Where the curve has no frame there is no second order, and
+    /// the edge is taken as crossed, as before.
+    fn touches(&self, st: &State, k: usize, axis: usize, low: bool) -> bool {
+        let Some(fr) = frame(st) else {
+            return false;
+        };
+        let (Some(v), Some(acc)) = (fr.vel.get(k), uv_accel(st, &fr)) else {
+            return false;
+        };
+        let Some(a) = acc.get(k) else {
+            return false;
+        };
+        let into = |w: &Vec2| {
+            let x = if axis == 0 { w.x } else { w.y };
+            if low { x } else { -x }
+        };
+        let (c, a) = (into(v), into(a));
+        if a.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return false;
+        }
+        let sd = self.side(k);
+        let x = coord(&st.uv, k, axis);
+        let depth = if low {
+            x - sd.lo(axis)
+        } else {
+            sd.hi(axis) - x
+        };
+        // the depth at the curve's turn, `depth + c s + a s^2 / 2` least at `s = -c / a`
+        let least = depth - c * c / (2.0 * a);
+        least >= -self.uv_tol(st, k, axis)
+    }
+
     /// The sign of `n_A x n_B` that enters every extent the rim seed at `st` is on;
     /// [`Way::Corner`] when it enters one and leaves another (the curve only grazes a corner:
     /// the seed is its one point within the extents, row PF1073).
@@ -1413,7 +1511,8 @@ impl March<'_, '_> {
         for (k, v) in [(0, va), (1, vb)] {
             let sd = self.side(k);
             for axis in 0..2 {
-                let Some(low) = self.on_edge(st, k, axis) else {
+                // An edge the curve only touches bounds neither way: it stays inside on both.
+                let Some(low) = self.crossed_edge(st, k, axis) else {
                     continue;
                 };
                 let c = if axis == 0 { v.x } else { v.y };
@@ -2224,6 +2323,22 @@ impl March<'_, '_> {
                             });
                             return Ok(runs);
                         }
+                        // An exit at a corner whose other rim the curve touches there: the
+                        // survey's root on the touched rim is a tangent one, placed along it
+                        // only to about the square root of the coincidence, so no seed need be
+                        // at the corner. The arc ends at the corner itself (row PF1545).
+                        if self.touched_corner(&next, k, axis) {
+                            let rim =
+                                self.rim_of(&next)
+                                    .unwrap_or(if k == 0 { Rim::A } else { Rim::B });
+                            verts.push(Self::vert(&next, &nfr, sign));
+                            runs.push(Run {
+                                verts,
+                                start: run_start,
+                                end: Cut::Rim(rim),
+                            });
+                            return Ok(runs);
+                        }
                         // A shallow exit short of a corner (the pin's
                         // `short_of_shallow_crossing`): the arc ends at the corner seed.
                         let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
@@ -2334,13 +2449,18 @@ impl March<'_, '_> {
         let [ua, ub] = st.uv;
         let pred = [ua + va * (h * sign), ub + vb * (h * sign)];
         let x0 = st.p + dir * h;
-        let edge = match self.first_edge(&st.uv, &pred) {
+        // An edge the curve only touches ([`Self::touches`]) is no exit: where the curve runs
+        // along it, the chord leaves while the curve turns back in (row PF1545).
+        let touched =
+            |k: usize, axis: usize, at: f64| self.touches(st, k, axis, at == self.side(k).lo(axis));
+        let edge = match self.first_edge(&st.uv, &pred, touched) {
             Some((k, axis, at, lam)) => {
                 let [pa, pb] = pred;
                 let guess = [ua + (pa - ua) * lam, ub + (pb - ub) * lam];
                 Some((k, axis, at, guess))
             }
             None => match self.correct(pred, Fix::Plane { x0, n: dir }) {
+                Corr::Left { k, axis, at, .. } if touched(k, axis, at) => None,
                 Corr::Done(q) => {
                     let q = *q;
                     let nfr = frame(&q)?;
@@ -2420,9 +2540,15 @@ impl March<'_, '_> {
         self.clamp(*uv) == *uv
     }
 
-    /// The first extent edge the uv line from `a` to `b` crosses: surface, axis, the edge's
-    /// value and the fraction along the line.
-    fn first_edge(&self, a: &[Point2; 2], b: &[Point2; 2]) -> Option<(usize, usize, f64, f64)> {
+    /// The first extent edge the uv line from `a` to `b` crosses, of those `skip` (surface,
+    /// axis, the edge's value) does not pass over: surface, axis, the edge's value and the
+    /// fraction along the line.
+    fn first_edge(
+        &self,
+        a: &[Point2; 2],
+        b: &[Point2; 2],
+        skip: impl Fn(usize, usize, f64) -> bool,
+    ) -> Option<(usize, usize, f64, f64)> {
         let mut best: Option<(usize, usize, f64, f64)> = None;
         for k in 0..2 {
             let sd = self.side(k);
@@ -2435,6 +2561,9 @@ impl March<'_, '_> {
                 } else {
                     continue;
                 };
+                if skip(k, axis, at) {
+                    continue;
+                }
                 let lam = if x1 == x0 {
                     0.0
                 } else {
