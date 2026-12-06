@@ -15,12 +15,18 @@
 //!   [`scx_mass`] gives them within the accuracy asked ([`WriteOptions::validation`]).
 //! - **Parts and assemblies.** A [`Part`] has bodies and placed children; the root part's
 //!   tree is written as products, next-assembly-usage occurrences and placements.
+//! - **Colours and layers.** A [`Body`]'s colour styles its solids and surface model, its
+//!   faces' own colours style their faces (`STYLED_ITEM`s gathered in one
+//!   `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`), and bodies on one layer name,
+//!   in any part, share one `PRESENTATION_LAYER_ASSIGNMENT` (the pin's
+//!   `solidcore_step::write::product`; [`crate::presentation`] reads them back).
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
 mod error;
 pub mod geometry;
+mod style;
 mod topology;
 mod validation;
 
@@ -37,6 +43,7 @@ use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
 
 pub use error::{BodyCause, Unwritable, WriteError};
+pub use style::{BadColour, Colour};
 pub use topology::{Layout, layout, sheet};
 pub use validation::Validation;
 
@@ -130,13 +137,39 @@ impl WriteOptions {
     }
 }
 
-/// A named body of a part, in the part's frame.
+/// A named body of a part, in the part's frame, with how it looks.
+///
+/// The look serves SolidCraft's STEP export (`crates/kernel/src/step_out.rs`, `export_body`:
+/// the body's colour, its faces' own colours and its layer; the pin's
+/// `solidcore_step::write::product::ExportBody`).
 #[derive(Clone, Copy, Debug)]
 pub struct Body<'a> {
     /// The name of its solids and surface model.
     pub name: &'a str,
     /// The body, written as it is.
     pub body: &'a Brep,
+    /// The colour of the whole body (its solids and surface model), if it has one.
+    pub colour: Option<&'a Colour>,
+    /// Faces with colours of their own. A face the body does not have is refused
+    /// ([`BodyCause::NotItsFace`]).
+    pub faces: &'a [(FaceId, Colour)],
+    /// The presentation layer the body is on, blank for none: the bodies on one layer name, in
+    /// any part, are assigned to one `PRESENTATION_LAYER_ASSIGNMENT` of that name.
+    pub layer: &'a str,
+}
+
+impl<'a> Body<'a> {
+    /// `body` named `name`, with no colour and on no layer.
+    #[must_use]
+    pub const fn new(name: &'a str, body: &'a Brep) -> Self {
+        Self {
+            name,
+            body,
+            colour: None,
+            faces: &[],
+            layer: "",
+        }
+    }
 }
 
 /// A child of a part: another part, placed.
@@ -442,6 +475,8 @@ pub fn write(
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
     let mut products = Vec::new();
+    let mut styled: Vec<u64> = Vec::new();
+    let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
         let name = product_name(p);
@@ -494,6 +529,38 @@ pub fn write(
                     },
                     Fault::Exchange(e) => e.into(),
                 })?;
+            let items: Vec<u64> = written
+                .solids
+                .iter()
+                .copied()
+                .chain(written.sheets)
+                .collect();
+            if let Some(c) = b.colour {
+                for &item in &items {
+                    styled.push(style::style(&mut w, item, c)?);
+                }
+            }
+            for (f, c) in b.faces {
+                let not_its = || WriteError::Body {
+                    part: pi,
+                    body: bi,
+                    cause: BodyCause::NotItsFace {
+                        at: Entity::Face(*f),
+                    },
+                };
+                b.body.face(*f).ok_or_else(not_its)?;
+                // A face no shell uses is not written, so it has nothing to style (as the pin).
+                if let Some(&(_, id)) = written.faces.iter().find(|x| x.0 == *f) {
+                    styled.push(style::style(&mut w, id, c)?);
+                }
+            }
+            let layer = b.layer.trim();
+            if !layer.is_empty() && !items.is_empty() {
+                match layers.iter_mut().find(|(name, _)| *name == layer) {
+                    Some((_, assigned)) => assigned.extend(&items),
+                    None => layers.push((layer, items.clone())),
+                }
+            }
             solids.extend(written.solids.iter().copied());
             sheets.extend(written.sheets);
             let bad = |a: Option<f64>| a.filter(|a| *a > zone);
@@ -629,6 +696,18 @@ pub fn write(
                 vec![r(rr), r(pds)],
             ))?;
         }
+    }
+    if !styled.is_empty() {
+        w.add_distinct(Instance::simple(
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
+            vec![s(""), refs(&styled), r(ctx)],
+        ))?;
+    }
+    for (name, assigned) in &layers {
+        w.add_distinct(Instance::simple(
+            "PRESENTATION_LAYER_ASSIGNMENT",
+            vec![s(name), s(""), refs(assigned)],
+        ))?;
     }
     let description = FileDescription {
         description: opts.description.clone(),

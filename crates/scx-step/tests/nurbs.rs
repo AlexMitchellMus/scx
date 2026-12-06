@@ -112,7 +112,7 @@ fn write(body: &Brep) -> Written {
     run(|cx| {
         write_bodies(
             "part",
-            &[Body { name: "loft", body }],
+            &[Body::new("loft", body)],
             &WriteOptions::default().without_validation(),
             cx,
         )
@@ -329,10 +329,7 @@ fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
         let mark = cx.scratch.owed_mark();
         let w = write_bodies(
             "part",
-            &[Body {
-                name: "loft",
-                body: &body,
-            }],
+            &[Body::new("loft", &body)],
             &WriteOptions::default().without_validation(),
             cx,
         )

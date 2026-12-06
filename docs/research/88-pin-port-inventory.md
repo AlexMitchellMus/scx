@@ -41501,6 +41501,28 @@ solidcore bugs: none. pin-shape: none.
 - solidcore bugs: none.
 - pin-shape: the disc keeps PS36's ring-and-cut route (no redesign).
 
+## dc-scx2 slice 1 as built (12-06): DC-316, colours and layers on STEP export (WG-E)
+- `solidcore_step::write::product::{ExportBody, products_with_face_names}` colour, face colour and layer ->
+  `scx_step::write::Body { colour, faces, layer }` (with `Body::new(name, body)` for none), written by
+  `scx_step::write::write`: the body's colour styles its solids and surface model, each face colour its
+  `ADVANCED_FACE`, all styled items in one `MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION`, and bodies on
+  one layer name (trimmed, any part) in one `PRESENTATION_LAYER_ASSIGNMENT`. Whole.
+- `solidcore_step::write::product::{Colour, style}` -> `scx_step::write::{Colour, BadColour}` and
+  `write::style::style`: the same shared chain (`COLOUR_RGB` named, fill area, `SURFACE_STYLE_TRANSPARENT` at
+  `1 - opacity` when not opaque, `SURFACE_STYLE_USAGE` BOTH). A colour is made only by `Colour::new` / `Colour::opaque`,
+  which refuse a component or opacity outside [0, 1] or NaN (`BadColour`), where the pin refuses at export
+  (`ExportError::Colour`). A face colour naming a face the body does not have is `BodyCause::NotItsFace` (the pin's
+  `ExportError::Face`); a face no shell writes has nothing to style, as the pin.
+- Serves SolidCraft's `crates/kernel/src/step_out.rs` `export_body` (paint colour, opacity, name, face colours, layer).
+- API: `write::Body` gains three fields; every literal in the workspace now uses `Body::new` (struct update for a look).
+- Tests: `colours_and_layers_round_trip_through_the_reader` (written, then read by `scx_step::presentation`: the
+  colour, name and opacity on the solid, the face colour on its face, one layer of both solids; the file still builds
+  two bodies) and `bad_colours_and_faces_are_refused` (the pin's test of the same name). The pin's
+  `bodies_on_a_layer_are_assigned_to_it` is covered by the first. None removed.
+- Cost: no kernel op; the writer adds one styled chain per coloured item (shared instances) only when a look is given.
+- retries: none. sampled: none. slow-downs: none (work only for bodies given a look).
+- solidcore bugs: none.
+- pin-shape: none.
 ## split2 port slice 3 as built (2026-12-06, area-split2-3): touching circles, crossings on procedural faces, fitted procedural tools (PF1453, PF1454, PF1455)
 
 **Pin route.** `solidcore_ops::split::split_faces` cuts with one tool at a time (`cut_face`): the face's surface meets the tool's in one surface/surface intersection (a procedural tool as its net), and `merge_curves_on_surface_through_surface` merges each curve into the face, meeting it with the curves already there on the face's surface. A second circle touching the first is parted where it reaches it; crossings on any face kind are met on its surface.
