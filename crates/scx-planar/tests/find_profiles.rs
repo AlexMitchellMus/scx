@@ -623,3 +623,56 @@ fn arcs_shorter_than_the_zone_beside_a_touching_line_are_points() {
     );
     assert_eq!(found[0].outer_pieces, vec![0, 1, 2, 3]);
 }
+
+fn arc_ccw(c: (f64, f64), a: (f64, f64), b: (f64, f64)) -> Segment {
+    Segment::arc(p(c.0, c.1), p(a.0, a.1), p(b.0, b.1), Sense::Forward)
+}
+
+/// The pin's `two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (sketch
+/// `tests.rs`), its pieces as drawn.
+fn two_caps(tilt: f64) -> Vec<Segment> {
+    let d = tilt * 15.0;
+    vec![
+        line((0.0, -50.0), (0.0, 0.0)),
+        arc_ccw((6.0, 0.0), (6.0, 6.0), (0.0, 0.0)),
+        line((6.0, 6.0), (94.0, 6.0)),
+        arc_ccw((94.0, 0.0), (100.0, 0.0), (94.0, 6.0)),
+        line((100.0, 0.0), (100.0, -50.0)),
+        line((100.0, -50.0), (0.0, -50.0)),
+        line((85.0 + 1.8e-4, 15.0), (15.0, 15.0)),
+        arc_ccw(
+            (85.0, 0.0),
+            (100.0, 0.0),
+            (85.0 + 1.7e-4, 14.999999999036667),
+        ),
+        arc_ccw((85.0, 6.0), (94.0, 6.0), (85.0, 15.0)),
+        arc_ccw((15.0 + d, -d), (15.0, 15.0), (0.0, 0.0)),
+        arc_ccw((15.0 - 2e-5, 6.0), (15.0 - 2e-5, 15.0), (6.0 - 2e-5, 6.0)),
+    ]
+}
+
+/// PF1441, the pin's `two_caps_leaving_one_line_along_its_direction_each_close_a_profile`:
+/// at (15, 15) the top line, the wide arc and the narrow arc leave tangent, the narrow arc's
+/// start joined 2e-5 along the line, which tilts its heading there by 2e-5 / 9. Curvature
+/// orders the arcs (the pin's `first_turn`), so the region under the narrow cap and both
+/// slivers between the caps close: four profiles, every outline closed, the one under the
+/// narrow cap 70 x 9 and two quarter discs of radius 9 (the pin's own asserts).
+#[test]
+fn two_caps_leaving_one_line_along_its_direction_each_close_a_profile() {
+    for tilt in [0.0, 1e-7, 5e-6] {
+        let f = find_at(&two_caps(tilt), 1e-4).profiles;
+        assert_eq!(f.len(), 4, "tilt {tilt}");
+        let under = f
+            .iter()
+            .find(|p| p.outer_pieces.contains(&2) && p.outer_pieces.contains(&10))
+            .unwrap_or_else(|| panic!("tilt {tilt}: no profile under the narrow cap"));
+        let want = 70.0 * 9.0 + PI * 81.0 / 2.0;
+        assert!((under.region.area() - want).abs() < 1e-3, "tilt {tilt}");
+        for p in &f {
+            let segs = p.region.outer().segments();
+            for (i, s) in segs.iter().enumerate() {
+                assert!(s.end().distance(segs[(i + 1) % segs.len()].start()) <= 1e-6);
+            }
+        }
+    }
+}

@@ -773,12 +773,22 @@ fn same_line(a: f64, b: f64) -> bool {
 /// The floors joined into chains through their ends (module docs): an end on the net
 /// side's rim is [`Open::Rim`]; any other end must meet exactly one other floor's end,
 /// else `None` (refused).
+///
+/// A floor whose two ends lie on one grid line ([`same_line`]) at one point is a sliver a
+/// rounding wide (a square cut between a net side's bound and a knot a rounding from it,
+/// 23492 #6 and #10): it holds no length and is dropped, and an end on a grid line one with
+/// the rim's is on the rim. With nothing left the floors are refused.
 pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
+    let floors: Vec<&Floor> = floors.iter().filter(|f| !f.sliver()).collect();
+    if floors.is_empty() {
+        return None;
+    }
+    let on = |x: f64, lo: f64, hi: f64| x <= lo || x >= hi || same_line(x, lo) || same_line(x, hi);
     let on_rim = |e: &FloorEnd| {
         if e.axis == 0 {
-            e.fixed <= ne.x_min() || e.fixed >= ne.x_max()
+            on(e.fixed, ne.x_min(), ne.x_max())
         } else {
-            e.fixed <= ne.y_min() || e.fixed >= ne.y_max()
+            on(e.fixed, ne.y_min(), ne.y_max())
         }
     };
     let ends: Vec<(usize, usize, FloorEnd)> = floors
@@ -901,6 +911,14 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
 }
 
 impl Floor {
+    /// Both ends on one grid line at one point: no width ([`chains`]).
+    fn sliver(&self) -> bool {
+        let [a, b] = &self.ends;
+        a.axis == b.axis
+            && same_line(a.fixed, b.fixed)
+            && (a.along - b.along).abs() <= a.slack.min(b.slack)
+    }
+
     /// Its first vertex.
     pub(super) fn first(&self) -> Option<Point2> {
         self.verts.first().map(|v| v.0)
@@ -944,6 +962,27 @@ mod tests {
         let c = out.first().unwrap();
         assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
         assert_eq!(c.verts.len(), 4);
+    }
+
+    /// 23492 #6: a net side whose bound is a rounding below a knot at 0.5 holds sliver
+    /// floors between them, whose ends all lie on one grid line; they are dropped, and the
+    /// floor from the knot on is open at the rim there.
+    #[test]
+    fn sliver_floors_at_the_rim_are_dropped() {
+        let lo = 0.499_999_999_999_997_45;
+        let ne = Extent2d::from_bounds(lo, -1.0, 0.501_953_125, 1.0).unwrap();
+        let floors = [
+            floor([lo, 0.499_999_999_999_998_7]),
+            floor([0.499_999_999_999_998_7, 0.5]),
+            floor([0.5, 0.501_953_125]),
+        ];
+        let out = chains(&ne, &floors).unwrap();
+        let [c] = &out[..] else {
+            panic!("{}", out.len())
+        };
+        assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
+        assert_eq!(c.verts.len(), 2);
+        assert!(chains(&ne, &floors[..2]).is_none());
     }
 
     /// An end inside the side that meets no other floor is still refused.

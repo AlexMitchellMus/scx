@@ -642,7 +642,8 @@ impl Stack {
         }
         let mut outer: Vec<(Vec<Vec<Directed>>, Vec<Segment>)> = Vec::new();
         let mut holes = Vec::new();
-        for lp in trace(&kept, Touches::Decided, &|_, _| None)? {
+        // The vertices are the stack's own corners, exact: no zone to read an order across.
+        for lp in trace(&kept, Touches::Decided, 0.0, &|_, _| None)? {
             let run: Vec<Directed> = lp
                 .iter()
                 .filter_map(|k| k.faces.a.first().and_then(|&i| edges.get(i)).copied())

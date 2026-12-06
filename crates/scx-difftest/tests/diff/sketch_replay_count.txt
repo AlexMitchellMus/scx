@@ -233,7 +233,7 @@ redundancy_tests.rs::sparse_and_dense_rows_match_over_seeded_mixed_rank_matrices
 tests.rs::a_batch_adds_points_and_curves_without_searching_for_ids unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 tests.rs::a_boundary_segment_becomes_the_same_link_curve unsupported feature missing: links to outside geometry pin=built
 tests.rs::a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile match-truth 2 profiles, areas [818.880509, 10584.548668]
-tests.rs::a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile#lift_-0.000001 differs no profile through the cap: []
+tests.rs::a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile#lift_-0.000001 match-truth 2 profiles, areas [818.880503, 10584.548668]
 tests.rs::a_circle_drawn_twice_is_one_hole match-truth 3 profiles, areas [8.042477, 17.082410, 25.140595]
 tests.rs::a_circle_drawn_twice_is_one_hole#twin_radius_1.5999999999110002 match-truth 3 profiles, areas [8.042477, 17.082410, 25.140595]
 tests.rs::a_circle_drawn_twice_is_one_hole#twin_radius_1.600000000089 match-truth 3 profiles, areas [8.042477, 17.082410, 25.140595]
@@ -309,7 +309,7 @@ tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.0005 match-
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.001 match-truth 13 profiles, areas [0.000002, 0.000002, 0.000002, 0.000002, 0.000002, 0.000002, 0.119574, 0.119574, 0.119574, 0.119574, 0.119574, 0.119574, 3.464091]
 tests.rs::circle_touching_two_caps_corner_closes_the_regions_there match-truth 5 profiles, areas [30.823002, 127.234502, 127.234502, 660.823002, 5457.314165]
 tests.rs::circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0 match-truth 5 profiles, areas [30.823413, 127.232241, 127.233372, 660.820613, 5457.319536]
-tests.rs::circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055 differs no region left of the circle: [([2, 7, 9], 127.2322405325264), ([2, 9], 127.2333715070844), ([2, 3, 6, 8, 9], 660.8206126184532)]; circle halves [127.2333715070844], wanted two, one 127.2336805209291; 3 profiles, wanted 5: [([2, 7, 9], 127.2322405325264), ([2, 9], 127.2333715070844), ([2, 3, 6, 8, 9], 660.8206126184532)]
+tests.rs::circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055 differs circle halves [127.2333715070844], wanted two, one 127.2336805209291
 tests.rs::circles_tangent_equal_concentric match-truth dof 2
 tests.rs::closed_control_polygon_shares_points_including_the_closing_side unsupported curve kind missing: Spline pin=built
 tests.rs::collinear_nurbs_ranges_ignore_uniform_weight_scale unsupported feature missing: spline curves pin=built
@@ -382,9 +382,9 @@ tests.rs::tangent_corner_arcs_keep_their_shared_corner match-truth 1 profiles, a
 tests.rs::text_beside_other_curves_is_drawn_geometry unsupported feature missing: text pin=built
 tests.rs::text_counters_are_holes_of_their_letters_not_profiles_of_their_own unsupported feature missing: text outlines (scx-sketch has no text curves) pin=built
 tests.rs::the_duplicate_fold_is_reserved_in_the_tolerance_budget skipped-D pin internals (crate::) or seed statistics
-tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile differs 2 profiles, wanted 4: [([0, 1, 2, 3, 4, 5], 5584.548667764616), ([3, 7, 8], 30.823001644654646)]; no profile under the narrow cap: [([0, 1, 2, 3, 4, 5], 5584.548667764616), ([3, 7, 8], 30.823001644654646)]
-tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile#tilt_0.0000001 differs find_profiles refused: Arrangement(Undecided)
-tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile#tilt_0.000005 differs 2 profiles, wanted 4: [([2, 6, 8, 9, 10], 757.2345411068255), ([3, 7, 8], 30.823001644654646)]
+tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile match-truth 4 profiles, areas [30.822963, 30.823002, 757.234541, 5584.548668]
+tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile#tilt_0.0000001 match-truth 4 profiles, areas [30.822953, 30.823002, 757.234541, 5584.548668]
+tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile#tilt_0.000005 match-truth 4 profiles, areas [30.822480, 30.823002, 757.234541, 5584.548668]
 tests.rs::under_constrained_reports_dof#feasible match-pin dof 3
 tests.rs::under_constrained_reports_dof#least-motion match-pin dof 3
 tests.rs::zero_component_dimensions_keep_independent_rank#vertical=false,value=0 match-truth dof 0
@@ -464,4 +464,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 466, differs 6, match-pin 73, match-truth 170, refused-by-name 12, skipped-D 72, unsupported 133
+# totals 466, differs 2, match-pin 73, match-truth 174, refused-by-name 12, skipped-D 72, unsupported 133
