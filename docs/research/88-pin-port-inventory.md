@@ -43556,3 +43556,39 @@ of the line sit at the same point, and each wedge's contact edge lies on the oth
 **Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+
+## make3 port slice 2 as built (12-06, area-make3-2): the remaining G-18 rows (PF112, PF120)
+
+Each row checked against main before porting:
+
+| Pin PR | What | On main | This slice |
+|---|---|---|---|
+| #25328 | boolean | boolean slice 7 | none |
+| #25122 | sheet metal | scx-sheetmetal test | none |
+| #25491 | corner ball | scx-boolean corner_ball | none |
+| #24491 | planar region boolean | scx-planar region_boolean | none |
+| #24024 | ruled surfaces | not needed (scx does not take the ruled route) | none |
+| #25286 | a cylinder face that winds | `a_cylinder_face_that_winds_is_its_cylinder` (scx keeps the cylinder) | none |
+| #25278 | flat settles nothing when its pcurves cannot be made | `plane_settled` already returns false on an exact-loops error | none (the pin's test reaches an internal cap; test-gaps candidate) |
+| #25133 | ring cut flat, one loop | refused: the loop's way round could not be read | fixed |
+| #25083 | whole turn's box starts at its seam | builds clean | test only |
+
+#25133: `Assembler::torus_outside` read the torus face's loop with `exact_loops`, which
+needs each edge within the file's uncertainty of the torus; the ring's spline lies 1.26e-4 mm
+off, and those edges only get their proved gaps in the later gap pass. The face is now read
+with `near_proofs` (each loop edge's gap proved up front, the same `OnSurface::prove` the gap
+pass runs, shared through the new `edge_gap`) and `exact_loops_proved`. Pin
+`complete_outsides` -> scx `torus_outside` (already ported; whole). Built: the torus less the
+cap, counts [2, 2, 2, 3, 2], volume 9738.568039481 against the closed form 9738.568039430.
+
+Tests added: `tp_step::a_ring_cut_flat_is_the_torus_less_the_cap_its_one_loop_bounds` (the
+pin's fixture `torus_ring_flat_one_loop.step`), and
+`tp_step::a_cylinder_whose_rim_starts_a_hair_off_its_seam_is_the_cylinder` (#25083 through a
+file, rims 1e-9 to 4e-6 rad off the seam either side). None removed.
+
+Cost: only faces whose loops wind round neither way on a torus take the new proofs; every edge
+on such a face is proved twice (once here, once in the gap pass), marked `// perf:`. Main
+refuses the ring, so there is no before figure for it.
+
+sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
+bugs: none. pin-shape: none.

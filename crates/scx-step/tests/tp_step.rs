@@ -503,6 +503,62 @@ fn cylinder_body(w: &mut W, r: f64, h: f64) -> u64 {
     w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
 }
 
+/// The pin's `a_whole_turns_box_is_the_turn_from_its_seam_whichever_side_its_edges_end`
+/// (#25083), through a file: a cylinder of radius 2 and height 1.5 whose seam is the ruling at
+/// angle 0, one of its rims starting `off` rad round from the seam (its vertex written up to
+/// 8e-6 mm from the seam's end, under the file's 1e-5 mm). Whichever rim and whichever side,
+/// it builds the closed cylinder with nothing found and the volume of its closed form; in the
+/// pin a rim 1e-9 rad before the seam turned the face's frame there and the check failed the
+/// face on a near miss of its seam.
+#[test]
+fn a_cylinder_whose_rim_starts_a_hair_off_its_seam_is_the_cylinder() {
+    let (r, h) = (2.0, 1.5);
+    for off in [1e-9, -1e-9, 6e-7, -6e-7, 4e-6, -4e-6] {
+        for upper in [false, true] {
+            let mut w = W::default();
+            let at = |a: f64, z: f64| [r * fmath::cos(a), r * fmath::sin(a), z];
+            let (a0, a1) = if upper { (0.0, off) } else { (off, 0.0) };
+            let (v0, v1) = (w.vertex(at(a0, 0.0)), w.vertex(at(a1, h)));
+            let rim = |w: &mut W, v: u64, z: f64| {
+                let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+                w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+            };
+            let (b, t) = (rim(&mut w, v0, 0.0), rim(&mut w, v1, h));
+            let seam = w.line_edge((v0, at(0.0, 0.0)), (v1, at(0.0, h)), true);
+            let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+            let side = side(
+                &mut w,
+                &Cyl {
+                    circles: [b, t],
+                    seam,
+                    surface,
+                },
+                true,
+            );
+            let ob = w.oe(b, false);
+            let bb = w.bound(&[ob], true, true);
+            let pb = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let bottom = w.face(&[bb], pb, false);
+            let ot = w.oe(t, true);
+            let tb = w.bound(&[ot], true, true);
+            let pt = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let top = w.face(&[tb], pt, true);
+            let shell = closed_shell(&mut w, &[bottom, side, top]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let s = built(&w.file_in(&[solid], 1e-5, false));
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{off} {upper}");
+            assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{off} {upper}");
+            let want = PI * r * r * h;
+            assert!(
+                (vol(&s) - want).abs() < 1e-6 * want,
+                "{off} {upper}: {}",
+                vol(&s)
+            );
+        }
+    }
+}
+
 /// A uncertainty wider than the whole part is the file's own statement: a cylinder 0.05 mm in
 /// radius and 0.1 mm tall under an uncertainty of 0.01 and of 0.005 mm is still that
 /// cylinder, with the volume of its closed form, never a prism or a body the accuracy swallows.
@@ -2927,6 +2983,27 @@ fn a_ball_cut_flat_with_no_flat_is_left_as_read() {
     let s = built(&ball_cut_flat([0.0, 0.0, 1.0], false));
     assert_eq!(s.kind, SolidOrSheet::Sheet);
     near(sheet_area(&s), 80.0 * PI);
+}
+
+/// The pin's `a_ring_cut_flat_imports_as_the_torus_less_the_cap_its_one_loop_bounds` (#25133,
+/// its `torus_ring_flat_one_loop.step`, tests/data, MIT OR Apache-2.0, a synthetic ring by the
+/// SolidCraft contributors): a torus of radii 20 and 5 about z cut flat by the plane x = 23, two
+/// faces sharing one closed spline edge, the flat inside it and the rest of the torus outside
+/// it, the torus face's one loop clockwise about it. It reads as the torus less the cap, one
+/// closed body of two faces; the spline edge and the torus's two seams through one new vertex
+/// as its edges. The spline lies 1.26e-4 mm off the torus, past the file's 1e-5 mm, so the
+/// loop's way round is read with the edge's proved gap (`near_proofs`); before, the loop could
+/// not be placed, the face was left as the cap turned over, and the body was refused. Volume
+/// `2 pi^2 20 25` less the cap's 131.0363616589 (the pin's Gauss-Legendre figure, steady from
+/// 50 to 400 points); the strip the spline leaves is under 0.06 mm^3.
+#[test]
+fn a_ring_cut_flat_is_the_torus_less_the_cap_its_one_loop_bounds() {
+    let t = include_str!("data/torus_ring_flat_one_loop.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    let want = 2.0 * PI * PI * 20.0 * 25.0 - 131.036_361_658_9;
+    assert!((vol(&s) - want).abs() < 0.06, "{} against {want}", vol(&s));
 }
 
 /// The pin's #15046: a ball written as two faces on one sphere sharing one loop, the cap past
