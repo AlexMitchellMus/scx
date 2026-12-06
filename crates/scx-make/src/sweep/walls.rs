@@ -34,11 +34,12 @@
 //!   ([`Wall::OnAxis`]). Each such vertex is merged where the walls either side meet (the
 //!   path-tangent lines through its places at the chain's two ends), its accuracy recorded
 //!   when the spread passes the zone; the walls keep the true offset, so the volume does.
-//!   It must lie between two lines of the outer loop, or where an arc's circle touches the
-//!   axis: an outer arc or circle touching it inside itself is split there first (the pin's
-//!   horn bend, [`Wall::Split`]), each part's wall a horn torus closing to the touch. Other
-//!   arcs and holes must keep `near`
-//!   off the axis.
+//!   It must lie between lines of the outer loop, where an arc's circle touches the axis
+//!   (an outer arc or circle touching it inside itself is split there first: the pin's horn
+//!   bend, [`Wall::Split`], each part's wall a horn torus closing to the touch), or at the
+//!   end of an arc that reaches farthest towards the axis there (its wall's pole: a sphere
+//!   for an arc centred on the axis, the pin's half disc turned about its diameter, #24082).
+//!   Other arcs and holes must keep `near` off the axis.
 //! - **Refused.** An arc piece the profile passes through the axis of by more than `near`,
 //!   or touches other than as above ([`Refusal::TightArc`]); a line piece too short for
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
@@ -862,7 +863,10 @@ impl Plan {
                 let m = lp.segments.len();
                 for (i, s) in lp.segments.iter().enumerate() {
                     let on = |j: usize| l == 0 && axis.get(j % m.max(1)) == Some(&true);
-                    walls.push(if on(i) && on(i + 1) {
+                    // a line between two vertices on the axis lies on it; an arc between
+                    // two (a half circle turned about its diameter, PF1530) sweeps its wall
+                    let line = matches!(s, Segment::Line { .. });
+                    walls.push(if line && on(i) && on(i + 1) {
                         None
                     } else {
                         Some(wall(run, &place, ends, t, s, lp.at(i), zone)?)
@@ -1259,9 +1263,11 @@ fn turns(
 /// radius` in the profile's plane (`d` towards the axis), by stored segment start; none when
 /// the profile reaches the axis by no vertex. Such a vertex turns about the axis in place
 /// (#23447, #23517): it sweeps no edge, and a line between two of them no face. The walls
-/// are not moved. Only a vertex between two lines, or an arc whose circle touches the axis
-/// there (a horn torus's pole, `split_touches`), may do so: none for an arc reaching that
-/// close inside itself (its wall would pinch off its ends) or a hole.
+/// are not moved. Only a vertex between lines, arcs whose circle touches the axis there (a
+/// horn torus's pole, `split_touches`) and arcs reaching farthest towards the axis at that
+/// end (their wall's pole there: a sphere's for an arc centred on the axis, PF1530) may do
+/// so: none for an arc reaching that close inside itself (its wall would pinch off its
+/// ends) or a hole.
 fn touch(
     outer: &[Segment],
     holes: &[Lp],
@@ -1282,19 +1288,24 @@ fn touch(
             fmath::hypot(t.x - q.x, t.y - q.y) <= near
         })
     };
+    // an arc reaching farthest towards the axis only at its ends (its circle's farthest
+    // point lies outside it): one ending on the axis meets it there and turns away, its wall
+    // closing to that end as a pole (a sphere where the circle's centre is on the axis: the
+    // pin's half disc turned about its diameter, #24082); its inside keeps off the axis
+    let ends_reach =
+        |s: &Segment| arc2(s).is_some_and(|g| !within(fmath::atan2(d.1, d.0), g.a0, g.sweep));
     let m = outer.len();
     let mut flags = vec![false; m];
     for (j, here) in outer.iter().enumerate() {
         let before = outer.get((j + m - 1) % m)?;
-        if !line(here)
-            && reach(&[*here], d, zone) > inside
-            && !(tangent_at(here, here.start()) || tangent_at(here, here.end()))
-        {
+        let kept =
+            tangent_at(here, here.start()) || tangent_at(here, here.end()) || ends_reach(here);
+        if !line(here) && reach(&[*here], d, zone) > inside && !kept {
             return None;
         }
         let q = here.start();
         if d.0 * q.x + d.1 * q.y > inside {
-            let ok = |s: &Segment| line(s) || tangent_at(s, q);
+            let ok = |s: &Segment| line(s) || tangent_at(s, q) || ends_reach(s);
             if !ok(here) || !ok(before) {
                 return None;
             }
@@ -1614,6 +1625,20 @@ impl<'p, 'd> Build<'p, 'd> {
                 .unwrap_or(false)
     }
 
+    /// Whether segment `i` of loop `l` lies on arc piece `p`'s axis and sweeps no face there
+    /// ([`Wall::OnAxis`]): a line between two vertices on it. An arc with both ends on the
+    /// axis (a half circle turned about its diameter, PF1530) still sweeps its wall.
+    fn sweeps_nothing(&self, p: usize, l: usize, i: usize) -> bool {
+        p < self.plan.runs.len()
+            && self
+                .plan
+                .surfaces
+                .get(p)
+                .and_then(|w| w.get(l))
+                .and_then(|w| w.get(i))
+                .is_some_and(Option::is_none)
+    }
+
     /// The first section, going back from `k`, that has what `same(piece)` says each arc
     /// piece passed over leaves where it was: a vertex or edge on its axis.
     fn first_section(&self, k: usize, same: impl Fn(usize) -> bool) -> usize {
@@ -1660,7 +1685,7 @@ impl<'p, 'd> Build<'p, 'd> {
     /// Segment `i`'s edge in section `k`: a line, a circle in a station's section, an
     /// ellipse in a mitre's.
     fn rim(&mut self, k: usize, l: usize, i: usize) -> Result<(EdgeId, Sense), MakeError> {
-        let k = self.first_section(k, |p| self.on_axis(p, l, i) && self.on_axis(p, l, i + 1));
+        let k = self.first_section(k, |p| self.sweeps_nothing(p, l, i));
         let (k, place) = self.section(k)?;
         if let Some(&e) = self.rims.get(&(k, l, i)) {
             return Ok(e);
@@ -1894,9 +1919,10 @@ impl<'p, 'd> Build<'p, 'd> {
             return Ok(Wall::Face(self.asm.face_between(surface, &loops, sides)?));
         }
         // A vertex on an arc piece's axis has no rail: the wall closes to it. On a horn
-        // torus that vertex is the surface's pole, which the face's loop passes by a
-        // collapsed edge of its own (as the revolve's).
-        let pole = matches!(surface, Surface::Torus(_));
+        // torus or a sphere (an arc centred on the axis ending on it, PF1530) that vertex is
+        // the surface's pole, which the face's loop passes by a collapsed edge of its own (as
+        // the revolve's).
+        let pole = matches!(surface, Surface::Torus(_) | Surface::Sphere(_));
         let mut uses = Vec::with_capacity(4);
         uses.push(self.rim(p, l, i)?);
         if !self.on_axis(p, l, i + 1) {

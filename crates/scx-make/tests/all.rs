@@ -96,6 +96,7 @@ mod sweep_general;
 mod sweep_horn;
 mod sweep_laws;
 mod sweep_meeting;
+mod sweep_on_its_edge;
 mod sweep_open;
 mod sweep_profiles;
 mod sweep_revolved;

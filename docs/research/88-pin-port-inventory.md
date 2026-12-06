@@ -42708,6 +42708,32 @@ SolidCraft's welds (doc `weld_edge`, `weld_spot`, `weld_fusion`, `weld_projectio
 - **Mapping:** `CurveRayPoint { parameter, point, on_ray, distance }` -> `RayNearest { at, point, on_ray, depth, distance }`. The pin's `Error::Argument` refusals sit where scx makes the ray (`Line::new`: `Degenerate::Direction`, `NotFinite(Direction | Origin)`) and in the query (`PropertyError::Tolerance`). The pin's `None` (its solver found nothing) has no scx counterpart: the certified search always gives the nearest pair or a typed error. The callers' "found within tol" filter reads `distance` as before. The record's own range is the caller's `over` (a circle's in radians, as the pin's `record_parameter`).
 - **Tests** (crates/scx-curve/tests/ray_nearest.rs, 3 -> 7): ported all four of the pin's solidcore-ops `tests/curve_closest_to_ray.rs`: `a_ray_through_a_point_of_a_space_curve_lands_on_it` (the twisted cubic as its exact Bezier, where the pin fits 17 points), `a_ray_through_a_circle_lands_on_it_in_radians`, `a_ray_pointing_away_is_nearest_at_its_origin` (as `..._from_a_line_...`; the point is asserted within sqrt(6 tol), the place a distance proved within tol fixes at that quadratic least, where the pin asserts its solver's 1e-9), `malformed_rays_are_refused`. Removed: none.
 - No code change, no rig arm (a free-curve query, not a traced op). retries: none. slow-downs: none (tests only). sampled: none. solidcore bugs: none. pin-shape: none.
+## sweep-gaps2 port slice 1 as built (12-06, area-sweep-gaps2-1): a profile turned about its own edge (PF1530)
+
+- **What.** A closed profile swept round an arc whose axis lies along one of the profile's own lines now builds
+  (pin #24082 `hole_touches_the_floor_of_a_swept_groove`: a half disc of radius 4 runs 6 along a line, then a
+  quarter arc of radius 4 about its diameter, ending in a quarter ball). It was `Refusal::TightArc` (reach equal to
+  the radius). The walls already let a vertex turn in place on the axis between lines (#23447, #23517) or at a horn
+  torus's pole; `touch` now also takes an arc whose farthest reach towards the axis is at its end (its circle's
+  farthest point lies outside the arc), so its wall closes to that end as a pole: a sphere for an arc centred on the
+  axis. Two fixes it needed: a segment sweeps nothing (`Wall::OnAxis`, no surface, its rim shared back to the
+  first section) only when it is a line between on-axis vertices, not an arc with both ends there; and a sphere's
+  pole is passed by a collapsed edge, as the horn torus's.
+- **Still refused.** A profile that crosses the axis (the same half disc lifted 0.1 past it: `TightArc`, the bend
+  ends the path so `bent::takes` does not take it); an arc reaching the axis inside itself other than by a tangent
+  touch; holes on the axis. An arc ending on the axis whose circle's centre is off the axis would need a spindle
+  torus wall: `Unsupported::SpindleTorus` by name (was `TightArc`); no case asks for it.
+- **Mapping.** pin `solidcore::sweep::segments::sweep_along_segments` (arc piece revolved, profile on its axis) ->
+  `scx_make::sweep::walls` `touch` / `Plan` (already ported; this closes the profile-on-its-own-edge case).
+  Ledger unchanged.
+- **Tests.** Ported: pin #24082 as scx-rig tests/ops.rs
+  `a_hole_touches_the_floor_of_a_groove_turned_about_its_own_edge` (block, groove sweep, its half-turn copy,
+  the hole: the pin's closed form 31236.592990994 within 1e-3, one shell; the groove alone at
+  `pi R^2 L / 2 + pi R^3 / 3`). New: scx-make tests/sweep_on_its_edge.rs
+  `a_half_disc_turned_about_its_diameter_ends_in_a_quarter_ball` (volume and area closed forms to 1e-9, scx_check
+  clean, the arc's wall a sphere, the diameter on the axis) and `a_half_disc_past_the_axis_is_still_refused`.
+- sampled: none. retries: none. slow-downs: none added (the change admits a case that refused before; the check is
+  one angle test per arc). solidcore bugs: none. pin-shape: none.
 
 ## dc-scx6 slice 2 as built (12-06, area-dc-scx6-2): PF1531, SolidCraft's non-display uses of EvalSurface
 
