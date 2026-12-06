@@ -822,7 +822,8 @@ fn curved_footprint(l: scx_brep::Loop<'_>, band: &Band, zone: f64) -> Option<Ext
 /// The footprint loop `l` of a support of normal `normal`, where it lies in the support's
 /// plane and whole in `band` (`None` otherwise), with its segments in a frame on the support
 /// (x along the band's edge, z along `normal`) where every use is a line, a circle, an
-/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]); the
+/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]) or a
+/// polynomial NURBS of degree 3 or less (its Bezier spans, [`scx_local::nurbs_spans`]); the
 /// segments are `None` for a footprint with another NURBS (a cut needs none). A whole ellipse
 /// is two arcs (a [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A
 /// NURBS's reach is its control polygon's (which holds it): a footprint near the band's side
@@ -944,10 +945,8 @@ fn footprint(
                         }
                     })
                 } else {
-                    // a polynomial NURBS: a cut is kept by its reach alone; a boss's column
-                    // is not made from one, the Boolean refusing the column's walls where
-                    // they meet the boss's at a span joint (PF1076)
-                    None
+                    // a polynomial NURBS: its Bezier spans, in the use's sense
+                    scx_local::nurbs_spans(n, *interval, u.sense(), &frame)
                 };
                 match spans {
                     Some(spans) => segs.extend(spans),
@@ -1458,6 +1457,9 @@ pub(crate) fn blend_kept(
         let column = extrude(&region, frame, span, cx)
             .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
             .body;
+        // perf: SD92: a boss with a polynomial NURBS footprint makes NURBS walls on both the
+        // boss and its column; these two Booleans then cost 47.7G instructions for the 4-span
+        // spline boss under a round r 8 (main refused it at 0.325G; pin figure owed)
         let tool = boolean(body, &column, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         let step = boolean(&at, &tool.body, BooleanOp::Union, cx)
