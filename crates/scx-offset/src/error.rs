@@ -345,6 +345,9 @@ pub enum BlendWhy {
     /// it does not come off the body, move with a moved support, or go back on the drafted
     /// or moved one, whole.
     Standing,
+    /// A NURBS round's section across its rails is not read: the middle of a rail does not
+    /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
+    NoSection,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -432,12 +435,6 @@ pub enum SheetWhy {
     /// A spline face's offset has no certified net within the resolution, or its own surface
     /// no exact net (an offset surface).
     Net {
-        /// The face.
-        face: FaceId,
-    },
-    /// The face is on a spline and another face of the sheet is on another surface:
-    /// [`crate::thicken`] builds a spline sheet on one surface.
-    Mixed {
         /// The face.
         face: FaceId,
     },

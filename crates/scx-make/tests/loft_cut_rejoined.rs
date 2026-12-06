@@ -87,11 +87,19 @@ fn a_loft_cut_by_a_box_is_whole_again_when_its_halves_unite() {
     let doc = Document::default();
     let tube = tube();
     close(volume(&tube), LOFT, "loft");
-    // The row's box, and one whose wall stops short of the net's seam on both halves.
-    for (name, x) in [("x 0.3", 0.3), ("x 1", 1.0)] {
+    // The row's box, and one whose wall stops short of the net's seam on both halves; then
+    // (PF1267) three whose cut planes hold a wall's boundary curve where it meets a cap
+    // circle at the window's corner, each half's wall read across the net's seam.
+    for (name, o) in [
+        ("x 0.3", [0.3, -8.0, -1.0]),
+        ("x 1", [1.0, -8.0, -1.0]),
+        ("x 0", [0.0, -8.0, -1.0]),
+        ("x 1 y 1", [1.0, 1.0, -1.0]),
+        ("x 1 z 4", [1.0, -8.0, 4.0]),
+    ] {
         let doc2 = Document::default();
         let cut = block(
-            &frame([x, -8.0, -1.0]),
+            &frame(o),
             [9.0, 16.0, 12.0].map(Length::from_mm),
             &mut PlainCx::new().cx(&doc2),
         )

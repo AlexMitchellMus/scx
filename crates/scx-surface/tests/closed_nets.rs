@@ -221,7 +221,7 @@ fn a_torus_is_tied_across_both_seams_and_its_four_corners_are_one_point() {
 /// window's ends exactly, with the same points (row PF935). A window across the seam is
 /// still refused.
 #[test]
-fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain() {
+fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain_or_across_its_seam() {
     use scx_nurbs_surface::ParamAxis;
     use std::sync::Arc;
     let r = 5.0;
@@ -257,8 +257,27 @@ fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain() {
             }
         }
     }
-    let across = Extent2d::from_bounds(-1.0, 2.0, 1.0, 7.0).unwrap();
-    assert!(s.to_nurbs(&across).is_err());
+    // A window across the seam (row PF1267) is the two restrictions each side joined at
+    // the seam: the net at every uv, within the pin's G0 closure gap.
+    for (lo, hi) in [(-1.0, 1.0), (p - 2.0, p + 3.0), (-p - 1.0, -p + 0.5)] {
+        let w = Extent2d::from_bounds(lo, 2.0, hi, 7.0).unwrap();
+        let piece = s.to_nurbs(&w).unwrap();
+        assert_eq!(piece.domain(), w, "window {lo}..{hi}");
+        for k in 0..=8 {
+            let u = lo + (hi - lo) * f64::from(k) / 8.0;
+            let turn = ((u / p).floor()) * p;
+            let (a, b) = (at(&piece, u, 4.0), at(&n, u - turn, 4.0));
+            for i in 0..3 {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-9,
+                    "window {lo}..{hi} at {u}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+    // Across two copies' ends: refused.
+    let twice = Extent2d::from_bounds(-1.0, 2.0, p + 1.0, 7.0).unwrap();
+    assert!(s.to_nurbs(&twice).is_err());
     // A net with no period is refused past its domain as before.
     let open = scx_surface::Surface::Nurbs(Arc::new(c.to_nurbs(&whole(p, 0.0, 10.0)).unwrap()));
     assert!(
