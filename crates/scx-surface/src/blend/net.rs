@@ -949,7 +949,27 @@ fn radius_at(blend: &Blend, t: f64, seeds: &Seeds) -> f64 {
 /// station or its series is not had.
 fn progress_at(blend: &Blend, t: f64, seeds: &Seeds) -> Option<f64> {
     let s = seeds.station(blend, t).ok()?;
-    let x = station_x(&s);
+    progress_of(blend, &s, true).map(|(least, _)| least)
+}
+
+impl Blend {
+    /// The least progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` at the station `s`, over
+    /// `|c'|^2` (the pin's `judge_ball_at`, its check 3: `f_tt / |c'|^2` on the section, row
+    /// `PF1292`): over the feet, and with `arc` over the touch circle's arc between them too
+    /// (the pin reads the arc for a circular section only). The envelope of the balls folds
+    /// back on itself where it is not above zero. Read in `f64` at the station, as the pin
+    /// reads it. `None` where the station's series is not had or the centre does not move
+    /// (`c' = 0`).
+    #[must_use]
+    pub fn progress(&self, s: &Station, arc: bool) -> Option<f64> {
+        progress_of(self, s, arc).map(|(least, cp2)| least / cp2)
+    }
+}
+
+/// [`Blend::progress`]: the least progress and `|c'|^2`.
+fn progress_of(blend: &Blend, s: &Station, arc: bool) -> Option<(f64, f64)> {
+    let t = s.t();
+    let x = station_x(s);
     let ov = station::over(blend, Ivl::from(t), Approach::Above, x)?;
     let sol = station_solved(blend, Ivl::from(t), Approach::Above, x, &ov, 3)?;
     let mid = |v: Vec3<Ser>, k: usize| Vec3::new(v.x.at(k).mid(), v.y.at(k).mid(), v.z.at(k).mid());
@@ -967,7 +987,7 @@ fn progress_at(blend: &Blend, t: f64, seeds: &Seeds) -> Option<f64> {
     let mm = c + cp * ((f0 - c).dot(cp) / cp2);
     let e1 = f0 - mm;
     let rho = e1.length();
-    if rho > 1e-12 * r {
+    if arc && rho > 1e-12 * r {
         let e1 = e1 * (1.0 / rho);
         let q = f1 - mm;
         let e2 = q - e1 * q.dot(e1);
@@ -986,7 +1006,7 @@ fn progress_at(blend: &Blend, t: f64, seeds: &Seeds) -> Option<f64> {
         }
         least = least.min(a0 - (mm - c).dot(cpp) - rho * most);
     }
-    least.is_finite().then_some(least)
+    least.is_finite().then_some((least, cp2))
 }
 
 /// A certified lower bound on the progress over every touch circle's arc of the span

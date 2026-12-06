@@ -18,9 +18,11 @@ use scx_curve::Curve2;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::pcurve_of;
 use scx_testkit::bodies::{Kind, generate};
 
@@ -410,27 +412,21 @@ fn bounds_scale_with_the_map() {
     assert!(r.edges().all(|e| e.accuracy().is_none()));
 }
 
-/// Row PF1628: a similarity keeps a certificate. Every edge, vertex and use of a block given a
-/// certified bound well inside the resolution: a rigid motion and a mirror keep each one as
-/// it was, a uniform scale keeps it certified with its bound times the scale (down as well
-/// as up: the identity keeps it at any size), and a map that is not a similarity keeps none
-/// as a proof (the certificate read other geometry: `Unproven`, or within the resolution
-/// gone).
-#[test]
-fn a_similarity_keeps_certified_records() {
-    let bound = 1.0e-9;
-    let rec = |mm: f64| {
-        Arc::new(Recorded {
-            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
-            basis: Basis::Certified(Cert {
-                claim: Claim::CurveOnSurfaces,
-                bound: Length::from_mm(mm),
-                method: Method::Interval,
-                reads: Reads::NONE,
-            }),
-        })
-    };
-    let b = body(Kind::Block, 1, 1);
+fn certified(mm: f64) -> Arc<Recorded> {
+    Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: Length::from_mm(mm),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
+/// `b` with every edge, vertex and use given the certified bound `bound`.
+fn all_certified(b: &Brep, bound: f64) -> Brep {
+    let rec = certified;
     let mut d = b.edit();
     let (es, vs, fs): (Vec<_>, Vec<_>, Vec<_>) = (
         b.edges().map(Edge::id).collect(),
@@ -454,17 +450,33 @@ fn a_similarity_keeps_certified_records() {
             u.bound = Some(rec(bound));
         }
     }
-    let b = d.finish(&doc()).unwrap().0;
-    let records = |m: &Brep| {
-        let mut all: Vec<Option<Recorded>> = m.edges().map(|e| e.accuracy().copied()).collect();
-        all.extend(m.vertices().map(|v| v.accuracy().copied()));
-        all.extend(m.faces().flat_map(|f| {
-            f.loops()
-                .flat_map(|l| l.uses().map(|u| u.bound().copied()).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        }));
-        all
-    };
+    d.finish(&doc()).unwrap().0
+}
+
+/// Every edge's, vertex's and use's record, in order.
+fn records(m: &Brep) -> Vec<Option<Recorded>> {
+    let mut all: Vec<Option<Recorded>> = m.edges().map(|e| e.accuracy().copied()).collect();
+    all.extend(m.vertices().map(|v| v.accuracy().copied()));
+    all.extend(m.faces().flat_map(|f| {
+        f.loops()
+            .flat_map(|l| l.uses().map(|u| u.bound().copied()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    }));
+    all
+}
+
+/// Row PF1628: a similarity keeps a certificate. Every edge, vertex and use of a block given a
+/// certified bound well inside the resolution: a rigid motion and a mirror keep each one
+/// certified, a uniform scale keeps it certified with its bound times the scale (down as well
+/// as up: the identity keeps it at any size), each widened only by the map's own rounding
+/// (row PF1662: under 1e-12 here, the block within a few tens of the origin), and a map that
+/// is not a similarity keeps none as a proof (the certificate read other geometry:
+/// `Unproven`, or within the resolution gone).
+#[test]
+fn a_similarity_keeps_certified_records() {
+    let bound = 1.0e-9;
+    let rec = certified;
+    let b = all_certified(&body(Kind::Block, 1, 1), bound);
     let n = records(&b).len();
     assert!(n > 0 && records(&b).iter().all(|r| *r == Some(*rec(bound))));
     for (name, a, k) in [
@@ -480,8 +492,10 @@ fn a_similarity_keeps_certified_records() {
             let Basis::Certified(c) = r.basis else {
                 panic!("{name}: {:?}", r.basis);
             };
-            assert_eq!(r.acc.length().mm(), bound * k, "{name}");
-            assert_eq!(c.bound.mm(), bound * k, "{name}");
+            for got in [r.acc.length().mm(), c.bound.mm()] {
+                let added = got - bound * k;
+                assert!(added > 0.0 && added < 1.0e-12, "{name}: {got:e}");
+            }
         }
     }
     let shear = Affine::from_axes(
@@ -493,6 +507,102 @@ fn a_similarity_keeps_certified_records() {
     for r in records(&moved(&b, &shear).0).into_iter().flatten() {
         assert!(!matches!(r.basis, Basis::Certified(_)), "shear: {r:?}");
     }
+}
+
+/// Row PF1662: a certificate a similarity keeps takes the map's own rounding. A block far from
+/// the origin (millions of millimetres), every record certified at 1e-9, turned by a rigid
+/// motion: each vertex the map rounds lies within the added part of its bound of the exact
+/// image (enclosed in intervals), and that part, which grows with the reach, is larger than
+/// the bound itself there.
+#[test]
+fn a_kept_certificate_covers_the_maps_rounding_far_from_the_origin() {
+    let bound = 1.0e-9;
+    let far = moved(
+        &body(Kind::Block, 1, 1),
+        &Affine::translation(Vec3::new(3.0e6, -1.0e6, 2.0e6)),
+    )
+    .0;
+    let far = all_certified(&far, bound);
+    let a = rigid();
+    let r = moved(&far, &a).0;
+    let (x, y, z, t) = (a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part());
+    let iv = Ivl::from;
+    let mut rounded = 0;
+    for (old, new) in far.vertices().zip(r.vertices()) {
+        let p = old.point();
+        let exact = [
+            iv(t.x) + iv(p.x) * iv(x.x) + iv(p.y) * iv(y.x) + iv(p.z) * iv(z.x),
+            iv(t.y) + iv(p.x) * iv(x.y) + iv(p.y) * iv(y.y) + iv(p.z) * iv(z.y),
+            iv(t.z) + iv(p.x) * iv(x.z) + iv(p.y) * iv(y.z) + iv(p.z) * iv(z.z),
+        ];
+        let q = new.point();
+        let gap = [q.x, q.y, q.z]
+            .iter()
+            .zip(exact)
+            .map(|(&c, e)| (c - e.lo).abs().max((c - e.hi).abs()))
+            .map(|d| d * d)
+            .sum::<f64>()
+            .sqrt();
+        let Some(Basis::Certified(c)) = new.accuracy().map(|r| r.basis) else {
+            panic!("vertex record not kept: {:?}", new.accuracy());
+        };
+        let added = c.bound.mm() - bound;
+        assert!(gap <= added, "{gap:e} > {added:e}");
+        assert!(added > bound, "{added:e}");
+        rounded += usize::from(gap > 0.0);
+    }
+    assert!(rounded > 0, "no vertex rounded: the test reaches nothing");
+}
+
+/// Row PF1662 (b): a reversed sheet keeps a use's certificate only where its pcurve was carried
+/// exactly. A quad sheet, every use certified, one use's line pcurve given as the same line in
+/// NURBS form: the reversal maps the lines by its uv map but makes that one again
+/// (`pcurve_of` on the reversed plane), so its certificate, which read the old pcurve, is
+/// kept as `Unproven` with its bound; every other use stays certified.
+#[test]
+fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
+    let bound = 1.0e-9;
+    let b = all_certified(&body(Kind::QuadSheet, 1, 1), bound);
+    let mut d = b.edit();
+    let face = b.faces().next().unwrap().id();
+    let picked = {
+        let f = d.face_mut(face).unwrap();
+        let u = f.loops.iter_mut().flat_map(|l| &mut l.uses).next().unwrap();
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            panic!("a point use on a quad sheet");
+        };
+        let (t0, t1) = (interval.min(), interval.max());
+        let (p0, p1) = (curve.point(t0), curve.point(t1));
+        let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).unwrap();
+        let line = NurbsCurve::new(knots, vec![[p0.x, p0.y], [p1.x, p1.y]], None).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(line)),
+            interval: *interval,
+        };
+        u.edge
+    };
+    let b = d.finish(&doc()).unwrap().0;
+    let mut d = b.edit();
+    d.reverse_sheet(&doc()).unwrap();
+    let r = d.finish(&doc()).unwrap().0;
+    let (mut remade, mut kept) = (0, 0);
+    for f in r.faces() {
+        for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+            let rec = u.bound().copied().expect("a use's record dropped");
+            assert_eq!(rec.acc.length().mm(), bound);
+            let is_picked = f.id() == face && u.edge().id() == picked;
+            match rec.basis {
+                Basis::Unproven(c) if is_picked => {
+                    assert_eq!(c.bound.mm(), bound);
+                    remade += 1;
+                }
+                Basis::Certified(_) if !is_picked => kept += 1,
+                other => panic!("use of {:?}: {other:?}", u.edge().id()),
+            }
+        }
+    }
+    assert_eq!(remade, 1);
+    assert!(kept > 0);
 }
 
 /// A body mapped there and back keeps no more than the first trip gave it: a use's record is

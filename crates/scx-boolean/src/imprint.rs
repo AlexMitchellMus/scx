@@ -781,6 +781,16 @@ impl Build<'_> {
                         })
                     })
                     .transpose()?;
+                // A closed form's given pcurve states its own gap.
+                let bound = match (bound, s.gaps.get(k).copied().flatten()) {
+                    (None, Some(gap)) => Some(stated_record(Cert {
+                        claim: Claim::PcurveOnSurface,
+                        bound: gap,
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    })?),
+                    (bound, _) => bound,
+                };
                 for sense in [Sense::Forward, Sense::Reversed] {
                     self.given.entry((side, face)).or_default().push(Given {
                         edge: e,

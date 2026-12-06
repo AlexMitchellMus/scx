@@ -52,6 +52,14 @@
 //! for a cylinder of radius 10 and height 20 less the cone of radius `10.5 + z/2` about the
 //! vertical through `(-30, 0)`, from `d ≈ 1.309`.
 //!
+//! **A lens on a NURBS face** (research 88 "offset-exec5 slice 1 as built"), its neighbours'
+//! meet a circle: there is no closed form, so the moved meet is shown to keep the lens's own
+//! move from the surface over the face's parameter box by a certified lower bound, interval
+//! enclosures of the surface halved down to the resolution ([`spline_lens`], [`keeps_off`]);
+//! for the cylinder of radius 10 and height 20 less a degree-2 loft through circles about the
+//! vertical through `(-30, 0)` (radius 11 at `z = -1`, 15 at 11, 23 at 23), from about
+//! `d ≈ 0.98` (the moved rim keeps about 0.0088 more than `d` at `d = 1`).
+//!
 //! A face the asked planes close as they pass it, by the pin's offset of faces' reading
 //! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
 //! here: the passes squeeze it out with every face closing beside it, where deleting it alone
@@ -70,7 +78,9 @@
 //! `P'`'s height; for a round lens every face's distance from the centre or axis, read the
 //! same way, at most the moved radius; for one with its material outside every face's extent
 //! along the normal of the grown solid's tangent plane at the meet's nearest point at least
-//! the plane's level, [`About::tangent`]). A deletion refused, or an offset not shown inside, is
+//! the plane's level, [`About::tangent`]; for a NURBS lens every face's box at least the
+//! lens's move from the surface by the same bound, and one vertex of each shell in the body's
+//! material, [`spline_clear`]). A deletion refused, or an offset not shown inside, is
 //! [`OffsetUnsupported::TopologyChanges`] naming the lens.
 //!
 //! The pin decides the event from its edges' trims (neither curve reaches the third offset at
@@ -78,7 +88,8 @@
 //! mated before the offset, the event decided from the closed-form meet and proved on the
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
-//! up-front test takes. Not built: a lens on a torus or a NURBS face; a round lens whose meet
+//! up-front test takes. Not built: a lens on a torus, or on a NURBS face whose neighbours do
+//! not meet in a circle; a round lens whose meet
 //! is not a circle, or (material outside) whose axis is not along the circle's; a strip on a
 //! curved face; a concave lens (a notch's
 //! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
@@ -86,15 +97,17 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
+use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point, convex_along};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
+use scx_num::extent2d::Extent2d;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Alignment, Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
 use crate::consumed::extent;
@@ -459,9 +472,10 @@ pub(crate) fn empty(
         if crate::passes::closes(body, asks, f.id()) {
             continue;
         }
-        let side = match outward_plane(f) {
-            Some((o, n)) => plane_lens(body, f, asks, (o, n), tol),
-            None => round_lens(body, f, asks, tol),
+        let side = match (outward_plane(f), f.surface()) {
+            (Some((o, n)), _) => plane_lens(body, f, asks, (o, n), tol),
+            (None, Surface::Nurbs(net)) => spline_lens(body, f, net, asks, tol, cx)?,
+            (None, _) => round_lens(body, f, asks, tol),
         };
         if let Some(side) = side
             && convex(body, f, cx)?
@@ -597,6 +611,211 @@ fn hollow_lens(
     })
 }
 
+/// The side of the lens `f` on a NURBS surface `net`, moved in by `asks`, where its offset is
+/// empty: its neighbours' meet a circle ([`meet_circle`]) that, once moved, keeps at least the
+/// lens's own move `keep` from the face (within the resolution), shown by a certified lower
+/// bound ([`keeps_off`] with [`Ring::gap`]). There is no closed form for a NURBS lens, so the
+/// face is read over its whole parameter box: the surface there holds the face, so a bound on
+/// the box is a bound on the face (a part of the surface outside the face that comes nearer
+/// leaves the lens to the face-by-face offset). `None` for a lens not moved in, other
+/// neighbours, or a meet not shown clear.
+///
+/// Moved in, the body is the body without the lens `B0` less the far side `L` of the face, so
+/// its offset is `B0`'s offset with every point within `keep` of `L` taken away. A point `x`
+/// of `B0`'s offset outside `L` is at least `min(keep, |x - F|)` from `L` (a nearest point of
+/// `L` either lies on the face `F` or beyond `B0`'s boundary, which `x` keeps `keep` from), so
+/// the lens's offset takes nothing where the offset keeps `keep` from the face and lies in the
+/// body's material: [`spline_clear`] proves both on the result.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
+fn spline_lens(
+    body: &Brep,
+    f: Face<'_>,
+    net: &NurbsSurface<3>,
+    asks: &[(FaceId, Length)],
+    tol: f64,
+    cx: &Cx<'_>,
+) -> Result<Option<Side>, OffsetError> {
+    // Moved in (a negative ask), the far side grows by `keep`.
+    let keep = -asked(asks, f.id());
+    if keep <= tol {
+        return Ok(None);
+    }
+    let Some(pair) = lens_of(f) else {
+        return Ok(None);
+    };
+    let Some(ring) = meet_circle(body, pair, asks) else {
+        return Ok(None);
+    };
+    let Some(uv) = f.uv_box().and_then(|b| b.intersect(net.domain())) else {
+        return Ok(None);
+    };
+    let clear = keeps_off(net, uv, (keep - tol, tol), |lo, hi| ring.gap(lo, hi), cx)?;
+    Ok(clear.then(|| Side::Spline {
+        net: Box::new(net.clone()),
+        uv,
+        keep,
+    }))
+}
+
+/// Whether the offset `done` of the body without a NURBS lens (`net` over `uv`, kept `keep`
+/// from: [`spline_lens`]) is shown clear of the lens's far side grown by `keep`: every face's
+/// box keeps `keep` from the surface over `uv`, within the resolution ([`keeps_off`] with
+/// [`box_gap`]), and every shell of `done` lies in `body`'s material. The second is read at
+/// one vertex of each shell ([`classify_point`]): a shell keeps off the face and, being an
+/// offset inward, off the rest of `body`'s boundary, so it never crosses that boundary and
+/// lies wholly on the side of its vertex. A shell with no vertex is not shown.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
+fn spline_clear(
+    body: &Brep,
+    done: &Brep,
+    (net, uv, keep): (&NurbsSurface<3>, Extent2d, f64),
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let tol = done.resolution().xsect().mm();
+    for f in done.faces() {
+        let (Some(x), Some(y), Some(z)) =
+            (extent(f, Vec3::X), extent(f, Vec3::Y), extent(f, Vec3::Z))
+        else {
+            return Ok(false);
+        };
+        let face = (Point3::new(x.0, y.0, z.0), Point3::new(x.1, y.1, z.1));
+        if !keeps_off(
+            net,
+            uv,
+            (keep - tol, tol),
+            |lo, hi| box_gap(face, (lo, hi)),
+            cx,
+        )? {
+            return Ok(false);
+        }
+    }
+    let mut budget = cx.budget();
+    for shell in done.shells() {
+        let vertex = shell
+            .faces()
+            .flat_map(|(f, _)| {
+                f.uses()
+                    .map(|u| u.edge().start().point())
+                    .collect::<Vec<_>>()
+            })
+            .next();
+        let Some(p) = vertex else {
+            return Ok(false);
+        };
+        let solid = match classify_point(body, p, &mut budget, cx.stop) {
+            Ok(PointClass::In(r)) => body.region(r).is_some_and(scx_brep::Region::is_solid),
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            _ => false,
+        };
+        if !solid {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether every point of the surface `net` over the parameter box `uv` is shown at least
+/// `least` from a set (`tol` the resolution), where `gap(lo, hi)` bounds from below the set's distance from the box
+/// `[lo, hi]`. Each parameter box's piece of the surface is cut out
+/// ([`NurbsSurface::restrict`]) and enclosed by the box of its control points (with every
+/// weight positive the piece lies in their hull; the cut's rounding is far below the
+/// resolution), and halved both ways while its bound falls short; it fails at a point of the
+/// surface (a corner of the piece's net) nearer than `least`, or a piece whose box is within
+/// the resolution across, or that halves no further in `f64`. The
+/// stop is the definition's: an enclosure within the resolution is a point at the resolution,
+/// so the search is adaptive subdivision by a stated bound, not a retry. One unit of the
+/// context's budget a box.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
+fn keeps_off(
+    net: &NurbsSurface<3>,
+    uv: Extent2d,
+    (least, tol): (f64, f64),
+    gap: impl Fn(Point3, Point3) -> f64,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    // The hull holds the surface only where every weight is positive.
+    if !net
+        .weights()
+        .is_none_or(|w| w.points().iter().all(|&x| x > 0.0))
+    {
+        return Ok(false);
+    }
+    let mut budget = cx.budget();
+    let Ok(whole) = net.restrict(&uv) else {
+        return Ok(false);
+    };
+    let mut pieces = vec![(uv, whole)];
+    while let Some((b, piece)) = pieces.pop() {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        let points = piece.points();
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in points.points() {
+            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+                *l = l.min(x);
+                *h = h.max(x);
+            }
+        }
+        let (lo, hi) = (
+            Point3::new(lo[0], lo[1], lo[2]),
+            Point3::new(hi[0], hi[1], hi[2]),
+        );
+        if !(hi - lo).length().is_finite() {
+            return Ok(false);
+        }
+        if gap(lo, hi) >= least {
+            continue;
+        }
+        // The net's corners are the piece's corners, points of the surface.
+        let (rows, cols) = (points.nrows(), points.ncols());
+        for (i, j) in [(0, 0), (0, cols - 1), (rows - 1, 0), (rows - 1, cols - 1)] {
+            if let Some(&[x, y, z]) = points.get(i, j) {
+                let p = Point3::new(x, y, z);
+                if gap(p, p) < least {
+                    return Ok(false);
+                }
+            }
+        }
+        let (u0, u1, v0, v1) = (b.x_min(), b.x_max(), b.y_min(), b.y_max());
+        let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        if (hi - lo).length() <= tol || !(u0 < um && um < u1 && v0 < vm && vm < v1) {
+            return Ok(false);
+        }
+        for (a, c) in [(u0, um), (um, u1)] {
+            for (e, g) in [(v0, vm), (vm, v1)] {
+                let Some(q) = Extent2d::from_bounds(a, e, c, g) else {
+                    return Ok(false);
+                };
+                let Ok(part) = piece.restrict(&q) else {
+                    return Ok(false);
+                };
+                pieces.push((q, part));
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The distance between the boxes `a` and `b` (each its least and greatest corner): along
+/// each axis the gap between their ranges, none where they overlap.
+fn box_gap(a: (Point3, Point3), b: (Point3, Point3)) -> f64 {
+    let along = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0);
+    let x = along(a.0.x, a.1.x, b.0.x, b.1.x);
+    let y = along(a.0.y, a.1.y, b.0.y, b.1.y);
+    let z = along(a.0.z, a.1.z, b.0.z, b.1.z);
+    (x * x + y * y + z * z).sqrt()
+}
+
 /// A centre or an axis (a point and a unit direction) that a round lens's surface is about,
 /// or a cone's axis with the slope `tan α` of its radius along it.
 #[derive(Clone, Copy, Debug)]
@@ -649,6 +868,19 @@ struct Ring {
 }
 
 impl Ring {
+    /// A lower bound on the circle's distance from the box `[lo, hi]`: its distance from the
+    /// box's middle `p`, `√(h² + (ρ - r)²)` with `h` and `ρ` the parts of `p - c` along and
+    /// across `m`, less half the box's diagonal (every point of the box is within that of
+    /// `p`).
+    fn gap(self, lo: Point3, hi: Point3) -> f64 {
+        let Ring { c, m, r } = self;
+        let p = lo + (hi - lo) * 0.5;
+        let v = p - c;
+        let h = v.dot(m);
+        let rho = (v - m * h).length();
+        (h * h + (rho - r) * (rho - r)).sqrt() - 0.5 * (hi - lo).length()
+    }
+
     /// The greatest distance of the whole circle from `about`, and whether it is exact: for a
     /// centre `o`, `√(h² + (ρ + r)²)` with `h` and `ρ` the parts of `c - o` along and across
     /// `m`; for an axis along `m`, `|(c - q)⊥| + r`; for an axis `w` square to `m`,
@@ -807,7 +1039,7 @@ fn refused(lens: FaceId) -> OffsetError {
 }
 
 /// Where an empty lens's moved surface bounds the offset.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Side {
     /// A plane: its outward normal `n` and its moved height along it.
     Plane { n: Vec3, height: f64 },
@@ -818,6 +1050,13 @@ enum Side {
     /// solid lies at or below `level` along `n` ([`About::tangent`]), and the offset must lie
     /// at or above it.
     Clear { n: Vec3, level: f64 },
+    /// A NURBS face (its surface `net` over the face's parameter box `uv`): the offset must
+    /// keep `keep` from it and lie in the body's material ([`spline_lens`]).
+    Spline {
+        net: Box<NurbsSurface<3>>,
+        uv: Extent2d,
+        keep: f64,
+    },
 }
 
 /// An empty lens deleted ([`empty`]).
@@ -831,20 +1070,30 @@ pub(crate) struct Lens {
 
 impl Lens {
     /// Checks that the offset `done` of the body without the lens lies on the inner side of
-    /// the lens's moved surface, so the lens's offset cuts nothing from it.
+    /// the lens's moved surface, so the lens's offset cuts nothing from it. `body` is the body
+    /// with the lens, read for a NURBS lens ([`spline_lens`]).
     ///
     /// # Errors
     ///
     /// [`OffsetUnsupported::TopologyChanges`] naming the lens where a face is not shown
-    /// inside.
-    pub(crate) fn inside(&self, done: &Brep) -> Result<(), OffsetError> {
+    /// inside; [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
+    pub(crate) fn inside(&self, body: &Brep, done: &Brep, cx: &Cx<'_>) -> Result<(), OffsetError> {
         let tol = done.resolution().xsect().mm();
-        let within = |f: Face<'_>| match self.side {
-            Side::Plane { n, height } => extent(f, n).is_some_and(|(_, hi)| hi <= height + tol),
-            Side::Round { about, radius } => far(f, about).is_some_and(|r| r <= radius + tol),
-            Side::Clear { n, level } => extent(f, n).is_some_and(|(lo, _)| lo >= level - tol),
+        let shown = match &self.side {
+            &Side::Plane { n, height } => done
+                .faces()
+                .all(|f| extent(f, n).is_some_and(|(_, hi)| hi <= height + tol)),
+            &Side::Round { about, radius } => done
+                .faces()
+                .all(|f| far(f, about).is_some_and(|r| r <= radius + tol)),
+            &Side::Clear { n, level } => done
+                .faces()
+                .all(|f| extent(f, n).is_some_and(|(lo, _)| lo >= level - tol)),
+            Side::Spline { net, uv, keep } => {
+                spline_clear(body, done, (net.as_ref(), *uv, *keep), cx)?
+            }
         };
-        if done.faces().all(within) {
+        if shown {
             Ok(())
         } else {
             Err(refused(self.face))
@@ -889,6 +1138,53 @@ mod tests {
         let inside = About::Line(Point3::new(1.0, 0.0, 0.0), Vec3::Z);
         assert!(ring.near(inside).is_none());
         assert!(ring.near(About::Line(Point3::ORIGIN, Vec3::X)).is_none());
+    }
+
+    /// PF1651: the certified search on a flat patch (`z = 0` over `[0, 10]²`, a bilinear net)
+    /// against a circle of radius 2 about `(5, 5, 3)` square to `z`, its distance 3 from the
+    /// patch: shown at least 2.9, and not 3.5 (a point of the patch nearer), by the circle's
+    /// bound ([`Ring::gap`]) or a box's ([`box_gap`]); and the search is charged to the budget.
+    #[test]
+    fn a_patchs_least_distance_is_bounded_by_halving() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ];
+        let net = NurbsSurface::new(kv.clone(), kv, Net::new(2, 2, points).unwrap(), None).unwrap();
+        let uv = net.domain();
+        let ring = Ring {
+            c: Point3::new(5.0, 5.0, 3.0),
+            m: Vec3::Z,
+            r: 2.0,
+        };
+        let tol = 1e-5;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let by_ring = |least| keeps_off(&net, uv, (least, tol), |lo, hi| ring.gap(lo, hi), &cx);
+        assert_eq!(by_ring(2.9), Ok(true));
+        assert_eq!(by_ring(3.5), Ok(false));
+        let lid = (Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 8.0, 5.0));
+        let by_box =
+            |least| keeps_off(&net, uv, (least, tol), |lo, hi| box_gap(lid, (lo, hi)), &cx);
+        assert_eq!(by_box(2.9), Ok(true));
+        assert_eq!(by_box(3.5), Ok(false));
+        let mut spent = PlainCx::with_budget(0);
+        assert_eq!(
+            keeps_off(
+                &net,
+                uv,
+                (1.0, tol),
+                |lo, hi| ring.gap(lo, hi),
+                &spent.cx(&doc)
+            ),
+            Err(OffsetError::Exhausted)
+        );
     }
 
     /// PF1489: a block's faces are convex along every edge, read under the context's own

@@ -11,7 +11,9 @@
 //!   normal.
 //! - **The pcurves** follow by the [`UvMap`](scx_surface::UvMap) the reversal returns, as a
 //!   [`Draft::transform`] maps them (a line exactly, a kind that keeps its parameter by its
-//!   own image, any other made again on the new surface).
+//!   own image, any other made again on the new surface). A use keeps its bound; one whose
+//!   pcurve was made again keeps a certificate only as `Unproven` (row PF1662), as the
+//!   transform does: the certificate read the old pcurve.
 //! - **The loops** run the other way round: the outer loop is counter-clockwise about the
 //!   front, and the front is now the other side, so each loop's uses are taken in reverse
 //!   order with each sense flipped. Each use's pcurve and interval are kept, since a use in
@@ -28,15 +30,17 @@
 //! radial order depends on the surfaces' geometry and which this edit does not rewrite.
 
 use core::fmt;
+use std::sync::Arc;
 
 use scx_curve::ParamShift;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_nurbs_surface::ParamAxis;
 
 use super::Draft;
-use super::transform::{EdgeImage, TransformError, use_image};
+use super::transform::{Carried, EdgeImage, TransformError, use_image};
 use crate::document::Document;
 use crate::id::{EdgeId, FaceId};
 use crate::record::{EdgeUse, LoopRecord};
@@ -203,15 +207,17 @@ impl Draft {
                         accuracy: g.accuracy.clone(),
                         shift: ParamShift::NONE,
                     };
-                    let reach = |r: Option<&std::sync::Arc<scx_num::cert::Recorded>>| {
-                        r.map_or(zone, |r| r.acc.length().max(zone))
-                    };
+                    let reach =
+                        |r: Option<&Arc<Recorded>>| r.map_or(zone, |r| r.acc.length().max(zone));
                     let reach: Length = reach(u.bound.as_ref()).max(reach(g.accuracy.as_ref()));
                     let res = Resolution::new(reach * 2.0).unwrap_or_else(|| doc.resolution());
-                    let (geom, _) = use_image(id, u, &image, &surface, &uv, res)
+                    let (geom, carried) = use_image(id, u, &image, &surface, &uv, res)
                         .map_err(ReverseError::Pcurve)?;
                     let mut out = EdgeUse::new(u.edge, flip(u.sense), geom);
-                    out.bound.clone_from(&u.bound);
+                    out.bound = match carried {
+                        Carried::Exact => u.bound.clone(),
+                        Carried::Remade => remade_bound(u.bound.as_ref()),
+                    };
                     uses.push(out);
                 }
                 loops.push(LoopRecord::new(uses));
@@ -225,6 +231,20 @@ impl Draft {
             });
         }
         Ok(())
+    }
+}
+
+/// A use's bound where its pcurve was made again on the reversed surface (row PF1662): a
+/// certificate read the old pcurve, so it is kept as `Unproven` with its bound, as
+/// [`Draft::transform`] keeps one for a pcurve it makes again; any other record as it was.
+fn remade_bound(rec: Option<&Arc<Recorded>>) -> Option<Arc<Recorded>> {
+    let rec = rec?;
+    match rec.basis {
+        Basis::Certified(c) => Some(Arc::new(Recorded {
+            acc: rec.acc,
+            basis: Basis::Unproven(c),
+        })),
+        _ => Some(Arc::clone(rec)),
     }
 }
 

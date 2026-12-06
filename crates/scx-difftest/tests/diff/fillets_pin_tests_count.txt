@@ -694,7 +694,7 @@ pt-8b48a432e594b060#0 built - pin=built -
 pt-8b67c23c30d21e10#0 built sampled pin=built owed=RibTrace
 pt-8bf500d6f18466e7#0 built - pin=built -
 pt-8cace4039a399a26#0 built - pin=built -
-pt-8d024e2f5657e09f#0 failed - pin=built blend_corner_solve
+pt-8d024e2f5657e09f#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(37) })
 pt-8d2b4ab9148ffae9#0 built - pin=built -
 pt-8d47ecfd8f612c0f#0 built - pin=built -
 pt-8d93a82a4c1a99ea#0 built - pin=built -
