@@ -48284,6 +48284,63 @@ Tests: `keys::tests::both_directions_are_many_valued` (unit); `every_entity_foll
 (tests/write.rs: a block written, each entity's key names its written id, the key map read back
 gives one body entity per key and vertices land where they were); the closing-gaps read test
 checks every sewn edge pair is in the map. No pin function (scx-only API).
+## region-curves1 slice 1 as built (12-06, PF1634): regions from loose space curves
+
+SolidCraft's weld bodies (and the pin's `kernel-api` `Profiles::{planar_faces, extrude_curves,
+revolve_curves}`) hand the kernel a list of space curves; the pin orders them inside its ops
+(`Surface::create_plane_with_3d_curves`, `trimming_tools::order_curves_into_loops`,
+`find_outer_loops`, `create_faces_with_curves` keeping even depth). The ledger called these
+"replaced (scx-make takes typed regions)", but nothing turned loose curves into a `Region`.
+New `scx_planar::curve_regions`:
+
+- `region_of_curves(&[(Curve, Extent1d)], res, budget, stop) -> Result<CurveRegions{frame,
+  regions: Vec<CurveRegion{region, joins}>}, CurveRegionsError>`: plane by
+  `scx_curve::plane_of` at the zone (proved from hulls), frame z by the right-hand rule about the
+  first piece's loop; each piece read exactly by `read_in_plane` (lines, circles about the
+  normal as arcs/circles, rational circles proved, everything else as its NURBS form moved into
+  the plane and cut by `nurbs_segments`: ellipses, conics and splines exact); ends joined at the
+  zone (`join`), every chain closed; each loop checked alone (`Region::new`), then each pair by
+  `Region::new(larger, [smaller])` (crossing/touch refuse typed, a held answer = inside); even
+  depth outer, holes the loops directly inside. `joins` marks later spans of one input curve
+  for `extrude_joined`/`revolve_joined` (one wall per curve, as the pin's one edge per curve).
+- `regions_in_frame(pieces, &Frame, res, budget, stop)`: the same in the caller's plane (an
+  extrusion's, a revolution's through its axis), each piece's hull within the zone of it or
+  `OffPlane`.
+- Typed refusals: `NoPieces`, `Plane`, `NotPlanar`, `OffPlane`, `NotRead`, `Projection`,
+  `Piece`, `Spans`, `NotFinite`, `Open`, `Loop` (meets itself), `Crossing`, `Touching`,
+  `Nesting`.
+
+Mapping: `p8::create_planar_faces_with_3d_curves(_and_edges)`, `trimming_tools::
+order_curves_into_loops`, `find_outer_loops`, `p2::Surface::create_plane_with_3d_curves`,
+`solidcore_ops::sweep::{planar_faces, revolve}` -> ported (region step + `scx_make::{sheet,
+revolve}`); `sweep::extrude` note extended; `p2::join_touching_loops` -> partial (WR-405 touching
+hole joined into its loop is not held: an scx Region has no touching loops, refused typed
+`Touching`; follow-up row asked). Differences on purpose: on-plane at the zone, not the pin's
+1000x B-rep tolerance (a piece farther off cannot lie on a planar face within the resolution);
+nesting certified by `Region::new`, not tessellated areas and point tests.
+
+Tests: scx-planar `tests/curve_regions.rs` (16: order/direction, gaps under the zone, even-depth
+nesting, two islands, frame orientation, tilted far triangle, whole ellipse pi a b, tilted
+circle, two-span NURBS arch 32/3 with one wall, and each refusal); scx-make
+`tests/profile_curves.rs` (12) porting the pin's `solidcore-ops/tests/sweep.rs`
+`planar_faces_with_a_hole`, `extrude_rectangle`, `extrude_circle`, `extrude_circle_in_two_halves`,
+`extrude_circle_in_two_frames`, `extrude_half_disc_split_arc`, `revolve_rectangle_full`,
+`revolve_rectangle_quarter`, `a_profile_bezier_with_an_ordinary_end_extrudes_one_wall_per_curve`,
+`a_profile_bezier_that_turns_sharply_at_its_end_extrudes_to_a_solid` / `_revolves_to_a_solid`
+(closed forms: area, A h, Pappus; the pin's Green's-theorem volumes), plus extrusion against the
+profile's normal. Not portable here: the drafted extrusions (`scx_taper`, not this step), and
+`holes_touching_at_a_tangent_point_extrude_to_a_valid_solid` /
+`a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out` (touching loops: refused
+typed, the join_touching_loops gap).
+
+retries: none (the frame is chosen from the first loop's orientation before nesting; a
+clockwise first loop is read again in the turned frame: a choice from the geometry, declared as
+work below). slow-downs: new op, no caller or case reaches it yet, so no case moves; work added:
+loops checked pairwise (one `Region::new` per pair, the square of the loop count, `// perf:` at
+the site), the pieces read twice where the first loop runs clockwise, `join` run once here
+(`find_profiles` is not used). Op cost against the pin not measured: the pin's ordering is
+inside its planar_faces/extrude/revolve ops with no separable count. sampled: none (plane,
+readings and nesting certified). solidcore bugs: none. pin-shape: none.
 
 ## blend-split-f2 port slice 1 as built (PF1599, 12-06): a turned sphere's rim split in two edges, its seam over the top with no touch recorded
 
