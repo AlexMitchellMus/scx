@@ -780,6 +780,10 @@ pub(crate) struct Points {
     pub(crate) cross: [Vec<f64>; 3],
     /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
     pub(crate) shape: Option<f64>,
+    /// The spec's chord, in mm: the shaping's narrow rule holds a sliver against it (the pin's
+    /// `rules.tol`), not against the chord the face's edges reached, which is none on a face of
+    /// straight edges.
+    pub(crate) tol: f64,
     /// The boundary segments shaping, the pole caps and folds against the boundary asked to
     /// cut, kept across faces until the edges are cut.
     pub(crate) splits: Vec<Split>,
@@ -1075,20 +1079,27 @@ impl Points {
         }
     }
 
-    /// Loads a planar face's points (`uv`, places and mesh indices) and boundary segments,
-    /// for [`refine`] when the face is shaped.
-    pub(crate) fn load(
+    /// Loads a planar face's points (`uv`, places and mesh indices), boundary segments and
+    /// loops (each its points in order), for [`refine`] when the face is shaped. The loops are
+    /// what the shaping's narrow rule reads as the edges' points ([`Points::loops`]).
+    pub(crate) fn load<'a>(
         &mut self,
         uv: &[Point2],
         at: &[Point3],
         mesh: &[u32],
         segments: &[[u32; 2]],
+        loops: impl Iterator<Item = &'a [u32]>,
     ) {
         self.clear();
         for ((p, a), m) in uv.iter().zip(at).zip(mesh) {
             self.push(*p, *a, Some(*m), false);
         }
         self.segments.extend_from_slice(segments);
+        for l in loops {
+            let from = self.order.len();
+            self.order.extend_from_slice(l);
+            self.rings.push((from, self.order.len()));
+        }
     }
 
     pub(crate) fn push(&mut self, uv: Point2, at: Point3, mesh: Option<u32>, pole: bool) {
@@ -1538,7 +1549,7 @@ pub(crate) fn refine(
         }
         if let Some(min) = shaping {
             if shaped < crate::shape::ROUNDS {
-                if shape_round(s, &tris, min, scale, zone, chord.mm(), surface, budget)
+                if shape_round(s, &tris, min, scale, zone, s.tol, surface, budget)
                     .map_err(failed)?
                 {
                     shaped += 1;

@@ -8,12 +8,17 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::Scratch;
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_curve::Curve;
+use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_record::{Limits, read_text};
 use scx_surface::Surface;
-use scx_tess::{Mesh, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces};
+use scx_tess::{
+    Mesh, ShapeLimit, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces,
+};
 use scx_testkit::mesh as oracle;
 
 fn body(text: &str) -> Brep {
@@ -128,39 +133,89 @@ fn edges_touching_with_no_vertex_for_both_are_refused() {
     touched(&mesh(&b, &shaped).unwrap_err());
 }
 
-/// A round's closed rail touches a straight edge with no vertex there. Shaped, the samples close
-/// in on the touch from both and leave a triangle with three corners on the edge: refused where
-/// the last round of cuts still has it, and only there.
+/// A round's closed rail touches a straight edge with no vertex there. Shaped, the triangle
+/// between the edge and the rail near the touch is narrower than the chord: the pin's narrow
+/// rule (#17669) leaves it uncut and names the face Narrow, so the cuts never close in on the
+/// touch to leave a triangle with three corners on the edge (the planar face's flat check,
+/// which refuses one, still holds: `edges_touching_with_no_vertex_for_both_are_refused`). The
+/// mesh is checked by the oracle, the touched face's area against its exact area, and no
+/// triangle of a plane face lies on one straight edge.
 #[test]
-fn a_triangle_flat_on_an_edge_another_touches_is_refused() {
+fn a_sliver_where_a_rail_touches_a_straight_edge_is_left_narrow() {
     let b = body(include_str!("data/rail_touches_a_straight_edge.txt"));
     let shaped = spec(&b).with_min_angle(0.1).unwrap();
-    let at = match mesh(&b, &shaped).unwrap_err() {
-        TessError::Defect(TessDefect::Duplicate { face }) => face,
-        e => panic!("{e}"),
+    let m = mesh(&b, &shaped).unwrap();
+    assert_eq!(violations(&m), vec![]);
+    let (planned, stats) = plan(&b, &shaped, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(planned, m);
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    let [narrow] = stats.unshaped.as_slice() else {
+        panic!("{:?}", stats.unshaped);
     };
-    assert!(matches!(b.face(at).unwrap().surface(), Surface::Plane(_)));
-    // A plan is every other face, each as meshed for the body.
-    let (m, stats) = plan(&b, &shaped, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let left: Vec<_> = stats.unmeshed.iter().map(|r| r.face).collect();
-    assert_eq!(left, [at]);
-    let others: Vec<FaceId> = b
-        .faces()
-        .map(scx_brep::Face::id)
-        .filter(|f| *f != at)
+    assert_eq!(narrow.limits, [ShapeLimit::Narrow]);
+    let face = b.face(narrow.face).unwrap();
+    assert!(matches!(face.surface(), Surface::Plane(_)));
+    // The face's triangles tile it: its area within the chord over its boundary.
+    let at = |i: u32| m.positions[i as usize];
+    let tris: Vec<[u32; 3]> = m
+        .triangles
+        .iter()
+        .zip(&m.face_of)
+        .filter(|(_, f)| **f == narrow.face)
+        .map(|(t, _)| *t)
         .collect();
-    assert_eq!(stats.planar + stats.curved + stats.grid, others.len());
-    let mut meshed = m.face_of.clone();
-    meshed.dedup();
-    assert_eq!(meshed, others);
-    let bounds: Vec<FaceId> = m.chord_bound.iter().map(|c| c.0).collect();
-    assert_eq!(bounds, others);
+    let area: f64 = tris
+        .iter()
+        .map(|t| 0.5 * (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length())
+        .sum();
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    let exact = face_area(
+        face,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    // The face's boundary in the mesh: the sides on one of its triangles only.
+    let mut sides: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+    for t in &tris {
+        for k in 0..3 {
+            let (x, y) = (t[k], t[(k + 1) % 3]);
+            *sides.entry((x.min(y), x.max(y))).or_default() += 1;
+        }
+    }
+    let rim: f64 = sides
+        .iter()
+        .filter(|(_, n)| **n == 1)
+        .map(|((x, y), _)| (at(*y) - at(*x)).length())
+        .sum();
     assert!(
-        m.triangles
-            .iter()
-            .flatten()
-            .all(|&i| (i as usize) < m.positions.len())
+        (area - exact).abs() <= shaped.chord().mm() * rim,
+        "{area} {exact} {rim}"
     );
+    // No triangle of a plane face has its three corners on one straight edge.
+    for line in &m.edges {
+        let straight = matches!(
+            b.edge(line.edge).unwrap().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        if !straight {
+            continue;
+        }
+        for (t, f) in m.triangles.iter().zip(&m.face_of) {
+            let plane = matches!(b.face(*f).unwrap().surface(), Surface::Plane(_));
+            assert!(
+                !plane || !t.iter().all(|i| line.points.contains(i)),
+                "{f}: {t:?} on {}",
+                line.edge
+            );
+        }
+    }
 
     // Coarser, a round has such a triangle and the next is rid of it.
     let chord = Length::from_mm(4.0 * spec(&b).chord().mm());
