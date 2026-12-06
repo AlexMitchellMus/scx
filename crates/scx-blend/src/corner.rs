@@ -66,7 +66,7 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
-use scx_curve::{Circle, Curve, Curve2, Ellipse, Line};
+use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
@@ -76,7 +76,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{
@@ -1283,26 +1284,43 @@ fn chord_turn_reaches(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corn
     reach(*a).is_some() && reach(*b).is_some()
 }
 
-/// The points where the chords' rails at `corner` cross, one per support, where the facet
-/// through them crosses each chord: they lie on one plane (to the body's resolution; three
-/// always do), and every chord's edge runs through it to the same side, so each chord ends on
-/// a proper side of the polygon. `None` where the facet lies along a chord or tilts past it
-/// (one chamfer as deep as its two neighbours together, on a cube corner), or where four or
-/// more crossings are skew.
+/// How the facet of chords or chamfers closes a corner ([`facet_crossings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FacetForm {
+    /// The plane through the rails' crossings ([`facet`]).
+    Plane,
+    /// Four chamfers whose crossings are skew: the bilinear patch through them, each chamfer
+    /// ending on its straight end section between its two crossings (the pin's
+    /// `classify_chamfer` corner patch, `chamfer.rs` `corner_patch`, row `PF1298`).
+    Patch,
+}
+
+/// How the facet closes `corner` from the points where the chords' rails cross, one per
+/// support. Where they lie on one plane (to the body's resolution; three always do) and
+/// every chord's edge runs through it to the same side, so each chord ends on a proper side
+/// of the polygon: [`FacetForm::Plane`]. Where four crossings are skew, each strictly on the
+/// kept side (the vertex's far side, by more than the resolution) of the two chamfers not
+/// through it (the pin's `corner_patch` test: else the chamfers' ends overlap and no patch
+/// closes them): [`FacetForm::Patch`]. `None` where the facet lies along a chord or tilts past
+/// it (one chamfer as deep as its two neighbours together, on a cube corner), where the
+/// ends overlap, or where five or more crossings are skew (the pin's quadrilaterals round the
+/// crossings' centre: not built yet).
 fn facet_crossings(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-) -> Option<Vec<Point3>> {
+) -> Option<FacetForm> {
     let v = corner.vertex();
     let blended = corner.blended();
     let at = body.vertex(v)?.point();
     let mut cross: Vec<(FaceId, Point3)> = Vec::with_capacity(blended.len());
     let mut dirs = Vec::with_capacity(blended.len());
+    let mut strips = Vec::with_capacity(blended.len());
     for &e in blended {
         let (a, faces) = away(body, e, v).ok()?;
         dirs.push(a);
+        strips.push((a, faces));
         let mine = rails_at(body, plan, asks, blended, e, v).ok()?;
         for face in faces {
             if cross.iter().any(|(f, _)| *f == face) {
@@ -1320,14 +1338,44 @@ fn facet_crossings(
             cross.push((face, at + a * ((dj + di * cos) / sin) + w * di));
         }
     }
-    let points: Vec<Point3> = cross.into_iter().map(|(_, p)| p).collect();
+    let points: Vec<Point3> = cross.iter().map(|(_, p)| *p).collect();
     let (_, n, gap) = plane_through(&points)?;
-    if !(gap <= body.resolution().approx().mm()) {
-        return None;
+    let gate = body.resolution().approx().mm();
+    if !(gap <= gate) {
+        return (points.len() == 4 && ends_apart(at, &strips, &cross, gate))
+            .then_some(FacetForm::Patch);
     }
     let ups: Vec<f64> = dirs.iter().map(|d| d.dot(n)).collect();
     let one_side = ups.iter().all(|u| *u > 1e-9) || ups.iter().all(|u| *u < -1e-9);
-    one_side.then_some(points)
+    one_side.then_some(FacetForm::Plane)
+}
+
+/// Whether each crossing in `cross` (by support) lies strictly, by more than `gate`, on the
+/// kept side of every chamfer not through it: the side of its plane away from the vertex `at`
+/// (the pin's `corner_patch`, which refuses the patch otherwise: the chamfers' ends would
+/// overlap). Each chamfer is its edge's direction away from the vertex and its two supports
+/// (`strips`); its plane holds its two crossings and runs along its edge.
+fn ends_apart(
+    at: Point3,
+    strips: &[(Vec3, [FaceId; 2])],
+    cross: &[(FaceId, Point3)],
+    gate: f64,
+) -> bool {
+    let on = |f: FaceId| cross.iter().find(|(g, _)| *g == f).map(|(_, p)| *p);
+    strips.iter().all(|&(a, [f0, f1])| {
+        let (Some(x0), Some(x1)) = (on(f0), on(f1)) else {
+            return false;
+        };
+        let Some(n) = a.cross(x1 - x0).normalized() else {
+            return false;
+        };
+        let n = n.as_vec();
+        let back = n.dot(at - x0);
+        cross
+            .iter()
+            .filter(|(g, _)| *g != f0 && *g != f1)
+            .all(|(_, x)| -back.signum() * n.dot(*x - x0) > gate)
+    })
 }
 
 /// The plane through `points` (three or more): through the first, its normal from the
@@ -5456,7 +5504,9 @@ fn chord_side_turn(
 /// [`ChamferCorner::Facet`]): on each support two chamfers' rails cross; the facet is the
 /// plane through the crossings (on one plane within the reach, as [`classify`] found), and
 /// each chamfer, trimmed there, ends on the straight rib between its two crossings, one side
-/// of the facet's polygon.
+/// of the facet's polygon. Four chamfers whose crossings are skew (off one plane by more than
+/// the reach, [`FacetForm::Patch`]) end there on the bilinear patch through them instead
+/// ([`patch`]).
 pub(crate) fn facet(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
@@ -5512,6 +5562,9 @@ pub(crate) fn facet(
     let points: Vec<Point3> = cross.iter().map(|(_, p)| *p).collect();
     let (x0, n, gap) = plane_through(&points).ok_or(CornerError::Shape)?;
     if !(gap <= reach) {
+        if at.len() == 4 {
+            return patch(body, all, v, &at, &cross, &planes, reach, res);
+        }
         return Err(CornerError::Apart { gap });
     }
     let x1 = points
@@ -5547,6 +5600,141 @@ pub(crate) fn facet(
     Ok(CornerFace {
         vertex: v,
         surface: plane,
+        ribs,
+        like,
+        sides: SidesFrom::Rib,
+        contacts: Vec::new(),
+        seams: Vec::new(),
+        pole: false,
+    })
+}
+
+/// Solves the corner patch of four chamfers at `v` whose rails' crossings `cross` (one per
+/// support) are skew (the pin's `classify_chamfer` corner patch, `chamfer.rs` `corner_patch`
+/// and #2345 section 6, row `PF1298`): each chamfer stops at its two crossings, trimmed by the
+/// plane through them square to its own (`planes`, by end), and ends on the straight section
+/// between them; the four sections bound the bilinear map of the crossings, the patch of least
+/// degree whose sides are those sections, the hyperbolic paraboloid through them, G0 to each
+/// chamfer. Its uv is the unit square, the crossings at its corners in turn round the
+/// polygon, so each section is a side and its pcurve the side's straight line, exact.
+#[allow(clippy::too_many_arguments)]
+fn patch(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    cross: &[(FaceId, Point3)],
+    planes: &[(Point3, Vec3)],
+    reach: f64,
+    res: Resolution,
+) -> Result<CornerFace, CornerError> {
+    // each end's two supports, in its rails' order
+    let mut supports = Vec::with_capacity(at.len());
+    for &x in at {
+        let f = face_at(all, x)?;
+        let [r0, r1] = &f.rails;
+        supports.push([r0.face, r1.face]);
+    }
+    // the crossings in turn round the polygon: from end 0's first support, each next end the
+    // one sharing the last support
+    let n = at.len();
+    let mut order: Vec<FaceId> = Vec::with_capacity(n);
+    let mut used = vec![false; n];
+    let &[first, mut last] = supports.first().ok_or(CornerError::Faces)?;
+    order.extend([first, last]);
+    if let Some(u) = used.first_mut() {
+        *u = true;
+    }
+    while order.len() < n {
+        let k = (0..n)
+            .find(|&k| {
+                !used.get(k).copied().unwrap_or(true)
+                    && supports.get(k).is_some_and(|s| s.contains(&last))
+            })
+            .ok_or(CornerError::Faces)?;
+        if let Some(u) = used.get_mut(k) {
+            *u = true;
+        }
+        let s = supports.get(k).ok_or(CornerError::Faces)?;
+        last = if s[0] == last { s[1] } else { s[0] };
+        order.push(last);
+    }
+    let point_on = |f: FaceId| {
+        cross
+            .iter()
+            .find(|(g, _)| *g == f)
+            .map(|(_, p)| *p)
+            .ok_or(CornerError::Faces)
+    };
+    let corners: Vec<Point3> = order
+        .iter()
+        .map(|&f| point_on(f))
+        .collect::<Result<_, _>>()?;
+    let [x0, x1, x2, x3] = corners[..] else {
+        return Err(CornerError::Faces);
+    };
+    for (i, a) in corners.iter().enumerate() {
+        for b in corners.iter().skip(i + 1) {
+            if !((*b - *a).length() > reach) {
+                return Err(CornerError::Shape);
+            }
+        }
+    }
+    // S(u, v) = (1 - u)(1 - v) X0 + u (1 - v) X1 + u v X2 + (1 - u) v X3 over the unit square
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(|_| CornerError::Shape);
+    let xyz = |p: Point3| [p.x, p.y, p.z];
+    let net =
+        Net::new(2, 2, vec![xyz(x0), xyz(x3), xyz(x1), xyz(x2)]).map_err(|_| CornerError::Shape)?;
+    let surface = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(knots()?, knots()?, net, None).map_err(|_| CornerError::Shape)?,
+    ));
+    let uv_of = |f: FaceId| {
+        let k = order
+            .iter()
+            .position(|g| *g == f)
+            .ok_or(CornerError::Faces)?;
+        Ok::<Point2, CornerError>(match k {
+            0 => Point2::new(0.0, 0.0),
+            1 => Point2::new(1.0, 0.0),
+            2 => Point2::new(1.0, 1.0),
+            _ => Point2::new(0.0, 1.0),
+        })
+    };
+    let mut ribs = Vec::with_capacity(n);
+    for (slot, ((&x, &[s0, s1]), &(_, m))) in at.iter().zip(&supports).zip(planes).enumerate() {
+        let (f0, f1) = (point_on(s0)?, point_on(s1)?);
+        // the plane through both crossings square to the chamfer's cuts its plane on the line
+        // between them, so both rails end at their crossings
+        let cut = (f1 - f0)
+            .cross(m)
+            .normalized()
+            .ok_or(CornerError::Shape)?
+            .as_vec();
+        let ends = trim_both(body, all, x, f0, cut, res)?;
+        for ((_, p), foot) in ends.iter().zip([f0, f1]) {
+            let gap = (*p - foot).length();
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+        }
+        let (curve, over) = segment(f0, f1)?;
+        let side = Line2::through(uv_of(s0)?, uv_of(s1)?).map_err(|_| CornerError::Shape)?;
+        end_on_with(
+            all,
+            x,
+            v,
+            slot,
+            &curve,
+            over,
+            Curve2::Line(side),
+            res,
+            &mut ribs,
+        )?;
+    }
+    let like = at.first().copied().ok_or(CornerError::Faces)?;
+    Ok(CornerFace {
+        vertex: v,
+        surface,
         ribs,
         like,
         sides: SidesFrom::Rib,
@@ -6011,6 +6199,23 @@ pub(crate) fn end_on(
     ribs: &mut Vec<(usize, Curve2)>,
 ) -> Result<(), CornerError> {
     let on_corner = pcurve_of(curve, surface, over, res).map_err(CornerError::Pcurve)?;
+    end_on_with(all, x, v, slot, curve, over, on_corner, res, ribs)
+}
+
+/// [`end_on`] with the rib's pcurve on the corner's surface given (`on_corner`, exact by
+/// construction: a side of a patch's domain).
+#[allow(clippy::too_many_arguments)]
+fn end_on_with(
+    all: &mut [Vec<BlendFace>],
+    x: At,
+    v: VertexId,
+    slot: usize,
+    curve: &Curve,
+    over: Extent1d,
+    on_corner: Curve2,
+    res: Resolution,
+    ribs: &mut Vec<(usize, Curve2)>,
+) -> Result<(), CornerError> {
     ribs.push((slot, on_corner));
     let f = face_at(all, x)?;
     let rib = rib_on(f, curve, over, res)?;

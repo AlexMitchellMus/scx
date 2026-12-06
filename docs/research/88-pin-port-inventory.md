@@ -44983,3 +44983,55 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
+
+## blend-corner1 port slice 1 as built (12-06)
+
+Row PF1298 (the pin's `classify_chamfer` fallbacks), first part, ruled 12-06 by the coordinator. Four chamfers whose
+rails' crossings are skew, with the Facet asked, now take the pin's corner patch. scx refused them before (row BL22b,
+route `Unsupported Facet`). `corner::facet_crossings` returns a `FacetForm`:
+- `Plane` as before;
+- `Patch` where four crossings lie off one plane by more than the resolution and each lies past the two chamfers not
+  through it, on the side away from the vertex, by more than the resolution (`corner::ends_apart`, the pin's
+  `corner_patch` test; otherwise the ends overlap and the corner stays refused).
+
+`corner::facet` hands such a corner to `corner::patch`. Each chamfer is trimmed by the plane through its two crossings
+square to its own plane, so both rails end at their crossings. It ends on its straight end section. The corner face is
+the bilinear NURBS patch through the crossings over the unit square, crossings at its corners in turn round the polygon.
+Each section is a side of it, and its pcurve is that side's `Line2`, exact by construction (`corner::end_on_with`).
+Five or more skew crossings (the pin's quadrilaterals round the centroid) stay refused: they need chamfer ends split
+into two ribs. That is the next slice.
+
+Not needed (ops-unreachable): the pin's no-type-asked fallbacks (`chamfer.rs` 1172-1229: the pinned corner at a mitre
+point outside the corner, the Facet at four or more coplanar crossings, the pinned corner where the facet cuts the
+chamfers). solidcore_ops always asks a type (`solidcore-ops/src/blend.rs` 1422, `set_chamfer_corner`, Mitre by
+default), so SolidCraft never reaches them.
+
+Beyond pin (ruled 12-06): with the Mitre asked at skew crossings, scx keeps its roof of mitre lines, which is the
+mitre asked. The pin builds the patch whatever type is asked (docs/12 `chamfer-corner-type-ignored-at-skew`). At four
+or more coplanar crossings with the Mitre asked the pin refuses ("not built yet") and scx builds the roof (kept).
+
+- mapping: pin `blend_corner::chamfer::corner_patch` -> `scx_blend::corner::facet_crossings`, `ends_apart` (partial:
+  four crossings); `bilinear_face` -> `corner::patch` (whole for four); `patch_faces` -> `corner::patch` (partial: n >= 5
+  quadrilaterals left); `create_chamfer_patch` -> `corner::facet` (partial, same); `classify_chamfer` (partial:
+  no-type-asked fallbacks not needed, n >= 5 left); `fillet_executive::session::faces_corner_geometry` (partial: BL22b
+  skew Facet built; BL29c x3, three of four chamfers or rounds at an octahedron vertex, RailsCross, BL10 and BL12 left).
+- tests: new `chamfer_patch` (the pin's `wr697_ball_corner.rs` pyramid tests, ported):
+  - `the_pyramid_apex_of_four_equal_chamfers_is_a_facet` (3776/3 to 1e-12; it built before);
+  - `an_irregular_apex_of_four_chamfers_is_a_bilinear_patch` (1251 to 1e-12, one NURBS face on the four crossings, 10
+    faces; Facet only, the Mitre is ruled beyond pin);
+  - `five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals` (ignored, the pin's 771.1342754128).
+
+  `pf1297_pin_built_corners::a_skew_facet_of_four_chamfers_builds_as_the_pin_s` is un-ignored: 1282.412951 within
+  1e-6 of the pin. That file's octahedron chamfer helper now asks the pin probe's ball radius `d` as its setback
+  `d / sqrt 2`; the probe's sizes were radii, and with the old helper the volume was 1233.84. Changed on purpose:
+  `chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew` now expects `Built(Facet)` where it
+  expected `Unsupported Facet, BL22b`. The pin's `a_mitre_of_four_chamfers_is_refused` is not ported (beyond pin: scx
+  builds the roof); `chamfer_apex::every_edge_of_an_octahedron_chamfered_mitres_at_each_vertex` already covers that
+  roof.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - irregular apex: pin `FilletSession::do_fillet` + `stitch_and_orient` 195.9M; scx `blend_with` 251.6M (1.28x the pin).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none (patch vs plane is decided up front from the crossings' spread). slow-downs: none
+  measured on built cases (only refused cases newly build; corpus case-cost: per gate batch).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` (new).
+- pin-shape: none.
