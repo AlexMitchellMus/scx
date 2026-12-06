@@ -479,3 +479,71 @@ fn the_facet_is_bit_equal_run_to_run() {
     };
     assert_eq!(pts(&a), pts(&b));
 }
+
+/// The pin's `sloping_top_chamfers_do_not_depend_on_the_edges_orientation`
+/// (`blend_chamfer_corner.rs`): a trapezoid prism (top z = 10, corners (-1, 0), (1, 0),
+/// (3, 10), (-3, 10)), its two sloping top edges chamfered 1.2. Their bands on the top reach
+/// past each other across the short top edge (each 1.2 / sin of its angle to it, 1.224 of
+/// its 2), so the band check would refuse them; the two passes are decided from the geometry
+/// first (the pin's `crossing_in_turns`, #19967) and build the same valid solid whichever way
+/// the edges run, at the pin's volume. The pin draws the profile reversed; scx's regions are
+/// counter-clockwise, so the prism is also extruded down from its top in a frame whose `z`
+/// is -z, which mirrors the profile and reverses every edge.
+#[test]
+fn sloping_top_chamfers_do_not_depend_on_the_edges_orientation() {
+    let doc = Document::default();
+    let corners = [[-1.0, 0.0], [1.0, 0.0], [3.0, 10.0], [-3.0, 10.0]];
+    let up = (Frame::WORLD, corners);
+    let down_frame = Frame::new(
+        p(0.0, 0.0, 10.0),
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    // (x, y) of the world is (x, -y) in `down_frame`; reversed to run counter-clockwise
+    let mut down = corners.map(|[x, y]| [x, -y]);
+    down.reverse();
+    let mut results = Vec::new();
+    let mut runs = Vec::new();
+    for (frame, at) in [up, (down_frame, down)] {
+        let segs = (0..4)
+            .map(|i| {
+                let (a, b) = (at[i], at[(i + 1) % 4]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let body = made::extrude(&region, &frame, Span::new(mm(0.0), mm(10.0)), &doc)
+            .unwrap()
+            .body;
+        let picked = vec![
+            edge_at(&body, p(2.0, 5.0, 10.0)),
+            edge_at(&body, p(-2.0, 5.0, 10.0)),
+        ];
+        runs.push(
+            picked
+                .iter()
+                .map(|&e| body.edge(e).unwrap().start().point())
+                .collect::<Vec<_>>(),
+        );
+        let out = run(&body, &[equal(picked, 1.2)], &BlendOptions::default())
+            .unwrap()
+            .done
+            .body;
+        sound(&out);
+        let counts = [
+            out.faces().count(),
+            out.edges().count(),
+            out.vertices().count(),
+        ];
+        results.push((counts, vol(&out)));
+    }
+    // the two prisms' sloping edges start at opposite ends
+    assert_ne!(runs[0], runs[1]);
+    assert_eq!(results[0].0, results[1].0);
+    // the pin's volume (its probe reads 385.33313457512764 and ...776 the two ways round)
+    for (_, v) in &results {
+        close(*v, 385.333_134_575_127_7);
+    }
+    close(results[0].1, results[1].1);
+}

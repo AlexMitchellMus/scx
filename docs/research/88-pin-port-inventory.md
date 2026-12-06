@@ -47455,3 +47455,19 @@ rows (a two-face ball cannot be made in scx yet: coord/test-gaps.md).
 retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (PinRetry) read the
 pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
 pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.
+
+## blend-split-f port slice 2 as built (PF1599, 12-06): sloping top chamfers whose bands cross past the short edge
+
+**Row.** PF1599 (PF1371 split F): the pin test `sloping_top_chamfers_do_not_depend_on_the_edges_orientation` (`blend_chamfer_corner.rs`), two `fillets_pin_tests` cases (c12231, f9283d: a trapezoid prism, its two sloping top edges chamfered 1.2), refused `blend_too_large`; the pin builds both.
+
+**Why scx refused.** The two bands on the top reach past each other across the short top edge (1.224 each of its 2). scx's band check (`bands_before`, the pin's `refuse_overlapping_bands`) refused them before the two-pass plan (`crossing_ends`, the pin's #19065/#19967) was read. The pin refuses there too, then its ops layer builds such pairs in turns (`solidcore-ops/src/blend.rs`, the `crossing_in_turns` call after the session's refusal, line 2696).
+
+**Built.** The route is chosen from the geometry before either is tried: `blend_asked` reads the two-pass plan (`crossing_ends::passes`) before the band check, and where it plans two passes they are built (an in-turn failure is that failure, not a band refusal). The plan's locality test is tightened so the band check keeps what it refuses: each rail must also have left the other's band by its edge's far end, so a tapered top whose bands overlap along its length (`chamfer_band_scale::opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit`, skew 0.5) still names its fit.
+
+**Result.** c12231 and f9283d build certified at the pin's volume, 385.333134575 (refused -> built). No other count-file row moves (fillets, pin tests, blend replay, rig).
+
+**Cost.** Whole process, instructions:u, one core: scx 1.83-1.85e8 (harness about 4.5e7) against the pin probe's 1.01e8, about 1.4x on the two cases. The plan is now read once more for every blend that reaches the band check (it returns at once unless every ask is an equal chamfer of straight edges between planes), and a second time in `blend_uncut` where nothing built.
+
+**Tests.** Added: scx-blend `chamfer_corner::sloping_top_chamfers_do_not_depend_on_the_edges_orientation` (the pin's test: the prism extruded up and down from its top, which reverses every edge; same counts, the pin's volume both ways). Removed: none.
+
+sampled: none. retries: none (the route is decided from the geometry first; nothing falls back after a refusal). slow-downs: about 1.4x the pin on the two cases (previously refused); one extra plan read per blend reaching the band check. solidcore bugs: none. pin-shape: none.
