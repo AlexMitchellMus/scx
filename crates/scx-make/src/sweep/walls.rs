@@ -710,8 +710,7 @@ impl Plan {
         // one way (`along::one_way`, as the procedural oblique walls are). Round a closed path
         // the section closes on itself as the square one does, at a closing corner on the
         // last line's section moved onto the mitre plane.
-        let oblique =
-            open && tilt > G1_TANGENTS && frame.z().dot(first.tangent.as_vec()).abs() > G1_TANGENTS;
+        let oblique = open && tilted(frame.z().as_vec(), first.tangent.as_vec());
         if !(offset <= zone && (tilt <= G1_TANGENTS || oblique)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
@@ -1657,6 +1656,14 @@ fn split_touches(lp: &mut Lp, axes: &[AxisReach]) {
     }
     lp.segments = segments;
     lp.parts = parts;
+}
+
+/// Whether a section with unit normal `z` stands tilted from the path's unit tangent `t`
+/// (beyond the frames' G1 rule, [`G1_TANGENTS`]) without its plane holding the tangent:
+/// the sections an open sweep carries rigidly ([`Plan`]'s `oblique`, and a cornered sheet's
+/// runs, kc-make7).
+pub(super) fn tilted(z: Vec3, t: Vec3) -> bool {
+    (z - t).length() > G1_TANGENTS && z.dot(t).abs() > G1_TANGENTS
 }
 
 /// The most `d . q` over the points `q` of the loop or open chain `segments` (a region's outer loop

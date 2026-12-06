@@ -36,10 +36,18 @@
 //! form, a cubic's, Bézier's or hyperbola's certified ([`scx_planar::crossings`] against the
 //! plane's trace line, kc-make6), so a stretch never hides a crossing its ends do not show.
 //!
+//! A chain tilted from the path (kc-make7) is turned through the corner, so the sections
+//! arriving at and leaving the joint cross the plane in different points. The side without
+//! an arc carries every point to one trace on the plane along its lines and lead (as at a
+//! corner of lines, the reflection in the plane taking one side's lines onto the other's),
+//! so the two cuts share the points where the arc's side's section crosses the plane: the
+//! stretches are taken on that section ([`Corner::carrier`]).
+//!
 //! What is refused ([`Unsupported::CornerOnArc`]): crossings the certified arithmetic leaves
 //! undecided (a cluster the resolution does not separate, a stretch on the plane), a cut end
-//! or crossing that is not a vertex of the run's cut, and an arc that does not carry its
-//! point to the plane within its own turn.
+//! or crossing that is not a vertex of the run's cut (as where a stretch's image on the line
+//! side runs past the path's end), an arc that does not carry its point to the plane within
+//! its own turn, and a tilted corner between two arcs (no side carries one trace).
 
 use std::collections::BTreeMap;
 
@@ -82,6 +90,9 @@ pub(super) struct Corner<'a> {
     pub(super) chain: &'a [Segment],
     pub(super) arriving: Side,
     pub(super) leaving: Side,
+    /// Whether the section is tilted from the path (kc-make7): turned through the corner, so
+    /// the arriving and leaving sections at the joint stand differently to the plane.
+    pub(super) tilted: bool,
     pub(super) zone: f64,
 }
 
@@ -110,20 +121,35 @@ impl Corner<'_> {
         })
     }
 
-    /// The height of profile point `p` above the plane (along its normal), the section at the
-    /// joint on the arriving side.
+    /// The section at the joint whose heights decide the stretches (its axes) and the sign
+    /// that makes a height past zero mean an arc carries the point: the arriving section as
+    /// it stands. A tilted section (kc-make7) is turned through the corner, so the arriving
+    /// and leaving sections cross the plane in different points, and the two runs' cuts
+    /// share the points where the arc's side's section crosses it (the other side's lines and
+    /// lead carry every point to the one trace, as at a corner of lines): there the leaving
+    /// section where the arc leaves, its heights negated (short of the plane is where the
+    /// leaving arc carries a point to it). Two arcs at a tilted corner are refused.
+    fn carrier(&self) -> (Vec3, Vec3, f64) {
+        if self.tilted && self.arriving.arc.is_none() {
+            (self.leaving.x, self.leaving.y, -1.0)
+        } else {
+            (self.arriving.x, self.arriving.y, 1.0)
+        }
+    }
+
+    /// The height of profile point `p` above the plane (along its normal) on the carrying
+    /// section ([`Corner::carrier`]).
     fn height(&self, p: Point2) -> f64 {
-        (self.arriving.x * p.x + self.arriving.y * p.y).dot(self.normal)
+        let (x, y, sign) = self.carrier();
+        sign * (x * p.x + y * p.y).dot(self.normal)
     }
 
     /// The section's stretches between its ends and its crossings of the plane, each with the
     /// side of the plane it lies on (`1` past it, `-1` short of it, `0` on it) and a point of
     /// the profile inside it.
     fn stretches(&self, cx: &mut Cx<'_>) -> Result<Vec<Stretch>, MakeError> {
-        let d = (
-            self.arriving.x.dot(self.normal),
-            self.arriving.y.dot(self.normal),
-        );
+        let (x, y, sign) = self.carrier();
+        let d = (sign * x.dot(self.normal), sign * y.dot(self.normal));
         let first = self
             .chain
             .first()
@@ -710,6 +736,9 @@ pub(super) fn filled(
     b: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Filled, MakeError> {
+    if c.tilted && c.arriving.arc.is_some() && c.leaving.arc.is_some() {
+        return Err(c.refused());
+    }
     let stretches = c.stretches(cx)?;
     // a point past the plane reaches it on each run's piece at the corner (the arriving run's
     // before the joint, the leaving run's after it); one short of it, on both runs' leads.
@@ -727,7 +756,8 @@ pub(super) fn filled(
     let ends = |e: End| -> Result<(Point3, Point3), MakeError> {
         match e {
             End::Crossing(p) => {
-                let q = c.at + c.arriving.x * p.x + c.arriving.y * p.y;
+                let (x, y, _) = c.carrier();
+                let q = c.at + x * p.x + y * p.y;
                 Ok((q, q))
             }
             End::Chain(p) => {
