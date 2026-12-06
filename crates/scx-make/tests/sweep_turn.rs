@@ -212,7 +212,14 @@ fn swept_measure(polys: &[Vec<[f64; 2]>], rho: f64, theta: f64) -> f64 {
 /// Every interval is split at least `split` times before the error estimate may stop it,
 /// so that a kink between knots (where the lengthened arcs close up, a narrow band for a
 /// turn near a whole one) cannot hide between the nodes of a coarse rule.
-fn integrate(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64, depth: u32, split: u32) -> f64 {
+pub(crate) fn integrate(
+    f: &dyn Fn(f64) -> f64,
+    a: f64,
+    b: f64,
+    tol: f64,
+    depth: u32,
+    split: u32,
+) -> f64 {
     const X: [f64; 5] = [
         0.0,
         -0.538_469_310_105_683_1,
@@ -247,7 +254,7 @@ fn integrate(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64, depth: u32, split
 }
 
 /// The area the polygons sweep turning by `theta` about the origin.
-fn swept_area(polys: &[Vec<[f64; 2]>], theta: f64) -> f64 {
+pub(crate) fn swept_area(polys: &[Vec<[f64; 2]>], theta: f64) -> f64 {
     let mut knots = vec![0.0];
     for poly in polys {
         for (a, b) in edges(poly) {
@@ -506,8 +513,10 @@ fn what_is_not_swept_yet_is_refused() {
     let body = block(&tilted, [mm(1.0); 3], &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
+    // A tilted block is turned face by face (`sweep_turn_planes`), short of a whole turn:
+    // a whole one is refused there, as the pin refuses it (`WholeTurn`).
     assert!(matches!(
-        turn(&body, 1.0),
+        turn(&body, TAU),
         Err(SweepSolidError::Unsupported(
             SweepSolidUnsupported::Turned { .. }
         ))

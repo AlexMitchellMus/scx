@@ -115,6 +115,9 @@ pub enum Route {
     /// halves of its filled body behind and ahead of the motion's start plane and the band
     /// its meridian section sweeps (`sweep_revolved`; one revolve for a whole turn).
     Revolved,
+    /// A turn of a body bounded by planes at any angle to the axis: the body and the solid
+    /// each front piece of its faces sweeps (`sweep_turn_planes`, the pin's prism route).
+    TurnFaces,
     /// A path of pieces: the union of what each piece swept from its own start
     /// ([`sweep_solid_pieces`](crate::sweep_solid_pieces)).
     Pieces,
@@ -236,7 +239,8 @@ pub enum SweepSolidRefusal {
         /// millimetres.
         outward: f64,
     },
-    /// A selected vertex lies on the turn's axis: it sweeps no edge.
+    /// A selected vertex, or a vertex of a body turned face by face (`sweep_turn_planes`, the
+    /// pin's `Refusal::OnAxis`), lies on the turn's axis: it sweeps no edge.
     OnAxis {
         /// The vertex.
         vertex: VertexId,
@@ -603,7 +607,7 @@ impl fmt::Display for SweepSolidError {
             ),
             Self::Refused(SweepSolidRefusal::OnAxis { .. }) => write!(
                 f,
-                "sweep_selected: a selected vertex is on the turn's axis and sweeps no edge"
+                "sweep_solid: a vertex (of the selection, or of a body turned face by face) is on the turn's axis and sweeps no edge"
             ),
             Self::Refused(SweepSolidRefusal::MeetsAxis { .. }) => write!(
                 f,
