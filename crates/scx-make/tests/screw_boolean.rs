@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_testkit::bodies::check::{Tolerance, violations};
+use scx_testkit::bodies::check::{Invariant, Tolerance, violations};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     Frame::new(
@@ -185,7 +185,7 @@ fn a_rod_through_a_thread_a_hair_over_a_turn() {
                 ("common", &t, &r, BooleanOp::Intersect, inside),
             ] {
                 let what = format!("{walls:?} {turns} {what}");
-                assert_cut_within(&what, &run(a, b, op), want, 1e-6);
+                assert_cut(&what, &run(a, b, op), want);
             }
         }
     }
@@ -1058,6 +1058,16 @@ fn a_block_touching_the_inner_wall_unites_in_either_order() {
                 (v - pin).abs() <= 1e-9 * pin,
                 "{turns} {what}: {v} vs {pin}"
             );
+            // PF801: the merged vertex records `5e-6`, and the two uses meeting there end at
+            // one uv on each face (they stood `2e-8` apart before), as the pin trims both to it.
+            let bad = violations(
+                &got.edit(),
+                Tolerance {
+                    space: 1e-5,
+                    uv: 1e-9,
+                },
+            );
+            assert!(!bad.contains(&Invariant::UvGap), "{turns} {what}: {bad:?}");
         }
     }
 }
