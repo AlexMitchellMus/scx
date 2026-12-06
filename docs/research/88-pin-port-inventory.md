@@ -47586,6 +47586,11 @@ rows (a two-face ball cannot be made in scx yet: coord/test-gaps.md).
 retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (PinRetry) read the
 pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
 pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.
+## cusp1 port slice 1 as built (12-06, area-cusp1-1): PF1621 cusp_block cut 3 counts against topology truth
+
+- Decided against the truth: cut 2's two tools' walls are pieces of one torus (the circle of radius 30 about the origin in y = 0, swept about the x-parallel axis through (0, 0, -56)), meeting along its outer equator at the cusp rail, where the top cylinder only touches and is cut away on both sides. One surface, so the line has no crease: scx's one face is right, and the pin's split along the rail is recorded as a difference by choice, `bug:one-torus-cut-twice-kept-as-two-faces`. No code change.
+- The rig test is split: `a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_noise` (new, runs): the pin's seed 0, both orders, 7 faces, 15 edges, 10 vertices (the pin's 8, 17, 11 less the rail's face, two edges and vertex, as after cut 2), volume 56023.774584614046 against the tools' closed sum to 1e-9 relative (equal to the last digit here). `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` keeps the pin's 11 noisy seeds, asserts the same counts, and stays ignored for PF1622 (every seed's first cut refuses `no_exact_pcurve`, some orders `ssi_pair`). None removed. The cut-2 comment's count of what scx drops is corrected (two edges, not one).
+- Mapping: none (test and docs only). retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: one-torus-cut-twice-kept-as-two-faces (difference by choice). pin-shape: none.
 ## taper2 port slice 1 as built (12-06): PF19-a2 corner rule for kinks
 
 Branch `area-taper2-1`. Row PF19-a2 (tier P): a taper joint between a cubic and an arc (or two cubics) whose tangents differ by more than `SMOOTH` (`1e-9`) but by far less than the resolution can see at the top was refused `Seam` (an arc's wall takes no corner, and under the curvature rule neither does a cubic's).

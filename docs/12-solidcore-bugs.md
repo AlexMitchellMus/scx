@@ -182,6 +182,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
+- [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
 
 **Suspected**
 
@@ -1552,6 +1553,14 @@ Evidence: the two closed forms; research 88, "defeature6 slice 3 as built"; rule
 - scx's resolution is 1e-5: those strips are 2.1e-5 to 7e-5 high, so scx builds each chamfer to the closed form within 1e-9 and each round as one solid that passes its check (`crates/scx-blend/tests/strip_below_resolution.rs`). Strips within the resolution (1e-5 under and less) are refused by both, by name, with the pin's fit.
 
 Evidence: the pin's own tests at the current pin; research 88, "blend-port1 port slice 1 as built".
+### `one-torus-cut-twice-kept-as-two-faces`
+
+**Two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.** The body is the pin's `cusp_block` (#15049, #22569, solidcore-ops `tests/boolean.rs`): its cut 2 subtracts two curved triangles, each bounded by an arc of the circle of radius 30 about the origin in the plane y = 0, swept along the top arc (radius 86 about the x-parallel axis through (0, 0, -56)). The two arcs are pieces of one circle meeting at its top, the cusp (0, 0, 30), so the tools' walls are pieces of one torus (major radius 56, minor 30, that axis) meeting along its outer equator, where the block's top cylinder (radius 86 about the same axis) touches it and is cut away on both sides.
+- The truth: the two pieces are one surface, so the line between them is no crease (the same normal from both sides at every point); either answer is a valid solid of the same volume.
+- solidcore keeps the two pieces as two faces with an edge down the equator: 9 faces, 19 edges, 12 vertices after cut 2, and 8, 17, 11 after cut 3's two tools.
+- scx's boolean leaves one face of the torus there: 8, 17, 11 after cut 2 and 7, 15, 10 after cut 3, in both orders, at the closed-form volume (cut 3 removes its tools' volumes to 1e-9 relative).
+
+Evidence: the construction above; `crates/scx-rig/tests/ops.rs`, `a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp` and `a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_noise`; research 88, "cusp1 port slice 1 as built" (row `PF1621`). Current pin.
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
