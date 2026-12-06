@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The rig's traced calls through scx, on closed forms.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
@@ -1315,5 +1315,227 @@ fn a_twisted_strip_joins_and_meets_its_turned_copy() {
             "{turn}: {j} + {got} vs {}",
             2.0 * one
         );
+    }
+}
+
+// ---- pin #15049 and #22569: a cut whose profile has a cusp, swept onto a face its line
+// sweeps onto (the pin's `cusp_block`, `cusp_tools`, solidcore-ops tests/boolean.rs) ----
+
+const CUSP_W: f64 = 15.0;
+const CUSP_R0: f64 = 30.0;
+const CUSP_C: f64 = 56.0;
+const CUSP_R2: f64 = 18.0;
+
+fn arc_json(c: [f64; 3], axis: [f64; 3], reference: [f64; 3], r: f64, s: f64, e: f64) -> String {
+    format!(
+        r#"{{"arc": {{"axis": {axis:?}, "center": {c:?}, "radius": {r:?},
+        "reference": {reference:?}, "start": {s:?}, "end": {e:?}}}}}"#
+    )
+}
+
+/// The arc of radius `r` about the x-parallel axis through `c`, from angle `s` to `e`
+/// measured from +y towards +z.
+fn cusp_arc_x(c: [f64; 3], r: f64, s: f64, e: f64) -> String {
+    arc_json(c, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r, s, e)
+}
+
+fn placed_sweep(profile: &[String], path: &[String]) -> Brep {
+    let p = format!(
+        r#"{{"cap": true, "frame": "follow", "path": {}, "profile": {}}}"#,
+        list(path),
+        list(profile)
+    );
+    go("sweep", &p, &[]).unwrap()
+}
+
+fn subtract(a: &Brep, b: &Brep) -> Result<Brep, Land> {
+    go("boolean", r#"{"op": "subtract"}"#, &[a, b])
+}
+
+/// The pin's `CuspBlock`: the block of #15049's shape cut twice, and its third cut's sketch
+/// plane (origin, u, v, normal) and path (the back arc's centre y, radius, start angle).
+struct CuspBlock {
+    body: Brep,
+    frame: [[f64; 3]; 4],
+    back: (f64, f64, f64),
+}
+
+impl CuspBlock {
+    fn point(&self, (a, b): (f64, f64)) -> [f64; 3] {
+        let [o, u, v, _] = self.frame;
+        [0, 1, 2].map(|i| o[i] + u[i] * a + v[i] * b)
+    }
+}
+
+/// The pin's `cusp_block`: a block 30 wide along x (a front quarter circle of radius 30, a
+/// top arc of radius 86 about a centre 56 below the floor, a back arc of radius 18), its
+/// front rounded to a ball (cut 1), and two curved triangles touching at their cusps swept
+/// along the top arc (cut 2).
+fn cusp_block() -> CuspBlock {
+    use scx_num::fmath::{atan2, cos, sin};
+    let (w, r0, c, r2) = (CUSP_W, CUSP_R0, CUSP_C, CUSP_R2);
+    let rb = r0 + c;
+    let q = ((rb - r2) * (rb - r2) - c * c).sqrt();
+    let phi_t = atan2(c, -q);
+    let x = [1.0, 0.0, 0.0];
+    let profile = [
+        cusp_arc_x([-w, 0.0, 0.0], r0, 0.0, FRAC_PI_2),
+        cusp_arc_x([-w, 0.0, -c], rb, FRAC_PI_2, phi_t),
+        cusp_arc_x([-w, -q, 0.0], r2, phi_t, PI),
+        line([-w, -q - r2, 0.0], [-w, r0, 0.0]),
+    ];
+    let p = format!(
+        r#"{{"cap": true, "corner": "curvature", "direction": {x:?},
+        "distance": {:?}, "draft": 0.0, "profile": {}}}"#,
+        2.0 * w,
+        list(&profile)
+    );
+    let mut body = go("extrude", &p, &[]).unwrap();
+    // cut 1: the front rounded to a ball
+    let h = r0 + 15.0;
+    let ya = |x: f64| (r0 * r0 - x * x).sqrt();
+    let tool1 = [
+        arc_json(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            x,
+            r0,
+            atan2(ya(w), w),
+            atan2(ya(w), -w),
+        ),
+        line([-w, ya(w), 0.0], [-w, h, 0.0]),
+        line([-w, h, 0.0], [w + 0.2, h, 0.0]),
+        line([w + 0.2, h, 0.0], [w, ya(w), 0.0]),
+    ];
+    let s1 = placed_sweep(&tool1, &[cusp_arc_x([0.0; 3], r0, 0.0, FRAC_PI_2)]);
+    body = subtract(&body, &s1).unwrap_or_else(|e| panic!("cut 1: {e:?}"));
+    // cut 2: two curved triangles touching at their cusps, swept along the top arc
+    let path2 = [cusp_arc_x([0.0, 0.0, -c], rb, FRAC_PI_2, phi_t)];
+    for s in [1.0_f64, -1.0] {
+        let za = ya(s * w);
+        let (a, b, cc) = ([s * w, 0.0, za], [0.0, 0.0, r0], [s * w, 0.0, r0]);
+        let ta = atan2(za, s * w);
+        let arc = |start: f64, end: f64| arc_json([0.0; 3], [0.0, -1.0, 0.0], x, r0, start, end);
+        let tri = if s > 0.0 {
+            [arc(ta, FRAC_PI_2), line(b, cc), line(cc, a)]
+        } else {
+            [arc(FRAC_PI_2, ta), line(a, cc), line(cc, b)]
+        };
+        let s2 = placed_sweep(&tri, &path2);
+        body = subtract(&body, &s2).unwrap_or_else(|e| panic!("cut 2 ({s}): {e:?}"));
+    }
+    assert_eq!(
+        (
+            body.faces().len(),
+            body.edges().len(),
+            body.vertices().len()
+        ),
+        (9, 19, 12),
+        "the block after cut 2"
+    );
+    let alpha = phi_t - FRAC_PI_2;
+    let v = [0.0, -sin(alpha), cos(alpha)];
+    let u = [-1.0, 0.0, 0.0];
+    let normal = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    CuspBlock {
+        body,
+        frame: [[0.0, 0.0, -c], u, v, normal],
+        back: (-q, r2, phi_t),
+    }
+}
+
+/// The pin's `cusp_tools`: cut 3's two tools, the end face's triangles as a sketch on that
+/// face reads them back, each point moved by a few billionths of a millimetre (`noise`,
+/// seeded by `seed`) and each arc's radius taken from its start point, swept along the back
+/// arc to the floor.
+fn cusp_tools(block: &CuspBlock, seed: u32, noise: f64) -> [Brep; 2] {
+    use scx_num::fmath::atan2;
+    let (w, r0, c) = (CUSP_W, CUSP_R0, CUSP_C);
+    let rnd = |j: u32| {
+        let t = scx_num::fmath::sin(f64::from(seed) * 12.9898 + f64::from(j) * 78.233) * 43758.5453;
+        (t - t.floor()) * 2.0 - 1.0
+    };
+    let pt = |j: u32, a: f64, b: f64| (a + noise * rnd(2 * j), b + noise * rnd(2 * j + 1));
+    let (side, top) = (c + (r0 * r0 - w * w).sqrt(), c + r0);
+    let (p1, p2, p3) = (pt(1, w, side), pt(2, w, top), pt(3, 0.0, c));
+    let (p4, p5, p6) = (pt(4, 0.0, top), pt(5, -w, side), pt(6, -w, top));
+    let [_, u, _, normal] = block.frame;
+    // an arc about `cen` from `a` to `b`, counter-clockwise, its radius to `a`
+    let arc = |cen: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let start = atan2(a.1 - cen.1, a.0 - cen.0);
+        let mut sweep = atan2(b.1 - cen.1, b.0 - cen.0) - start;
+        while sweep <= 1e-12 {
+            sweep += TAU;
+        }
+        let r = ((a.0 - cen.0) * (a.0 - cen.0) + (a.1 - cen.1) * (a.1 - cen.1)).sqrt();
+        arc_json(block.point(cen), normal, u, r, start, start + sweep)
+    };
+    let ln = |a, b| line(block.point(a), block.point(b));
+    let (yc, r2, phi_t) = block.back;
+    let path = [cusp_arc_x([0.0, yc, 0.0], r2, phi_t, PI)];
+    [
+        placed_sweep(&[ln(p1, p2), arc(p3, p1, p4), ln(p2, p4)], &path),
+        placed_sweep(&[arc(p3, p4, p5), ln(p4, p6), ln(p5, p6)], &path),
+    ]
+}
+
+/// Pin #15049 and #22569 (`a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_
+/// rounding`): a sweep cut whose profile has a cusp, an arc running tangentially into a
+/// line, swept round the axis of a cylinder that line sweeps onto. For each of the pin's
+/// seeds and both orders, the two tools cut from the block leave 8 faces, 17 edges and 11
+/// vertices, and remove their own volumes, no more and no less (to 1e-9 relative). The pin
+/// also asks its full check and points on the result's faces; scx-rig's tests have no
+/// check, so those are a test-gaps line.
+///
+/// Open: scx refuses cut 2, before #22569's contacts: the tool's torus (the triangle's arc
+/// swept along the top arc) touches the block's back-arc cylinder (radius 18, axis parallel
+/// to the torus's) at one point, the cusp, at a corner of both faces' extents
+/// (`SsiPair Cylinder-Torus Unresolved` at (5e-5, -48.79, 14.82), a box 5.4e-6 across).
+#[test]
+#[ignore = "Open: cut 2 refuses SsiPair Cylinder-Torus Unresolved at the cusp (the pin's #15049 contacts)"]
+fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
+    let block = cusp_block();
+    let whole = volume(&block.body);
+    for (seed, noise) in [
+        (0, 0.0),
+        (7, 5e-10),
+        (12, 5e-10),
+        (22, 5e-10),
+        (8, 1e-9),
+        (28, 1e-9),
+        (33, 1e-9),
+        (2, 5e-10),
+        (32, 5e-10),
+        (3, 1e-9),
+        (4, 3e-9),
+        (14, 3e-9),
+    ] {
+        let tools = cusp_tools(&block, seed, noise);
+        let expected = whole - tools.iter().map(volume).sum::<f64>();
+        for order in [[1usize, 0], [0, 1]] {
+            let mut body = block.body.clone();
+            for k in order {
+                body = subtract(&body, &tools[k])
+                    .unwrap_or_else(|e| panic!("seed {seed}, tools {order:?}: {e:?}"));
+            }
+            assert_eq!(
+                (
+                    body.faces().len(),
+                    body.edges().len(),
+                    body.vertices().len()
+                ),
+                (8, 17, 11),
+                "seed {seed}, tools {order:?}"
+            );
+            let got = volume(&body);
+            assert!(
+                (got - expected).abs() <= 1e-9 * whole,
+                "seed {seed}, tools {order:?}: {got} vs {expected}"
+            );
+        }
     }
 }

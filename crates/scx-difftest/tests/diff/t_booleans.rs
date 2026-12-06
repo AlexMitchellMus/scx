@@ -1257,43 +1257,78 @@ fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
         .map_err(|e| format!("{op:?}: {e:?}"))
 }
 
-/// Pin #22878 (`kept_patch_region`): each wedge less the grooved target is valid, and its
-/// volume is the wedge's less the part the target shares with it, `V(w) - V(t & w)`, within
-/// 1e-9 relative; the two intersections `w & t` and `t & w` are one volume. A wedge whose
-/// cut scx refuses is listed with the failures. Wedges 0-2's cut and `w & t` are
-/// [`a_wedge_less_a_grooved_target_keeps_the_groove_sliver`].
+/// Wedge `w` less the grooved target, and both intersections: the cut has no finding of
+/// `scx_check` (the import scope clean, the full scope with no finding) and keeps the
+/// contract, its volume is the wedge's less the part the target shares with it,
+/// `V(w) - V(t & w)`, within 1e-9 relative, and `w & t` and `t & w` are one volume.
+///
+/// The bar is `scx_check`, not `scx_testkit`'s fixed-zone check: the target's healed
+/// pcurves sit up to 2.6e-5 off their edges (`PcurveOffEdge` on the target itself), and the
+/// cut keeps those faces.
+fn wedge_cut_keeps_its_volume(w: &Brep, target: &Brep) -> Result<(), String> {
+    let cut = boolean_of(w, target, BooleanOp::Subtract)?;
+    let shared = boolean_of(target, w, BooleanOp::Intersect)?;
+    let other = boolean_of(w, target, BooleanOp::Intersect)?;
+    let doc = Document::default();
+    let found = |scope| scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scope);
+    let import = found(scx_check::Scope::Import).map_err(|e| format!("{e:?}"))?;
+    let full = found(scx_check::Scope::Full).map_err(|e| format!("{e:?}"))?;
+    if !import.list.is_empty() || !import.undecided.is_empty() || !full.list.is_empty() {
+        return Err(format!("cut checked: {import:?} {full:?}"));
+    }
+    scx_check::contract(
+        &cut,
+        &mut PlainCx::new().cx(&doc),
+        scx_check::Contacts::Refused,
+    )
+    .map_err(|e| format!("contract: {e:?}"))?;
+    let (vw, vc) = (scx_volume(w)?, scx_volume(&cut)?);
+    let (vs, vo) = (scx_volume(&shared)?, scx_volume(&other)?);
+    if (vc - (vw - vs)).abs() > 1e-9 * vw {
+        return Err(format!("cut {vc} against {vw} - {vs}"));
+    }
+    if (vs - vo).abs() > 1e-9 * vw {
+        return Err(format!("t & w {vs} against w & t {vo}"));
+    }
+    Ok(())
+}
+
+/// Pin #22878 (`kept_patch_region`) and #21931: each wedge less the grooved target keeps its
+/// volume ([`wedge_cut_keeps_its_volume`]), for the eight wedges scx builds: all but 4 and 5
+/// ([`wedges_4_and_5_less_the_grooved_target_keep_their_volume`]). The pin's own bound is
+/// 1e-10 absolute against a leftover of 6.7e-5; scx's leftover is 6.6757e-5 for each.
 #[test]
-#[ignore = "Open: SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1148: a crossing node on the net side's rim), in wedges 3-9's cut and in t & w for wedges 0-2"]
 fn a_wedge_less_a_grooved_target_keeps_its_volume() {
     let (target, wedges) = wedge_operands();
-    let zone = scx_testkit::bodies::check::Tolerance {
-        space: 1e-5,
-        uv: 1e-9,
-    };
-    let mut fails = Vec::new();
-    for (i, w) in wedges.iter().enumerate() {
-        let run = || -> Result<(), String> {
-            let cut = boolean_of(w, &target, BooleanOp::Subtract)?;
-            let shared = boolean_of(&target, w, BooleanOp::Intersect)?;
-            let other = boolean_of(w, &target, BooleanOp::Intersect)?;
-            let bad = scx_testkit::bodies::check::violations(&cut.edit(), zone);
-            if !bad.is_empty() {
-                return Err(format!("cut invalid: {bad:?}"));
-            }
-            let (vw, vc) = (scx_volume(w)?, scx_volume(&cut)?);
-            let (vs, vo) = (scx_volume(&shared)?, scx_volume(&other)?);
-            if (vc - (vw - vs)).abs() > 1e-9 * vw {
-                return Err(format!("cut {vc} against {vw} - {vs}"));
-            }
-            if (vs - vo).abs() > 1e-9 * vw {
-                return Err(format!("t & w {vs} against w & t {vo}"));
-            }
-            Ok(())
-        };
-        if let Err(e) = run() {
-            fails.push(format!("wedge{i}: {e}"));
-        }
-    }
+    let fails: Vec<String> = wedges
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| ![4, 5].contains(i))
+        .filter_map(|(i, w)| {
+            wedge_cut_keeps_its_volume(w, &target)
+                .err()
+                .map(|e| format!("wedge{i}: {e}"))
+        })
+        .collect();
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// The pin's wedges 4 and 5 of [`a_wedge_less_a_grooved_target_keeps_its_volume`]: scx
+/// refuses their cut in the wedge's round against a groove's round
+/// (`SsiPair Cylinder-Cylinder Unresolved`, a box about 1.9e-5 across beside the internal
+/// tangency, the PF1093 family).
+#[test]
+#[ignore = "Open: SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1093 family) in wedges 4 and 5's cut"]
+fn wedges_4_and_5_less_the_grooved_target_keep_their_volume() {
+    let (target, wedges) = wedge_operands();
+    let fails: Vec<String> = [4, 5]
+        .iter()
+        .filter_map(|&i| {
+            wedge_cut_keeps_its_volume(&wedges[i], &target)
+                .err()
+                .map(|e| format!("wedge{i}: {e}"))
+        })
+        .collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
