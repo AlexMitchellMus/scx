@@ -38827,3 +38827,31 @@ sampled: none. retries: none. slow-downs: none measured. No corpus case carries 
 - Undecided, left unchanged: `fillet_geom::p2::srf_srf_intersection_with_context` (whether each caller's arc choice and candidate pick match the pin) and `p5::end_sections_fit_their_faces_with_ops` (the pin's "not judged" gates; whether the crease trim builds the same result).
 - Many missing decisions are refusals of built pin cases that scx already names (BL10, BL12, BL22b, BL29c, RailsCross, NotPlane/ConeWall, WireInFaceShell, VerticesWithinCoincidence, TouchBesideSheet). The ledger called those functions ported or replaced anyway.
 - retries: none. slow-downs: none (ledger/doc only). sampled: none. solidcore bugs: none.
+## boolean10 port slice 1 as built (12-06): PF801 Option B on the boolean's result
+
+**PF801 (ruled 12-05, revised: Option B).** The pin trims each pcurve of its boolean result to the vertex, so two uses meeting at a vertex end at one uv. scx's exact writer placed each use's own exact pcurve. At a merged vertex that records an accuracy the two ends lifted inside the vertex's ball, so the joint passed, but they stood up to `2e-8` apart in uv, and the testkit's strict `1e-9` join flagged `UvGap`.
+
+**Where the move runs.** boolean9's first build (branch `area-boolean9-pf801-wip`) moved ends in every exact pcurve write (`place_items`). That failed 11 tests outside booleans: sews, STEP imports, a closed-spline seam and sweeps record vertex accuracies of `2e-4` to `0.05`, and moving there broke their pcurves. Two narrower routes were tried here:
+- The boolean's own writes only (imprint's `fitted_loops_alone`, build's `spliced`/`apply_join`/slits): the 11 pass, but moving the imprint's pieces before the later stages read them fails `over_ledge::a_ledge_round_as_wide_as_the_base` (`Trace`, then `Classify`).
+- The final route: one pass, `scx_brep::Draft::end_at_one_uv(face, doc)`, run by `build::selected` on every face of the result after every stage has decided (just before `record_sampled` and `finish`). No writer moves ends; no stage reads a moved pcurve. The route is chosen up front by the caller.
+
+**The move** (`pcurve.rs` `common_ends`, unchanged from boolean9 but for the cap):
+- Where a use's end vertex records an accuracy, and it and the next use are pcurves ending apart in uv by more than numeric zero (`EFF_ZERO`, the pin's `SM_EFF_ZERO`) on the same copy, both end at one uv: the middle where both can move, the fixed one's end where only one can, as written where neither can.
+- Movable kinds: a line, turned about its other end; a NURBS curve at a clamped end, by its end control point.
+- Each moved use's bound grows by a certified bound on how far its image moved (`lifted`: partials enclosed by `Surface::jet1_over` over the box of both curves' points).
+- **Hairs only:** where either use's image would move past the zone, the joint is left as written. `revolve_sheet_tp::a_cut_at_the_rim_of_a_steep_wall_or_a_solid_cone_is_never_an_invalid_body` (r = 3.999999, 3.9999997) has a tangential cut whose vertex records about `2.8e-3`; moving that far made the moved exact line's lift exceed its new bound by one rounding at finish (`PcurveOffEdge`, 0.0028284269489151767 against 0.002828426948914946). Below the zone a moved exact pcurve is within the zone the check gives it anyway, so no rounding slack is needed. The cap is the resolution's zone, not a new constant.
+- A procedural face is left as it is (no enclosure of its partials yet).
+
+**Probe** (block 1 x 1 x 1 united with the 5..6 thread, pitch 2):
+- x 4, z -0.01, 0.5 and 0.75 turns, both orders: no `UvGap`. Volumes unchanged (18.2787595614, 26.9181393588).
+- Thread first still has `PcurveOffEdge` (1.0083e-5 against 1e-5): separate from PF801, as on main.
+- x 4, z -0.0109, thread first: `UvGap` stays, 5.2e-9 on procedural face F6 (E30 NURBS -> E29 line, vertex 9 records 4.0e-7): needs a procedural `jet1_over`.
+- x 5, z -0.05: clean both orders.
+
+**Tests.**
+- scx-brep `pcurve::uses_meeting_at_a_recorded_vertex_end_at_one_uv` (new): ended by `end_at_one_uv`, a corner recording `1e-6` gets one uv and both bounds `5e-8`; a corner recording nothing, and any face the exact writer alone writes, keeps its `1e-7` joint and no bounds.
+- scx-make `screw_boolean::a_block_touching_the_inner_wall_unites_in_either_order` now also asserts no `UvGap`; `a_rod_through_a_thread_a_hair_over_a_turn` goes from a uv join of 1e-6 back to 1e-9.
+- The 11 tests that failed the wip pass unchanged (no tolerance changed).
+- No pin test: the pin's trim is internal to SMLib and has no test of its own.
+
+Ledger: none (PF801 is a pin-fix row). sampled: none. retries: none (a move `end_moved` cannot write or `lifted` cannot bound, or past the zone, leaves the joint as written: decided before anything is written, nothing tried and undone). slow-downs: one pass over the result's uses per boolean (a vertex lookup per use; the move's arithmetic only at a recorded vertex with a gap); case-cost in the slice report. solidcore bugs: none.

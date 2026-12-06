@@ -57,7 +57,10 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -327,6 +330,76 @@ impl Draft {
             .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[])))
             .collect::<Result<Vec<_>, _>>()?;
         placed(surface, out)
+    }
+
+    /// Ends the uses of `face`'s loops that meet at a vertex recording an accuracy at one uv
+    /// ([`common_ends`]), each moved use's bound grown by its move: as the pin's boolean
+    /// leaves its result, each pcurve trimmed to the vertex's parameter (PF801). The Boolean
+    /// calls it once on each of its result's faces, after every stage has decided on the
+    /// loops as written. No other writer moves ends: a sew, an import or a sweep records a
+    /// vertex's accuracy for gaps it was given or made, far wider than a boolean's merge, and
+    /// its pcurves stay as they are. Only a hair moves: a move whose image goes past `doc`'s
+    /// zone is left as written. The face is edited only where a use moves; a use whose
+    /// edge the draft does not hold is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Absent`] where the draft holds no `face`.
+    pub fn end_at_one_uv(&mut self, face: FaceId, doc: &Document) -> Result<(), Absent> {
+        let zone = doc.resolution().zone().mm();
+        let absent = || Absent {
+            entity: face.into(),
+        };
+        let view = self.face(face).ok_or_else(absent)?;
+        let surface = view.surface();
+        // (loop, use, its new geometry, how far its image moved)
+        let mut moves = Vec::new();
+        for (lp, l) in view.record().loops.iter().enumerate() {
+            let uses: Vec<(Sense, bool)> = l
+                .uses
+                .iter()
+                .map(|u| {
+                    let end = self.edge(u.edge).and_then(|e| match u.sense {
+                        Sense::Forward => e.end(),
+                        Sense::Reversed => e.start(),
+                    });
+                    (u.sense, end.is_some_and(|v| v.accuracy().is_some()))
+                })
+                .collect();
+            if !uses.iter().any(|&(_, recorded)| recorded) {
+                continue;
+            }
+            let mut placed: Vec<Option<(UseGeom, [Point2; 2])>> = l
+                .uses
+                .iter()
+                .map(|u| {
+                    let ends = match &u.geom {
+                        UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
+                        UseGeom::Point(p) => [*p, *p],
+                    };
+                    Some((u.geom.clone(), ends))
+                })
+                .collect();
+            let moved = common_ends(surface, &uses, &mut placed, zone);
+            for (k, (p, by)) in placed.into_iter().zip(moved).enumerate() {
+                if let (Some((geom, _)), Some(by)) = (p, by) {
+                    moves.push((lp, k, geom, by));
+                }
+            }
+        }
+        if moves.is_empty() {
+            return Ok(());
+        }
+        self.edit_face(face, |rec| {
+            for (lp, k, geom, by) in moves {
+                let Some(u) = rec.loops.get_mut(lp).and_then(|l| l.uses.get_mut(k)) else {
+                    continue;
+                };
+                u.geom = geom;
+                u.bound = widened(u.bound.as_deref(), by);
+            }
+        })
+        .ok_or_else(absent)
     }
 
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
@@ -1043,6 +1116,251 @@ fn place_items(
         projected,
         proofs,
     })
+}
+
+/// PF801 (Option B): where two uses of a loop meet at a vertex that records an accuracy and
+/// their pcurves end apart in uv by more than numeric zero (each lifts within the vertex's
+/// ball, so the joint held, but not at one point), both are made to end at one uv, as the pin's trim of each
+/// pcurve to the vertex leaves them. The common end is the middle of the two where both
+/// pcurves can move an end ([`end_moved`]), the fixed one's end where only one can; the joint
+/// stays as it is where neither can, where either's image would move past the `zone` (not a
+/// hair: a tolerant vertex's joint, left as written), and on a surface with no enclosure of
+/// its partials (a procedural one). Decided from the kinds up front: nothing is tried and undone. Gives, per
+/// use, how far (3-D, certified) its pcurve's image moved anywhere along it, by which its
+/// bound grows ([`widened`]); `None` for a use not moved.
+fn common_ends(
+    surface: &Surface,
+    uses: &[(Sense, bool)],
+    placed: &mut [Option<(UseGeom, [Point2; 2])>],
+    zone: f64,
+) -> Vec<Option<f64>> {
+    let n = uses.len();
+    let mut moved: Vec<Option<f64>> = vec![None; n];
+    if n < 2 || matches!(surface, Surface::Procedural(_)) {
+        return moved;
+    }
+    let periods = {
+        let d = surface.domain();
+        [d.u.period(), d.v.period()]
+    };
+    for k in 0..n {
+        let next = (k + 1) % n;
+        let (Some(&(sense, end_recorded)), Some(&(nsense, _))) = (uses.get(k), uses.get(next))
+        else {
+            continue;
+        };
+        if !end_recorded {
+            continue;
+        }
+        let (
+            Some(Some((
+                UseGeom::Pcurve {
+                    curve: a,
+                    interval: ia,
+                },
+                [_, end],
+            ))),
+            Some(Some((
+                UseGeom::Pcurve {
+                    curve: b,
+                    interval: ib,
+                },
+                [start, _],
+            ))),
+        ) = (placed.get(k), placed.get(next))
+        else {
+            continue;
+        };
+        // A gap of numeric zero (the pin's `SM_EFF_ZERO`, `EFF_ZERO`) is the rounding of the
+        // two ends' evaluation, not a joint apart: moving there would only turn exact
+        // pcurves inexact.
+        let gap = *start - *end;
+        if gap.length() <= EFF_ZERO || whole(gap, periods) != [0.0, 0.0] {
+            continue;
+        }
+        let to = match (movable(a, *ia, sense, true), movable(b, *ib, nsense, false)) {
+            (true, true) => Point2::new(0.5 * (end.x + start.x), 0.5 * (end.y + start.y)),
+            (true, false) => *start,
+            (false, true) => *end,
+            (false, false) => continue,
+        };
+        let a2 = end_move(surface, a, *ia, sense, true, *end, to);
+        let b2 = end_move(surface, b, *ib, nsense, false, *start, to);
+        // A move `end_moved` cannot write or `lifted` cannot bound (it found no enclosure)
+        // leaves both as they are: the joint holds within its budget as before.
+        let (Some(a2), Some(b2)) = (a2, b2) else {
+            continue;
+        };
+        // A hair only: a move whose image goes past the zone is a joint the writer made apart
+        // on purpose (a tolerant vertex of a tangential cut, millimetres wide), not the two
+        // roundings of one point, and stays as it is; within the zone a moved exact pcurve
+        // stays within what the check allows it ([`reach`] of no bound).
+        let past = |m: &Option<(UseGeom, [Point2; 2], f64)>| m.as_ref().is_some_and(|m| m.2 > zone);
+        if past(&a2) || past(&b2) {
+            continue;
+        }
+        for (slot, m) in [(k, a2), (next, b2)] {
+            let Some((geom, ends, by)) = m else { continue };
+            if let Some(e) = placed.get_mut(slot) {
+                *e = Some((geom, ends));
+            }
+            if let Some(s) = moved.get_mut(slot) {
+                *s = Some(s.map_or(by, |b| Ivl::from(b).add_ulp(Ivl::from(by)).hi));
+            }
+        }
+    }
+    moved
+}
+
+/// The use of `pc` over `over` in `sense` with its last (or first) end moved from `from` to
+/// `to`: its geometry, its ends and how far its image moved ([`lifted`]). `Some(None)` where
+/// there is nothing to move; `None` where the move cannot be written or bounded.
+#[allow(clippy::option_option)]
+fn end_move(
+    surface: &Surface,
+    pc: &Curve2,
+    over: Extent1d,
+    sense: Sense,
+    last: bool,
+    from: Point2,
+    to: Point2,
+) -> Option<Option<(UseGeom, [Point2; 2], f64)>> {
+    if from == to {
+        return Some(None);
+    }
+    let pc2 = end_moved(pc, over, sense, last, to)?;
+    let by = lifted(surface, pc, &pc2, over, to - from)?;
+    let ends = use_ends(&pc2, over, sense);
+    Some(Some((
+        UseGeom::Pcurve {
+            curve: pc2,
+            interval: over,
+        },
+        ends,
+        by,
+    )))
+}
+
+/// The parameter of a use's last end (`last`) or first end along `sense`.
+fn end_param(over: Extent1d, sense: Sense, last: bool) -> f64 {
+    if last == (sense == Sense::Forward) {
+        over.max()
+    } else {
+        over.min()
+    }
+}
+
+/// Whether [`end_moved`] can move this end of `pc`: a line's (turned about its other end), and
+/// a NURBS curve's where the end is its clamped end (its end control point moves).
+fn movable(pc: &Curve2, over: Extent1d, sense: Sense, last: bool) -> bool {
+    let t = end_param(over, sense, last);
+    match pc {
+        Curve2::Line(_) => over.max() > over.min(),
+        Curve2::Nurbs(n) => clamped_end(n, t).is_some(),
+        _ => false,
+    }
+}
+
+/// The index of the control point a NURBS curve ends at, where `t` is an end of its domain
+/// and its knots are clamped there (the curve passes through that control point alone).
+fn clamped_end(n: &NurbsCurve<2>, t: f64) -> Option<usize> {
+    let d = n.domain();
+    let p = n.degree();
+    let knots = n.knots();
+    let len = n.points().len();
+    if t == d.max() && knots.iter().rev().take(p + 1).all(|&k| k == t) {
+        len.checked_sub(1)
+    } else if t == d.min() && knots.iter().take(p + 1).all(|&k| k == t) && len > 1 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// `pc` with the end [`movable`] names moved to `to`, the same over `over` elsewhere as far
+/// as the kind allows: a line turned about its other end over the same parameters (each
+/// point moves by its share of the move), a NURBS curve's end control point moved (each point
+/// moves by its basis weight of the move, at most the whole).
+fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) -> Option<Curve2> {
+    let t = end_param(over, sense, last);
+    match pc {
+        Curve2::Line(l) => {
+            let o = if t == over.max() {
+                over.min()
+            } else {
+                over.max()
+            };
+            let fixed = l.point(o);
+            let dir = (to - fixed) / (t - o);
+            Line2::new(fixed - dir * o, dir).ok().map(Curve2::Line)
+        }
+        Curve2::Nurbs(n) => {
+            let i = clamped_end(n, t)?;
+            let mut points = n.points().to_vec();
+            let at = points.get_mut(i)?;
+            *at = [to.x, to.y];
+            NurbsCurve::new(
+                n.knot_vector().clone(),
+                points,
+                n.weights().map(<[f64]>::to_vec),
+            )
+            .ok()
+            .map(|c| Curve2::Nurbs(Arc::new(c)))
+        }
+        _ => None,
+    }
+}
+
+/// A certified bound (mm) on how far the image of `pc2` stands from that of `pc` at any one
+/// parameter over `over`, where `pc2` is `pc` with one end moved by `d` in uv
+/// ([`end_moved`]): every point moves by a share of `d` of at most the whole, inside the
+/// box of the two curves' end points (a line) or control points (a NURBS curve's hull), so
+/// the image moves by at most `|S_u| |d_u| + |S_v| |d_v|` with the partials enclosed over
+/// that box. `None` where the surface's partials have no enclosure there.
+fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2) -> Option<f64> {
+    let pts: Vec<Point2> = match (pc, pc2) {
+        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => a
+            .points()
+            .iter()
+            .chain(b.points())
+            .map(|&[x, y]| Point2::new(x, y))
+            .collect(),
+        _ => [over.min(), over.max()]
+            .into_iter()
+            .flat_map(|t| [pc.point(t), pc2.point(t)])
+            .collect(),
+    };
+    let jet = surface.jet1_over(Extent2d::hull(pts)?)?;
+    let size = |v: scx_num::vector3d::Vec3<Ivl>| {
+        let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
+        sq(v.x).add_ulp(sq(v.y)).add_ulp(sq(v.z)).sqrt()
+    };
+    let by = size(jet.su)
+        .mul_ulp(Ivl::from(d.x.abs()))
+        .add_ulp(size(jet.sv).mul_ulp(Ivl::from(d.y.abs())));
+    by.hi.is_finite().then_some(by.hi)
+}
+
+/// `bound` grown by `by` (mm), on its own basis: an exact pcurve's (no bound) becomes a
+/// certified gap of `by`.
+fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
+    let grow = |l: Length| Length::from_mm(Ivl::from(l.mm()).add_ulp(Ivl::from(by)).hi);
+    let Some(r) = bound else {
+        return certified(Length::from_mm(by));
+    };
+    let with = |c: Cert| Cert {
+        bound: grow(c.bound),
+        ..c
+    };
+    let basis = match r.basis {
+        Basis::Certified(c) => Basis::Certified(with(c)),
+        Basis::Unproven(c) => Basis::Unproven(with(c)),
+        b => b,
+    };
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(grow(r.acc.length()))?,
+        basis,
+    }))
 }
 
 /// The uses [`Draft::exact_loops_kept`] resolved on one face, by edge and whether forward.

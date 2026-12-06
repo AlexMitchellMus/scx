@@ -554,6 +554,13 @@ fn selected(
         .filter(|(_, k)| !near.contains(&(k.side, k.of)))
         .map(|(&f, _)| f)
         .collect();
+    // PF801: every stage has decided on the loops as written; the result's uses meeting at
+    // a vertex that records an accuracy now end at one uv, as the pin trims each pcurve
+    // to the vertex.
+    let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        m.draft.end_at_one_uv(f, &doc).map_err(|_| defect())?;
+    }
     m.record_sampled();
     let (body, changes) = m.draft.finish(&doc).map_err(|_| defect())?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own

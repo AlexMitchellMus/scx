@@ -1550,3 +1550,79 @@ fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
         "{refused:?}"
     );
 }
+
+/// A triangle on the plane `z = 0` whose edge into its corner `(1, 0)` ends `1e-7` off it
+/// (as two operands' edges meeting at a merged vertex do), with the corner vertex recording
+/// `acc` where given, written as `exact_loops` writes it and then, where `end`, ended at one
+/// uv ([`Draft::end_at_one_uv`], as the Boolean ends its result's faces): the use ends at
+/// that corner, in uv, and their bounds.
+fn off_corner(acc: Option<f64>, end: bool) -> ([Point2; 2], [Option<f64>; 2]) {
+    let (mut d, sides) = solid();
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let off = Point3::new(1.0, 1e-7, 0.0);
+    let corner = Point3::new(1.0, 0.0, 0.0);
+    let top = Point3::new(0.0, 1.0, 0.0);
+    let a = vertex(&mut d, o);
+    let mut at = VertexRecord::new(corner);
+    at.accuracy = acc.and_then(|r| {
+        Accuracy::new(mm(r)).map(|acc| {
+            let basis = Basis::Measured;
+            Arc::new(Recorded { acc, basis })
+        })
+    });
+    let b = d.add_vertex(at).unwrap();
+    let c = vertex(&mut d, top);
+    let line = |p: Point3, q: Point3| Curve::Line(Line::new(p, q - p).unwrap());
+    let e0 = edge(&mut d, line(o, off), span(0.0, 1.0), [a, b]);
+    let e1 = edge(&mut d, line(corner, top), span(0.0, 1.0), [b, c]);
+    let e2 = edge(&mut d, line(top, o), span(0.0, 1.0), [c, a]);
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let lp = vec![
+        (e0, Sense::Forward),
+        (e1, Sense::Forward),
+        (e2, Sense::Forward),
+    ];
+    let f = face(&mut d, plane, [sides[0], sides[1]], &[lp]).unwrap();
+    if end {
+        d.end_at_one_uv(f, &doc()).unwrap();
+    }
+    let uses = &d.face(f).unwrap().record().loops[0].uses;
+    let end = |u: &scx_brep::EdgeUse, last: bool| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            curve.point(if last { interval.max() } else { interval.min() })
+        }
+        UseGeom::Point(p) => *p,
+    };
+    let bound = |u: &scx_brep::EdgeUse| u.bound.as_ref().map(|r| r.acc.length().mm());
+    (
+        [end(&uses[0], true), end(&uses[1], false)],
+        [bound(&uses[0]), bound(&uses[1])],
+    )
+}
+
+/// PF801 (Option B): ended as a boolean's result is ([`Draft::end_at_one_uv`]), at a vertex
+/// that records an accuracy, the two uses' pcurves end at one uv (to the rounding of a
+/// line's evaluation), the middle of the two ends, and each use's bound grows by its move
+/// (certified, here half the `1e-7` gap on the plane's unit chart). A vertex recording none
+/// keeps the joint within its budget as before, the ends a hair apart; and so does every
+/// joint the exact writer alone writes (every other writer's).
+#[test]
+fn uses_meeting_at_a_recorded_vertex_end_at_one_uv() {
+    let ([a, b], [ba, bb]) = off_corner(Some(1e-6), true);
+    assert!(
+        (a - b).length() < 1e-15,
+        "one uv at the recorded corner: {a:?} {b:?}"
+    );
+    assert!((a - Point2::new(1.0, 5e-8)).length() < 1e-15, "{a:?}");
+    for got in [ba, bb] {
+        let got = got.expect("a moved use records its move");
+        assert!((5e-8..=5e-8 * (1.0 + 1e-9)).contains(&got), "{got}");
+    }
+    for (acc, ends) in [(None, true), (Some(1e-6), false), (None, false)] {
+        let ([a, b], [ba, bb]) = off_corner(acc, ends);
+        assert!((a - b).length() > 9e-8, "{acc:?} {ends}: {a:?} {b:?}");
+        assert_eq!([ba, bb], [None, None], "{acc:?} {ends}");
+    }
+}
