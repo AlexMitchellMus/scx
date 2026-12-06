@@ -46910,3 +46910,20 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+
+## blend-cases11 slice 1 as built (12-06, area-blend-cases11-1): PF1568 traced rib records its bound, PF1556 closes with boolean25 slice 1
+
+This slice is stacked on boolean25 slice 1 (PF1542 dip rule, cherry-picked onto main), so the three merge together and PF1542 can close.
+
+**PF1568 (WRONG-CLAIM).** `scx_blend::geom::Ctx::cut_pieces` keeps each traced piece's certificate (`scx_ssi::general::CurveBound`, its curve's bound from both surfaces) in `CutPiece::traced_bound`. `cut_through_on` records it on the rib (`Rib::sampled`), and from there on the rib's edge (`insert::sampled`), for every traced cut rib. A certified one is recorded `Basis::Certified(bound.cert(Reads::NONE))` (CurveToIntersection by Krawczyk, or CurveOnSurfaces where the surfaces touch). One that took the tracing's own retry is still Sampled owing `Owed::ScxRetry` (PF1216, unchanged). Before this, a certified traced rib recorded nothing, so its edge read as exact while its certificate bounds it only to about 1e-6 (1.41e-6 on curved_end_face c7 r1). A closed form's cut rib still records nothing: it is exact.
+
+**PF1556.** Ruled 12-06 (END RIB ROUTE): scx keeps closed form, then certified general SSI, then the march on refusal (RD63). With boolean25's dip rule, the r 1 end cuts of curved_end_face are now traced and certified, not marched. They hold the truth only to their certificate, so the tests read the bound from the body:
+- c 7 r 1, Cliff and TwoEndFaces: 697.2626841462273 / 857.2626841462273 against truth 697.2626841425339 / 857.2626841425339 (5.3e-12 / 4.3e-12 rel). Rib bound ToIntersection 1.41e-6.
+- c 13 r 1, Cliff and TwoEndFaces (accuracy change made on purpose, coordinator 12-06): on main 1e-12 (marched rib); now 738.4452791217216 / 898.4452791217216 against truth 738.445279125415 / 898.445279125415 (5.0e-12 / 4.1e-12 rel). Rib bound ToIntersection about 1.1-1.2e-6. boolean25 never saw this one, because the c 7 r 1 panic ended the loop first.
+- The new helper `rounds_to_truth_within_its_rib` checks four things. The cylinder's rib edge records a Certified bound (not None). Sampled at 401 points, the rib lies on the round and on the wall cylinder within that bound. Exactly one such rib is found. The volume is within 1e-12 V + L delta |p| / 3. r 0.5 and r 2 stay at 1e-12 at both c.
+
+**Rows moved.** t_rig: blessed on the branch (SCX_BLESS_RIG, SCCACHE_RECACHE once); rig_count.txt is unchanged, so no row moved either way.
+
+Tests: changed `curved_end_face::a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edge` and `curved_end_face::a_round_against_a_curved_cliff_ends_on_its_cylinder` (r 1 is held to the rib's recorded certificate; r 0.5 and r 2 to 1e-12). No tests removed.
+
+retries: none. The existing ScxRetry record (PF1216) is unchanged, and nothing new is tried again. slow-downs: not measured. The slice adds one record per traced cut rib and no new computation: the bound was already computed. sampled: none new. solidcore bugs: none. pin-shape: none.

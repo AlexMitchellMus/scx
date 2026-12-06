@@ -8315,9 +8315,9 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Records a marched rib's edge `id` (row `BL7r`): the march's sampled accuracy, owed the
-    /// rib's certificate, or a tangent end's rib's certified record (row `PF1001`); a cut
-    /// rib's edge is left as made.
+    /// Records a rib's edge `id`: a marched rib's sampled accuracy (row `BL7r`), owed the rib's
+    /// certificate, a tangent end's rib's certified record (row `PF1001`), or a traced cut
+    /// rib's certificate (row `PF1568`); a closed form's cut rib's edge is left as made.
     fn sampled(&mut self, id: EdgeId, rib: &Rib) {
         if let (Some(rec), Some(g)) = (rib.sampled.as_ref(), self.draft.edge_mut(id)) {
             g.accuracy = Some(Arc::clone(rec));
