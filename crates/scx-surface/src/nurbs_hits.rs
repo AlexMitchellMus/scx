@@ -746,7 +746,22 @@ struct Job {
 /// it), off the surface by the parameter's rounding times the partials: the rounding of a
 /// point on the knot line. The pin reads the face's domain by tolerance, with no pieces. A
 /// sliver with no neighbour among the jobs (nothing else meets the clip) is kept.
-fn merge_slivers(jobs: &mut Vec<Job>, boxes: &mut Vec<Extent3d>) {
+///
+/// That rounding is a point's, so it is measured in space as well (PF1575): a sliver is also
+/// thin where its image across it, its width times the largest speed of the surface that way
+/// (the first partial enclosed over the sliver, on its own piece and on the neighbour's piece
+/// continued over it, [`image_thin`]), is within [`KNOT_RANGE_SLACK`] times the size of its
+/// points. A parameter read back from a point by inversion is off by the point's rounding over
+/// the speed, not by the knot's: the traced wall's cap (`traced_wall`, the round past its
+/// strip) has v to 3 + 5.3e-14, past the knot at 3 by 120 units in the last place of 3 (over
+/// the parameter cutoff, 4.3e-14), yet across it the wall moves 5.3e-14 mm among points of
+/// size 10, 30 units in their last place. Both cutoffs are the same 64 units of rounding, of the
+/// knot's size and of the points' size; neither reaches a tolerance.
+///
+/// perf: one first-partial enclosure of the piece for each patch the clip cuts short in the
+/// direction merged (the patches along the face's uv box), and one of the neighbour's piece
+/// for each such patch thin in space (PF1575).
+fn merge_slivers(n: &NurbsSurface<3>, jobs: &mut Vec<Job>, boxes: &mut Vec<Extent3d>) {
     // a clip as [along the direction merged, across it], and back (the swap is its own inverse)
     let turn = |c: [Ivl; 2], v: bool| {
         let [x, y] = c;
@@ -758,23 +773,36 @@ fn merge_slivers(jobs: &mut Vec<Job>, boxes: &mut Vec<Extent3d>) {
             let [along, across] = turn(s.clip, v);
             let (lo, hi) = (along.lo, along.hi);
             let thin = |k: f64| hi - lo <= KNOT_RANGE_SLACK * k.abs().max(1.0);
+            // in space, only for a patch the clip cuts short that way (a whole span is no
+            // rounding's sliver): on its own piece now, on the neighbour's below
+            let knots = n
+                .knot_vector(if v { ParamAxis::V } else { ParamAxis::U })
+                .knots();
+            let [su, sv] = s.span;
+            let i_span = if v { sv } else { su };
+            let cut = knots
+                .get(i_span)
+                .zip(knots.get(i_span + 1))
+                .is_some_and(|(&a, &b)| hi - lo < b - a);
+            let spaced = cut && image_thin(n, s.span, s.clip, v);
             // most jobs are no sliver: only a thin one looks for its neighbour
-            let next = (thin(lo) || thin(hi))
+            let next = (thin(lo) || thin(hi) || spaced)
                 .then(|| {
-                    jobs.iter().enumerate().position(|(n, j)| {
+                    jobs.iter().enumerate().position(|(m, j)| {
                         let [ja, jc] = turn(j.clip, v);
-                        n != i
+                        let at = |k: f64| thin(k) || (spaced && image_thin(n, j.span, s.clip, v));
+                        m != i
                             && jc.lo == across.lo
                             && jc.hi == across.hi
-                            && ((ja.hi == lo && thin(lo)) || (ja.lo == hi && thin(hi)))
+                            && ((ja.hi == lo && at(lo)) || (ja.lo == hi && at(hi)))
                     })
                 })
                 .flatten();
-            let Some(n) = next else {
+            let Some(m) = next else {
                 i += 1;
                 continue;
             };
-            if let Some(j) = jobs.get_mut(n) {
+            if let Some(j) = jobs.get_mut(m) {
                 let [ja, jc] = turn(j.clip, v);
                 j.clip = turn([ja.hull(along), jc], v);
             }
@@ -782,6 +810,26 @@ fn merge_slivers(jobs: &mut Vec<Job>, boxes: &mut Vec<Extent3d>) {
             boxes.remove(i);
         }
     }
+}
+
+/// Whether `clip` is thin in space across direction `v` (u where false) on the piece of `n`
+/// on `span` (continued past its knots where `clip` reaches out): the clip's width that way
+/// times the largest speed of the piece that way over `clip` (its first partial, enclosed) is
+/// within [`KNOT_RANGE_SLACK`] times the size of its points there (at least 1). False where the
+/// enclosure is not had or not finite.
+fn image_thin(n: &NurbsSurface<3>, span: [usize; 2], clip: [Ivl; 2], v: bool) -> bool {
+    let Ok(jet) = n.partials_over_piece::<1>(span, clip, About::Middle) else {
+        return false;
+    };
+    let Some(d) = (if v { jet.get(0, 1) } else { jet.get(1, 0) }) else {
+        return false;
+    };
+    let sup = |x: Ivl| x.lo.abs().max(x.hi.abs());
+    let speed = (d.iter().map(|&x| sup(x) * sup(x)).sum::<f64>()).sqrt();
+    let size = jet.point().iter().map(|&x| sup(x)).fold(1.0, f64::max);
+    let width = if v { clip[1] } else { clip[0] };
+    let across = (width.hi - width.lo) * speed;
+    across.is_finite() && across <= KNOT_RANGE_SLACK * size
 }
 
 /// The item of a tree node: the first patch below it.
@@ -934,7 +982,7 @@ impl<'a> Search<'a> {
             });
             boxes.push(b);
         }
-        merge_slivers(&mut jobs, &mut boxes);
+        merge_slivers(n, &mut jobs, &mut boxes);
         let all = boxes.iter().copied().reduce(Extent3d::union)?;
         let (range, closed) = range(c, ce, &all)?;
         let pieces = nurbs_pieces(c, range);

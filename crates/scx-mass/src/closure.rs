@@ -17,7 +17,7 @@
 //!
 //! Both are the flux of the volume integrands through a surface the face's boundary does not
 //! reach, so only the volume terms ([`Set::volume_start`]) take them; the area is the face's
-//! own. An edge with a recorded accuracy on any of its uses is closed on all of them
+//! own. An edge with a recorded accuracy on any of its uses, or on itself, is closed on all of them
 //! ([`crate::face::closing`]), an exact one by a strip of no width; an edge with none gets
 //! nothing.
 //!
@@ -47,7 +47,7 @@ use crate::rounding::gamma;
 pub(crate) struct Strip<'a> {
     /// The edge's curve.
     pub(crate) edge: &'a Curve,
-    /// The largest bound recorded on the edge's uses, in millimetres.
+    /// The largest bound recorded on the edge and its uses, in millimetres.
     pub(crate) tol: f64,
     /// The vertex the use starts at, and the one it ends at, in the loop's direction.
     pub(crate) start: Point3,

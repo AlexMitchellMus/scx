@@ -581,6 +581,17 @@ pub(crate) fn crease(
             };
             return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
         }
+        // a wall no closed form takes (PF1302): the same region from the traced sheet, with no
+        // fold decided up front (a fold on or short of the edge leaves the trace short of its
+        // ends, and the refusal stands); a route chosen from the supports' kinds, not a retry
+        Err(
+            e @ InsertError::Unrolled {
+                why: RollWhy::TracedWall { .. },
+                ..
+            },
+        ) => {
+            return crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?.ok_or(e);
+        }
         Err(e) => return Err(e),
     };
     take(body, plan, asks, ready, budget, cx)
@@ -763,7 +774,7 @@ pub(crate) fn beyond_refused(
         // a cone wall's refusal may still be built by [`crate::cone_wall`] ([`crease`])
         Ok(_)
         | Err(InsertError::Unrolled {
-            why: RollWhy::ConeWall { .. },
+            why: RollWhy::ConeWall { .. } | RollWhy::TracedWall { .. },
             ..
         }) => Ok(false),
         Err(InsertError::Unrolled { .. }) => Ok(true),
@@ -1729,6 +1740,7 @@ fn section(
     let mut on = Vec::with_capacity(2);
     let mut walls = [None; 2];
     let mut cone = None;
+    let mut traced = None;
     for (k, f) in reading.faces.into_iter().enumerate() {
         let s = match turned {
             None => match flats.plane(body, f, chain, budget, cx)? {
@@ -1753,6 +1765,15 @@ fn section(
                         cone = Some((k, f, *c));
                         Some(s.clone())
                     }
+                    // a NURBS or procedural wall (an extruded profile's, a loft's) holding the
+                    // straight edge, under a round: continued past its face as itself, the
+                    // round's region traced (PF1302, [`crate::cone_wall`])
+                    Some(s @ (Surface::Nurbs(_) | Surface::Procedural(_)))
+                        if matches!(ask.section, Section::Circle) =>
+                    {
+                        traced.get_or_insert(f);
+                        Some(s.clone())
+                    }
                     _ => None,
                 },
             },
@@ -1772,6 +1793,16 @@ fn section(
             return Ok(Err(RollWhy::NotPlane { face: f }));
         };
         on.push(s);
+    }
+    // a wall no closed form takes along the straight edge (a NURBS or procedural one, or a
+    // cone whose other support is not a plane): the pin's cliff side patch on the side face
+    // continued past it (`create_cliff_roll_over_side_fg`, PF1302); the round's region is
+    // the traced sheet's ([`crate::cone_wall`]), decided here from the supports' kinds
+    let other_cone = cone.filter(|&(k, _, _)| !matches!(on.get(1 - k), Some(Surface::Plane(_))));
+    if let Some(face) = traced.or_else(|| other_cone.map(|(_, f, _)| f))
+        && matches!(ask.size, Size::Radius(_))
+    {
+        return Ok(Err(RollWhy::TracedWall { face }));
     }
     if let Some((k, f, c)) = cone {
         let [n0, n1] = reading.n;

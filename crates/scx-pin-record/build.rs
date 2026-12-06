@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Refuses to build the recorder against anything but the pin: the solidcore checkout it
-//! links (`../../../sc-wt/scx-pin-303f928276`) must be at commit
+//! links (`../../.scx-pin`) must be at commit
 //! 303f9282760cc997129e377f9afa507d9be500b9 (or have the same `solidcore/` tree) with no
 //! change to a tracked or untracked file. Reruns when the checkout's HEAD or index changes or
 //! a file under solidcore's crate directory does (cargo scans a directory named by
@@ -41,7 +41,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 fn check() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
-    let pin = manifest.join("../../../sc-wt/scx-pin-303f928276");
+    let pin = manifest.join("../../.scx-pin");
     // Rerun when the checkout moves or its index changes.
     for what in ["HEAD", "index"] {
         let path = git(&pin, &["rev-parse", "--git-path", what])?;
@@ -84,9 +84,8 @@ fn check() -> Result<(), String> {
 /// Every other line is the pin's, unchanged.
 fn pin_krawczyk() -> Result<(), String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
-    let src = manifest.join(
-        "../../../sc-wt/scx-pin-303f928276/solidcore/crates/solidcore-kernel/src/geom/krawczyk.rs",
-    );
+    let src =
+        manifest.join("../../.scx-pin/solidcore/crates/solidcore-kernel/src/geom/krawczyk.rs");
     let text = std::fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
     let body = text.split("#[cfg(test)]").next().unwrap_or("");
     let out: Vec<String> = body
