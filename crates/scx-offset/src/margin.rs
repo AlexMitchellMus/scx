@@ -30,6 +30,15 @@
 //! (`crate::smooth::moved_edges`), so that side needs no room at all. The pin has one margin
 //! for every side.
 //!
+//! **A touch end.** Where a met edge ends at a station whose faces move alike (the two offsets
+//! touch there, as the tube's and the flare's rounds do where both are tangent to a side), the
+//! reach read at that end is about nothing, yet the section runs on from its touch end nearly
+//! tangent, as far as its curvatures take it: no station reads that run. So the sides at such a
+//! corner, the met edge's own and its neighbour's, take the face's whole margin, the pin's one
+//! value for every side (#21215 shelled 2 and 6, where less left the section of the tube's and
+//! the flare's top rounds unresolved at their touch end). That is the pin's sizing there, not a
+//! proved bound on the run: like every reach here it sizes the net only (**Sampled** below).
+//!
 //! **Sampled.** The reach is read at stations, as the pin reads it: a sector angle that
 //! peaks between stations is not seen. It sizes the net and nothing else. The net is
 //! certified over whatever it covers, and an edge that runs past it is refused by the
@@ -54,11 +63,14 @@ pub(crate) const EDGE_SAMPLES: u32 = scx_surface::MARGIN_STATIONS;
 /// ([`scx_surface::MARGIN_ANGLE`]).
 pub(crate) const TANGENT_ANGLE: f64 = scx_surface::MARGIN_ANGLE;
 
-/// One end of an edge use: its signed reach and outward binormal.
+/// One end of an edge use: its signed reach and outward binormal, and whether its two faces
+/// move alike there (`alike`, as [`extension_margins`] reads it; false for a seam or a lamina
+/// edge).
 #[derive(Clone, Copy, Debug)]
 struct End {
     reach: f64,
     outward: Vec3,
+    alike: bool,
 }
 
 /// The signed reach past an edge of a face with outward normal `own_n` offset by `own`,
@@ -151,6 +163,7 @@ struct OnSides([bool; 4]);
 
 impl OnSides {
     const ALL: Self = Self([true; 4]);
+    const NONE: Self = Self([false; 4]);
 
     /// The sides of `fb` every point of `uvs` lies on, to a millionth of the box across; all
     /// four where they lie on none.
@@ -212,8 +225,9 @@ struct UseReach {
 /// a lamina edge, or an edge whose two faces move alike along it to `zone` (their offsets
 /// touch along the edge's image, which lies over the edge in the face's own `uv`, and the join
 /// moves it there rather than meeting it, `crate::smooth::moved_edges`). A use whose stations
-/// leave the box's sides counts for all four, and a corner for the sides of both its uses.
-/// `None` for a face with no neighbour.
+/// leave the box's sides counts for all four, and a corner for the sides of both its uses. A
+/// corner where a met use ends at a station its faces move alike at (a touch end, module docs)
+/// gives the sides of both its uses the whole margin. `None` for a face with no neighbour.
 pub(crate) fn extension_margins(
     face: Face<'_>,
     distances: &BTreeMap<FaceId, f64>,
@@ -226,6 +240,8 @@ pub(crate) fn extension_margins(
     let mut reach = 0.0_f64;
     let mut met = false;
     let mut sides = SideMargins::default();
+    // The sides at a corner where a section ends at a touch: they take the whole margin.
+    let mut touched = OnSides::NONE;
     for lp in face.loops() {
         let mut uses: Vec<UseReach> = Vec::new();
         for u in lp.uses() {
@@ -262,6 +278,7 @@ pub(crate) fn extension_margins(
                     None => End {
                         reach: 0.0,
                         outward,
+                        alike: false,
                     },
                     Some(o) => {
                         met = true;
@@ -277,6 +294,7 @@ pub(crate) fn extension_margins(
                         End {
                             reach: signed_reach(n_own, n_other, outward, own, e, tangent_sine),
                             outward,
+                            alike,
                         }
                     }
                 };
@@ -307,12 +325,14 @@ pub(crate) fn extension_margins(
             if a.met || b.met {
                 raise(&mut sides, a.on.or(b.on), corner + own.abs());
             }
+            if (a.met && a.ends.1.alike) || (b.met && b.ends.0.alike) {
+                touched = touched.or(a.on.or(b.on));
+            }
         }
     }
-    met.then_some(Margins {
-        all: reach + own.abs(),
-        sides,
-    })
+    let all = reach + own.abs();
+    raise(&mut sides, touched, all);
+    met.then_some(Margins { all, sides })
 }
 
 #[cfg(test)]
@@ -406,10 +426,12 @@ mod tests {
         let into = End {
             reach: 1.0,
             outward: Vec3::X,
+            alike: false,
         };
         let out = End {
             reach: 1.0,
             outward: Vec3::Y,
+            alike: false,
         };
         let r = corner_reach(into, out, fmath::sin(TANGENT_ANGLE));
         assert!((r - 2.0_f64.sqrt()).abs() < 1e-12);
@@ -420,10 +442,12 @@ mod tests {
         let into = End {
             reach: 1.0,
             outward: Vec3::X,
+            alike: false,
         };
         let out = End {
             reach: 3.0,
             outward: unit(1.0, 1e-4, 0.0),
+            alike: false,
         };
         assert_eq!(corner_reach(into, out, fmath::sin(TANGENT_ANGLE)), 3.0);
     }
