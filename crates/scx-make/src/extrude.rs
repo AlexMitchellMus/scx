@@ -30,7 +30,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -299,6 +299,12 @@ impl Place {
     fn dir(&self, x: f64, y: f64) -> Vec3 {
         self.x * x + self.y * y
     }
+
+    /// A whole circle's seam direction in space ([`Segment::Circle`]): the frame's own `x`
+    /// for the seam at angle 0, so such a circle is placed as before it had a seam.
+    pub(crate) fn seam_axis(&self, seam: UnitVec2) -> Vec3 {
+        scx_planar::seam_axis(self.x, self.y, seam)
+    }
 }
 
 /// One loop's rim edges at each height, as uses along the loop, and its walls in the
@@ -562,9 +568,10 @@ pub(crate) fn rim(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
-            let frame = Frame::new(place.at(centre, z), place.z, place.x)
+            let frame = Frame::new(place.at(centre, z), place.z, place.seam_axis(seam))
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
             let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
             let turn = Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?;
@@ -833,8 +840,9 @@ fn wall(place: &Place, s: &Segment, lo: f64, at: SegmentRef) -> Result<Surface, 
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => cylinder(centre, place.x, radius, sense),
+        } => cylinder(centre, place.seam_axis(seam), radius, sense),
         Segment::Line { start: a, end: b } => {
             let (dx, dy) = (b.x - a.x, b.y - a.y);
             let frame = Frame::new(place.at(a, lo), place.dir(dy, -dx), place.dir(dx, dy))

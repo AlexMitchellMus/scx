@@ -23,6 +23,7 @@
 //! (vertex clustering); a tangent direction tie at a vertex falls to curvature.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use scx_algo::box_tree::BoxTree;
@@ -37,7 +38,8 @@ use scx_num::vector2d::Point2;
 
 use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
 use crate::{
-    CrossError, Curve2 as Conic, LoopId, Place, PlanarError, Region, Segment, Which, crossings,
+    CrossError, Curve2 as Conic, LoopId, Place, PlanarError, Region, Segment, Which, circle_point,
+    crossings,
 };
 
 /// Both operands, in order.
@@ -309,13 +311,14 @@ fn arrange_boolean(
         Touches::Crossings,
         res,
         &|segs, _| {
+            let segs = seamed(segs, a, b);
             if origins.is_empty() {
                 Restored {
-                    segs: segs.to_vec(),
+                    segs: segs.into_owned(),
                     from: None,
                 }
             } else {
-                exact_loop_on(segs, &origins, res.zone().mm())
+                exact_loop_on(&segs, &origins, res.zone().mm())
             }
         },
     )
@@ -344,6 +347,43 @@ fn arrange_boolean(
             basis: general.then_some(CHORDED),
         })
         .collect())
+}
+
+/// `segs` with each whole circle seamed where the first operand circle on it (`a`'s, then
+/// `b`'s; the same centre and radius, which the answer's circle copies from the operand's)
+/// puts its seam: the trace that rebuilt it knows only its centre, radius and sense.
+fn seamed<'s>(segs: &'s [Segment], a: &[&Region], b: &[&Region]) -> Cow<'s, [Segment]> {
+    if !segs.iter().any(|s| matches!(s, Segment::Circle { .. })) {
+        return Cow::Borrowed(segs);
+    }
+    let given = |c: Point2, r: f64| {
+        a.iter()
+            .chain(b)
+            .flat_map(|g| core::iter::once(g.outer()).chain(g.holes()))
+            .flat_map(super::region::Loop::segments)
+            .find_map(|s| match *s {
+                Segment::Circle {
+                    centre,
+                    radius,
+                    seam,
+                    ..
+                } if centre == c && radius == r => Some(seam),
+                _ => None,
+            })
+    };
+    segs.iter()
+        .map(|s| match *s {
+            Segment::Circle {
+                centre,
+                radius,
+                sense,
+                ..
+            } => given(centre, radius)
+                .map_or(*s, |seam| Segment::circle_from(centre, radius, seam, sense)),
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Every segment of the operands as a [`SegmentSource`] (marked whole), in the order
@@ -793,14 +833,16 @@ fn split(seg: Segment, side: Which, face: usize, src: u32, out: &mut Vec<Atom>) 
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
+            // its quarters from its seam, in its sense
             let d = if sense == Sense::Forward { 1.0 } else { -1.0 };
             let q = [
-                Point2::new(centre.x + radius, centre.y),
-                Point2::new(centre.x, centre.y + d * radius),
-                Point2::new(centre.x - radius, centre.y),
-                Point2::new(centre.x, centre.y - d * radius),
+                circle_point(centre, seam, radius, 0.0),
+                circle_point(centre, seam, 0.0, d * radius),
+                circle_point(centre, seam, -radius, 0.0),
+                circle_point(centre, seam, 0.0, -d * radius),
             ];
             let geo = Geo::Arc {
                 c: centre,

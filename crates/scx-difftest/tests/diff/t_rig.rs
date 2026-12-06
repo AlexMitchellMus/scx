@@ -12,10 +12,11 @@
 //!   `rig=` is SolidCraft's own result at solidcore 8ddce901 (the case's `rig.status`:
 //!   `pass`, `fail`, `unsupported`, or `none` where the export has no rig run), the pin side
 //!   of the swap (marked `rig@8ddce901` in the parity table). The landing:
-//!   - `built truth`: every result built, and the one result's volume meets the case's
-//!     `expected.volume_mm3` within its tolerance; `built rig`: no closed form, and the
-//!     volume equals the rig's measured volume at 1e-6; `built unchecked`: nothing to judge by
-//!     (several results, or neither a closed form nor a rig volume);
+//!   - `built truth`: every result built (or left as recorded), and their total volume meets
+//!     the case's `expected.volume_mm3` within its tolerance; `built rig`: no closed form, and
+//!     the total equals the rig's measured volume at 1e-6; `built unchecked`: nothing to judge
+//!     by (neither a closed form nor a rig volume, or `bodies untraced`: the design holds more
+//!     bodies than the case's results, copies a pattern placed without a traced call);
 //!   - `differs truth <rel>` / `differs rig <rel>`: built, and off the closed form (or the
 //!     rig's volume) by the relative error shown (its power of ten);
 //!   - `<category> [truth] #<i> <op> <why>`: the first call that did not build, scx's
@@ -30,7 +31,14 @@
 //! **The gate.** A line landing worse than `rig_count.txt` records fails the test (ranks:
 //! built truth or rig, then built unchecked, then differs, then refused, unsupported, failed,
 //! input); `SCX_BLESS_RIG=1` rewrites the file. `SCX_RIG_ONLY=<text>` runs only the cases
-//! whose key holds the text, without the gate.
+//! whose key holds the text, without the gate. A case taking 20 s or more, and a call taking
+//! 10 s or more, is named on stderr (`--no-capture` shows it).
+//!
+//! **The slow list** (`rig_slow.txt`, the 12-06 RIG SLOW CASES ruling): cases that take minutes
+//! for a known slow-down (each line names its SD row) are skipped unless `SCX_RIG_SLOW=1`, so
+//! branch runs and gates stay fast; their rows stay in `rig_count.txt` as blessed, and a bless
+//! without `SCX_RIG_SLOW` keeps them. `SCX_RIG_ONLY` runs a listed case it names. A case
+//! leaves the list when its SD row is fixed.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -51,6 +59,9 @@ use scx_rig::Operand;
 
 const BLESS: &str = "SCX_BLESS_RIG";
 const ONLY: &str = "SCX_RIG_ONLY";
+const SLOW: &str = "SCX_RIG_SLOW";
+/// The slow list: `<case> <SD row: why>` per line.
+const SLOW_LIST: &str = include_str!("rig_slow.txt");
 const COUNT: &str = include_str!("rig_count.txt");
 const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/rig_count.txt");
 /// Each call's budget, as `t_fillets` gives a blend.
@@ -136,7 +147,9 @@ fn land_text(l: &scx_rig::Land) -> String {
 /// A case's lines: key and text.
 type Lines = Vec<(String, String)>;
 
-/// The lines of one case: its whole-case line, then its per-call lines.
+/// The lines of one case: its whole-case line, then its per-call lines. A call taking 10 s
+/// or more is named on stderr.
+#[allow(clippy::disallowed_types)] // the slow-call line reads the wall clock; no landing depends on it
 fn run_case(key: &str, path: &Path) -> Lines {
     let case: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let recs = records(path.parent().unwrap(), &case);
@@ -198,7 +211,14 @@ fn run_case(key: &str, path: &Path) -> Lines {
             }
             let got = match why_not {
                 Some(l) => Err(l),
-                None => call(&op, &s["params"], &operands, &doc),
+                None => {
+                    let t = std::time::Instant::now();
+                    let got = call(&op, &s["params"], &operands, &doc);
+                    if t.elapsed().as_secs() >= 10 {
+                        eprintln!("rig: slow call {key}#{i} {op}: {:.0?}", t.elapsed());
+                    }
+                    got
+                }
             };
             (got, all_recorded)
         };
@@ -232,12 +252,32 @@ fn run_case(key: &str, path: &Path) -> Lines {
         }
     }
     let e = &case["expected"];
-    let results: Vec<String> = case["result"]
+    // the case's bodies at its end: made by a call, or an operand left as recorded
+    let results: Vec<Option<&Brep>> = case["result"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|r| r["made"].as_str().map(str::to_owned))
+        .map(|r| {
+            let rec = |k: &str| match opened.get(k) {
+                Some(Ok(o)) => Some(&o.body),
+                _ => None,
+            };
+            match (r["made"].as_str(), r["operand"].as_str()) {
+                (Some(m), _) => match slots.get(m) {
+                    Some(Slot::Built(b)) => Some(b),
+                    Some(Slot::Rec(k)) => rec(k),
+                    _ => None,
+                },
+                (None, Some(k)) => rec(k),
+                (None, None) => None,
+            }
+        })
         .collect();
+    // the design's body count where the case or the rig's run states it: a result list short
+    // of it (copies a pattern placed, not traced as calls) leaves the volume unjudged
+    let bodies = e["body_count"]
+        .as_u64()
+        .or_else(|| case["rig"]["measured"]["body_count"].as_u64());
     let expects_refusal = matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
     let whole = if let Some(f) = first_fail {
         let truth = expects_refusal && f.starts_with("refused ");
@@ -246,31 +286,29 @@ fn run_case(key: &str, path: &Path) -> Lines {
         } else {
             f
         }
-    } else if results.is_empty()
-        || results
-            .iter()
-            .any(|r| !matches!(slots.get(r), Some(Slot::Built(_))))
-    {
+    } else if results.is_empty() || results.iter().any(Option::is_none) {
         "input no result built".to_owned()
-    } else if let [r] = results.as_slice() {
-        let Some(Slot::Built(b)) = slots.get(r) else {
-            unreachable!()
-        };
-        match scx_volume(b) {
-            Err(w) => format!("built unchecked volume {w}"),
-            Ok(v) => match (
-                e["volume_mm3"].as_f64(),
-                case["rig"]["measured"]["volume_mm3"].as_f64(),
-            ) {
-                (Some(want), _) if within(v, want, &e["tolerance"]) => "built truth".to_owned(),
-                (Some(want), _) => format!("differs truth {}", bucket(rel(v, want))),
-                (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
-                (None, Some(pin)) => format!("differs rig {}", bucket(rel(v, pin))),
-                (None, None) => "built unchecked".to_owned(),
-            },
-        }
+    } else if bodies.is_some_and(|n| n != results.len() as u64) {
+        "built unchecked bodies untraced".to_owned()
     } else {
-        "built unchecked".to_owned()
+        let vols: Result<Vec<f64>, String> =
+            results.iter().flatten().map(|b| scx_volume(b)).collect();
+        match vols {
+            Err(w) => format!("built unchecked volume {w}"),
+            Ok(vs) => {
+                let v: f64 = vs.iter().sum();
+                match (
+                    e["volume_mm3"].as_f64(),
+                    case["rig"]["measured"]["volume_mm3"].as_f64(),
+                ) {
+                    (Some(want), _) if within(v, want, &e["tolerance"]) => "built truth".to_owned(),
+                    (Some(want), _) => format!("differs truth {}", bucket(rel(v, want))),
+                    (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
+                    (None, Some(pin)) => format!("differs rig {}", bucket(rel(v, pin))),
+                    (None, None) => "built unchecked".to_owned(),
+                }
+            }
+        }
     };
     lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}")));
     lines
@@ -302,11 +340,20 @@ fn rank(text: &str) -> u8 {
 }
 
 #[test]
+#[allow(clippy::disallowed_types)] // the slow-case line reads the wall clock; no landing depends on it
 fn rig_corpus_progress() {
     let only = std::env::var(ONLY).ok();
-    let cases: Vec<(String, PathBuf)> = case_files()
-        .into_iter()
-        .filter(|(k, _)| only.as_ref().is_none_or(|o| k.contains(o.as_str())))
+    let slow: Vec<&str> = SLOW_LIST
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let skip_slow = only.is_none() && std::env::var_os(SLOW).is_none();
+    let all = case_files();
+    let skipped = |k: &str| skip_slow && slow.contains(&k);
+    let cases: Vec<(String, PathBuf)> = all
+        .iter()
+        .filter(|(k, _)| only.as_ref().is_none_or(|o| k.contains(o.as_str())) && !skipped(k))
+        .cloned()
         .collect();
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<Option<Lines>>> = Mutex::new((0..cases.len()).map(|_| None).collect());
@@ -319,7 +366,11 @@ fn rig_corpus_progress() {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((k, p)) = cases.get(i) else { break };
+                        let t = std::time::Instant::now();
                         let lines = run_case(k, p);
+                        if t.elapsed().as_secs() >= 20 {
+                            eprintln!("rig: slow case {k}: {:.0?}", t.elapsed());
+                        }
                         done.lock().unwrap()[i] = Some(lines);
                     }
                 })
@@ -332,6 +383,8 @@ fn rig_corpus_progress() {
         .into_iter()
         .flat_map(Option::unwrap)
         .collect();
+    // the case a row belongs to: its key up to the call index
+    let case_of = |k: &str| k.split('#').next().unwrap_or(k).to_owned();
     let mut count = String::new();
     let mut by: BTreeMap<String, usize> = BTreeMap::new();
     for (k, t) in &rows {
@@ -347,7 +400,27 @@ fn rig_corpus_progress() {
         return;
     }
     if std::env::var_os(BLESS).is_some() {
-        std::fs::write(COUNT_FILE, &count).unwrap();
+        // a skipped slow case keeps its blessed rows, in case order
+        let mut ran: BTreeMap<String, Vec<&(String, String)>> = BTreeMap::new();
+        for r in &rows {
+            ran.entry(case_of(&r.0)).or_default().push(r);
+        }
+        let mut out = String::new();
+        for (k, _) in &all {
+            if skipped(k) {
+                for l in COUNT
+                    .lines()
+                    .filter(|l| case_of(l.split(' ').next().unwrap_or("")) == *k)
+                {
+                    let _ = writeln!(out, "{l}");
+                }
+            } else {
+                for (rk, t) in ran.get(k).into_iter().flatten() {
+                    let _ = writeln!(out, "{rk} {t}");
+                }
+            }
+        }
+        std::fs::write(COUNT_FILE, &out).unwrap();
         return;
     }
     let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();

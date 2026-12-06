@@ -178,6 +178,7 @@ pub(crate) fn mirror_segment(s: Segment) -> Segment {
             centre,
             radius,
             sense,
+            ..
         } => Segment::circle(mirror_point(centre), radius, sense.reversed()),
         // `Segment` may grow; a variant added there is mirrored here when it does.
         other => other,

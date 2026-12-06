@@ -145,8 +145,9 @@ fn moved_segment(s: &Segment, dy: f64) -> Segment {
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => Segment::circle(moved(centre, dy), radius, sense),
+        } => Segment::circle_from(moved(centre, dy), radius, seam, sense),
         other => other,
     }
 }
@@ -242,6 +243,7 @@ fn cut_segment(
             centre,
             radius,
             sense,
+            ..
         } => Geo::Arc {
             c: centre,
             r: radius,
@@ -252,10 +254,8 @@ fn cut_segment(
     let (first, last, a, b) = if let Some([from, to]) = ends {
         (from, to, s.start(), s.end())
     } else {
-        let at = cuts.first().copied().unwrap_or_else(|| match *s {
-            Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
-            _ => s.start(),
-        });
+        // a whole circle uncut starts at its seam
+        let at = cuts.first().copied().unwrap_or_else(|| s.start());
         let c = points.of(at);
         (c, c, at, at)
     };
@@ -651,7 +651,13 @@ impl Stack {
                         start,
                         end,
                         sense,
-                    } if start == end => Segment::circle(centre, dist(centre, start), sense),
+                    } if start == end => match (start - centre).normalized() {
+                        // a whole turn seamed where it starts
+                        Some(seam) => {
+                            Segment::circle_from(centre, dist(centre, start), seam, sense)
+                        }
+                        None => s,
+                    },
                     other => other,
                 })
                 .collect();

@@ -2077,6 +2077,35 @@ fn dropping_far_spans_keeps_the_nearest_of_a_closed_spline() {
     }
 }
 
+/// The span-tree walk of a many-span curve charges a unit a node visited and polls the stop
+/// (PF1434): the walk alone costs at least one unit per level of the tree on top of the
+/// foot's and the search's, and a set stop ends it `Stopped`.
+#[test]
+fn walking_the_span_tree_charges_and_stops() {
+    let n = rippled_loop(4000);
+    let levels = u64::from(n.span_tree().nodes().len().ilog2());
+    let c = Curve::Nurbs(n.into());
+    let p = Point3::new(6.0, 2.0, 1.0);
+    let q = [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)];
+    let stop = Stop::new();
+    let mut foot = Budget::unlimited();
+    let o = over(0.0, 4000.0);
+    let _ = c.invert_within(p, Some(&o), &mut foot, &stop).unwrap();
+    let mut all = Budget::unlimited();
+    let got = nearest(q, &c, (0.0, 4000.0), 1e-9, None, &mut all, &stop);
+    assert!(got.is_ok(), "{got:?}");
+    assert!(
+        all.used() > foot.used() + levels,
+        "{} {} {levels}",
+        all.used(),
+        foot.used()
+    );
+    stop.set();
+    let mut b = Budget::unlimited();
+    let got = nearest(q, &c, (0.0, 4000.0), 1e-9, None, &mut b, &stop);
+    assert!(matches!(got, Err(Short::Stopped)), "{got:?}");
+}
+
 #[test]
 fn a_nearest_is_the_same_before_and_after_the_span_tree_is_built() {
     let built = rippled_loop(400);

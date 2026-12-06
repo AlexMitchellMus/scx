@@ -20,6 +20,7 @@ scx-import-sc = { path = "../scx-import-sc" }
 scx-blend = { path = "../scx-blend" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-offset = { path = "../scx-offset" }
+scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]

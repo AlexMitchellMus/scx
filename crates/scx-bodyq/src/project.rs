@@ -86,6 +86,11 @@ pub struct OnFace {
     /// closed forms in uv; Sampled ([`Owed::ProjectTrim`]) where the cut is sampled, and
     /// ([`Owed::ProjectFit`]) where the image itself is the fitter's traced branch.
     pub basis: Basis,
+    /// What a result built from this run owes for a retry the fitter's intersector took,
+    /// `None` where it took none ([`scx_ssi::general::Traced::owed`]: [`Owed::ScxRetry`] where
+    /// a crossing run was written by the dense cubic after the march's proof of it refused,
+    /// row PF1216). The query holds no `cx`: a caller that holds one notes it there.
+    pub retried: Option<Owed>,
 }
 
 /// `curve` over `extent` projected along `along` onto the body's faces, or onto `faces` only,
@@ -303,6 +308,7 @@ fn keep(
             extent,
             from,
             basis,
+            retried: None,
         });
     }
     Ok(())
@@ -600,6 +606,7 @@ fn fit(
             Map::Arc(a + 0.5 * d, 0.5 * d).at(((u - a) / d).clamp(0.0, 1.0))
         }
     };
+    let start = out.len();
     for branch in traced.branches {
         stop.check()?;
         let image = Curve::Nurbs(branch.curve.clone());
@@ -614,6 +621,10 @@ fn fit(
             owed: Owed::ProjectFit,
         };
         keep(body, face, &image, &cuts, &back, basis, budget, stop, out)?;
+    }
+    // the tracing's own retry (PF1216), owed by every run cut from its branches
+    for run in out.iter_mut().skip(start) {
+        run.retried = traced.owed;
     }
     Ok(())
 }

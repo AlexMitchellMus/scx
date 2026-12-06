@@ -45,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{
     Corner, Draft, EventKind, Joint, LoopId, Offset, PastError, PieceCarrier, PlanPiece, PlanRef,
@@ -1035,7 +1035,7 @@ impl Build<'_> {
                 _ => Sense::Forward,
             };
             let e = self.rim(
-                &Segment::circle(c, rho, sense),
+                &Segment::circle_from(c, rho, whole_seam(p), sense),
                 self.h_top,
                 [t, t],
                 p.source,
@@ -1093,8 +1093,10 @@ impl Build<'_> {
                 sense,
             } => {
                 let sigma = sense.sign();
+                // a whole circle's wall is seamed where it is
+                let x = scx_planar::seam_axis(pl.x, pl.y, whole_seam(p));
                 if t == 0.0 {
-                    let frame = Frame::new(pl.at(centre, 0.0), pl.up() * sigma, pl.x)
+                    let frame = Frame::new(pl.at(centre, 0.0), pl.up() * sigma, x)
                         .ok_or(Defect::PlaneFrame)?;
                     return Ok(Wall::Cylinder(Cylinder::new(
                         frame,
@@ -1105,8 +1107,8 @@ impl Build<'_> {
                 // A round corner's cone has its apex at the corner: its frame is at the top.
                 let h0 = if radius > self.tol { 0.0 } else { self.h_top };
                 let r0 = (radius - sigma * t * h0).max(0.0);
-                let frame = Frame::new(pl.at(centre, h0), pl.up() * sigma, pl.x)
-                    .ok_or(Defect::PlaneFrame)?;
+                let frame =
+                    Frame::new(pl.at(centre, h0), pl.up() * sigma, x).ok_or(Defect::PlaneFrame)?;
                 let half = fmath::atan(-sigma * t);
                 Ok(Wall::Cone(Cone::new(
                     frame,
@@ -1246,9 +1248,11 @@ impl Build<'_> {
             Segment::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
             } => {
-                let frame = Frame::new(self.place.at(centre, h), self.place.z, self.place.x)
+                let x = scx_planar::seam_axis(self.place.x, self.place.y, seam);
+                let frame = Frame::new(self.place.at(centre, h), self.place.z, x)
                     .ok_or(Defect::PlaneFrame)?;
                 if let Some(e) = self.cached_arc([from, from], centre) {
                     return Ok((e, sense));
@@ -1357,4 +1361,13 @@ fn plane_extent(plane: &Plane, pts: [Point3; 2]) -> Result<Extent2d, TaperError>
     Extent2d::spanning(a, b)
         .and_then(|e| e.expanded(grow))
         .ok_or_else(|| Defect::Interval.into())
+}
+
+/// The seam of a piece that is a whole circle given ([`Segment::Circle`]); angle 0 for any
+/// other piece (a round corner's cone, whose seam no face edge meets).
+fn whole_seam(p: &PlanPiece) -> UnitVec2 {
+    match p.base {
+        Some(Segment::Circle { seam, .. }) => seam,
+        _ => UnitVec2::X,
+    }
 }

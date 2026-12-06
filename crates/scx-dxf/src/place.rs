@@ -283,6 +283,7 @@ fn place_segment(s: &Segment, xf: &Transform2) -> Result<Placed, RefusalCause> {
                 centre,
                 radius,
                 sense,
+                ..
             },
             Some(k),
         ) => Ok(Placed::Segment(Segment::circle(

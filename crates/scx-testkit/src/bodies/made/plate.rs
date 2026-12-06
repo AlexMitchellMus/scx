@@ -48,11 +48,11 @@ pub fn plate(
     let holes = holes
         .iter()
         .map(|h| {
-            vec![Segment::Circle {
-                centre: at(h.centre[0], h.centre[1]),
-                radius: h.radius,
-                sense: Sense::Reversed,
-            }]
+            vec![Segment::circle(
+                at(h.centre[0], h.centre[1]),
+                h.radius,
+                Sense::Reversed,
+            )]
         })
         .collect();
     let region = Region::new(outer, holes, doc.resolution())?;

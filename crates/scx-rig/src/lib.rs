@@ -24,6 +24,7 @@ pub mod pick;
 pub mod profile;
 pub mod record;
 pub mod space;
+mod split;
 
 use core::fmt;
 

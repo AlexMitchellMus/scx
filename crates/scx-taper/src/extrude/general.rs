@@ -154,8 +154,9 @@ impl Build<'_> {
         let d = self.slope * self.h_top;
         let at = |segment: usize| SegmentRef { in_loop, segment };
         let mut tops = Vec::with_capacity(n);
-        if let [Segment::Circle { centre, radius, .. }] = *segs {
-            tops.push(Point2::new(centre.x + radius, centre.y));
+        if let [whole @ Segment::Circle { .. }] = *segs {
+            // its seam
+            tops.push(whole.start());
         } else {
             for (j, (s, t)) in segs.iter().zip(segs.iter().cycle().skip(1)).enumerate() {
                 let between = [at(j), at((j + 1) % n)];
@@ -232,6 +233,7 @@ impl Build<'_> {
                     centre,
                     radius,
                     sense,
+                    ..
                 } => {
                     self.radius_stays(radius, sense, centre, at(k))?;
                     walls.push(None);
@@ -437,6 +439,7 @@ impl Build<'_> {
                 centre,
                 radius,
                 sense,
+                ..
             },
         ] = ring.segs.as_slice()
         {

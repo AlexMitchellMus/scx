@@ -520,3 +520,46 @@ pub fn bulged_bounds(
     }
     Ok(total)
 }
+
+/// The squared distance from `q` to the box of `segment`'s control points, rounded down: a
+/// lower bound on the squared distance from `q` to any point of the segment, which lies in
+/// their hull (pin `fit_projection::seg_ctrl_aabb_dist2`, new at 303f928276, by which a sketch
+/// takes a curve's pieces nearest first). A line's are its ends, a cubic's and a Bézier's
+/// their controls, a hyperbola arc's its ends and apex. An arc, circle or ellipse arc has no
+/// control polygon here: 0, the bound that holds for any curve, as the pin gives an arc (the
+/// pin's ellipse quarters are conics with an apex; scx holds an ellipse arc by its axes).
+#[must_use]
+pub fn segment_control_box_dist2(segment: &crate::Segment, q: Point2) -> f64 {
+    use crate::Segment as S;
+    let box_dist2 = |points: &[Point2]| {
+        let Some(&first) = points.first() else {
+            return 0.0;
+        };
+        let (mut lo, mut hi) = (first, first);
+        for p in points {
+            lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
+        }
+        let gap = |q: f64, lo: f64, hi: f64| {
+            if q < lo {
+                lo - q
+            } else if q > hi {
+                q - hi
+            } else {
+                0.0
+            }
+        };
+        let (dx, dy) = (gap(q.x, lo.x, hi.x), gap(q.y, lo.y, hi.y));
+        // a difference, two products and a sum, each rounded once: kept below the exact value
+        (dx * dx + dy * dy) * (1.0 - 8.0 * f64::EPSILON)
+    };
+    match segment {
+        S::Line { start, end } => box_dist2(&[*start, *end]),
+        S::Cubic { start, c1, c2, end } => box_dist2(&[*start, *c1, *c2, *end]),
+        S::Hyperbola {
+            start, apex, end, ..
+        } => box_dist2(&[*start, *apex, *end]),
+        S::Bezier(b) => box_dist2(b.controls()),
+        S::Arc { .. } | S::Circle { .. } | S::Ellipse { .. } => 0.0,
+    }
+}

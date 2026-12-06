@@ -41,7 +41,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
@@ -585,7 +585,12 @@ impl Offset {
                 })
             }
             (_, _, Carrier::Circle { c, r, s }) => {
-                Some(Segment::circle(c.pt(), r - s * d, sense(s)))
+                // a whole circle offset keeps the seam of the circle it came from
+                let seam = match pc.base {
+                    Some(Segment::Circle { seam, .. }) => seam,
+                    _ => UnitVec2::X,
+                };
+                Some(Segment::circle_from(c.pt(), r - s * d, seam, sense(s)))
             }
             _ => None,
         }
@@ -602,6 +607,7 @@ impl Offset {
             Segment::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
             },
         ] = segs
@@ -613,7 +619,7 @@ impl Offset {
                     s: sigma(*sense),
                 },
                 src: src(0),
-                base: Some(Segment::circle(*centre, *radius, *sense)),
+                base: Some(Segment::circle_from(*centre, *radius, *seam, *sense)),
                 from: None,
                 to: None,
             });
@@ -1970,6 +1976,7 @@ fn carrier(seg: &Segment) -> Carrier {
             centre,
             radius,
             sense,
+            ..
         } => Carrier::Circle {
             c: V::of(centre),
             r: radius,

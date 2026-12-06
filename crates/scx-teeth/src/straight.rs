@@ -54,7 +54,7 @@ use scx_num::budget::{Budget, Stop};
 
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::Segment;
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, out_of_range, refused, within};
@@ -125,8 +125,14 @@ fn mirror_segment(s: &Segment) -> Segment {
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => Segment::circle(at(mirrored(pt(centre))), radius, sense.reversed()),
+        } => {
+            // the seam mirrored with the points; a unit direction's mirror is unit, so the
+            // `unwrap_or` is unreachable, not a fallback
+            let m = Vec2::new(seam.x, -seam.y).normalized().unwrap_or(seam);
+            Segment::circle_from(at(mirrored(pt(centre))), radius, m, sense.reversed())
+        }
         // `Segment` is `non_exhaustive`; this module makes lines and arcs only.
         other => other,
     }

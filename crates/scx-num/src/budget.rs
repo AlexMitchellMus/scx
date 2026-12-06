@@ -24,6 +24,17 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::error::ErrorKind;
 
 /// An operation's work budget: a limit and the work charged so far, in deterministic units.
+///
+/// **What a unit costs.** A unit is one charged evaluation: a solver branch, a point or a
+/// piece bound of a certified search, a marching step, a node of a span-tree walk, a turn of
+/// any other loop that can run long. Its time depends on the geometry it reads, not on a
+/// scale: about 1 us on lines, conics and low-degree surfaces, and up to about 18 us on
+/// fitted nets with many knots (a full check of a body carrying an adopted thread net
+/// spends about 15 million units in under 5 minutes, about 8 to 18 us a unit; 2^22 units
+/// is about 35 to 75 s there). Every loop that can run long charges at least one unit a
+/// turn and polls the [`Stop`] (PF1434), so a limit of `n` ends the work within a few
+/// multiples of `n` times the dearest unit, and a set stop ends it within one unit. A caller
+/// picks its limit from that: units are not re-scaled to time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Budget {
     limit: u64,
