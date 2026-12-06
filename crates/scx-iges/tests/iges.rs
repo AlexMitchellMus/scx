@@ -627,3 +627,389 @@ fn trim_pieces_that_miss_their_corner_are_closed_onto_it() {
         assert!(!text.contains("CLOSED_SHELL"), "a 0.5 mm gap was closed");
     }
 }
+
+/// Imports `text` whole: the build and the translation.
+fn import_all(text: &str) -> (scx_step::Import, scx_iges::Translated) {
+    run(|cx| import(text, &ReadOptions::default(), cx)).unwrap()
+}
+
+/// A part's name in the product tree of `imp`, and the names on the way to it from its root.
+fn path(imp: &scx_step::Import, instance: usize) -> Vec<String> {
+    let tree = &imp.read.products;
+    let mut out = Vec::new();
+    let mut at = Some(instance);
+    while let Some(i) = at {
+        let node = &tree.instances[i];
+        out.push(tree.parts[node.part].name.clone());
+        at = node.parent;
+    }
+    out.reverse();
+    out
+}
+
+/// The box holding `body`'s vertices placed by `world`.
+fn placed_box(body: &Brep, world: &scx_step::World) -> (V, V) {
+    let a = world.placed().expect("placed");
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in body.vertices() {
+        let p = a.apply(v.point());
+        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(c);
+            hi[k] = hi[k].max(c);
+        }
+    }
+    (lo, hi)
+}
+
+fn near(a: V, b: V) {
+    let d = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
+    assert!(d < 1e-6, "{a:?} vs {b:?}");
+}
+
+/// The entities of `text` (an exported file) as an [`Iges`] to add to, each at its own pointer
+/// with its transformation, text fields written back as Hollerith strings.
+fn entities_of(text: &str) -> Iges {
+    let f = read(text, 1 << 30).unwrap();
+    let mut out = Iges::default();
+    for e in f.entities() {
+        let params: Vec<String> = e
+            .params
+            .iter()
+            .skip(1)
+            .map(|s| {
+                let number = s.trim().replace(['D', 'd'], "E").parse::<f64>().is_ok();
+                if s.is_empty() || number {
+                    s.clone()
+                } else {
+                    format!("{}H{s}", s.chars().count())
+                }
+            })
+            .collect();
+        assert_eq!(out.add(e.typ, e.form, e.xform, &params), e.de as i64);
+    }
+    out
+}
+
+/// A 2 × 3 × 4 box (B-rep solid) held by a subfigure definition "Lead rod", placed twice by
+/// instances in the definition "Frame": once moved by (10, 0, 0), once scaled by `scale`,
+/// moved by (0, 20, 0) and turned a quarter about z through its own transformation (which
+/// moves by (100, 0, 0) too). "Frame" is the one member of a group (402 form `form`) named
+/// "Motion" by a name property. Ported from the pin's `assembly_file` (iges_in/tests.rs).
+fn assembly_file(form: i64, scale: f64) -> String {
+    let body = scx_make::block(
+        &at([0.0; 3]),
+        [mm(2.0), mm(3.0), mm(4.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let text = write(&body, "Body1");
+    let solid = read(&text, 1 << 30)
+        .unwrap()
+        .entities()
+        .find(|e| e.typ == 186)
+        .unwrap()
+        .de;
+    let mut f = entities_of(&text);
+    let definition = f.add(
+        308,
+        0,
+        0,
+        &[
+            "0".into(),
+            "8HLead rod".into(),
+            "1".into(),
+            solid.to_string(),
+        ],
+    );
+    let first = f.add(
+        408,
+        0,
+        0,
+        &[
+            definition.to_string(),
+            "10.".into(),
+            "0.".into(),
+            "0.".into(),
+            "1.".into(),
+        ],
+    );
+    let rotation = f.add(
+        124,
+        0,
+        0,
+        &Iges::reals(&[
+            0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        ]),
+    );
+    let second = f.add(
+        408,
+        0,
+        rotation,
+        &[
+            definition.to_string(),
+            "0.".into(),
+            "20.".into(),
+            "0.".into(),
+            format!("{scale:?}"),
+        ],
+    );
+    let frame = f.add(
+        308,
+        0,
+        0,
+        &[
+            "1".into(),
+            "5HFrame".into(),
+            "2".into(),
+            first.to_string(),
+            second.to_string(),
+        ],
+    );
+    let property = f.add(406, 15, 0, &["1".into(), "6HMotion".into()]);
+    f.add(
+        402,
+        form,
+        0,
+        &[
+            "1".into(),
+            frame.to_string(),
+            "0".into(),
+            "1".into(),
+            property.to_string(),
+        ],
+    );
+    f.text()
+}
+
+/// Groups and subfigure instances keep their names, their structure and their placements; the
+/// definition's solid is one body placed twice. Ported from the pin's
+/// `groups_and_subfigure_instances_keep_names_structure_and_placements`.
+#[test]
+fn groups_and_subfigure_instances_keep_names_structure_and_placements() {
+    for (form, scale) in [(1, 1.0), (7, 2.0), (14, 1.0), (15, 2.0)] {
+        let (imp, tr) = import_all(&assembly_file(form, scale));
+        assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+        assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+        assert_eq!(imp.built.len(), 1);
+        let body = &imp.built[0];
+        assert_eq!(body.name, "Body1");
+        close(vol(&body.body), 24.0, 1e-9);
+        let tree = &imp.read.products;
+        let placed: Vec<_> = tree.placements_of(body.entity).collect();
+        assert_eq!(placed.len(), 2);
+        for p in &placed {
+            assert_eq!(
+                path(&imp, p.instance),
+                ["Import", "Motion", "Frame", "Lead rod"]
+            );
+        }
+        let roots = tree.instances.iter().filter(|i| i.parent.is_none()).count();
+        assert_eq!(roots, 1);
+        let (lo, hi) = placed_box(&body.body, &placed[0].world);
+        near(lo, [10.0, 0.0, 0.0]);
+        near(hi, [12.0, 3.0, 4.0]);
+        let (lo, hi) = placed_box(&body.body, &placed[1].world);
+        near(lo, [80.0 - 3.0 * scale, 0.0, 0.0]);
+        near(hi, [80.0, 2.0 * scale, 4.0 * scale]);
+    }
+}
+
+/// A broken assembly structure refuses the file before any geometry is read: a definition that
+/// holds itself, a member that is no entity, a negative or over-limit count, nesting past the
+/// limit and too many placements. Ported from the pin's
+/// `invalid_assembly_references_and_counts_fail_before_geometry`.
+#[test]
+fn invalid_assembly_references_and_counts_fail_before_geometry() {
+    for (params, name) in [
+        ("0,4HLoop,1,1".to_owned(), "iges_cycle"),
+        ("0,4HPart,1,999".to_owned(), "iges_pointer"),
+        ("0,4HPart,-1".to_owned(), "iges_count"),
+        ("0,4HPart,1000001".to_owned(), "iges_limit"),
+    ] {
+        let mut f = Iges::default();
+        let p: Vec<String> = params.split(',').map(str::to_owned).collect();
+        f.add(308, 0, 0, &p);
+        assert_eq!(refused(&f.text()).name(), name, "{params}");
+    }
+    let mut f = Iges::default();
+    for k in 0..=32 {
+        if k == 32 {
+            f.add(308, 0, 0, &["0".into(), "4HPart".into(), "0".into()]);
+        } else {
+            f.add(
+                308,
+                0,
+                0,
+                &[
+                    "0".into(),
+                    "4HPart".into(),
+                    "1".into(),
+                    (2 * k + 3).to_string(),
+                ],
+            );
+        }
+    }
+    assert_eq!(
+        refused(&f.text()),
+        IgesError::Limit {
+            what: "assembly nesting"
+        }
+    );
+    let mut f = Iges::default();
+    f.add(308, 0, 0, &["0".into(), "4HPart".into(), "0".into()]);
+    let mut p = vec!["1".to_owned(), "5HFrame".into(), "100001".into()];
+    p.extend(std::iter::repeat_n("1".to_owned(), 100_001));
+    f.add(308, 0, 0, &p);
+    assert_eq!(
+        refused(&f.text()),
+        IgesError::Limit {
+            what: "assembly placements"
+        }
+    );
+}
+
+/// Surfaces in two subfigure definitions are sewn each within its own and stay separate parts,
+/// named by their definitions. Ported from the pin's
+/// `surfaces_in_separate_groups_remain_separate_parts`.
+#[test]
+fn surfaces_in_separate_groups_remain_separate_parts() {
+    let mut f = Iges::default();
+    for (name, x) in [("Left", 0.0), ("Right", 100.0)] {
+        let first = f.ents.len();
+        trimmed_box(&mut f, x, 0.0);
+        let faces: Vec<String> = (first..f.ents.len())
+            .filter(|k| f.ents[*k].0 == 144)
+            .map(|k| (2 * k + 1).to_string())
+            .collect();
+        let mut p = vec![
+            "0".to_owned(),
+            format!("{}H{name}", name.len()),
+            faces.len().to_string(),
+        ];
+        p.extend(faces);
+        f.add(308, 0, 0, &p);
+    }
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let names: Vec<&str> = imp.built.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["Left", "Right"]);
+    let tree = &imp.read.products;
+    for (b, x) in imp.built.iter().zip([0.0, 100.0]) {
+        close(vol(&b.body), 6000.0, 1e-9);
+        close(surface_area(&b.body), 2200.0, 1e-9);
+        let placed: Vec<_> = tree.placements_of(b.entity).collect();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(path(&imp, placed[0].instance), ["Import", b.name.as_str()]);
+        let (lo, hi) = placed_box(&b.body, &placed[0].world);
+        near(lo, [x, 0.0, 0.0]);
+        near(hi, [x + 10.0, 20.0, 30.0]);
+    }
+}
+
+/// One definition whose surfaces make two boxes: two solids of that part, not one shell of two
+/// lumps. Ported from the pin's `separate_lumps_of_one_part_are_separate_solids`.
+#[test]
+fn separate_lumps_of_one_part_are_separate_solids() {
+    let mut f = Iges::default();
+    trimmed_box(&mut f, 0.0, 0.0);
+    trimmed_box(&mut f, 100.0, 0.0);
+    let faces: Vec<String> = (0..f.ents.len())
+        .filter(|k| f.ents[*k].0 == 144)
+        .map(|k| (2 * k + 1).to_string())
+        .collect();
+    let mut p = vec!["0".to_owned(), "5HFrame".into(), faces.len().to_string()];
+    p.extend(faces);
+    f.add(308, 0, 0, &p);
+    let built = import_text(&f.text());
+    let names: Vec<&str> = built.iter().map(|b| b.0.as_str()).collect();
+    assert_eq!(names, ["Frame", "Frame 2"]);
+    for (_, b) in &built {
+        close(vol(b), 6000.0, 1e-9);
+    }
+}
+
+/// The total area of what `text` imports.
+fn imported_area(text: &str) -> f64 {
+    let (imp, _) = import_all(text);
+    imp.built.iter().map(|b| surface_area(&b.body)).sum()
+}
+
+/// A bare B-spline surface is a root unless a surface pointer names it: the patches' degrees
+/// and indices (1, the first patch's pointer) are no references. Ported from the pin's
+/// `a_bare_surface_whose_de_number_is_another_surfaces_index_is_still_imported`.
+#[test]
+fn a_bare_surface_whose_de_number_is_another_surfaces_index_is_still_imported() {
+    let mut f = Iges::default();
+    f.patch([
+        [0.0; 3],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+    ]);
+    f.patch([
+        [20.0, 0.0, 0.0],
+        [30.0, 0.0, 0.0],
+        [20.0, 10.0, 0.0],
+        [30.0, 10.0, 0.0],
+    ]);
+    close(imported_area(&f.text()), 200.0, 1e-9);
+}
+
+/// A curve (126) whose degree is a bare surface's pointer is no reference to it either. Ported
+/// from the pin's `a_bare_surface_whose_de_number_is_a_curves_degree_is_still_imported`.
+#[test]
+fn a_bare_surface_whose_de_number_is_a_curves_degree_is_still_imported() {
+    let mut f = Iges::default();
+    f.patch([
+        [0.0; 3],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+    ]);
+    let p: Vec<String> = "1,1,0,0,1,0,0.,0.,1.,1.,1.,1.,0.,0.,0.,10.,0.,0.,0.,1.,0.,0.,1"
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    f.add(126, 0, 0, &p);
+    close(imported_area(&f.text()), 100.0, 1e-9);
+}
+
+/// A B-spline that is only an offset surface's base (140, SURFACE in parameter 5) is no root;
+/// the offset surface, which has no reader, is named. Ported from the pin's
+/// `a_surface_an_offset_surface_points_at_is_not_a_root`.
+#[test]
+fn a_surface_an_offset_surface_points_at_is_not_a_root() {
+    let mut f = Iges::default();
+    f.patch([
+        [0.0; 3],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+    ]);
+    let p: Vec<String> = "0,0,1,2,1".split(',').map(str::to_owned).collect();
+    f.add(140, 0, 0, &p);
+    assert_eq!(
+        refused(&f.text()),
+        IgesError::Unsupported { de: 3, typ: 140 }
+    );
+}
+
+/// A root surface of a kind with no reader of its own is named in what was skipped. Ported from
+/// the pin's `a_root_surface_that_cannot_be_read_is_named_in_a_warning`.
+#[test]
+fn a_root_surface_that_cannot_be_read_is_named_in_a_warning() {
+    let mut f = Iges::default();
+    f.patch([
+        [0.0; 3],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 10.0, 0.0],
+    ]);
+    let p: Vec<String> = "1,1,0,0,0".split(',').map(str::to_owned).collect();
+    f.add(118, 1, 0, &p);
+    let (imp, tr) = import_all(&f.text());
+    assert_eq!(tr.skipped, [IgesError::Unsupported { de: 3, typ: 118 }]);
+    assert_eq!(imp.built.len(), 1);
+}

@@ -343,6 +343,9 @@ pub struct Crest {
     /// The end face's crossing of the plane from `point` to the section's foot on the face,
     /// its pcurves on the plane and on the face.
     pub(crate) side: Rib,
+    /// The reach the cap's points were told apart with: the rib reach at the crest's station
+    /// alone (row `PF1599`).
+    pub(crate) reach: f64,
 }
 
 /// The lens past a chain's end (row `PF997`, [`FaceEnd::Lens`]): the end link's round, its
@@ -3177,7 +3180,7 @@ impl Ctx<'_> {
         for (end, (at, slot)) in ends.iter().zip(&mut shorts).enumerate() {
             if let EndAt::Cuts(_, chain) = at
                 && chain.faces.len() == 2
-                && let Some(re) = round_box(&rails)
+                && let Some(re) = round_box(&surface, &rails)
                 && !self.met_between(&surface, &re, &rails, end, chain, budget)?
             {
                 *slot = self.short(&surface, &re, &rails, end, chain, budget)?;
@@ -3224,7 +3227,7 @@ impl Ctx<'_> {
                     face: f,
                     rib: self.round_cut(
                         &surface,
-                        round_box(&rails).as_ref(),
+                        round_box(&surface, &rails).as_ref(),
                         &rails,
                         end,
                         Some(vertex),
@@ -3235,7 +3238,7 @@ impl Ctx<'_> {
                 EndAt::Cuts(vertex, chain) => {
                     let (cuts, chain) = self.round_cuts(
                         &surface,
-                        round_box(&rails).as_ref(),
+                        round_box(&surface, &rails).as_ref(),
                         &rails,
                         end,
                         &chain,
@@ -3281,7 +3284,7 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.square_cut(
                         &surface,
-                        round_box(&rails),
+                        round_box(&surface, &rails),
                         &rails,
                         end,
                         (rails[0].face, frame),
@@ -3294,14 +3297,21 @@ impl Ctx<'_> {
                 },
                 EndAt::OnPlane(vertex, f) => FaceEnd::Capped {
                     vertex,
-                    rib: self.plane_cut(&surface, round_box(&rails), &rails, end, f, budget)?,
+                    rib: self.plane_cut(
+                        &surface,
+                        round_box(&surface, &rails),
+                        &rails,
+                        end,
+                        f,
+                        budget,
+                    )?,
                     wall: Some(f),
                 },
                 EndAt::Square(vertex, f, frame) => FaceEnd::Capped {
                     vertex,
                     rib: self.square_cut(
                         &surface,
-                        round_box(&rails),
+                        round_box(&surface, &rails),
                         &rails,
                         end,
                         (f, frame),
@@ -3701,10 +3711,12 @@ impl Ctx<'_> {
             d,
             plane,
             square,
+            reach,
         } = at;
         let other = rails.get(1 - k).ok_or(refused)?;
         let section = self.rib_between(surface, [d, tp], c, r)?;
-        let re = round_box(rails).ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
+        let re =
+            round_box(surface, rails).ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
         let a = rail_end(other, end);
         let p = if k == 0 { [d, a] } else { [a, d] };
         let cut = self.cut_between(
@@ -3747,6 +3759,7 @@ impl Ctx<'_> {
                 plane,
                 sides,
                 side,
+                reach,
             }),
         })
     }
@@ -3775,14 +3788,14 @@ impl Ctx<'_> {
         let reach = 4.0 * self.tol + self.run.bound();
         let full = self.round_cut(
             surface,
-            round_box(rails).as_ref(),
+            round_box(surface, rails).as_ref(),
             rails,
             end,
             None,
             f,
             budget,
         )?;
-        let re = round_box(rails).ok_or(refused)?;
+        let re = round_box(surface, rails).ok_or(refused)?;
         let n = self.body.edge(at.across).ok_or(refused)?;
         let scx_brep::EdgeShape::Curve { curve, interval } = n.shape() else {
             return Err(refused);
@@ -6136,8 +6149,9 @@ pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
     Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
 }
 
-/// The round's uv over its rails: the rails' pcurves at their ends and middles, padded.
-fn round_box(rails: &[FaceRail; 2]) -> Option<Extent2d> {
+/// The round's uv over its rails: the rails' pcurves at their ends and middles, padded
+/// within a period ([`padded_in_period`]).
+fn round_box(surface: &Surface, rails: &[FaceRail; 2]) -> Option<Extent2d> {
     let mut uv = Vec::with_capacity(6);
     for r in rails {
         let o = r.over();
@@ -6145,7 +6159,27 @@ fn round_box(rails: &[FaceRail; 2]) -> Option<Extent2d> {
             uv.push(r.on_blend().point(t));
         }
     }
-    bounds(&uv).and_then(|b| padded(&b))
+    bounds(&uv).and_then(|b| padded_in_period(surface, &b))
+}
+
+/// `b` [`padded`], a periodic direction of `surface` no further than one period, the pad
+/// shared evenly each side (PF1556). A box past a turn covers points of the surface twice and
+/// has no NURBS image, which the general intersector's bounds read: a rim round run nearly
+/// about its drum, its rails' box padded past the turn, had the cut at its far end refused
+/// `Unresolved` and marched. A direction already a period or longer is left as padded.
+fn padded_in_period(surface: &Surface, b: &Extent2d) -> Option<Extent2d> {
+    let p = padded(b)?;
+    let d = surface.domain();
+    let within = |period: Option<f64>, raw: Extent1d, pad: Extent1d| match period {
+        Some(per) if pad.length() > per && raw.length() < per => {
+            let half = 0.5 * (per - raw.length());
+            Extent1d::new(raw.min() - half, raw.max() + half)
+        }
+        _ => Some(pad),
+    };
+    let u = within(d.u.period(), b.x_interval(), p.x_interval())?;
+    let v = within(d.v.period(), b.y_interval(), p.y_interval())?;
+    Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
 }
 
 /// Moves rail 1's pcurve on the round by whole periods to the turn of rail 0's (row
@@ -6266,7 +6300,10 @@ fn crest_at(
     if run.blend().section() != Section::Circle {
         return Err(refused);
     }
-    let reach = 4.0 * tol + run.bound();
+    // the rib reach at the crest's station: the run's bound there, not over the whole run
+    // (row PF1599: a loose span far along the run does not blur the cap at its end)
+    let at_end = if end == 0 { over.min() } else { over.max() };
+    let reach = 4.0 * tol + run.bound_at(at_end);
     let ek = body
         .vertex(vertex)
         .ok_or(refused)?
@@ -6367,6 +6404,7 @@ fn crest_at(
         d,
         plane,
         square,
+        reach,
     })
 }
 
@@ -6425,6 +6463,7 @@ struct CrestAt {
     d: Point3,
     plane: Surface,
     square: Extent2d,
+    reach: f64,
 }
 
 /// The box an end face's cut is traced over past the face (row `PT10c`, [`Ctx::end_box`]).
@@ -6600,7 +6639,7 @@ pub(crate) struct NearestRun<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, leaves_at, nearest_run, projected};
+    use super::{Off, Projected, leaves_at, nearest_run, padded, padded_in_period, projected};
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
@@ -6612,6 +6651,40 @@ mod tests {
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// A rim round's rails box padded past a turn of its torus is padded only to the turn,
+    /// evenly each side, so the box keeps a NURBS image (PF1556: 16654#12's long round, u
+    /// -0.038..1.326 before). A box with room in its period, and a direction with no period,
+    /// pad as before; a direction already past the period is left as padded.
+    #[test]
+    fn a_round_box_is_padded_within_its_period() {
+        use scx_num::extent2d::Extent2d;
+        use scx_surface::Torus;
+        let frame = Frame::new(Point3::new(0.0, 0.0, 39.5), Vec3::X, Vec3::Z).unwrap();
+        let torus = Surface::Torus(
+            Torus::new(
+                frame,
+                Length::from_mm(49.5),
+                Length::from_mm(0.5),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let long = Extent2d::from_bounds(0.19, 0.0, 1.13, 0.25).unwrap();
+        let got = padded_in_period(&torus, &long).unwrap();
+        assert!(padded(&long).unwrap().x_interval().length() > 1.0);
+        assert!((got.x_interval().length() - 1.0).abs() < 1e-15, "{got:?}");
+        assert!((got.x_min() - 0.16).abs() < 1e-12 && (got.x_max() - 1.16).abs() < 1e-12);
+        assert!(torus.to_nurbs(&got).is_ok());
+        assert_eq!(got.y_interval(), padded(&long).unwrap().y_interval());
+        let short = Extent2d::from_bounds(0.1, 0.0, 0.3, 0.25).unwrap();
+        assert_eq!(padded_in_period(&torus, &short), padded(&short));
+        let whole = Extent2d::from_bounds(-0.1, 0.0, 1.1, 0.25).unwrap();
+        assert_eq!(padded_in_period(&torus, &whole), padded(&whole));
+        let plane = Surface::Plane(scx_surface::Plane::new(frame));
+        let wide = Extent2d::from_bounds(0.0, 0.0, 5.0, 3.0).unwrap();
+        assert_eq!(padded_in_period(&plane, &wide), padded(&wide));
+    }
 
     /// A rail whose certified window holds the edge's end on a knot of its spine ends on that
     /// knot (row PF766). A window that holds the edge's end off a knot, or no knot of the
