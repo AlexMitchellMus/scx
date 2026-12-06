@@ -141,11 +141,23 @@ fn a_half_torus_with_a_blind_hole_shells_open_at_its_bottom() {
     );
 }
 
-/// The drill at 37: the outer rim is 37.99 and the grown drill reaches 37.96, so the meridian
-/// between them survives as one seam of the inset torus face.
+/// The drill at 37: the outer rim is 37.99 and the grown drill reaches 37.96, so the offsets
+/// still meet between them. The torus face's seam is turned clear of the drill before the
+/// faces are offset and, ending on the drill, stays turned (`scx_offset::seams`): the inset
+/// face's one seam runs on the far side, at x < 0, and the shell builds on its first read,
+/// owing no retry (PF1236: the traced section closed on a point is read across its closure,
+/// as a given curve is).
 #[test]
 fn a_half_torus_keeps_a_periodic_seam_when_its_offsets_still_meet() {
-    let s = shelled(37.0, -0.01);
+    let b = drilled_half_torus(37.0);
+    let open = bottom(&b);
+    let done = with_cx(|cx| scx_offset::shell(&b, &[open], mm(-0.01), Join::Extend, cx)).unwrap();
+    assert!(
+        done.report.warnings.is_empty(),
+        "{:?}",
+        done.report.warnings
+    );
+    let s = done.body;
     assert_eq!(class(&s), Class::Solid);
     let got = vol(&s);
     assert!(
@@ -158,18 +170,19 @@ fn a_half_torus_keeps_a_periodic_seam_when_its_offsets_still_meet() {
         .map(scx_brep::Face::id)
         .collect();
     assert_eq!(inset.len(), 1, "one inset torus face");
-    // The short seam has two distinct ends beyond the drill centre, x = 37; the other
-    // meridian ends on the cap at x < 37.
-    let seams: Vec<_> = s
+    let seams: Vec<(Point3, Point3)> = s
         .edges()
-        .filter(|e| {
-            let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-            fins == [inset[0], inset[0]] && (a - b).length() > 1e-6 && a.x > 37.0 && b.x > 37.0
+        .filter(|e| e.fins().all(|f| f.face == inset[0]))
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some((curve.point(interval.min()), curve.point(interval.max())))
+            }
+            EdgeShape::Collapsed => None,
         })
         .collect();
-    assert_eq!(seams.len(), 1, "one retained outer-rim seam");
+    assert_eq!(seams.len(), 1, "one seam: {seams:?}");
+    assert!(
+        seams.iter().all(|(a, b)| a.x < 0.0 && b.x < 0.0),
+        "{seams:?}"
+    );
 }

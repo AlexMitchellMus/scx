@@ -41544,3 +41544,9 @@ solidcore bugs: none. pin-shape: none.
 **Tests.** The rig line itself (`rig_count.txt`); scx-blend `rails_cross::the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time` already holds the volume. None removed.
 
 sampled: none. retries: none. slow-downs: none (a table lookup per rig line off the rig). solidcore bugs: `chamfer-corner-together-fill` (a difference by choice). pin-shape: none.
+
+## offset-pf1 slice 2 as built (12-06): PF1236, a traced section read across its closure
+
+Branch `area-offset-pf1-1236`. scx-local's `Work::edge` read an end at the closure of a curve closed on a point with no period at either end of the domain (`across_closure`) only for a given curve; a traced section kept its one-end read, and the half torus of `shell_periodic_seam` (drill at 37, wall -0.01) was refused there and built on the shell's second, seam-cleared read (the pin's retry, RD51). Every curve is now read across its closure. The half torus builds on its first read, owing no retry, to the pin's volume (47.4980209984037, 1e-9); its one seam stays turned clear of the drill. No pin function moves: the closure read is scx's own (BM11-1), so no ledger key changes.
+
+Sampled: none. Retries: one fewer run of the PinRetry seam step (RD51) for this case. Slow-downs: none (the same one call per edge). Pin-shape: none. Solidcore bugs: none.
