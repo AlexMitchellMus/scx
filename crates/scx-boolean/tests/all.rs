@@ -4,6 +4,7 @@
 
 mod algebra;
 mod apex_on_wall;
+mod apex_sectors;
 mod api_cases;
 mod bo29_operands;
 mod bore_wall;
