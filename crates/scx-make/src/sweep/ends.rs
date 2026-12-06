@@ -39,6 +39,9 @@ pub(super) fn plain(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
     let res = doc.resolution();
+    if super::cornered::takes(path, res) {
+        return super::cornered::plain(profile, plane, path, cx);
+    }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
     if pieces.len() < 2 || path.is_closed(res) || path.corners().next().is_some() {
         return walls::build(profile, plane, path, doc);
@@ -211,34 +214,8 @@ fn carried(
     body: &Brep,
     changes: &Changes,
 ) -> Result<SweepFaces, MakeError> {
-    let first = |f: FaceId| -> Option<FaceId> {
-        if body.face(f).is_some() {
-            return Some(f);
-        }
-        changes
-            .faces
-            .merged
-            .iter()
-            .find(|m| m.absorbed.contains(&f))
-            .map(|m| m.survivor)
-    };
-    let second = |g: FaceId| -> Option<FaceId> {
-        let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
-        changes
-            .faces
-            .created
-            .iter()
-            .find(|(_, os)| os.contains(o))
-            .map(|(id, _)| *id)
-            .or_else(|| {
-                changes
-                    .faces
-                    .merged
-                    .iter()
-                    .find(|m| m.taken.contains(&o))
-                    .map(|m| m.survivor)
-            })
-    };
+    let first = |f: FaceId| kept(body, changes, f);
+    let second = |g: FaceId| taken(changes, g);
     let mut walls = Vec::with_capacity(head.walls.len() + tail.walls.len());
     for (k, (side, map)) in head
         .walls
@@ -275,6 +252,50 @@ fn carried(
         walls,
         basis: None,
     })
+}
+
+/// Where face `f` of a Boolean's left operand (operand 0, the body it was built in) went:
+/// itself where the body keeps it, else the face it merged into, else the new face made
+/// from it (merged with another into a new one).
+pub(super) fn kept(body: &Brep, changes: &Changes, f: FaceId) -> Option<FaceId> {
+    if body.face(f).is_some() {
+        return Some(f);
+    }
+    changes
+        .faces
+        .merged
+        .iter()
+        .find(|m| m.absorbed.contains(&f))
+        .map(|m| m.survivor)
+        .or_else(|| {
+            // merged with another into a new face (a lead's wall the cut leaves on it)
+            changes
+                .faces
+                .created
+                .iter()
+                .find(|(_, os)| os.contains(Origin::Face(f)))
+                .map(|(id, _)| *id)
+        })
+}
+
+/// Where face `g` of a Boolean's right operand (operand 1) went: the face made from it, else
+/// the face it merged into.
+pub(super) fn taken(changes: &Changes, g: FaceId) -> Option<FaceId> {
+    let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
+    changes
+        .faces
+        .created
+        .iter()
+        .find(|(_, os)| os.contains(o))
+        .map(|(id, _)| *id)
+        .or_else(|| {
+            changes
+                .faces
+                .merged
+                .iter()
+                .find(|m| m.taken.contains(&o))
+                .map(|m| m.survivor)
+        })
 }
 
 #[cfg(test)]

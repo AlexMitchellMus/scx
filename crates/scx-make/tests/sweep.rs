@@ -24,8 +24,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
-    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
-    sweep,
+    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep,
 };
 
 /// The plain sweep: no law.
@@ -755,10 +754,30 @@ fn a_misplaced_profile_is_carried_or_refused_edge_on() {
     );
 }
 
+/// The part of an annulus strip of radius `r` about a centre 10 from a corner that lies
+/// behind the corner's 45 degree mitre and goes with the arc run's cut: the strip's
+/// points within `y` of the corner's ray between the circle of radius `r` and the
+/// mitre line `x = 10 - y` (inner, `r < 10`), or between the line `x = 10 + y` and the
+/// circle (outer, `r > 10`), up to where they meet. `G` is `integral sqrt(r^2 - y^2) dy`.
+fn mitre_bite(r: f64, outer: bool) -> f64 {
+    let g = |y: f64| 0.5 * y * (r * r - y * y).sqrt() + 0.5 * r * r * fmath::asin(y / r);
+    let d = (400.0 - 8.0 * (100.0 - r * r)).sqrt();
+    if outer {
+        let s = (d - 20.0) / 4.0;
+        g(s) - 10.0 * s - 0.5 * s * s
+    } else {
+        let y = (20.0 - d) / 4.0;
+        10.0 * y - 0.5 * y * y - g(y)
+    }
+}
+
+/// KC-3 (SolidCraft's `cornered`): a 1 x 1 square up `+z` for 10, then a quarter turn of
+/// radius 10 about `+y` heading `-x` at a corner. Everything is the extrusion along `y`
+/// of a region of the `xz` plane: the arm cut back to the mitre `z - x = 10` (area 10, the
+/// mitre's wedges trade), the quarter annulus (5 pi) less the bit of its outer half behind
+/// the mitre (all inside the arm), plus the arc run's lead triangle past the mitre (1/8).
 #[test]
-fn refuses_a_corner_on_an_arc() {
-    // (a helix piece along a smooth open path is skinned: `sweep_skin.rs`)
-    // An arc leaving a line at a corner.
+fn a_corner_on_an_arc_is_mitred_by_its_runs() {
     let pieces = [
         line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
         Piece::Arc {
@@ -768,12 +787,192 @@ fn refuses_a_corner_on_an_arc() {
             angle: FRAC_PI_2,
         },
     ];
-    let e = refusal(&[square(1.0)], &plain(), &pieces);
+    let (b, faces) = make(&[square(1.0)], &pieces);
+    let want = 10.0 + 5.0 * PI + 0.125 - mitre_bite(10.5, true);
+    assert_volume(&b, want, "corner on an arc");
+    assert_eq!(b.shells().len(), 2);
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(faces.walls.len(), 2);
+    assert!(faces.start.is_some() && faces.end.is_some());
+}
+
+/// SolidCraft's `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`: up `+y` to the
+/// origin, then a quarter turn of radius 10 down into `-z` (heading `+x`), an 8 x 0.2 bar
+/// across the corner's plane. The volume is the area times the path's length, `1.6 (20 + 5 pi)`,
+/// to SolidCraft's 1e-3; and nothing is left on the arm's side of the mitre below its floor.
+#[test]
+fn a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_volume() {
+    let pieces = [
+        line(p3(0.0, -20.0, 0.0), Point3::ORIGIN),
+        Piece::Arc {
+            centre: p3(0.0, 0.0, -10.0),
+            axis: unit(0.0, 1.0, 0.0),
+            start: Point3::ORIGIN,
+            angle: FRAC_PI_2,
+        },
+    ];
+    let frame = Frame::new(
+        p3(0.0, -20.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = sweep(
+        &region(&[polygon(&[
+            [-4.0, -0.1],
+            [4.0, -0.1],
+            [4.0, 0.1],
+            [-4.0, 0.1],
+        ])]),
+        &frame,
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    // SolidCraft's bound: the odd cuts make it the area times the length only to 1e-3
+    // (the arc run's bit behind the mitre is not odd over the bar)
+    let want = 1.6 * (20.0 + 5.0 * PI);
+    let got = measure_to(&m.body, 1e-9).unwrap().volume;
+    assert!((got - want).abs() <= 1e-3 * want, "volume {got} vs {want}");
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    for v in m.body.vertices() {
+        let q = v.point();
+        if q.x + q.y < -0.05 {
+            assert!(q.z >= -0.1 - 1e-9, "a vertex past the entry mitre at {q:?}");
+        }
+    }
+}
+
+/// A closed "D": 20 along `+x`, then half a turn of radius 10 about `+z` back to the start,
+/// a corner at each end of the arc (the closing corner one of them). A 1 x 1 square: the
+/// bar cut back to both mitres (area 20), the half annulus (10 pi) less the bit of its inner
+/// half behind each mitre (a sliver of it past the bar), plus each arc lead's triangle past
+/// its mitre (1/8), all 1 high.
+#[test]
+fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
+    let pieces = [
+        line(p3(-10.0, 0.0, 0.0), p3(10.0, 0.0, 0.0)),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, 0.0, 1.0),
+            start: p3(10.0, 0.0, 0.0),
+            angle: PI,
+        },
+    ];
+    let frame = Frame::new(
+        p3(-10.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let m = sweep(
+        &region(&[square(1.0)]),
+        &frame,
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let want = 20.0 + 10.0 * PI + 2.0 * (0.125 - mitre_bite(9.5, false));
+    assert_volume(&m.body, want, "closed D");
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(m.faces.start.is_none() && m.faces.end.is_none());
+}
+
+/// The plain sweep of the triangle with corners `(-22, 0)`, `(-18, 0)` and `(-22, 4)` in
+/// `x` and `z` drawn on the plane `y = at`, square to `+y`.
+fn triangle_at(at: f64, pieces: &[Piece]) -> Result<Brep, MakeError> {
+    let frame = Frame::new(
+        p3(0.0, at, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    // the frame's y axis is -z
+    let tri = polygon(&[[-22.0, 0.0], [-18.0, 0.0], [-22.0, -4.0]]);
+    sweep(
+        &region(&[tri]),
+        &frame,
+        &path(pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .map(|m| m.body)
+}
+
+/// KC-2 (SolidCraft's `at_path_start`): a triangle drawn half way up the first leg of a
+/// path with a corner is carried back to the start by the sweep's own motion, and sweeps
+/// the body the triangle drawn at the start sweeps (SolidCraft's
+/// `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`, its corner case).
+#[test]
+fn a_profile_drawn_part_way_along_a_cornered_path_sweeps_the_whole_path() {
+    let pieces = polyline(&[
+        p3(-20.0, -15.0, 0.0),
+        p3(-20.0, 15.0, 0.0),
+        p3(10.0, 15.0, 0.0),
+    ]);
+    let want = measure_to(&triangle_at(-15.0, &pieces).unwrap(), 1e-9).unwrap();
+    let got = measure_to(&triangle_at(0.0, &pieces).unwrap(), 1e-9).unwrap();
+    assert_within(got.volume, got.error.volume, want.volume, "volume");
+    assert_within(got.area, got.error.area, want.area, "area");
     assert!(
-        matches!(
-            e,
-            MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 })
-        ),
+        (got.first - want.first).length() <= 1e-9 * want.first.length(),
+        "first moment"
+    );
+}
+
+/// The same round a closed path: a triangle drawn on the second leg of a square, its plane
+/// crossing the first and the third legs too; the crossing nearest it is carried back.
+#[test]
+fn a_profile_drawn_on_a_closed_path_is_carried_back_from_the_crossing_nearest_it() {
+    let pieces = polyline(&[
+        p3(-20.0, -15.0, 0.0),
+        p3(-20.0, 15.0, 0.0),
+        p3(20.0, 15.0, 0.0),
+        p3(20.0, -15.0, 0.0),
+        p3(-20.0, -15.0, 0.0),
+    ]);
+    let frame = |at: Point3, z: Vec3, x: Vec3| Frame::new(at, z, x).unwrap();
+    let tri = polygon(&[[-2.0, 0.0], [2.0, 0.0], [-2.0, -4.0]]);
+    let sweep_from = |f: Frame| {
+        let m = sweep(
+            &region(std::slice::from_ref(&tri)),
+            &f,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        measure_to(&m.body, 1e-9).unwrap()
+    };
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let want = sweep_from(frame(p3(-20.0, -15.0, 0.0), y, Vec3::new(1.0, 0.0, 0.0)));
+    // on the top leg at x = 0, heading +x; its plane x = 0 crosses the bottom leg too, farther
+    let got = sweep_from(frame(
+        p3(0.0, 15.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+    ));
+    assert_within(got.volume, got.error.volume, want.volume, "volume");
+    assert_within(got.area, got.error.area, want.area, "area");
+}
+
+/// A profile whose plane misses the path is not carried (SolidCraft carries it from the
+/// path's nearest point to travel beside it; the walls need the plane through the start).
+#[test]
+fn a_profile_whose_plane_misses_a_cornered_path_is_refused() {
+    let pieces = polyline(&[
+        p3(-20.0, -15.0, 0.0),
+        p3(-20.0, 15.0, 0.0),
+        p3(10.0, 15.0, 0.0),
+    ]);
+    let e = triangle_at(20.0, &pieces).unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::Placement { .. })),
         "{e:?}"
     );
 }

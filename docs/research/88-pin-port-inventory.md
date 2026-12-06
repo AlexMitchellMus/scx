@@ -41744,3 +41744,166 @@ Branch `area-offset-pf1-1221`. The retry audit's G4 group: scx-offset routes tak
 `by_features` (PF1277) owes too: it runs only after the faces' offset refused, as the other links do, though it is chosen by that refusal's kind and the topology. The inner swallows of routes that now owe (`consumed`, `thin`, `regions::proved_sides`) are covered by their route's note. Not tagged here: `revolved::offset_group` (`Err(_) => Ok(None)`, then the face-by-face join), and `surface::identity` (a blend's moved net refused, then `Definition::Offset`). Neither has a `cx`, so a note would need plumbing; that is left for follow-up rows. `smooth` picking the first of two candidate curves that lies on both surfaces is a candidate test, not a retry.
 
 Tests: `offset_shell::a_block_shells_to_its_closed_forms` (owes none) and `a_ball_whose_wall_seals_its_opening` (owes ScxRetry). Sampled: the fallback-built results now carry Sampled `ScxRetry` on one edge. Retries: the sites above, declared (RD54); none added. Slow-downs: none (a note per fallback). Pin-shape: none. Solidcore bugs: none.
+## sweep-gaps1 port slice 1 as built (12-06, area-sweep-gaps1-1): a plain sweep corner next to an arc piece (KC-3)
+
+- **What.** A plain sweep through a corner next to an arc piece was `Unsupported::CornerOnArc`: the mitre plane
+  cuts the arc's walls (cone, sphere, torus) in curves that are not conics, so the closed-form mitre of
+  `sweep/walls.rs` cannot meet there. SolidCraft's kernel crate (`smlib_sweeps::cornered`, with
+  `corner_mitre_lead` and `mitre_cutter`) sweeps each run apart, cuts each by a box at its mitre and unites the
+  runs. That route now lives in scx-make `sweep/cornered.rs`, decided up front from the path (`takes`: a corner
+  whose neighbour piece is an arc, or a closed path closing on such a corner) and entered from `ends::plain`.
+  Only corners next to an arc cut the path; corners between lines stay inside a run and keep the closed-form
+  mitre (SolidCraft cuts at every corner). Each run is swept with straight leads past its cut corners (lead
+  `behind / cos(angle/2)` with SolidCraft's margin, its 1e-6 mm read as the zone), then loses both mitre boxes in
+  one `boolean_all` Subtract; the runs are united neighbours first in a balanced tree (`joined_runs`). The box
+  is SolidCraft's: local, fitted in the corner's frame and padded for the next arc's turn, so a run that curls
+  back past its own mitre plane far from the corner keeps what lies there (#13543). Walls are carried through
+  the cuts and unions by face lineage (`ends::kept`/`taken`, factored out of `ends::carried`); a wall the cuts
+  take whole is the new `Unsupported::CornerWallLost`, a failed cut or union `Unsupported::CornerJoin`.
+- **Exact mitre?** Not taken: the mitre curve on an arc's wall is a plane-torus/cone/sphere curve, which scx
+  has no closed form for (curves have no procedural arm before the swap, rulings 12-06 CURVES), so an exact
+  mitre in `walls` would build the same intersection curve the Boolean builds. Box-and-union it is.
+- **Mapping.** app `smlib_sweeps::cornered` -> `scx_make::sweep::cornered::plain` (partial: only arc-adjacent
+  corners cut; the history/roles naming is SweepFaces by piece, not SolidCraft's seeds); `corner_mitre_lead`
+  -> `Section::lead` (whole); `mitre_cutter` -> `Section::cutter` (whole, scx_make::block for the box);
+  `joined_runs`/`union_tree` -> `cornered::unite` loop (whole); `mitre_of` -> `Mitre::frame` (whole);
+  `reach_along` -> `Section::reach` over `walls::reach` (duplicate of walls::reach, exact for lines, arcs,
+  circles); `smooth_runs` -> `cornered::runs` (partial: cuts only at arc corners); `arc_spec` -> inline.
+- **Tests.** scx-make tests/sweep.rs: `refuses_a_corner_on_an_arc` removed on purpose (it proved the refusal this
+  slice replaces; its path is now `a_corner_on_an_arc_is_mitred_by_its_runs`, against a closed form of the
+  cut runs' area); `a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_volume` (port of SolidCraft's
+  `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`, #23185); `a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`
+  (closed D, closing corner on the arc, closed form). SolidCraft's #13543 and the two #23185 closed-path tests
+  have corners between lines only, which scx's walls take in closed form: already covered by the walls route.
+- sampled: none new (the mitre curves are the Boolean's). retries: none. slow-downs: a refused kind now builds;
+  each run costs one walls build, one Subtract (two boxes) and one Union per extra run, as SolidCraft's route.
+  solidcore bugs: none. pin-shape: the mitre box with SolidCraft's padding constants (1.1, 1e-3, 0.05) is ported
+  as written; the scx-idiom alternative is an exact local cutter bounded by the run's own section sweep, or an
+  exact mitre once curves get the procedural arm; gain: no heuristic padding.
+
+## sweep-gaps1 port slice 2 as built (12-06, area-sweep-gaps1-1): a profile drawn part way along a cornered or closed path (KC-2)
+
+- **What.** A plain profile whose plane misses the start of a path with a corner (or a closed path) was
+  `Refusal::Placement`. SolidCraft's kernel crate (`smlib_sweeps::at_path_start` with `carried_through`,
+  `nearest_on_path`, `nearest_piece`) finds where the profile's plane crosses the path nearest the profile's
+  middle and carries the profile back to the start by the sweep's own motion. scx-make `sweep/placed.rs`
+  (`carried_back`) now does this, decided up front in `sweep()` for a plain profile, a path that is not smooth,
+  and a plane off the start: the crossings are exact per piece (a line's by its ends' heights, an arc's two
+  circle roots within its angle; SolidCraft samples 64 points a piece and bisects), the station at the nearest
+  crossing gives the rotation-minimising turn there (equal to `carried_through` past lines, arcs and corners), and
+  its inverse carries the plane back; the profile is then moved in the carried plane so the origin is the start
+  (`re_origin`, moved here from scx-paths so both use one copy). The body follows the whole path and passes
+  through the profile where it was drawn.
+- **Not ported.** A plane that misses the path altogether (SolidCraft carries it back from the nearest point
+  to travel beside the path): the walls need the plane through the start, so it stays `Refusal::Placement`.
+  `turning_check`/`path_starts_in` (SolidCraft's crossing check for a profile the path starts in): scx's walls
+  have their own checks. Smooth open paths keep scx's PF1046 route (the profile swept rigidly from where it lies),
+  which differs from SolidCraft's carry-back; left as is pending a ruling.
+- **Mapping.** app `at_path_start` -> `scx_make::sweep::placed::carried_back` (partial: crossing case only);
+  `carried_through`/`carried_along` -> `frames` station turn, inverted (whole: same motion); `nearest_on_path`,
+  `nearest_piece` -> `placed::crossings` + nearest by distance to the profile's middle (whole for lines and
+  arcs, exact roots); `profile_at_path_start` (pin, #1450) -> `scx_make::re_origin` (moved from scx-paths).
+- **Tests.** scx-make tests/sweep.rs: `a_profile_drawn_part_way_along_a_cornered_path_sweeps_the_whole_path`
+  (SolidCraft's `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`, its corner case: same
+  volume, area and first moment as the triangle drawn at the start); `a_profile_drawn_on_a_closed_path_is_carried_back_from_the_crossing_nearest_it`
+  (square path, plane crossing two legs); `a_profile_whose_plane_misses_a_cornered_path_is_refused`. Removed: none.
+- sampled: none (exact crossings). retries: none. slow-downs: one `frames` call per crossing (a handful) before a
+  case that was refused; nothing on cases that built. solidcore bugs: none. pin-shape: none.
+
+## local5 port slice 1 as built (12-06, area-local5-1): BB6/BB7 census, the pin's removals in the bench
+- brep-bench edit cases now also run the pin's delete: `delete_fillet_chain`, `remove_ring_groove`,
+  `remove_extending_neighbours`, `remove_feature_with_crossing_patches` in turn (each refusal falls through, the first
+  kept); blend cases run through one `pin_plan`. Bench only.
+- Census (scx / pin): ball-flat-deleted refused NeighbourCount / built (extending neighbours); shaft-open-keyway-deleted
+  refused NeighbourCount / built (extending neighbours); cube-corner-rounds, frustum-flat built / built;
+  box-every-round-deleted built / refused (scx better). BB7: the pin has no variable-distance chamfer (constant
+  distances only) and no elliptic section; nurbs-cylinder-rim has no recipe (no NURBS constructor in the recipe layer);
+  half-cylinder-every-edge-rounded and plate-full-round built on both.
+
+## local5 port slice 2 as built (12-06, area-local5-2): BB6, the whole-turn cylinder ring
+- `solidcore::blend::feature_executive::ext_surface_rebuild` (via `solidcore_ops::trim::remove_extending_neighbours`)
+  for a cylinder neighbour round the whole turn -> `scx_local::delete::extended::turned`: the pin extends only the open
+  direction (`analytic_extended_sides`), so the ring less the face is two bands beyond the face; the seam's two uses
+  cut the loop into two chains round the turn, and only the band beyond the chain holding the gap can hold a kept
+  piece, so it alone is built (the turn from the seam's end there out to ext past the face, its rim at the face that
+  chain copied in reverse). The copy of a loop in reverse is one helper (`copied_reversed`) for both ring kinds.
+- Moved: brep-bench edit/shaft-open-keyway-deleted refused NeighbourCount -> built (edit group 49/4 -> 50/3).
+- Moved (defeature_replay_count): feature_executive single_face_flathead_screw_top_1/2 unsupported NeighbourCount ->
+  refused-by-name GapDoesNotClose NotEnclosed (pin=refused both): the head's whole-turn side now takes the route, whose
+  kept pieces do not enclose the gap; a named refusal where the pin refuses too.
+- Tests: scx-local delete_gaps an_open_keyway_deleted_gives_the_shaft, a_keyway_open_below_deleted_gives_the_shaft.
+  None removed.
+- Cost: the whole test (Boolean build, delete, volume) 65M instructions:u; work added only where the route refused.
+- retries: none. sampled: none. slow-downs: none. solidcore bugs: none.
+- pin-shape: the band keeps PS36's ring-and-cut route (no redesign).
+- Left: edit/ball-flat-deleted (slice 3).
+
+## local5 port slice 3 as built (12-06, area-local5-3): BB6, a ball's flat runs on to the pole
+- `solidcore::blend::feature_executive::ext_surface_rebuild` for one neighbour round a sphere's whole turn, alone on a
+  gap of one closed edge -> `scx_local::delete::extended::pole`, from `close`'s one-neighbour arm (which refused
+  NeighbourCount before). The pin extends the sphere along its meridians only, capped at the poles, so the band beyond
+  the gap ends at the pole and the face runs on over it: the gap use gives way to the seam run on to the pole (the
+  band's meridian), a new collapsed pole edge, and the seam back. The loop-edit plan gains collapsed edges
+  (`Plan::poles`, `Ins::Pole`), written with the face's pcurves as any new edge.
+- Beyond the pin: where the pin's band (twice the gap edge's box) stops short of the pole, it keeps no closing piece;
+  scx closes to the pole regardless (the surface's one closure). Not checked on the pin.
+- Built in scx where the pin refuses (accepted 12-06, truth over pin): a small cap's flat deleted, as in
+  delete_gaps a_small_cap_s_flat_deleted_gives_the_ball (a ball of radius 5 below `z = -4.5`): the pin's band runs
+  `4 sqrt(4.75)` (about 8.7) up the meridian, short of the pole `5 acos(-0.9)` (about 13.5) away, and its rebuild
+  leaves the gap open; scx gives the whole ball.
+- Moved: brep-bench edit/ball-flat-deleted refused NeighbourCount -> built.
+- Tests: scx-local delete_gaps a_ball_s_flat_deleted_gives_the_ball, a_ball_s_flat_below_deleted_gives_the_ball,
+  a_small_cap_s_flat_deleted_gives_the_ball. None removed.
+- retries: none. sampled: none. slow-downs: none (only cycles that refused). solidcore bugs: none.
+- pin-shape: none (the closure writes the face's run-on directly; no ring is cut: the band face is made only to read
+  its meridian edge exactly as the sphere's faces carry it).
+- Left: edit/ball-flat-deleted (one neighbour alone round its whole turn: the seam must run on to the pole, an edge
+  change the loop-edit plan does not make yet).
+## dc-scx4 slice 1 as built (12-06): DC-740, triangle-mesh repair (WG-F, G-39)
+
+**Built.** `scx_interchange::repair` is the pin's `faceted_exchange::repair` (SolidCraft's `repair_mesh` calls it), ported whole in one slice rather than the three first planned: `attempt` and `one_pass` run every step, so a part-ported repair would give SolidCraft a different mesh from the pin's (coordinator OK). `repair(positions: &[Point3], triangles, cancel: &Stop) -> Result<Repaired, RepairRefusal>`; `Repaired { mesh, report, owed }`, `RepairReport` field for field as the pin's, `RepairRefusal { Invalid, Limit, Cancelled }` in `error.rs`. It reuses `mesh::weld` (now over `weld_mapped`, `pub(crate)` as in the pin, which also gives each point's corner), `difference::orient` and `mend::outward`; repair's own `remove_slivers` (collapses caps and needles) is not `difference::remove_slivers` (an area filter), so both stay. The pin's constants (SAME_CORNER, FOLD_MOVE, SLIVER, DEBRIS_SHARE, MOST_OPTIMAL, MOST_FILL_WORK, MOST_PASSES and the poll counts) are ported with their docs.
+
+**Mapping.** `pin faceted_exchange::repair::<fn> -> scx_interchange::repair::<fn> (whole)` for all 40 functions (repair, keep_whole, winding, own_points, same_points, attempt, one_pass, merge_crowded_folds, key, sides, edge_uses, area_vector, unit, bend, untangle, split_at_corners, drop_doubles, fill_holes, folds_over_flat_rim, loops, Weight::less, least_bending, by_ears, root, pieces, weld_refused, closed_pieces, lost_to_map, measure, flat_pieces, sliver, stays_clean, remove_slivers, unfold, lay_flat, ears_in_plane, remove_debris, RepairReport::closed); sub/dot/cross are thin wrappers over scx-num's `Vec3` ops; `faceted_exchange::mesh::weld_mapped -> scx_interchange::mesh::weld_mapped (whole)`.
+
+**Deviations.** Corners are `Point3`s (the same float operations in the same order: the cost probe's report and volume match the pin's to the bit); cancel is a `Stop`; the counters the pin keeps in `Cell`s are an `AtomicU64` and a `OnceLock` (scx bans `Cell`); the turn of the facets as given (`attempt`) refuses `Invalid` where the pin passes a failed turn over, because the input checks already refuse everything the turn refuses.
+
+**Retries.** RD56 (PF1517): `repair`'s held-piece rounds, where a closed piece the weld or a merge would erase is held out and the rest repaired again (`keep_whole` records it). RD57 (PF1518): `attempt`'s fold-merge passes, up to MOST_PASSES, undone where they would erase a closed piece or leave nothing. Both carry `Owed::PinRetry` on `Repaired::owed`.
+
+**Cost.** A sphere of 14,165 facets with a 60-facet hole, three more holes, 68 doubled and 146 turned facets (`instructions:u`, one pinned core, best of 3, op alone = run minus the run that skips the repair): pin 590,148,549, scx 555,127,001 (0.94x). Same report and volume.
+
+**Tests.** The pin's `repair_tests.rs` ported whole (55 tests; 54 run, `zz_real_file` is ignored as in the pin: it reads a local STL file named by `REPAIR_STL`), over `[f64; 3]` corners through test wrappers of the same names. Not upstream: `owed` asserted in `a_closed_mesh_comes_back_as_it_was` (none), `a_kept_needle_inside_a_box_stays_a_cavity` (RD56) and `a_merge_of_corners_that_would_erase_a_closed_needle_is_undone` (RD57). None removed. No rig arm: no traced SolidCraft case calls the repair (it is a mesh call, not a body op).
+
+sampled: none. retries: RD56, RD57 (above). slow-downs: none (0.94x the pin; case-cost: not run, batch case-cost by the coordinator, and no corpus case reaches the module). solidcore bugs: none. pin-shape: none.
+## record3 slice 1 as built (12-06, area-record3-1): PF1498, a drafted wall's record
+- What: `Definition::DraftWall` (a general taper's wall, scx-taper `extrude`) had no scx-record kind, so every general taper body refused to save (`encode_no_record_surface`; rig 831 text glyph). New surface kind `draft_wall` (tag 12, FORMAT_VERSION 10, scx-record `draft.rs`): the reversals (as revolution/sweep records), the generator (line, conic or NURBS, as the definition holds it), its range, the unit direction, the slope, the heights, the aim the net is fitted within, and the placement a transform gave it (the map's axes and translation) when not the identity. The reader builds the wall again (`DraftWall::from_generator`, `Procedural::new`) and places it with `Procedural::transformed`, which maps the net as the transform that placed it did. A face that would not read back to the bit (a wall moved twice can differ in the last bit from one moved once by the composite) stays `NoRecord`.
+- scx-surface: `Profile::of_generator` (the generator a definition states, rebuilt to the bit) is now shared by `Sweep::from_generator` and the new `DraftWall::from_generator`; `DraftWall::generator` added. `DraftWall::new` checks the slope and heights after the generator now (the same refusals, other order when several fail).
+- scx-record `generator.rs`: one record for a procedural generator (tag `generator`: nurbs 0, line 1, conic 2; NURBS keeps code 0, the only kind the revolution record wrote), used by the drafted wall now and by the revolution and extrusion records in PF1509/PF1510. The sweep record keeps its own `sweep_generator` tag (its codes differ on the wire).
+- scx-record text reader: `at()` past the end of a text that stops with no separator is the text's end (it was one past it). Found by `every_truncation_and_byte_change_reads_or_refuses` once the version became two digits (a text cut after the `1` of `10`).
+- Pin mapping: the pin keeps the wall as a B-spline net (`taper_walls::wall_curve`, `sm_DraftWall`) and saves the net; scx saves the definition (no ledger key: no pin function is ported).
+- Moved: rig `booleans/831-tapered-extrude-text-glyph` and `#0` now save (record= dropped from both lines; case 42 s on the main box with the save, the extrude call 12 s).
+- Tests: scx-record `tests/draft.rs` (6): line, circle quarter leaning out, ellipse whole turn and rational quarter walls with each reversal read back to the bit in binary and text; placed by a turn and a mirror (and reversed); placed twice reads back or is NoRecord; every record with its reversals restated reads as the writer's or is NonCanonical; identity placement and a direction not unit are NonCanonical. No pin tests (the pin has no wall record).
+- sampled: none. retries: none (the writer's search over the four reversals is the existing FLIPS choice of the canonical record, decided by an exact bit comparison, as revolution/sweep records). slow-downs: saving a drafted wall fits its net again (once, or up to four times for a reversed face while the writer finds its reversals) and reading fits it once more (plus once per earlier reversal choice for the canonical check), the same scheme as the revolution and sweep records; not measured as counts. solidcore bugs: none. pin-shape: none.
+
+## record3 slice 2 as built (12-06, area-record3-2): PF1509 revolution line/conic generators, PF1510 extrusion record
+- PF1509: scx-step reads a `SURFACE_OF_REVOLUTION` on no quadric as a procedural `Revolution` of the file's line (a skew line's hyperboloid) or conic (a tilted circle, an ellipse), but the revolution record wrote only NURBS generators, so such bodies refused to save. The record now writes any generator through the shared generator record (NURBS keeps code 0, so version 6-10 records read unchanged); the reader builds it with the new `Revolution::from_generator` (over `Profile::of_generator`; `Revolution::new` and it share `checked`).
+- PF1510: `Definition::Extrusion` had no record kind, so a STEP `SURFACE_OF_LINEAR_EXTRUSION` on no plane or cylinder (a circle extruded askew, a B-spline profile) and scx-boolean `curve_sweep`'s walls refused to save. New surface kind `extrusion` (tag 13, scx-record `extrusion.rs`): reversals, generator, range, vector, `v` range; built again by the new `Extrusion::from_generator` (`Extrusion::new` and it share `checked`, which now checks the vector after the generator: same refusals, other order when several fail). scx-local `extend` keeps only its wall's NURBS net, so it saved already.
+- FORMAT_VERSION 11 (both changes).
+- Corpus check (AR-7): the pin's two STEP regression files with `SURFACE_OF_REVOLUTION` use B-spline generators, NIST's files have none, so no corpus file landed on the gap; it shows on synthetic files (scx-step tests) and user files.
+- Tests: scx-step `analytic.rs` `saves()` (encode, decode, encode the same) added to `a_circle_extruded_askew_builds_its_sheared_cylinder`, `a_spline_extruded_builds_its_prism`, `a_skew_line_revolved_builds_its_hyperboloid_solid`, `a_spline_revolved_builds_its_solid_of_revolution`; scx-record `tests/extrusion.rs` (2: four extrusions with each reversal read back to the bit in binary and text; every restated record is the writer's or NonCanonical); `tests/revolution.rs` gains a skew line, a tilted circle's whole turn and an ellipse half. Removed on purpose: `revolution::a_line_generator_has_no_record` (it proved a line generator was NoRecord, the gap PF1509 closes; replaced by the skew line read back to the bit).
+- sampled: none. retries: none. slow-downs: saving and reading such a face fits its net again, as the other procedural records (not measured as counts). solidcore bugs: none. pin-shape: none.
+
+### PF824 as built (2026-12-06)
+
+**Was.** On PF820's body (`tests/short_end.rs`: a slab whose back side leans out under an upright, its top ends chamfered), rounds of 2 and 2.5 at leans 1.2 and 1.5 with the chamfer dropped 2 or 4 were refused `EndFaces { Unrolled { Off, Crowded } }`. The round's foot on the chamfer at the edge's middle lies past the upright's end plane `x = 10`, so the plan reads the round as off its face (`Overflow::Off`). The edge's end at the upright is a vertex of four edges (the upright's end and back meet there). The analytic roll (`overflow.rs` `three`) takes only vertices of three edges, and the insert sent a plan with such an end (`two`) down the routed path, whose roll refused it as crowded.
+
+**The pin builds all of them** at the closed form (pin probe on 303f928276, polyhedron body read from scx's faces, `fillet_edges`): 25793.975694675 (lean 1.5, drop 2, r 2), 25776.937022929 (r 2.5), 27465.934739977 (lean 1.2, r 2.5), each with 13 faces. Its cliff overflow ends the round on the end plane alone.
+
+**Now** (scx-blend `insert.rs` `once`, `off_ends_at`). A plan whose end on two end faces is an end of a round off its face, on an open chain of one edge, goes to the crease trim, which caps it on the face both rails reach first (row PF1436, `crease::short_face`). Decided up front from the plan (the roll can only refuse such an end), not a fallback. Every other `two` plan keeps the routed path: a longer chain is refused by the roll as a chain (`RollWhy::Chain`), as before and as the pin refuses it (`ledge.rs` `a_ledge_rounded_concave_first_refuses_its_convex_chain`). All 108 combinations of leans 1, 1.2 and 1.5, drops 2, 4 and 7, both sides, sizes 1, 2 and 2.5, chamfers and rounds build with 13 faces, 30 edges and 19 vertices at the closed form, along the axes and turned.
+
+**Tests.** `short_end.rs` `larger_rounds_at_steeper_leans` (new: leans 1.2 and 1.5, both frames, closed form and Solid with no crossed face, and the three pin volumes to 1e-8). No pin test (the pin's answer is from a probe). No test removed.
+
+**Rig.** `t_rig` fillets (`SCX_RIG_ONLY=fillets/`, 919 lines): identical to `rig_count.txt`.
+
+**Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
+
+sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.

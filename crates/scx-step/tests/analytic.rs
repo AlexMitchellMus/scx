@@ -388,6 +388,17 @@ fn built(ex: &Exchange) -> Built {
     b
 }
 
+/// The body saves (`scx_record::encode`), reads back and writes the same record again, as
+/// SolidCraft saves every body it reads (rows PF1509, PF1510: a procedural revolution of a
+/// line or conic and an extrusion had no record).
+#[track_caller]
+fn saves(b: &Built) {
+    let bytes = scx_record::encode(&b.body).unwrap_or_else(|e| panic!("encode: {e:?}"));
+    let back = scx_record::decode(&bytes, &Document::default(), scx_record::Limits::DEFAULT)
+        .unwrap_or_else(|e| panic!("decode: {e:?}"));
+    assert_eq!(scx_record::encode(&back).unwrap(), bytes);
+}
+
 /// [regions, shells, faces, edges, vertices]. A solid's closed shell is two shells, one
 /// each side: the outside's and the material's (a void's, the cavity's and the lining).
 fn counts(b: &Built) -> [usize; 5] {
@@ -1979,6 +1990,7 @@ fn a_circle_extruded_askew_builds_its_sheared_cylinder() {
     let s = built(&w.file(&[solid]));
     assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
     near(vol(&s), PI * 25.0 * 8.0);
+    saves(&s);
 }
 
 /// The pin's `surfaces_of_extrusion_read_as_splines_or_cylinders` (its half elliptic prism)
@@ -2039,6 +2051,7 @@ fn a_spline_extruded_builds_its_prism() {
     let s = built(&w.file(&[solid]));
     assert_eq!(counts(&s), [2, 2, 4, 6, 4]);
     near(vol(&s), 4.0 * 100.0 / 3.0);
+    saves(&s);
 }
 
 /// The pin's `swept_and_offset_surfaces_are_the_files_own` B-spline revolution, as a solid:
@@ -2061,6 +2074,7 @@ fn a_spline_revolved_builds_its_solid_of_revolution() {
     );
     let (v, want) = (vol(&s), spline_revolved_volume());
     assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want}");
+    saves(&s);
 }
 
 /// A skew line revolved, with the rims and seam of
@@ -2086,6 +2100,7 @@ fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
     );
     let v = vol(&s);
     assert!((v - 95.0 * PI).abs() <= 1e-6 * 95.0 * PI, "{v}");
+    saves(&s);
 }
 
 /// A paraboloid band: the parabola `(2 t, 0, t^2)` (focal distance 1) revolved about z
