@@ -45392,3 +45392,29 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
   bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
   NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
 - pin-shape: none.
+
+## boolean30 slice 1 as built (12-06, area-boolean30-1): PF970, an M8 thread on the shank
+
+**Case.** The conformance case `thread-runout-m8-on-the-shank`: a shank turned about z (radius 4 to `z = 7.5`, a cone to the runout radius 3.3234... at `z = 10.625`, then that radius to 18.125) and a trapezoid thread (root 3.1984..., crest 4, pitch 1.25) screwed 9.5 turns and cut to the can of radius 5 from `z = 6.25` to 15.625. Main refused every operation at the thread's flank (`Unsupported(Nurbs)`, `PointInFace`).
+
+**Causes and changes.** Three, each needed for the next:
+1. `scx_brep::boundary` capped the point-in-face test at eight period lifts, and the flank's hull spans 7.7 turns: the test now tries every lift the face's hull reaches (boolean26's WIP, carried here; test `a_band_winding_ten_turns_holds_its_ninth`).
+2. Past that, the union ran over 20 minutes fitting the flank's pcurve over 7.7 turns. The flank's sections with the shank's cone meet at the cone's seam node; one arc was proved by the march, which solves its end on the seam (PF1528), and its neighbour fell to the dense cubic (PF1216), which kept the traced chord point. The two ends were 7e-8 apart in the flank's uv, so the Boolean dropped the joined pcurve and fitted one. Now `scx_ssi::general::field::on_seams` moves a cubic run's ends at seam nodes onto the point solved on the seam as the march solves it (`march::seam_point`), once per node, so the arcs meet; a solve that would move the point further than the march lets a traced point (`THROUGH_MOVE` coincidences: a curve near tangent to the seam line) leaves the end as it was. No pcurve is fitted on the screw faces; the union takes about a second.
+3. The thread's crest lies on the shank's cylinder and its pieces merge with the shank's; `build::spliced` only kept a seam split among pieces of one operand face (or of a NURBS group), so the merged face lost the cylinder's seam and its loop wound (`Winds`); the seam's run-on is unproved here and the seam is cut into more pieces than the slits try. Pieces of two operands' faces on one surface, turned alike, share one uv, so a last step of `splice`'s chain (`build::on_net`, after the slits, and where the run-on is unproved) keeps the seam split among them as the retry keeps one operand face's. It is last because keeping it earlier changed a group the slits already wrote (`shell/1494-shell-box-with-cylinder-on-edge-line` #3 went to `offset_unsupported_topology_change`).
+
+The pin: its screw-wall section with a coaxial cylinder gives the wall's uv line as the pcurve (`cylinder_section.rs`; scx's `screw_cylinder` port gives the curve only). The fit here did not come from that pair: the flank's slow sections were with the shank's cone, from the general intersector, and the crest meets the radius-4 cylinder along its own edges. So the change is where the arcs failed to join, and the uv-line pcurve for `screw_cylinder` is left for a row of its own (suggested in the report). No raised tolerance anywhere.
+
+**Results.** Every operation builds against closed forms (the thread fills `w(r)/pitch` of each circle at radius `r`, so a solid of revolution's share is `2 pi / pitch` times the moment integral): the cut thread 81.8268511867871 (closed form 81.82685118678907, the pin 81.82685118678928), the common 40.32361209802986 (closed form 40.32361209803237, the pin 40.32361209797782; the handoff's "b volume 40.3236" was the common), the union 810.7468447355446 (closed form 810.7468447355442, the pin 810.7468447355989), and both differences.
+
+| pin | scx |
+|---|---|
+| (SMLib's intersector writes the joined arcs' pcurves) | `scx_ssi::general::march::seam_point` + `field::on_seams` (new) |
+| `complete_merged_face_seam` (a merged face's seam) | `scx_boolean::build::on_net` (new, the last step of `splice`): a same-surface group of two operands keeps its seam |
+
+**Tests.** `scx-make` `thread_on_shank::{the_thread_cut_to_its_can_holds_the_closed_form_volume, the_shank_with_its_thread_adds_the_thread_outside_it, the_shank_and_the_thread_less_each_other}` (all refuse on main). `scx-brep` `a_band_winding_ten_turns_holds_its_ninth` (boolean26). Removed none.
+
+**Cost** (instructions:u, one pinned core, best of 3, release; the op = run minus the run that only builds the operands): the union, scx 8.878 G against the pin's 9.863 G (0.90x). Main refused it.
+
+retries: `build::on_net` is a new last step in the existing PF1251 splice chain (scx's own; Owed::ScxRetry, recorded on the result through `late`): it runs only where every earlier step left the merged face winding. The pin completes the merged face's seam up front (`complete_merged_face_seam`); extending the run-on to this shape would retire it. The flank's cubic arcs are the existing PF1216 fallback (Owed::ScxRetry).
+slow-downs: one seam solve per seam node a cubic run ends at; the lift loop runs over the hull's width in periods (7.7 here).
+sampled: none. solidcore bugs: none. pin-shape: none.

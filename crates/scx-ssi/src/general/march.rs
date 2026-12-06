@@ -725,6 +725,35 @@ impl<'a, 'b> March<'a, 'b> {
     }
 }
 
+/// The point of the intersection on the periodic seam line `uv` lies on (one coordinate of
+/// one side at its extent's edge, exactly): solved there from `uv` as [`through`] solves an
+/// arc's end on a seam (PF1528), at the coincidence `tol`. Its uv on both surfaces, its
+/// point and the surfaces' gap there; `None` where `uv` is on no seam, will not solve, or
+/// solves further from the traced point `p` than [`through`] lets a point move.
+/// Solved once for a seam node, the arcs on its two sides end at the same bits (row PF970).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seam_point(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    uv: [Point2; 2],
+    p: Point3,
+    tol: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([Point2; 2], Point3, f64)>, SsiError> {
+    budget.charge(1)?;
+    stop.check()?;
+    let m = March::new(surfaces, extents, &[], tol, res, budget, stop);
+    let Some(fix) = m.on_seam(&uv) else {
+        return Ok(None);
+    };
+    Ok(match m.correct(uv, fix) {
+        Corr::Done(st) if (st.p - p).length() <= THROUGH_MOVE * tol => Some((st.uv, st.p, st.gap)),
+        _ => None,
+    })
+}
+
 /// The branch through `pts`, points of one arc of the intersection in order (each with its
 /// uv on both surfaces), as the march writes and proves its own at the coincidence `tol`
 /// and resolution `res` (module docs, "Through traced points"): `None` where a point will
