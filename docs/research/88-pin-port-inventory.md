@@ -47203,6 +47203,64 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+## blend-split-h port slice 1 as built (12-06)
+
+Row `PF1601` (PF1371 split H): the pin test `a_notch_s_round_and_chamfer_end_across_the_cylinder_s_seam`
+(#21416), eight of its 32 calls refused `blend_trim` in `fillets_pin_tests`: the notch's inside edge
+rounded or chamfered 1 with the cylinder's seam at 38.5 or 39 degrees (notch at +y and its mirror).
+
+**Cause.** The blend's end on the cylinder runs from the wall's rail (31.76 degrees) to the floor's
+(39.17). A seam between them ends on the floor's rim arc, so the side edge leaving the chain's end
+there stops at the seam's vertex short of the floor rail's end. `off_near_ends` (PF39, #23810) turns
+such a seam off first only when its vertex is within the ask's reach (zone + size) of the chain's
+end. At 35.13, 31.9 and 32.5 degrees it is (0.56 mm or less), and the blend built. At 38.5 and 39
+it is 1.12 and 1.20 mm from the end, though only 0.91 and 0.98 from the edge: the rim leaves the
+corner aslant, so the floor rail meets it 1.23 from the end. The insert then tried to re-end the
+seam across the rail (`reend_across_seams`, the pin's 63c7962 route). That route serves seams of
+the rail's own support, and this seam lies on the end face, so it refused.
+
+**Fix.** `seam_pieces::side_end_in_band`: a seam vertex at the far end of an end face's side edge
+from the chain's end (the end face is no face of the asked edge) is near too when it lies within
+the same reach of the asked edge itself (one foot on the edge: closed form on lines and circles,
+the certified search on NURBS). The seam is then turned into the widest gap of the face's features
+before the blend, as PF39 turns a seam near the end. The pin instead traces the end curve across
+the seam (`on_across_closed_seam`, `candidates_across_seam`). scx keeps PF39's route: the trigger
+is decided from the body, with no trace and no retry.
+
+**Mapping.**
+- `solidcore::blend::fillet_geom::p2::on_across_closed_seam -> scx_blend::seam_pieces::off_near_ends (replaced by the seam turned off first, side_end_in_band)`
+- `solidcore::blend::fillet_geom::p2::candidates_across_seam -> scx_blend::seam_pieces::off_near_ends (replaced, as above)`
+
+**Tests.** Ported: `scx-blend tests/notch_across_seam.rs::a_notch_s_round_and_chamfer_end_across_the_cylinder_s_seam`
+(all 8 seams x both sides x round/chamfer, valid solid, the closed-form volume to 1e-10 as the
+pin's) and `the_closed_form_is_the_issue_s` (the pin's 8303.852506129 check).
+
+**Rows moved.** `fillets_pin_tests`: pt-1f3b22f3aa428906, pt-3a2f6864e2e1845e, pt-998d3d01af131de7,
+pt-b0950f4e0a8c4368, pt-b709bf2f421e8bf0, pt-b7840156657301bd, pt-f325261f33add3b2 and
+pt-f6c5a632e45f3158 go from failed blend_trim to built. Nothing else in `fillets` or
+`fillets_pin_tests` moved.
+
+**Cost** (cpu_core instructions:u, one P core, best of 3; op = the run less the same run with the
+op skipped; scx release example, pin release probe, the same host):
+
+| case | pin op | main op | branch op |
+|---|---|---|---|
+| seam 38.5, +y, round | 1,022.0M | 207.7M (refused) | 204.4M |
+| seam 38.5, +y, chamfer | 929.8M | 73.6M (refused) | 74.7M |
+| seam 38.5, -y, round / chamfer | 1,135.9M / 609.4M | | 204.7M / 74.9M |
+| seam 39, +y, round / chamfer | 1,239.5M / 1,149.1M | | 204.4M / 74.8M |
+| seam 39, -y, round / chamfer | 1,392.4M / 905.0M | | 204.7M / 75.0M |
+| seam 35.13, +y, round (built on main) | | 204,313,980 | 204,310,848 |
+| seam 120, +y, round | | 203,320,628 | 203,323,765 (+0.0015%) |
+| seam 305, -y, chamfer | | 68,218,292 | 68,219,064 (+0.001%) |
+
+The added test is a topology look per seam vertex of a face round a chain's end, and one foot on
+the asked edge only where that vertex ends a side edge of an end face.
+
+retries: none (diff checked; the trigger is decided from the body, and a foot that cannot be read
+is a typed `InsertError::Foot`). slow-downs: none measured above noise (+0.0015% on unaffected
+calls). Case-cost not run: it runs per gate batch, by the coordinator. sampled: none. solidcore bugs:
+none. pin-shape: none (scx keeps PF39's seam turn; the pin's trace across the seam is not ported).
 ## mass1 port slice 2 as built (12-06, area-mass1-2): PF1583 crest vertices record their own gap
 
 **Cause.** On the lobed disc rounded at r 0.5, bulge 49.5 to 49.9 (the round capped past each vertex, its trace run on to the crest), the two crest vertices recorded Sampled `RailEnd` accuracies of 0.2019 (49.5), 0.2098, 0.2415 and 0.2656 mm. The figure came from `Insert::open_rails`: the rail end's distance from the side edge it was read against (`foot_on` of the end on that edge). It is the vertex's own gap only where the vertex ends on that edge. Here the cap closes from the rail's end to the side edge, and the cap's top edge is exactly that long (0.20194 mm at 49.5). Measured at 49.5: each crest vertex lies on the ends of its edges' curves within 0 (rail), 1.1e-12 (cap edge) and 2.29e-10 (the cap's rib), and on the lifts of their uses' pcurve ends within the same.

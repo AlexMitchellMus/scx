@@ -1237,7 +1237,7 @@ fn blend_clean(
     }
     // a closed face's own seam that ends within an ask's reach of a chain's end, where the
     // band would cross it: turned clear first (row `PF39`, pin #23810)
-    if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx) {
+    if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx)? {
         return blend_off(off, opts, 0, cx);
     }
     // a closed face's own seam that cuts off a piece of the chain no longer than the blend
