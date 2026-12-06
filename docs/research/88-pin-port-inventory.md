@@ -45750,6 +45750,30 @@ Every reader of the net at a spine parameter goes through `BlendNet::leader()`:
 - retries: none. slow-downs: none added (the test reads areas and lengths of the made entities: 17.6 s whole 4-post
   test). sampled: none. pin-shape: none. solidcore bugs: none.
 
+## check9 port slice 3 as built (12-06)
+
+PF1552 and PF501 costs after check7 slice 2 (the revolution net), measured, no code change. Op alone = instructions:u
+of the case with the op minus the same case with the op skipped, one pinned core; scx on its `probe_pf501` probe
+(posts, t, op by env; a probe commit, not merged), the pin on the same body built with its own makers (box, posts,
+`blend_ordered` round 6, `shell` open at the top), pin 303f928276.
+
+| case | main 933c36fcd | branch ac7c58626 | pin |
+|---|---|---|---|
+| one post, t 0.5 (PF1552) | 5,307.5 G (body 35.6 G) | 26.35 G (body 6.57 G) | 37.71 G (body 0.29 G) |
+| four posts, t 0.5 (PF501) | not run (the whole test timed out at 40 min) | 103.71 G (body 26.30 G) | 119.15 G (body 2.80 G) |
+| four posts, t 1 (PF501) | not run | 67.08 G | 123.87 G |
+
+- PF1552: the one-post shell op is 201x cheaper than main and 0.70x the pin. SD57 (136x the pin) is closed by it.
+- PF501: the four-post op is 0.87x (t 0.5) and 0.54x (t 1) the pin, under 1.5x; the case's row can close.
+  eval_over is no longer a cost: `scx_nurbs::eval_over` is 0.10% of the four-post op's samples (it was the hot
+  path on the Hermite nets). The op's self time now: interval arithmetic 44% (callers not split: no call graph),
+  NURBS surface enclosures (`homogeneous`, `taylor`, `piece_in`, `ders_basis`, `quotient`) about 26%, the blend
+  net's series (`blend::net::ser`) 12%, `patch::Jet2` 5.6%, Krawczyk 2.6%.
+- The body's build (the blend, not the op) is 6.57 G on the branch against the pin's 0.29 G (23x), and 26.30 G
+  against 2.80 G for four posts (9.4x): a blend cost, not the shell's; not this row's, reported for the blend rows.
+- The pin's volumes at t 0.5 are at the closed form to 1e-12 (one post 4726.425922036796, four posts
+  5636.703688147171; four posts t 1 11033.880520828423), closer than scx's (slice 2's 4-post volume note).
+- retries: none. slow-downs: none (measurement only). sampled: none. pin-shape: none. solidcore bugs: none.
 ## blend-corner1 port slice 3 as built (12-06)
 
 Row PF1297, crowded vertex. Three chamfers and one sharp edge at a vertex, with the Facet asked, now build the exact
