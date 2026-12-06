@@ -44984,6 +44984,61 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
 
+## blend-roll13 port slice 1 as built (12-06): PF1545 part (a), a rim the curve only touches
+
+Pin #17016 (`pt-45445d632c949c75`): the round sheet's creases on the loft faces 8 and 12 run from
+corner to corner, where the round's rail crosses a sharp edge of the loft top (e31, e33). The sheet is
+tangent to the top along the rail, so each crease's tangent there is `n_top x n_face`, the sharp edge's
+own direction: the crease meets the face's rim in a touch at the corner, and lies within the seed
+coincidence of that rim for about 1e-4 mm before it (the two surfaces cross at about 0.12 deg). The
+general march took that rim as crossed: (1) at the corner seed, `inward` read the sign of a velocity
+across the rim of about 4e-11 (noise of the seed's place along a parabola) and called the seed a grazed
+corner (`Way::Corner`), so face 8 had no arc; (2) seeds beside the touch, up to 7e-8 in v inside the rim,
+were registered as rim seeds (`rim_of`), and a step's chord crossing the rim near the touch was taken as
+an exit and solved onto the rim (an ill-posed double root). Face 8 stalled 1.9e-4 short of its corner;
+face 12 stalled or was left Uncertified (blend-roll12's finding: certify put v=6 on such a seed, 1.09e-5
+off the net). The corner seeds themselves were on the root already (gap ~1e-14, rail coordinate within
+1e-11), so blend-roll12's rail solve (`March::on_rail`, three versions) is not needed and is dropped; the
+RAIL SEED ON THE TRUE ROOT ruling is met by the seeds as found.
+
+**Now** (scx-ssi `general/march.rs`), decided from the geometry at each point:
+- `uv_accel`: the curve's uv acceleration on each surface, from its curvature vector
+  (`C'' . n_A = k_A`, `C'' . n_B = k_B`, closed form in the normal plane) less each surface's second
+  derivative along the velocity, solved as the velocity is.
+- `March::touches`: the curve only touches an extent edge when, to second order, it turns back into the
+  extent and goes past the edge by no more than the seed coincidence (`depth - c^2 / 2a` within
+  `uv_tol`). Without a frame, the edge is taken as crossed, as before.
+- Seeds are on the rims they cross (`seed_rim`, `crossed_edge`), not on one the curve only touches;
+  `inward` skips a touched edge (it bounds neither way), so the corner's way in is the transversal rim's;
+  a step's chord crossing a touched edge, or a corrector iterate leaving across one, is no exit
+  (`first_edge` skips it; the iterate rejects the step, which the march halves as it does any rejected
+  step). Putting the iterate back on the edge and iterating on was tried and refused: on #17016 the
+  march then stalls 1.2e-5 short of face 8's corner.
+- An exit at a corner whose other rim the curve touches there ends the arc at the corner even with no
+  seed at it (`touched_corner`): the survey's root on the touched rim is a tangent root, placed along
+  that rim only to about the square root of the coincidence (scx-check `faces_cross_shared`: the seed
+  was 1.15e-4 from the corner, gap 3.3e-9, and is now inside, so the arc from it runs on to the corner).
+- Result on #17016: both creases march corner to corner, one branch each, `ToIntersection` 9.26e-6 and
+  1.83e-5, on-surface ~5e-8, owing nothing (face 8 was Stalled, face 12 Stalled/0 branches).
+- pin -> scx: the pin's SMLib marcher (`surface_intersector::p1` start points, tangent-type boundary
+  start points) is already `replaced` by the survey and the march (PI-ssi rows); this fixes scx's own
+  replacement. No ledger key changes.
+- Tests (scx-ssi `general/tests.rs`): `a_curve_touching_a_rim_at_its_corner_is_marched_from_the_corner`
+  (NURBS plane x NURBS cylinder, a half circle that touches the plane's rim y=0 at its corner on the
+  cylinder's rim: one certified branch corner to top), `a_seed_beside_a_touched_rim_is_inside_not_on_the_rim`
+  (a seed within the rim coincidence but 64 reaches from the touch is passed, not an end). Both fail on
+  main (no branch / stall), pass now. No tests removed. Count re-blessed: defeature replay
+  `fillet_group_torii_fillet_b_rb23` features `unsupported_0_Boolean:Unsupported:SsiPair` -> `match`.
+- Cost (instructions:u, one pinned core, best of 3, main -> branch): a_general_pair_is_marched_onto_its_curve
+  1,047.32M -> 1,047.36M; swapping_the_operands_gives_the_same_points 2,081.23M -> 2,081.19M;
+  a_curve_through_a_nets_pole_is_traced_to_it 525,702.03M -> 525,702.03M (the second order is only
+  computed for seeds within a rim coincidence and chords that cross an edge). With the corner exit:
+  1,047.36M, 2,081.30M, 525,702.02M (+0.004% at most; it runs only at an exit with no seed, where the
+  march stalled before). #17016's face 8/12 pairs were refused (Stalled)
+  and now build.
+- sampled: none. retries: none (the rejected step is the march's own step halving, chosen before any
+  solve from the second order; no re-ask). slow-downs: none measured (above). pin-shape: none.
+  solidcore bugs: none.
 ### boolean28 slice 2 as built (12-06, area-boolean28-2): PF763 on cylinders, cones and tori (test-only)
 - Question: `seam_through` (build.rs) keeps a merged group's seam pieces only on a sphere's group; should cylinders, cones
   and tori get it too, as the pin's `complete_merged_face_seam` (split_at_seam when a merged face's seam is crossed or
