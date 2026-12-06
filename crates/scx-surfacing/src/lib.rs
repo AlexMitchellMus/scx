@@ -17,6 +17,7 @@ mod error;
 mod exit;
 pub mod fair;
 pub mod fill;
+pub mod law;
 pub mod patches;
 pub mod ruled;
 

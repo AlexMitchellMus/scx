@@ -90,7 +90,7 @@ use scx_surface::Surface;
 
 use crate::error::{SingularKind, SsiError};
 use touch_end::{TouchEnd, touch_end};
-pub use touch_end::{ball_box, height_hessian, tangency};
+pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
 
 /// Where `a` over `ae` meets `b` over `be`, by the general method (module docs). The
 /// extents are in each surface's uv (research 63 D13); the tolerance is
@@ -187,6 +187,10 @@ fn moved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
+    let (ae, be) = (
+        &pieces::onto_knots(a, ae, acc[0]),
+        &pieces::onto_knots(b, be, acc[1]),
+    );
     let local =
         local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
     let mut here = |a: &Surface, b: &Surface| match intersect_here(

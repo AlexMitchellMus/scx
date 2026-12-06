@@ -4,6 +4,7 @@
 
 mod circles;
 mod construct;
+mod fillet;
 mod grad;
 mod memory;
 mod motion;

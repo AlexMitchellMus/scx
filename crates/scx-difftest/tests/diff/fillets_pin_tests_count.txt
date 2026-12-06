@@ -426,7 +426,7 @@ pt-5b4988869801b3ab#0 refused - pin=refused BL16: blend_unrolled Folds
 pt-5b68dde1de8dab01#0 built - pin=built -
 pt-5b7e3d6f2676e41d#0 built - pin=built -
 pt-5b8cc60bb7220394#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
-pt-5b9b183d8d7394cc#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-5b9b183d8d7394cc#0 built sampled pin=built owed=VanishingNet
 pt-5ba3e9d103f3c406#0 built - pin=refused -
 pt-5bbcc790c6add5fb#0 built - pin=built -
 pt-5bdfce33b0ed979e#0 refused - pin=built blend_bands_cross
@@ -1028,7 +1028,7 @@ pt-ce9214c310907398#0 refused - pin=built blend_too_large
 pt-cea35836e499d522#0 built - pin=built -
 pt-cea9daea290576ae#0 built - pin=built -
 pt-ceaf418d4d0d2a75#0 built - pin=built -
-pt-ceca70cc14310bd5#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-ceca70cc14310bd5#0 built sampled pin=built owed=VanishingNet
 pt-ced17184575dec60#0 built - pin=built -
 pt-cf22f1d1e0285d7d#0 built - pin=built -
 pt-cf40112f4980d717#0 refused - pin=built blend_bands_cross
@@ -1054,7 +1054,7 @@ pt-d247d4ffe9d756e9#0 built - pin=built -
 pt-d2a3be4979db0d0c#0 built - pin=built -
 pt-d2ac03ddd1e5476d#0 built - pin=built -
 pt-d2b2604bcc07dba2#0 built - pin=built -
-pt-d2c8784184fdaed1#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-d2c8784184fdaed1#0 built sampled pin=built owed=VanishingNet
 pt-d30e6338096b58f7#0 refused - pin=refused blend_too_large
 pt-d3245f0460c846b5#0 built - pin=built -
 pt-d35549516be9439c#0 built - pin=built - differs=1e-4

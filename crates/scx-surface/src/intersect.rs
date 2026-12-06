@@ -88,6 +88,7 @@ use crate::error::SurfaceError;
 use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
 
+mod meridian;
 mod nurbs_curve;
 
 /// How the curve meets the surface at a point.
@@ -175,6 +176,13 @@ pub fn intersect_curve(
     if let Surface::Nurbs(n) = s {
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
     }
+    if let Surface::Procedural(q) = s
+        && let Some(m) = meridian::Meridian::of(c, ce, q)
+    {
+        // A circle centred on a revolution's axis in a plane through it: the generator
+        // against the circle's sphere (PF1551).
+        return m.hits(c, ce, s, se, res, budget, stop);
+    }
     let Some(target) = Target::of(s) else {
         return Err(SurfaceError::NurbsIntersection);
     };
@@ -202,6 +210,17 @@ pub fn intersect_curve(
 #[must_use]
 pub fn reads_exactly(s: &Surface) -> bool {
     Target::of(s).is_some()
+}
+
+/// Whether [`intersect_curve`] reads `s` against the curve `c` over `ce` by a closed form,
+/// not a net: [`reads_exactly`], or a circle centred on the axis of a NURBS generator's
+/// revolution in a plane through it, read as the generator against the circle's sphere (the
+/// meridian reduction, PF1551). A caller that would read a procedural face through its net
+/// reads such a face as itself for that curve.
+#[must_use]
+pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
+    reads_exactly(s)
+        || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some())
 }
 
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
