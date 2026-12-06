@@ -2475,10 +2475,19 @@ fn unturning(
     })
 }
 
+/// The most enclosures [`beside_meridian`] takes of a half in pieces (a curve passing a
+/// hair from the pole straddles the meridian only in the chain of pieces next to it, two
+/// a halving).
+const BESIDE_PIECES: u32 = 256;
+
 /// The side (+1 or -1, along `along`) of the meridian at `c` on which `curve`'s half from
 /// the pole to its middle lies: its enclosure on that side, within the rounding [`meets`]
 /// reads a meeting with (`period * 1e-12`), and its middle standing off the meridian by more
-/// than `reach` in space. `None` otherwise.
+/// than `reach` in space. The half is enclosed in pieces, halved where a piece straddles the
+/// meridian; a piece whose points the surface's box over its enclosure keeps within `reach`
+/// of the pole has no side (a curve passing a hair from a pole swings round it there, and
+/// within the reach the pass is one point). `None` otherwise: a piece on the other side, or
+/// one still straddling away from the pole after [`BESIDE_PIECES`] enclosures.
 fn beside_meridian(
     surface: &Surface,
     along: usize,
@@ -2488,16 +2497,51 @@ fn beside_meridian(
     reach: f64,
 ) -> Option<f64> {
     let (mid, h0, h1) = curve.half();
-    let bx = curve.pc.enclose_over(h0, h1);
-    let span = if along == 0 { bx.x } else { bx.y };
     let tol = period * 1e-12;
-    let side = if span.lo >= c - tol {
-        1.0
-    } else if span.hi <= c + tol {
-        -1.0
-    } else {
-        return None;
-    };
+    let pole_end = if curve.at_end { h1 } else { h0 };
+    let pole = surface.point(curve.pc.point(pole_end));
+    // The half in pieces: each enclosed on one side, or (next to the pole, where the angle
+    // round it swings and its enclosure with it) wholly within `reach` of the pole, where the
+    // pass is one point and has no side.
+    let mut side: Option<f64> = None;
+    let mut pieces = vec![(h0, h1)];
+    let mut taken = 0_u32;
+    while let Some((a, b)) = pieces.pop() {
+        taken += 1;
+        if taken > BESIDE_PIECES {
+            return None;
+        }
+        let bx = curve.pc.enclose_over(a, b);
+        let span = if along == 0 { bx.x } else { bx.y };
+        let here = if span.lo >= c - tol {
+            Some(1.0)
+        } else if span.hi <= c + tol {
+            Some(-1.0)
+        } else {
+            None
+        };
+        match (here, side) {
+            (Some(h), None) => side = Some(h),
+            (Some(h), Some(s)) if h == s => {}
+            (Some(_), Some(_)) => return None,
+            (None, _) => {
+                let near = Extent2d::from_bounds(bx.x.lo, bx.y.lo, bx.x.hi, bx.y.hi)
+                    .and_then(|e| surface.box_over(e))
+                    .is_some_and(|x| x.max_distance_to_point(pole) <= reach);
+                if near {
+                    continue;
+                }
+                let m = 0.5 * (a + b);
+                // A NaN end halves forever: the count above ends it.
+                if m <= a || m >= b {
+                    return None;
+                }
+                pieces.push((a, m));
+                pieces.push((m, b));
+            }
+        }
+    }
+    let side = side?;
     let m = curve.pc.point(mid);
     let on = if along == 0 {
         Point2::new(c, m.y)
