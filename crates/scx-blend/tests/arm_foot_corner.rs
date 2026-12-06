@@ -529,3 +529,43 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
         );
     }
 }
+
+/// The pin's #15767 controls (`a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway`,
+/// row `PF1495`): where the top's contact of the ball at V lies outside the foot round's
+/// contact circle, the rail along x = -36 starts on the top at V and leaves it partway to W,
+/// where it rolls onto the foot round. The link's middle is off the top, so its trace starts
+/// from its end section at V (a joined end: the pin traces each edge from its end sections,
+/// `c3_trace_start`), and the roll-on piece carries the rail on the foot round. Built, a solid,
+/// taking off the pin's volume (measured on the pin's own model, `vol(before) - vol(after)`)
+/// within 1e-4, with the pin's face count (15); two edges and a vertex more than the pin's 34 and
+/// 21, from the boss's seam and the collapsed rib at (-36, -90, 10), as in
+/// [`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`]. (8, 2.5) is open:
+/// the W-down link's station at its zero width (t = -1) is Undecided, as (9, 2.5) there.
+#[test]
+fn a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway() {
+    for (r4, d, pin) in [
+        (8.0, 2.0, 31639.333021197 - 31599.459944855),
+        (9.0, 1.4, 31657.574177308 - 31638.182516963),
+    ] {
+        let case = format!("r4 {r4} d {d}");
+        assert!(
+            (18.0 - d) * (18.0 - d) + (25.0 - r4) * (25.0 - r4) >= 23.0 * 23.0,
+            "{case}"
+        );
+        let (got, off) = rim_round(r4, d).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(class(&got), Class::Solid, "{case}");
+        assert_eq!(
+            [
+                got.faces().count(),
+                got.edges().count(),
+                got.vertices().count()
+            ],
+            [15, 36, 22],
+            "{case}"
+        );
+        assert!(
+            (off - pin).abs() < 1e-4,
+            "{case}: took off {off}, the pin {pin}"
+        );
+    }
+}
