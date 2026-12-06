@@ -158,6 +158,7 @@ mod spindle_round;
 mod spring_on_face;
 mod stepped_chamfers;
 mod still_ball;
+mod strip_below_resolution;
 mod sub_reach;
 mod swept_turn;
 mod taken_whole;

@@ -178,6 +178,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
+- [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 
 **Suspected**
 
@@ -1507,6 +1508,14 @@ Neither answer is wrong, or the two were not asked the same thing.
 - scx (row `PF1527`) measures each grown part against every edge of the face's old boundary over its own interval (`scx_local::delete::farthest`, `Curve::foot_within`): the notch refuses 1.77 naming 1.867 and builds at 1.9; the bitten top refuses 2.5 naming 2.744 and builds at 2.75 (`scx-local tests/delete.rs` `a_skewed_notch_s_cap_grows_as_far_as_its_bounded_edges_say`, `a_bitten_rim_round_s_faces_grow_within_their_reach`).
 
 Evidence: the two closed forms; research 88, "defeature6 slice 3 as built"; ruled 12-06 (PF1527, option a). Current pin.
+### `strip-refused-above-resolution`
+
+**A blend that leaves a strip of the body over the resolution but within solidcore's sheet and body tolerances together is refused as `StripBelowResolution` in solidcore, and built in scx.** The body is the pin's bridged block (`issue_2404_build_near_size_bound.rs`): a 20 x 4 x 10 block less the slot `8 <= x <= 12, z <= 9`, its top front edge chamfered `s` just under the bound 5, which leaves a strip of the bridge's back `5 - s` high.
+- The truth is the pin test's closed form of the chamfer (the plane `y + (10 - z) = s` over the 16 of full section and the 4 of bridge), one solid.
+- The pin refuses `s = 5 - 7e-5`, `5 - 5e-5` and `5 - 3e-5` (its `a_chamfer_leaving_a_strip_below_resolution_is_refused_with_the_size_that_keeps_it`), and the round at 1.2e-4, 1e-4 and 7e-5 under its bound `5 + 2 sqrt 2`: its window is the sheet vertex's and body vertex's tolerances together (5e-5 for the chamfer).
+- scx's resolution is 1e-5: those strips are 2.1e-5 to 7e-5 high, so scx builds each chamfer to the closed form within 1e-9 and each round as one solid that passes its check (`crates/scx-blend/tests/strip_below_resolution.rs`). Strips within the resolution (1e-5 under and less) are refused by both, by name, with the pin's fit.
+
+Evidence: the pin's own tests at the current pin; research 88, "blend-port1 port slice 1 as built".
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.

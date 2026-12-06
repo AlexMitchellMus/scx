@@ -161,13 +161,13 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, UvSide, VertexId,
 };
 
 use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -176,11 +176,12 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{
     Blend, ExactRound, Law, LawRound, Measure, NetError, Section, Support, linear,
 };
-use scx_surface::{ProceduralError, Surface, pcurve_of};
+use scx_surface::{ProceduralError, Surface, SurfaceError, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::flat::{Flats, line_of};
@@ -582,7 +583,7 @@ pub(crate) fn crease(
         }
         Err(e) => return Err(e),
     };
-    take(body, plan, ready, budget, cx)
+    take(body, plan, asks, ready, budget, cx)
 }
 
 /// How the crease trim was entered: by an overflow of the plan or of the ends, or by
@@ -648,7 +649,7 @@ pub(crate) fn meet(
         return Ok(None);
     };
     let ready = prepare(body, plan, asks, overflow, Entry::Meet, budget, cx)?;
-    take(body, plan, ready, budget, cx).map(Some)
+    take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
@@ -1119,6 +1120,7 @@ fn prepare(
 fn take(
     body: &Brep,
     plan: &Plan,
+    asks: &[BlendAsk],
     ready: Ready,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -1224,8 +1226,17 @@ fn take(
         if fill && lip(&done.changes, *round) {
             return Err(refuse(RollWhy::Concave));
         }
-        // what stood only on the part taken away is not left loose (row PF819)
+        // what stood only on the part taken away is not left loose (row PF819); where the
+        // body came apart across a strip thinner than the resolution, the strip is named with
+        // the size that keeps it (row PF1290, the pin's `strip_below_resolution`, #2404)
         if solids(&done.body) > solids(&at) {
+            if let Some(strip) = strip_below_resolution(body, &at, (w, *round), r, budget, cx)? {
+                return Err(refuse(RollWhy::StripBelowResolution {
+                    edge: r.edge,
+                    strip,
+                    fits: strip_fit(body, asks, &rounds),
+                }));
+            }
             return Err(refuse(RollWhy::Loose { edge: r.edge }));
         }
         let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
@@ -1511,6 +1522,124 @@ fn lip(changes: &Changes, round: FaceId) -> bool {
         });
         origins.iter().next().is_some() && theirs.all(|f| f.is_some_and(|f| f != round))
     })
+}
+
+/// The edge of `at` whose strip of the body a region took away (row `PF1290`, the pin's
+/// `strip_below_resolution`, #2404): at its quarter points it lies within the coincidence
+/// distance of the region's round ([`scx_num::units::coincident`]: the resolution, or the
+/// edge's or the round's recorded accuracy where larger) but off it by more than the two
+/// accuracies and the points' rounding, its foot on the round's face, on the side the round
+/// keeps (away from the edge `r` rounds). An edge on the round (the pin's crease, below its
+/// body's tolerance) is no strip: a boss that touches the round along it hangs on by that edge
+/// alone, and stays [`RollWhy::Loose`]. The strip between that edge and
+/// the round is then thinner than the part resolves: its two sides are one place, so the
+/// region takes it with what it cuts off and the body comes apart. `None` where no edge runs
+/// so, the refusal staying [`RollWhy::Loose`].
+///
+/// Asked only once the Boolean left more solids than the body had, so it changes no body
+/// and costs nothing where a round builds. Differs from the pin: the pin asks before the
+/// trim, of any edge between the body's tolerance and the trim's off the sheet, and so refuses
+/// strips scx resolves (a chamfer leaving a strip 2.1e-5 high, over the resolution of 1e-5,
+/// builds its closed form here). A blended edge needs no exclusion: it lies the section's
+/// depth (the size, at least eight zones by [`crate::SizeError::BelowResolution`]) off its
+/// round. A search that fails inside names no strip.
+fn strip_below_resolution(
+    body: &Brep,
+    at: &Brep,
+    (w, round): (&Brep, FaceId),
+    r: &Round,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<EdgeId>, InsertError> {
+    let Some(face) = w.face(round) else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let stop = cx.stop;
+    // the gap of `p` off the round and its signed side along the round's normal; `None` where
+    // the foot lies off the face or the search fails inside
+    let drop = |p: Point3, budget: &mut Budget| -> Result<Option<(f64, f64)>, InsertError> {
+        let foot = match s.invert(p, None, None, budget, stop) {
+            Ok(inv) => inv.into_foot(),
+            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+            Err(_) => return Ok(None),
+        };
+        if face.contains_uv(foot.at) == Some(UvSide::Outside) {
+            return Ok(None);
+        }
+        let n = s.normal(foot.at, [Approach::Above; 2]);
+        Ok(n.map(|n| (foot.distance, (p - s.point(foot.at)).dot(Vec3::from(n)))))
+    };
+    let at_k = |g: scx_brep::Edge<'_>, k: f64| match g.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            Some(curve.point(interval.min() + (interval.max() - interval.min()) * k))
+        }
+        EdgeShape::Collapsed => None,
+    };
+    let Some(m) = body.edge(r.edge).and_then(|g| at_k(g, 0.5)) else {
+        return Ok(None);
+    };
+    let Some((_, taken)) = drop(m, budget)? else {
+        return Ok(None);
+    };
+    let zone = at.resolution().zone().mm();
+    let face_acc = face.accuracy().map_or(0.0, |x| x.length().mm());
+    for g in at.edges() {
+        budget.charge(1)?;
+        let edge_acc = g.accuracy().map_or(0.0, |x| x.acc.length().mm());
+        let reach = zone.max(face_acc).max(edge_acc);
+        let mut along = true;
+        for k in [0.25, 0.5, 0.75] {
+            let Some(p) = at_k(g, k) else {
+                along = false;
+                break;
+            };
+            match drop(p, budget)? {
+                Some((gap, side))
+                    if gap <= reach
+                        && gap > face_acc + edge_acc + rounding(p)
+                        && side * taken < 0.0 => {}
+                _ => {
+                    along = false;
+                    break;
+                }
+            }
+        }
+        if along {
+            return Ok(Some(g.id()));
+        }
+    }
+    Ok(None)
+}
+
+/// The rounding of a point's coordinates: sixteen units of rounding of its largest, as a
+/// distance computed from it may be off by.
+fn rounding(p: Point3) -> f64 {
+    16.0 * f64::EPSILON * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()))
+}
+
+/// The size a strip refusal names (the pin's `note_fit_of_the_strip`): the least size of the
+/// rounds' asks that are no law, less the pin's fit margin, a thousand of the first blended
+/// edge's tolerance (here its recorded accuracy, or the resolution where that is within it).
+/// `None` where every ask is a law (the pin names none where no constant ball rolls). The
+/// pin's margin, not a proof that the size builds: a fit is sampled ([`crate::FIT_BASIS`]).
+fn strip_fit(body: &Brep, asks: &[BlendAsk], rounds: &[Round]) -> Option<f64> {
+    /// The pin's fit margin, in the blended edge's tolerances (`note_fit_of_the_strip`).
+    const MARGIN: f64 = 1000.0;
+    let size = rounds
+        .iter()
+        .filter_map(|r| asks.get(r.ask))
+        .filter(|a| !matches!(a.size, Size::Law(_)))
+        .map(|a| a.size.scale().mm())
+        .reduce(f64::min)?;
+    let first = body.edge(rounds.first()?.edge)?;
+    let tol = body
+        .resolution()
+        .zone()
+        .mm()
+        .max(first.accuracy().map_or(0.0, |x| x.acc.length().mm()));
+    Some((size - MARGIN * tol).max(0.0))
 }
 
 /// The body's separate solids.
