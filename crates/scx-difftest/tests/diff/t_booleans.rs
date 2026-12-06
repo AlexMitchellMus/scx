@@ -1165,6 +1165,59 @@ fn a_flange_flush_on_a_loft_end_is_one_face_with_its_walls() {
     }
 }
 
+/// A box cut by a swept G2 corner-removal tool along a projected edge chain (PF1516): the
+/// tool face meets the wall plane x = 0 and the rear plane y = 20 only at the vertices where
+/// its rim leaves them, a small corner patch of it touching each plane within the
+/// coincidence there (a shared piece of no width). `scx_check` reads such a piece as a
+/// touch, not one surface, so the pairs are clean: they gave a false `FacesCross` (the wall's
+/// own edge scored 0.32 inside the tool face) and an undecided `Precision`. The volume is
+/// inside the case's analytic bracket (7771.776 to 7778.990, widened by 1e-4).
+#[test]
+fn a_g2_swept_tool_touching_the_walls_at_its_rim_ends_crosses_neither() {
+    let case = "3604-cut-with-g2-swept-tool-along-projected-edge";
+    let key = format!("booleans/{case}#6");
+    let c = calls_of(|n| n == case)
+        .into_iter()
+        .find(|c| c.key == key)
+        .unwrap();
+    let src = Src::Op(c.key, c.op, c.kind, c.operands.unwrap());
+    let Ok(b) = scx_build(&src, &Document::default()) else {
+        panic!("{key}: refused");
+    };
+    let v = scx_volume(&b).unwrap();
+    assert!(
+        (7771.776 * (1.0 - 1e-4)..=7778.990 * (1.0 + 1e-4)).contains(&v),
+        "volume {v}"
+    );
+    // A face by its loop's vertices.
+    let face_at = |plane: bool, at: &[[f64; 3]]| {
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), scx_surface::Surface::Plane(_)) == plane
+                    && at.iter().all(|q| {
+                        f.loops().flat_map(|l| l.uses()).any(|u| {
+                            let p = u.start().point();
+                            (p - scx_num::vector3d::Point3::new(q[0], q[1], q[2])).length() < 1e-9
+                        })
+                    })
+            })
+            .map(|f| f.id())
+            .unwrap()
+    };
+    let tool = face_at(
+        false,
+        &[[0.0, 15.0, 0.8], [0.8, 15.0, 0.0], [5.0, 20.0, 0.8]],
+    );
+    let wall = face_at(true, &[[0.0, 15.0, 0.8], [0.0, 5.0, 0.0]]);
+    let rear = face_at(true, &[[5.0, 20.0, 0.8], [35.0, 20.0, 10.0]]);
+    let mut budget = Budget::new(1 << 24);
+    let (list, undecided) =
+        scx_check::faces_cross_pairs(&b, &[(wall, tool), (rear, tool)], &mut budget, &Stop::new())
+            .unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert!(undecided.is_empty(), "{undecided:?}");
+}
+
 /// The traced operands of pin #22878 (`issue_17118`): a grooved target with rounds and ten
 /// wedges cut over it, as the pin recorded them, opened with the heal (the target's recorded
 /// pcurves sit up to 2.6e-5 off their edges, over the build's 1e-5).

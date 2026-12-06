@@ -114,12 +114,30 @@
 //! Outside the ball the certificates apply as before. Faces tangent at the vertex that the geometry
 //! there does not separate leave the pair undecided naming it ([`Why::TangentCorner`]).
 //!
+//! **Corners decided first** (G-25 P3, ruled 12-06). Where two faces share vertices and no
+//! edge (a corner patch touching a wall at one point), the general intersector asked about
+//! the whole boxes meets their contact at the vertex, where the surfaces are tangent or
+//! close, and refuses it. So before anything is intersected, each such vertex's ball is
+//! proved as above (`corner`, with no branch claim yet: the radius is `BALL` allowances,
+//! cut to the nearest other edge); where it holds, every common point of the faces inside
+//! the ball lies within the inner disc and scores at most the disc's bound, inside the
+//! allowance. A uv box about the vertex's foot on each face whose image lies inside the
+//! ball (`corner::hole`, from a certified bound on the surface's speeds over the face's
+//! box) is then taken out of every ask: a common point with either face's parameters in
+//! its hole lies in the ball, so the points left to find have both outside, and the asks
+//! are the boxes less the holes (`corner::less`, at most four boxes a face). A vertex whose
+//! ball is not proved leaves the asks whole, as before.
+//!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
 //! boundaries are all shared are one region or its complement (two lunes of a sphere): the
 //! complement when the classifier found them leaving a shared edge apart, and then clean;
-//! else undecided ([`Why::Enclosure`]).
+//! else undecided ([`Why::Enclosure`]). Only a shared piece the tracer gives with width
+//! (`Overlap::has_width` at the allowance, as the boolean reads it) makes the faces one
+//! surface; a piece of no width is where the patches only touch within the coincidence (a
+//! small patch beside a face, PF1516), read as touch points for shells touching and not as
+//! one surface: scoring a boundary against the other face's `sd` holds only on its surface.
 //!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
@@ -187,7 +205,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Branch, CurveBound, OnSurface, Traced};
+use scx_ssi::general::{self, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
@@ -457,13 +475,40 @@ fn pair(
         let rest = bands
             .iter()
             .try_fold(ia_box, |bx, [band_a, _]| band_a.beyond(bx));
-        let asked: Vec<(Extent2d, Extent2d)> =
+        let mut asked: Vec<(Extent2d, Extent2d)> =
             rest.map(|x| (x, ib_box))
                 .into_iter()
                 .chain(bands.iter().filter_map(|[band_a, band_b]| {
                     band_a.within(ia_box).zip(band_b.beyond(ib_box))
                 }))
                 .collect();
+        // The corner holes (module doc, "Corners decided first"): at a vertex the faces
+        // share with no edge, a ball the geometry proves holds no common point past its
+        // inner disc takes a uv box of each face about the vertex out of every ask.
+        if shared.is_empty() {
+            for k in corners(body, a, b) {
+                let Local::Ball { at, r, .. } =
+                    corner::local(body, [a, b], [&ba, &bb], k.vertex, k.gap, allowed, 0.0)
+                else {
+                    continue;
+                };
+                let (Some(ha), Some(hb)) = (
+                    corner::hole(a, ea, k.vertex, at, r),
+                    corner::hole(b, eb, k.vertex, at, r),
+                ) else {
+                    continue;
+                };
+                asked = asked
+                    .iter()
+                    .flat_map(|&(x, y)| {
+                        let ys = corner::less(y, hb);
+                        corner::less(x, ha)
+                            .into_iter()
+                            .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
+                    })
+                    .collect();
+            }
+        }
         let mut all = Vec::with_capacity(asked.len());
         for (ea, eb) in asked {
             let t = general::intersect(
@@ -527,6 +572,15 @@ fn pair(
                 }
             }
             t.points.extend(tr.touches.iter().map(|p| (p.point, 0.0)));
+            // A shared piece of no width is a touch (module doc, coincident surfaces).
+            for r in &tr.coincident {
+                if let SharedRegion::Polygon(o) = r
+                    && !o.has_width(a.surface(), allowed)
+                {
+                    t.points
+                        .extend(o.on_a.iter().map(|&q| (a.surface().point(q), 0.0)));
+                }
+            }
         }
         t
     });
@@ -615,7 +669,14 @@ fn pair(
             });
         }
     }
-    coincident |= traced.iter().any(|t| !t.coincident.is_empty());
+    // Only a shared piece with width makes the faces one surface there; one of no width is
+    // where the patches only touch within the coincidence (`Overlap::has_width`, as the
+    // boolean reads it), and the faces' boundaries are not asked against each other for it.
+    let wide = |r: &SharedRegion| match r {
+        SharedRegion::Polygon(o) => o.has_width(a.surface(), allowed),
+        SharedRegion::InBothFaces(_) => true,
+    };
+    coincident |= traced.iter().any(|t| t.coincident.iter().any(wide));
     if coincident {
         let before = items.len();
         for (k, other) in [(0, 1), (1, 0)] {

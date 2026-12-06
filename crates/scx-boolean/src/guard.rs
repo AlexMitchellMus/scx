@@ -154,7 +154,7 @@ pub(crate) fn thin_at_contacts(
 /// Where in the convex polygon `poly` a coincident pair is asked: its centroid, and unless the
 /// two faces are the `same` surface, halfway from there to each corner.
 fn across(poly: &[Point2], same: bool) -> Vec<Point2> {
-    let Some(mid) = crate::faceface::centroid(poly) else {
+    let Some(mid) = scx_ssi::analytic::centroid(poly) else {
         return Vec::new();
     };
     let corners = if same { &[][..] } else { poly };

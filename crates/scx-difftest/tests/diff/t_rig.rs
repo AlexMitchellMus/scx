@@ -432,6 +432,47 @@ fn rank(text: &str) -> u8 {
     }
 }
 
+/// G-25 P3 (ruled 12-06): rig 1525's rounded box (record `b17`, the shell's operand) has 16
+/// pairs of a NURBS corner patch and a plane that share one vertex and no edge, tangent
+/// there. The general intersector asked about their whole boxes refused each at the vertex
+/// (`SsiRefused` Unresolved); the corner ball is now proved first and its holes taken out of
+/// the asks, so every one is decided clean.
+#[test]
+fn rig_1525_corner_pairs_are_decided_at_their_vertex() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("shell/1525-shell-box-with-rounds-chamfer-and-fillet.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b17"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b17 opens: {}", l.why()));
+    let body = &opened.body;
+    let ends = |f: scx_brep::Face<'_>| -> std::collections::BTreeSet<scx_brep::VertexId> {
+        f.uses().flat_map(|u| u.edge().ends()).collect()
+    };
+    let edges = |f: scx_brep::Face<'_>| -> std::collections::BTreeSet<scx_brep::EdgeId> {
+        f.uses().map(|u| u.edge().id()).collect()
+    };
+    let faces: Vec<_> = body.faces().collect();
+    let mut pairs = Vec::new();
+    for (i, &a) in faces.iter().enumerate() {
+        for &b in faces.iter().skip(i + 1) {
+            let corner_only = edges(a).is_disjoint(&edges(b)) && !ends(a).is_disjoint(&ends(b));
+            let patch = matches!(a.surface(), scx_surface::Surface::Nurbs(_))
+                ^ matches!(b.surface(), scx_surface::Surface::Nurbs(_));
+            if corner_only && patch {
+                pairs.push((a.id(), b.id()));
+            }
+        }
+    }
+    assert_eq!(pairs.len(), 16, "the corner pairs");
+    let mut budget = scx_num::budget::Budget::new(1 << 26);
+    let (list, undecided) =
+        scx_check::faces_cross_pairs(body, &pairs, &mut budget, &Stop::new()).unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert!(undecided.is_empty(), "{undecided:?}");
+}
+
 #[test]
 #[allow(clippy::disallowed_types)] // the slow-case line reads the wall clock; no landing depends on it
 fn rig_corpus_progress() {

@@ -87,6 +87,7 @@
 //! search goes on as without the ball.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -622,6 +623,61 @@ pub(super) fn local(
     }
 }
 
+/// A uv box of face `f` (of uv box `uv`) about `vertex`'s foot whose image lies within `r`
+/// of `at`: half-widths `r / 4` over certified bounds on `|S_u|` and `|S_v|` over `uv`
+/// ([`super::band::speeds`]), so by the mean value theorem every point of it lies within
+/// `r / 2` of the foot's image, which lies within `r / 2` of `at` (checked). Cut to `uv`.
+/// `None` where the face does not pass the vertex plainly, a speed is not finite or the
+/// foot lies too far.
+pub(super) fn hole(
+    f: Face<'_>,
+    uv: Extent2d,
+    vertex: VertexId,
+    at: Point3,
+    r: f64,
+) -> Option<Extent2d> {
+    let p = passage(f, vertex, at, r)?;
+    let s = f.surface();
+    let off = (s.point(p.foot) - at).length();
+    if off.is_nan() || off > 0.5 * r {
+        return None;
+    }
+    let [su, sv] = super::band::speeds(s, uv)?;
+    let (hu, hv) = (0.25 * r / su, 0.25 * r / sv);
+    let positive = |h: f64| h.is_finite() && h > 0.0;
+    if !(positive(hu) && positive(hv)) {
+        return None;
+    }
+    // Rounding of the box's sides moves its image by a few ulps of the parameters times the
+    // speeds, far inside the half of `r` left over.
+    Extent2d::from_bounds(
+        (p.foot.x - hu).max(uv.x_min()),
+        (p.foot.y - hv).max(uv.y_min()),
+        (p.foot.x + hu).min(uv.x_max()),
+        (p.foot.y + hv).min(uv.y_max()),
+    )
+}
+
+/// `bx` less the box `hole`, as at most four boxes (the sides left and right of the hole,
+/// then below and above it between them); `bx` itself when they do not overlap.
+pub(super) fn less(bx: Extent2d, hole: Extent2d) -> Vec<Extent2d> {
+    let (x0, x1) = (hole.x_min().max(bx.x_min()), hole.x_max().min(bx.x_max()));
+    let (y0, y1) = (hole.y_min().max(bx.y_min()), hole.y_max().min(bx.y_max()));
+    if x0 >= x1 || y0 >= y1 || x0.is_nan() || y0.is_nan() {
+        return vec![bx];
+    }
+    [
+        Extent2d::from_bounds(bx.x_min(), bx.y_min(), x0, bx.y_max()),
+        Extent2d::from_bounds(x1, bx.y_min(), bx.x_max(), bx.y_max()),
+        Extent2d::from_bounds(x0, bx.y_min(), x1, y0),
+        Extent2d::from_bounds(x0, y1, x1, bx.y_max()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|b| b.x_min() < b.x_max() && b.y_min() < b.y_max())
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,6 +845,36 @@ mod tests {
     }
 
     /// The cosine and sine over a bin hold every value inside it, an extremum included.
+    /// A box less a hole is the hole's sides left and right, then below and above it: their
+    /// areas add to the box's less the overlap, and no point inside the hole is kept; a hole
+    /// apart from the box leaves it whole, and one over it all leaves nothing.
+    #[test]
+    fn a_box_less_a_hole_keeps_everything_but_the_hole() {
+        let bx = |a: f64, b: f64, c: f64, d: f64| {
+            Extent2d::from_bounds(a, b, c, d).unwrap_or_else(|| panic!("a box"))
+        };
+        let area = |v: &[Extent2d]| -> f64 {
+            v.iter()
+                .map(|b| (b.x_max() - b.x_min()) * (b.y_max() - b.y_min()))
+                .sum()
+        };
+        let whole = bx(0.0, 0.0, 4.0, 2.0);
+        // At a corner of the box, as a vertex's hole sits.
+        let parts = less(whole, bx(-1.0, -1.0, 1.0, 0.5));
+        assert_eq!(parts.len(), 2);
+        assert!((area(&parts) - (8.0 - 0.5)).abs() < 1e-12);
+        // Inside it.
+        let parts = less(whole, bx(1.0, 0.5, 2.0, 1.5));
+        assert_eq!(parts.len(), 4);
+        assert!((area(&parts) - 7.0).abs() < 1e-12);
+        for p in &parts {
+            let inside = p.x_min() < 2.0 && p.x_max() > 1.0 && p.y_min() < 1.5 && p.y_max() > 0.5;
+            assert!(!inside, "{p:?} reaches into the hole");
+        }
+        assert_eq!(less(whole, bx(5.0, 0.0, 6.0, 1.0)).len(), 1);
+        assert!(less(whole, bx(-1.0, -1.0, 5.0, 3.0)).is_empty());
+    }
+
     #[test]
     fn a_bins_cosine_and_sine_hold_its_extrema() {
         let (c, s) = cos_sin(-0.01, 0.01);
