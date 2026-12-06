@@ -46705,3 +46705,58 @@ twisted-cubic wall, `// perf:` at `scx_surface::health::certify_unfolded`; nets 
 nothing; case-cost not run (per gate batch, by the coordinator). sampled: none new (the health
 verdict stays `Owed::SurfaceHealth`). solidcore bugs: `check-folds-from-closed-net` (new, docs/12).
 pin-shape: none.
+
+## blend-pt2 slice 2 as built (12-06): PF1369, a round on a sphere's rim through its poles
+
+**Cause.** A sphere imported from a record carries a collapsed edge at each pole its faces'
+loops pass (the pin's body has none). Where a plate's face cuts the sphere through its centre
+with the poles on the rim (the pin's #18829, #18826 tests in `blend.rs`), each pole is a rim
+vertex, and plan_read took the collapsed edge there for a side edge ("the edge has no curve",
+`trace_collapsed`). Past that, the pole's stale use split its face's loop where the end gap is
+closed. And where the pin's sphere is two faces split by a meridian from pole to pole, the
+meridian crosses the round's rail on the sphere twice; both corners took the same crossing (the
+root nearest the meridian, a tie), so the rail's piece on the second face was cut to a point
+(`EdgeTooShort`, blend_finish).
+
+**Change.** `plan.rs` `others_at`: a collapsed edge is not a side edge. `insert.rs`: a blended
+corner's collapsed edges leave their faces' loops (`Insert::drop_poles`) before the end faces'
+gaps are closed. `crossing` takes the edge's parameter at the corner asked for (`from`) and,
+of several roots within reach, keeps the one whose foot is nearest that end along the edge (an
+edge from a corner is cut where it first meets the rail); `Insert::crossings` passes it, the
+seam-step caller passes none (unchanged). A crossing is proved when it lies in any of the
+proved places (the curves meet at most once in each), not only when there is one place. Nothing
+is tried twice: the root is chosen by the geometry.
+
+**Mapping.** No pin function: the pin's body has no collapsed pole edges, and its rail split at
+the meridian is its topology's own. scx-side: `scx_blend::plan::others_at`,
+`scx_blend::insert::Insert::drop_poles` (new), `scx_blend::insert::crossing` (the corner's root).
+No ledger row moves.
+
+**Rows moved** (fillets_pin_tests): 75 refused `plan_read trace_collapsed` -> built at the
+pin's volume, exact (no sampled tag): the pin's rim-through-poles tests in `blend.rs` (#18829,
+#18826 and the turned and seam-moved variants). fillets corpus, blend_replay and rig: no row
+moved.
+
+**Cost** (instructions:u, one core, best of 3, the op alone: the run less the same run without
+the blend; scx from the scx-blend test binary, the pin from a probe on 303f928276 with all
+fixes, as its test runs; the sphere turned 30 degrees about the face normal, seam 200):
+
+| case (turn 30, seam 200) | scx op | pin op |
+|---|---|---|
+| nub, plate above | 10M | 3,449M |
+| nub, plate below | 10M | 2,873M |
+| socket | 12M | 4,479M |
+
+The slice adds no solve: `crossing` inverts each root's foot once, as before (`invert_on` in
+place of `foot_on`), and `drop_poles` walks the corner's edges once.
+
+**Tests.** `pin_move_pm1_2c.rs`: `a_whole_rim_through_a_spheres_poles_rounds` and
+`a_round_on_a_sphere_s_rim_turned_about_the_face_normal_rounds` (the pin's
+`a_round_on_a_sphere_s_rim_turned_about_the_face_normal_builds`: turns 5, 30, 137, seams 0 and
+200, nub on each side and socket; sound solid, the ring's closed form to 1e-9). On scx's own
+spheres (one face, a seam) these built before the crossing change; the pin's two-face spheres
+are the fillets_pin_tests rows. None removed.
+
+retries: none. slow-downs: none (no added solve; op below). sampled: none new; the three
+turned-rim rows that first built sampled `RailEnd` (two proved places) are exact with the
+places check. solidcore bugs: none. pin-shape: none.
