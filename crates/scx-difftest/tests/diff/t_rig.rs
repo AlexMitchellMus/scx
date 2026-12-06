@@ -645,9 +645,11 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
 /// copied to the call's `b20`).
 /// Two pairs beside a smooth joint of a blend face, the two rounds' faces against each other
 /// and the second round against the boss wall, are banded on the blend's exact net and asked
-/// as nets: decided, no crossing. Six pairs were refused on main; the four left share a
-/// smooth joint whose pcurve on the other face (the bar top plane, the NURBS bar face) is
-/// not a side of its box, so no band is proved and the blend stays procedural.
+/// as nets: decided, no crossing. Six pairs were refused before PF1579. The four it left
+/// share a smooth joint whose pcurve on the other face (the bar top plane, the NURBS bar
+/// face) is not a side of its box; PF1603 bands them along the pcurve (a tube of boxes), so
+/// they are asked as nets too: three are decided, and the NURBS bar face against the first
+/// round is refused `Unresolved` by the intersector near the edge's end.
 #[test]
 fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
     let (found, refused) = round_then_cross(
@@ -656,15 +658,15 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
         3,
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
-    assert_eq!(refused.len(), 4, "{:?}", found.undecided);
+    assert_eq!(refused.len(), 1, "{:?}", found.undecided);
     assert!(
         refused
             .iter()
-            .all(|c| matches!(c, scx_ssi::SsiError::Procedural { .. })),
+            .all(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. })),
         "{refused:?}"
     );
     // The rest: one pair at the allowance (as on main).
-    assert_eq!(found.undecided.len(), 5, "{:?}", found.undecided);
+    assert_eq!(found.undecided.len(), 2, "{:?}", found.undecided);
 }
 
 /// Run `cases` on every core (big stacks, as deep chains need), in case order. A case taking
