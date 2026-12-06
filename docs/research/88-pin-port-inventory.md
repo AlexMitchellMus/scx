@@ -40556,3 +40556,21 @@ sampled: none. retries: none. slow-downs: none added (one filter over the floors
 **Tests.** scx-planar `find_profiles::two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (tilts 0, 1e-7, 5e-6: four profiles, outlines closed to 1e-6, the region under the narrow cap 630 + 81 pi / 2 within 1e-3). None removed.
 
 sampled: none. retries: none. slow-downs: not measured, batch case-cost; per traced vertex the candidates are kept in a short list and read twice (the turns at a vertex are few), plus one `joint_reach` per pair compared. solidcore bugs: none.
+
+## swap-split1 slice 2 as built (12-06): PF1461 path sweep record
+
+- Found by slice 1's rig record guard: rig sweeps/1269 (an oblique sweep, PF1046's `along` walls on
+  `scx_surface::PathMotion`) built truth but could not be saved (`encode_no_record_surface`).
+- Pin (303f928276): keeps path-sweep walls as their nets (no definition record), so nothing to port; scx keeps
+  the definition as the surface, so it needs a record for SolidCraft to save the result. Beyond the pin, in
+  scx-record's design (one record per procedural kind, read back to the bit).
+- scx: scx-record `sweep.rs` writes a path motion after the generator: the carry (minimising, parallel normal,
+  upright direction), twist, end scale, aim (the resolution is twice it, exact), the path's G1 rule and its pieces
+  (line, arc, helix). Read back by `Path::with_smooth` (new, with `Path::smooth`, in scx-surface frames.rs),
+  `PathMotion::carried`, `Sweep::from_generator`, `Procedural::new`; the writer's bit check (`built`) and the
+  reversal handling are the screw sweep's. A placed (transformed) path motion stays `NoRecord`. A path that does
+  not build reads as the new `ReadCause::Path` (`bad_path`, Refused).
+- Rig: 1269-sweep-parallel-orientation-oblique-cylinder's ` record=` mark is gone (saves).
+- Tests: scx-record tests/sweep.rs `a_path_sweep_round_trips_to_the_bit_for_every_carry` (minimising, parallel,
+  upright with twist and end scale; each reversed in u and v; binary and text fixed points). Removed: none.
+- retries: none. slow-downs: none in kernel ops (record write and read only). sampled: none. solidcore bugs: none.

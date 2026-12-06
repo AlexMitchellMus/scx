@@ -961,7 +961,9 @@ impl Record for Surface {
                         w.f64(across.max())
                     }
                 },
-                Definition::Sweep(s) if matches!(s.motion(), Motion::Screw(_)) => {
+                Definition::Sweep(s)
+                    if matches!(s.motion(), Motion::Screw(_) | Motion::Path(_)) =>
+                {
                     w.tag(SurfaceKind::Sweep);
                     w.line();
                     crate::sweep::put_face(w, p)
