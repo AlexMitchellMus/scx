@@ -1255,6 +1255,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         mut fills,
+        removed,
     } = blend_with(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
@@ -1371,7 +1372,10 @@ pub(crate) fn blend_kept(
         at = step.body;
     }
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok(Blended {
+        removed,
+        ..Blended::new(Done::new(at, changes, report), made, fills)
+    })
 }
 
 /// The eight corners of a box.

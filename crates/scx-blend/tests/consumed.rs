@@ -514,3 +514,118 @@ fn a_rail_comes_back_from_another_wall_of_the_hole_it_leaves_over() {
         assert!((vol(&got) - want).abs() <= 1e-9 * want, "{what}");
     }
 }
+
+/// The R21 round on the x edge at the origin of the cube [0, 20]^3: its section, the square
+/// less what lies outside the circle of radius 21 about (y, z) = (21, 21), and its area of
+/// faces (the two end sections, the two strips the circle leaves on y = 20 and z = 20, the
+/// arc between them, all 20 long). The circle meets y = 20 and z = 20 at `21 - sqrt(440)`.
+fn r21_corner() -> (f64, f64) {
+    let w = 440.0_f64.sqrt();
+    let f = |u: f64| 0.5 * (u * (441.0 - u * u).sqrt() + 441.0 * fmath::asin(u / 21.0));
+    let section = f(w) - f(1.0) - (w - 1.0);
+    let arc = 21.0 * fmath::acos(2.0 * w / 441.0);
+    (
+        20.0 * section,
+        2.0 * section + 20.0 * (2.0 * (w - 1.0) + arc),
+    )
+}
+
+/// The cube [0, 20]^3 and its edges at the origin along x, y and z.
+fn cube_corner() -> (Brep, [Vec<EdgeId>; 3]) {
+    let cube = rect(0.0, 0.0, 20.0, 20.0, 0.0, 20.0);
+    let x = edges_where(&cube, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let y = edges_where(&cube, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let z = edges_where(&cube, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    (cube, [x, y, z])
+}
+
+/// Row `PF1271`, the pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`
+/// (`wr634_overflow_first.rs`): R21 on the x edge is wider than both its faces all across,
+/// so it goes first and takes them whole, and with them the y edge (on z = 0) and the z edge
+/// (on y = 0), asked at R5: those two are removed, and the body is the R21's alone (the pin's
+/// `dropped`, `[false, true, true]`). Asked in either order.
+#[test]
+fn a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes() {
+    let (cube, [x, y, z]) = cube_corner();
+    let (v, a) = r21_corner();
+    let alone = check(&cube, &[round(x.clone(), 21.0)], v, a, 5);
+    let asks = [
+        round(x.clone(), 21.0),
+        round(y.clone(), 5.0),
+        round(z.clone(), 5.0),
+    ];
+    let both = check(&cube, &asks, v, a, 5);
+    assert_eq!(
+        scx_record::encode(&both).unwrap(),
+        scx_record::encode(&alone).unwrap()
+    );
+    let got = run(&cube, &asks);
+    assert_eq!(got.removed, [y[0], z[0]]);
+    assert!(got.made.iter().all(|m| m.ask() == 0 && m.chain() == 0));
+    // the removed edges asked first: reported in the order asked, the faces named by the
+    // R21's place
+    let asks = [
+        round(z.clone(), 5.0),
+        round(x.clone(), 21.0),
+        round(y.clone(), 5.0),
+    ];
+    let got = run(&cube, &asks);
+    assert_eq!(got.removed, [z[0], y[0]]);
+    assert!(got.made.iter().all(|m| m.ask() == 1));
+    close(vol(&got.done.body), v);
+    // a single ask removes nothing
+    assert!(run(&cube, &[round(x, 21.0)]).removed.is_empty());
+}
+
+/// Row `PF1271`, what is left blended after: the pin's
+/// `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`, its notch left
+/// out. A boss r4 stands on the cube's top at (12, 12), 3 tall, its top rim asked at r0.3
+/// beside the corner's R21 and R5s. The R21 goes first; the boss lies inside its circle (its
+/// farthest point, (y, z) = (8, 23), is 13.2 from (21, 21)), so its rim is left whole and
+/// rounded in the second pass. The volume is the corner's plus what the boss adds with its
+/// round, the same boss rounded on the plain cube less the cube's 8000 (the two blends are
+/// apart); the y and z edges are removed, the rim is not.
+#[test]
+fn what_the_lead_leaves_is_rounded_after_it() {
+    let boss = combine(
+        &rect(0.0, 0.0, 20.0, 20.0, 0.0, 20.0),
+        &{
+            let frame = Frame::new(
+                Point3::new(12.0, 12.0, 20.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            cylinder(
+                &frame,
+                mm(4.0),
+                mm(3.0),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+            .body
+        },
+        BooleanOp::Union,
+    );
+    let rim = edges_where(&boss, |q| {
+        (fmath::hypot(q.x - 12.0, q.y - 12.0) - 4.0).abs() < 1e-9 && (q.z - 23.0).abs() < 1e-9
+    });
+    let alone = run(&boss, &[round(rim.clone(), 0.3)]);
+    assert!(alone.removed.is_empty());
+    let boss_adds = vol(&alone.done.body) - 8000.0;
+    let x = edges_where(&boss, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let y = edges_where(&boss, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let z = edges_where(&boss, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    let asks = [
+        round(rim, 0.3),
+        round(x, 21.0),
+        round(y.clone(), 5.0),
+        round(z.clone(), 5.0),
+    ];
+    let got = run(&boss, &asks);
+    sound(&got.done.body);
+    assert_eq!(got.removed, [y[0], z[0]]);
+    close(vol(&got.done.body), r21_corner().0 + boss_adds);
+    assert!(got.made.iter().any(|m| m.ask() == 0));
+    assert!(got.made.iter().any(|m| m.ask() == 1));
+}
