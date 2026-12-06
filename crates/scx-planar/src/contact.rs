@@ -309,6 +309,15 @@ impl Acc<'_> {
     }
 }
 
+/// How far from a joint of curves of radius up to `r` (0 for lines) the joint is ambiguous
+/// at the resolution `res`: `4 sqrt(r res) + 4 res`, an arc staying within `res` of its
+/// tangent for `sqrt(2 r res)`. Events this near a shared joint belong to it ([`contact`]),
+/// and pieces leaving a vertex are ordered by where they go past it (the trace's
+/// `leave_same_way`).
+pub(crate) fn joint_reach(r: f64, res: f64) -> f64 {
+    4.0 * (r * res).sqrt() + 4.0 * res
+}
+
 /// The contact between `a` and `b`, which share exactly the points `joints` as joints
 /// (empty unless adjacent in a loop). Events within `rho` of a shared joint belong to the
 /// joint: `rho = 4 sqrt(R res) + 4 res` for the larger radius `R` in the pair, the reach of
@@ -326,7 +335,7 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
             _ => 0.0,
         })
         .fold(0.0_f64, f64::max);
-    let rho = 4.0 * (rmax * res).sqrt() + 4.0 * res;
+    let rho = joint_reach(rmax, res);
     let mut acc = Acc {
         joints,
         rho2: Iv::exact(rho * rho),
