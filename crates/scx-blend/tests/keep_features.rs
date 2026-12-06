@@ -320,9 +320,11 @@ fn a_leaning_boss_is_kept_at_any_lean() {
 }
 
 /// A box boss astride the round's contact line (y 6..10, the band 0..8) is not kept by this
-/// row: the pin refuses it; the blend as it was builds the round as if the boss were not there
-/// and leaves the boss whole, standing over the round where the band takes the top (13 faces):
-/// the block less its round plus the boss's 80.
+/// row: the blend builds the round as if the boss were not there and leaves the boss whole,
+/// standing over the round where the band takes the top (13 faces): the block less its round
+/// plus the boss's 80. The pin refuses it (`TooLarge` 5.99, its `!on_face` `RoundIntoMaterial`);
+/// scx builds it on purpose by the cliff overflow's rule, as the stepped bar's round into its
+/// wall (docs/12 `cliff-overflow-round-into-wall-refused`, PF1559).
 #[test]
 fn a_boss_astride_the_contact_line_stands_whole_over_the_round() {
     let boss = with(&block([18.0, 6.0, 20.0], [4.0, 4.0, 5.0]), BooleanOp::Union);

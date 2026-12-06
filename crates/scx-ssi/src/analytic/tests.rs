@@ -697,3 +697,84 @@ fn a_plane_through_a_spindle_toruss_axis_cuts_its_parts_along_meridians() {
         );
     }
 }
+
+/// A cylinder carrying an end meridian of a spindle torus part straight on, as a leg on a
+/// bend (PF1551, brep-bench's elbow tighter than its tube), meets the part along that
+/// meridian alone, tangent: from apex to apex on an apple or lemon wedge, at either end of
+/// the wedge, in either order. A leg reaching back across the meridian's plane, standing off
+/// it, or of another radius is not read so.
+#[test]
+fn a_leg_on_a_spindle_toruss_end_meridian_touches_it_along_the_meridian() {
+    use scx_surface::{SpindlePart, TorusPart};
+    let tilted = frame([2.0, 0.6, -0.1], [0.1, 0.2, 1.0], [1.0, 0.0, 0.0]);
+    let world = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for f in [world, tilted] {
+        let (o, z) = (f.origin(), f.z().as_vec());
+        for (p, lemon) in [(TorusPart::Apple, false), (TorusPart::Lemon, true)] {
+            let s = SpindlePart::new(&f, Length::from_mm(0.6), Length::from_mm(1.0), p).unwrap();
+            let part = Surface::Procedural(Arc::new(s.surface().clone()));
+            let over = s.over();
+            let wedge = Extent2d::from_bounds(0.1, over.y_min(), 0.32, over.y_max()).unwrap();
+            for (u, away) in [(0.1, -1.0), (0.32, 1.0)] {
+                // The meridian's half-plane, the way the part turns there, and its circle.
+                let q = part.point(Point2::new(u, 0.5 * (over.y_min() + over.y_max())));
+                let w = q - o;
+                let radial = (w - z * w.dot(z)).normalized().unwrap().as_vec();
+                let along = z.cross(radial) * away;
+                let m = if lemon {
+                    o - radial * 0.6
+                } else {
+                    o + radial * 0.6
+                };
+                let leg = |from: f64, to: f64, r: f64, gap: f64| {
+                    let fr = Frame::new(m + along * gap, along, radial).unwrap();
+                    let c = Cylinder::new(fr, Length::from_mm(r), Sense::Forward).unwrap();
+                    let e = Extent2d::from_bounds(0.0, from, TAU * r, to).unwrap();
+                    (Surface::Cylinder(c), e)
+                };
+                let (cyl, ce) = leg(0.0, 2.0, 1.0, 0.0);
+                for first in [true, false] {
+                    let got = if first {
+                        intersect(&part, &wedge, &cyl, &ce, acc(), res())
+                    } else {
+                        intersect(&cyl, &ce, &part, &wedge, acc(), res())
+                    };
+                    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                        panic!("{got:?}");
+                    };
+                    assert!(points.is_empty(), "{points:?}");
+                    assert_eq!(curves.len(), 1, "{curves:?}");
+                    let c = &curves[0];
+                    assert_eq!(c.contact, super::Contact::Tangent);
+                    let mut hs = [c.span.min(), c.span.max()].map(|t| {
+                        let p = c.curve.point(t);
+                        assert!((p - (o + z * (p - o).dot(z))).length() < 1e-9, "{p:?}");
+                        (p - o).dot(z)
+                    });
+                    hs.sort_by(f64::total_cmp);
+                    assert!(
+                        (hs[0] + 0.8).abs() < 1e-9 && (hs[1] - 0.8).abs() < 1e-9,
+                        "{hs:?}"
+                    );
+                    for k in 0..=8 {
+                        let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+                        let p = c.curve.point(t);
+                        // on the meridian circle, and on the part's side of the axis
+                        assert!(((p - m).length() - 1.0).abs() < 1e-12, "{p:?}");
+                        assert!((p - o).dot(along).abs() < 1e-12, "{p:?}");
+                        assert!((p - o).dot(radial) > -1e-12, "{p:?}");
+                    }
+                }
+                // across the plane, short of it, another radius: not this route
+                for (from, to, r, gap) in [
+                    (-0.5, 2.0, 1.0, 0.0),
+                    (0.0, 2.0, 1.0, 0.1),
+                    (0.0, 2.0, 1.1, 0.0),
+                ] {
+                    let (cyl, ce) = leg(from, to, r, gap);
+                    assert!(super::spindle::end_cylinder(&part, &wedge, &cyl, &ce, 1e-6).is_none());
+                }
+            }
+        }
+    }
+}
