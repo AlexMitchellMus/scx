@@ -44078,6 +44078,49 @@ brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 
 - **Pole passes a hair off the pole (fix to ssi27-1, whose CI failed only the fillet pin tests pt-9997c6b98a5b2763#0 and pt-e38c67c35421a03d#0, refused at record open):** a great circle passing ~1e-5 from a sphere's pole swings round it in u, so the whole half's enclosure straddled the meridian. `beside_meridian` now encloses the half in pieces, halving a straddling piece, and gives no side to a piece whose surface box lies within the reach (zone plus both budgets) of the pole, where the pass is one point; at most 256 enclosures per half (`BESIDE_PIECES`), else `PoleTurnUndecided` as before. Both records open again; t_fillets pin tests pass locally.
 
 
+## sketch3 slice 4 as built (12-06): PF1362, fillet sense and the one-constraint residual
+
+Ruled 12-06 (coordinator): fillet sense is the pin's solver semantics and lives in scx-sketch.
+`scx_sketch::fillet::solve_sensed` is `solve_from` followed by a post-solve step over the
+caller's `Fillet` records (centre, start, end, the lines tangent at its ends with their tangent
+constraints), judged against the reference pose, as the pin's `solve_sensed`/`arc_senses`/
+`turn`/`settle`: a kept arc; a swap (the corner mirrored with its lines following:
+`Sensed::swapped` tells the caller to store the arc the other way round); a mirror (one line cut
+back: the centre and touch point reflected across the line that stayed, one more solve, kept
+only when every turn is then a swap); an arc looped over or a line folded onto it, refused as
+`SensedError::Folded` with the constraints named (the caller keeps its values). The system holds
+no curve record, so the re-solve after a mirror runs on a copy whose along-arc constraints
+(`PointAlongArc`, `ArcLength`) on the swapped arc read it the other way round, as the pin's record
+does, and a swap that leaves such a constraint unmet is refused (the pin checks its `Midpoint`
+only on the first solve's swaps; scx checks every final swap, and `ArcLength` too: a superset).
+A fillet naming an unknown point or constraint, a touch point that is not an arc end or more than
+two lines is a typed `FilletError` before any solve; arcs with their own `ArcSweep` are not
+judged, as the pin's.
+
+`scx_sketch::constraint_residual(system, id, values)` is the pin's `constraint_residual`: one
+constraint's largest residual at any values, typed refusals (`ResidualQueryError`: unknown id,
+values of the wrong length or not finite, a degenerate operand). It reads the constraint as
+given; the pin's tangency takes the larger of its touch-point and touch-free forms, and a caller
+wanting that asks both (`TangentLineAt`, `TangentLine`).
+
+Replay (`scx-difftest` `t_sketch_sense`, rows of the sketch replay): the pin's six fillet
+tests and its residual test, each with its own assertions, all match-truth. Short arc kept
+against a mirrored reference (45 deg); midpoint after a swap (no swap, residual 9e-16);
+three-quarter fillet mirrored (swapped, 300 deg); corner mirrored by a held end below (swapped,
+90 deg); midpoint when the corner mirrors (swapped, residual 4e-16); folded through flat, refused
+at step 8 of 16 (the pin's 7..=9). The drag in the last is a least-motion solve: a feasible one
+carries the whole rigid corner with the held point, never turning the line. The residual test:
+touch-free 2 (centre 3 from the line, radius 5), the touch-point row 5.
+
+Mapping: pin `solver.rs` `solve_sensed`, `arc_senses`, `tangent_sense`, `turn`, `settle`,
+`swap_arc_ends`, `mirror_arc` -> `scx_sketch::fillet`; pin `redundancy.rs` `constraint_residual`
+-> `scx_sketch::constraint_residual`; pin `fillets_kept` (read by the engine's sketch drag) ->
+`scx_sketch::fillet::fillets_kept` over one system's values before and after. Tests added:
+`scx-sketch` tests/fillet.rs (8: kept, kept against the mirror, swapped, a swap refused by its
+along-arc point, fillet refusals, fillets_kept, residual value, residual refusals); 7 replay rows. None removed. Replay
+census: match-truth 195 -> 202, unsupported 115 -> 108. sampled: none. retries: none.
+slow-downs: none (one solve as before; a mirror costs one more solve, as the pin's). solidcore
+bugs: none. pin-shape: none.
 ## blend-cases9 port slice 2 as built (12-06): PF1495, the partly rim rounds traced from the joined end
 
 - **What.** The pin's #15767 controls (`a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway`): the rail along x = -36 starts on the top at V and leaves it partway to W, onto the foot round. Before, the link E's middle station is off the top. `started`'s quarter stations are off too, since the on-top stretch is 18% of E at (8, 2). Its joined ends are closed form only, so E was read Off and the strip roll refused it (`NotLine` on the W-down link). `trace::end_on_faces` (the pin's `c3_trace_start`) now also takes a joined end's section as a start for a link joined at both ends (an inner link). The pin traces each edge from its end sections, joined or not. A link with an open end keeps to its open ends: allowing joined ends there too (first CI run, 01c1bf8d9) re-routed two built scx-blend tests (stepped_chamfers ... cut_by_the_top_and_the_front, rails_cross ... runs_on_down_the_first_round_s_end) into refusals. E is traced from V, and the roll-on piece (PF1157) carries its rail on the foot round to W.

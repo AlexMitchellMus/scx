@@ -343,6 +343,76 @@ pub(crate) fn worst(c: &Constraint, x: &[f64]) -> Result<f64, ResidualError> {
         .fold(0.0, |m: f64, r| m.max(r.abs())))
 }
 
+/// Why [`constraint_residual`] gave no value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResidualQueryError {
+    /// The system has no constraint of this id.
+    UnknownConstraint {
+        /// The id asked for.
+        constraint: ConstraintId,
+    },
+    /// The values have the wrong length, or a value the constraint reads is not finite.
+    Values(StartError),
+    /// The constraint's residual has no value there (SK1's typed cause).
+    Residual(ResidualError),
+}
+
+impl fmt::Display for ResidualQueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownConstraint { constraint } => {
+                write!(f, "the system has no constraint {}", constraint.index())
+            }
+            Self::Values(StartError::Length { expected, given }) => {
+                write!(f, "{given} values for {expected} variables")
+            }
+            Self::Values(StartError::NotFinite { var }) => {
+                write!(f, "the value of variable {} is not finite", var.index())
+            }
+            Self::Residual(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl core::error::Error for ResidualQueryError {}
+
+/// How far the constraint `id` of `system` is from holding at `values` (one per variable,
+/// met or not): its largest `|residual|` (mm), 0 where it holds. It reads the constraint as
+/// given: a [`Constraint::TangentLineAt`] whose touch point is off the circle shows the
+/// touch-point row, not the touch-free distance of [`Constraint::TangentLine`] (the pin's
+/// `constraint_residual` takes the larger of the two; a caller wanting that asks both).
+///
+/// # Errors
+/// [`ResidualQueryError::UnknownConstraint`] for an id not in the system;
+/// [`ResidualQueryError::Values`] for values of the wrong length or a value the constraint
+/// reads that is not finite; [`ResidualQueryError::Residual`] where the residual has no value
+/// (a degenerate operand).
+pub fn constraint_residual(
+    system: &System,
+    id: ConstraintId,
+    values: &[f64],
+) -> Result<f64, ResidualQueryError> {
+    let c = system
+        .constraints()
+        .get(id.index())
+        .ok_or(ResidualQueryError::UnknownConstraint { constraint: id })?;
+    if values.len() != system.len_vars() {
+        return Err(ResidualQueryError::Values(StartError::Length {
+            expected: system.len_vars(),
+            given: values.len(),
+        }));
+    }
+    let (vars, k) = c.vars();
+    if let Some(&var) = vars
+        .iter()
+        .take(k)
+        .find(|v| !values.get(v.index()).is_some_and(|x| x.is_finite()))
+    {
+        return Err(ResidualQueryError::Values(StartError::NotFinite { var }));
+    }
+    worst(c, values).map_err(ResidualQueryError::Residual)
+}
+
 fn find(parent: &mut [usize], mut i: usize) -> usize {
     while let Some(&p) = parent.get(i) {
         if p == i {
