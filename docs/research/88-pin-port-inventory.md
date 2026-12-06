@@ -39161,3 +39161,40 @@ sampled: none. retries: none (a route chosen by the surface's kind; no fallback)
 - Walk fix found on the way: an even station fraction within the zone of a joint is dropped, because the joint stands for it. Otherwise a polyline joint at exactly 1/2 left two stations, the ramp slid one onto the mitre, and the loft refused `SectionsTogether`. Before, shape laws along polylines took the exact route, so only rails reached this.
 - No ledger keys: the pin's kernel smlib_sweeps functions have no rows in pin_fn_ledger.tsv.
 - tests: `path_sweep::a_parallel_rail_along_a_polyline_turns_with_its_corners`, the pin's test of that name (n=8, volume π·25·L), plus an L path with a rail along the corner's axis, NoCorner and ClosingCorner. `what_a_free_form_path_refuses_is_named` now expects the straight rail at a corner to be refused as a sweep law (NoCorner) rather than `rails_at_corner`. Not ported: the pin's n=32 dense-polyline variant (cost, test-gaps). sampled: the existing `Owed::PathSkin`, no new site. retries: none. slow-downs: the new test runs 59 s (8 corners, about 7 s per corner in the existing per-run loft and stitch; the one-corner shaped test takes 14 s). It is a new case, not one that was built before, so no corpus case changes.
+## swap offset 1 slice 1 as built (12-06): PF1283, a one-sided lens over a chain of walls
+
+- **Case.** The box 10 x 12 x 14 with its top edge at y = 6 rounded 3 and a hole r 2.5, shelled 1
+  inward open at its top, by the step route (no bridge). The hole's tube (r 3.5) crosses the step
+  edge on the open top at x = 5 +- 1.803: a one-sided lens whose tube passes through the step wall,
+  down through the inner round (r 2) and back up. The pin leaves this to its shell's merge
+  (`resolve_crossing_loops` keeps the walls; the merge cuts them).
+- **scx.** `scx_local::crossing::chain` (new): where `meet` finds no run on the two walls' own
+  section, the meet is carried along the chain one face past the wall that bounds the lens.
+  Junctions are the chained wall's edges' hits on the single wall's surface (`Work::hit`, nearest
+  each end, inside the edge); legs are runs of the single wall's section with one chain face
+  between two points, on both faces' regions and on the walls' side; the meet is the one run of
+  legs from the lens's first end to its second. The cut splits each junction edge, removes the
+  edge part a leg on the face across replaces, reroutes each face's runs through the lens onto
+  its legs, and a face whose one loop comes apart (the step wall, cut through) becomes that many
+  faces. Here: tube x step wall (two lines), tube x round (traced), and the step wall in two.
+- **Result.** Bridge off (`hollow`), r 3 builds the pin's closed form 867.724484031 to 1e-9, as
+  the bridge does. Every scx-offset shell test (159) passes with the bridge off (157 of 158 before).
+  r 3.5 and r 4 (the ignored test) still refuse, TopologyChanges [1, 3, 6] (the hole meets the
+  round's tangent line on the top itself: walls that touch, not built).
+- **Not built** (left for the caller's check): opposite sides, a chain more than one face deep,
+  a leg's two junctions on different edges, an edge hanging into the lens, a face with holes
+  that comes apart.
+- Tests added: scx-offset `bridge::tests::a_hole_s_tube_crossing_the_step_cuts_through_the_round_below`
+  (step route against the bridge and the pin's number). The pin has no unit test of its own for
+  this route (#17892's closed-form test is already ported, `shell_round_to_hole`). None removed.
+- Pin map: `offset_executive::resolve_crossing_loops` (walls left for the merge) -> replaced by
+  `scx_local::crossing::chain` (scx cuts locally; the pin's merge is its boolean).
+- retries: declared for a ruling. The chain is searched only where `meet` finds no run of the
+  two walls' own section from one crossing to the other (crossing.rs, the `let Some(path) = path
+  else` arm). It is not the same method again with looser terms: that search's outcome is what
+  says the meet leaves the walls. But it is chosen after a search, not from the topology up
+  front, so it is listed here; the pin has no such step (its merge cuts every case).
+- slow-downs: the chain search runs only on lenses that were refused before; refused cases that
+  reach it do one more section per chain face and two hits per chain edge before refusing. Not
+  measured per case (batch case-cost).
+- sampled: none. solidcore bugs: none.

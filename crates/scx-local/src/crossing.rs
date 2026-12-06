@@ -56,7 +56,8 @@
 //! apart into several (the pin's one face per outer loop), loops that cross at a vertex or
 //! touch (the pin's `walls_touch`, `loop_touches_at`), a lens of more than two stretches or
 //! whose walls part on both sides, a lens whose walls pass through each other along more than
-//! one face, a curve other than a line or a circle in the face, and the cavity's floor under an
+//! one face other than one wall's chain one face deep ([`chain`], PF1283), a curve other
+//! than a line or a circle in the face, and the cavity's floor under an
 //! opening (fork 1b016ca's `floor_is_cavity`: an opposite-sided lens not walled is kept).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +85,8 @@ use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
 use crate::loops::{draft_plane_loops, plane_loops, plane_point, use_segment};
 use crate::replace::{NewCurve, Work};
+
+mod chain;
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,20 +462,36 @@ fn resolve_face(
                 let Some(&named) = stretches.first().and_then(|s| s.first()) else {
                     return Ok(None);
                 };
-                let Some(path) = meet(&mut work, &draft, walls, named, ends, sides, outward)?
-                else {
-                    return Ok(None);
-                };
-                calls += work.calls;
-                // Edges hanging into the lens from a vertex inside its stretches (a wall's
-                // seam ending on the cut-off rim): the meet must cross each at a junction of
-                // its pieces, where the edge is cut and its far part goes with the lens.
                 let lens: BTreeSet<EdgeId> = lp.iter().map(|s| s.edge).collect();
                 let inner: BTreeSet<VertexId> = lp
                     .iter()
                     .flat_map(|s| [s.start, s.end])
                     .filter(|v| !ends.contains(v))
                     .collect();
+                let path = meet(&mut work, &draft, walls, named, ends, sides, outward)?;
+                let Some(path) = path else {
+                    // One side, the walls passing through each other along more than one
+                    // face of one of them (PF1283): the meet carried along that chain.
+                    let [side, other] = sides;
+                    let chained = if side == other {
+                        chain::meet_chain(&mut work, &draft, f, walls, named, ends, side, outward)?
+                    } else {
+                        None
+                    };
+                    calls += work.calls;
+                    let Some(ch) = chained else {
+                        return Ok(None);
+                    };
+                    let Some(faces) = chain::cut_chain(&mut draft, &lens, &inner, ends, ch)? else {
+                        return Ok(None);
+                    };
+                    fitted.extend(faces);
+                    continue;
+                };
+                calls += work.calls;
+                // Edges hanging into the lens from a vertex inside its stretches (a wall's
+                // seam ending on the cut-off rim): the meet must cross each at a junction of
+                // its pieces, where the edge is cut and its far part goes with the lens.
                 let mut hanging: Vec<(EdgeId, VertexId)> = Vec::new();
                 for &v in &inner {
                     let vx = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
