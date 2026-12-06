@@ -43321,3 +43321,15 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 - Tried first: the 19692 cut ball with seven holes under Join::Round (closed form 2395827666.8991585; the pin's rounded offset refuses it, status 1001). scx ran more than 18 min with the unlimited test budget, in the Round offset's tube insertion (scx_blend room -> scx_check faces_cross -> scx_ssi general loops survey), so it was dropped as a test and reported.
 - Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
 - sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
+
+## ssi26 port slice 1 as built (2026-12-06): PF815, a deep crossing outside the window
+
+**Case.** `tests/tangent.rs`: a wall inside a cylinder r 10 touches it along the line x = 10, y = 0. The wide wall (`INSIDE_WIDE`) also crosses the whole cylinder again at y = 10. That is a quarter turn round, outside the cylinder's window of one radian each side. Its middle net piece holds both. `valley::piece` met a floor vertex below the coincidence (`Test::Deep`) in a square spanning both, and dropped the whole piece. The trace's refusal (`Unresolved`) stood. The pin builds the one line (probed on 303f928276: one curve from (10, 0, 0) to (10, 0, 20)).
+
+**Built.** `Test::Deep` carries the deep floor vertices in the net side's uv. When the square is above `MAX_DEPTH` and every such vertex lies on the net side apart from all the field side's boxes the piece meets (`valley::outside`, the same `boxes_apart` the square screen uses), the square is split instead of ending the piece. The halves that lie outside the window are dropped by their own boxes. A deep vertex near the face still ends the piece at once, as before. So a real crossing inside the face costs what it did, plus one box per deep vertex. The vertex test only chooses between splitting and refusing: what is dropped is dropped by its own certified box. There is no pin counterpart. The valley proof is scx's own (research 73 SM6b), and the pin answers this pair with its tangent march.
+
+**Tests.** `a_wall_touches_a_cylinder_along_a_line`: the wide wall is now the line (was: asserts `Unresolved`). New: `a_wide_wall_crossing_inside_the_window_is_not_left_out`. With the window two radians each side, the second crossing is inside the face, and the answer is refused or holds a crossing, never the tangency alone. Removed: none.
+
+**Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
+
+sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
