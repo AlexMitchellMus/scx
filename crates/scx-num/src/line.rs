@@ -1,6 +1,6 @@
-// Moved from scx-algo `geom/line.rs` (research 95 B6), itself moved from solidcore
-// `solidcore/crates/solidcore/src/geom/geom_utility/p1.rs` at commit
+// Moved from solidcore `solidcore/crates/solidcore/src/geom/geom_utility/p1.rs` at commit
 // 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// (By way of scx-algo `geom/line.rs`, moved here for research 95 B6.)
 // Upstream record (verbatim from that file): Upstream: `source/SMLib/src/SmGeomUtility.cpp`,
 // `source/SMLib/inc/SmGeomUtility.h`.
 // Changes: degenerate cases, and answers that are not finite, give `None` in place of
