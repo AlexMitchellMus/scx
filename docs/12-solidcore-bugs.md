@@ -548,7 +548,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a block 20 × 20 × 10 with a pocket 4 × 4 in its top, 5 deep, from (2.5, 2.5). The upright edge at (0, 0) is chamfered by 5.
 - Truth: the chamfer's plane x + y = 5 holds the pocket's upright edge at (2.5, 2.5), z from 5 to 10. The material beside that edge has no thickness there, so four faces meet along it and no manifold solid exists.
 - solidcore: a body of 12 faces, 28 edges and 18 vertices, with the pocket's edge lying loose in the chamfer's face, and no error. A pocket that crosses the line is refused as too large.
-- scx: refuses (the trim's Boolean cannot place the pocket's upright edge; a pocket of another depth is refused as `RollWhy::Blocked`).
+- scx: refuses as `RollWhy::Blocked` at every depth (until PF902 the trim's Boolean could not place the pocket's upright edge when the pocket was half as deep as the edge is long).
 - Evidence: `crates/scx-blend/tests/end_section.rs`, `a_chamfer_that_opens_a_pocket_is_refused`; research 88, "PF819 as built".
 - Seen: current pin.
 

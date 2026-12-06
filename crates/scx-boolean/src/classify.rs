@@ -402,6 +402,13 @@ fn point_class(
     let g = match pc {
         PointClass::In(r) => return Ok(Some((class_of(other, r), None))),
         PointClass::On(Entity::Face(g)) => g,
+        // On an edge or vertex of the other, a point says nothing of the side the piece lies
+        // on (the pin's classify_remaining takes its next point, #6472): the piece's other
+        // inside points place it, as after a face below (PF902: a chamfer plane touched along
+        // a pocket's upright edge, whose first inside point fell on that edge).
+        PointClass::On(_) => {
+            return Ok(across(ops, m, side, first, budget, stop)?.map(|c| (c, None)));
+        }
         _ => return Ok(None),
     };
     let Some(&(_, mine)) = m
@@ -430,13 +437,14 @@ fn point_class(
 
 /// The class of the draft face `f` of `side` by the first of the points
 /// [`inner_uvs`](scx_brep::record::FaceRecord::inner_uvs) gives across it, after the first,
-/// that lies in a region of the other operand. `None` when
-/// every one lies on a face of the other (a wall thinner than the resolution over the
-/// piece: [`BooleanRefusal::ThinWall`] for the caller); the classification's defect when
-/// one lies on an edge or vertex of the other, as before.
+/// that lies in a region of the other operand. `None` when every one lies on the other's
+/// boundary (on a face: a wall thinner than the resolution over the piece,
+/// [`BooleanRefusal::ThinWall`] for the caller).
 ///
-/// Reached only when the first inside point lies on a face of the other operand that is
-/// not one place with the piece: a wall whose middle is within the resolution of the other
+/// The points are asked in turn as the pin's `classify_remaining` asks a face's edges: a
+/// point on the other's boundary says nothing of the side, so the next one is asked (#6472).
+/// Reached when the first inside point lies on an edge or vertex of the other (PF902), or on
+/// a face of the other operand that is not one place with the piece: a wall whose middle is within the resolution of the other
 /// operand while its thicker part is not (a cone hollowed to a wall of 2e-5 at its base,
 /// thinning to its apex, CO7). One point in a region places the whole piece, since no
 /// section of the other operand crosses it.
@@ -459,7 +467,8 @@ fn across(
         let q = view.surface().point(uv);
         match classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, f))? {
             PointClass::In(r) => return Ok(Some(class_of(other, r))),
-            PointClass::On(Entity::Face(_)) => {}
+            // On the other's face, edge or vertex: says nothing of the side.
+            PointClass::On(_) => {}
             _ => return Err(fail),
         }
     }
