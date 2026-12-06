@@ -49170,3 +49170,18 @@ boolean44's slice 2 (WIP f296ba216) rebased onto main, finished, plus PF1657.
   (PF1652). slow-downs: +0.17% on the touching-pins test (kept-face walk at every touch vertex);
   corpora not measured (batch case-cost). sampled: none. solidcore bugs: none (the pin's refusal is
   a missing route, not a wrong answer). pin-shape: none.
+
+## loft-swap1 slice 1 as built (PF1635, 12-06): a loft's matched sections for another kernel
+
+**Row.** PF1635 (tier P, SolidCraft swap gap, gist triage PF-new-a): scx matched a loft's sections only inside the loft (`section::matched`, private), so an app that hands lofts to another kernel (the pin's SolidCraft `crates/kernel/src/build.rs` `loft_numbered_loops_by` and `loft_numbered_runs_shown`, over `solidcore_ops::sweep::match_loft_sections` / `match_loft_section_runs`) had no way to read the match.
+
+**Built.** `scx_make::loft::matched_sections(sections, &Loft, rails, cx) -> Vec<MatchedSection>` (new module `loft/matching.rs`), over the same `section::matched` the loft runs (with the Loft's connectors and the rails' crossings, as `loft_connectors`). `MatchedSection { frame, segments, joins, sources }`, plain data: `frame` is the plane the loft reads the section in (given origin, the shared normal, the carried x axis), `segments` the matched loop in it (counter-clockwise, cut and started as the loft's walls are), `joins` the runs (all false without `Section::with_joins`), `sources` per segment the given segments it runs over (the pin's `MatchedSection::from`). `section::sources` (per wall, PF1048) is now `piece_sources` (per piece) grouped by the runs: one implementation, the same answers (the loft_sources and loft_no_length tests unchanged and passing). Differences from the pin: one call for both pin functions; each section comes back in the loft's frame, not the plane given (the pin returns the given plane's coordinates); no `TooLarge` answer (scx matches any size). The match is the loft's first way round: a loft scx remakes the other way round (Owed::ScxRetry, PF1227) matches with the other normal; documented on the function.
+
+- `pin solidcore_ops::sweep::match_loft_sections -> scx_make::loft::matched_sections` (whole).
+- `pin solidcore_ops::sweep::match_loft_section_runs -> scx_make::loft::matched_sections` (whole; the shown connectors stay `loft_connectors`).
+
+**Tests** (`scx-make/tests/loft_matched_sections.rs`, 6): a square and a halved one match vertex for vertex at the 3/5 scale, sources as the halves; a section given clockwise comes back counter-clockwise with its sources as given; a plane facing back is read with the shared normal; a run of one drawn curve between a square keeps one joins vector and the loft's walls, as many wall starts as `loft_connectors` shows; a segment of no length is named with the one before; one section refused `TooFewSections`. Each test also checks that the sources read wall by wall are the loft's own `LoftFaces::sources`. The pin's ops tests of these functions run through SolidCraft's loft (no standalone test to port).
+
+**Cost.** New entry point; no recorded pin or rig case calls it (the pin's callers are app code). The loft's own path now makes one `Vec` per matched piece before grouping into walls (a few allocations per loft; not measured).
+
+sampled: none. retries: none added. matched_sections inherits `section::matched`'s existing fallback (a match the rails turn that refuses is matched without them; the pin's own, SolidCraft `loft_numbered_runs_shown` "Rails only turn the pairing"), unchanged and not tagged at the site; flagged to the coordinator. slow-downs: not measured (one Vec per matched piece in `sources`; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
