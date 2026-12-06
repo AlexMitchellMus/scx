@@ -3,8 +3,9 @@
 //! rebuild (`blend/feature_executive.rs`, `ext_surface_rebuild`, `trim_patches`,
 //! `validate_patch`, `open_piece_limit`; PF1239 slices 1 and 2, PF1361, PF1245).
 //!
-//! **When.** One gap cycle over two, or five or more, neighbours, each along one run of the
-//! cycle on the one loop it has, every neighbour a plane or a cylinder that leaves part of its
+//! **When.** One gap cycle over two, or five or more, neighbours (or four whose collapse meets
+//! tangent), each along one run of the cycle on the one loop it has or on one inner loop (its
+//! disc), every neighbour a plane or a cylinder that leaves part of its
 //! turn open (its edges any curves); neighbours on one surface share one parameterisation,
 //! keep apart from one another and leave part of a cylinder's turn open together. This is
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
@@ -18,7 +19,10 @@
 //!    box), less the face itself: a sheet whose hole is the face's own loop, its edges and
 //!    pcurves copied as the body holds them, in the delete's own document. Its sides are read
 //!    the face's way out. Neighbours on one surface share one ring over their boxes together,
-//!    each face a hole of it (the pin merges their extended copies, `piecewise_merge`).
+//!    each face a hole of it (the pin merges their extended copies, `piecewise_merge`). A
+//!    neighbour holding the gap on an inner loop gives that loop's disc instead: the face on
+//!    its surface with that loop alone, reversed (the pin copies the face with the loop
+//!    flipped to be its outer one), not grown.
 //! 2. **Cut.** Each ring cut by every other ring ([`scx_boolean::split_faces`], each other ring a
 //!    [`Tool::Sheet`]): the pin's `piecewise_merge` of the rings, ring by ring.
 //! 3. **Keep.** A piece is kept when one of its edges lies on a gap edge (its middle on a gap
@@ -49,8 +53,8 @@
 //!
 //! Not yet: the rings of cones, spheres, tori and NURBS faces; a cylinder face round the
 //! whole turn, alone or with others on its surface (its ring runs on along the axis only);
-//! neighbours on one surface that touch; and a neighbour holding the gap on an inner loop
-//! (the pin makes the disc of that loop).
+//! neighbours on one surface that touch; a disc sharing its surface with another
+//! neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -126,22 +130,25 @@ pub(super) fn close(
     let Some(runs) = runs_of(c) else {
         return Ok(None);
     };
-    // Decided on shape: one run per neighbour, on its one loop, a plane or a cylinder
-    // (`ring_box`).
+    // Decided on shape: one run per neighbour, on one loop, a plane or a cylinder
+    // (`ring_box`). A run on an inner loop is that loop's disc (`discs`).
     let mut seen = BTreeSet::new();
     let mut holes = Vec::with_capacity(runs.len());
+    let mut discs = Vec::with_capacity(runs.len());
     for r in &runs {
-        if !seen.insert(r.face) || r.bounds.iter().any(|b| b.lp != 0) {
+        let lp = nth(&r.bounds, 0)?.lp;
+        if !seen.insert(r.face) || r.bounds.iter().any(|b| b.lp != lp) {
             return Ok(None);
         }
         let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
-        if face.record().loops.len() != 1 {
+        if lp == 0 && face.record().loops.len() != 1 {
             return Ok(None);
         }
         let Some(h) = ring_box(body, r.face)? else {
             return Ok(None);
         };
         holes.push(h);
+        discs.push((lp != 0).then_some(lp));
     }
     // Neighbours on one surface share one ring (their extensions would overlap, which no cut
     // takes): the pin merges the extended copies (`piecewise_merge`), here one ring over the
@@ -149,6 +156,13 @@ pub(super) fn close(
     let Some(groups) = groups(body, &runs, &holes)? else {
         return Ok(None);
     };
+    // A disc is its face's alone.
+    if groups
+        .iter()
+        .any(|g| g.len() > 1 && g.iter().any(|&i| discs.get(i).is_some_and(Option::is_some)))
+    {
+        return Ok(None);
+    }
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
     };
@@ -179,7 +193,8 @@ pub(super) fn close(
             }
         }
         let uv = uv.ok_or(LocalDefect::NoBox)?;
-        let Some(r) = ring(body, &fs, uv, ext, cx)? else {
+        let disc = g.first().and_then(|&i| discs.get(i).copied().flatten());
+        let Some(r) = ring(body, &fs, (uv, disc), ext, cx)? else {
             return Ok(None);
         };
         rings.push(r);
@@ -615,11 +630,14 @@ fn same_uv(a: &Surface, b: &Surface, over: &Extent3d, zone: f64) -> bool {
 /// the copies on one surface (`piecewise_merge`). The surface is the first face's own and the
 /// others share its parameterisation ([`same_uv`]), so the pcurves stand as they are, and an
 /// edge the body holds only to its recorded accuracy (a loose arc, a fitted curve) is the
-/// hole's as it is.
+/// hole's as it is. With `disc`, the one face's inner loop of that index holding the gap: the
+/// pin copies the face with that loop alone, flipped to be its outer loop (`ext_surface_rebuild`
+/// where the face shares no outer edge with the gap), so here the face's only loop is that
+/// loop reversed, the grown box's own boundary taken out.
 fn ring(
     body: &Brep,
     fs: &[FaceId],
-    uv: Extent2d,
+    (uv, disc): (Extent2d, Option<usize>),
     ext: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Ring>, LocalError> {
@@ -647,11 +665,34 @@ fn ring(
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
     // Each face's loop, copied in reverse: a hole of the grown face.
     let mut draft = made.body.edit();
+    // A disc's face drops the box's boundary: its edges and vertices go.
+    let boxed: Vec<EdgeId> = if disc.is_some() {
+        let f = made.body.face(made.faces).ok_or(LocalDefect::Boundary)?;
+        f.uses().map(|u| u.record().edge).collect()
+    } else {
+        Vec::new()
+    };
+    if disc.is_some() {
+        draft
+            .edit_face(made.faces, |r| r.loops.clear())
+            .ok_or(LocalDefect::Boundary)?;
+        for &e in &boxed {
+            if let Some((g, _)) = draft.remove_edge(e) {
+                for v in g.ends {
+                    draft.remove_vertex(v);
+                }
+            }
+        }
+    }
     let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     for &g in fs {
         let face = body.face(g).ok_or_else(|| absent(g.into()))?;
-        let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+        let lp = face
+            .record()
+            .loops
+            .get(disc.unwrap_or(0))
+            .ok_or(LocalDefect::Boundary)?;
         let mut uses = Vec::with_capacity(lp.uses.len());
         for u in lp.uses.iter().rev() {
             let e = if let Some(e) = edges.get(&u.edge) {
