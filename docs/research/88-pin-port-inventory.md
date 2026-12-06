@@ -39062,6 +39062,17 @@ Ledger: `procedural_sweep::record::{sweep_of, agrees, adopt_sweeps}` -> not-need
 
 Tests added: `scx-import-sc tests/sweep_threads.rs`, `a_thread_at_solidcrafts_tolerance_keeps_its_nets` and `a_finely_made_thread_keeps_its_nets_and_measures_as_the_pins` (one-turn rods, fixtures in `tests/data`, README there): the walls stay nets, the definitions are stored, and the body and three Booleans (box cut, slab cut, boss union) measure the pin's volumes to 1e-9. No tests removed. retries: none. slow-downs: none (no code path changed). sampled: none. solidcore bugs: none.
 
+## boolean10 port slice 3 as built (12-06): complete_merged_face_seam, the cone case
+
+**Pin route.** As B8-1 (PF1167): `complete_merged_face_seam` after each face merge completes a merged periodic face's seam across it, splitting the boundary edge it crosses. The pin does this for any periodic face; B8-1 ported the cylinder.
+
+**scx.** `scx-boolean` `build::run_on::shape` now takes a cone survivor as it takes a cylinder: the cone's frame gives the axis, and the seam's ruling is a line in the half-plane through the axis, so the run-on from the inner vertex to the crossing is a line on the cone, as on the cylinder. The crossings (`scx_brep::seam::crossings`) count only the half-plane, farther than the zone from the axis, so a run-on never reaches past a cone's apex; an apex vertex on the boundary is on the ruling and makes the group not the shape (slits, as before). Everything else is B8-1's, unchanged: a route chosen up front from topology and places, no retry, no fallback.
+
+**Test.** `scx-boolean` `cone_run_on::a_merged_cones_seam_runs_on_down_the_whole_cone` (new): a block with a half-frustum end (its own seam inside the block) united with a frustum on the same cone standing on it, both orders. On main the cone face kept a slit beside the upper frustum's seam (two edges used twice); now one cone face with one seam from (48, 8, 0) to (46, 8, 20), solid, the closed-form volume to 1e-8.
+
+**Left** (ledger stays partial): sphere and torus (the run-on is an arc); a seam with both ends inside; a boundary vertex on the ruling.
+
+sampled: none. retries: none. slow-downs: none (one more surface kind matched before the same certified count). solidcore bugs: none.
 ## swap threads slice 2 as built (12-06, area-swap-threads1-2): any curve as a screw or along-path profile (PF1045)
 
 The pin's screw sweep takes any B-spline profile curve, and its path sweep any curve; scx's `screw` and the perpendicular path sweep (`sweep::along`) refused an ellipse arc, a cubic, a hyperbola arc or a Bézier as `Unsupported::Segment`. Now:
