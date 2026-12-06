@@ -75,6 +75,7 @@ mod point;
 mod product;
 pub mod proportion;
 mod reduce;
+mod reduce_points;
 mod removal;
 mod reverse;
 mod run_tree;
@@ -94,6 +95,7 @@ pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
 pub use knots::{Approach, KnotVector};
 pub use reduce::DegreeReduction;
+pub use reduce_points::PointReduction;
 pub use removal::KnotRemoval;
 pub use shape::{CurveShape, LinearRun, Planarity};
 

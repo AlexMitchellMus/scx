@@ -58,6 +58,9 @@
 
 mod along;
 mod bridges;
+mod cornered;
+mod placed;
+pub use placed::re_origin;
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
@@ -950,7 +953,19 @@ pub fn sweep(
     // smooth open path (PF1046, the pin's `sweep_along_segments`), on the procedural walls.
     let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
     let smooth = smooth_open(path, doc.resolution());
-    let oblique = plain && smooth && !along::starts_on(plane, path, doc.resolution().zone().mm())?;
+    let on_start = along::starts_on(plane, path, doc.resolution().zone().mm())?;
+    // A plain profile drawn part way along a path with a corner or round a closed one is
+    // carried back to the start by the sweep's own motion (KC-2, SolidCraft's
+    // `at_path_start`), decided up front.
+    if plain
+        && !smooth
+        && !on_start
+        && let Some((moved, start)) =
+            placed::carried_back(profile, plane, path, doc.resolution().zone().mm())?
+    {
+        return ends::plain(&moved, &start, path, cx);
+    }
+    let oblique = plain && smooth && !on_start;
     // Rails, or a helix piece, along a smooth open path: the skin through the stations
     // (module `skin`, the pin's `sweep_controlled`), decided up front.
     let skinned =
