@@ -1689,7 +1689,10 @@ pub(crate) fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> 
 /// The unit direction into `face` from line edge `e`, square to it at its end `v`: towards
 /// the face's other edge at `v` where the face's angle there is below a half turn, away from
 /// it where the angle is reflex ([`reflex_at`]; the pin's `chamfer_planes_at`, #23136), the
-/// face then lying on the far side of the edge's line from the other edge.
+/// face then lying on the far side of the edge's line from the other edge. Where the other
+/// edge runs straight on from `e` (a plane face's angle of a half turn at `v`, as a support
+/// whose side edge continues the blended edge, row `PF1300`), the direction is the face's
+/// normal crossed with the loop's way along the two, the face lying to the loop's left.
 pub(crate) fn into_face(
     body: &Brep,
     face: FaceId,
@@ -1698,15 +1701,41 @@ pub(crate) fn into_face(
 ) -> Result<Vec3, SetbackError> {
     let (a, _) = away(body, e, v)?;
     let (b, _) = away(body, beside(body, face, e, v)?, v)?;
-    let w = (b - a * b.dot(a))
-        .normalized()
-        .ok_or(SetbackError::FaceCorner { face })?
-        .as_vec();
+    let Some(w) = (b - a * b.dot(a)).normalized() else {
+        return straight_into(body, face, a, v).ok_or(SetbackError::FaceCorner { face });
+    };
+    let w = w.as_vec();
     Ok(if reflex_at(body, face, v) == Some(true) {
         -w
     } else {
         w
     })
+}
+
+/// The unit direction into plane `face` square to `a` (a line's direction away from `v`)
+/// where the face's two edges at `v` run straight on through it ([`into_face`]): the face's
+/// normal crossed with the way its loop arrives at `v`, the face to the loop's left, as
+/// [`reflex_at`] reads the loop. `None` for a face that is no plane, or no one loop arrives at
+/// `v` along `a`'s line.
+fn straight_into(body: &Brep, face: FaceId, a: Vec3, v: VertexId) -> Option<Vec3> {
+    let f = body.face(face)?;
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let mut found = None;
+    for u in f.uses().filter(|u| u.end().id() == v) {
+        if found.is_some() {
+            return None;
+        }
+        let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
+        // the edge lies along `a`'s line, by the bound [`reflex_at`] reads a straight turn by
+        if arrive.cross(a).length() > 1e-9 {
+            return None;
+        }
+        found = n.cross(arrive).normalized().map(|w| w.as_vec());
+    }
+    found
 }
 
 /// Solves where three chamfers of both convexities mitre at a vertex `at` of three edges
