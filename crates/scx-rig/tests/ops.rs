@@ -387,8 +387,8 @@ fn a_sphere_less_a_box_corner_is_seven_eighths() {
 #[test]
 fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
-        go("transform_face", "{}", &[]).err(),
-        Some(Land::Unsupported("op transform_face".into()))
+        go("no_such_op", "{}", &[]).err(),
+        Some(Land::Unsupported("op no_such_op".into()))
     );
 }
 
@@ -442,10 +442,12 @@ fn two_squares_lofted_at_degree_one_are_their_frustum() {
         volume(&go("loft", &p, &[]).unwrap()),
         3.0 / 3.0 * (4.0 + 16.0 + 8.0),
     );
+    // as the pin's skin: two sections of as many curves each are ruled whatever the degree
+    // asked, the degree across them at most one less than their count
     let p = format!(r#"{{"cap": true, "degree": 3, "sections": {sections}}}"#);
-    assert_eq!(
-        go("loft", &p, &[]).err(),
-        Some(Land::Unsupported("loft degree".into()))
+    close(
+        volume(&go("loft", &p, &[]).unwrap()),
+        3.0 / 3.0 * (4.0 + 16.0 + 8.0),
     );
 }
 

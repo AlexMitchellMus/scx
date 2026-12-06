@@ -50,6 +50,7 @@ pub const MAPPED: &[&str] = &[
     "make_torus",
     "thicken",
     "offset_faces",
+    "transform_face",
     "draft",
     "merge_faces",
     "screw_sweep",
@@ -139,6 +140,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "transform" => transform(params, inputs, cx),
         "thicken" => thicken(params, inputs, cx),
         "offset_faces" => offset_faces(params, inputs, cx),
+        "transform_face" => transform_face(params, inputs, cx),
         "draft" => draft(params, inputs, cx),
         "merge_faces" => merge_faces(params, inputs, cx),
         "untrim_face" => untrim_face(params, inputs, cx),
@@ -733,6 +735,41 @@ fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
         .map_err(|e| landed(e.kind(), e.name()))
 }
 
+/// `transform_face` (`face`, `translate`, `origin`, `axis`, `angle`) of one operand:
+/// [`scx_local::move_faces`] of the picked face by [`scx_local::Motion::TurnThenShift`], the
+/// pin's `FaceMotion` (turned `angle` radians about `axis` through `origin`, then moved by
+/// `translate`); the other faces meet the moved one again. A zero axis is not well formed,
+/// even with no turn (the pin's `FaceMotion::new`). A motion that leaves the face's surface as
+/// it was returns the operand as it was (the pin's `Ok(false)`).
+fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    use scx_local::Motion;
+    let o = one("transform_face", inputs)?;
+    let (Some(shift), Some(point), Some(axis), Some(angle)) = (
+        vector(get(p, "translate")),
+        point(get(p, "origin")),
+        vector(get(p, "axis")).and_then(Vec3::normalized),
+        num(get(p, "angle")),
+    ) else {
+        return Err(input("transform_face", "translate, origin, axis or angle"));
+    };
+    let faces = picked("transform_face", crate::pick::faces(get(p, "face"), o, cx))?;
+    let [face] = faces.as_slice() else {
+        return Err(input("transform_face", "face: one face"));
+    };
+    let by = Motion::TurnThenShift {
+        point,
+        axis,
+        angle,
+        shift,
+    };
+    scx_local::move_faces(o.body, &[*face], by, cx)
+        .map(|d| Ran {
+            body: d.body,
+            work: d.report.work,
+        })
+        .map_err(|e| landed(e.kind(), &format!("transform_face {e}")))
+}
+
 /// `draft` (faces, neutral plane, pull, angle) of one operand: `scx_offset::draft_faces`, the
 /// faces turned about their trace on the neutral plane, a positive angle turning the outward
 /// normal toward the pull (the pin's "leaning in going along pull"), blends following.
@@ -957,10 +994,18 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let one_loop = looped
         .as_ref()
         .map_or(true, |l| l.iter().all(|loops| loops.len() == 1));
-    // planar one-loop sections whose pieces the plane loft takes go to it; others (sections in
-    // no plane, holes, NURBS pieces it does not take) curve by curve, the pin's wire route
+    // sections of as many curves each are the pin's skin, curve i with curve i, whatever their
+    // planes (SolidCraft #2570, #3111)
+    let paired = sections
+        .iter()
+        .map(|s| s.as_array().map(<[_]>::len))
+        .collect::<Option<Vec<_>>>()
+        .is_some_and(|n| n.windows(2).all(|w| w.first() == w.last()));
+    // other planar one-loop sections whose pieces the plane loft takes go to it; others
+    // (sections in no plane, holes, NURBS pieces it does not take) curve by curve, the pin's
+    // wire route
     let planar = match planes {
-        Some(planes) if cap && one_loop => {
+        Some(planes) if cap && one_loop && !paired => {
             if degree != sections.len().saturating_sub(1).min(3) {
                 return Err(Land::Unsupported("loft degree".into()));
             }

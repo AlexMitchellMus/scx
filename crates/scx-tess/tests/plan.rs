@@ -16,6 +16,7 @@
 
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
@@ -320,9 +321,11 @@ fn a_plan_of_a_wall_thinner_than_its_chords_is_its_mesh() {
     }
 }
 
+/// A wrong body: one plane's two loops cross. The mesh refuses that face; a display plan fills
+/// it leniently (the pin's `plan_or_fill`, PF1475), naming it with the mesh's refusal and
+/// owing `LenientFill`, and meshes every other face.
 #[test]
-fn a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest() {
-    // A wrong body: one plane's two loops cross. Its other faces can be meshed.
+fn a_plan_fills_leniently_the_face_whose_loops_cross_and_meshes_the_rest() {
     let text = include_str!("data/wrong_loops_cross.txt");
     let body = read_text(text, &Document::default(), Limits::default()).unwrap();
     let s = spec(0.01);
@@ -331,27 +334,18 @@ fn a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest() {
         panic!("{e:?}");
     };
     let (mesh, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let out: Vec<_> = stats.unmeshed.iter().map(|r| (r.face, &r.reason)).collect();
-    assert_eq!(out, [(left, &e)]);
+    assert!(stats.unmeshed.is_empty(), "{stats:?}");
     assert!(stats.unsampled_edges.is_empty());
-    let planes = body
-        .faces()
-        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
-        .count();
-    assert_eq!(stats.planar, planes - 1);
-    assert_eq!(
-        stats.planar + stats.curved + stats.grid + 1,
-        body.faces().len()
-    );
-    // Every other face has triangles, the one left out none.
+    let filled: Vec<_> = stats.lenient.iter().map(|r| (r.face, &r.reason)).collect();
+    assert_eq!(filled, [(left, &e)]);
+    assert_eq!(stats.owed, Some(Owed::LenientFill));
+    assert_eq!(stats.planar + stats.curved + stats.grid, body.faces().len());
+    // Every face has triangles, each within the chord.
     let with = mesh.faces_with_triangles(body.face_slots());
     for f in body.faces() {
-        assert_eq!(with[f.id().index()], f.id() != left, "{:?}", f.id());
+        assert!(with[f.id().index()], "{:?}", f.id());
     }
     for (f, c) in &mesh.chord_bound {
-        assert!(*f != left && *c <= mm(0.01), "{f:?}");
-    }
-    for &f in &mesh.face_of {
-        assert_ne!(f, left);
+        assert!(*c <= mm(0.01), "{f:?}");
     }
 }

@@ -78,4 +78,5 @@ owed_kinds! {
     OpenEndLift = 145, "open_end_lift", "solidcore::blend::fillet_geom::p6::FilletBrep::calc_fillet_end_with_lookup";
     FitNetRead = 147, "fit_net_read", "solidcore::offset::offset_executive::p1::OffsetExecutive::replace_implicit_offsets";
     ExportNetGap = 151, "export_net_gap", "solidcore_step::write::topology::as_form";
+    LenientFill = 152, "lenient_fill", "solidcore_tess::mesher::plan_or_fill";
 }
