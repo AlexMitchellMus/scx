@@ -3162,10 +3162,15 @@ fn rows() -> Vec<Row> {
         if l.is_empty() || l.starts_with('#') {
             continue;
         }
-        let mut it = l.splitn(3, '|');
+        let mut it = l.splitn(4, '|');
         let key = it.next().unwrap_or_default().to_string();
         let class = it.next().unwrap_or_default();
-        let reason = it.next().unwrap_or_default().to_string();
+        let mut reason = it.next().unwrap_or_default().to_string();
+        // what the pin's test asserts, for the parity table
+        if let Some(pin) = it.next() {
+            reason.push_str(" pin=");
+            reason.push_str(pin);
+        }
         let outcome = match class {
             "unsupported" => "unsupported",
             "pending" => "pending",

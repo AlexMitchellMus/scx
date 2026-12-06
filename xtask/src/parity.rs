@@ -19,7 +19,7 @@
 //! - `BOTH-REFUSE`: neither builds a right answer (refusals, and a wrong build beside a refusal).
 //! - `PIN-WRONG-SCX-REFUSES`: the truth (or a ruling) is a refusal and the pin builds.
 //! - `PIN-UNKNOWN`: scx refuses or names it unsupported in a replay of the pin's own test whose
-//!   count line does not say what the pin does (the suite does not record it).
+//!   count line does not say what the pin does (no ` pin=built|refused|app` at its end).
 //! - `NOT-COMPARED`: the pin's side is not run (an operand an earlier step made, a harness that
 //!   cannot express the input), or the call is not replayed at all.
 //!
@@ -522,9 +522,16 @@ fn offset(rest: &str) -> Judged {
 }
 
 /// The replays of the pin's own tests (truth only; the pin is not run): the pin is taken to
-/// pass its own test, so a build at the test's closed form is `SAME`. A refusal the line does
-/// not say the pin shares is `PIN-UNKNOWN`.
+/// pass its own test, so a build at the test's closed form is `SAME`. A refusal or an
+/// unsupported case whose line ends ` pin=<what the test asserts>` is `GAP-REFUSE` where the
+/// test builds (`built`), `BOTH-REFUSE` where it asserts the refusal (`refused`), and
+/// `NOT-COMPARED` where it tests the application's record, not the kernel (`app`); one whose
+/// line does not say is `PIN-UNKNOWN`.
 fn replay(suite: &str, rest: &str) -> Judged {
+    let (rest, says) = match rest.rsplit_once(" pin=") {
+        Some((r, s)) if !s.contains(' ') => (r, Some(s)),
+        _ => (rest, None),
+    };
     let (cat, why) = rest.split_once(' ').unwrap_or((rest, ""));
     let pin = "pin-test";
     let not_replayed =
@@ -543,6 +550,24 @@ fn replay(suite: &str, rest: &str) -> Judged {
             judged(Group::GapRefuse, pin, "closed-form", &cause_of(why))
         }
         "differs" => judged(Group::GapWrong, pin, "closed-form", &cause_of(why)),
+        "refused" | "unsupported" | "failed" if says == Some("built") => judged(
+            Group::GapRefuse,
+            "pin-test built",
+            "-",
+            &format!("{cat} {}", cause_of(why)),
+        ),
+        "refused" | "unsupported" | "failed" if says == Some("refused") => judged(
+            Group::BothRefuse,
+            "pin-test refused",
+            "refusal",
+            &format!("{cat} {}", cause_of(why)),
+        ),
+        "unsupported" if says == Some("app") => judged(
+            Group::NotCompared,
+            pin,
+            "-",
+            &format!("app {}", cause_of(why)),
+        ),
         "refused" | "unsupported" | "failed" => judged(
             Group::PinUnknown,
             pin,
@@ -847,6 +872,28 @@ mod tests {
         );
         assert_eq!(
             replay("step_replay", "unsupported not-replayed-x").group,
+            Group::NotCompared
+        );
+        assert_eq!(
+            replay("blend_replay", "refused blend_too_large pin=refused").group,
+            Group::BothRefuse
+        );
+        let gap = replay(
+            "defeature_replay",
+            "unsupported Delete:NeighbourCount pin=built",
+        );
+        assert_eq!(gap.group, Group::GapRefuse);
+        assert_eq!(gap.cause, "unsupported Delete:NeighbourCount");
+        assert_eq!(
+            replay(
+                "sketch_replay",
+                "unsupported the record (ids, saving) pin=app"
+            )
+            .group,
+            Group::NotCompared
+        );
+        assert_eq!(
+            replay("defeature_replay", "unsupported not-replayed-x pin=built").group,
             Group::NotCompared
         );
         assert_eq!(
