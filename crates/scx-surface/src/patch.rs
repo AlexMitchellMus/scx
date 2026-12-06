@@ -200,6 +200,33 @@ impl<'s> Patch<'s> {
         j.is_finite().then_some(j)
     }
 
+    /// [`Patch::jet`], a NURBS piece's met with its Bernstein form
+    /// ([`NurbsSurface::partials_over_piece_tight`]): no wider, and on a wide box of a rational
+    /// piece much narrower, at the Bernstein form's cost. An analytic kind's is [`Patch::jet`]'s.
+    // perf: the Bernstein form's products, 3.4x to 13x a NURBS jet's Taylor form per call
+    // (PF1554, `partials_over_piece_tight`'s module docs); only `Surface::jet_over` pays it.
+    pub fn jet_tight(&self, u: Ivl, v: Ivl) -> Option<Jet> {
+        let j = match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(span)) => {
+                jet_of(&n.partials_over_piece_tight::<2>(span, [u, v]).ok()?)?
+            }
+            _ => return self.jet(u, v),
+        };
+        j.is_finite().then_some(j)
+    }
+
+    /// [`Patch::jet1`] as [`Patch::jet_tight`] tightens [`Patch::jet`].
+    // perf: as `jet_tight`, 3.2x to 6.6x for the first partials (PF1554).
+    pub fn jet1_tight(&self, u: Ivl, v: Ivl) -> Option<Jet1> {
+        let j = match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(span)) => {
+                jet1_of(&n.partials_over_piece_tight::<1>(span, [u, v]).ok()?)?
+            }
+            _ => return self.jet1(u, v),
+        };
+        j.is_finite().then_some(j)
+    }
+
     /// The point and partials to total order 4 over `u x v`, as [`Patch::jet`] encloses
     /// them: a NURBS piece through `partials_over_piece::<4>`, an analytic kind's formula in
     /// [`BoxJet`] (each coefficient over the box, scaled back to the partial). For a proof

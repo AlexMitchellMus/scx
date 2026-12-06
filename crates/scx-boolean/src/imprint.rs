@@ -1058,9 +1058,10 @@ impl Build<'_> {
     }
 
     /// Folds together two pieces of one operand's split edges that join the same two draft
-    /// vertices beside an uncut face of both, where one is straight and the other stays within
-    /// coincidence of it over its whole length (`PF991`): they are one edge, the straight
-    /// one, and the face between them is no face. A round's arc leaving a cap's line at a
+    /// vertices beside an uncut face of both, where one stays within coincidence of the other
+    /// over its whole length (`PF991` for a line and a curve, `PF1012` for two curves): they
+    /// are one edge, the straighter one, and the face between them is no face. A round's arc
+    /// leaving a cap's line at a
     /// tangent, both cut 1e-4 from the tangent point, leaves a cusp between the cuts at most
     /// 1.7e-9 wide, which the pinch split would otherwise keep as a face of its own: one no
     /// later operation can find a point inside of away from its rim. The bound is in closed
@@ -1098,33 +1099,27 @@ impl Build<'_> {
             if !beside {
                 continue;
             }
-            let straight = |e: scx_brep::Edge<'_>| {
-                matches!(
-                    e.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                )
-            };
-            let (line, other) = if straight(ep) {
-                (p, q)
-            } else if straight(eq) {
-                (q, p)
-            } else {
+            let (Some(pp), Some(pq)) = (self.piece(side, p), self.piece(side, q)) else {
                 continue;
             };
-            let (Some(lp), Some(op)) = (self.piece(side, line), self.piece(side, other)) else {
+            // The piece kept is the straighter one (`PF1012`): a line, else the one that
+            // stands less far off its own chord; the first on a tie.
+            let (keep, other) = match (self.bow(side, p.0, pp), self.bow(side, q.0, pq)) {
+                (Some(bp), Some(bq)) if bq < bp => (q, p),
+                (Some(_), Some(_)) => (p, q),
+                _ => continue,
+            };
+            let (Some(lp), Some(op)) = (self.piece(side, keep), self.piece(side, other)) else {
                 continue;
             };
             let reach = self.ops.coincidence(
                 crate::geom::recorded(ep.accuracy()),
                 crate::geom::recorded(eq.accuracy()),
             );
-            if !self.within(side, (line.0, lp), (other.0, op), reach) {
+            if !self.within(side, (keep.0, lp), (other.0, op), reach) {
                 continue;
             }
-            // The straight piece's draft edge runs from its start, or its end where it runs
+            // The kept piece's draft edge runs from its start, or its end where it runs
             // against its operand edge.
             let [s0, s1] = lp.ends;
             let start = if lp.reversed { s1 } else { s0 };
@@ -1149,43 +1144,52 @@ impl Build<'_> {
         self.edges.get(&(side, edge))?.get(k).copied()
     }
 
-    /// Whether every point of the piece `other` of `side` is within `reach` of the straight
-    /// piece `line`: bounded in closed form on `line`'s frame ([`distance_range`]: exact for a
-    /// line, a circle and an ellipse), by how far it stands off `line` across it and past its
-    /// ends along it.
+    /// The curve of `side`'s edge `e`.
+    fn curve_of(&self, side: Side, e: EdgeId) -> Option<&Curve> {
+        match self.ops.of(side).edge(e).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve { curve, .. }) => Some(curve),
+            _ => None,
+        }
+    }
+
+    /// How far the piece `p` of `side`'s edge `e` stands off the chord between its ends
+    /// ([`ChordFrame`]'s bound, [`chord_frame`]): 0 for a line, `None` where it has no closed form.
+    fn bow(&self, side: Side, e: EdgeId, p: Piece) -> Option<f64> {
+        let (c, t) = (self.curve_of(side, e)?, p.t?);
+        let f = chord_frame(c, t)?;
+        Some(f.spread(c, t)?.1)
+    }
+
+    /// Whether every point of the piece `other` of `side` is within `reach` of the piece
+    /// `keep`, bounded in closed form on `keep`'s chord frame ([`distance_range`]: exact for
+    /// a line, a circle and an ellipse). A point of `other` whose place along the chord lies
+    /// within `keep`'s range has a point of `keep` at the same place, at most the two pieces'
+    /// distances off the chord apart; past that range, add how far past (`PF991`, `PF1012`).
+    /// For a straight `keep` this is how far `other` stands off it across and past its ends.
     fn within(
         &self,
         side: Side,
-        line: (EdgeId, Piece),
+        keep: (EdgeId, Piece),
         other: (EdgeId, Piece),
         reach: f64,
     ) -> bool {
-        let body = self.ops.of(side);
-        let curve = |e: EdgeId| match body.edge(e).map(scx_brep::Edge::shape) {
-            Some(EdgeShape::Curve { curve, .. }) => Some(curve),
-            _ => None,
-        };
-        let (Some(lc), Some(oc), Some(tl), Some(to)) =
-            (curve(line.0), curve(other.0), line.1.t, other.1.t)
-        else {
+        let (Some(kc), Some(oc), Some(tk), Some(to)) = (
+            self.curve_of(side, keep.0),
+            self.curve_of(side, other.0),
+            keep.1.t,
+            other.1.t,
+        ) else {
             return false;
         };
-        let a = lc.point(tl.min());
-        let Some((len, u)) = (lc.point(tl.max()) - a).length_and_unit() else {
+        let Some(f) = chord_frame(kc, tk) else {
             return false;
         };
-        let Ok([_, y, z]) = u.as_vec().make_unit_ortho_vectors(None) else {
+        let (Some((ka, kx)), Some((oa, ox))) = (f.spread(kc, tk), f.spread(oc, to)) else {
             return false;
         };
-        let far = |n: Vec3| distance_range(oc, to, a, n);
-        let (Some(along), Some(h1), Some(h2)) = (far(u.as_vec()), far(y.as_vec()), far(z.as_vec()))
-        else {
-            return false;
-        };
-        let off = |(lo, hi): (f64, f64)| lo.abs().max(hi.abs());
-        let past = (-along.0).max(along.1 - len).max(0.0);
-        let (x, y) = (off(h1), off(h2));
-        x * x + y * y + past * past <= reach * reach
+        let past = (ka.0 - oa.0).max(oa.1 - ka.1).max(0.0);
+        let x = kx + ox;
+        x * x + past * past <= reach * reach
     }
 
     /// Records as an edge's accuracy how far its curve ends from a vertex, where that is
@@ -2530,4 +2534,37 @@ pub(crate) fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
         }
     }
     out
+}
+
+/// A frame on the chord of `curve` over `t`: its start, and unit vectors along the chord and
+/// across it.
+struct ChordFrame {
+    o: Point3,
+    along: Vec3,
+    across: [Vec3; 2],
+}
+
+/// [`ChordFrame`] on the chord of `curve` over `t`; `None` where its ends meet.
+fn chord_frame(curve: &Curve, t: Extent1d) -> Option<ChordFrame> {
+    let o = curve.point(t.min());
+    let (_, u) = (curve.point(t.max()) - o).length_and_unit()?;
+    let [_, y, z] = u.as_vec().make_unit_ortho_vectors(None).ok()?;
+    Some(ChordFrame {
+        o,
+        along: u.as_vec(),
+        across: [y.as_vec(), z.as_vec()],
+    })
+}
+
+impl ChordFrame {
+    /// The range of `curve` over `t` along the chord, and a bound on how far it stands off
+    /// the chord's line (the two across ranges' largest sizes, combined): in closed form by
+    /// [`distance_range`], `None` for a kind it does not take.
+    fn spread(&self, curve: &Curve, t: Extent1d) -> Option<((f64, f64), f64)> {
+        let far = |n: Vec3| distance_range(curve, t, self.o, n);
+        let off = |(lo, hi): (f64, f64)| lo.abs().max(hi.abs());
+        let along = far(self.along)?;
+        let (h1, h2) = (off(far(self.across[0])?), off(far(self.across[1])?));
+        Some((along, (h1 * h1 + h2 * h2).sqrt()))
+    }
 }

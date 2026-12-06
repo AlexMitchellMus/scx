@@ -1708,6 +1708,15 @@ Evidence: a probe of the application's `sweep_sheet` on the current pin (researc
 
 Evidence: the pin's volumes on its own model (research 88, "blend-cases8 port slice 1 as built") and its recorded answers. Current pin.
 
+### `constant-round-second-radius-arc-patched`
+
+**The pin's constant round with a second radius (the fork's per-edge second radii) on a circular section builds a distorted arc where the radii differ by under a tenth, and drops the sections where they differ by more.** The solver (`constant_radius_from_edgeuse`) offsets the two faces by `r0` and `r1` and takes the spine where the offsets meet, the feet as its drops: a sound station. The section is the caller's.
+- The truth: the arc about the spine point through both feet exists only where the two feet are equally far from it (`r0 = r1`). Two offsets give a sound section only as a chord between the feet (the pin's Linear, exact; every pin test with a second radius is Linear) or as a conic tangent to both faces.
+- The application (`fillet_standard_solver/p1.rs` 3420-3523): a circular section is the arc about the spine point of radius `|p1 - c|`; where the radii differ by more than a tenth the section is dropped (fewer sections, or `TooFewCrossSections`); under a tenth the arc's end points are moved onto the feet (`edit_end_point`), so the arc is neither tangent to the faces nor a conic. Its ball definition gives none for `r0 != r1` (`fillet_executive/p2.rs` 3420-3425) and its conic generator refuses a two-distance fillet (`fillet_solver/p1.rs` 351). No pin test covers it.
+- scx (row `PF1289`, blend-port3 slice 2): `Chamfer::Offsets` holds the two offsets as the pin's station (`DefSize::Offsets`) and takes a chord only; a circle, a conic or a smooth section with two offsets is refused by name (`SizeError::OffsetsNeedChord`, `scx-blend chamfer_offsets::two_offsets_with_another_section_are_refused_by_name`).
+
+Evidence: reading of the pin's solver and generator at the current pin (research 88, "blend-port3 port slice 2 as built"; the options in the PF1289 note).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

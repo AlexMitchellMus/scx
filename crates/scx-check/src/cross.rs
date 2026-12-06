@@ -230,6 +230,7 @@ use self::corner::Local;
 
 mod band;
 mod corner;
+mod side;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
@@ -435,6 +436,11 @@ fn pair(
                 return Ok(());
             }
         }
+    }
+    // A plane meeting a NURBS face only on sides of its domain, from the nets (`side`
+    // module doc): every common point is on that face's boundary, so no crossing.
+    if side::meets_on_sides_only(a.surface(), b.surface()) {
+        return Ok(());
     }
     // The closed-form intersection: one unit.
     if budget.charge(1).is_err() {

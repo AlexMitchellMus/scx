@@ -39,6 +39,15 @@
 //! pin's two-distance fillet: [`crate::two_distance_conic`]); asked with another section it
 //! is refused ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
 //!
+//! **A chamfer by its offsets** ([`Chamfer::Offsets`], row `PF1289`: the pin's constant
+//! round with a second radius, the fork's `pOptSecondRadii`, f653ac9): the point whose feet
+//! are the rails stands `first` off the face `along` and `second` off the other, at every
+//! station ([`DefSize::Offsets`], no wedge conversion and no held setbacks). It takes only a
+//! [`Section::Chord`]: the pin builds a second radius soundly only so; its circular section
+//! with two radii moves an arc's ends onto the feet (docs/12
+//! `constant-round-second-radius-arc-patched`) and its conic is refused, so here any other
+//! section is [`SizeError::OffsetsNeedChord`].
+//!
 //! **A law** ([`EdgeLaw`], the 80 `BL17b` write-up) is a radius or chord width varying along
 //! one edge: polynomial pieces in Bernstein form, the first value at the vertex `from` and
 //! the last at the edge's other vertex. One piece is [`EdgeLaw::new`]; a B-spline
@@ -492,6 +501,17 @@ pub enum Chamfer {
         /// The face the first setback is along; one of each asked edge's two faces.
         along: FaceId,
     },
+    /// The point whose feet are the rails `first` off `along` and `second` off the edge's
+    /// other face, held at every station (module docs, row `PF1289`): a [`Section::Chord`]
+    /// only.
+    Offsets {
+        /// The offset from `along`.
+        first: Length,
+        /// The offset from the other face.
+        second: Length,
+        /// The face the first offset is from; one of each asked edge's two faces.
+        along: FaceId,
+    },
     /// `distance` back along `along`, the chamfer at `angle` (radians) to that face.
     DistanceAngle {
         /// The setback along `along`.
@@ -517,6 +537,15 @@ impl Chamfer {
                 second,
                 along: to(along),
             },
+            Self::Offsets {
+                first,
+                second,
+                along,
+            } => Self::Offsets {
+                first,
+                second,
+                along: to(along),
+            },
             Self::DistanceAngle {
                 distance,
                 angle,
@@ -538,7 +567,9 @@ impl Size {
         match *self {
             Self::Law(ref law) => Length::from_mm(law.largest()),
             Self::Radius(l) | Self::ChordWidth(l) | Self::Chamfer(Chamfer::Equal(l)) => l,
-            Self::Chamfer(Chamfer::Distances { first, second, .. }) => {
+            Self::Chamfer(
+                Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. },
+            ) => {
                 if first.mm() >= second.mm() {
                     first
                 } else {
@@ -655,6 +686,27 @@ impl Size {
             Self::Chamfer(chamfer) => chamfer,
             Self::Law(_) => return Err(SizeError::LawNotMapped { edge }),
         };
+        if let Chamfer::Offsets {
+            first,
+            second,
+            along,
+        } = chamfer
+        {
+            if section != Section::Chord {
+                return Err(SizeError::OffsetsNeedChord { section });
+            }
+            let r = [positive(first)?, positive(second)?];
+            let [r1, r2] = match faces {
+                [f, _] if f == along => r,
+                [_, f] if f == along => [r[1], r[0]],
+                _ => return Err(SizeError::NotAlong { edge, face: along }),
+            };
+            return Ok(AtWedge {
+                size: DefSize::Offsets([Length::from_mm(r1), Length::from_mm(r2)]),
+                offsets: [r1, r2],
+                setbacks: [(r2 + r1 * c) / s, (r1 + r2 * c) / s],
+            });
+        }
         if !matches!(section, Section::Chord | Section::Conic(_)) {
             return Err(SizeError::ChamferNeedsChord { section });
         }
@@ -727,6 +779,17 @@ impl Size {
                 second,
                 along,
             } => ([positive(first)?, positive(second)?], along),
+            // the feet of the point `r_along` off `along` and `r_other` off the other face:
+            // `d_along = (r_other + r_along cos a) / sin a` (module docs)
+            Chamfer::Offsets {
+                first,
+                second,
+                along,
+            } => {
+                let (r0, r1) = (positive(first)?, positive(second)?);
+                let (s, c) = (fmath::sin(wedge), fmath::cos(wedge));
+                ([(r1 + r0 * c) / s, (r0 + r1 * c) / s], along)
+            }
             Chamfer::DistanceAngle {
                 distance,
                 angle,
@@ -872,6 +935,12 @@ pub enum SizeError {
         /// The section asked.
         section: Section,
     },
+    /// A chamfer by its offsets ([`Chamfer::Offsets`], the pin's constant round with a second
+    /// radius) was asked with a section other than [`Section::Chord`] (module docs).
+    OffsetsNeedChord {
+        /// The section asked.
+        section: Section,
+    },
     /// A law's values do not make a [`Law`].
     Law {
         /// Why.
@@ -986,6 +1055,7 @@ impl SizeError {
             Self::Folds { .. } => "size_folds",
             Self::NotAlong { .. } => "size_not_along",
             Self::ChamferNeedsChord { .. } => "size_chamfer_needs_chord",
+            Self::OffsetsNeedChord { .. } => "size_offsets_need_chord",
             Self::Law { .. } => "size_law",
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
@@ -1041,6 +1111,12 @@ impl fmt::Display for SizeError {
                 write!(
                     f,
                     "a chamfer takes a chord or conic section, not a {section} section"
+                )
+            }
+            Self::OffsetsNeedChord { section } => {
+                write!(
+                    f,
+                    "two offsets take a chord section, not a {section} section"
                 )
             }
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),

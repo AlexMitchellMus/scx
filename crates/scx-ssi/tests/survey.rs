@@ -72,10 +72,13 @@ struct Case {
 }
 
 /// A plane at height `3 - delta` through a sphere of radius 3: a loop of radius
-/// `sqrt(delta (6 - delta))`.
+/// `sqrt(delta (6 - delta))`. The plane's origin puts the loop's centre a third of the way
+/// across its square in both directions, away from every halving of the square, so a small
+/// loop lies inside one plane piece however far the survey evens the plane (row PF1546).
 fn tiny_loop(delta: f64) -> Case {
     let h = 3.0 - delta;
-    let p = Plane::new(frame([0.1, 0.2, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let o = 5.0 / 3.0;
+    let p = Plane::new(frame([o, o, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
     Case {
         name: "tiny_loop",
         a: sphere([0.0; 3], 3.0),
