@@ -47884,6 +47884,39 @@ Both rows were found passing on main (81d11120a) with no kernel change: the fix 
 Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
 
 retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## blend-rails1 port slice 2 as built (12-06, PF1288)
+
+Branch `area-blend-rails1-2`, on slice 1. WR-300's replacement of the concave N x N corner's side on `T`, as ruled
+(12-06 PF1288 WR-300, (b)). `TSide::vertex_on_convex_side` is the pin's `test_rail_rail_interpolation_curve`: drop the
+corner vertex on the side, take the nearest point (64 candidates per piece, then a golden-section search: a candidate
+search, not a retry), and test the vertex against the curvature there. Where it lies on the convex side, the side is
+`wr300_cubic`: the cubic B-spline over knots `0 0 0 0 .5 1 1 1 1` with points `tb`, `tb + l db`, `x`, `ta + l da`, `ta`.
+Here `x` is the rails' crossing (the pin's `rail_rail_intersect`, which for line rails on a plane is their meeting), and
+`l = 0.3 |x - end| / |cos|` with unit rail tangents. It is split into its two Bezier pieces for the exact fill. The pin
+builds degree 2 from the same data, which starts at the second point and misses `x`, so it is recorded as docs/12
+`wr300-cubic-degree-two`; no pin probe has been run. The side's field and its uv curve take the pieces (`TSide::across`,
+`TSide::chart_curve`).
+
+Where it runs: on `box_diff_cyl`'s body with the concave end arcs rounded 0.3 to 1.2 over 0.1 everywhere else, it fires
+at all four opening corners. Each body is a solid with no findings (scx-check Import scope), and each corner side
+reaches its vertices tangent to the rails. At 1.5 the plan's trace refuses before the corner (`Procedural`, not this
+corner). It does not fire on the six `box_diff_cyl` replay rows (their counts are unchanged).
+
+Mapping:
+- `fillet_corner::p1::FilletCorner::test_rail_rail_interpolation_curve` -> `mixed::concave_nxn::TSide::vertex_on_convex_side` (whole).
+- `fillet_geom::p1::create_cubic_rail_rail_interpolant` -> `mixed::concave_nxn::wr300_cubic` (whole, as the cubic: docs/12).
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers`: partial still. Linear (chamfer `K`) and
+  curved `T` are left.
+
+Tests: unit test `wr300_runs_only_with_the_vertex_on_the_convex_side_and_its_cubic_meets_the_rails` (trigger both
+ways, ends, tangents, C2 at the knot, the 0.3 arm). Difftest
+`t_blend_replay::a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rails` (K 1.0 over 0.1:
+Solid, clean, four two-span sides tangent to the rails; about 25 s). There is no truth volume: neither a closed form nor
+the pin's volume (which is the degree-2 curve) is available. Sampled: none. Retries: none. Slow-downs: the trigger test
+adds 64 evaluations per piece plus 80 golden-section steps per corner of this kind (closed-form Bezier evaluations),
+not measured separately: under 0.1 ms against a corner build of milliseconds.
 ## blend-session9 port slice 1 as built (12-06): PF1076 astride a law round's contact line
 
 **Gap.** A hole or boss whose footprint crosses a law round's contact line took the blend as it is and refused `Consumed` (`a_law_band_narrowing_past_the_feature_does_not_keep_it`). The pin keeps both: its keep_features sections the sheet by the feature's walls wherever they meet it, with no test that the footprint lies inside the band (probed at 303f928276: block 40 x 30 x 20, `variable_radius_fillet` 0.2 -> 12.2 on the front top edge, hole or boss r 2 about (20, 4): hole 23522.549173862, boss 23648.212880006, 9 faces each, check clean; the law round alone 23579.309882559).
