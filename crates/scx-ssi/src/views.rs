@@ -5,7 +5,7 @@
 //!
 //! | pin | here |
 //! |---|---|
-//! | `curves_from_views(k, a, a_dir, b, b_dir)` | [`curves_from_views`]: the branches with their certificates, not copies as B-splines |
+//! | `curves_from_views(k, a, a_dir, b, b_dir)` | [`curves_from_views`]: the branches with their certificates, not copies as B-splines, and what the answer owes ([`Views::owed`]) |
 //! | `views_do_not_meet(e)` | [`ViewsError::DoNotMeet`] |
 //! | `both_ways`: `create_extrude` of the curve moved back by the reach | [`both_ways`]: the tensor product of the curve and a degree-1 run, exact |
 //! | `intersect_surfaces_within` at `approx_tol3d` | [`general::intersect`](crate::general::intersect) with `within` the resolution's [`approx`](Resolution::approx) |
@@ -22,6 +22,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_RAD;
@@ -72,11 +73,25 @@ impl core::fmt::Display for ViewsError {
 
 impl std::error::Error for ViewsError {}
 
+/// [`curves_from_views`]'s answer: the meeting curves, and what a result built from them
+/// owes.
+#[derive(Debug, Clone)]
+pub struct Views {
+    /// The branches, each with its certificate against both extrusions.
+    pub branches: Vec<Branch>,
+    /// What a result built from the branches owes for a retry the intersector took, `None`
+    /// where it took none ([`Traced::owed`](crate::general::Traced::owed): `Owed::ScxRetry`
+    /// where a crossing run was written by the dense cubic after the march's proof of it
+    /// refused, row PF1216). There is no `cx` here: the caller that holds one notes it.
+    pub owed: Option<Owed>,
+}
+
 /// The 3D curves seen as `a` along `a_dir` and as `b` along `b_dir`: where `a` extruded
 /// along `a_dir` meets `b` extruded along `b_dir`, both ways from each curve (module docs:
 /// how far). The directions need not be unit vectors, nor the curves planar: a curve not
 /// flat across its direction is seen as its shadow along it. Each branch carries its
-/// certificate against both extrusions, traced to the resolution's approximation length.
+/// certificate against both extrusions, traced to the resolution's approximation length,
+/// with what the answer owes ([`Views::owed`]).
 ///
 /// # Errors
 ///
@@ -92,7 +107,7 @@ pub fn curves_from_views(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Branch>, ViewsError> {
+) -> Result<Views, ViewsError> {
     let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
     if !finite(a_dir) || !finite(b_dir) {
         return Err(ViewsError::Direction);
@@ -144,7 +159,10 @@ pub fn curves_from_views(
     if traced.branches.is_empty() {
         return Err(ViewsError::DoNotMeet);
     }
-    Ok(traced.branches)
+    Ok(Views {
+        branches: traced.branches,
+        owed: traced.owed,
+    })
 }
 
 /// `curve` extruded along the unit vector `unit` from `-reach` to `reach`: the curve in u

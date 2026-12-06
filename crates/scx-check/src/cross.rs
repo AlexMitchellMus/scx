@@ -1112,7 +1112,7 @@ fn followed(
     // ([`unbounded`]) is the search asked; with no samples to read (a closed curve run on past
     // its end), over the whole part.
     let runs = match pairs {
-        Some(p) => unbounded(c, on, &p, turn.is_some(), tol),
+        Some(p) => unbounded(c, on, &p, turn.is_some(), tol, budget, stop)?,
         None => vec![(t0, end)],
     };
     let Some(near) = within.copied().or(whole) else {
@@ -1155,13 +1155,19 @@ fn followed(
 /// the curves run together). A piece left above `tol` is halved, up to [`FOLLOW_SPLITS`]
 /// times; one still above it is a run (adjacent ones joined), as is a whole interval whose
 /// feet leave a closed NURBS `on`'s domain (`closed`).
+///
+/// Each knot node's Newton start and each piece bounded charge one unit of `budget` and poll
+/// `stop` (PF1434): a knot-dense pair of curves makes up to [`FOLLOW_SPLITS`] halvings per
+/// knot piece, which ran unbudgeted on adopted thread nets.
 fn unbounded(
     c: &Curve,
     on: &Curve,
     pairs: &[(f64, f64)],
     closed: bool,
     tol: f64,
-) -> Vec<(f64, f64)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64)>, Halt> {
     let mut runs: Vec<(f64, f64)> = Vec::new();
     for w in pairs.windows(2) {
         let [(ta, sa), (tb, sb)] = *w else {
@@ -1180,6 +1186,7 @@ fn unbounded(
         let sigma = (sb - sa) / (tb - ta);
         let mut nodes = vec![(ta, sa)];
         for k in knots_in(c, ta, tb) {
+            spend(budget, stop)?;
             let guess = sa + sigma * (k - ta);
             nodes.push((k, toward(on, c.point(k), guess)));
         }
@@ -1189,10 +1196,17 @@ fn unbounded(
             let [a, b] = *n else {
                 continue;
             };
-            follow.pieces(a, b, &mut runs);
+            follow.pieces(a, b, &mut runs, budget, stop)?;
         }
     }
-    runs
+    Ok(runs)
+}
+
+/// One unit of `budget` charged and `stop` polled: a turn of a loop whose own work (a few jet
+/// or enclosure evaluations) charges nothing else.
+fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    stop.check().map_err(|_| Halt::Cancelled)?;
+    budget.charge(1).map_err(|_| Halt::Exhausted)
 }
 
 /// How many times [`unbounded`] halves a piece its bound leaves above the allowance.
@@ -1279,12 +1293,22 @@ impl Follow<'_> {
     /// [`FOLLOW_SPLITS`]) nest calls, so a knot-dense `on` cannot run out of the thread's
     /// stack (PF1242: a 94-face union's check overflowed the default stack when this
     /// recursed once per knot).
-    fn pieces(&self, from: (f64, f64), to: (f64, f64), runs: &mut Vec<(f64, f64)>) {
+    ///
+    /// Each piece popped charges one unit of `budget` and polls `stop` (PF1434).
+    fn pieces(
+        &self,
+        from: (f64, f64),
+        to: (f64, f64),
+        runs: &mut Vec<(f64, f64)>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Halt> {
         let mut stack = vec![(from, to, 0)];
         while let Some(((ta, sa), (tb, sb), depth)) = stack.pop() {
             if ta >= tb || ta.is_nan() || tb.is_nan() {
                 continue;
             }
+            spend(budget, stop)?;
             let sigma = (sb - sa) / (tb - ta);
             if sigma != 0.0
                 && let Some(k) = first_knot_in(self.on, sa.min(sb), sa.max(sb))
@@ -1313,6 +1337,7 @@ impl Follow<'_> {
             stack.push(((tm, sm), (tb, sb), depth + 1));
             stack.push(((ta, sa), (tm, sm), depth + 1));
         }
+        Ok(())
     }
 
     /// `(b - a)^2 / 8 sup |c'' - sigma^2 on''|` over the piece, rounded up; infinite where an
@@ -1561,7 +1586,7 @@ enum Outcome {
 }
 
 /// Why a score could not be had.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Halt {
     Exhausted,
     Cancelled,
@@ -2010,7 +2035,11 @@ impl Pair<'_> {
         let Some(it) = items.get(i) else {
             return Err(Halt::Enclosure);
         };
-        budget.charge(1).map_err(|_| Halt::Exhausted)?;
+        // The unit covers the midpoint and the hull box of `[s0, s1]` below: the box reads
+        // every span the piece crosses, but the pieces of one halving level cross each span
+        // once, so a curve of `n` spans adds about `n` reads a level, `n log n` in all, to the
+        // units the pieces charge (PF1434).
+        spend(budget, stop)?;
         let m = 0.5 * (s0 + s1);
         let p = it.curve.point(m);
         let (v, slack, near) = self.score(p, it.target, budget, stop)?;
@@ -2496,7 +2525,7 @@ mod tests {
             .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
             .collect();
         let exact: Vec<(f64, f64)> = ts.iter().map(|&t| (t, t)).collect();
-        assert!(unbounded(&c, &c, &exact, false, tol).is_empty());
+        assert!(free(&c, &c, &exact, tol).is_empty());
         let skewed: Vec<(f64, f64)> = ts
             .iter()
             .map(|&t| {
@@ -2510,9 +2539,9 @@ mod tests {
                 )
             })
             .collect();
-        assert!(unbounded(&c, &c, &skewed, false, tol).is_empty());
+        assert!(free(&c, &c, &skewed, tol).is_empty());
         // a bow of 5e-4 on the other curve, its middle at t = 0.5
-        let runs = unbounded(&c, &cubic(5e-4), &exact, false, tol);
+        let runs = free(&c, &cubic(5e-4), &exact, tol);
         assert!(
             !runs.is_empty() && runs.iter().all(|r| 0.0 < r.0 && r.1 < 1.0),
             "{runs:?}"
@@ -2527,28 +2556,67 @@ mod tests {
     #[test]
     fn a_knot_dense_curve_is_followed_on_a_small_stack() {
         const SPANS: usize = 50_000;
-        let line = |spans: usize| {
-            let mut knots = vec![0.0; 2];
-            knots.extend((1..spans).map(|i| i as f64 / spans as f64));
-            knots.extend([1.0; 2]);
-            let pts = (0..=spans)
-                .map(|i| [8.0 * i as f64 / spans as f64, 0.0, 0.0])
-                .collect();
-            let k = KnotVector::new(1, knots).unwrap();
-            Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
-        };
-        let (c, on) = (line(1), line(SPANS));
+        let (c, on) = (dense_line(1), dense_line(SPANS));
         let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
             .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
             .map(|t| (t, t))
             .collect();
         let runs = std::thread::Builder::new()
             .stack_size(256 << 10)
-            .spawn(move || unbounded(&c, &on, &pairs, false, 1e-7))
+            .spawn(move || free(&c, &on, &pairs, 1e-7))
             .unwrap()
             .join()
             .unwrap();
         assert!(runs.is_empty(), "{runs:?}");
+    }
+
+    /// [`unbounded`] on an open `on`, with no limit and no stop.
+    fn free(c: &Curve, on: &Curve, pairs: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        match unbounded(c, on, pairs, false, tol, &mut budget, &stop) {
+            Ok(runs) => runs,
+            Err(h) => panic!("{h:?}"),
+        }
+    }
+
+    /// A line with `spans` equal knot spans, from the origin 8 along x.
+    fn dense_line(spans: usize) -> Curve {
+        let mut knots = vec![0.0; 2];
+        knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+        knots.extend([1.0; 2]);
+        let pts = (0..=spans)
+            .map(|i| [8.0 * i as f64 / spans as f64, 0.0, 0.0])
+            .collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
+    }
+
+    /// Following a knot-dense curve charges one unit a piece (PF1434): with no limit it costs
+    /// a unit per knot span or more; a limit of `n` below that ends it [`Halt::Exhausted`]
+    /// having charged `n + 1`, and a stop already set ends it [`Halt::Cancelled`] before any
+    /// piece is bounded.
+    #[test]
+    fn following_a_knot_dense_curve_charges_and_stops() {
+        const SPANS: usize = 4096;
+        let (c, on) = (dense_line(1), dense_line(SPANS));
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|t| (t, t))
+            .collect();
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let runs = unbounded(&c, &on, &pairs, false, 1e-7, &mut all, &stop);
+        assert!(matches!(runs.as_deref(), Ok([])), "{runs:?}");
+        assert!(all.used() >= SPANS as u64, "{}", all.used());
+        let mut short = Budget::new(100);
+        let r = unbounded(&c, &on, &pairs, false, 1e-7, &mut short, &stop);
+        assert!(matches!(r, Err(Halt::Exhausted)), "{r:?}");
+        assert_eq!(short.used(), 101);
+        stop.set();
+        let mut fresh = Budget::unlimited();
+        let r = unbounded(&c, &on, &pairs, false, 1e-7, &mut fresh, &stop);
+        assert!(matches!(r, Err(Halt::Cancelled)), "{r:?}");
+        assert_eq!(fresh.used(), 0);
     }
 
     /// What of `c` follows none of `rim`.

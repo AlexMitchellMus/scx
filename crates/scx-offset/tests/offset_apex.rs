@@ -195,14 +195,14 @@ fn a_ball_offset_to_its_centre_leaves_no_solid() {
 }
 
 #[test]
-fn a_ball_shelled_by_its_radius_is_the_ball() {
-    // A wall as thick as the radius leaves a cavity of no volume: the body less it is the
-    // ball, as a block whose walls just meet.
+fn a_ball_shelled_by_its_radius_is_refused() {
+    // A wall as thick as the radius leaves a cavity of no volume, with no face open: the
+    // wall is refused, as the pin's room test refuses it (PF1439).
     let b = ball();
-    let made = with_cx(|cx| shell(&b, &[], mm(-10.0), Join::Extend, cx))
-        .unwrap()
-        .body;
-    let v = vol(&made);
-    let want = 4.0 / 3.0 * PI * 1000.0;
-    assert!((v - want).abs() <= 1e-9 * want, "{v}");
+    let got = with_cx(|cx| shell(&b, &[], mm(-10.0), Join::Extend, cx));
+    assert!(
+        matches!(got, Err(OffsetError::WallTooThin { .. })),
+        "{:?}",
+        got.map(|d| d.body.faces().count())
+    );
 }

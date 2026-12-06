@@ -273,7 +273,9 @@ pub struct Rib {
     pub(crate) on_face: Option<Curve2>,
     /// The record of a marched rib (row `BL7r`): its sampled accuracy, Sampled with the proof
     /// it owes, or, for a tangent end's rib whose gaps from both surfaces are proved, its
-    /// certified [`Claim::CurveOnSurfaces`] (row `PF1001`); `None` for a cut rib.
+    /// certified [`Claim::CurveOnSurfaces`] (row `PF1001`); `None` for a cut rib, but for
+    /// one traced through the tracing's own retry (PF1216), Sampled owing [`Owed::ScxRetry`]
+    /// at its certificate's bound.
     pub(crate) sampled: Option<Arc<Recorded>>,
     /// The box the end face's surface is continued over where the cut ran past the face
     /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
@@ -2641,6 +2643,11 @@ struct CutPiece {
     /// A traced piece whose certificate is looser than the approximation tolerance: the
     /// cut through it is refused, not built.
     loose: bool,
+    /// Where the tracing took a retry (PF1216: [`Owed::ScxRetry`], the branch written by the
+    /// dense cubic after the march's proof of it refused,
+    /// [`scx_ssi::general::Traced::owed`]): what the rib owes, and its certificate's bound
+    /// from both surfaces, which the rib's edge records ([`Rib::sampled`]).
+    owed: Option<(Owed, Length)>,
 }
 
 impl Ctx<'_> {
@@ -4592,12 +4599,21 @@ impl Ctx<'_> {
                     self.pcurve(&piece.curve, fs, over)?,
                 ),
             };
+            // a cut traced through the tracing's own retry (PF1216) owes it on the rib's edge,
+            // recorded at its certificate's bound
+            let sampled = match piece.owed {
+                Some((owed, bound)) => Some(Arc::new(Recorded {
+                    acc: Accuracy::new(bound).ok_or(GeomError::Tolerance)?,
+                    basis: Basis::Sampled { owed },
+                })),
+                None => None,
+            };
             return Ok(Rib {
                 curve: piece.curve,
                 over,
                 on_blend,
                 on_face: Some(on_face),
-                sampled: None,
+                sampled,
                 grown,
             });
         }
@@ -4803,6 +4819,7 @@ impl Ctx<'_> {
                         curve: p.curve,
                         traced: None,
                         loose: false,
+                        owed: None,
                     })
                     .collect())
             }
@@ -4832,6 +4849,7 @@ impl Ctx<'_> {
                     },
                 })?;
                 let mut out = Vec::with_capacity(traced.branches.len());
+                let retried = traced.owed;
                 for b in traced.branches {
                     let c = &b.certificate;
                     let loose = !(c.curve.to_surfaces() <= within)
@@ -4842,6 +4860,7 @@ impl Ctx<'_> {
                         curve: Curve::Nurbs(b.curve),
                         traced: Some(b.pcurves),
                         loose,
+                        owed: retried.map(|o| (o, c.curve.to_surfaces())),
                     });
                 }
                 Ok(out)

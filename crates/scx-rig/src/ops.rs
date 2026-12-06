@@ -102,6 +102,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "offset_faces" => offset_faces(params, inputs, cx),
         "draft" => draft(params, inputs, cx),
         "merge_faces" => merge_faces(params, inputs, cx),
+        "split_faces" => crate::split::split_faces(params, inputs, cx),
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
 }
