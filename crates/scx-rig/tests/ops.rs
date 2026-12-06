@@ -582,3 +582,46 @@ fn a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces() {
     close(volume(&m), 2000.0);
     assert_eq!(m.faces().count(), 6);
 }
+
+/// A traced NURBS piece: `points` are `[x, y, z, w]`, the point in space and its weight.
+fn nurbs(degree: usize, knots: &[f64], points: &[[f64; 4]]) -> String {
+    format!(r#"{{"nurbs": {{"degree": {degree}, "knots": {knots:?}, "points": {points:?}}}}}"#)
+}
+
+#[test]
+fn a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall() {
+    let p = [
+        [0.0, 0.0, 0.0, 1.0],
+        [10.0, 0.0, 0.0, 1.0],
+        [10.0, 10.0, 0.0, 1.0],
+        [0.0, 10.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let k = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+    let b = go("extrude", &extrude(&[nurbs(1, &k, &p)], 5.0), &[]).unwrap();
+    close(volume(&b), 500.0);
+    // the four spans are one curve: one wall and the two caps
+    assert_eq!(b.faces().count(), 3);
+}
+
+#[test]
+fn a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder() {
+    // the points are where they are in space (not w times them), as the pin traces them
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = nurbs(
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[
+            [3.0, 0.0, 0.0, 1.0],
+            [3.0, 3.0, 0.0, h],
+            [0.0, 3.0, 0.0, 1.0],
+        ],
+    );
+    let p = [
+        arc,
+        line([0.0, 3.0, 0.0], [0.0, 0.0, 0.0]),
+        line([0.0, 0.0, 0.0], [3.0, 0.0, 0.0]),
+    ];
+    let b = go("extrude", &extrude(&p, 4.0), &[]).unwrap();
+    close(volume(&b), PI * 9.0 / 4.0 * 4.0);
+}

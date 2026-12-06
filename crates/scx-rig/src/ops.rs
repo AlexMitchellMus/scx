@@ -14,14 +14,15 @@ use scx_make::{Made, MakeError};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_planar::{Corner, Region, find_profiles};
+use scx_planar::{Corner, Region, SegmentKind, find_profiles};
 use scx_surface::Plane;
 use scx_taper::Taper;
 
 use crate::json::{field, get, num, nums};
 
-use crate::profile::{point, points, segments, vector};
+use crate::profile::{Placed, placed, point, points, vector};
 use crate::{Land, Operand, input, landed};
 use scx_num::vector3d::Point3;
 
@@ -125,8 +126,21 @@ fn booleaned(r: Result<Done<scx_boolean::NoItems>, BooleanError>) -> Result<Ran,
 /// kernel takes a profile's loops: a region filling another's hole is left out, a region
 /// inside that one's hole is kept, and so on ([`find_profiles`]).
 fn regions(op: &str, profile: &Json, frame: &Frame, cx: &mut Cx<'_>) -> Result<Vec<Region>, Land> {
+    regions_placed(op, profile, frame, cx).map(|(r, _)| r)
+}
+
+/// [`regions`], with the points where two spans of one NURBS piece meet ([`Placed::joints`]).
+fn regions_placed(
+    op: &str,
+    profile: &Json,
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Region>, Vec<Point2>), Land> {
     let res = cx.doc.resolution();
-    let segs = segments(profile, frame, res.zone().mm())?;
+    let Placed {
+        segments: segs,
+        joints,
+    } = placed(profile, frame, res.zone().mm())?;
     let mut budget = cx.budget();
     let found = find_profiles(&segs, res, &mut budget, cx.stop)
         .map_err(|e| Land::Refused(format!("{op} profile {e}").replace(' ', "_")))?;
@@ -165,7 +179,23 @@ fn regions(op: &str, profile: &Json, frame: &Frame, cx: &mut Cx<'_>) -> Result<V
     if kept.is_empty() {
         return Err(Land::Refused(format!("{op}_profile_bounds_no_region")));
     }
-    Ok(kept)
+    Ok((kept, joints))
+}
+
+/// `joins[l][i]` for [`scx_make::extrude_joined`]: segment `i` of loop `l` (the outer loop,
+/// then the holes) starts at a joint of one NURBS piece's spans, so goes on the curve of the
+/// segment before it.
+fn joins(region: &Region, joints: &[Point2]) -> Vec<Vec<bool>> {
+    let zone = region.resolution().zone().mm();
+    std::iter::once(region.outer())
+        .chain(region.holes())
+        .map(|l| {
+            l.segments()
+                .iter()
+                .map(|s| joints.iter().any(|&j| (s.start() - j).length() <= zone))
+                .collect()
+        })
+        .collect()
 }
 
 /// Each region's body, joined into one when there are several (`scx_boolean::boolean_all`
@@ -214,8 +244,12 @@ fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         scx_make::Span::new(Length::from_mm(len), Length::from_mm(0.0))
     };
     let mut bodies = Vec::new();
-    for r in regions("extrude", get(p, "profile"), &frame, cx)? {
-        bodies.push(made(scx_make::extrude(&r, &frame, span, cx))?);
+    let (regions, joints) = regions_placed("extrude", get(p, "profile"), &frame, cx)?;
+    for r in regions {
+        let joins = joins(&r, &joints);
+        bodies.push(made(scx_make::extrude_joined(
+            &r, &joins, &frame, span, cx,
+        ))?);
     }
     joined(bodies, cx)
 }
@@ -637,9 +671,25 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
             }
             let mut out = Vec::new();
             for (s, frame) in sections.iter().zip(planes) {
-                match segments(s, &frame, zone) {
-                    Ok(segs) => out.push(scx_make::loft::Section::new(frame, segs)),
-                    Err(Land::Unsupported(_)) => break,
+                match placed(s, &frame, zone) {
+                    // a NURBS of more than one span, or a kind past a cubic, goes the wire
+                    // route, as before NURBS pieces were placed by their spans
+                    Ok(p)
+                        if p.joints.is_empty()
+                            && p.segments.iter().all(|g| {
+                                matches!(
+                                    g.kind(),
+                                    SegmentKind::Line
+                                        | SegmentKind::Arc
+                                        | SegmentKind::Circle
+                                        | SegmentKind::Cubic
+                                )
+                            }) =>
+                    {
+                        out.push(scx_make::loft::Section::new(frame, p.segments));
+                    }
+                    // (a NURBS `nurbs_segments` refuses, too)
+                    Ok(_) | Err(Land::Unsupported(_) | Land::Refused(_)) => break,
                     Err(e) => return Err(e),
                 }
             }
