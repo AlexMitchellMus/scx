@@ -492,6 +492,8 @@ pub fn classify(
                     || crate::turn::side_face_turn(body, plan, corner)
                     || crate::turn::exact_turn(body, plan, corner)
                     || crate::turn::mixed_round_turn(body, plan, corner)))
+            // a turn ending on the face between its two side edges (row `PF1619`)
+            || (matches!(event, CornerEvent::Turn(_)) && crate::end_face::takes(body, corner))
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
@@ -549,6 +551,7 @@ pub fn classify(
         } else if corner.others().len() != sharp
             // a turn of two rounds crossed by its two other edges (row PF35)
             && !(sharp == 1 && crate::turn::crossed(body, corner))
+            && !crate::end_face::takes(body, corner)
         {
             via(event, SetbackWhy::Crowded)
         } else {
@@ -4651,6 +4654,9 @@ pub enum CornerError {
         /// The side face.
         face: FaceId,
     },
+    /// A turn ending on the face between its side edges (row `PF1619`) is not that mitre:
+    /// the pin's step.
+    EndFace(crate::end_face::EndFaceStep),
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -4710,6 +4716,7 @@ impl fmt::Display for CornerError {
             Self::SplitEndOffSupport { .. } => {
                 f.write_str("an end of the chamfer's cut lies off its curved side face")
             }
+            Self::EndFace(step) => write!(f, "the turn ending on its end face: {step}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
@@ -5033,6 +5040,12 @@ pub(crate) fn mitre(
         return Err(CornerError::Faces);
     };
     let (a, b) = (*a, *b);
+    // a turn ending on the face between its two side edges (row `PF1619`)
+    let edges = [face_at(all, a)?.edge, face_at(all, b)?.edge];
+    if let Some(ring) = crate::end_face::ring(body, v, edges) {
+        return crate::end_face::mitre(body, all, v, [a, b], &ring, reach, res, budget, stop)
+            .map(|()| None);
+    }
     if let (Some(pa), Some(pb)) = (plane_of(face_at(all, a)?), plane_of(face_at(all, b)?)) {
         return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res).map(|()| None);
     }

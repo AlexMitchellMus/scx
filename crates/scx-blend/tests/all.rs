@@ -49,6 +49,7 @@ mod cylinder_cliff;
 mod edge_turns;
 mod ellipse_rim;
 mod end;
+mod end_face_mitre;
 mod end_rail_rollover;
 mod end_section;
 mod extrusion_round;
