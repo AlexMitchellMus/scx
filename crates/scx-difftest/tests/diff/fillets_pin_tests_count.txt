@@ -300,7 +300,7 @@ pt-41d343986f521d02#0 built - pin=built -
 pt-41de3c2bab6a72d4#0 built sampled pin=built owed=ScxRetry
 pt-42a4906509cbb39c#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3.05 off it at the edge: an offset below 3 fits)
 pt-42b86f9120017e8e#0 built - pin=built -
-pt-42d6ef380d7e8781#0 refused - pin=built blend_too_large
+pt-42d6ef380d7e8781#0 built sampled pin=built owed=RailEnd
 pt-42f8b5eca04fde2b#0 built - pin=built -
 pt-4423cd428a5090fa#0 refused - pin=refused blend_breaks_through
 pt-442b79669ab71109#0 built sampled pin=built owed=RibTrace
