@@ -810,3 +810,43 @@ fn closest_params_find_the_nearest_point_of_each_kind() {
     }
     assert_eq!(line.closest_param(p(f64::NAN, 0.0)), None);
 }
+
+/// PF19-a2: a joint is smooth for walls moved by `moved` when its unit tangents differ by
+/// at most the zone over `moved` (the moved ends within the zone), just inside that and
+/// not just past it, whichever side it turns; past `smooth_joint`'s `1e-9` but inside the
+/// rule, a kink between an arc and a cubic. Two lines meet exactly, so they keep
+/// `smooth_joint` alone; a `moved` not finite reads `smooth_joint` alone; tangents turned
+/// back are never smooth.
+#[test]
+fn a_joint_is_smooth_while_its_moved_ends_are_within_the_zone() {
+    let r = Resolution::DEFAULT;
+    let zone = r.zone().mm();
+    let moved = 14.0;
+    let arc = Segment::arc(p(0.0, 0.0), p(0.0, -5.0), p(0.0, 5.0), Sense::Forward);
+    // the arc arrives at (0, 5) along (-1, 0)
+    let cubic = |turn: f64| {
+        let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+        Segment::cubic(
+            p(0.0, 5.0),
+            p(-3.3 * c, 5.0 - 3.3 * s),
+            p(-6.0, 3.3),
+            p(-6.0, 0.0),
+        )
+    };
+    let turn = |gap: f64| 2.0 * fmath::asin(0.5 * gap / moved);
+    for side in [1.0, -1.0] {
+        let under = cubic(side * turn(0.9 * zone));
+        let over = cubic(side * turn(1.1 * zone));
+        assert!(!scx_planar::smooth_joint(&arc, &under));
+        assert!(scx_planar::smooth_joint_moved(&arc, &under, moved, r));
+        assert!(scx_planar::smooth_joint_moved(&arc, &under, -moved, r));
+        assert!(!scx_planar::smooth_joint_moved(&arc, &over, moved, r));
+        assert!(!scx_planar::smooth_joint_moved(&arc, &under, f64::NAN, r));
+    }
+    let a = Segment::line(p(0.0, 0.0), p(1.0, 0.0));
+    let b = Segment::line(p(1.0, 0.0), p(2.0, 1e-8));
+    assert!(!scx_planar::smooth_joint_moved(&a, &b, 1.0, r));
+    let back = Segment::line(p(1.0, 0.0), p(0.0, 1e-12));
+    let arc_back = Segment::arc(p(1.0, 1.0), p(1.0, 0.0), p(2.0, 1.0), Sense::Forward);
+    assert!(!scx_planar::smooth_joint_moved(&back, &arc_back, 1e-9, r));
+}
