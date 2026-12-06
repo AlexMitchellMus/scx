@@ -19,10 +19,11 @@ use std::sync::Arc;
 
 use scx_brep::iso_face::{IsoFaceError, box_loops, iso_sheet};
 use scx_brep::{Brep, Document, FaceId};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_surface::{Surface, SurfaceKind};
+use scx_surface::{Definition, Procedural, Surface, SurfaceKind};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::split::SplitUnsupported;
@@ -42,6 +43,28 @@ fn unsupported(by: &Surface) -> BooleanError {
     )))
 }
 
+/// Whether the procedural surface `p` has no exact NURBS image: its net is a fit of the
+/// definition within [`Procedural::bound`](scx_surface::Procedural::bound), and a sheet on it
+/// owes [`Owed::FitNetRead`].
+pub(crate) fn fitted(p: &Procedural) -> bool {
+    matches!(
+        p.definition(),
+        Definition::Sweep(_)
+            | Definition::InVolume(_)
+            | Definition::Offset(_)
+            | Definition::DraftWall(_)
+    )
+}
+
+/// What a sheet [`sheet`] writes for `by` owes: [`Owed::FitNetRead`] for a procedural tool
+/// written on its fitted net, else nothing.
+pub(crate) fn owed(by: &Surface) -> Option<Owed> {
+    match by {
+        Surface::Procedural(p) if fitted(p) => Some(Owed::FitNetRead),
+        _ => None,
+    }
+}
+
 /// One direction of a domain as a range: a period from its base, or a bounded range.
 fn range(d: &ParamDomain) -> Option<Extent1d> {
     match *d {
@@ -57,8 +80,7 @@ fn range(d: &ParamDomain) -> Option<Extent1d> {
 /// # Errors
 ///
 /// [`SplitUnsupported::Surface`] (as [`BooleanUnsupported::Split`]) for a domain with no end
-/// in a direction, an image that cannot be made (a procedural kind with no exact NURBS
-/// image), or a boundary that meets itself other than as a whole closed surface's (the iso-line writer's [`IsoFaceError::MeetsItself`]); a
+/// in a direction, an image that cannot be made, or a boundary that meets itself other than as a whole closed surface's (the iso-line writer's [`IsoFaceError::MeetsItself`]); a
 /// defect otherwise.
 pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)>, BooleanError> {
     let nurbs = match by {
@@ -74,6 +96,13 @@ pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)
                 .ok_or_else(|| unsupported(by))?;
             Arc::new(t.to_nurbs(&over).map_err(|_| unsupported(by))?)
         }
+        // A procedural kind whose net is a fit of its definition (a sweep, a surface in a
+        // volume, an offset, a draft wall), decided from the kind up front: written on that
+        // net over its own box, the domain's base box, as the pin's `cut_face` intersects its
+        // procedural tool as its net (PF1455). The net lies within `Procedural::bound` of the
+        // definition, so the cuts lie within that bound of the tool, not on it: the caller
+        // owes FitNetRead on its result.
+        Surface::Procedural(p) if fitted(p) => Arc::new(p.net().clone()),
         Surface::Procedural(_) => {
             let d = by.domain();
             let (Some(u), Some(v)) = (range(&d.u), range(&d.v)) else {

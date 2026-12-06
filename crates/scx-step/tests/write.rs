@@ -31,10 +31,11 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
+use scx_step::presentation::presentation;
 use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    Body, Child, ContextUncertainty, FaceName, Part, WriteError, WriteOptions, Written, write,
-    write_bodies,
+    BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Part, WriteError,
+    WriteOptions, Written, write, write_bodies,
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
@@ -90,7 +91,15 @@ fn close(a: f64, b: f64, rel: f64) {
 }
 
 fn written(body: &Brep, name: &str) -> Written {
-    run(|cx| write_bodies("part", &[Body { name, body }], &WriteOptions::default(), cx)).unwrap()
+    run(|cx| {
+        write_bodies(
+            "part",
+            &[Body::new(name, body)],
+            &WriteOptions::default(),
+            cx,
+        )
+    })
+    .unwrap()
 }
 
 fn read_back(text: &str) -> (Exchange, Import) {
@@ -508,10 +517,7 @@ fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity(
     let loose = run(|cx| {
         write_bodies(
             "p",
-            &[Body {
-                name: "Marked",
-                body: &marked,
-            }],
+            &[Body::new("Marked", &marked)],
             &WriteOptions::default().stating(ContextUncertainty::Loosest),
             cx,
         )
@@ -540,16 +546,7 @@ fn one_context_serves_every_body_of_the_document() {
     let w = run(|cx| {
         write_bodies(
             "p",
-            &[
-                Body {
-                    name: "A",
-                    body: &a,
-                },
-                Body {
-                    name: "B",
-                    body: &b,
-                },
-            ],
+            &[Body::new("A", &a), Body::new("B", &b)],
             &WriteOptions::default(),
             cx,
         )
@@ -597,10 +594,7 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
     let w = run(|cx| {
         write_bodies(
             "p",
-            &[Body {
-                name: "Box",
-                body: &b,
-            }],
+            &[Body::new("Box", &b)],
             &WriteOptions::default().without_validation(),
             cx,
         )
@@ -659,10 +653,7 @@ fn an_assembly_places_each_child_where_its_frame_says() {
         },
         Part {
             name: "Brick",
-            bodies: vec![Body {
-                name: "Brick",
-                body: &unit,
-            }],
+            bodies: vec![Body::new("Brick", &unit)],
             children: vec![],
         },
     ];
@@ -709,16 +700,7 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
     let parts = [
         Part {
             name: "Root",
-            bodies: vec![
-                Body {
-                    name: "Air",
-                    body: &unit,
-                },
-                Body {
-                    name: "Steel",
-                    body: &unit,
-                },
-            ],
+            bodies: vec![Body::new("Air", &unit), Body::new("Steel", &unit)],
             children: vec![Child {
                 part: 1,
                 placement: at([5.0, 0.0, 0.0]),
@@ -727,10 +709,7 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
         },
         Part {
             name: "Insert",
-            bodies: vec![Body {
-                name: "Magnet",
-                body: &unit,
-            }],
+            bodies: vec![Body::new("Magnet", &unit)],
             children: vec![],
         },
     ];
@@ -775,10 +754,7 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
     fn part<'a>(unit: &'a Brep, children: Vec<Child<'a>>) -> Part<'a> {
         Part {
             name: "P",
-            bodies: vec![Body {
-                name: "B",
-                body: unit,
-            }],
+            bodies: vec![Body::new("B", unit)],
             children,
         }
     }
@@ -1302,4 +1278,130 @@ fn a_face_on_a_rectangular_trimmed_surface_is_built_on_its_basis() {
         close(v, 30.0, 1e-9);
         close(a, 2.0 * (6.0 + 10.0 + 15.0), 1e-9);
     }
+}
+
+/// The `MANIFOLD_SOLID_BREP` of the solid named `name`.
+fn solid_named(ex: &Exchange, name: &str) -> u64 {
+    ex.instances()
+        .find(|(_, e)| {
+            e.name() == "MANIFOLD_SOLID_BREP"
+                && e.params().first() == Some(&Param::Str(name.into()))
+        })
+        .map(|(id, _)| id)
+        .unwrap()
+}
+
+/// A body's colour, a face's own colour and a layer (SolidCraft's `step_out` export, the pin's
+/// `ExportBody`) are written as styled items and a layer assignment, and the reader's
+/// presentation gives them back: the colour, its name and opacity on the body's solid, the
+/// face's colour on its `ADVANCED_FACE`, one layer holding both bodies' solids. The file still
+/// reads back as two bodies.
+#[test]
+fn colours_and_layers_round_trip_through_the_reader() {
+    let a = block([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]);
+    let b = block([5.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let red = Colour::new([1.0, 0.0, 0.0], 0.25, "Signal").unwrap();
+    let top = a.faces().last().unwrap().id();
+    let green = [(top, Colour::opaque([0.0, 0.5, 0.0]).unwrap())];
+    let bodies = [
+        Body {
+            colour: Some(&red),
+            faces: &green,
+            layer: "Frame/Rails",
+            ..Body::new("A", &a)
+        },
+        Body {
+            layer: " Frame/Rails ",
+            ..Body::new("B", &b)
+        },
+    ];
+    let w = run(|cx| write_bodies("p", &bodies, &WriteOptions::default(), cx)).unwrap();
+    let ex = parse(&w.text).unwrap().exchange;
+    let look = presentation(&ex);
+    let (sa, sb) = (solid_named(&ex, "A"), solid_named(&ex, "B"));
+    let body = &look.styles[&sa];
+    assert_eq!(body.colour, [1.0, 0.0, 0.0]);
+    assert_eq!(body.name.as_deref(), Some("Signal"));
+    assert_eq!(body.opacity, Some(0.25));
+    assert!(!look.styles.contains_key(&sb), "B has no colour");
+    let face = w.faces[0][0].iter().find(|f| f.0 == top).unwrap().1;
+    let own = &look.styles[&face];
+    assert_eq!(
+        (own.colour, own.name.as_deref(), own.opacity),
+        ([0.0, 0.5, 0.0], None, None)
+    );
+    assert_eq!(look.styles.len(), 2);
+    assert_eq!(look.layers.len(), 1);
+    assert_eq!(look.layers[0].name, "Frame/Rails");
+    assert_eq!(look.layers[0].items, vec![sa, sb]);
+    let (_, imp) = read_back(&w.text);
+    assert_eq!(imp.built.len(), 2);
+}
+
+/// A colour component or opacity that is not a number from 0 to 1 cannot be made (the pin
+/// refuses it at export, `ExportError::Colour`), and a face colour for a face the body does
+/// not have is refused (the pin's `ExportError::Face`).
+#[test]
+fn bad_colours_and_faces_are_refused() {
+    for (i, bad) in [
+        [f64::NAN, 0.0, 0.0],
+        [0.0, 1.5, 0.0],
+        [0.0, 0.0, -0.1],
+        [f64::INFINITY, 0.0, 0.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = [0, 1, 2, 0][i];
+        assert_eq!(
+            Colour::opaque(bad),
+            Err(BadColour::Component(at)),
+            "{bad:?}"
+        );
+    }
+    for opacity in [f64::NAN, 2.0, -1.0] {
+        assert_eq!(
+            Colour::new([0.0; 3], opacity, ""),
+            Err(BadColour::Opacity),
+            "{opacity}"
+        );
+    }
+    let ok = Colour::new([0.0, 0.5, 1.0], 0.0, "").unwrap();
+    assert_eq!(
+        (ok.rgb(), ok.opacity(), ok.name()),
+        ([0.0, 0.5, 1.0], 0.0, "")
+    );
+    let small = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let outer = block([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
+    let cavity = block([3.0, 3.0, 3.0], [3.0, 3.0, 3.0]);
+    let hollow = run(|cx| boolean(&outer, &cavity, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let missing = hollow
+        .faces()
+        .map(|f| f.id())
+        .find(|&f| small.face(f).is_none())
+        .unwrap();
+    let faces = [(missing, ok)];
+    let got = run(|cx| {
+        write_bodies(
+            "p",
+            &[Body {
+                faces: &faces,
+                ..Body::new("B", &small)
+            }],
+            &WriteOptions::default(),
+            cx,
+        )
+    });
+    let Err(WriteError::Body {
+        part: 0,
+        body: 0,
+        cause,
+    }) = got
+    else {
+        panic!("{got:?}")
+    };
+    assert_eq!(cause.name(), "step_write_not_its_face");
+    assert!(matches!(cause, BodyCause::NotItsFace { .. }));
 }

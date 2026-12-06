@@ -34,7 +34,7 @@ fn exchanged(body: &Brep) -> Result<Brep, String> {
     let w = run(|cx| {
         write_bodies(
             "part",
-            &[Body { name: "b", body }],
+            &[Body::new("b", body)],
             &WriteOptions::default(),
             cx,
         )

@@ -45,6 +45,11 @@ pub enum BodyCause {
     NotFinite,
     /// The shells of a solid region could not be told apart (the certified volume sign).
     Sign(MassError),
+    /// A face colour names a face the body does not have (the pin's `ExportError::Face`).
+    NotItsFace {
+        /// The face named.
+        at: Entity,
+    },
 }
 
 /// Why a document is not written.
@@ -79,7 +84,9 @@ impl BodyCause {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Unwritable { .. } | Self::WireOrVertex { .. } => ErrorKind::Unsupported,
-            Self::NoOuterShell { .. } | Self::NotFinite => ErrorKind::Refused,
+            Self::NoOuterShell { .. } | Self::NotFinite | Self::NotItsFace { .. } => {
+                ErrorKind::Refused
+            }
             Self::Sign(e) => e.kind(),
         }
     }
@@ -93,6 +100,7 @@ impl BodyCause {
             Self::NoOuterShell { .. } => "step_write_no_outer_shell",
             Self::NotFinite => "step_write_not_finite",
             Self::Sign(_) => "step_write_sign",
+            Self::NotItsFace { .. } => "step_write_not_its_face",
         }
     }
 }
@@ -163,6 +171,9 @@ impl fmt::Display for BodyCause {
             }
             Self::NotFinite => f.write_str("a number is not finite"),
             Self::Sign(_) => f.write_str("the volume sign of a shell is not decided"),
+            Self::NotItsFace { .. } => {
+                f.write_str("a face colour names a face the body does not have")
+            }
         }
     }
 }

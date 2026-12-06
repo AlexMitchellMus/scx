@@ -34,7 +34,7 @@ fn written(name: &str, b: &Brep) -> String {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     write_bodies(
         name,
-        &[Body { name, body: b }],
+        &[Body::new(name, b)],
         &WriteOptions::default(),
         &mut cx,
     )
@@ -328,10 +328,7 @@ fn a_part_placed_twice_holds_its_volume_twice() {
     let parts = [
         WritePart {
             name: "leaf",
-            bodies: vec![Body {
-                name: "box",
-                body: &b.body,
-            }],
+            bodies: vec![Body::new("box", &b.body)],
             children: Vec::new(),
         },
         WritePart {

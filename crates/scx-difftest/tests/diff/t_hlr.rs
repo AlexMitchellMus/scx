@@ -299,10 +299,11 @@ fn an_extruded_cubic_draws_its_spline_edges() {
 }
 
 /// The same part with its top cubic edge rounded: the round is a procedural face, read
-/// through its net. Ignored: `prepare`'s tight face boxes (`scx_bodyq::tight_body_boxes`) on
-/// this body run for minutes, on main too.
+/// through its net. Ignored: it passes, but takes about 40 s, nearly all in the views' ray
+/// hits on the round (`Work::classify`, `nurbs_hits`); the tight box that ran for minutes is
+/// fixed (PF1504, the test above).
 #[test]
-#[ignore = "prepare's tight face box on the round runs for minutes (also on main)"]
+#[ignore = "the hidden-line passes on the round take about 40 s (PF1504 fixed the tight box)"]
 fn a_rounded_extruded_cubic_draws() {
     let body = part(2.0);
     assert!(
@@ -315,5 +316,40 @@ fn a_rounded_extruded_cubic_draws() {
             got.iter().all(|(_, p)| !matches!(p, Pending::Curve)),
             "{dir:?}: {got:?}"
         );
+    }
+}
+
+/// The round's tight box (PF1504): the round is exactly its net, so its partials bound the
+/// interior search and the box takes a few thousand cells (2^12 work; on main it ran for
+/// minutes). The round only takes material off, and the part's extremes lie on unrounded
+/// edges, so the box is the unrounded part's.
+#[test]
+fn a_rounded_extruded_cubic_has_its_tight_box_within_a_small_budget() {
+    let doc = Document::default();
+    let tight = |body: &Brep| {
+        let settings = Settings::new().with_budget(1 << 14);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_bodyq::tight_body_boxes(body, &mut cx).unwrap()
+    };
+    let (round, plain) = (tight(&part(2.0)), tight(&part(0.0)));
+    let corners = |b: scx_num::extent3d::Extent3d| {
+        let (lo, hi) = (b.min(), b.max());
+        [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+    };
+    for (r, p) in corners(round.outer).into_iter().zip(corners(plain.outer)) {
+        assert!(
+            (r - p).abs() < 1e-6,
+            "{:?} vs {:?}",
+            round.outer,
+            plain.outer
+        );
+    }
+    for (i, (r, p)) in corners(round.inner)
+        .into_iter()
+        .zip(corners(round.outer))
+        .enumerate()
+    {
+        assert!(if i < 3 { p <= r } else { r <= p }, "{round:?}");
     }
 }
