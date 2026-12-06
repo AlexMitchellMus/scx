@@ -47884,6 +47884,21 @@ Both rows were found passing on main (81d11120a) with no kernel change: the fix 
 Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
 
 retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.
+## blend-session9 port slice 1 as built (12-06): PF1076 astride a law round's contact line
+
+**Gap.** A hole or boss whose footprint crosses a law round's contact line took the blend as it is and refused `Consumed` (`a_law_band_narrowing_past_the_feature_does_not_keep_it`). The pin keeps both: its keep_features sections the sheet by the feature's walls wherever they meet it, with no test that the footprint lies inside the band (probed at 303f928276: block 40 x 30 x 20, `variable_radius_fillet` 0.2 -> 12.2 on the front top edge, hole or boss r 2 about (20, 4): hole 23522.549173862, boss 23648.212880006, 9 faces each, check clean; the law round alone 23579.309882559).
+
+**Route.** `Band::holds` on a law strip keeps a footprint between the edge's ends whose near side, across from the edge, lies inside the law's greatest width over the footprint's span along the edge (a bound from `Law::range`, times the wedge's setback factor), whatever its far side: inside the band or astride the contact line. Where the bound over-reads and the band misses the footprint, the Boolean's set (`R0 ∩ B`, `R ∪ (B ∩ C)`) is the blend's own, so the bound only costs. A constant round's footprint astride its contact line still takes the blend as it is (the cliff overflow's route: the pin builds an astride pocket and refuses an astride boss there, before its sections; scx's astride boss standing whole is the 12-05 ruling, unchanged). Mapping: pin `FilletSession::keep_features_on` -> scx `keep_features::ahead` / `Band::holds` (partial: widening bosses, laws on rims or curved supports left); pin `Footprint::reached_by` -> replaced by `Band::holds` (the law strip's reach by its greatest width).
+
+**Truth.** The closed form (cross-section circles `r(x) = 0.2 + 0.3 x`): the law round's volume `24000 - (1 - pi/4)(12.2^3 - 0.2^3)/0.9`, ± the feature's 20 pi, plus the column between the top and the round under the footprint up to the contact line `y = r(x)` (Simpson's rule on each smooth piece). Both kept to 1e-9. The pin's law round differs from the cross-section circles (23579.31 vs 23567.02 alone), so its volumes are not the truth here; its feature terms agree in kind (hole and boss each move the round by ∓20 pi + the same column, 6.071 under its round).
+
+**Tests** (`tests/keep_features.rs`): removed on purpose `a_law_band_narrowing_past_the_feature_does_not_keep_it` (it pinned the `Consumed` refusal for the astride hole, which this slice lifts); added `features_astride_a_law_round_s_contact_line_are_kept` (hole and boss, closed form, 9 faces) and `the_column_to_the_contact_line_is_the_whole_column_inside_the_band` (the clipped quadrature equals `column_under_law` when the contact line clears the footprint). The pin has no law keep_features test; none to port. t_rig `SCX_RIG_ONLY=variable`: every line built as before.
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host): astride hole: scx 15.06G vs pin 0.608G (24.8x; main refused at 0.930G), almost all in the cut path's Boolean `R0 ∩ B` under a law round (SD91's cause, `// perf: SD91`); astride boss: scx 1.757G vs pin 1.801G (0.98x; main refused at 0.930G).
+
+SD91 (ruled 12-06, coordinator: same cause, no new SD number): also the hole astride a law round 0.2 -> 12.2's contact line, 15.06G vs pin 0.608G (24.8x), the cut path's Boolean `R0 ∩ B` under a law round.
+
+retries: none. slow-downs: astride hole 24.8x the pin (SD91's Boolean); nothing else added (one more comparison per law footprint). sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## blend-pt3 slice 1 as built (12-06): PF1602, the pin's run-out tried after its refusals
 
