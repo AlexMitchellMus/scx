@@ -46378,3 +46378,35 @@ twisted-cubic wall, `// perf:` at `scx_surface::health::certify_unfolded`; nets 
 nothing; case-cost not run (per gate batch, by the coordinator). sampled: none new (the health
 verdict stays `Owed::SurfaceHealth`). solidcore bugs: `check-folds-from-closed-net` (new, docs/12).
 pin-shape: none.
+
+## ssi43 slice 1 as built (12-06, area-ssi43-1): PF1577, a body edge on a screw wall's end ruling
+
+Rebuilt from ssi39 slice 2 (area-ssi39-3) with its ruling commit only. The twin-wall commit there
+(`twin::one_screwed_line`, two screw sweeps of one line run either way taken as one surface) is dropped: its
+Coincident answer for overlapping twin walls sent the Boolean into a path that never ended
+(`screw::meeting_turns_end_near_a_whole_turn_half_on_the_axis` hung in CI). It comes back only with that hang traced.
+
+sweep-solid4's polygon screw prisms (area-sweep-solid4-1) build but their union with the body was refused. This
+slice takes one closed form, chosen up front from the definitions, beyond the pin (its SMLib general SSI reads it on
+the net):
+- **A body edge on a wall's end ruling** (`scx_surface::intersect::ruling`): a line whose two ends lie on the end
+  ruling `G(theta_e)` to the rounding, for a generator square to the axis (the wall's other rulings stand at other
+  heights) or along it under a whole turn (the other rulings are parallel lines at the chord
+  `2 r |sin((theta - theta_e)/2)|`; past a half turn the far chord must exceed the tolerance, else an error, never
+  empty). The answer is the line's stretch over the generator's `v` range: `intersect_curve` and `curve_on_surface`
+  take it, and `reads_exactly_along` names it, so the Boolean's edge-face read takes the face as itself, not its net
+  (contact.rs unchanged). Slanted generators keep the net.
+
+Stacked on area-sweep-solid4-1 (locally, not pushed): the bar's edge-surface refusal (`Unsupported Nurbs
+EdgeSurface`, the tip edge x = 4, z = -1 on the half tip's wall) is gone. Both bar cases then stop one step later at
+the bar's end plane x = 12 against a screw wall (`SsiPair [Plane, Procedural] Unresolved` at (12, 0, -1)): the
+plane/screw closed form of PF1572, a later slice. The box case still ends in `Defect UndecidedSpan` (operand 1
+face 3).
+
+Tests: scx-surface `intersect::ruling::tests::a_line_on_an_end_ruling_square_to_the_axis_lies_on_the_wall_there_only`,
+`a_line_on_an_end_ruling_along_the_axis_lies_on_the_wall_there_only`, `other_lines_and_walls_take_the_net`,
+`an_edge_longer_than_the_generator_lies_on_the_wall_over_the_generator`. None removed.
+
+sampled: none. retries: none. slow-downs: none known, not measured with a counter (the closed form replaces a net
+read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
+products). solidcore bugs: none. pin-shape: none.
