@@ -237,26 +237,59 @@ diff!(tf_queries, recorded, |r: TfR| {
 });
 diff!(tf_approx_eq, recorded, |a: TfR, b: TfR| m::tf(&a)
     .approx_eq(&m::tf(&b)));
-diff!(tf_init, recorded, |r: TfR| {
-    let (mut p, mut q) = (m::tf(&r), m::tf(&r));
-    p.init_ext();
-    q.init();
-    (p, q)
-});
-diff!(tf_setters, recorded, |r: TfR, v: V| {
-    let mut t = [m::tf(&r), m::tf(&r), m::tf(&r), m::tf(&r), m::tf(&r)];
-    t[0].set_to_origin(m::p3(v));
-    t[1].set_to_x_axis(m::v3(v));
-    t[2].set_to_y_axis(m::v3(v));
-    t[3].set_to_z_axis(m::v3(v));
-    t[4].set_to_disp(m::v3(v));
-    t
-});
-diff!(tf_set_canonical, recorded, |r: TfR, s: TfR| {
-    let mut t = m::tf(&r);
-    t.set_canonical(m::p3(s.0), m::v3(s.1), m::v3(s.2), s.3.map(m::v3));
-    t
-});
+diff!(
+    tf_init,
+    recorded,
+    |r: TfR| {
+        // `Init` resets whatever was there to the identity.
+        (
+            m::tf(&r).with_affine_column(),
+            m::transform::Transform::IDENTITY,
+        )
+    },
+    {
+        let (mut p, mut q) = (m::tf(&r), m::tf(&r));
+        p.init_ext();
+        q.init();
+        (p, q)
+    }
+);
+diff!(
+    tf_setters,
+    recorded,
+    |r: TfR, v: V| {
+        let t = m::tf(&r);
+        [
+            t.with_to_origin(m::p3(v)),
+            t.with_to_x_axis(m::v3(v)),
+            t.with_to_y_axis(m::v3(v)),
+            t.with_to_z_axis(m::v3(v)),
+            t.with_to_disp(m::v3(v)),
+        ]
+    },
+    {
+        let mut t = [m::tf(&r), m::tf(&r), m::tf(&r), m::tf(&r), m::tf(&r)];
+        t[0].set_to_origin(m::p3(v));
+        t[1].set_to_x_axis(m::v3(v));
+        t[2].set_to_y_axis(m::v3(v));
+        t[3].set_to_z_axis(m::v3(v));
+        t[4].set_to_disp(m::v3(v));
+        t
+    }
+);
+diff!(
+    tf_set_canonical,
+    recorded,
+    |r: TfR, s: TfR| {
+        // `SetCanonical` writes every entry, so the transform it starts from does not matter.
+        m::transform::Transform::new(m::p3(s.0), m::v3(s.1), m::v3(s.2), s.3.map(m::v3))
+    },
+    {
+        let mut t = m::tf(&r);
+        t.set_canonical(m::p3(s.0), m::v3(s.1), m::v3(s.2), s.3.map(m::v3));
+        t
+    }
+);
 diff!(tf_transform_vector, recorded, |r: TfR, v: V| {
     let t = m::tf(&r);
     (
@@ -265,29 +298,57 @@ diff!(tf_transform_vector, recorded, |r: TfR, v: V| {
         t.inv_transform_vector(m::v3(v)),
     )
 });
-diff!(tf_concat_transform, recorded, |a: TfR, b: TfR| {
-    let mut t = m::tf(&a);
-    t.concat_transform(&m::tf(&b));
-    t
-});
-diff!(tf_scale_simple, recorded, |r: TfR, s: V, c: Option<V>| {
-    let mut t = m::tf(&r);
-    t.scale_simple(m::v3(s), c.map(m::p3));
-    t
-});
+diff!(
+    tf_concat_transform,
+    recorded,
+    |a: TfR, b: TfR| m::tf(&a).then(&m::tf(&b)),
+    {
+        let mut t = m::tf(&a);
+        t.concat_transform(&m::tf(&b));
+        t
+    }
+);
+diff!(
+    tf_scale_simple,
+    recorded,
+    |r: TfR, s: V, c: Option<V>| m::tf(&r).scaled(m::v3(s), c.map(m::p3)),
+    {
+        let mut t = m::tf(&r);
+        t.scale_simple(m::v3(s), c.map(m::p3));
+        t
+    }
+);
 diff!(
     tf_mirror_simple,
     recorded,
     pin_defect = crate::pin_defects::tf_mirror_simple,
     |r: TfR, p: V, n: V| {
+        let t = m::tf(&r);
+        match t.mirrored(m::p3(p), m::v3(n)) {
+            Ok(after) => (Ok(()), after),
+            Err(e) => (Err(e), t),
+        }
+    },
+    {
         let mut t = m::tf(&r);
         (t.mirror_simple(m::p3(p), m::v3(n)), t)
     }
 );
-diff!(tf_invert_simple, recorded, |r: TfR| {
-    let mut t = m::tf(&r);
-    (t.invert_simple(), t)
-});
+diff!(
+    tf_invert_simple,
+    recorded,
+    |r: TfR| {
+        let t = m::tf(&r);
+        match t.inverted() {
+            Ok(after) => (Ok(()), after),
+            Err(e) => (Err(e), t),
+        }
+    },
+    {
+        let mut t = m::tf(&r);
+        (t.invert_simple(), t)
+    }
+);
 diff!(tf_evaluate_simple, recorded, |r: TfR, p: V, d: usize| {
     m::tf(&r).evaluate_simple(m::p3(p), d)
 });

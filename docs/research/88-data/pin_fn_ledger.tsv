@@ -12722,7 +12722,7 @@ solidcore::curve::projected_curve::ProjectedCurve::is_analytic	solidcore-kernel	
 solidcore::curve::projected_curve::ProjectedCurve::is_bounded	solidcore-kernel	curve/projected_curve.rs	297	3	surface	replaced	direct call of `is_bounded` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::projected_curve::ProjectedCurve::approx_eq	solidcore-kernel	curve/projected_curve.rs	307	14	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
 solidcore::curve::projected_curve::ProjectedCurve::copy	solidcore-kernel	curve/projected_curve.rs	329	18	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
-solidcore::curve::projected_curve::ProjectedCurve::set_canonical	solidcore-kernel	curve/projected_curve.rs	359	20	surface	ported	scx_num::transform::Transform::set_canonical	JUDGED	R8	distinct name elsewhere in scx
+solidcore::curve::projected_curve::ProjectedCurve::set_canonical	solidcore-kernel	curve/projected_curve.rs	359	20	surface	ported	scx_num::transform::Transform::new	JUDGED	R8	distinct name elsewhere in scx
 solidcore::curve::projected_curve::ProjectedCurve::make_ortho_normal	solidcore-kernel	curve/projected_curve.rs	389	32	surface	replaced	scx_surface::project::project_curve and scx_nurbs_surface::iso::NurbsSurface::iso	JUDGED	PI4	projection, iso and tangent-field curves as functions of the surface
 solidcore::curve::projected_curve::ProjectedCurve::natural_interval	solidcore-kernel	curve/projected_curve.rs	426	4	surface	replaced	direct call of `natural_interval` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::curve::projected_curve::ProjectedCurve::knots	solidcore-kernel	curve/projected_curve.rs	436	4	surface	replaced	direct call of `knots` (forwarder: no logic of its own)	JUDGED	R5	
@@ -13739,7 +13739,7 @@ solidcore::geom::axis2_placement::Axis2Placement::x_axis	solidcore-kernel	geom/a
 solidcore::geom::axis2_placement::Axis2Placement::y_axis	solidcore-kernel	geom/axis2_placement.rs	192	3	num	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::geom::axis2_placement::Axis2Placement::z_axis	solidcore-kernel	geom/axis2_placement.rs	199	3	num	replaced		JUDGED	PI-misc	geometry value types and their arithmetic: `scx_num` frames, extents, vectors, matrices, transforms and intervals
 solidcore::geom::axis2_placement::Axis2Placement::canonical	solidcore-kernel	geom/axis2_placement.rs	205	3	num	replaced		JUDGED	PI-misc	geometry value types and their arithmetic: `scx_num` frames, extents, vectors, matrices, transforms and intervals
-solidcore::geom::axis2_placement::Axis2Placement::set_canonical	solidcore-kernel	geom/axis2_placement.rs	217	27	num	ported	scx_num::transform::Transform::set_canonical	JUDGED	R8	distinct name in home crate
+solidcore::geom::axis2_placement::Axis2Placement::set_canonical	solidcore-kernel	geom/axis2_placement.rs	217	27	num	ported	scx_num::transform::Transform::new	JUDGED	R8	distinct name in home crate
 solidcore::geom::axis2_placement::Axis2Placement::set_origin	solidcore-kernel	geom/axis2_placement.rs	246	3	num	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::geom::axis2_placement::Axis2Placement::set_step_canonical	solidcore-kernel	geom/axis2_placement.rs	257	12	num	replaced		JUDGED	PI-misc	accessor, setter or constructor: scx fields and constructors (04 §1)
 solidcore::geom::axis2_placement::Axis2Placement::matrix	solidcore-kernel	geom/axis2_placement.rs	273	12	num	replaced		JUDGED	PI-misc	geometry value types and their arithmetic: `scx_num` frames, extents, vectors, matrices, transforms and intervals
@@ -14939,7 +14939,7 @@ solidcore::geom::transform::<Transform as Default>::default	solidcore-kernel	geo
 solidcore::geom::transform::Transform::new	solidcore-kernel	geom/transform.rs	140	6	num	replaced	direct call of `set_canonical` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::matrix	solidcore-kernel	geom/transform.rs	149	3	num	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::geom::transform::Transform::get_row	solidcore-kernel	geom/transform.rs	153	5	num	ported	scx_num::transform::Transform::get_row	JUDGED	R8	owner and name match
-solidcore::geom::transform::Transform::set_row	solidcore-kernel	geom/transform.rs	159	7	num	ported	scx_num::transform::Transform::set_row	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::set_row	solidcore-kernel	geom/transform.rs	159	7	num	ported	scx_num::transform::Transform::with_row	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::approx_eq	solidcore-kernel	geom/transform.rs	170	7	num	ported	scx_num::transform::Transform::approx_eq	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::natural_param_domain	solidcore-kernel	geom/transform.rs	180	10	num	ported	scx_num::transform::Transform::natural_param_domain	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::to_origin	solidcore-kernel	geom/transform.rs	193	3	num	replaced	direct call of `get_row` (forwarder: no logic of its own)	JUDGED	R5	
@@ -14947,22 +14947,22 @@ solidcore::geom::transform::Transform::to_x_axis	solidcore-kernel	geom/transform
 solidcore::geom::transform::Transform::to_y_axis	solidcore-kernel	geom/transform.rs	205	3	num	replaced	direct call of `get_row` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::to_z_axis	solidcore-kernel	geom/transform.rs	211	3	num	replaced	direct call of `get_row` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::to_disp	solidcore-kernel	geom/transform.rs	217	3	num	replaced	direct call of `to_origin` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::geom::transform::Transform::init_ext	solidcore-kernel	geom/transform.rs	222	6	num	ported	scx_num::transform::Transform::init_ext	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::init_ext	solidcore-kernel	geom/transform.rs	222	6	num	ported	scx_num::transform::Transform::with_affine_column	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::set_to_origin	solidcore-kernel	geom/transform.rs	230	3	num	replaced	direct call of `set_row` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::set_to_x_axis	solidcore-kernel	geom/transform.rs	235	3	num	replaced	direct call of `set_row` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::set_to_y_axis	solidcore-kernel	geom/transform.rs	240	3	num	replaced	direct call of `set_row` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::set_to_z_axis	solidcore-kernel	geom/transform.rs	245	3	num	replaced	direct call of `set_row` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::geom::transform::Transform::set_to_disp	solidcore-kernel	geom/transform.rs	250	3	num	replaced	direct call of `set_to_origin` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::geom::transform::Transform::init	solidcore-kernel	geom/transform.rs	255	7	num	ported	scx_num::transform::Transform::init	JUDGED	R8	owner and name match
-solidcore::geom::transform::Transform::set_canonical	solidcore-kernel	geom/transform.rs	265	14	num	ported	scx_num::transform::Transform::set_canonical	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::init	solidcore-kernel	geom/transform.rs	255	7	num	ported	scx_num::transform::Transform::IDENTITY	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::set_canonical	solidcore-kernel	geom/transform.rs	265	14	num	ported	scx_num::transform::Transform::new	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::transform_vector	solidcore-kernel	geom/transform.rs	283	10	num	ported	scx_num::transform::Transform::transform_vector	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::inv_transform_point	solidcore-kernel	geom/transform.rs	299	7	num	ported	scx_num::transform::Transform::inv_transform_point	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::inv_transform_vector	solidcore-kernel	geom/transform.rs	313	13	num	ported	scx_num::transform::Transform::inv_transform_vector	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::concat_transform	solidcore-kernel	geom/transform.rs	329	3	num	replaced	direct call of `mult_4x4` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::geom::transform::Transform::scale_simple	solidcore-kernel	geom/transform.rs	335	29	num	ported	scx_num::transform::Transform::scale_simple	JUDGED	R8	owner and name match
-solidcore::geom::transform::Transform::mirror_simple	solidcore-kernel	geom/transform.rs	372	31	num	ported	scx_num::transform::Transform::mirror_simple	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::scale_simple	solidcore-kernel	geom/transform.rs	335	29	num	ported	scx_num::transform::Transform::scaled	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::mirror_simple	solidcore-kernel	geom/transform.rs	372	31	num	ported	scx_num::transform::Transform::mirrored	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::transform_simple	solidcore-kernel	geom/transform.rs	406	8	num	replaced		JUDGED	PI-misc	geometry value types and their arithmetic: `scx_num` frames, extents, vectors, matrices, transforms and intervals
-solidcore::geom::transform::Transform::invert_simple	solidcore-kernel	geom/transform.rs	420	6	num	ported	scx_num::transform::Transform::invert_simple	JUDGED	R8	owner and name match
+solidcore::geom::transform::Transform::invert_simple	solidcore-kernel	geom/transform.rs	420	6	num	ported	scx_num::transform::Transform::inverted	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::set_axis2_placement	solidcore-kernel	geom/transform.rs	428	8	num	replaced		JUDGED	PI-misc	accessor, setter or constructor: scx fields and constructors (04 §1)
 solidcore::geom::transform::Transform::evaluate_simple	solidcore-kernel	geom/transform.rs	445	28	num	ported	scx_num::transform::Transform::evaluate_simple	JUDGED	R8	owner and name match
 solidcore::geom::transform::Transform::evaluate_bounding_box_simple	solidcore-kernel	geom/transform.rs	496	122	num	replaced		MEASURED	PI-misc	geometry value types and their arithmetic: `scx_num` frames, extents, vectors, matrices, transforms and intervals
@@ -15348,7 +15348,7 @@ solidcore::heal::gap::GapSample::xsect_tol_3d	solidcore-kernel	heal/gap.rs	1432	
 solidcore::heal::gap::GapSample::is_in_tol	solidcore-kernel	heal/gap.rs	1438	3	brep	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore::heal::gap::GapSample::length	solidcore-kernel	heal/gap.rs	1444	3	brep	replaced	direct call of `distance` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::heal::gap::GapSample::length_squared	solidcore-kernel	heal/gap.rs	1450	3	brep	replaced	direct call of `distance_squared` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore::heal::gap::GapSample::set_canonical	solidcore-kernel	heal/gap.rs	1456	20	brep	ported	scx_num::transform::Transform::set_canonical	JUDGED	R8	distinct name elsewhere in scx
+solidcore::heal::gap::GapSample::set_canonical	solidcore-kernel	heal/gap.rs	1456	20	brep	ported	scx_num::transform::Transform::new	JUDGED	R8	distinct name elsewhere in scx
 solidcore::heal::gap::GapSample::set_tol_point	solidcore-kernel	heal/gap.rs	1480	27	brep	replaced	scx_check::gaps::edge_gaps	MEASURED	PI-brep	cached SmGap records and gap arrays: scx computes the gap on demand with its certificate (scx-check gaps)
 solidcore::heal::gap::GapSampleType::is_curve	solidcore-kernel	heal/gap.rs	1531	3	brep	replaced	scx_check::gaps::edge_gaps	MEASURED	PI-brep	cached SmGap records and gap arrays: scx computes the gap on demand with its certificate (scx-check gaps)
 solidcore::heal::gap::GapGeometry::sample_type	solidcore-kernel	heal/gap.rs	1586	10	brep	ported	scx_record::error::WriteCause::kind	JUDGED	R9	body shape Jaccard 0.84
@@ -17988,7 +17988,7 @@ solidcore::nurbs::b_spline_curve::p2::BSplineCurve::polygon	solidcore-kernel	nur
 solidcore::nurbs::b_spline_curve::p2::BSplineCurve::match_weights	solidcore-kernel	nurbs/b_spline_curve/p2.rs	1835	24	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve::p2::BSplineCurve::degree_elevate	solidcore-kernel	nurbs/b_spline_curve/p2.rs	1867	26	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve::p2::BSplineCurve::reverse_parameterization	solidcore-kernel	nurbs/b_spline_curve/p2.rs	1901	17	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
-solidcore::nurbs::b_spline_curve::p2::BSplineCurve::set_canonical	solidcore-kernel	nurbs/b_spline_curve/p2.rs	1926	12	curve	ported	scx_num::transform::Transform::set_canonical	JUDGED	R8	distinct name elsewhere in scx
+solidcore::nurbs::b_spline_curve::p2::BSplineCurve::set_canonical	solidcore-kernel	nurbs/b_spline_curve/p2.rs	1926	12	curve	ported	scx_num::transform::Transform::new	JUDGED	R8	distinct name elsewhere in scx
 solidcore::nurbs::b_spline_curve::p2::BSplineCurve::set_control_point	solidcore-kernel	nurbs/b_spline_curve/p2.rs	1948	50	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve::p2::BSplineCurve::adjust_step_interval	solidcore-kernel	nurbs/b_spline_curve/p2.rs	2007	27	curve	replaced	scx_nurbs::curve::NurbsCurve	JUDGED	PI-curve	B-spline curve accessors, control point reads and plumbing: NurbsCurve fields
 solidcore::nurbs::b_spline_curve::p2::BSplineCurve::read_from_db	solidcore-kernel	nurbs/b_spline_curve/p2.rs	2049	167	curve	replaced	scx_nurbs::curve::NurbsCurve::new	MEASURED	PI-curve	validity checks run once at construction in scx; db format is not carried
@@ -22799,7 +22799,7 @@ solidcore::surface::b_spline_volume::BSplineVolume::evaluate_iso_parametric_curv
 solidcore::surface::b_spline_volume::BSplineVolume::inv_evaluate_guess_point_simple	solidcore-kernel	surface/b_spline_volume.rs	448	48	surface	ported	scx_num::transform::Transform::inv_evaluate_guess_point_simple	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::b_spline_volume::BSplineVolume::is_bounded_simple	solidcore-kernel	surface/b_spline_volume.rs	499	3	surface	ported	scx_num::transform::Transform::is_bounded_simple	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::b_spline_volume::BSplineVolume::transform_simple	solidcore-kernel	surface/b_spline_volume.rs	511	22	surface	ported	scx_surface::volume_map::b_spline::BSplineVolume::transformed	JUDGED	R10K	whole; a mirror is an Affine
-solidcore::surface::b_spline_volume::BSplineVolume::mirror_simple	solidcore-kernel	surface/b_spline_volume.rs	542	22	surface	ported	scx_num::transform::Transform::mirror_simple	JUDGED	R8	distinct name elsewhere in scx
+solidcore::surface::b_spline_volume::BSplineVolume::mirror_simple	solidcore-kernel	surface/b_spline_volume.rs	542	22	surface	ported	scx_num::transform::Transform::mirrored	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::b_spline_volume::BSplineVolume::read_from_db	solidcore-kernel	surface/b_spline_volume.rs	571	7	surface	not-needed	-	JUDGED	R10K	reads the pin's database form; scx has no db (PT44 as built)
 solidcore::surface::b_spline_volume::to_euclid	solidcore-kernel	surface/b_spline_volume.rs	581	3	surface	replaced	direct call of `to_euclid` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::surface::b_spline_volume_n_lib::lower	solidcore-kernel	surface/b_spline_volume_n_lib.rs	67	3	surface	replaced	scx_surface::volume_map::b_spline::BSplineVolume::joins	JUDGED	R10K	helper of the continuity scan; parametric continuity from multiplicity (PT44 as built)
@@ -26122,7 +26122,7 @@ solidcore::surface::volume::p1::Volume::orient_directional_derivs	solidcore-kern
 solidcore::surface::volume::p1::Volume::transform	solidcore-kernel	surface/volume/p1.rs	1165	3	surface	replaced	direct call of `transform_at_depth` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::surface::volume::p1::Volume::transform_at_depth	solidcore-kernel	surface/volume/p1.rs	1170	32	surface	replaced	scx_surface::volume_map::to_world (VolumeMap, closed form maps)	JUDGED	PI4	volume base class checks and compound domain
 solidcore::surface::volume::p1::Volume::mirror	solidcore-kernel	surface/volume/p1.rs	1210	11	surface	replaced	scx_surface::volume_map::to_world (VolumeMap, closed form maps)	JUDGED	PI4	volume base class checks and compound domain
-solidcore::surface::volume::p1::Volume::mirror_simple	solidcore-kernel	surface/volume/p1.rs	1232	19	surface	ported	scx_num::transform::Transform::mirror_simple	JUDGED	R8	distinct name elsewhere in scx
+solidcore::surface::volume::p1::Volume::mirror_simple	solidcore-kernel	surface/volume/p1.rs	1232	19	surface	ported	scx_num::transform::Transform::mirrored	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::volume::p1::Volume::evaluate_simple	solidcore-kernel	surface/volume/p1.rs	1261	18	surface	ported	scx_num::transform::Transform::evaluate_simple	JUDGED	R8	distinct name elsewhere in scx
 solidcore::surface::volume::p1::Volume::evaluate_point_simple	solidcore-kernel	surface/volume/p1.rs	1286	4	surface	replaced	scx_surface::volume_map::to_world (VolumeMap, closed form maps)	JUDGED	PI4	volume base class checks and compound domain
 solidcore::surface::volume::p1::Volume::evaluate_1st_derivatives_simple	solidcore-kernel	surface/volume/p1.rs	1297	20	surface	replaced	scx_surface::volume_map::to_world (VolumeMap, closed form maps)	JUDGED	PI4	volume base class checks and compound domain

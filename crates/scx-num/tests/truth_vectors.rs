@@ -1453,9 +1453,6 @@ fn a_transform_places_its_parameters_on_its_axes() {
         let z2 = v(r.ivec(9));
         assert_eq!(Transform::new(o, x, y, Some(z2)).to_z_axis(), z2);
     }
-    let mut t = Transform::new(pt([1, 2, 3]), Vec3::Y, Vec3::Z, None);
-    t.init();
-    assert_eq!(t, Transform::IDENTITY);
     assert_eq!(Transform::default(), Transform::IDENTITY);
     assert!(
         Transform::IDENTITY
@@ -1472,9 +1469,9 @@ fn a_transform_places_its_parameters_on_its_axes() {
             && Transform::IDENTITY.is_curve_in_param_domain_simple()
     );
     // Setters change one part.
-    let mut t = Transform::IDENTITY;
-    t.set_to_origin(pt([4, 5, 6]));
-    t.set_to_x_axis(Vec3::new(0.0, 2.0, 0.0));
+    let t = Transform::IDENTITY
+        .with_to_origin(pt([4, 5, 6]))
+        .with_to_x_axis(Vec3::new(0.0, 2.0, 0.0));
     assert_eq!(t.to_disp(), Vec3::new(4.0, 5.0, 6.0));
     assert_eq!(
         (t.to_x_axis(), t.to_y_axis(), t.to_z_axis()),
@@ -1491,17 +1488,15 @@ fn a_transform_places_its_parameters_on_its_axes() {
 /// about the centre", which would also scale the displacement. The code does not, as the pin
 /// does not, and nothing here asserts the displacement either way beyond the two statements above.
 #[test]
-fn scale_simple_scales_the_linear_part_per_coordinate() {
+fn scaled_scales_the_linear_part_per_coordinate() {
     let mut r = Rng(33);
     for _ in 0..CASES {
         let base = Transform::new(pt(r.ivec(9)), v(r.ivec(9)), v(r.ivec(9)), None);
         let (s, c, w) = (v(r.ivec(5)), pt(r.ivec(9)), v(r.ivec(9)));
-        let mut t0 = base;
-        t0.scale_simple(s, None);
+        let t0 = base.scaled(s, None);
         assert_eq!(t0.transform_vector(w), base.transform_vector(w).multiply(s));
         assert_eq!(t0.to_disp(), base.to_disp());
-        let mut t = base;
-        t.scale_simple(s, Some(c));
+        let t = base.scaled(s, Some(c));
         assert_eq!(t.transform_vector(w), base.transform_vector(w).multiply(s));
         let at_c = t.evaluate_simple(c, 0).unwrap()[0];
         assert_eq!(at_c, base.to_disp());
@@ -1509,22 +1504,20 @@ fn scale_simple_scales_the_linear_part_per_coordinate() {
 }
 
 /// A mirror appended to a transform reflects every image in the plane: `r' = r - 2 ((r - p) . n) n`;
-/// twice is the identity (axis normal, exact); a normal of no direction is refused and the
-/// transform unchanged.
+/// twice is the identity (axis normal, exact); a normal of no direction is refused.
 #[test]
-fn mirror_simple_reflects_every_image_in_the_plane() {
+fn mirrored_reflects_every_image_in_the_plane() {
     let mut r = Rng(34);
     for _ in 0..CASES {
         let base = Transform::new(pt(r.ivec(9)), v(r.ivec(9)), v(r.ivec(9)), None);
         let (o, n, p) = (pt(r.ivec(9)), v(r.nonzero(5)), pt(r.ivec(9)));
         let nu = n.normalized().unwrap().as_vec();
         let image = base.evaluate_simple(p, 0).unwrap()[0].to_point();
-        let mut t = base;
-        t.mirror_simple(o, n).unwrap();
+        let t = base.mirrored(o, n).unwrap();
         let got = t.evaluate_simple(p, 0).unwrap()[0].to_point();
         assert!(pnear(got, image - nu * (2.0 * (image - o).dot(nu)), 1e-11));
         // Mirroring the mirrored again restores (rounding aside).
-        t.mirror_simple(o, n).unwrap();
+        let t = t.mirrored(o, n).unwrap();
         assert!(pnear(
             t.evaluate_simple(p, 0).unwrap()[0].to_point(),
             image,
@@ -1532,19 +1525,22 @@ fn mirror_simple_reflects_every_image_in_the_plane() {
         ));
     }
     for n in [Vec3::X, Vec3::Y, -Vec3::Z] {
-        let mut t = Transform::IDENTITY;
-        t.mirror_simple(pt([2, 3, 4]), n).unwrap();
-        t.mirror_simple(pt([2, 3, 4]), n).unwrap();
+        let t = Transform::IDENTITY
+            .mirrored(pt([2, 3, 4]), n)
+            .and_then(|t| t.mirrored(pt([2, 3, 4]), n))
+            .unwrap();
         assert_eq!(t, Transform::IDENTITY);
     }
-    let mut t = Transform::IDENTITY;
-    assert!(t.mirror_simple(Point3::ORIGIN, Vec3::ZERO).is_err());
-    assert_eq!(t, Transform::IDENTITY);
+    assert!(
+        Transform::IDENTITY
+            .mirrored(Point3::ORIGIN, Vec3::ZERO)
+            .is_err()
+    );
 }
 
 /// The inverse of a transform: `inv_transform_point` undoes the placement, the guess of the
-/// Newton solvers is that single pre-image, `invert_simple` followed by the original is the
-/// identity matrix, and a flat axes block has none (and `invert_simple` leaves it unchanged).
+/// Newton solvers is that single pre-image, `inverted` followed by the original is the
+/// identity matrix, and a flat axes block has none.
 #[test]
 fn transform_inverses_undo_the_placement() {
     let mut r = Rng(35);
@@ -1558,9 +1554,7 @@ fn transform_inverses_undo_the_placement() {
         if det.abs() < 1.0 {
             assert!(t.inv_transform_point(q).is_err());
             assert!(t.inv_evaluate_guess_point_simple(q).is_err());
-            let mut u = t;
-            assert!(u.invert_simple().is_err());
-            assert_eq!(u, t);
+            assert!(t.inverted().is_err());
             continue;
         }
         n += 1;
@@ -1578,10 +1572,7 @@ fn transform_inverses_undo_the_placement() {
             w,
             1e-9
         ));
-        let mut u = t;
-        u.invert_simple().unwrap();
-        let mut both = t;
-        both.concat_transform(&u);
+        let both = t.then(&t.inverted().unwrap());
         for (i, row) in both.matrix().iter().enumerate() {
             for (j, e) in row.iter().enumerate() {
                 assert!(near(*e, if i == j { 1.0 } else { 0.0 }, 1e-9), "{both:?}");
@@ -1591,17 +1582,16 @@ fn transform_inverses_undo_the_placement() {
     assert!(n > CASES / 2);
 }
 
-/// `concat_transform` is the matrix product `self * other` (`self` applied first in the row
+/// `then` is the matrix product `self * other` (`self` applied first in the row
 /// convention): the image of a point under the concatenation is `other`'s image of `self`'s.
 #[test]
-fn concat_transform_applies_self_then_other() {
+fn then_applies_self_then_other() {
     let mut r = Rng(36);
     for _ in 0..CASES {
         let a = Transform::new(pt(r.ivec(9)), v(r.ivec(9)), v(r.ivec(9)), None);
         let b = Transform::new(pt(r.ivec(9)), v(r.ivec(9)), v(r.ivec(9)), None);
         let p = pt(r.ivec(9));
-        let mut ab = a;
-        ab.concat_transform(&b);
+        let ab = a.then(&b);
         let via = b
             .evaluate_simple(a.evaluate_simple(p, 0).unwrap()[0].to_point(), 0)
             .unwrap()[0];
