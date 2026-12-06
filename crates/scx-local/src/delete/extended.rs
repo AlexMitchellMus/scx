@@ -34,8 +34,14 @@
 //!    to the end of its extension: [`NoClosure::TangentNeighbours`] where one of its edges to
 //!    another ring's kept piece is proved smooth all along, the two rings' oriented normals
 //!    within the parallel angle ([`scx_bodyq::tangent_between`]; the pin's
-//!    `tangent_all_along` within `ang_tol`), else [`NoClosure::NotEnclosed`]. An edge not
-//!    proved smooth is not the limit, as in the pin.
+//!    `tangent_all_along` within `ang_tol`), or where an open edge with nothing across is
+//!    proved to lie on another ring's sheet (its surface and trim, [`curve_lies_on_face`], or
+//!    its surface by the certified gap where the trim is undecided at the sheet's boundary)
+//!    and proved smooth along it the same way (the two neighbours met tangent there in the
+//!    body, and the cut split their shared edge at different points on each sheet); else
+//!    [`NoClosure::NotEnclosed`]. An edge not proved smooth, or not proved on, is not the
+//!    limit, as in the pin. A piece's own ring is never matched (its sides lie on its sheet
+//!    by construction).
 //! 5. **Apply.** Each neighbour's run of gap uses is replaced by its kept pieces' boundary off
 //!    the gap, from the run's first vertex to its last: new edges, each shared by the two
 //!    pieces it lies between, ending at the gap's vertices or at new ones. Where that boundary
@@ -69,7 +75,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, Tangency, tangent_between};
+use scx_bodyq::{BodyqError, Lies, Tangency, curve_lies_on_face, tangent_between};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
@@ -85,9 +91,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{ContinueAs, Surface, extend_sides, same_surface};
+use scx_surface::{
+    Aim, ContinueAs, GapError, Short, Surface, curve_surface_gap, extend_sides, same_surface,
+};
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
@@ -341,27 +350,36 @@ pub(super) fn close(
                 if j == i {
                     continue;
                 }
-                let rj = nth(&rings, j)?;
-                let t = tangent_between(
-                    &s.curve,
-                    s.ivl,
-                    [
-                        (&ri.surface, ri.face, ri.flip),
-                        (&rj.surface, rj.face, rj.flip),
-                    ],
-                    PARALLEL_ANGLE_RAD,
-                    work.budget,
-                    work.stop,
-                );
-                match t {
-                    Ok(Tangency::Tangent { .. }) => {
+                if smooth_along(work, &s.curve, s.ivl, [ri, nth(&rings, j)?])? {
+                    return Err(refuse(NoClosure::TangentNeighbours));
+                }
+            }
+            // An open side may run along another ring's sheet where the two rings touch
+            // tangentially, the two sheets split at different points along that contact
+            // (fillet1019_4/7): the pin's stitch makes the contact a shared edge, which its
+            // `tangent_all_along` then reads. So a side proved to lie on another ring's sheet
+            // (on its surface and inside its trim, `curve_lies_on_face`) and proved smooth
+            // there is the limit too; only between different rings (one ring's own sides meet
+            // by their edge).
+            for ((s, g), a) in piece.iter().zip(sides_across) {
+                if *g || a.is_some() {
+                    continue;
+                }
+                for (j, rj) in rings.iter().enumerate() {
+                    if j == i {
+                        continue;
+                    }
+                    // perf: the side's middle off the ring's surface rules it out at one
+                    // foot, before the certified gap and trim cells of `lies_on`.
+                    let mid = s.curve.point(0.5 * (s.ivl.min() + s.ivl.max()));
+                    if work.foot(&rj.surface, mid)?.1 > tol {
+                        continue;
+                    }
+                    // The smoothness first: it rules most sides out before the trim's cells.
+                    if smooth_along(work, &s.curve, s.ivl, [ri, rj])? && lies_on(work, s, rj, tol)?
+                    {
                         return Err(refuse(NoClosure::TangentNeighbours));
                     }
-                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-                    Err(BodyqError::Exhausted { limit }) => {
-                        return Err(CurveError::Exhausted(Exhausted { limit }).into());
-                    }
-                    _ => {}
                 }
             }
             return Err(refuse(NoClosure::NotEnclosed));
@@ -533,6 +551,78 @@ pub(super) fn close(
         core: None,
         pieces: cut.into_iter().zip(piece_faces).collect(),
     }))
+}
+
+/// Whether rings `r` meet smooth all along `curve` over `ivl`, their oriented normals within
+/// the parallel angle ([`tangent_between`], the pin's `tangent_all_along` within `ang_tol`).
+/// Not proved (refuted, undecided, or a surface with no closed-form normal) is `false`.
+fn smooth_along(
+    work: &mut Work<'_, '_>,
+    curve: &Curve,
+    ivl: Extent1d,
+    r: [&Ring; 2],
+) -> Result<bool, LocalError> {
+    let t = tangent_between(
+        curve,
+        ivl,
+        r.map(|r| (&r.surface, r.face, r.flip)),
+        PARALLEL_ANGLE_RAD,
+        work.budget,
+        work.stop,
+    );
+    match t {
+        Ok(Tangency::Tangent { .. }) => Ok(true),
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(BodyqError::Exhausted { limit }) => {
+            Err(CurveError::Exhausted(Exhausted { limit }).into())
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether side `s` is proved to lie on ring `r`'s sheet within `tol`: on its surface and
+/// inside its trim ([`curve_lies_on_face`]), or, where the trim is left undecided (a side
+/// ending on the sheet's boundary, as at the corner the two neighbours shared), on its
+/// surface by the certified gap ([`curve_surface_gap`]) and not proved outside the trim.
+/// Refuted or not proved is `false`.
+fn lies_on(work: &mut Work<'_, '_>, s: &Side, r: &Ring, tol: f64) -> Result<bool, LocalError> {
+    match curve_lies_on_face(
+        &r.sheet,
+        r.face,
+        &s.curve,
+        s.ivl,
+        Length::from_mm(tol),
+        work.budget,
+        work.stop,
+    ) {
+        Ok(Lies::Yes) => Ok(true),
+        Ok(Lies::Undecided) => {
+            match curve_surface_gap(
+                &s.curve,
+                &s.ivl,
+                &r.surface,
+                Aim::Against(tol),
+                work.budget,
+                work.stop,
+            ) {
+                Ok(gap) => Ok(gap.exceeds(tol) == Some(false)),
+                Err(GapError::Undecided {
+                    why: Short::Exhausted(x),
+                    ..
+                }) => Err(CurveError::Exhausted(x).into()),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => Err(LocalError::Stopped),
+                Err(_) => Ok(false),
+            }
+        }
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(BodyqError::Exhausted { limit }) => {
+            Err(CurveError::Exhausted(Exhausted { limit }).into())
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
