@@ -265,8 +265,9 @@ impl Surface {
     }
 
     /// The point and partials to order 2 over every `(u, v)` in `uv`, certified: the hull
-    /// of [`Patch::jet`] over the parts of the box cut at an analytic kind's arc breaks and
-    /// a NURBS surface's knot lines, each part on its own piece's formula. Across a knot
+    /// of [`Patch::jet_tight`] over the parts of the box cut at an analytic kind's arc breaks
+    /// and a NURBS surface's knot lines, each part on its own piece's formula (a NURBS piece's
+    /// Taylor form met with its Bernstein form, PF1554). Across a knot
     /// line where the surface is only continuous it holds both sides' partials (a
     /// mean-value form over the box still holds, [`Jet::hull`]).
     ///
@@ -274,14 +275,14 @@ impl Surface {
     /// surface, whose partials have no enclosure yet.
     #[must_use]
     pub fn jet_over(&self, uv: Extent2d) -> Option<Jet> {
-        self.over_pieces(uv, Patch::jet, |a, b| a.hull(&b))
+        self.over_pieces(uv, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
     /// The point and first partials over `uv`, as [`Surface::jet_over`] encloses them, at
-    /// about a third of its cost ([`Patch::jet1`]).
+    /// about a third of its cost ([`Patch::jet1_tight`]).
     #[must_use]
     pub fn jet1_over(&self, uv: Extent2d) -> Option<Jet1> {
-        self.over_pieces(uv, Patch::jet1, |a, b| a.hull(&b))
+        self.over_pieces(uv, Patch::jet1_tight, |a, b| a.hull(&b))
     }
 
     /// The point and partials to total order 4 over `uv`, as [`Surface::jet_over`] encloses

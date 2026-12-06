@@ -9,12 +9,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Plane, Surface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
 use super::super::rim_curves::trace;
 use super::super::rims::normal;
@@ -22,7 +23,7 @@ use super::super::{
     Branch, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect, intersect_sampled,
 };
 use super::rims::{Patch, TOL, floor, fold, frames, line, near, patch, place, res, wall};
-use super::tpipe;
+use super::{mm, tpipe};
 use crate::SsiError;
 use crate::analytic::Contact;
 
@@ -680,6 +681,77 @@ fn a_crossing_along_a_patch_s_middle_line_is_answered() {
                 let back = near(s, ends[1], 10.0 * TOL) && near(e, ends[0], 10.0 * TOL);
                 assert!(fwd || back, "{s:?} {e:?}");
             }
+        }
+    }
+}
+
+/// A unit ball about the origin, its poles on z and its seam on the half plane `y = 0`,
+/// `x > 0`, and the NURBS image of a tube of radius 1 on the axis `(0, 1, lean)` from the
+/// origin, three units long. The tube's start circle is a great circle of the ball and the
+/// tube runs on outside it, so they touch along that circle alone (the end of brep-bench's
+/// helical pipe with round ends, row PF1551). The circle starts `start` radians round from
+/// `(1, 0, 0)`, the one point where it crosses the ball's seam.
+fn tube_on_ball(lean: f64, start: f64) -> [Patch; 2] {
+    let ball = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(ball, mm(1.0), Sense::Forward).unwrap());
+    let axis = Vec3::new(0.0, 1.0, lean);
+    let side = axis.cross(Vec3::new(1.0, 0.0, 0.0));
+    let x =
+        Vec3::new(1.0, 0.0, 0.0) * fmath::cos(start) + side * (fmath::sin(start) / side.length());
+    let tube = Frame::new(Point3::ORIGIN, axis, x).unwrap();
+    let tube = Surface::Cylinder(Cylinder::new(tube, mm(1.0), Sense::Forward).unwrap());
+    let turn = tube.domain().u.period().unwrap();
+    let n = tube
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, turn, 3.0).unwrap())
+        .unwrap();
+    let (u0, u1) = n.knot_vector(ParamAxis::U).ends();
+    let (v0, v1) = n.knot_vector(ParamAxis::V).ends();
+    [
+        (
+            Surface::Nurbs(Arc::new(n)),
+            Extent2d::from_bounds(u0, v0, u1, v1).unwrap(),
+        ),
+        (ball, Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()),
+    ]
+}
+
+/// The tube's start circle is where it touches the ball: one curve when the circle starts on
+/// the ball's seam, two split at the seam when it crosses the seam inside its range (a pcurve
+/// on the ball cannot run past its side, as the pin's ranges, solved in the ball's
+/// parameters, end there). Both orders give it, each curve on the ball and in the circle's
+/// plane, a tangent contact, the two together the whole circle.
+#[test]
+fn a_side_along_a_ball_is_split_where_it_crosses_the_seam() {
+    let lean = 5.0 / (20.0 * core::f64::consts::PI);
+    for (start, curves) in [(0.0, 1), (2.0, 2), (-0.7, 2)] {
+        let [tube, ball] = tube_on_ball(lean, start);
+        let plane = Vec3::new(0.0, 1.0, lean);
+        let plane = plane * (1.0 / plane.length());
+        for pair in [[&tube, &ball], [&ball, &tube]] {
+            let t = ask(pair[0], pair[1]).unwrap();
+            assert_eq!(t.branches.len(), curves, "{start}: {t:?}");
+            assert!(t.touches.is_empty(), "{t:?}");
+            let mut length = 0.0;
+            for b in &t.branches {
+                holds(pair, b);
+                assert_eq!(b.contact(), Contact::Tangent);
+                let mut last = at(b, 0.0);
+                for i in 0..=64 {
+                    let p = at(b, f64::from(i) / 64.0);
+                    let v = p - Point3::ORIGIN;
+                    assert!((v.length() - 1.0).abs() <= TOL, "{p:?}");
+                    assert!(v.dot(plane).abs() <= TOL, "{p:?}");
+                    length += (p - last).length();
+                    last = p;
+                }
+            }
+            // 64 chords of each curve fall short of its length by at most 1 part in 2000
+            assert!((length - core::f64::consts::TAU).abs() <= 4e-3, "{length}");
         }
     }
 }

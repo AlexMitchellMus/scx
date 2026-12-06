@@ -456,8 +456,11 @@ fn shaping_a_sliver_ends() {
         let named = stats.unshaped.iter().any(|u| u.face == *f);
         assert!(named || *a >= MESH_MIN_ANGLE * (1.0 - 1e-9), "{f}: {a}");
     }
-    // The tip's faces: its 2 degree corner stays, and the cuts that would widen the
-    // triangles beside it ran out (the pin's `ShapeLimit::Corner` and `Rounds`).
+    // The tip's faces: its 2 degree corner stays, and near the tip the face is narrower than
+    // the chord, so the edge cuts that would widen the triangles there are not asked (the pin's
+    // narrow rule, `ShapeLimit::Narrow`) instead of being asked until the cut rounds run out
+    // (`Rounds`, before the rule held on planar faces): a cut there only halves the edge toward
+    // a sliver no wider than before, so Narrow is the true reason it stops.
     let tips: Vec<_> = stats
         .unshaped
         .iter()
@@ -466,7 +469,7 @@ fn shaping_a_sliver_ends() {
     assert_eq!(tips.len(), 2, "{:?}", stats.unshaped);
     for u in &tips {
         assert!((u.angle - tip).abs() < 1e-9, "{u:?}");
-        assert!(u.limits.contains(&ShapeLimit::Rounds), "{u:?}");
+        assert_eq!(u.limits, [ShapeLimit::Narrow, ShapeLimit::Corner], "{u:?}");
     }
     assert_eq!(planned(&body, &s).0, mesh);
 }
@@ -482,4 +485,45 @@ fn unshaped_specs_mesh_as_before() {
     let edge_points: usize = mesh.edges.iter().map(|l| l.points.len() - 2).sum();
     assert_eq!(mesh.positions.len(), 8 + edge_points);
     assert_eq!(mesh.triangles.len(), 12);
+}
+
+/// A half-annulus 1e-4 mm wide and 1 mm high, shaped at a chord of 0.01: its caps and end walls
+/// are narrower than the chord everywhere, so the pin's narrow rule (#17669) leaves their
+/// slivers uncut and names them Narrow, held against the spec's chord on planar faces as on
+/// curved ones; the cylinder walls are shaped. Before the rule held there, the cuts halved the
+/// arcs toward the sliver's width round after round.
+#[test]
+fn a_half_annulus_narrower_than_the_chord_is_named_narrow() {
+    use scx_num::frame::Sense;
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let (r, w) = (1.0, 1e-4);
+    let d = Document::default();
+    let ring = vec![
+        Segment::line(p(r, 0.0), p(r + w, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(r + w, 0.0), p(-r - w, 0.0), Sense::Forward),
+        Segment::line(p(-r - w, 0.0), p(-r, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(-r, 0.0), p(r, 0.0), Sense::Reversed),
+    ];
+    let reg = Region::new(ring, vec![], d.resolution()).unwrap();
+    let body = extrude(&reg, &at(), Span::new(mm(0.0), mm(1.0)), &d)
+        .unwrap()
+        .body;
+    let s = shaped(0.01, MESH_MIN_ANGLE);
+    let (mesh, stats) = planned(&body, &s);
+    closed_within(&body, &mesh, 0.01, -0.99);
+    on_surfaces(&body, &mesh);
+    let planes: Vec<FaceId> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let named: Vec<FaceId> = stats.unshaped.iter().map(|u| u.face).collect();
+    assert_eq!(named, planes, "{:?}", stats.unshaped);
+    for u in &stats.unshaped {
+        assert_eq!(u.limits, [ShapeLimit::Narrow], "{u:?}");
+    }
+    // Bounded: well inside the budget the tests give a body this size.
+    let mut budget = Budget::new(200_000);
+    let again = tessellate(&body, &s, &mut budget, &Stop::new()).unwrap();
+    assert_eq!(again, mesh);
 }
