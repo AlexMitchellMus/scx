@@ -375,6 +375,14 @@ pub enum ShellWhy {
     /// The body's faces bound more than one pair of shells (a body already hollow, or
     /// several solids).
     Shells,
+    /// A flat open face a kept face is smooth to is bridged to its plane (`bridge`), and
+    /// what the bridge builds on is not there: the shell with that face closed has not one
+    /// plane face under it at the wall's thickness, facing away from it, or that face as a
+    /// sheet does not keep its loops.
+    Opening {
+        /// The open face.
+        face: FaceId,
+    },
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
