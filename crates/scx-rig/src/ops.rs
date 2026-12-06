@@ -550,7 +550,31 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     if get(p, "cap").as_bool() == Some(false) {
         return sweep_open(p, &segs, translate, cx);
     }
-    let (from, t) = scx_paths::along_segs(&segs, 0.0).map_err(path_land)?;
+    let (frame, shape) = sweep_frame(p, &segs, translate, cx)?;
+    let path = scx_paths::PointPath {
+        pieces: vec![scx_paths::PathPiece::Segs(segs)],
+    };
+    let mut bodies = Vec::new();
+    for r in regions("sweep", get(p, "profile"), &frame, cx)? {
+        let mut budget = cx.budget();
+        let made = scx_paths::sweep_point_path(&r, &frame, &path, &shape, cx, &mut budget)
+            .map_err(|e| landed(e.kind(), e.name()))?;
+        bodies.push(made.body);
+    }
+    joined(bodies, cx)
+}
+
+/// A `sweep`'s profile plane at the path's start and its frame: square to the path's tangent
+/// for `follow` ([`scx_make::Orientation::Perpendicular`]), the profile's own plane for
+/// `translate` ([`scx_make::Orientation::Parallel`], no least crossing).
+fn sweep_frame(
+    p: &Json,
+    segs: &[scx_paths::PathSeg],
+    translate: bool,
+    cx: &Cx<'_>,
+) -> Result<(Frame, scx_make::PathFrame), Land> {
+    let path_land = |e: scx_paths::PathCause| landed(e.kind(), e.name());
+    let (from, t) = scx_paths::along_segs(segs, 0.0).map_err(path_land)?;
     let zone = cx.doc.resolution().zone().mm();
     let (frame, orientation) = if translate {
         let drawn = section_plane(get(p, "profile"), zone)
@@ -570,21 +594,11 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         let frame = Frame::new(from, t, hint).ok_or_else(|| input("sweep", "frame"))?;
         (frame, scx_make::Orientation::Perpendicular)
     };
-    let path = scx_paths::PointPath {
-        pieces: vec![scx_paths::PathPiece::Segs(segs)],
-    };
     let shape = scx_make::PathFrame::Shaped(scx_make::Shape {
         orientation,
         ..scx_make::Shape::PLAIN
     });
-    let mut bodies = Vec::new();
-    for r in regions("sweep", get(p, "profile"), &frame, cx)? {
-        let mut budget = cx.budget();
-        let made = scx_paths::sweep_point_path(&r, &frame, &path, &shape, cx, &mut budget)
-            .map_err(|e| landed(e.kind(), e.name()))?;
-        bodies.push(made.body);
-    }
-    joined(bodies, cx)
+    Ok((frame, shape))
 }
 
 /// An open (uncapped) `sweep`, by the pin's `sweep_placed` routes in its order: a path of
@@ -592,7 +606,9 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
 /// along it ([`extrude_open`]'s `scx_make::extrude_sheet_joined`); with `frame: follow`, a path
 /// of arcs about one axis (`scx_paths::path_as_arc`) is the rotational sweep, the profile
 /// turned about it uncapped ([`turned`]'s `scx_make::revolve_open`). Any other path (the
-/// pin's sweep along segments and its curve sweep, uncapped) is not mapped yet.
+/// pin's sweep along segments and its curve sweep, uncapped) is the chain's walls alone along
+/// it, `scx_paths::sweep_point_path_open` (KC-18: exact along lines and arcs, the skin along a
+/// NURBS piece).
 fn sweep_open(
     p: &Json,
     segs: &[scx_paths::PathSeg],
@@ -613,7 +629,15 @@ fn sweep_open(
         let profile = get(p, "profile");
         return turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, true, cx);
     }
-    Err(Land::Unsupported("sweep open path".into()))
+    let (frame, shape) = sweep_frame(p, segs, translate, cx)?;
+    let (chain, _) = open_chain("sweep", get(p, "profile"), &frame, cx)?;
+    let path = scx_paths::PointPath {
+        pieces: vec![scx_paths::PathPiece::Segs(segs.to_vec())],
+    };
+    let mut budget = cx.budget();
+    let made = scx_paths::sweep_point_path_open(&chain, &frame, &path, &shape, cx, &mut budget)
+        .map_err(|e| landed(e.kind(), e.name()))?;
+    Ok(made.body)
 }
 
 /// `make_sphere` (center, radius): `scx_make::sphere`.

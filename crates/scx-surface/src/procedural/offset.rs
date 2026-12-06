@@ -16,7 +16,9 @@
 //! work of one reading of the base where a dual's slopes cost three (research 77).
 //! For a base with an exact net they go to order 4 ([`SurfaceFn::partials_over_deep`]), and
 //! the fit's net has a knot repeated to degree less one at each break of the base where it is
-//! not three times differentiable ([`SurfaceFn::joints`]; 88 "PF655 as built").
+//! not three times differentiable ([`SurfaceFn::joints`]; 88 "PF655 as built"), and to its
+//! degree where the base is only once differentiable, the offset then only continuous
+//! ([`SurfaceFn::kinks`], the pin's `offset_knots`; PF1511).
 //!
 //! The net is FT7's certified fit over the box the caller names. Where the fit's search ends
 //! within the aim, every point of the net over the box is within [`Offset::bound`] of the
@@ -1331,8 +1333,13 @@ fn least_radius(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f6
 }
 
 /// The knots of a NURBS base inside `over` across which its offset is not twice
-/// differentiable: the normal takes one derivative more, so those where a partial of the base
-/// of order up to 3 steps ([`NurbsSurface::steps`]).
+/// differentiable (its joints, first), and of those the ones across which it is not
+/// differentiable at all (its kinks, second): the normal takes one derivative more, so those
+/// where a partial of the base of order up to 3, and up to 2, steps ([`NurbsSurface::steps`]).
+/// The pin's `offset_knots` (`offset/construction/sheets.rs`) takes a break `3 - min(c, 2)`
+/// times, `c` the normal's continuity there: twice where the base is twice differentiable
+/// (`c = 1`), three times, the net then only continuous, where it is once (`c = 0`: a knot of
+/// multiplicity `p - 1`, or a continued side's ruled span, whose second partial steps).
 ///
 /// The multiplicity only says that one may. A base continued past its ends
 /// ([`crate::extend::extend`]) has a knot of its degree's multiplicity at each old end and one
@@ -1348,16 +1355,24 @@ fn least_radius(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f6
 /// net's own knot (PF826). The place one copy meets the next is read there as the domain's
 /// end, where no step is read (as on the net's own copy); the fit's cells are cut there
 /// ([`breaks`]), so the bound holds across it.
-fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
+fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> (Vec<f64>, Vec<f64>) {
     let Surface::Nurbs(n) = base else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let k = n.knot_vector(axis);
     let near = EPS_REL * (1.0 + over.min().abs().max(over.max().abs()));
-    n.knot_lines(axis, over.min() + near, over.max() - near)
-        .filter(|l| k.degree() < l.times + 3 && n.steps::<3>(axis, l.own).unwrap_or(true))
-        .map(|l| l.at)
-        .collect()
+    let mut joints = Vec::new();
+    let mut kinks = Vec::new();
+    for l in n.knot_lines(axis, over.min() + near, over.max() - near) {
+        if !(k.degree() < l.times + 3 && n.steps::<3>(axis, l.own).unwrap_or(true)) {
+            continue;
+        }
+        joints.push(l.at);
+        if n.steps::<2>(axis, l.own).unwrap_or(true) {
+            kinks.push(l.at);
+        }
+    }
+    (joints, kinks)
 }
 
 /// The definition over the box, for [`approximate`].
@@ -1366,11 +1381,14 @@ struct Source<'a> {
     over: Extent2d,
     breaks: [Vec<f64>; 2],
     joints: [Vec<f64>; 2],
+    kinks: [Vec<f64>; 2],
 }
 
 impl<'a> Source<'a> {
     fn new(def: Def<'a>, over: Extent2d) -> Self {
         let (u, v) = (over.x_interval(), over.y_interval());
+        let (ju, ku) = joints(def.base, ParamAxis::U, u);
+        let (jv, kv) = joints(def.base, ParamAxis::V, v);
         Self {
             def,
             over,
@@ -1378,10 +1396,8 @@ impl<'a> Source<'a> {
                 breaks(def.base, ParamAxis::U, u),
                 breaks(def.base, ParamAxis::V, v),
             ],
-            joints: [
-                joints(def.base, ParamAxis::U, u),
-                joints(def.base, ParamAxis::V, v),
-            ],
+            joints: [ju, jv],
+            kinks: [ku, kv],
         }
     }
 }
@@ -1401,6 +1417,14 @@ impl SurfaceFn<3> for Source<'_> {
 
     fn joints(&self, axis: ParamAxis) -> &[f64] {
         let [u, v] = &self.joints;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
+    }
+
+    fn kinks(&self, axis: ParamAxis) -> &[f64] {
+        let [u, v] = &self.kinks;
         match axis {
             ParamAxis::U => u,
             ParamAxis::V => v,

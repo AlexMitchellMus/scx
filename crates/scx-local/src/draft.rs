@@ -399,6 +399,7 @@ pub fn draft_faces(
     let known = Known {
         carry: None,
         given: wall::given_edges(body, &leans, &draft),
+        records: BTreeMap::new(),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),

@@ -342,3 +342,41 @@ fn a_screw_seated_flush_on_a_plate_interferes_where_it_overlaps() {
         }
     }
 }
+
+/// A screw off its hole by a few coincidence zones (1e-5): 5e-5 to 2e-4 (PF670). The walls
+/// stay within coincidence of each other over a strip either side of where they cross, and
+/// the plate and the screw are still built to the crescent's closed form, the shank's
+/// common part as thin as 7.5e-5 at its widest. Below 5e-5 (one or two zones) the strip is
+/// PF670's open part.
+#[test]
+fn a_screw_off_its_hole_by_a_few_coincidences_is_built_to_its_crescent() {
+    for d in [5e-5, 1e-4, 1.5e-4, 2e-4] {
+        let (plate, tools) = seated(d);
+        let (r, h) = (SHANK, d / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+        let want = 3.0 * (PI * r * r - lens);
+        for (tool, x) in tools.iter().zip([0, 1]) {
+            let [vp, vt] = [volume(&plate), volume(tool)];
+            // the body may stand a coincidence (1e-5) off over the strips beside the
+            // crossing, each a few 1e-2 wide and 3 long
+            let near = |got: f64, want: f64, what: &str| {
+                assert!((got - want).abs() <= 1e-7, "{d} {x} {what}: {got}, {want}");
+            };
+            near(
+                volume(&built(&plate, tool, BooleanOp::Intersect)),
+                want,
+                "common",
+            );
+            near(
+                volume(&built(&plate, tool, BooleanOp::Subtract)),
+                vp - want,
+                "rest",
+            );
+            near(
+                volume(&built(&plate, tool, BooleanOp::Union)),
+                vp + vt - want,
+                "union",
+            );
+        }
+    }
+}

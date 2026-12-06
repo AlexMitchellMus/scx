@@ -47,7 +47,20 @@ const GENUINE_BEND: f64 = 0.8;
 ///
 /// Those of [`Path::new`].
 pub fn sweep_path(pieces: &[Piece], profile: &Region, res: Resolution) -> Result<Path, FrameError> {
-    let reach = super::profile_reach(profile);
+    sweep_path_reaching(pieces, super::profile_reach(profile), res)
+}
+
+/// [`sweep_path`] for a profile reaching `reach` from its plane's origin (a chain's,
+/// [`chain_reach`](crate::chain_reach)).
+///
+/// # Errors
+///
+/// Those of [`Path::new`].
+pub fn sweep_path_reaching(
+    pieces: &[Piece],
+    reach: f64,
+    res: Resolution,
+) -> Result<Path, FrameError> {
     let zone = res.zone().mm();
     let mut out = pieces.to_vec();
     for (i, t_prev) in bridges(pieces, reach, zone) {

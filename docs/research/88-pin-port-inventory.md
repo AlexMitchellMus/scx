@@ -43022,6 +43022,36 @@ the pin's result; this slice clears both for that face.
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
 
+
+## swap-misc6 port slice 1 as built (12-06): PF1511 offset kinks
+- Cause of 16806 (Ruled route, PF1512): Survey::valleys found a flat valley at the corner (u=1, v=2) of two offset nets where the Ruled sides begin. At the point the relative form is indefinite (det about -4.8e8). Over the floor box it straddles 0 because the fitted offset nets were halved towards each joint (spans 1.5e-5 to 2.6e-5, S_vv about 8e4 along S_v).
+- scx gave every offset joint a knot of multiplicity p - 1. Where the base is only once differentiable (a knot of multiplicity p - 1, or the joint of a Ruled continuation), the offset is only continuous, because the normal's derivative takes the base's second partials. The pin's offset_knots (offset/construction/sheets.rs) takes such a break 3 - min(c, 2) = 3 times.
+- Port: SurfaceFn::kinks (approximate.rs) lists the joints where steps::<2> holds (offset.rs joints). knots_of takes those p times. The choice is exact and made up front; nothing is retried.
+- pin -> scx: solidcore offset::construction::sheets::offset_knots -> scx_surface::procedural::offset::joints + approximate::knots_of (whole for the multiplicity rule).
+- Tests: procedural::offset::tests a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net, a_ruled_continuation_is_a_kink_of_the_offset. No tests removed.
+- 16806 on the Ruled WIP: the valley refusal is gone and the shell op takes about 5 s instead of 21 s. It now refuses Replace Section edge 4 Stalled (a march), at (54.06, 9.31, -5.54). PF1512 is still blocked.
+- retries: none. slow-downs: none measured; nets with kinks need fewer spans. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## swap-misc7 port slice 1 as built (12-06): PF1511 kinks, downstream (WIP, not ready)
+- Rebased swap-misc6 slice 1 (offset kinks) on main. Checked whether the kinks in the three cases that regressed are geometric. Across each such knot line the first partials are equal, and the normal part of the cross second partial (II_xx) jumps: 15513 at v = 0 and 1 (the ruled continuation's joint, II_vv 8e-9 against 6244); 16806 at v = 1.25, 1.75, 3.25, 3.75 (degree 4, multiplicity 3, e.g. -1.17 against -1.34). The normal's partials depend only on the first and second fundamental forms (Weingarten), so the offset's first partials really step there. The pin's `offset_knots` rule is right for these cases, and narrowing the kinks to curvature jumps would not remove them. A pure reparametrisation step (II continuous) would give an offset that is still C1; no case met so far has one.
+- `scx_offset::net::certified_offset_net` refits through `Offset::new`, so it already gets the same rule.
+- 15513 thicken in/out 250 (#3, `offset_unsupported_sheet` Crease): `station_meet` (PF1465) solved the stations on the extended offsets' nets. The offsets cross at a vanishing angle towards the tangent ends, so the nets' certified gap, divided by that angle, moves the meet: dev went 3.1e-4, 5.9e-6, 5.1e-5 against 5e-6, and the crease was refused. The halved nets on main were far tighter than their aim near the joint, but only by accident. Now the stations are solved on the exact offsets (`extended_offset` returns both). A point of the exact meet lies within the nets' aim of each net, so the record is dev + aim. Both cases build truth again.
+- 16806 #5 shell (`offset_local`, Section edge 4 Uncertified): still worse than main. The certifier's `mid_vert` fails at depth 0 on a 0.012 span from uv (1.0000008, 1.999997) to (0.99982, 1.99966) on both surfaces. That is the corner (u = 1, v = 2) where swap-misc6 found the flat valley: two offset faces of a smooth edge meet tangentially there, and the corrector does not solve at the span's middle. This is in scx-ssi general/march/certify.rs. Not fixed.
+- tests: the t_rig lines of the three cases are the tests (15513 in/out back to built truth locally; 16806 still worse). No unit tests added or removed.
+- sampled: the same `Owed::CreaseStations` site (thicken.rs station_meet); its accuracy now adds the nets' aim. retries: none. slow-downs: stations evaluate the procedural offsets' jets in place of the nets' (more work per Newton pass), not measured. solidcore bugs: none. pin-shape: none.
+
+## swap-misc9 port slice 1 as built (12-06): PF1511 tangent-ended shell creases at stations
+- Route (A) as ruled 12-06 ("PF1511 16806 SHELL: TANGENT-ENDED CREASE ROUTE"), beyond pin (the pin marches the nets' section).
+- `scx_offset::stations` (new module): `station`/`station_meet` moved out of thicken. `station_meet` now takes the start point with a length to run back before it, and the far end as `Far::At(point)` (thicken, both ends exact) or `Far::Past(len)` (the stations run on past the source crease's end along its end tangent). Each Newton solve starts from the feet, on both exact offsets, of a guess carried from the last station's offset (from the last station alone, Newton started next to the touch point, where the solve is singular, and diverged on 16806).
+- `stations::creases`, decided up front in the extended join (`join::replaced_on_nets`): an edge between two faces on certified nets, not already given (`smooth::moved_edges`), whose moves (along times natural normal) agree to the zone at exactly one end. There the offsets touch; the meet is solved from that point on through it (back by the extension margin: on 16806 the cylinder's offset cuts the crease 0.15 past the touch point, on the other branch of the node) and past the other end by the shorter extension margin. The curve is given to the replacement with its record (deviation plus the nets' aim, `Basis::Sampled { owed: CreaseStations }`); the result owes `Owed::CreaseStations` on each such edge. A crease whose stations do not settle refuses `OffsetUnsupported::Join { why: JoinWhy::Crease }` (new variant), never falls back to the section.
+- `meets::Meet::Net` carries the exact offset (the procedural the net certifies) beside the net, so no second offset is made.
+- `scx_local::replace_faces_opened` takes `(given, records)`: a given edge with a record is written with it before its pcurves are fitted (without it the fit held the curve to the zone and refused `Pcurves::Fit OffSurface`).
+- 16806 #5 shell: unsupported offset_local -> built truth (rig line `built truth rig=pass`, as main). Edges 4, 6, 8, 11 (the four loft rulings, tangent at the circle end) are met at 33 stations each way, deviation 4.4e-6 plus aim 1e-6.
+- Tests: `stations::tests::a_crease_met_past_its_transverse_end_runs_on_by_the_length_asked`; the rig line 16806 is the case test.
+- sampled: crates/scx-offset/src/stations.rs `station_meet` (Owed::CreaseStations, 153, existing tag): 16806 #5 edges 4/6/8/11; 15513 thicken in/out 250 (as before). Proof owed: a certified bound on the cubic between stations (PF1537 for the general SSI node fix).
+- retries: none (the station doubling refines by a stated bound and refuses where a doubling no longer lowers the deviation; the crease route is decided before anything is asked).
+- Cost (instructions:u, one pinned core, best of 3, whole rig case: the chain plus the per-call line, so the op runs twice; main ca7a29821 vs branch): 16806 2,612.3 G -> 649.3 G (0.25x; main's shell certified the over-refined nets' section); 15513 thicken in 250 260.8 G -> 167.6 G (0.64x); 15513 thicken out 250 303.2 G -> 322.3 G (1.063x, the station guesses' two inversions each on the exact offsets). The pin's op was not measured.
+- slow-downs: 15513 thicken out 250 whole case 1.063x main (above). No corpus case-cost run (coordinator's, per gate batch).
 ## blend-roll10 port slice 2 as built (12-06): PF1544
 
 `rim_curves::runs_through` (scx-ssi) charges one budget unit per box it halves and polls the
@@ -43556,6 +43586,41 @@ of the line sit at the same point, and each wedge's contact edge lies on the oth
 **Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+## boolean24 port slice 1 as built (12-06, area-boolean24-1): PF763, a merged face's seam runs on through its seam pieces
+
+From PF611: the union of two solids, one holding a whole ball with its pole, refused `Defect(Build)` (reported
+`Unsupported(Nurbs)` by `FaceFace::after_feet`). Traced (boolean22): a ball's cap below a floor joined to the ball
+outside a hole the cap fills. The merged sphere group keeps the cap's seam (one face uses it at both places), but
+the seam piece through the filled hole lies between two faces of the group, so it went with the edges inside and
+left the kept seam ending inside the merged face: a spur no loop holds (`LoopOrientation`).
+
+- `pin topology::face::p1::complete_merged_face_seam -> scx-boolean build::seam_through (partial: a sphere's group
+  with the seam already cut; the arc run-on where no piece exists, a seam with both ends inside, and a boundary
+  vertex on the ruling are left, as before)`. The pin merges and then splits the merged face at its seam again;
+  scx decides before the walk which seam pieces between group faces continue a kept seam of the same period
+  (uses apart along the same parameter), transitively from the kept seam's non-pole vertices, and keeps them,
+  used at both places. Where the cylinder/cone run-on (`run_on::plan`, PF1167) cut the face, the run-on is the
+  seam and nothing more is kept. Asked on a sphere's group only: a first cut on every kind kept pieces on
+  cylinders and tori that the pin's merged faces do not have (branch CI: coaxial sweeps refused VertexNotManifold,
+  the peg's nx1 blend cases), so those kinds go as before.
+- Tests: new `tests/pole_ball_union.rs` (`a_ball_with_its_pole_joins_the_ball_below_a_floor`, closed-form
+  volume, scx_check). Existing `seams::a_torus_with_one_seam_keeps_the_other_period`,
+  `whole::a_torus_less_the_box_over_its_half` and `cone_run_on::a_merged_cones_seam_runs_on_down_the_whole_cone`
+  hold (they failed on the first cut of the rule, which took any period and ran over the cone run-on).
+- PF611 workaround off: `scx-offset terms::sampled` moved an open plane out by the wall when the body has a
+  sphere or ring-torus side, because the Boolean refused the union with the plane dropped (PF763). With PF763 the
+  open plane is dropped for every body (the cavity runs over the ball's far side; it is the same in the body).
+  scx-offset `shell_`/`offset_`/`relations`/`pin_move` (373 tests) pass with it off, including
+  `shell_cut_ball` and `shell_periodic_seam` (the torus case).
+- PF670 part: `interference::a_screw_off_its_hole_by_a_few_coincidences_is_built_to_its_crescent` (d 5e-5,
+  1e-4, 1.5e-4, 2e-4; plate with the shank and with the screw; common, rest and union within 1e-7 of the
+  crescent's closed form). Builds on main already; the test pins it.
+- Cost (instructions:u, one core): `shell_cut_ball::a_cut_ball_open_at_its_top` (the PF611 route) 14.504G main ->
+  14.886G (1.026x); of it 14.726G (1.015x) with PF763 alone (the workaround kept). `pole_ball_union` was refused on
+  main; pin op not measured (constructed case, no pin replay).
+- retries: none. slow-downs: the PF611 route test 1.026x main (above); others in the hand-back. sampled: none.
+  solidcore bugs: none. pin-shape: none (the pin re-splits the merged face at its seam after the merge; scx keeps
+  the pieces before the walk, the scx-idiom form of the same result).
 
 ## kc-make5 slice 1 as built (2026-12-06): KC-18 item 2, an open chain not square to the path at its start
 
@@ -43598,6 +43663,7 @@ lies). slow-downs: newly built cases only (they refused before); op alone (instr
 3, 11 calls minus 1): up a line scx 1.71M vs the app's 7.42M (0.23x); round the quarter bend scx 370.8M vs 5.13M
 (72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD row asked). The
 square cases do the same work as on main. solidcore bugs: none. pin-shape: none.
+
 ## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
 - **Follow-up to slice 1 (coordinator).** The walk's nearest-copy step needed the net's angle to turn faster than an eighth of its mean rate everywhere (a sixteenth of a turn then moves the periodic coordinate under half a period). It was stated, not checked. `reading::walk_told` now proves it before the walk, in closed form from the weights. A net past it goes to the general intersector, as a non-turned net does.
 - **Closed form.** For a degree-2 direction whose every span is one rational quadratic arc (end knots of multiplicity 3, interior ones of 2): with weights `w0, w1, w2`, `cos phi = w1/sqrt(w0 w2)`, `k = sqrt(w2/w0)`, the arc is the standard one with `u = x/(1-x)` scaled by `k`. So `dtheta/dx = 4 t k / D(x)`, `t = tan(phi/2)`, where `D` is a convex quadratic, largest at an end. The least rate is `2 sin(phi) min(k, 1/k) / L` per unit parameter. The arcs' angles must add to a turn within `reach` along the circle. Other knot shapes are not proved and go general. The pin's quarter-arc nets turn at least 0.9 of their mean rate.
@@ -43678,3 +43744,35 @@ bugs: none. pin-shape: none.
   sew, check and measure in 8 ms and 19 ms (whole test, debug-assert build); the pin's op was
   not measured (SolidCraft's kernel `sew.rs` runs under its SMLib build, not the recorder).
   solidcore bugs: check-passes-non-manifold-vertex (updated). pin-shape: none.
+
+## kc-make5 slice 2 as built (2026-12-06): KC-18 item 3, an open chain along a free-form path
+
+SolidCraft's `sweep_sheet_point_path_with` (pin 303f928276 `crates/kernel/src/surfaces.rs`) sweeps an open chain
+along a point path: SMLib's curve sweep per smooth run, the runs sewn by `imp::cornered`. scx had only the region
+form (`scx_paths::sweep_point_path`); the rig's `sweep` arm with `cap: false` refused any path that was not lines
+and arcs (`Land::Unsupported("sweep open path")`).
+
+- `scx_paths::sweep_point_path_open(chain, plane, path, frame, cx, budget)`: the region route's stations, re-origin
+  (`scx_make::re_origin_chain`), circle halving (`scx_make::halves_chain`) and runs, shared through one `swept`
+  over a region or a chain. Along lines and arcs by the plain frame it takes `scx_make::sweep_open` (exact, via
+  `scx_make::sweep_path_reaching` with the chain's reach); otherwise each run's walls are one `loft_sheet` through
+  its sections and several runs are stitched (`Want::Sheets`) at their mitres; an unstitched seam is
+  `Unsupported::CornerSeamOpen`. Shape laws and rails take the skin (item 4 decides where to refuse them as the app).
+- scx-rig `sweep` arm: with `cap: false` along any other path, `open_chain` + `sweep_point_path_open` (the frame
+  set-up factored into `sweep_frame`, shared with the capped arm).
+
+- `surfaces.rs sweep_sheet_point_path_with / imp::cornered on free-form runs -> scx_paths::sweep_point_path_open
+  (whole for the plain frame; laws and rails: item 4)`
+
+**Tests.** scx-paths `path_sweep::a_chain_along_a_free_form_path_is_one_sheet` (new): a strip 2 wide up a sampled
+span (1 face, area 20, Sampled); along a cubic Bezier then a corner onto a polyline (2 faces stitched into one sheet,
+area 2 x (9.989983 + 5) = 29.979966 to 1e-5); round a closed ring (one band, area to 1e-3); along an exact polyline
+(basis None, area 20 to 1e-12). Each checks `scx_check` finds nothing and the class is Sheet. scx-rig
+`ops::sweep_open*`: the bent path now builds (2 faces) where it was `Unsupported`. None removed.
+
+sampled: the chain skin is `Basis::Sampled` with the existing `Owed::PathSkin` (the region skin's, no new site).
+retries: none. slow-downs: the free-form corner case (above) scx 318.4M vs the app's 139.9M per op (2.3x;
+instructions:u, one pinned core, best of 3, 11 calls minus 1; scx's test build at opt-level 2), but the app's answer
+is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn-over`): the skin through the stations
+and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD row asked).
+solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.
