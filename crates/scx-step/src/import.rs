@@ -475,9 +475,13 @@ pub struct Built {
 pub struct AsSurfaces {
     /// Why the body as the file wrote it was refused.
     pub refused: BuildError,
-    /// Each face refused alone, left out of the sheet, with its own cause, in the file's
-    /// order.
+    /// Each face left out of the sheet, with its cause: those refused alone in the file's
+    /// order, then the face the body's refusal names, then each face a build of the others
+    /// named (the pin's left-out rounds).
     pub left_out: Vec<Unbuilt>,
+    /// The builds of the kept faces after the first, each without the face the one before
+    /// named: the pin's own retry, noted [`Owed::PinRetry`](scx_num::cert::Owed) (RD66).
+    pub retries: usize,
 }
 
 impl Outcome for Built {

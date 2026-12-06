@@ -48327,3 +48327,44 @@ retries: none (the solid -> surfaces outcome is not a retry, coordinator ruling 
 left-out rounds that are come in slice 2 under Owed::PinRetry RD66). slow-downs: refused bodies
 with the option on, numbers above; `// perf:` at build_as_surfaces. sampled: none. solidcore
 bugs: none. pin-shape: none.
+
+## step-import1 port slice 2 as built (12-07, area-step-import1-2): PF1642 left-out rounds
+
+The rest of the pin's `surface_part` (kernel `step_in/parallel.rs`, step 1):
+- The face the solid's refusal names is left out too (the pin's first round), built alone or
+  not, with that refusal as its cause: `scx_step::build::named_face` (typed: the face, or the
+  first face on the surface, of `Pending`/`Geometry`; the face of `Pcurve`/`PastPatch`; an
+  edge's or vertex's refusal names none).
+- `left_out_rounds`: where the kept faces' build together is refused naming a face still in,
+  that face is left out and the rest built again, at most `MAX_LEFT_OUT_ROUNDS` = 8 builds
+  (the pin's constant, named). Each build after the first is the pin's own retry: Owed::PinRetry
+  through `cx.scratch.owe`, settled on the sheet, and counted in `AsSurfaces::retries` (RD66,
+  removal row PF1650).
+
+Mapping:
+- pin kernel step_in/parallel.rs::surface_part -> scx_step::build::build_as_surfaces + left_out_rounds (whole, with slice 1; the one-face message is not ported, scx keeps the typed cause)
+- solidcore_step::topology::read_solid_without -> scx_step::build::left_out_rounds (whole: the faces built again without those left out)
+- solidcore_step::topology::named_face -> scx_step::build::named_face (whole, typed)
+
+Moved: closed-spline-cylinder (pin case fixture) was refused with the option on in slice 1 (its
+named face built alone, so the kept faces' build failed); it now comes in as a sheet of 3 faces,
+the named face left out, as the pin's rounds do. Rounds on the fixtures: 0 retries on all four
+refused fixtures (rod_doubled_edge, closed-spline-cylinder, ruled-spline-patch-reparametrised,
+rounded-cube-conic-corners).
+
+Tests: `build.rs` `left_out_rounds_tests` (each named face left out and the rest rebuilt, retries
+counted and owed; at most 8 builds; a refusal naming no face still in ends refused; no face left
+ends refused), `tp_kernel::the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone`
+(closed-spline-cylinder), and `refused_fixture_bodies_come_in_as_sheets_of_their_faces` now
+checks `retries == 0`. None removed.
+
+Cost (instructions:u, best of 3, one pinned core, whole import incl. parse, option on):
+closed-spline-cylinder 0.107G (slice 1, refused) -> 0.214G (built as a sheet; 0.0038G with the
+option off); rod_doubled_edge 8.27G (unchanged). Option off: unchanged. Pin op: not measured
+(the pin's `surface_part` is in the app kernel crate on SMLib, outside the pin probe).
+
+retries: build.rs left_out_rounds, `cx.scratch.owe(Owed::PinRetry, None)` on each build after
+the first (the pin's surface_part rounds, RD66 / PF1650); 0 rounds taken on the fixtures.
+slow-downs: closed-spline-cylinder with the option on 0.107G -> 0.214G (it now builds the sheet);
+each round would rebuild the kept faces (none taken on the fixtures). sampled: none. solidcore
+bugs: none. pin-shape: none.
