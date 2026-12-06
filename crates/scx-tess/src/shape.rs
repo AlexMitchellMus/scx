@@ -72,6 +72,10 @@ const FLIP_MARGIN: f64 = 1e-12;
 /// point would.
 const CROWDED: f64 = 0.25;
 
+/// The least area of a triangle shaping refines, as the side of a square in shares of the
+/// chord (the pin's `floor` in `shape`: `(1e-3 tol)^2`).
+const FLOOR: f64 = 1e-3;
+
 /// A boundary segment no longer than this many resolution zones in space is not cut: its
 /// halves would be too short to tell apart.
 const SHORTEST: f64 = 4.0;
@@ -102,6 +106,11 @@ fn scans(n: usize) -> u64 {
 /// named [`ShapeLimit::Narrow`] (the pin's narrow rule in `shape`, #17669). An ear of one curve
 /// (two sides on the edge, its height that curve's sag) is cut as before.
 ///
+/// A triangle of no more area than [`FLOOR`] of the chord squared is left as it is and the
+/// face named [`ShapeLimit::Floor`] (the pin's `floor` in `shape`, #15446): two of its corners
+/// within the resolution of each other (vertices of a tangent cusp a few `1e-7` apart, 16654)
+/// would otherwise have their segments halved toward them every cut round.
+///
 /// # Errors
 ///
 /// [`CdtError::Lost`] for a triangle index out of range, [`CdtError::Exhausted`] when the budget
@@ -119,6 +128,12 @@ pub(crate) fn points(
     budget: &mut Budget,
 ) -> Result<(), CdtError> {
     let segs = sorted_segments(s);
+    let floor = if chord.is_finite() && chord > 0.0 {
+        let least = FLOOR * chord;
+        least * least
+    } else {
+        0.0
+    };
     let mut edge_sides = None;
     let mut taken: Vec<(Point2, f64)> = Vec::new();
     let mut sides = None;
@@ -133,6 +148,14 @@ pub(crate) fn points(
         else {
             return Err(CdtError::Lost);
         };
+        // A triangle of no more area than the floor is left as it is (the pin's `floor` in
+        // `shape`): finer than the chord resolves anything, so a point in it or a cut beside
+        // it only halves toward it round after round.
+        let area = 0.5 * (pb - pa).cross(pc - pa).length();
+        if area.is_nan() || area <= floor {
+            note(&mut s.limits, ShapeLimit::Floor);
+            continue;
+        }
         let Some((plain, r)) = circle(a, b, c) else {
             note(&mut s.limits, ShapeLimit::Floor);
             continue;
@@ -776,9 +799,13 @@ mod tests {
     use scx_num::vector3d::Point3;
     use scx_surface::{Plane, Surface};
 
+    use scx_num::vector3d::sqrt;
+
     use super::{
-        FLIP_MARGIN, SCANS, Sides, corner_angle, flip_in_space, past_half_turn, points, scans,
+        FLIP_MARGIN, FLOOR, SCANS, Sides, corner_angle, flip_in_space, past_half_turn, points,
+        scans,
     };
+    use crate::ShapeLimit;
     use crate::cdt::CdtError;
     use crate::curved::Points;
 
@@ -898,6 +925,33 @@ mod tests {
                     "{corner} {away}"
                 );
             }
+        }
+    }
+
+    /// A sharp triangle of area 5 gets its point while the floor, `(1e-3 chord)^2`, is under
+    /// that, and none (named Floor) from where it reaches it (the pin's `floor`, #15446).
+    #[test]
+    fn a_triangle_within_the_floor_gets_no_point() {
+        let at = sqrt(5.0) / FLOOR;
+        for (chord, add) in [(at * (1.0 - 1e-9), 1), (at * (1.0 + 1e-9), 0)] {
+            let (mut s, on) = flat(&SHARP);
+            let mut added = Vec::new();
+            let done = points(
+                &mut s,
+                &TRIS,
+                0.15,
+                (1.0, 1.0),
+                1e-6,
+                chord,
+                &on,
+                &mut added,
+                &mut Vec::new(),
+                &mut Budget::unlimited(),
+            );
+            assert_eq!(done, Ok(()));
+            assert_eq!(added.len(), add, "{chord}");
+            assert!(s.splits.is_empty(), "{chord}");
+            assert_eq!(s.limits.contains(&ShapeLimit::Floor), add == 0, "{chord}");
         }
     }
 
