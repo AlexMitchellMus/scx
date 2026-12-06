@@ -40337,6 +40337,41 @@ sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owe
   - Typed errors instead of the ops wrapper's `Option`.
 - Tests: the pin's `trimmed_face_spans_keep_both_sides_of_a_round_hole` and `trimmed_face_samples_curvature_and_outward_normal_on_a_cylinder` ported (tests/trimmed_face.rs), plus the rectangular trim, refusals and a sphere's poles.
 - retries: none (the pole normal is a route chosen by the point: no normal of its own there). slow-downs: not measured: new query, no rig or corpus case reaches it; `v_spans` charges one unit per pcurve piece looked at. sampled: none. solidcore bugs: none.
+## ssi13 slice 1 as built (2026-12-06, area-ssi13-1): a crossing tangent to the traced box's rim (PF1214)
+
+**Case.** blend-exec9's curved `RollingBall` law past a cliff: the plane `y = 0` (the 10x20x30 block's side face) against the law net, over the round face's uv box `[-0.2265, u1] x [0, 1]`. The box's `u` min is where the face's crossing with the plane turns along the spine, so the crossing runs tangent to the box's `u` rim near the corner `(0.576, 0, 29.425)`. Main refused `Unresolved` there (size 8.1e-6), which blend-exec9 worked round in scx-blend `crease::net_cut` (the cut moved a twentieth of the section past the bounding end face).
+
+**Cause.** In the field path's trace, the squares next to the rim are graph cells (`g_t` strictly signed), and the crossing runs within the coincidence of the rim along them, so both of a square's crossings (bottom and top edge) are taken at the edge's rim end: the same place. `Cell::square_arcs` refused any two bottom/top crossings at one place ("not a graph the sweep can read"), the square split, and the split went on to the floor.
+
+**Fix.** scx-ssi `zeros::Cell::square_arcs`: two crossings at one place are refused only where the sweep would pair one of them with a crossing before them (an odd count before them, the left edge's crossing counted), where the order the sort gives them decides the pairing. Where the sweep pairs them with each other they are one arc's two ends whatever their order. The graph property (one root per column) puts every arc on its own `sigma` interval, so this is the only case a tie decides. The arc is the chord between its two ends, with the ends' bounds as before; the branch is then proved as any other (`march::through`).
+
+**Workaround removed.** scx-blend `crease::net_cut` is gone: the region's cut is the end face as given. `law::a_curved_law_past_a_cliff_is_its_net_cut_by_the_block` passes with it removed (it fails with it removed on main's scx-ssi: checked with both toggled in one build).
+
+**Mapping.** No pin function: the field path's sweep is scx's own trace (research 73 §4.5); the pin marches this pair.
+
+**Tests.** Added scx-ssi `general::tests::rim_graze::a_plane_crossing_a_net_tangent_to_its_box_s_rim_is_traced` (the law net cut at its C0 knot, from `pf1214_net.txt`; every branch on the plane and the net within the resolution, one through the rim touch; main: `Unresolved`). None removed. scx-ssi's tests all pass (14 programs).
+
+**Cost** (instructions:u, one pinned core, best of 3): the law test process (both cases) 71.78 G with `net_cut` against 72.63 G without (1.012x; the block's face now cuts the net at the plane itself). The pair alone: refused on main, built in about 0.04 s. The pin's op was not measured.
+
+retries: none (the change is a pairing rule decided from the crossings' places). slow-downs: the law test 1.012x (above); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none.
+
+## ssi13 slice 2 as built (2026-12-06, area-ssi13-2): a periodic net read across its seam (PF1267, PF935 rest)
+
+**Case.** boolean-finish6's loft (circles of radius 5, 4, 5 at heights 0, 5, 10; one wall net with a period in u) cut by a 9x16x12 box at `(0, -8, -1)`, `(1, 1, -1)` and `(1, -8, 4)`, and the halves united in both orders. Main refused each union `SsiPair` Unresolved size 0 at the window's corner, where a cut plane holding the wall's boundary curve meets a cap circle. The pin builds all three at 592.71381397727.
+
+**Cause.** Not the field trace: the trace closed, and `field::branch` refused the run along the plane, because it reads the net side's NURBS over the face's whole box (`Surface::to_nurbs(ne)`, for the jet bounds of the net side's cubic). The wall's box runs across the net's seam (u in `[-0.25, 0.25]`), and `to_nurbs::restrict` refused a window across a copy's end (BF6-1 read one a turn past the domain, within one copy, only).
+
+**Fix.** scx-surface `to_nurbs::across`: a window across one copy's end in one periodic direction is the two restrictions each side of that end (each within one copy, by `turned` or the plain split), joined along the direction by `NurbsSurface::joined` with no knot removed (the end a knot of multiplicity the degree). The join averages the two boundary lines; it is taken only where that moves each piece by no more than the pin's G0 closure gap `EFF_ZERO (1 + |P|max)` (`closure::join`: the gap within which a net's two ends are one line, so that it carries a period at all), certified by the join's bound. Here the seam lines differ by 2.5e-13. A window across two ends, across ends in both directions, or with lines further apart is refused as before.
+
+**After.** All three boxes' unions build in both orders, 3F, volume 592.7138139772742 to ...744 (the loft's), valid (contract). scx's 3F against the pin's 5F/9E/6V and 5F/10E/7V is BF6-1's (the two wall pieces of one net merge back into one face; the loft is 3F).
+
+**Mapping.** No pin function: SMLib reads a periodic net's window through its own periodic evaluation; `restrict` is scx's. `solidcore::surface::surface::p8::Surface::base_coincidence_check` unchanged (BF6-1).
+
+**Tests.** scx-make `loft_cut_rejoined::a_loft_cut_by_a_box_is_whole_again_when_its_halves_unite` gains the three boxes (halves add up, unions in both orders at the loft's volume, contract). scx-surface `closed_nets::a_closed_net_restricts_to_a_window_a_turn_past_its_domain_or_across_its_seam` (renamed): windows across the seam at three copies match the net within 1e-9; the old assertion that a window across the seam is refused is removed on purpose (it asserted the gap this slice closes); a window across two copies' ends is still refused. scx-surface and scx-ssi tests all pass (1330).
+
+**Cost.** Main refused these unions; the test with all five boxes runs 12.7 s. `across` answers only windows `restrict` refused on main; a caller that went round that refusal on main (e.g. by pieces) may now take the joined piece instead. The pin's op was not measured.
+
+retries: none (the join is decided up front from the window and the lines' gap). slow-downs: none added to built paths (above); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none.
 ## boolean finish 9 slice 1 as built (12-06, area-bf9-1): PF1280 part B, the 23057 tilted Nurbs refusals
 - **Typed sites.** `BooleanUnsupported::Nurbs` carries `site: NurbsSite`, one variant per stage that refuses a NURBS or procedural face or edge: PointInFace (contact `undecided`), EdgeSurface (an edge's hits on a face, `given::of_edge_face`), SurfaceFoot (an inversion), CurveOnSurface (imprint_curves), Imprint, Traced (faceface `traced_as`), Classify and Trim (body queries), EdgeFoot (`EdgeFoot::certified`), CurveSearch (a failed foot, inversion or certificate on a NURBS edge), AfterFoot and Ranged (faceface/boolean `after_feet`, contact's ranged exhaust). `nurbs_at` and `BooleanError::of_surface` take the site. Display names it; `name()` (the count files' word) stays `nurbs`.
 - **The site found.** Both SolidCraft 23057 tilted cases (+1e-10, +1e-9) refused at EdgeSurface: the cylinder operand's circle edge against the other operand's closed revolve face (procedural, read through its net, u a full turn, first and last control rows the same numbers, its v sides poles; face clip u in [0, 0.22]). The circle lies along the face's u = 0 side. `nurbs_hits::Search::coincident` (the pin's `Surface::simple_coincidence_checker`) dropped the circle's points by the global foot onto u = 1, the same points across the seam, outside the clip, so no station counted, the check said "not coincident", and the search stalled Undecided at the pole (t 3.78).
