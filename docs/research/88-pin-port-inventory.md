@@ -39900,3 +39900,12 @@ sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-
 B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
 
 Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
+
+## budget2 slice 2 as built (12-06, area-budget2-2): the Mixed trimline trace and the tangent split charge and stop (PF1442)
+
+- `scx_blend` mixed/round.rs `trace_pin` (the pin's `TraceCurve` port: up to 5000 points, each after up to about 70 step shortenings, no budget before): one unit a step tried and the stop polled; `rounded` takes the corner's budget and stop from `mixed::corner` and returns `round::Halted` (the corner's cause, `Exhausted` or `Stopped`), which `corner` maps to `CornerError::Mixed`, `::Exhausted` or `::Stopped`. The route is unreachable today (`refuse_corners` refuses two rounds whose rails cross, as the pin does); the plumbing is for when it opens.
+- tangent_split.rs `interior_zeros` (the crease's zero search, halved down to the zone) and `bracketed` (a zero's bisection to neighbouring floats, up to about 1100 halvings): one unit a piece and a halving, the stop polled; `split` passes its op's budget (`cx.budget()`) and stop, and returns `InsertError::Exhausted` / `::Stopped`.
+
+Tests: `mixed::round::tests::the_trimline_trace_charges_and_stops` (a trimline across a bilinear square: a limit one below its work ends `Exhausted`, a set stop `Stopped` with nothing charged), `tangent_split::tests::a_zeros_bracket_charges_and_stops` (plane and cylinder about x along a line whose crease changes sign: at least 50 halvings charged, a limit of 10 ends `Exhausted`, a set stop `Stopped`).
+
+sampled: none. retries: none. slow-downs: one budget charge and one stop poll per loop turn, the only added work; not measured on a case (no rig case reaches the Mixed route; the mitre elbow tests run in the same time). solidcore bugs: none.

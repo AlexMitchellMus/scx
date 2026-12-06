@@ -720,7 +720,11 @@ pub(crate) fn corner(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
-    let made = round::rounded(body, plan, v, tolerance).map_err(CornerError::Mixed)?;
+    let made = round::rounded(body, plan, v, tolerance, budget, stop).map_err(|h| match h {
+        round::Halted::Refused(e) => CornerError::Mixed(e),
+        round::Halted::Exhausted(x) => CornerError::Exhausted(x),
+        round::Halted::Stopped => CornerError::Stopped,
+    })?;
     finish(
         body,
         all,
