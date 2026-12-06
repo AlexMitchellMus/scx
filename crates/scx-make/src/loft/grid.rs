@@ -40,6 +40,12 @@ pub(super) struct Grid<'a> {
     pub(super) round: bool,
     /// The last section is the first: the last band runs on into the first.
     pub(super) across: bool,
+    /// Where `across`, the columns the last row is on from the first: the last row's column
+    /// `j` is the first row's column `j + shift` (round the sections), the same curve on the
+    /// parameters `us[j + shift] - us[j]` on (a closed sweep whose last section is its first
+    /// started at another joint, [`loft_joined`](super::sheet)). 0 for a last row that is the
+    /// first as it is.
+    pub(super) shift: usize,
     /// The sides that are points.
     pub(super) points: Points,
     /// The distance (mm) within which a wall is flat and an edge straight; `None` to write
@@ -209,7 +215,17 @@ impl Grid<'_> {
             }
             corners.push(column);
         }
+        let shift = if self.across { self.shift } else { 0 };
+        // The last row of a skin closed across is the first, `shift` columns on.
+        let on = |j: usize, i: usize| {
+            if self.across && i == bands {
+                (j + shift, 0)
+            } else {
+                (j, i)
+            }
+        };
         let corner = |j: usize, i: usize| {
+            let (j, i) = on(j, i);
             let column = corners.get(j % lines).ok_or(bad())?;
             column.get(i % levels).copied().ok_or(bad())
         };
@@ -233,10 +249,10 @@ impl Grid<'_> {
                     };
                     let ends = [corner(j, i)?, corner(j + 1, i)?];
                     let below = match i.checked_sub(1) {
-                        None if self.across => Some(bands - 1),
-                        below => below,
+                        None if self.across => Some(((j + n - shift % n) % n, bands - 1)),
+                        below => below.map(|i| (j, i)),
                     };
-                    let below = below.map(|i| (j, i, 2));
+                    let below = below.map(|(j, i)| (j, i, 2));
                     let above = (i < bands).then_some((j, i, 0));
                     let curve = if is_line([below, above]) {
                         straight_between(asm, ends)?
@@ -277,8 +293,17 @@ impl Grid<'_> {
                 };
                 let wall = wall(j, i)?;
                 let row = |i: usize| {
+                    let (j, i) = on(j, i);
                     let made = along.get(i % levels).ok_or(bad())?;
-                    made.get(j).copied().ok_or(bad())
+                    made.get(j % n).copied().ok_or(bad())
+                };
+                // The last row's edge is the first row's `shift` columns on: its pcurve runs
+                // on that edge's parameters, `u - u0` along from it.
+                let (top, from) = if i + 1 == bands && shift != 0 {
+                    let a = *self.us.get((j + shift) % n).ok_or(bad())?;
+                    (Point2::new(u0 - a, v1), (a, a + (u1 - u0)))
+                } else {
+                    (Point2::new(0.0, v1), (u0, u1))
                 };
                 let column = |j: usize| {
                     let made = across.get(j % lines).ok_or(bad())?;
@@ -296,13 +321,7 @@ impl Grid<'_> {
                         y,
                         (v0, v1),
                     ),
-                    (
-                        row(i + 1)?,
-                        Sense::Reversed,
-                        Point2::new(0.0, v1),
-                        x,
-                        (u0, u1),
-                    ),
+                    (row(i + 1)?, Sense::Reversed, top, x, from),
                     (
                         column(j)?,
                         Sense::Reversed,
