@@ -134,7 +134,7 @@ fn bracket_parts(b: Bend) -> SheetParts {
     SheetParts {
         panels: vec![
             plane("base", rect(0.0, 0.0, 100.0, 60.0)),
-            plane("flange", chart.outline(&rect(0.0, -20.0, 100.0, 0.0))),
+            plane("flange", rect(0.0, -20.0, 100.0, 0.0).moved(&chart)),
         ],
         joints: vec![Joint {
             a: anchor(0, p(0.0, 0.0), Vec2::new(1.0, 0.0)),
@@ -192,7 +192,7 @@ fn a_rigid_motion_moves_every_kind_exactly_and_undoes() {
         },
     ];
     for s in &segs {
-        let moved = m.seg(s);
+        let moved = s.moved(&m);
         // Each control point moves as the point does; an arc's sense and a conic's weight stay.
         for (a, b) in s.control_points().iter().zip(moved.control_points().iter()) {
             assert!(m.point(*a).distance(*b) == 0.0, "{s:?}");
@@ -992,14 +992,14 @@ fn free_pieces_lie_beside_the_held_ones() {
 #[test]
 fn a_cut_moves_with_its_panel() {
     let mut parts = bracket_parts(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0)));
-    let hole = flange_chart().outline(&rect(40.0, -15.0, 60.0, -5.0));
+    let hole = rect(40.0, -15.0, 60.0, -5.0).moved(&flange_chart());
     parts.cuts = vec![Cut {
         panel: PanelId::new(1),
         region: hole.clone(),
     }];
     let dev = laid(&sheet(parts), &at_origin(0));
     let place = dev.placement(PanelId::new(1)).unwrap();
-    assert_eq!(dev.cuts(), [place.outline(&hole)]);
+    assert_eq!(dev.cuts(), [hole.moved(&place)]);
     let b = bounds(&dev.cuts()[0]);
     assert!(
         close(b.y_max(), 8.0 - ba() - 5.0) && close(b.x_min(), 40.0),
@@ -1309,10 +1309,7 @@ fn slit_bracket(split: bool) -> Sheet {
     b.tails = (Tail::Keep, Tail::Keep);
     b.relief = (Relief::Outline, Relief::Notch);
     sheet(SheetParts {
-        panels: vec![
-            plane("plate", plate),
-            plane("flange", chart.outline(&flange)),
-        ],
+        panels: vec![plane("plate", plate), plane("flange", flange.moved(&chart))],
         joints: vec![Joint {
             a: anchor(0, p(0.0, 0.0), Vec2::new(1.0, 0.0)),
             b: anchor(

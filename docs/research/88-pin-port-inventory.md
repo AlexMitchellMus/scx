@@ -46101,6 +46101,14 @@ sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified). ret
 Newton run to its settled step per point, no retry). slow-downs: see the slice report.
 solidcore bugs: none. pin-shape: none.
 
+## PF1603 check11 slice 1 as built (12-06, area-check11-1): bands along a curved pcurve
+
+- scx-only (the pin's check asks no face pair; no ledger key). `scx_check::cross::band` gave a face a band only where the shared edge's pcurve is a side of its uv box. At a smooth joint whose pcurve runs through the box (a round's foot on the bar top plane, on the NURBS bar face), the band is now a tube of uv boxes along the pcurve (`cross/band/tube.rs`), one per piece of the edge's cut, each laid across the pcurve in its own direction (the in-surface normal to the edge at the piece's middle). Proved per piece by interval enclosures: every point of the box is the pcurve's image at a parameter of a few pieces about it moved along that direction (`σ (p' × d) > 0` over those pieces, strict ends), and every face point of it lies on the face's side (loops counter-clockwise about the natural normal; no other piece of the face's boundary tree, gap pieces included, meets the segments; the face's own point test answers Outside on the far half). The existing Cramer / sided bound then runs unchanged with slack 0. Pieces may drop only at the edge's ends (at most 1/8 of the count at each); they are asked with the rest. Creases keep today's route; faces on closed surfaces get no tube (period lifts not followed). Decided from geometry before any ask; no tolerance changed.
+- Measured (`round_then_cross`, one binary A/B): 1207 r0-5#3 SsiRefused 4 Procedural -> 1 Unresolved (NURBS bar face F2 against the first round F9, near the edge's end); undecided 5 -> 2 (the F7/F11 AtAllowance pair stays, as on main). together#3 unchanged (its tube side, NURBS F10 against cylinders/torus, is not proved yet; plane F3 at a corner is a vertex question). Rig rows for fillets/1207* unchanged.
+- Cost: 1207 r0-5 round + check, instructions:u on one core, best of 3: 39.69e9 -> 69.82e9 (+76%): the three pairs refused at once before are now asked as nets in 31-108 boxes each. Declared (`// perf:` at the site); SD row suggested.
+- Tests: `t_rig::rig_1207_r0_5_blend_pairs_banded_on_their_nets` now expects 1 refused (Unresolved) and 2 undecided (was 4 Procedural, 5); new unit `band::tests::a_tube_and_the_rest_tile_the_box`. Removed: none.
+- sampled: none. retries: none (piece count doubling and the neighbour range are adaptive subdivision decided before any ask). slow-downs: as above. solidcore bugs: none. pin-shape: none.
+- Left (review items not taken in slice 1): tubes on closed (periodic) surfaces and across a ring's start; merging the tube's ask boxes (ask count); an own budget for the dropped end runs; together#3's F10 tube.
 ## blend-pt2 slice 1 as built (12-06): PF1596, a run-out rail past its side edge's far end
 
 **Cause.** The pin asks `rail_passes_side_edge_end` (`fillet_corner/topology/nx1_end.rs`) at
@@ -46325,6 +46333,252 @@ solidcore bugs: none. pin-shape: none.
 - Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
 - Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
 - retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rounds3 slice 1 as built (12-06): PF1244, variable laws ending on one ball
+
+Branch `area-blend-rounds3-1`. Ruled 12-06 (coordinator), option B: each round keeps the law as asked up to its trim.
+
+- **What.** `scx_blend::law_ball`: three one-piece linear rolling-ball radius laws (circle section, line edges between planes) at a convex corner whose end balls are one ball. `corner_ball` reads that ball from the asks and the edges before any trace: `c = v + R w` with `n_j . w = 1` for the supports' inward normals, and each law at its station `k_i R` must equal `R`. `classify` routes such a corner as `Built(Ball)`; `corner::ball` tries `law_ball::solve` first. That trims each cone at its parallel through the ball's feet, ends it on that parallel's arc, and gives the sphere. It is exact and G1 along every arc. `geom` lets an exact cone end at a convex Meet corner (as at a turn, PF712).
+- **Pin mapping.** `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default` (its Coons branch for three variable rounds): partial. Corners whose end balls are one ball are replaced by the sphere, which is exact. Corners whose end balls differ need the Coons patch on the asked laws (scx-make `coons_bicubic` + `cross_derivative`, the pin's `create_corner_blend_on_faces` with `face_sides`, plus a rail-to-rail curve where two rail ends differ); that part is left and still refused `blend_via_setback`/`SizeNotRadius`. The pin's law reading (each law held at its vertex value, then stretched over the trimmed span) is not ported: `bug:variable-law-corner-stretched-law`.
+- **Moved.** `law_turn::three_variable_laws_ending_on_one_ball_are_its_sphere`: `[1,2]x3` 14.8312 and `[2,1]x3` 13.5806 (refused before; the pin takes 13.9735 and 15.8734 on its stretched laws). Truth comes from a point quadrature in the test (`corner_truth`), independent of the blend. It converges on scx's figures to about 1e-4; the test holds 1e-3.
+- **Not moved.** `[1,2],[1,2],[2,3]` (pin 21.6689) is still refused, as asserted in the same test. `[1,2],[2,1],[1.5,1.5]`: the pin refuses it with `NoCenterLineTraced`; scx refuses it as the vertex blend's (not examined further).
+- **Cost.** The newly built cases have no op on main (refused) and no pin op on the same laws to compare with. The test's blend is milliseconds; most of its 3.3 s is the truth quadrature. Refused corners now pay one 3x3 solve in `classify`.
+- **sampled:** none (sphere and cones exact; arcs are circles on both). **retries:** none (the route is chosen up front from the laws; `solve` returns `None` only where the classify check would not route here). **slow-downs:** none measured; the added work is the classify check above. **pin-shape:** none. **solidcore bugs:** `variable-law-corner-stretched-law`.
+
+## blend-rounds4 slice 1 as built (12-06): PF1244, variable laws whose end balls differ
+
+Branch `area-blend-rounds4-1` (on `area-blend-rounds3-1`). Ruled 12-06 (coordinator), "PF1244 VARIABLE CORNER": each round keeps its asked law up to its trim; the corner is the pin's G1 Coons patch.
+
+- **What.** `scx_blend::law_coons`: three one-piece linear rolling-ball radius laws (circle section, line edges between planes) at a convex corner whose end balls differ. `layout` reads everything from the asks and the edges before any trace: each round's rails are lines `V + s d + r(s) (w - n)`; each two rounds' rails cross on their shared support at stations solved in closed form (one 2 x 2 solve per face); each round ends at its section (the cone's parallel, square to its axis) through the farther of its two crossings, as the pin's setback corner (`make_convex_nxn_corner_topology`, `is_set_back`). It takes the pin's four-sided shape: one round `K` ends on both its crossings, the other two end on their crossings with `K` past their own crossing on their shared face `T`, where the pin's rail-rail interpolation (`RailRailInterpolation`, `interpolate_endpts_and_tangents`) closes the gap: the parabola tangent to both rails, its middle control point their crossing. `classify` routes it as `Built(Ball)` beside `law_ball`; `corner::ball` tries `law_coons::solve` after `law_ball::solve`. `solve` trims each cone's rails at its parallel (checked against the layout within `reach`), and builds the corner with the Mixed corner's port of the pin's corner fill (`concave_nxn::pin_fill`, the pin's `corner_blend_4` with its tangent fields, then `tangent_sides::tangent_to_sides`, WR-547): one implementation, the sides here the three parallel arcs as exact rational quadratics and the parabola. Visibility only was widened in `mixed` (`round`, `tangent_sides`, `pin_fill`, `to_curve`) and `law_ball` (`Leg`, `leg`).
+- **Pin mapping.** `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default` (four edges): whole for this shape (law corners whose end balls differ with one rail-rail face), via the existing `pin_fill` + `tangent_to_sides`. `fillet_corner::topology::make_convex_nxn_corner_topology` (setback branch): partial, the three-round case with at most one rail-rail face; two or three rail-rail faces (five or six sides) are not built and keep `SizeNotRadius`. `fillet_geom::calc_rail_rail_interpolation`: replaced by the closed-form parabola (as `concave_nxn`). The brief named scx-make `coons_bicubic` + `cross_derivative`; scx-blend already ports this pin route (`pin_fill`) for the Mixed corner, so it is reused rather than a second Coons route.
+- **Moved.** `law_turn::three_variable_laws_with_end_balls_apart_meet_a_coons_corner`: `[1,2],[1,2],[2,3]` was refused `blend_via_setback`; now Solid, 10 faces (as the pin), one NURBS face, 23.447173 removed (pin 21.668876 on its stretched laws, `bug:variable-law-corner-stretched-law`). Truth: `apart_bounds`, a point quadrature of the asked laws' balls past each round's parallel (independent of the blend; checked on the sphere case, where its upper bound meets `corner_truth`), with the corner zone counted only in the upper bound: 21.152..26.451. G1: the largest normal angle along the patch's four sides read at 15 stations each is 0.038 deg (held to 1 deg).
+- **Not moved.** `[1,2],[2,1],[1.5,1.5]`: each round ends on one crossing (gaps on two faces); still `blend_via_setback` (the pin refuses `NoCenterLineTraced`); asserted in `three_variable_laws_ending_on_one_ball_are_its_sphere` in place of the old `[1,2],[1,2],[2,3]` refusal (moved, on purpose).
+- **Cost.** Not measured as op-only counts: no pin op on the same laws (the pin stretches them) and no op-only harness for law corners yet; the test's blend runs in milliseconds (the 1.4 s test is mostly the quadrature). Refused law corners now pay `layout`'s three 2 x 2 solves in `classify` after `law_ball`'s check.
+- **sampled:** `crates/scx-blend/src/law_coons.rs` `solve`, the three ribs, `Owed::MixedCorner` (reused: the same proof owed as the Mixed corner's pin fill, tangency of a Coons corner along sides of different curvature; the twist incompatibility of two cones of different curvature at a shared foot rules out an exact G1 bicubic). Case: the test above. **retries:** none new; `tangent_to_sides` is the pin's WR-547 refinement as already ported (stops on a stated angle). **slow-downs:** not measured (see Cost); added work is the layout check and, on built corners, the patch and its refinements. **pin-shape:** none. **solidcore bugs:** `variable-law-corner-stretched-law` (entry extended with this case).
+## values-map2 port slice 1 as built (12-06, area-values-map2-1): PF1591 scx-num primitives
+
+Research 95 §5's scx-num items, from SolidCraft's `crates/math` at the pin (no solidcore
+ledger keys: `crates/math` is app code, so `pin_fn_ledger.tsv` is not touched).
+
+- `Vec2Geom::cross`, `perp` -> `scx_num::vector2d::Vec2::{cross, perp}` (B1); the private copies
+  in scx-planar (`recognition::Vector2`'s `cross`/`perp`/`is_finite`/`angle`, `loop_offset`,
+  `placement`, `profiles`) and scx-sheetmetal (`seg::cross`, `seg::perp`, `seg::lerp`,
+  `seg::finite`) call them. Same expressions, same bits.
+- `Vec2::{X, Y}`, `Vec2::is_finite`, `Point2::is_finite` (B2); `Point2::lerp` (B3);
+  `Vec2::angle` (`fmath::atan2`) and `UnitVec2::from_angle` (`fmath::sin_cos`, `None` for an
+  angle not finite) (B4).
+- `line_point_distance`, `segment_point_distance` (+ `line_closest_point`,
+  `segment_point_angle_to_perp` and their helpers) moved whole from `scx_algo::geom::line` to
+  `scx_num::line`; scx-algo re-exports them (B6). New plane forms `line_point_distance_2d`,
+  `segment_point_distance_2d` are the space forms at z = 0 (same bits). scx-planar's
+  `join::dist_to_segment` (gone) and `cell_grid::point_segment_gap` call them (sqrt of the sum,
+  not `hypot`: last bit; a segment shorter than `EFF_ZERO` is its start). Not moved, on
+  purpose: scx-curve `proximity::segment_distance` is a certified upper bound whose rounding
+  term holds only for its own `w - along t` form; scx-nurbs `lines::distance_to_segment` is the
+  pin's `dist_pt_line_seg` (midpoint rule under `MODEL_TOL`), a different function.
+- `PlaneGeom::{to_world, dir_to_world, to_local, offset}` -> `Frame::{to_world, dir_to_world,
+  to_local, dir_to_local, offset}` (B9): local points carry a z (the height).
+- `Aabb2::overlaps` -> `Extent2d::overlaps` (B11), the pin's open test.
+- `Rigid2` moved from scx-sheetmetal to `scx_num::motion2::Rigid2` (B13); sheet metal re-exports
+  it. Its segment and outline maps became `Seg::moved` and `Outline::moved`; `shifted` is public.
+  `Rigid3` and `angle_to` stay in sheet metal for now (folding onto `Frame` + `Affine` changes
+  its 1e-9 frame check to `AXIS_TOLERANCE`; a later slice).
+- `Similarity2` -> `scx_num::motion2::Similarity2` (B14) with the optional mirror of
+  `ArcMap`: `direction_angle` (an arc's start) and `sweep` (reversed under a mirror). Segment
+  maps under it come with the scx-planar slice.
+- `Ring::{signed_area, contains, area_vector}` -> `scx_num::polygon::{signed_area, contains,
+  vector_area}` (B16), on any `Copy + Into<Point2>` slice. `scx_interchange::geometry::
+  signed_area` is now a re-export (same order, same bits); scx-planar `cell_grid::shoelace` is
+  gone (same sum). `scx_algo::geom::polygon_area` stays the pin's per-term SMLib form
+  (bit-compared in difftest t_gutil), not `vector_area · n`.
+
+Other private copies left for their owners: 2-D `cross`/`perp` in scx-mesh, scx-bodyq,
+scx-drawing, scx-frames, scx-make (loft), scx-ssi, scx-check, scx-blend, scx-surface; shoelaces in
+scx-offset `planar`, scx-brep `check/geometry`, scx-tess `cdt`.
+
+Tests: vector2d `cross_perp_angle_lerp`; frame `to_world_and_to_local_undo_each_other`,
+`offset_moves_the_origin_along_z_and_keeps_the_axes`; extent2d `overlaps_needs_shared_area`;
+line `plane_forms_are_the_space_forms_at_z_zero`; motion2 (4, incl. Rigid2's moved from sheet
+metal's develop tests unchanged); polygon `square_area_containment_and_vector_area`. None removed.
+
+sampled: none. retries: none. slow-downs: none added (moves and new methods; the replaced
+private helpers compute the same expressions, the two scx-planar segment distances trade
+`hypot` for sqrt). solidcore bugs: none. pin-shape: none.
+
+
+
+## values-map2 port slice 3 as built (12-06, area-values-map2-3): PF1591 B12 Segment::derivatives
+
+`Seg2Geom::derivatives(t, order)` and `MAX_DERIVATIVE_ORDER` (crates/math profile.rs) ->
+`scx_planar::Segment::derivatives(s, order)` and `scx_planar::MAX_DERIVATIVE_ORDER` (4), whole. One
+code path with `derivative_at`: the new `general::Param::derivs` gives the natural enclosures of
+orders 1 to 4 per kind (line: the direction, then zeros; arc, circle, ellipse: `sweep^j` times the
+axes a quarter phase further per order, the pin's arc recurrence; cubic, Bezier, hyperbola: forward
+differences of the homogeneous controls read through the quotient rule
+`x_j = (N_j - sum C(j,i) D_i x_(j-i)) / D`, the pin's conic rule taken to any degree). Each value is
+the middle of its enclosure. `None` past order 4, for a parameter not finite, or for a value not
+finite (the pin returns an empty list past order 4; scx gives `Some(vec![])` for order 0).
+
+Tests: added general_segments `derivatives_to_order_four_follow_each_kind_exactly` (closed forms of
+a line, an arc and a cubic; each kind's order 1 against `derivative_at` and each higher order
+against the central difference of the one below; the refusals). None removed. sampled: none.
+retries: none. slow-downs: none (a new reader with no caller yet). solidcore bugs: none.
+pin-shape: none.
+
+## values-map2 port slice 4 as built (12-06, area-values-map2-4): PF1591 B15, B17, B22
+
+New module crates/scx-planar/src/segment_measure.rs, on the checked `Segment`:
+
+- `Seg2Geom::bounds` -> `Segment::bounds() -> Option<Extent2d>`, partial on purpose: the pin's line and
+  arc are exact, its curves box a 1e-3 polyline (a sampled answer that can cut a bulge short). scx gives
+  a box proved to hold every kind: a conic's ends and the extremes its turn passes
+  (`EllipseArc2::bounding_box`), a cubic's, a hyperbola's and a Bezier's control points.
+- `Seg2Geom::split_at`, `part`, `split_half` (and sheet metal's `Seg::split_at`) -> `Segment::split_at(s)`,
+  `Segment::part(s0, s1)`, whole. Same kind (a circle's part is an arc), ends at `point_at`; a hyperbola's
+  piece from its homogeneous controls put back in standard form. Where the pin clamps a cut to `MIN_SPLIT`
+  (1e-9) from an end, scx refuses a cut outside (0, 1) and a conic piece whose ends round together (it
+  would read back as a whole turn). The de Casteljau step is one generic
+  `scx_profile::casteljau_part` (points or homogeneous controls); `scx_profile::sub_bezier` wraps it.
+- `Seg2Geom::length` (Gauss-Legendre 16 x 5, no bound) and sheet metal's `Seg::length(tol) -> Measure` ->
+  `Segment::length(tol) -> Option<Extent1d>`: closed forms for line, arc and circle; chord vs control
+  polygon halving (sheet metal's bounds and rounding term) for the curves, an ellipse arc by its
+  quarter-turn rational quadratics.
+
+Not moved: sheet metal's `Seg::hull`, `Seg::split_at` and `Seg::length` stay until PF1609 (coordinator
+ruling 12-06: the sheet-metal crate builds checked `Segment`s at its entry, `Seg` stays the loose input
+form); that row deletes them in favour of these.
+
+Tests: added general_segments `bounds_hold_each_kind_and_are_tight_for_the_conics`,
+`parts_keep_their_kind_and_lie_on_the_segment`, `length_encloses_each_kind`. None removed. sampled: none.
+retries: none. slow-downs: none (new readers, no callers yet; `sub_bezier` now goes through a closure,
+same work). solidcore bugs: none. pin-shape: none.
+
+## values-map2 port slice 5 as built (12-06, area-values-map2-5): PF1591 B19, B20
+
+crates/scx-planar/src/segment_measure.rs:
+
+- `Seg2Geom::chords(tol)` -> `Segment::chord_count(tol) -> Option<f64>`, whole for line, arc, circle, cubic and
+  Bezier (the pin's bulge rule and Wang's second-difference bound). An ellipse arc uses `|major| sweep^2` as its
+  second-derivative bound. A hyperbola uses the enclosures of its second derivative over 16 pieces: the pin's conic
+  rule `2 w |a - 2 apex + b|` is not a bound for a rational curve. Both of those are proved bounds.
+- `Seg2Geom::polyline(tol)` -> `Segment::polyline(tol) -> Option<Vec<Point2>>`, whole: the pin's floors (tol at
+  least 1e-9, an arc's at least 1e-6 of its radius) and its 2 to 4096 cap (`MAX_POLYLINE_PIECES`; past the cap the
+  chords may stray more than tol, as in the pin; display and picking only).
+- `Loop2Geom::polyline` -> `Loop::polyline(tol)`, whole.
+- `Loop2Geom::centroid`, `Region2Geom::centroid` -> `Loop::centroid()`, `Region::centroid() -> Option<Point2>`,
+  partial on purpose: the pin's come from a 1e-3 polyline (sampled); scx's come from exact area moments. Each
+  segment adds the triangle from a fixed origin plus the region between its chord and it, in closed form for:
+  - arcs, circles and ellipse arcs: the affine image of a circular segment, centroid on the bisector at
+    `4 sin^3(d/2) / (3 (d - sin d))`;
+  - hyperbola arcs: the affine image of a standard segment, with share `f(w)` and centroid height
+    `(2 - 2I + 2a + 2k/3) / (2k (2 - I))`, or a 20-point Gauss-Legendre on its smooth height below w = 1.1 where
+    the closed form cancels.
+  Cubics and Beziers use Green's theorem with a Gauss-Legendre rule exact for their degree.
+- `Region2Geom::interior_point` -> `Region::interior_point() -> Option<Point2>`, partial: the same candidates
+  (the centroid, then the middles of inside spans on 15 lines across the height, from polylines at 1e-3 of the
+  region's size), but each is proved by `Region::classify` (`Inside`). `None` when none is proved; the pin falls
+  back to the centroid unchecked.
+
+Tests: added general_segments `polylines_keep_within_their_tolerance`, `centroids_follow_the_exact_area_moments`,
+`interior_points_are_classified_inside`. None removed. sampled: none (the scan's polylines only propose
+candidates; `classify` decides). retries: none. slow-downs: none (new readers, no callers yet). solidcore bugs:
+none. pin-shape: none.
+## blend-corner2 port slice 1 as built (12-06, area-blend-corner2-1)
+
+Row PF1297. Two chamfer corners the pin builds and scx refused (row `BL22b`) now take the true mitre, the half-space
+polytope (the octahedron `|x| + |y| + |z| <= 10`, its top's edges chamfered by 1 ball radius, plane offset
+`d = 1/sqrt 3`):
+- the crowded vertex (three chamfers, one sharp edge) with the Mitre asked, where both rails beside the sharp edge
+  reach it at one point `P`: the ridge between the two chamfers beside it ends at `P`. Three of four by 1:
+  1323.750308527749 (the pin's fill 1323.742013947002); the one to `+y` by 1.5: 1319.900382633761 (the pin's fill
+  1319.915943264882). Beyond pin, docs/12 `chamfer-corner-type-ignored-at-skew` (extended).
+- two chamfers across from each other at a vertex of four edges (route Turn, two sharp edges), whose ridge runs from
+  one sharp edge to the other: 1326.859116756397, the pin's volume to 1e-12.
+
+Correction to slice 3's note: on the octahedron, two neighbouring chamfers (to `+x` and `+y`) give 1326.901883443004
+and two opposite (to `+x` and `-x`) 1326.859116756397; slice 3 had the two swapped. The pin matches both polytopes.
+
+- `corner::apex_ends` takes the vertex's sharp edges: a rail on a support of one may be cut last by the chamfer on
+  that edge's other support, where the ridge's end lies on the sharp edge (within the reach). Anything else beside a
+  sharp edge stays refused.
+- `corner::mitre_ends`: the cone is every edge at the vertex; three or more sharp edges, or a reflex support with
+  three or fewer chamfers and a sharp edge, are refused.
+- `corner::chord_corner` routes the Mitre at a crowded vertex on plane supports, and a Turn with two sharp edges on
+  plane supports where `apex_route` finds the ridge, to `CornerEvent::Apex`; `corner::apex` builds two strips.
+- `corner::too_large` answers `None` at a vertex with a sharp edge among the chamfers: its forms need one scale (the
+  rails beside the sharp edge meeting it at one point), not an interval, so no size fit is named. This keeps the
+  refused crowded cases at main's cost (the size scan ran `apex_route` 45 times otherwise).
+
+Left: chamfers that cross a sharp edge onto a third support (two neighbouring of four, two opposite of unequal size,
+the crowded vertex with the rails beside the sharp edge apart). The pin is exact on the first two: 1326.901883443004,
+1322.974442929542 (neighbours by 1 and 1.5) and 1322.892918933198 (opposite by 1 and 1.5); the tests are ignored.
+For the crowded vertex with the chamfer to `-x` by 1.5 the pin refuses (its `do_fillet` errs); the polytope is 1319.843249013374.
+
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: crowded Mitre and two opposite chamfers
+  built; third-support crossings, BL29c x3, three of four rounds, RailsCross, BL10 and BL12 left).
+- tests (`pf1297_pin_built_corners`): `three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly` un-ignored;
+  new `three_of_four_unequal_chamfers_mitre_exactly`, `two_opposite_chamfers_at_an_octahedron_vertex_mitre_on_their_ridge`;
+  new ignored `two_neighbouring_chamfers_at_an_octahedron_vertex_build_the_half_space_polytope`,
+  `two_neighbouring_chamfers_of_unequal_size_build_the_half_space_polytope`,
+  `two_opposite_chamfers_of_unequal_size_build_the_half_space_polytope`. `built` now also asserts `scx_check` Solid.
+  `chamfer_apex::chamfer_corners_off_the_closed_forms_stay_refused_by_name` changed on purpose: its equal crowded
+  vertex now builds, so it asserts the refusal of the crowded vertex whose rails reach the sharp edge apart.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run (release):
+  - built: crowded Mitre by 1: scx 170.1M, pin 5273M (0.03x); the one to `+y` by 1.5: scx 168.8M, pin 5209M (0.03x);
+    two opposite: scx 113.0M, pin 112.4M (1.005x).
+  - refused, main -> branch: two neighbours 111.69M -> 111.73M (+0.04%); two opposite by 1 and 1.5 109.97M ->
+    110.01M (+0.04%); crowded Mitre, rails apart 166.02M -> 166.01M; crowded Facet, rails apart 167.52M -> 165.98M
+    (-0.9%, no size scan).
+- sampled: none. retries: none. slow-downs: none (refused cases within 0.04% of main).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended (the crowded Mitre).
+- pin-shape: none.
+
+## blend-corner2 port slice 2 as built (12-06, area-blend-corner2-2)
+
+Row PF1297, chamfers that cross a sharp edge onto a third support. At a vertex of plane supports with sharp edges among
+the chamfers, the Mitre (and the Turn of two chamfers with two sharp edges) is now the half-space polytope in general:
+each chamfer's strip is clipped by the other chamfers' planes and by every support at the vertex it does not rest on,
+so a chamfer may cut a third support. Built, on the octahedron `|x| + |y| + |z| <= 10` (chamfers by ball radius):
+- two neighbouring chamfers (to `+x` and `+y`) by 1: 1326.901883443004; by 1 and 1.5: 1322.974442929542; their ridge
+  runs past the vertex onto the far support `-x - y + z <= 10`, which both planes cut. The pin's volumes, to 1e-12.
+- two opposite chamfers by 1 and 1.5: 1322.892918933198 (the pin's); the deeper crosses both sharp edges.
+- the crowded vertex with the rails beside the sharp edge apart (to `+x`, `-x`, `+y` by 1, 1.5, 1), Mitre asked:
+  1319.843249013374. Beyond pin: the pin refuses it (docs/12 `chamfer-corner-type-ignored-at-skew`, extended).
+- a square pyramid with its apex off centre (base `[-5, 5]^2`, apex `(1, 0.5, 8)`), setbacks 1 and 1.3 on two
+  neighbouring and two opposite apex edges, and 1, 1.3, 0.8 on three: the polytopes 254.333429318124,
+  253.943351815583 and 251.398961099075 by vertex enumeration (no pin figure; scx's own check of the general form).
+
+- `corner::apex_ends`: with sharp edges, each strip is also clipped by the supports it does not rest on (`faced_cone`,
+  the cone convex), a side cut there labelled `Across::Cut(support)`. A rail beside a sharp edge may end on what stands
+  on the edge's other support (its chamfer or its cut) where it reaches the sharp edge, or where a cut of its own
+  support ends. Each support's cuts must form one chain whose ends are rails' ends on it or points on its sharp edges.
+  Inner points must lie inside the cone, except on the support that cuts them. Without sharp edges nothing changes.
+- `corner::apex`: a rail cut first by a support is trimmed on that support's plane; a cut rib carries its pcurve on the
+  support and its own slot, listed in the new `FaceEnd::Mitred::cuts`.
+- `insert`: a Mitred end's cut ribs are made as cuts on their supports (`cut_rib`), and each support closes the gap
+  its re-ended edges leave with its cuts (`close_gap_with`), after the corners' edges are re-ended.
+- `corner::cone_of` folded into `faced_cone` (its one caller now needs the faces).
+
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: third-support chamfer crossings built; BL29c x3,
+  three of four rounds, RailsCross, BL10 and BL12 left).
+- tests (`pf1297_pin_built_corners`): un-ignored `two_neighbouring_chamfers_at_an_octahedron_vertex_build_the_half_space_polytope`,
+  `two_neighbouring_chamfers_of_unequal_size_build_the_half_space_polytope`,
+  `two_opposite_chamfers_of_unequal_size_build_the_half_space_polytope`; new
+  `three_of_four_chamfers_whose_rails_reach_the_sharp_edge_apart_mitre_exactly`,
+  `two_neighbouring_chamfers_at_a_skew_apex_build_the_half_space_polytope`,
+  `two_opposite_chamfers_at_a_skew_apex_build_the_half_space_polytope`,
+  `three_chamfers_at_a_skew_apex_build_the_half_space_polytope`. Each asserts scx_check Solid and the volume.
+  `chamfer_apex::chamfer_corners_off_the_closed_forms_stay_refused_by_name` changed on purpose: the crowded vertex with
+  rails apart now mitres, so it asserts the Facet refused there and the Mitre built.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run (release):
+  - built, scx vs pin: two neighbours by 1: 113.5M vs 112.9M (1.005x); by 1 and 1.5: 112.1M vs 113.1M (0.99x); two
+    opposite by 1 and 1.5: 111.6M vs 117.5M (0.95x); crowded rails apart: 168.6M, the pin refuses (5.0M).
+  - built in slice 1, slice 1 -> slice 2: two opposite by 1 113.01M -> 113.03M; crowded Mitre by 1 170.14M ->
+    170.15M (+0.01%). Refused, crowded Facet with rails apart: 165.98M -> 165.98M.
+- sampled: none. retries: none. slow-downs: none measured (the support clipping adds at most one plane clip per
+  support per chamfer at vertices with sharp edges; +0.01% on the slice 1 cases).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended (the crowded rails-apart Mitre the pin refuses).
+- pin-shape: none.
 ## kc-make8 slice 1 as built (2026-12-06): a chain whose plane holds the path's direction
 
 KC-18 (tier S). A plain open sweep whose chain is drawn in a plane holding the path's tangent at its start was
@@ -46505,3 +46759,35 @@ measured (the moved calls were refused; 0.16-0.26x the pin's op); case-cost not 
 coordinator runs it per gate batch). sampled: the existing march sites, turn.rs exact_mitre
 (`march_rounds`, Owed::RibTangentEnd) on 10 calls and exact_side_turn's marched cut
 (Owed::SideFaceTurn) on pt-52942b8; no new site. solidcore bugs: none. pin-shape: none.
+
+## ssi43 slice 1 as built (12-06, area-ssi43-1): PF1577, a body edge on a screw wall's end ruling
+
+Rebuilt from ssi39 slice 2 (area-ssi39-3) with its ruling commit only. The twin-wall commit there
+(`twin::one_screwed_line`, two screw sweeps of one line run either way taken as one surface) is dropped: its
+Coincident answer for overlapping twin walls sent the Boolean into a path that never ended
+(`screw::meeting_turns_end_near_a_whole_turn_half_on_the_axis` hung in CI). It comes back only with that hang traced.
+
+sweep-solid4's polygon screw prisms (area-sweep-solid4-1) build but their union with the body was refused. This
+slice takes one closed form, chosen up front from the definitions, beyond the pin (its SMLib general SSI reads it on
+the net):
+- **A body edge on a wall's end ruling** (`scx_surface::intersect::ruling`): a line whose two ends lie on the end
+  ruling `G(theta_e)` to the rounding, for a generator square to the axis (the wall's other rulings stand at other
+  heights) or along it under a whole turn (the other rulings are parallel lines at the chord
+  `2 r |sin((theta - theta_e)/2)|`; past a half turn the far chord must exceed the tolerance, else an error, never
+  empty). The answer is the line's stretch over the generator's `v` range: `intersect_curve` and `curve_on_surface`
+  take it, and `reads_exactly_along` names it, so the Boolean's edge-face read takes the face as itself, not its net
+  (contact.rs unchanged). Slanted generators keep the net.
+
+Stacked on area-sweep-solid4-1 (locally, not pushed): the bar's edge-surface refusal (`Unsupported Nurbs
+EdgeSurface`, the tip edge x = 4, z = -1 on the half tip's wall) is gone. Both bar cases then stop one step later at
+the bar's end plane x = 12 against a screw wall (`SsiPair [Plane, Procedural] Unresolved` at (12, 0, -1)): the
+plane/screw closed form of PF1572, a later slice. The box case still ends in `Defect UndecidedSpan` (operand 1
+face 3).
+
+Tests: scx-surface `intersect::ruling::tests::a_line_on_an_end_ruling_square_to_the_axis_lies_on_the_wall_there_only`,
+`a_line_on_an_end_ruling_along_the_axis_lies_on_the_wall_there_only`, `other_lines_and_walls_take_the_net`,
+`an_edge_longer_than_the_generator_lies_on_the_wall_over_the_generator`. None removed.
+
+sampled: none. retries: none. slow-downs: none known, not measured with a counter (the closed form replaces a net
+read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
+products). solidcore bugs: none. pin-shape: none.

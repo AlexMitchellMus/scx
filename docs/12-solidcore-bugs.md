@@ -25,6 +25,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
+- [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
@@ -294,6 +295,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the closed form, the radius corner (a constant radius law is read as its radius, `Size::law`, row PF1244).
 - Evidence: `crates/scx-blend/tests/law_turn.rs` `three_constant_laws_at_a_corner_are_the_radius_corner`; research 88, "PF fixes 17 slice 1 as built".
 - Seen: current pin (pf15's probe, 12-05).
+
+### `variable-law-corner-stretched-law`
+
+**Three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.**
+
+- Input: the 10 mm block's three edges at one vertex, each rounded by a linear rolling-ball radius law from 1 at the vertex to 2 at the far end (`FilletSession::prepare_variable_radius_edges`, `FilletLaw::linear`, all fixes); also 2 to 1.
+- Truth: each round's ball at distance `t` along its edge has the asked radius `1 + t/10`. At the corner the three rounds end on the ball tangent to all three faces whose radius is also each law's at its station, `r = 1 + r/10`, so `r = 10/9`, and the corner is that ball's sphere, tangent to each cone along a parallel. Taken off: 14.8312, matched to about 1e-4 by a point quadrature of the asked laws' balls that is independent of the blend (the midpoint rule on 0.02, 0.01 and 0.005 mm cells gives 14.8149, 14.8253 and 14.8291, converging on it). For 2 to 1: `r = 20/11`, 13.5806.
+- solidcore: 13.973521539 taken (15.873364064 for 2 to 1), 10 faces. It finds the corner with each law held at its vertex value (`SmTemporaryRadiusChange`, a corner calculated as constant radius), so each round is trimmed 1 mm along its edge at radius 1. It then runs the law from 1 there to 2 at the far end: the rail at `x = 5.5` stands at radius 1.5 where the asked law gives 1.55. The corner is filled with a bicubic Coons patch (`create_corner_blend_on_faces`).
+- scx: the asked laws up to the trim and the end ball's sphere (`scx_blend::law_ball`, row PF1244). Where the end balls differ (1 to 2, 1 to 2 and 2 to 3: solidcore takes 21.668875594, its rounds ending 2 mm and 1 mm along their edges on its held radii), scx ends each round where its rail crosses its neighbour's on the asked laws (2.1212 along x and y, 1.2121 down z, closed form `2.1/0.99` and `1.2/0.99`) and fills the corner with solidcore's four-sided Coons patch on those ends (`scx_blend::law_coons`): 23.447173 taken, 10 faces, inside the bounds of a point quadrature of the asked laws with the corner zone left free (21.152 to 26.451). The corner patch itself is not unique, so only the rounds are truth here.
+- Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built".
+- Seen: pin 303f928276 (blend-rounds3's probe, 12-06).
 
 ### `thin-step-shell-cavity-too-big`
 
@@ -1745,7 +1757,7 @@ Evidence: reading of the pin's solver and generator at the current pin (research
   - the planar facet through those three points, 1323.686158497838;
   - the true mitre (the half-space polytope, its roof meeting on the vertex's axis), 1323.750308527749.
 
-  The pin's fill lies between the two. scx builds the facet where the Facet is asked (`scx-blend pf1297_pin_built_corners::three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`). It still refuses the Mitre there (row `BL22b`); the target is the true mitre, not the fill. The pin is exact for one chamfer and for two of the four edges: its volumes match the half-space polytopes to 1e-12.
+  The pin's fill lies between the two. scx builds the facet where the Facet is asked (`scx-blend pf1297_pin_built_corners::three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`). Where the Mitre is asked it builds the true mitre (blend-corner2 slice 1, `three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly`), and the same with the chamfer to `+y` by 1.5 (the half-space polytope 1319.900382633761; the pin's fill 1319.915943264882, `three_of_four_unequal_chamfers_mitre_exactly`). With the chamfer to `-x` by 1.5 instead, the rails beside the sharp edge reach it apart and the pin refuses the Mitre; scx builds the half-space polytope, 1319.843249013374, the deeper chamfer crossing the sharp edge onto the far support (blend-corner2 slice 2, `three_of_four_chamfers_whose_rails_reach_the_sharp_edge_apart_mitre_exactly`). The pin is exact for one chamfer and for two of the four edges: its volumes match the half-space polytopes to 1e-12.
 
 Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built"; the crowded vertex: the pin's probe volumes and face kinds, slice 3).
 

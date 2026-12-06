@@ -553,7 +553,7 @@ const FIELD_PIECES: usize = 4;
 ///
 /// [`MixedStep::FreeSideNotPoint`] for a side without support that is not a point;
 /// [`MixedStep::SideLeavesTangentPlane`] where a field has no normal; [`MixedStep::Table`].
-pub(super) fn pin_fill(
+pub(crate) fn pin_fill(
     sides: [&Crv; 4],
     on: [Option<(Arc<Surface>, Curve2)>; 4],
 ) -> Result<Srf, MixedStep> {

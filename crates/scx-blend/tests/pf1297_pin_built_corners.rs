@@ -26,6 +26,7 @@
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
+use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -106,6 +107,8 @@ fn built(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, pin: f64) {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let out = blend_with(body, asks, opts, &mut cx).unwrap();
+    let report = scx_check::check(&out.done.body, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
     let v = vol(&out.done.body);
     assert!(
         (v - pin).abs() < PIN_AGREES * pin,
@@ -226,7 +229,6 @@ fn three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet() {
 /// The same with the Mitre asked: the target is the true mitre, the half-space polytope
 /// (1323.750308527749), not the pin's fill.
 #[test]
-#[ignore = "PF1297: scx refuses Corner Meet with the Mitre asked at a crowded vertex (row BL22b); target the true mitre"]
 fn three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly() {
     three_of_four_chamfers(ChamferCorner::Mitre, 1_323.750_308_527_749);
 }
@@ -263,6 +265,140 @@ fn three_of_four_chamfers(corner: ChamferCorner, want: f64) {
         ..BlendOptions::default()
     };
     built(&body, &[chamfer(three, 1.0)], &opts, want);
+}
+
+/// Two of the octahedron top's four edges chamfered by 1, those to `+x` and `-x`, across
+/// from each other: their planes `x + z <= 10 - d` and `-x + z <= 10 - d` (`d = 1/sqrt 3`)
+/// meet on the ridge `x = 0, z = 10 - d`, which runs from the sharp edge to `+y` to the one
+/// to `-y`, both rails beside each reaching it at the ridge's end. The closed form is the
+/// half-space polytope (1326.859116756397); the pin builds it exactly.
+#[test]
+fn two_opposite_chamfers_at_an_octahedron_vertex_mitre_on_their_ridge() {
+    let (body, v) = octa(10.0);
+    let two = vec![edge(&body, v[4], v[0]), edge(&body, v[4], v[1])];
+    built(
+        &body,
+        &[chamfer(two, 1.0)],
+        &BlendOptions::default(),
+        1_326.859_116_756_397,
+    );
+}
+
+/// Two neighbouring edges of the octahedron top chamfered by 1, those to `+x` and `+y`: the
+/// half-space polytope (1326.901883443004; the pin builds it exactly). Their ridge runs past
+/// the vertex onto the far support (`-x - y + z <= 10`), which both planes cut, each from
+/// the ridge's end to the sharp edge beside it.
+#[test]
+fn two_neighbouring_chamfers_at_an_octahedron_vertex_build_the_half_space_polytope() {
+    let (body, v) = octa(10.0);
+    let two = vec![edge(&body, v[4], v[0]), edge(&body, v[4], v[2])];
+    built(
+        &body,
+        &[chamfer(two, 1.0)],
+        &BlendOptions::default(),
+        1_326.901_883_443_004,
+    );
+}
+
+/// The top's edges to `v[i]` chamfered by their sizes, Mitre asked, against `want`: one ask
+/// per size.
+fn top_chamfers(sizes: &[(usize, f64)], want: f64) {
+    let (body, v) = octa(10.0);
+    let asks: Vec<BlendAsk> = sizes
+        .iter()
+        .map(|&(i, d)| chamfer(vec![edge(&body, v[4], v[i])], d))
+        .collect();
+    let opts = BlendOptions {
+        chamfer_corner: ChamferCorner::Mitre,
+        ..BlendOptions::default()
+    };
+    built(&body, &asks, &opts, want);
+}
+
+/// The two across from each other chamfered by 1 and 1.5: their ridge misses the sharp
+/// edges, the deeper chamfer crossing each onto the shallower one's support. The pin builds
+/// the half-space polytope exactly (1322.892918933198).
+#[test]
+fn two_opposite_chamfers_of_unequal_size_build_the_half_space_polytope() {
+    top_chamfers(&[(0, 1.0), (1, 1.5)], 1_322.892_918_933_198);
+}
+
+/// Two neighbours chamfered by 1 and 1.5: the pin builds the half-space polytope exactly
+/// (1322.974442929542).
+#[test]
+fn two_neighbouring_chamfers_of_unequal_size_build_the_half_space_polytope() {
+    top_chamfers(&[(0, 1.0), (2, 1.5)], 1_322.974_442_929_542);
+}
+
+/// Three of four, the one to `+y` by 1.5 and the others by 1, Mitre asked: the rails beside
+/// the sharp edge (the chamfers to `+x` and `-x`) reach it at one point. The true mitre is
+/// the half-space polytope (1319.900382633761). Beyond pin (docs/12
+/// `chamfer-corner-type-ignored-at-skew`): the pin fills the corner (1319.915943264882).
+#[test]
+fn three_of_four_unequal_chamfers_mitre_exactly() {
+    top_chamfers(&[(0, 1.0), (1, 1.0), (2, 1.5)], 1_319.900_382_633_761);
+}
+
+/// Three of four, the one to `-x` by 1.5 and the others by 1, Mitre asked: the rails beside
+/// the sharp edge reach it apart, so the deeper chamfer crosses it onto the far support.
+/// The true mitre is the half-space polytope (1319.843249013374). Beyond pin: the pin refuses
+/// it (the most concretely correct corner, ruled 12-06).
+#[test]
+fn three_of_four_chamfers_whose_rails_reach_the_sharp_edge_apart_mitre_exactly() {
+    top_chamfers(&[(0, 1.0), (1, 1.5), (2, 1.0)], 1_319.843_249_013_374);
+}
+
+/// A square pyramid, base `[-5, 5]^2` at `z = 0`, its apex off centre at `(1, 0.5, 8)`; the
+/// edges from the apex to `(5, 5, 0)`, `(-5, 5, 0)` and `(-5, -5, 0)` chamfered by the setbacks
+/// `sizes` (by index), Mitre asked, against the half-space polytope `want` (the pyramid cut by
+/// each chamfer's plane, by vertex enumeration).
+fn skew_pyramid_chamfers(sizes: &[(usize, f64)], want: f64) {
+    let c = [
+        p(5.0, 5.0, 0.0),
+        p(-5.0, 5.0, 0.0),
+        p(-5.0, -5.0, 0.0),
+        p(5.0, -5.0, 0.0),
+        p(1.0, 0.5, 8.0),
+    ];
+    let rings: [&[usize]; 5] = [
+        &[3, 2, 1, 0],
+        &[0, 1, 4],
+        &[1, 2, 4],
+        &[2, 3, 4],
+        &[3, 0, 4],
+    ];
+    let body = solid(&c, &rings);
+    let asks: Vec<BlendAsk> = sizes
+        .iter()
+        .map(|&(i, l)| BlendAsk {
+            edges: vec![edge(&body, c[4], c[i])],
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(l))),
+            section: Section::Chord,
+        })
+        .collect();
+    let opts = BlendOptions {
+        chamfer_corner: ChamferCorner::Mitre,
+        ..BlendOptions::default()
+    };
+    built(&body, &asks, &opts, want);
+}
+
+/// Two neighbours at the skew pyramid's apex, by 1 and 1.3: the half-space polytope.
+#[test]
+fn two_neighbouring_chamfers_at_a_skew_apex_build_the_half_space_polytope() {
+    skew_pyramid_chamfers(&[(0, 1.0), (1, 1.3)], 254.333_429_318_124);
+}
+
+/// Two across from each other at the skew pyramid's apex, by 1 and 1.3.
+#[test]
+fn two_opposite_chamfers_at_a_skew_apex_build_the_half_space_polytope() {
+    skew_pyramid_chamfers(&[(0, 1.0), (2, 1.3)], 253.943_351_815_583);
+}
+
+/// Three of the skew pyramid's four apex edges, by 1, 1.3 and 0.8: a crowded vertex.
+#[test]
+fn three_chamfers_at_a_skew_apex_build_the_half_space_polytope() {
+    skew_pyramid_chamfers(&[(0, 1.0), (1, 1.3), (2, 0.8)], 251.398_961_099_075);
 }
 
 /// The same three edges rounded by 1. The pin builds it (12 faces).

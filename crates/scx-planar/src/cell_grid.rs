@@ -49,6 +49,8 @@ use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::line::segment_point_distance_2d;
+use scx_num::polygon::signed_area;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -325,20 +327,6 @@ fn regular_polygon(a: f64, n: u32) -> Vec<Point2> {
 
 fn cross(a: (f64, f64), b: (f64, f64)) -> f64 {
     a.0 * b.1 - a.1 * b.0
-}
-
-/// Twice the signed area of a polygon, by the shoelace formula.
-fn shoelace(poly: &[Point2]) -> f64 {
-    let n = poly.len();
-    (0..n)
-        .map(|k| {
-            let (p, q) = (poly.get(k), poly.get((k + 1) % n));
-            match (p, q) {
-                (Some(p), Some(q)) => p.x * q.y - q.x * p.y,
-                _ => 0.0,
-            }
-        })
-        .sum()
 }
 
 /// The part of the convex polygon `poly` where `n . x <= c`.
@@ -889,7 +877,7 @@ impl Lattice {
                 }
             }
         }
-        out.sort_by(|a, b| shoelace(b).total_cmp(&shoelace(a)));
+        out.sort_by(|a, b| signed_area(b).total_cmp(&signed_area(a)));
         out.into_iter()
             .map(|part| {
                 part.iter()
@@ -921,15 +909,7 @@ fn drop_near_repeats(poly: Vec<Point2>, tol: f64) -> Vec<Point2> {
 
 /// The distance from `p` to the segment `a`-`b`.
 fn point_segment_gap(p: Point2, a: Point2, b: Point2) -> f64 {
-    let d = (b.x - a.x, b.y - a.y);
-    let w = (p.x - a.x, p.y - a.y);
-    let len2 = d.0 * d.0 + d.1 * d.1;
-    let t = if len2 > 0.0 {
-        ((w.0 * d.0 + w.1 * d.1) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    fmath::hypot(w.0 - t * d.0, w.1 - t * d.1)
+    segment_point_distance_2d(a, b, p).0
 }
 
 /// The distance from `p` to the boundary of the convex counter-clockwise polygon `poly`,
@@ -1576,7 +1556,7 @@ fn snap_loop(
             continue;
         }
         let out = polygon_segments(&verts);
-        if (shoelace(&verts) > 0.0) != (crate::winding::signed_area(segs).0 > 0.0) {
+        if (signed_area(&verts) > 0.0) != (crate::winding::signed_area(segs).0 > 0.0) {
             return Err(SnapRefusal::Flips);
         }
         return Ok(out);
@@ -1922,7 +1902,7 @@ impl Planner<'_> {
             }
             Some(LineTrim::Nothing) => return Ok(None),
             Some(LineTrim::Piece(piece)) => {
-                let area = shoelace(&piece) / 2.0;
+                let area = signed_area(&piece);
                 (
                     vec![Region::proved(polygon_segments(&piece), self.res)],
                     area,
@@ -2004,7 +1984,7 @@ impl Planner<'_> {
             if self.hits(&probes).any() {
                 continue;
             }
-            let twice = shoelace(&piece);
+            let twice = 2.0 * signed_area(&piece);
             let n = piece.len();
             #[allow(clippy::cast_precision_loss, reason = "a handful of vertices")]
             let mid = piece.iter().fold(Point2::new(0.0, 0.0), |m, q| {

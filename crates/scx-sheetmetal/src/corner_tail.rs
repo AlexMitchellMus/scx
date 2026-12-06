@@ -24,7 +24,7 @@
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::outline::{Outline, OutlineError};
-use crate::seg::{Seg, cross};
+use crate::seg::Seg;
 
 /// Two points within this (scaled by the side's rise, at least 1 mm) are the same place.
 pub const TAIL_TOL: f64 = 1e-9;
@@ -246,19 +246,19 @@ fn set_back_loop(
     };
     let (p, q) = (from + m * h, from + m * h + into * by);
     let w = pb - pa;
-    let across_w = cross(m, w);
+    let across_w = m.cross(w);
     if across_w.abs() <= TAIL_PARALLEL {
         return Err(SetBackRefusal::PastParallel);
     }
-    let ahead = cross(pa - q, w) / across_w;
+    let ahead = (pa - q).cross(w) / across_w;
     let mut pts = if ahead > 0.0 {
         vec![from, p, q, q + m * ahead]
     } else {
-        let across = cross(into, w);
+        let across = into.cross(w);
         if across.abs() <= TAIL_PARALLEL {
             return Err(SetBackRefusal::PastParallel);
         }
-        vec![from, p, p + into * (cross(pa - p, w) / across)]
+        vec![from, p, p + into * ((pa - p).cross(w) / across)]
     };
     let Some(&end) = pts.last() else {
         return Err(SetBackRefusal::NoSide);
@@ -354,7 +354,7 @@ pub fn retarget_corner_tail_with_history(
     new_cut: f64,
 ) -> Result<CornerTailEdit, CornerTailRefusal> {
     let [start, end] = edge;
-    let distance = |point: Point2| cross(anchor_direction, point - anchor_origin).abs();
+    let distance = |point: Point2| anchor_direction.cross(point - anchor_origin).abs();
     let (from, end) = if distance(start) <= distance(end) {
         (start, end)
     } else {
@@ -468,17 +468,17 @@ fn replace_setback(
             };
             if !connected
                 || !same(if forward { past_start } else { past_end }, top)
-                || cross(direction, top - old_end).abs() > tolerance
+                || direction.cross(top - old_end).abs() > tolerance
                 || (top - old_end).dot(direction) <= tolerance
             {
                 return Err(CornerTailRefusal::ModifiedTrim);
             }
             let past_dir = past_end - past_start;
-            let across = cross(direction, past_dir);
+            let across = direction.cross(past_dir);
             if across.abs() <= TAIL_PARALLEL {
                 return Err(CornerTailRefusal::ParallelEdgePastTrim);
             }
-            let original_top = from + direction * (cross(past_start - from, past_dir) / across);
+            let original_top = from + direction * ((past_start - from).cross(past_dir) / across);
             if (original_top - from).dot(direction) <= height + tolerance {
                 return Err(CornerTailRefusal::ShortTrim);
             }
@@ -540,7 +540,7 @@ fn replace_setback(
             return None;
         };
         let rise = (top - from).dot(direction);
-        (rise > height + tolerance && cross(direction, top - from).abs() <= tolerance)
+        (rise > height + tolerance && direction.cross(top - from).abs() <= tolerance)
             .then_some(rise)
     });
     let Some(rise) = sides.next() else {

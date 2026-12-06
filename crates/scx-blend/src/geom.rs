@@ -518,12 +518,16 @@ pub enum FaceEnd {
     /// A chamfer mitred at a corner of three or more chamfers (row `BL22`): the face ends
     /// on a chain of straight ribs, from its rail 0's end to its rail 1's end, each shared
     /// with the chamfer across it (by `slot`, as for [`FaceEnd::Rounded`]); the chain's
-    /// inner vertices lie on no support.
+    /// inner vertices lie on no support, but where a rib cuts one (`cuts`).
     Mitred {
         /// The vertex.
         vertex: VertexId,
         /// The ribs, from rail 0's end to rail 1's, each with its slot.
         ribs: Vec<(usize, Rib)>,
+        /// The slots of the ribs that cut a support instead (a chamfer crossing a sharp edge
+        /// onto a third support, row `PF1297`), each with that support: the rib is the
+        /// support's too (its curve there in the rib's `on_face`), shared with no chamfer.
+        cuts: Vec<(usize, FaceId)>,
     },
 }
 
@@ -2386,9 +2390,16 @@ fn ready(
                         })
                     || (matches!(at, EndAt::Join(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain)))
-                    // a turn's mitre (row PF712) meets the exact cone as an analytic round
+                    // a turn's mitre (row PF712) meets the exact cone as an analytic round,
+                    // and three cones ending on one ball meet its sphere (row PF1244,
+                    // [`crate::law_ball`]; the corner's route decided which)
                     || (matches!(at, EndAt::Corner(..))
-                        && kind == Some(CornerKind::Turn)
+                        && matches!(
+                            kind,
+                            Some(CornerKind::Turn | CornerKind::Meet {
+                                bend: Some(crate::plan::Bend::Convex)
+                            })
+                        )
                         && run.exact().is_some())
             }))
     {

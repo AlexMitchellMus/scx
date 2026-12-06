@@ -4,6 +4,10 @@
 
 use std::sync::Arc;
 
+/// The highest derivative order [`Segment::derivatives`] gives (SolidCraft's
+/// `MAX_DERIVATIVE_ORDER`): what a G4 blend reads.
+pub const MAX_DERIVATIVE_ORDER: usize = 4;
+
 use scx_curve::Curve;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -361,6 +365,29 @@ impl Segment {
     pub fn derivative_at(&self, s: f64) -> Vec2 {
         let d = crate::general::Param::of(self).deriv(crate::cert::Iv::exact(s));
         Vec2::new(d.x.0.mid(), d.y.0.mid())
+    }
+
+    /// The derivatives of orders 1 to `order` along it at `s`, by the parameter of
+    /// [`Segment::point_at`], each by its kind's exact rule ([`MAX_DERIVATIVE_ORDER`] at
+    /// most): a line's direction then zeros; an arc's, a circle's and an ellipse arc's from
+    /// the turning of their angle (`sweep^j` times the axes at a phase a quarter further per
+    /// order); a cubic's and a Bezier's from the forward differences of their controls; a
+    /// hyperbola's through the quotient rule of its rational form. Each is the nearest float
+    /// to the middle of its enclosure, as [`Segment::derivative_at`]. `None`, never a wrong
+    /// number, past [`MAX_DERIVATIVE_ORDER`], for an `s` not finite or for a value not finite.
+    /// SolidCraft's `Seg2Geom::derivatives` (its G4 blend curve reads them).
+    #[must_use]
+    pub fn derivatives(&self, s: f64, order: usize) -> Option<Vec<Vec2>> {
+        if !s.is_finite() || order > MAX_DERIVATIVE_ORDER {
+            return None;
+        }
+        let d = crate::general::Param::of(self).derivs(crate::cert::Iv::exact(s));
+        let out: Vec<Vec2> = d
+            .iter()
+            .take(order)
+            .map(|q| Vec2::new(q.x.0.mid(), q.y.0.mid()))
+            .collect();
+        out.iter().all(|v| v.is_finite()).then_some(out)
     }
 
     /// An ellipse arc's parameter `φ` at its start and its signed sweep (positive

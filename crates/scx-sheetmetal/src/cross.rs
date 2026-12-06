@@ -22,7 +22,7 @@ use scx_num::vector2d::{Point2, Vec2};
 
 use crate::chart::arc_as_conics;
 use crate::hermite::ROUNDING;
-use crate::seg::{Seg, arc_angles, cross, perp};
+use crate::seg::{Seg, arc_angles};
 
 /// How near (mm) two points are one: a crossing found twice, a rip's end on its outline, two
 /// edges' ends that meet.
@@ -504,11 +504,11 @@ fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, 
     Ok(match (sa, sb) {
         (&Seg::Line { start: p0, end: p1 }, &Seg::Line { start: q0, end: q1 }) => {
             let (d1, d2) = (p1 - p0, q1 - q0);
-            let den = cross(d1, d2);
+            let den = d1.cross(d2);
             if den.abs() <= 1e-15 * d1.length() * d2.length() {
                 return Ok(Vec::new());
             }
-            let (s, r) = (cross(q0 - p0, d2) / den, cross(q0 - p0, d1) / den);
+            let (s, r) = ((q0 - p0).cross(d2) / den, (q0 - p0).cross(d1) / den);
             on(s).zip(on(r)).into_iter().collect()
         }
         (&Seg::Line { start, end }, &Seg::Arc { centre, .. }) => {
@@ -541,7 +541,7 @@ fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, 
             let pts = if h == 0.0 {
                 vec![base]
             } else {
-                vec![base + perp(u) * h, base - perp(u) * h]
+                vec![base + u.perp() * h, base - u.perp() * h]
             };
             pts.into_iter()
                 .filter(|x| {
@@ -611,7 +611,7 @@ fn line_meetings(
         // Each control point's distance from the line times its weight and the line's length.
         let g: Vec<f64> = c
             .iter()
-            .map(|&[x, y, w]| cross(d, Vec2::new(x - a.x * w, y - a.y * w)))
+            .map(|&[x, y, w]| d.cross(Vec2::new(x - a.x * w, y - a.y * w)))
             .collect();
         let size = d.length()
             * c.iter()
@@ -745,7 +745,7 @@ fn apart(qa: &[Point2], qb: &[Point2], margin: f64) -> bool {
     let Some(chord) = (e - s).normalized() else {
         return false;
     };
-    let across = perp(*chord);
+    let across = (*chord).perp();
     let side = |p: &Point2| (*p - s).dot(across);
     let (lo, hi) = qa
         .iter()
@@ -791,11 +791,11 @@ pub(crate) fn crossings(
             for _ in 0..NEWTON_STEPS {
                 let f = sa.point_at(u) - sb.point_at(v);
                 let (du, dv) = (sa.derivative(u), sb.derivative(v));
-                let det = cross(du, -dv);
+                let det = du.cross(-dv);
                 if f.length() <= 1e-13 || det.abs() <= 1e-300 {
                     break;
                 }
-                let (step_u, step_v) = (cross(-f, -dv) / det, cross(du, -f) / det);
+                let (step_u, step_v) = ((-f).cross(-dv) / det, du.cross(-f) / det);
                 (u, v) = ((u + step_u).clamp(0.0, 1.0), (v + step_v).clamp(0.0, 1.0));
             }
             let x = sa.point_at(u);

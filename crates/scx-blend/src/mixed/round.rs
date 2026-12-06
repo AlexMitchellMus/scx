@@ -629,7 +629,7 @@ fn crv_of(curve: &Curve, t0: f64, t1: f64, edge: EdgeId) -> Result<Crv, MixedErr
 }
 
 /// A piecewise Bezier as a rational B-spline curve on its breaks.
-pub(super) fn to_curve(c: &Crv) -> Result<NurbsCurve<3>, MixedError> {
+pub(crate) fn to_curve(c: &Crv) -> Result<NurbsCurve<3>, MixedError> {
     let bad = step(MixedStep::Table);
     let p = c.deg().ok_or(bad)?;
     let mut pts = Vec::new();
