@@ -1734,7 +1734,13 @@ Evidence: reading of the pin's solver and generator at the current pin (research
 - The pin's test asserts it: `wr697_ball_corner.rs` `an_irregular_apex_of_four_chamfers_is_a_corner_patch` builds the patch (1251) for both `Facet` and `Mitre`.
 - scx (row `PF1298`, blend-corner1 slice 1, ruled 12-06): builds the mitre asked (`corner::apex`, `chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew`). It builds the pin's patch where the Facet is asked, because no planar facet exists there (`corner::patch`, `scx-blend chamfer_patch`).
 
-Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built").
+- The same at a crowded vertex (blend-corner1 slice 3, ruled 12-06). Take three of the four edges at the octahedron `|x| + |y| + |z| <= 10`'s top, chamfered by 1, with one sharp edge left. The pin fills the corner with a B-spline patch on the triangle of the two crossings and the point where both rails beside the sharp edge reach it. It gives 1323.742013947002 for both the Facet and the Mitre. The exact corners are:
+  - the planar facet through those three points, 1323.686158497838;
+  - the true mitre (the half-space polytope, its roof meeting on the vertex's axis), 1323.750308527749.
+
+  The pin's fill lies between the two. scx builds the facet where the Facet is asked (`scx-blend pf1297_pin_built_corners::three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`). It still refuses the Mitre there (row `BL22b`); the target is the true mitre, not the fill. The pin is exact for one chamfer and for two of the four edges: its volumes match the half-space polytopes to 1e-12.
+
+Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built"; the crowded vertex: the pin's probe volumes and face kinds, slice 3).
 
 ### `roll-over-across-end-face-refused`
 

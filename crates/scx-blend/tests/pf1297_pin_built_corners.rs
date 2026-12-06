@@ -201,29 +201,68 @@ fn the_pyramid_a_hair_off_square_rounded_everywhere_builds_as_the_pin_s() {
     built(&body, &asks, &BlendOptions::default(), 502.993_684_746_703);
 }
 
-/// A crowded vertex: three of the octahedron top's four edges chamfered by 1. The pin builds
-/// it with the Mitre and with the Facet asked (12 faces, the same volume).
+/// A crowded vertex: three of the octahedron top's four edges chamfered by 1, the Facet
+/// asked. Both rails beside the sharp edge reach it at one point `P`, so the facet is the
+/// plane through the two crossings and `P`. With `d = 1/sqrt 3`, the chamfers are
+/// `x + z <= 10 - d`, `y + z <= 10 - d` and `-x + z <= 10 - d`. The crossings are
+/// `(d, d, 10 - 2d)` and `(-d, d, 10 - 2d)`, and `P = (0, -d, 10 - d)`.
+///
+/// The closed form: the octahedron cut by the three chamfer half-spaces is a convex
+/// polytope of volume 1323.750308527749 (the true mitre, its roof meeting at
+/// `M = (0, 0, 10 - d)`). The facet also cuts off the tetrahedron of the two crossings, `P`
+/// and `M`, of volume `d^3 / 3`, leaving 1323.686158497838.
+///
+/// Beyond pin (docs/12 `chamfer-corner-type-ignored-at-skew`): the pin fills this corner
+/// with a B-spline patch whatever type is asked (1323.742013947002, between the two closed
+/// forms). The pin is exact for one chamfer and for two of the four: its volumes there
+/// match the half-space polytopes to 1e-12.
 #[test]
-#[ignore = "PF1297: scx refuses Corner Meet (convex, row BL9; its route is Unsupported Apex, row BL22b), the pin builds it"]
-fn three_of_four_chamfers_at_an_octahedron_vertex_build_as_the_pin_s() {
+fn three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet() {
+    let mitre = 1_323.750_308_527_749;
+    let d = 1.0 / 3f64.sqrt();
+    three_of_four_chamfers(ChamferCorner::Facet, mitre - d * d * d / 3.0);
+}
+
+/// The same with the Mitre asked: the target is the true mitre, the half-space polytope
+/// (1323.750308527749), not the pin's fill.
+#[test]
+#[ignore = "PF1297: scx refuses Corner Meet with the Mitre asked at a crowded vertex (row BL22b); target the true mitre"]
+fn three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly() {
+    three_of_four_chamfers(ChamferCorner::Mitre, 1_323.750_308_527_749);
+}
+
+/// Where the rails beside the sharp edge reach it apart (the chamfer to -x deeper), no one
+/// facet holds the corner's points; it stays refused by name.
+#[test]
+fn a_crowded_facet_whose_rails_reach_the_sharp_edge_apart_is_refused() {
+    let (body, v) = octa(10.0);
+    let asks = [
+        chamfer(vec![edge(&body, v[4], v[0]), edge(&body, v[4], v[2])], 1.0),
+        chamfer(vec![edge(&body, v[4], v[1])], 1.5),
+    ];
+    let opts = BlendOptions {
+        chamfer_corner: ChamferCorner::Facet,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    assert!(blend_with(&body, &asks, &opts, &mut cx).is_err());
+}
+
+/// Three of the octahedron top's four edges chamfered by 1, `corner` asked, against `want`.
+fn three_of_four_chamfers(corner: ChamferCorner, want: f64) {
     let (body, v) = octa(10.0);
     let three = vec![
         edge(&body, v[4], v[0]),
         edge(&body, v[4], v[1]),
         edge(&body, v[4], v[2]),
     ];
-    for corner in [ChamferCorner::Mitre, ChamferCorner::Facet] {
-        let opts = BlendOptions {
-            chamfer_corner: corner,
-            ..BlendOptions::default()
-        };
-        built(
-            &body,
-            &[chamfer(three.clone(), 1.0)],
-            &opts,
-            1_323.742_013_947_002,
-        );
-    }
+    let opts = BlendOptions {
+        chamfer_corner: corner,
+        ..BlendOptions::default()
+    };
+    built(&body, &[chamfer(three, 1.0)], &opts, want);
 }
 
 /// The same three edges rounded by 1. The pin builds it (12 faces).
