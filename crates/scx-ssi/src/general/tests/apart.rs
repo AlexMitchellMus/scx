@@ -820,3 +820,86 @@ fn a_crossing_beside_a_coaxial_pair_is_still_found() {
         }
     }
 }
+
+/// `p` with `n` knots inserted in each direction, off its own knots: the same surface in
+/// many more spans.
+fn refined(p: &Part, n: usize) -> Part {
+    use scx_nurbs_surface::ParamAxis;
+    let Surface::Nurbs(s) = &p.0 else { panic!() };
+    let d = s.domain();
+    let mut s = (**s).clone();
+    for k in 0..n {
+        let f = (k as f64 + 0.37) / n as f64;
+        s = s
+            .insert_knot(ParamAxis::U, d.min().x + f * (d.max().x - d.min().x), 1)
+            .unwrap();
+        s = s
+            .insert_knot(ParamAxis::V, d.min().y + f * (d.max().y - d.min().y), 1)
+            .unwrap();
+    }
+    (Surface::Nurbs(Arc::new(s)), p.1, p.2)
+}
+
+/// `a` against `b` with a counting budget: the answer and the units it took.
+fn counted(a: &Part, b: &Part) -> (Result<Traced, SsiError>, u64) {
+    let mut budget = Budget::unlimited();
+    let t = intersect(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        acc(),
+        res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
+        &mut budget,
+        &Stop::new(),
+    );
+    (t, budget.used())
+}
+
+/// Every branch of `t` on the circle of radius `r` about the z axis at height `h`, held to
+/// the branch's own certified claim, read on the curve at its knots and their midpoints
+/// (its control points lie off it).
+fn on_circle(t: &Traced, r: f64, h: f64, what: &str) {
+    for b in &t.branches {
+        let claim = b.certificate.curve.to_surfaces().mm();
+        let k = b.curve.knots();
+        for w in k.windows(2) {
+            for s in [w[0], 0.5 * (w[0] + w[1])] {
+                let [x, y, z] = b.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+                let off = (scx_num::fmath::hypot(x, y) - r).abs().max((z - h).abs());
+                assert!(off <= claim, "{what}: {off} past {claim} at {s}");
+            }
+        }
+    }
+}
+
+/// Row PF1546: a coarse surface over a finely knotted one. The coarse cell pairs with many
+/// fine cells, and each pair halved the coarse side alone, piece after piece; the larger
+/// side is now split to the other's size first. The answers are the same, for less work
+/// (the bounds sit between the work before the row and after it).
+#[test]
+fn a_coarse_surface_over_a_finely_knotted_one_is_evened_first() {
+    // Apart: a sphere 0.1 inside another, off centre by 0.05, in 40 extra knots a direction.
+    // No meeting (the gap is 0.05 at its narrowest). 666,786 units before the row, 321,114
+    // after.
+    let outer = nurbs_sphere([0.0; 3], 3.0);
+    let (t, used) = counted(&outer, &refined(&nurbs_sphere([0.05, 0.0, 0.0], 2.9), 40));
+    assert!(t.unwrap().is_empty());
+    assert!(used <= 450_000, "apart: {used} units");
+    // Crossing: the same sphere moved up 0.5 meets it in the circle z = 0.25, radius
+    // sqrt(9 - 0.25^2). 195,921 units before the row, 111,919 after.
+    let (t, used) = counted(&outer, &refined(&nurbs_sphere([0.0, 0.0, 0.5], 3.0), 40));
+    let t = t.unwrap();
+    assert!(used <= 150_000, "crossing: {used} units");
+    let r = (9.0f64 - 0.0625).sqrt();
+    assert!(!t.branches.is_empty());
+    on_circle(&t, r, 0.25, "crossing");
+    // The finely knotted sphere through a plane: the closed form's circle, held to the
+    // branch's own certified claim.
+    let (t, _) = counted(&refined(&nurbs_sphere([0.0; 3], 3.0), 12), &plane_z(1.0));
+    let t = t.unwrap();
+    let r = 2.0 * core::f64::consts::SQRT_2; // sqrt(3^2 - 1^2)
+    assert!(!t.branches.is_empty());
+    on_circle(&t, r, 1.0, "plane");
+}
