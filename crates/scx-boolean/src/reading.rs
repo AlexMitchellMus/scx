@@ -457,6 +457,11 @@ fn round_uv(
         _ => None,
     };
     let (pu, pv) = (period(dom.u), period(dom.v));
+    // A net that closes round the read cylinder without a periodic direction (a clamped
+    // net whose ends meet) gives a seam corner two feet: left to the general intersector.
+    if pu.is_none() && pv.is_none() {
+        return Ok(None);
+    }
     let near = |x: f64, last: f64, p: Option<f64>| match p {
         Some(p) => x + ((last - x) / p).round() * p,
         None => x,
