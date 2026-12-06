@@ -263,8 +263,13 @@ pub(crate) fn station_meet(
             .map(|(t, p)| (c.point(*t) - *p).length())
             .fold(0.0_f64, f64::max);
         if dev <= within {
+            // a non-finite deviation or bound gives no accuracy to record: no stations, never a
+            // zero (exact) claim
+            let Some(acc) = Accuracy::new(Length::from_mm(dev + bound)) else {
+                return Ok(None);
+            };
             let record = Arc::new(Recorded {
-                acc: Accuracy::new(Length::from_mm(dev + bound)).unwrap_or(Accuracy::ZERO),
+                acc,
                 basis: Basis::Sampled {
                     owed: Owed::CreaseStations,
                 },
