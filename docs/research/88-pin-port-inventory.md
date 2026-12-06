@@ -46910,3 +46910,41 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+
+## blend-pt2 slice 3 as built (12-06): PF1624, one rim edge ending at a sphere's pole
+
+**Cause.** The pin's `one_edge_of_a_rim_through_a_spheres_poles_rounds_alone` (#21941) rounds
+one edge of a rim through a sphere's poles; its round ends at a pole. Reading the edge at the
+pole (`chain::read`), the sphere's partials' cross product vanishes, and scx refused the foot
+(`trace_no_foot`) on 5 of the pin's 20 calls; on the other 12 the corner's read took the pin's
+refused-foot route (RD18, `Owed::PinRetry`). Past the read, the pole's collapsed edge stayed in
+the loop of the sphere face the round cut away from the pole (`LoopNotConnected`).
+
+**Change.** `chain.rs` `read`: where the partials' cross product vanishes, the surface's own
+normal there (`Surface::normal`, exact for a sphere's pole); a regular point reads as before.
+`insert.rs`: at a capped corner, `Insert::drop_stale_poles` takes a collapsed edge's use out of a
+loop whose uses beside it no longer meet the pole, and the edge where no use is left; a face
+that still runs through the pole keeps it. Nothing is tried twice.
+
+**Mapping.** No pin function moves: the pin's reading refuses the foot at the pole and reads no
+tangency there (RD18); scx reads the sphere's normal, the more correct read (the volumes agree
+with the pin's on all 20 calls). scx-side: `scx_blend::chain::read`,
+`scx_blend::insert::Insert::drop_stale_poles` (new).
+
+**Rows moved** (fillets_pin_tests): 5 unsupported `plan_read trace_no_foot` -> built exact at
+the pin's volume (pt-192e3671, 573cba31, 9e26e4d2, a8574ebb, b4f409cf); 14 built sampled
+`owed=PinRetry` -> built exact (12 of the same test, 2 of
+`a_chamfer_or_round_of_a_half_capsule_s_outline_from_pole_to_pole_builds`). fillets corpus,
+blend_replay and rig: no row moved.
+
+**Cost.** The read adds one `Surface::normal` only where the partials vanish; `drop_stale_poles`
+walks a capped corner's edges once. No added solve.
+
+**Tests.** `pin_move_pm1_2c.rs` `one_edge_of_a_rim_through_a_spheres_poles_rounds_alone`: it
+asserted that some rim round owes PinRetry (the pole's refused-foot read); it now asserts none
+does (on purpose: the read no longer refuses). The two-face sphere is reached only by the pin
+rows (a two-face ball cannot be made in scx yet: coord/test-gaps.md).
+
+retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (PinRetry) read the
+pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
+pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.

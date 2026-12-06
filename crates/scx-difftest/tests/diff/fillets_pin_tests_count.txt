@@ -96,12 +96,12 @@ pt-169c37f7797b1dd2#0 built - pin=built -
 pt-169e002462f1ddad#0 built - pin=built -
 pt-16c92d1ce8cebce8#0 built - pin=built -
 pt-170b608fb9b0e3ca#0 built - pin=built -
-pt-176f9287135dd55c#0 built sampled pin=built owed=PinRetry
+pt-176f9287135dd55c#0 built - pin=built -
 pt-17bcbb7051cbec3b#0 built - pin=built -
 pt-185ec7a957d04997#0 built - pin=built - differs=1e-6
 pt-1861792e7cb7b44d#0 built - pin=built -
 pt-18aaead66f101f28#0 built - pin=built -
-pt-192e3671e4fd579c#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
+pt-192e3671e4fd579c#0 built - pin=built -
 pt-1936fb12fb1b6358#0 built - pin=built -
 pt-19d0e429cd2930f1#0 built - pin=built -
 pt-19ee74b41759e2b8#0 built - pin=built -
@@ -140,7 +140,7 @@ pt-209cce5b4d0b15fa#0 built - pin=built -
 pt-20c3ed08a5ab6016#0 built - pin=built -
 pt-20fdc4013fa6e3f6#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
 pt-21e3068137050e67#0 built - pin=built -
-pt-2266daf482f8f1c7#0 built sampled pin=built owed=PinRetry
+pt-2266daf482f8f1c7#0 built - pin=built -
 pt-226f8f0dc38e566e#0 built - pin=built -
 pt-22ebfd456322adb5#0 built - pin=built -
 pt-230b5544787b2cc4#0 built sampled pin=built owed=ScxRetry
@@ -223,7 +223,7 @@ pt-30cfa249b56129e0#0 built - pin=built -
 pt-30d5920bc039d939#0 built - pin=built -
 pt-3101f418dbf52297#0 built - pin=built -
 pt-3152b64c7f2546ee#0 built - pin=built -
-pt-31c4c20a57b3abbd#0 built sampled pin=built owed=PinRetry
+pt-31c4c20a57b3abbd#0 built - pin=built -
 pt-32097d1731ad159d#0 built sampled pin=built owed=RibTrace
 pt-3233f22f2042f339#0 built - pin=built -
 pt-32fe0714ec7fa1d5#0 built - pin=built -
@@ -316,7 +316,7 @@ pt-466b9acff5f7a653#0 built - pin=built -
 pt-469294293878925e#0 built - pin=built -
 pt-46e2fd249566ef94#0 refused - pin=refused blend_too_large
 pt-46e6177ba105157f#0 built - pin=built -
-pt-4744dff3c20a1baa#0 built sampled pin=built owed=PinRetry
+pt-4744dff3c20a1baa#0 built - pin=built -
 pt-47c3adf1a4621f7a#0 built - pin=built -
 pt-47c44d6fff46897a#0 built - pin=built -
 pt-47d1269d27f2179f#0 unsupported - pin=built BL7n: geom_rib_needs_general
@@ -375,8 +375,8 @@ pt-523b8a86bcd114ce#0 built - pin=built -
 pt-5247452163f763ee#0 refused - pin=refused blend_setback_fill
 pt-528aa3eb2fb572ca#0 refused - pin=input blend_too_large
 pt-52942b8decc258f8#0 built sampled pin=built owed=SideFaceTurn
-pt-52f987ca40c29c53#0 built sampled pin=built owed=PinRetry
-pt-5328f2c67b58f667#0 built sampled pin=built owed=PinRetry
+pt-52f987ca40c29c53#0 built - pin=built -
+pt-5328f2c67b58f667#0 built - pin=built -
 pt-533bcb95a680e92f#0 built - pin=built -
 pt-53a29d5f8e6bbec4#0 built - pin=built -
 pt-542b44bb31ef216b#0 built - pin=built -
@@ -394,7 +394,7 @@ pt-56c71368fb3c506f#0 built - pin=built -
 pt-56ea2db211a5b4de#0 built - pin=built -
 pt-56eb6830a41015b6#0 built - pin=built -
 pt-56f2867156202afb#0 built - pin=built -
-pt-573cba3139902167#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
+pt-573cba3139902167#0 built - pin=built -
 pt-574db8d8cf2dcb4c#0 built - pin=built -
 pt-576f3d5a6ae5140e#0 built sampled pin=built owed=RailMeetings
 pt-57dded4cb4c24d7f#0 built - pin=built -
@@ -449,7 +449,7 @@ pt-5e11902568b56bd2#0 built sampled pin=built owed=RailEnd
 pt-5e8d429cd5b58b56#0 built - pin=built -
 pt-5ee4421786858ca0#0 refused - pin=refused blend_breaks_through
 pt-5f4612b80f9c5208#0 built - pin=built -
-pt-5f64a1061ca82937#0 built sampled pin=built owed=PinRetry
+pt-5f64a1061ca82937#0 built - pin=built -
 pt-5f9ad03b90549727#0 built sampled pin=refused owed=VanishingNet
 pt-5fa96e051c51fa8c#0 built - pin=built -
 pt-6037235f24c1b31d#0 built - pin=built -
@@ -627,7 +627,7 @@ pt-807967c3b524fd30#0 built - pin=built -
 pt-808ce1a218b74503#0 unsupported - pin=refused BL16: blend_unrolled Interacts
 pt-80a01e8f41c71bc2#0 built - pin=built -
 pt-80a5bf76d8bb5c96#0 built - pin=built -
-pt-80ab8fcef7a7b08e#0 built sampled pin=built owed=PinRetry
+pt-80ab8fcef7a7b08e#0 built - pin=built -
 pt-815278871ce4c3fa#0 built - pin=built -
 pt-81533387a46c2231#0 built - pin=refused -
 pt-8154d7cd16cb1e87#0 built sampled pin=built owed=PinRetry
@@ -665,7 +665,7 @@ pt-85b6162a9a50de4f#0 built - pin=built -
 pt-85d62cff09d69a9c#0 built - pin=built -
 pt-86005d3e82b886aa#0 built - pin=built -
 pt-86008a4ef2cfe47c#0 built sampled pin=built owed=RibTrace
-pt-861c87f51cbc2173#0 built sampled pin=built owed=PinRetry
+pt-861c87f51cbc2173#0 built - pin=built -
 pt-8640f74a95368b7e#0 built - pin=built -
 pt-86450fdcc46646df#0 refused - pin=built blend_too_large
 pt-86b4d4701a6d6e37#0 built - pin=built -
@@ -757,7 +757,7 @@ pt-9997c6b98a5b2763#0 built - pin=built -
 pt-99ae712deb7efc3e#0 built - pin=built -
 pt-9a01eed88ee6a956#0 built - pin=built -
 pt-9a558229d5e1d57f#0 built - pin=built -
-pt-9a98ac55416dd31f#0 built sampled pin=built owed=PinRetry
+pt-9a98ac55416dd31f#0 built - pin=built -
 pt-9aa3fc2c1c98c3f5#0 built - pin=built -
 pt-9af060349cdd4060#0 built sampled pin=built owed=RibTrace
 pt-9b027ff9299ab97a#0 built - pin=built -
@@ -766,7 +766,7 @@ pt-9b8d1898bded91f4#0 built - pin=built -
 pt-9b96e43c68fecccb#0 built - pin=built -
 pt-9ba6cacf4ba3013b#0 built - pin=built -
 pt-9bca4d88dda51473#0 built - pin=built -
-pt-9bcb72880d3a2e28#0 built sampled pin=built owed=PinRetry
+pt-9bcb72880d3a2e28#0 built - pin=built -
 pt-9c0a755104bfe4b3#0 built - pin=built -
 pt-9c1142f78790bdde#0 built - pin=refused -
 pt-9c48775abe9ce096#0 built - pin=built -
@@ -780,7 +780,7 @@ pt-9d36668170b6ede1#0 built - pin=built -
 pt-9d9a641594ecb015#0 built - pin=built -
 pt-9dd061b87d278400#0 built - pin=built -
 pt-9e0100794a381f9d#0 refused - pin=refused blend_too_large
-pt-9e26e4d20f3078a1#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
+pt-9e26e4d20f3078a1#0 built - pin=built -
 pt-9e54db673bf625b7#0 built - pin=built -
 pt-9e77ae63d633f203#0 built - pin=refused -
 pt-9e9970ee4ada622e#0 built sampled pin=built owed=ScxRetry
@@ -795,7 +795,7 @@ pt-a0512a39dbdc302e#0 built - pin=built -
 pt-a0537c98ef42b37e#0 built - pin=built -
 pt-a07a0ddc624c7b7e#0 built sampled pin=built owed=MitreNet
 pt-a07ead2037adf6f7#0 built - pin=built -
-pt-a12f638fb91e25ad#0 built sampled pin=built owed=PinRetry
+pt-a12f638fb91e25ad#0 built - pin=built -
 pt-a1304a74e0e898f3#0 built - pin=built -
 pt-a152e73350ae78e6#0 built - pin=built -
 pt-a163c26d30345342#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
@@ -808,7 +808,7 @@ pt-a23cd84fff75a4fc#0 built - pin=refused -
 pt-a25fc4fa034683b2#0 built - pin=built -
 pt-a2645867db5b46de#0 built - pin=built -
 pt-a2840e2f67989450#0 unsupported - pin=built plan_trace trace_folds (along the edge the stations' planes fold at t = 0.4346431745370361: the ball's centre runs back along its path)
-pt-a2a64f5fcb191612#0 built sampled pin=built owed=PinRetry
+pt-a2a64f5fcb191612#0 built - pin=built -
 pt-a2c04c6c93c3e686#0 built - pin=built -
 pt-a2d41e809fbc1c96#0 built - pin=built -
 pt-a2f7a5e8c83a796e#0 built - pin=built -
@@ -832,7 +832,7 @@ pt-a77edbe57408fb6e#0 built - pin=built -
 pt-a7e0d0b26bbe9e04#0 built - pin=built -
 pt-a7fdbd608fdfce27#0 built - pin=built -
 pt-a8149a29ed226a70#0 built - pin=built -
-pt-a8574ebb2c45238e#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
+pt-a8574ebb2c45238e#0 built - pin=built -
 pt-a87b8ccd831fc813#0 built - pin=built -
 pt-a8921c73b81b8ce2#0 refused - pin=refused plan_swept_not_round
 pt-a9066e2166363ce9#0 built - pin=built -
@@ -898,7 +898,7 @@ pt-b407e343ca9b8224#0 built sampled pin=built owed=RailEnd
 pt-b47bc12bfe5b5f7e#0 built - pin=built -
 pt-b4ad25238911013a#0 built - pin=built -
 pt-b4b16a1efbd0bfc3#0 built - pin=built -
-pt-b4f409cf76cdbb08#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
+pt-b4f409cf76cdbb08#0 built - pin=built -
 pt-b527babfa5f81020#0 built - pin=built -
 pt-b529ebe2e0d058e4#0 built - pin=built -
 pt-b53f05909eae8110#0 built sampled pin=built owed=RibTrace
@@ -1161,7 +1161,7 @@ pt-ea0a09a1782d4187#0 built - pin=built -
 pt-ea51ee544a8f4b25#0 built - pin=built -
 pt-eb1bf1ca6780ab12#0 built - pin=built -
 pt-eb1de6de32c8487b#0 built - pin=built -
-pt-eb4e0e547930f27e#0 built sampled pin=built owed=PinRetry
+pt-eb4e0e547930f27e#0 built - pin=built -
 pt-eb7f22597a41789e#0 built - pin=built -
 pt-ebb8fa0a2ee3e79a#0 built - pin=built -
 pt-ebc9c42f652e75ea#0 built - pin=built -

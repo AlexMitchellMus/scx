@@ -6285,10 +6285,98 @@ impl Insert<'_> {
             // the two are joined (row PF994)
             if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
                 self.draft.remove_vertex(v);
+            } else {
+                // a capped pole stays on the faces that still reach it, and leaves the loop of
+                // a face the round cut away from it (one rim edge ending at a pole, PF1624)
+                self.drop_stale_poles(v)?;
             }
         }
         self.continued.extend(extended.iter().map(|x| x.vertex));
         self.rolls.sweep(self.draft);
+        Ok(())
+    }
+
+    /// Takes each use of a collapsed edge at `v` (a sphere's pole) out of a loop where the
+    /// uses beside it no longer meet `v`, and the edge where no use is left: the face no longer
+    /// reaches the pole. A loop that still runs through `v` keeps its use.
+    fn drop_stale_poles(&mut self, v: VertexId) -> Result<(), InsertError> {
+        let Some(vx) = self.draft.vertex(v) else {
+            return Ok(());
+        };
+        let poles: Vec<EdgeId> = vx
+            .edges()
+            .filter(|e| {
+                matches!(e.geometry().shape, EdgeShape::Collapsed) && e.geometry().ends == [v, v]
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        if poles.is_empty() {
+            return Ok(());
+        }
+        let faces: Vec<FaceId> = self
+            .draft
+            .faces()
+            .filter(|f| {
+                f.record()
+                    .loops
+                    .iter()
+                    .any(|l| l.uses.iter().any(|u| poles.contains(&u.edge)))
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        for face in faces {
+            let rec = self
+                .draft
+                .face(face)
+                .ok_or(InsertError::Loop { face })?
+                .record()
+                .clone();
+            let ends = self.use_ends(&rec);
+            // for each loop, whether each use stays
+            let keep: Vec<Vec<bool>> = rec
+                .loops
+                .iter()
+                .zip(&ends)
+                .map(|(l, e)| {
+                    let n = l.uses.len();
+                    (0..n)
+                        .map(|k| {
+                            let pole = l.uses.get(k).is_some_and(|u| poles.contains(&u.edge));
+                            let before = e.get((k + n - 1) % n).copied().flatten();
+                            let after = e.get((k + 1) % n).copied().flatten();
+                            !pole
+                                || (n > 1
+                                    && before.is_some_and(|b| b[1] == v)
+                                    && after.is_some_and(|a| a[0] == v))
+                        })
+                        .collect()
+                })
+                .collect();
+            if keep.iter().flatten().all(|k| *k) {
+                continue;
+            }
+            self.draft
+                .edit_face(face, |rec| {
+                    for (l, keep) in rec.loops.iter_mut().zip(&keep) {
+                        let mut i = 0;
+                        l.uses.retain(|_| {
+                            let k = keep.get(i).copied().unwrap_or(true);
+                            i += 1;
+                            k
+                        });
+                    }
+                })
+                .ok_or(InsertError::Loop { face })?;
+        }
+        for e in poles {
+            if self
+                .draft
+                .edge(e)
+                .is_some_and(|x| x.fins().next().is_none())
+            {
+                self.draft.remove_edge(e);
+            }
+        }
         Ok(())
     }
 
