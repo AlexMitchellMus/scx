@@ -655,6 +655,22 @@ scx's `offset_sheets` alone, each of the four offsets: 52.5G, of which the offse
 
 **Follow-up:** PF1116 (the same surfaces), deferred until after parity.
 
+### The revolved spline vase shelled inward (PF1469, rig 4567 #3, 2026-12-06)
+
+scx `area-swap-misc12-1` against solidcore 303f928276, user-mode instructions on one pinned core, release, best of 3. solidcore: a probe calling `solidcore_ops::offset::shell` on the case's input record (open face 6, -2), minus the same run loading only. scx: the rig run of the case (`SCX_RIG_ONLY`) minus a run matching nothing, which also holds the contract check, the two saves and the truth volume: an upper bound on the op.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| shell/4567-shell-spline-revolved-vase#3 | 18.08G | 171.44G (upper bound) | 9.48 |
+
+**Where the time goes.** Not split by stage. A flat profile has about 80% in interval arithmetic: `scx_nurbs_surface::enclose` (homogeneous and Taylor forms) from scx-ssi and scx-surface, which are the certified net fits and fold checks of the six offset faces and the sections of their nets. On main the case was refused.
+
+**Tried.** Nothing beyond the measurement (research 88, "swap-misc12 slice 1 as built").
+
+**Ideas left** (estimates). Split the cost by stage (fits, fold checks, sections, the rig's check) before any change; the faces whose edges all move alike might take the offset's revolution route (`Route::Revolved`) where it applies, without a fit.
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
