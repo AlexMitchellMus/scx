@@ -92,20 +92,14 @@ fn ball_dimpled_a_hair_from_its_cutters_pole_loses_the_lens() {
     near(volume(&body), exact);
 }
 
-/// PF1558: the dimple's rim passes about 0.1 um from the small ball's pole, so a side of its
-/// boundary short in space runs half round the pole in `uv`. It is cut, and the result meshes
-/// at every chord, from the brep-bench runner's (5e-5 of the box's diagonal) to 1 mm, with no
-/// fold or other violation and its volume within the chord's bound. The pin leaves the
-/// dimple unmeshed at the runner's chord and folds one triangle at its pole at 0.01 and 0.1.
-#[test]
-fn ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord() {
-    let doc = Document::default();
-    let (body, exact) = dimpled(doc);
+/// `body` meshes at every chord, from the brep-bench runner's (5e-5 of the box's diagonal) to
+/// 1 mm, with no fold or other violation and its volume within the chord's bound of `exact`.
+fn meshes_at_every_chord(body: &Brep, exact: f64, doc: Document) {
     let bb = body.bounding_box().unwrap();
     let size = (bb.max() - bb.min()).length();
     for chord in [size * 5e-5, 1e-2, 1e-1, 1.0] {
         let spec = TessSpec::new(Length::from_mm(chord), doc.resolution()).unwrap();
-        let m = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new())
+        let m = tessellate(body, &spec, &mut Budget::unlimited(), &Stop::new())
             .unwrap_or_else(|e| panic!("{chord}: {e}"));
         let m = oracle::Mesh {
             vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
@@ -116,4 +110,31 @@ fn ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord() {
         let gap = oracle::volume_gap(&m, exact, oracle::chord_bound(chord, m.area()));
         assert!(gap.holds(), "{chord}: {gap:?}");
     }
+}
+
+/// PF1558: the dimple's rim passes about 0.1 um from the small ball's pole, so a side of its
+/// boundary short in space runs half round the pole in `uv`; it is cut. The pin leaves the
+/// dimple unmeshed at the runner's chord and at 1, and folds one triangle at its pole at 0.01
+/// and 0.1.
+#[test]
+fn ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord() {
+    let doc = Document::default();
+    let (body, exact) = dimpled(doc);
+    meshes_at_every_chord(&body, exact, doc);
+}
+
+/// The lens's rim passes 2.4e-4 rad from the small ball's pole: at 1 mm a side of it from a
+/// hair off the pole strays in `uv` from its chord, and is cut.
+#[test]
+fn unequal_lens_aslant_meshes_at_every_chord() {
+    let doc = Document::default();
+    let c = [4.231, 3.467, 2.653];
+    let body = op(
+        &ball([0.0; 3], 5.511, doc),
+        &ball(c, 3.317, doc),
+        BooleanOp::Intersect,
+        doc,
+    );
+    let d = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    meshes_at_every_chord(&body, sphere_lens_volume(5.511, 3.317, d), doc);
 }

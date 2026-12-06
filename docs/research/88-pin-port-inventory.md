@@ -44636,3 +44636,27 @@ sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solid
   its bound; where it cuts, the body's edges are cut and meshed again (the existing cut round).
 - sampled: none. retries: none (a cut asked by a stated bound, the PF713 route). solidcore
   bugs: `dimple-near-pole-mesh-fold`. pin-shape: none.
+
+## tess-pole1 port slice 2 as built (12-06, area-tess-pole1-2): the lens of two balls, its rim from a hair off a pole, meshes at 1 mm
+
+- Case: `scx-boolean lens_near_pole` unequal lens aslant (balls r 5.511 and 3.317, centres
+  4.231, 3.467, 2.653 apart). After slice 1 it was refused `Refinement` at chord 1 (the pin meshes
+  it, 170 triangles). One boundary side runs from a point 1.1e-4 in `v` off the sphere's pole
+  out to `u` 0.397, `v` 0.295: under half a turn, so slice 1's rule passes it, but its straight
+  `uv` side is far from its chord in space, and refining beside it folded as in slice 1.
+- Rule: `scx_tess::curved::Rules::side_fails` on a round surface also takes a side off the poles
+  as failing alone when its middle in `uv` is a point of the surface farther than the chord from
+  its chord's middle: the pin's `fine_between` middle test, which the pin asks of its grid's
+  lines and never of an edge. The side is cut on its edge (the PF713 route). `side_fails` now
+  takes the face's `Surface`.
+- Mapping: partial; pin `fine_between` middle test -> `Rules::side_fails` (boundary sides of a
+  round surface). No ledger key changes.
+- Tests: `scx-boolean lens_near_pole::unequal_lens_aslant_meshes_at_every_chord` (5e-5 of the box diagonal, 0.01,
+  0.1, 1: no `scx_testkit::mesh` violation, volume within the chord's bound); the dimple mesh
+  test now shares its helper; `scx-tess curved::tests::a_round_side_whose_uv_strays_from_its_chord_fails_alone`.
+  No tests removed.
+- Cost (instructions:u, one core, best of 3; op = make+mesh minus make): lens at chord 1, scx
+  1.50M, pin 14.3M (0.10x); on slice 1 it was refused. Added work: one surface point per
+  boundary side off the poles of a triangle that fails its bound.
+- sampled: none. retries: none (a cut asked by a stated bound, the PF713 route). slow-downs:
+  none. solidcore bugs: none. pin-shape: none.
