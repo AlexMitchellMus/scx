@@ -189,6 +189,71 @@ pub(super) fn self_gap(
     upper.is_finite().then_some(SelfGap { upper, spans })
 }
 
+/// `sup |S(p(t)) - C(t)|` over `[lo, hi]` when `surface` is a plane and `pcurve` a B-spline in
+/// its coordinates with `curve`'s knots, degree and weights (a NURBS edge's projection,
+/// `pcurve::on_plane`, which keeps the curve's knots). The plane is affine, so `S(p(t)) - C(t)`
+/// is itself the B-spline whose control points are `o + u_i x + v_i y - P_i`; over a span it
+/// lies in the hull of that span's `p + 1` of them (the weights positive), so the longest of
+/// those bounds it, enclosed in [`Ivl`]. No search; `None` where the shapes differ or a value
+/// is not finite.
+pub(super) fn plane_spline_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+) -> Option<SelfGap> {
+    let (Surface::Plane(s), Curve2::Nurbs(q), Curve::Nurbs(c)) = (surface, pcurve, curve) else {
+        return None;
+    };
+    if q.degree() != c.degree() || q.knots() != c.knots() {
+        return None;
+    }
+    match (q.weights(), c.weights()) {
+        (None, None) => {}
+        (Some(a), Some(b)) if a == b && a.iter().all(|w| *w > 0.0) => {}
+        _ => return None,
+    }
+    let dom = c.domain();
+    if !(dom.min() <= lo && hi <= dom.max()) {
+        return None;
+    }
+    let f = s.frame();
+    let lift = |v: [f64; 3]| v.map(Ivl::from);
+    let o = f.origin();
+    let (x, y) = (f.x().as_vec(), f.y().as_vec());
+    let (o, x, y) = (
+        lift([o.x, o.y, o.z]),
+        lift([x.x, x.y, x.z]),
+        lift([y.x, y.y, y.z]),
+    );
+    let (knots, p) = (c.knots(), c.degree());
+    let (uv, pts) = (q.points(), c.points());
+    let mut upper = 0.0_f64;
+    let mut spans = 0_u64;
+    let last = knots.len().saturating_sub(p + 1);
+    for (k, w) in knots.windows(2).enumerate().take(last).skip(p) {
+        let &[a, b] = w else {
+            continue;
+        };
+        if !(a < b && b > lo && a < hi) {
+            continue;
+        }
+        spans += 1;
+        for i in k.checked_sub(p)?..=k {
+            let ([u, v], pt) = (*uv.get(i)?, lift(*pts.get(i)?));
+            let (u, v) = (Ivl::from(u), Ivl::from(v));
+            let on = [
+                o[0] + x[0] * u + y[0] * v,
+                o[1] + x[1] * u + y[1] * v,
+                o[2] + x[2] * u + y[2] * v,
+            ];
+            let d = sub(on, pt);
+            upper = upper.max(dot(d, d).sqrt().hi);
+        }
+    }
+    (spans > 0 && upper.is_finite()).then_some(SelfGap { upper, spans })
+}
+
 #[derive(Clone, Copy)]
 enum Shape {
     Plane,

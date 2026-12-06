@@ -178,6 +178,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
+- [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 
 **Suspected**
 
@@ -1507,6 +1508,14 @@ Neither answer is wrong, or the two were not asked the same thing.
 - scx (row `PF1527`) measures each grown part against every edge of the face's old boundary over its own interval (`scx_local::delete::farthest`, `Curve::foot_within`): the notch refuses 1.77 naming 1.867 and builds at 1.9; the bitten top refuses 2.5 naming 2.744 and builds at 2.75 (`scx-local tests/delete.rs` `a_skewed_notch_s_cap_grows_as_far_as_its_bounded_edges_say`, `a_bitten_rim_round_s_faces_grow_within_their_reach`).
 
 Evidence: the two closed forms; research 88, "defeature6 slice 3 as built"; ruled 12-06 (PF1527, option a). Current pin.
+### `strip-refused-above-resolution`
+
+**A blend that leaves a strip of the body over the resolution but within solidcore's sheet and body tolerances together is refused as `StripBelowResolution` in solidcore, and built in scx.** The body is the pin's bridged block (`issue_2404_build_near_size_bound.rs`): a 20 x 4 x 10 block less the slot `8 <= x <= 12, z <= 9`, its top front edge chamfered `s` just under the bound 5, which leaves a strip of the bridge's back `5 - s` high.
+- The truth is the pin test's closed form of the chamfer (the plane `y + (10 - z) = s` over the 16 of full section and the 4 of bridge), one solid.
+- The pin refuses `s = 5 - 7e-5`, `5 - 5e-5` and `5 - 3e-5` (its `a_chamfer_leaving_a_strip_below_resolution_is_refused_with_the_size_that_keeps_it`), and the round at 1.2e-4, 1e-4 and 7e-5 under its bound `5 + 2 sqrt 2`: its window is the sheet vertex's and body vertex's tolerances together (5e-5 for the chamfer).
+- scx's resolution is 1e-5: those strips are 2.1e-5 to 7e-5 high, so scx builds each chamfer to the closed form within 1e-9 and each round as one solid that passes its check (`crates/scx-blend/tests/strip_below_resolution.rs`). Strips within the resolution (1e-5 under and less) are refused by both, by name, with the pin's fit.
+
+Evidence: the pin's own tests at the current pin; research 88, "blend-port1 port slice 1 as built".
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -1673,9 +1682,10 @@ Evidence: a pin probe of both placements, rounded and extended (research 88, "of
 - The truth: on a corner along +z (line to (0, 5, 15)) the chain lies along the corner's axis, so it lies in the mitre plane and the walls are the arc's (Pappus, 2 x 5 pi / 2) and the line's (2 x 10): 35.707963, one sheet of two faces sharing one edge. On a corner onto the skew direction (1, 0, 1) / sqrt 2, the arc's run reaches the mitre plane on the arc's walls and the line's run on its lead. A chain end 1 out from the joint meets the plane at (1, -0.674, -0.046) on the one side and (1, -0.707, 0) on the other, relative to the joint: 0.056 apart, by closed form.
 - The application (each run swept with leads, cut with whole planes, sewn at ten times the record's tolerance) gives, on the +z corner, 3 faces and 11 edges, 10 of them free, area 37.909965. On the skew corner it gives 3 faces and 11 edges with 2 shared, area 35.718443: it sews edges 0.056 apart.
 - scx (`scx_make::sweep_open`, KC-18 item 1, the 12-06 ruling) builds the +z corner as one sheet, area 35.707963 to 1e-9, its check clean (`scx-make sweep_open::corners_next_to_arcs_where_the_runs_meet`). Since PF1536 (kc-make4) it builds the skew corner too, never sewing over the gap: the gap between the two runs' cuts is filled with a face of the mitre plane copying both cuts' edges, as the solid sweep's union does (`sweep_open::corners_next_to_arcs_where_the_runs_part_are_filled`, areas to 1e-9 against the closed form).
+- A closed chain leaves the gap open: the square [-1, 1]^2 on the XY plane up to (0, 0, 5), over to (0, 5, 5), then a quarter turn about -x through (0, 10, 5) on up. The truth (closed form, point by point of the chain) is 143.222601, the walls 143.018466 and the gap between the two runs' cuts of the bottom side 0.204135. The application gives 15 faces and 38 edges, 12 of them free (the two end squares' 8 and the gap's 4), area 143.018466: the walls with the gap left a hole. scx (kc-make5 slice 4, PF1536 remainder) builds one sheet with the gap a face, 8 free edges, area to 1e-9 (`scx-make sweep_open::a_closed_chain_at_a_corner_next_to_an_arc_is_filled`).
 - The same happens on a free-form path (`sweep_sheet_point_path_with`, a strip from (0, 0) to (0, 1) on the plane x = 0, along a cubic Bezier (0, 0, 0), (0, 0, 3), (2, 0, 6), (4, 0, 9) of length 9.989983, then a corner onto a polyline to (4, 5, 9)): the truth is 2 x (9.989983 + 5) = 29.979966, the profile lying in the corner's mitre plane; the application gives 3 faces and 11 edges, 10 of them free, area 32.181980. scx (`scx_paths::sweep_point_path_open`, kc-make5 slice 2) builds one sheet of 2 faces, area to 1e-5 against the closed form (`scx-paths path_sweep::a_chain_along_a_free_form_path_is_one_sheet`).
 
-Evidence: a probe of the application's `sweep_sheet` on the current pin (research 88, "kc-make3 slice 1 as built"; the free-form case "kc-make5 slice 2 as built").
+Evidence: a probe of the application's `sweep_sheet` on the current pin (research 88, "kc-make3 slice 1 as built"; the free-form case "kc-make5 slice 2 as built", the closed chain "kc-make5 slice 4 as built").
 
 ### `rim-round-on-foot-round-refused-on-recorded-body`
 
