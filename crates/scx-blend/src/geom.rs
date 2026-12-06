@@ -781,6 +781,9 @@ pub enum GeomError {
     Exhausted(Exhausted),
     /// The read was stopped.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
 }
 
 impl GeomError {
@@ -820,6 +823,7 @@ impl GeomError {
             Self::RollOn { cause } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Foot(cause) => cause.kind(),
         }
     }
 
@@ -859,6 +863,7 @@ impl GeomError {
             Self::RollOn { cause } => cause.name(),
             Self::Exhausted(_) => "geom_exhausted",
             Self::Stopped => "geom_stopped",
+            Self::Foot(_) => "geom_foot",
         }
     }
 }
@@ -989,6 +994,7 @@ impl fmt::Display for GeomError {
             Self::Pcurve { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend geometry was stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
         }
     }
 }
@@ -3022,11 +3028,10 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<bool, GeomError> {
         let [r0, r1] = rails;
-        let mut foot = |r: &FaceRail| match r.curve().invert_within(p, None, budget, self.stop) {
-            Ok(i) => Ok(Some(i.foot().point)),
-            Err(CurveError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
-            Err(CurveError::Stopped) => Err(GeomError::Stopped),
-            Err(_) => Ok(None),
+        // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+        let mut foot = |r: &FaceRail| -> Result<Option<Point3>, GeomError> {
+            let i = crate::foot::on_curve(r.curve().invert_within(p, None, budget, self.stop))?;
+            Ok(Some(i.foot().point))
         };
         let (Some(a), Some(b)) = (foot(r0)?, foot(r1)?) else {
             return Ok(false);
@@ -3051,12 +3056,13 @@ impl Ctx<'_> {
             return Ok(None);
         };
         let fs = face.surface();
-        let at = match fs.invert(curve.point(t), None, None, budget, self.stop) {
-            Ok(i) => i.into_foot().at,
-            Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
-            Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
-            Err(_) => return Ok(None),
+        // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+        let Some(i) =
+            crate::foot::on_surface(fs.invert(curve.point(t), None, None, budget, self.stop))?
+        else {
+            return Ok(None);
         };
+        let at = i.into_foot().at;
         Ok(fs
             .normal(at, ABOVE)
             .zip(curve.tangent_dir(t, Approach::Above))
@@ -3081,12 +3087,13 @@ impl Ctx<'_> {
         } else {
             let mut feet = Vec::with_capacity(3);
             for t in [over.min(), over.mid(), over.max()] {
-                match fs.invert(curve.point(t), None, None, budget, self.stop) {
-                    Ok(i) => feet.push(i.into_foot().at),
-                    Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
-                    Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
-                    Err(_) => return Ok(None),
-                }
+                // an undecided foot is none, any other failure the step's refusal (row
+                // `PF1555`)
+                let inverted = fs.invert(curve.point(t), None, None, budget, self.stop);
+                let Some(i) = crate::foot::on_surface(inverted)? else {
+                    return Ok(None);
+                };
+                feet.push(i.into_foot().at);
             }
             let Some(b) = face
                 .uv_box()
@@ -4425,18 +4432,18 @@ impl Ctx<'_> {
         for (end, q) in ends.iter_mut().zip(p) {
             end.0 = q;
             for (k, s) in [surface, fs].into_iter().enumerate() {
-                let foot = match s.invert(
+                // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+                let inverted = s.invert(
                     q,
                     None,
                     dom.get(k).copied().flatten().as_ref(),
                     budget,
                     self.stop,
-                ) {
-                    Ok(i) => i.into_foot(),
-                    Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
-                    Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
-                    Err(_) => return Ok(None),
+                );
+                let Some(i) = crate::foot::on_surface(inverted)? else {
+                    return Ok(None);
                 };
+                let foot = i.into_foot();
                 if let Some(slot) = end.1.get_mut(k) {
                     *slot = foot.at;
                 }

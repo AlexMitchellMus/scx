@@ -45035,6 +45035,7 @@ or more coplanar crossings with the Mitre asked the pin refuses ("not built yet"
   measured on built cases (only refused cases newly build; corpus case-cost: per gate batch).
 - solidcore bugs: `chamfer-corner-type-ignored-at-skew` (new).
 - pin-shape: none.
+
 ## check-proc1 slice 1 as built (12-06, area-check-proc1-1): PF1563, procedural faces asked of the closed forms
 
 `scx-check` cross.rs `pair` asked `scx_ssi::analytic::intersect` only when neither face was
@@ -45218,6 +45219,18 @@ PF1241's `onto_knots`), so nothing was left there.
 - sampled: none (an interval-certified bound, stated on each curve). retries: none.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
+## blend-port4 port slice 1 as built (12-06, area-blend-port4-1): PF1564 blended vertex fans
+
+- `solidcore::blend::fillet_executive::session::<SessionObjects as FilletParametersAccess>::parameters_split_blended_vertex_fans -> scx_blend::blended_fans::split` (partial: the far ends of seam run-on edges are not split; a face touching itself at the vertex is not split)
+- `solidcore::blend::fillet_executive::p2::FilletParametersAccess::parameters_split_blended_vertex_fans -> scx_blend::blended_fans::split` (the trait default splits nothing: not needed)
+- `solidcore::blend::fillet_executive::session::finish::FilletSession::join_blended_vertex_fans -> scx_blend::blended_fans::join` (whole)
+- `blend_with` splits each asked edge's end vertices by their fans (`scx_local::split_vertex_fans`, one code path, no second splitter) before anything else, blends the split body, and joins the vertices still within their own reach of a split point (`scx_local::join_vertex_fans`); the changes compose split, blend, join, so they are told from the body as given. A refused blend leaves the input untouched (the split was on a copy), as the pin's join after a failed `DoFilleting` does.
+- Up-front read (`may_split`): the vertex's edges joined through the faces they share; two groups or more are two fans, so a one-fan vertex never makes a draft. A face that touches itself at the vertex joins the fans into one group and is left (the pin's split cuts it): with a "face meets the vertex at more than one corner" read too, cylinder seams and closed edges went to the split and three rig cases regressed (16654 tube joint, 22186 openings: `FanUnsupported`; 12060 closed shoulder: Unrolled), so that arm is dropped.
+- Errors: `InsertError::Fans { vertex, cause: LocalError }` (row PF1564) where a split or join is refused.
+- Ledger: the three rows that said `replaced` (BlendAsk/plan) now map to `blended_fans`.
+- Tests: crates/scx-blend/tests/chamfer_offsets.rs: the four issue_2088 up-down-squares volumes un-ignored (one axis edge 6005/6010 either face first, both 6010/6020); new each_fan_of_the_origin_is_its_own_corner (pin fork_e418750_each_fan_is_its_own_corner and _one_fan_blended: equal chamfer 1, both 6010, one 6005 with the other fan's vertex joined back) and a_refused_blend_leaves_the_origin_one_vertex (pin fork_e418750_failed_blend_joins_the_fans_again). Not portable: fork_e418750_second_preparation_keeps_the_split_points (scx has no session prepared twice); the split/join unit tests are scx-local's (tests/fans.rs).
+- Cost (instructions:u, one pinned core, best of 3, setup subtracted): one axis edge offsets 1x1 / 1x2: scx 49.9M / 48.6M, pin 29.3M / 31.1M (1.70x / 1.56x); both edges 1x1 / 1x2: scx 100.2M / 97.3M, pin 55.2M / 58.9M (1.81x / 1.65x). These were refused on main. The split plus join alone is 0.47M (under 1% of the op); the rest is the chamfer blend itself.
+- sampled: none. retries: none (the split decides up front; its refusals propagate as InsertError::Fans). slow-downs: the may_split read per asked end vertex (edges x faces at the vertex, no draft); not measured on the corpus (batch case-cost). solidcore bugs: none.
 
 ## boolean29 port slice 2 as built (12-06)
 
@@ -45391,6 +45404,50 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
 - retries: none. sampled: none (sections and walls are tolerance-margined float tests on stored numbers, sound
   bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
   NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
+
+## blend-corner1 port slice 2 as built (12-06)
+
+Row PF1298, second part: five or more chamfers whose crossings are skew, with the Facet asked, now take the pin's
+corner patch (#2345 section 6): `n` bilinear quadrilaterals round the crossings' centroid `C`. Slice 1 built four and
+refused more. Quadrilateral `i` has corners `X_i`, `M_i`, `C`, `M_(i-1)`, where `X_i` is a crossing and `M_i` the
+middle of the end section from `X_i` to `X_(i+1)`. No one smooth patch carries more than four straight sides, so the
+pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the two halves of its end section.
+
+- `corner::facet_crossings` returns `FacetForm::Patch` for any four or more skew crossings that pass
+  `corner::ends_apart`.
+- `corner::patch` returns the corner's faces.
+  - At four: the one bilinear face, as in slice 1.
+  - At five or more:
+    - Each chamfer ends on its section's two halves as a `FaceEnd::Mitred` chain, in rail order.
+    - Each quadrilateral is a `CornerFace` over the unit square with exact `Line2` pcurves on its four sides. It takes
+      its sides from the chamfer whose section it halves.
+    - Each spoke is a corner `Seam`, made once and shared by the two quadrilaterals on it.
+- `insert.rs`:
+  - a corner can add several faces (`facet` returns a `Vec`);
+  - a corner face that reads its sides from a mitred end finds its rib in the chain by slot;
+  - corner seams make missing end vertices off every support, so the centre exists (`Insert::free_rib`, split out of
+    `shared_free`, which now calls it). This leaves the BL29c seams unchanged: their ends exist already.
+
+- mapping:
+  - `corner_patch` -> `corner::facet_crossings` (whole);
+  - `patch_faces` -> `corner::patch` (whole);
+  - `create_chamfer_patch` -> `corner::facet` (whole);
+  - `classify_chamfer`: ported, with the no-type-asked fallbacks not needed and the Mitre at skew beyond pin, as in
+    slice 1.
+- tests:
+  - The ignored `chamfer_patch::five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals` is now
+    `five_and_six_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals`, run as the pin's test runs. At `n` = 5 and 6
+    it checks:
+    - the volume to 1e-9 of the pin's closed form (771.1342754128 and 850.3378387820);
+    - `n` NURBS faces;
+    - `3n + 1` faces.
+  - The probe's pentagonal volume on the pin is 771.134275412784.
+  - No test removed.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - pentagonal apex: pin `do_fillet` + `stitch_and_orient` 304.2M; scx `blend_with` 279.2M (0.92x the pin; release builds of both).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none. slow-downs: none on built cases (only refused cases newly build).
+- solidcore bugs: none new.
 - pin-shape: none.
 
 ## boolean30 slice 1 as built (12-06, area-boolean30-1): PF970, an M8 thread on the shank
@@ -45418,3 +45475,17 @@ The pin: its screw-wall section with a coaxial cylinder gives the wall's uv line
 retries: none new. `build::on_one_net` is a route decided up front from the group's geometry, before any walk; the flank's cubic arcs are the existing PF1216 fallback (Owed::ScxRetry). The seam-point move is a decision rule (it moves once, within the march's own `THROUGH_MOVE`, or stays).
 slow-downs: one seam solve per seam node a cubic run ends at; the lift loop runs over the hull's width in periods (7.7 here); one pass over the uses of each two-operand same-surface group to decide the route.
 sampled: none. solidcore bugs: none. pin-shape: none.
+## blend-port4 port slice 2 as built (12-06, area-blend-port4-2): PF1555 typed invert arms
+
+- The pin's drops answer `None` only for an unsuccessful drop and pass every other error up (`?`; e.g. `FilletSession::strip_below_resolution`, trim_at_creases.rs). scx's inversions give the global foot or fail (budget, stop, a NURBS search defect, a curve inversion unsupported), so a failure is not "no foot". New `scx_blend::foot`: `on_surface` maps `SurfaceError::Undecided`/`NotReached` to none, the budget and stop to themselves, anything else to `Unread`; `on_curve` the same without an undecided answer. Each error the sites return gets `Foot(Unread)` (InsertError `blend_foot`, PlanError `plan_foot`, TraceError `trace_foot`, GeomError `geom_foot`, CornerError; runout's Missed reads it as its existing `Unread`), kind from the inversion's cause.
+- Sites (18 `Err(_) => return Ok(None)` / `Err(_) => Ok(None)` arms after an inversion): crease strip_below_resolution; plan past_tangent_seam, beyond_end_section; closed crossings; geom between, across, meets, and the rib end feet (~4445); leave/fence ruling_normal; runout side (as Missed::Unread); corner hermite_ends, side_march; turn marched_mitre; insert continued, the rib end feet (~9266), invert_on, curved_piece (its own work cap spent stays no piece, PF1489); cone_wall section.
+- Not changed: the remaining `Err(_) => return Ok(None)` arms in scx-blend are not inversions (whole blend passes, plan reads, character reads; several already Owed::PinRetry through `retried`), and the invert arms that `continue` over candidate points (geom ~4306/~4368, insert ~8528/~9122, turn ~2325, crease_trim ~210, trace/neighbour ~156: candidate loops, not retries, 12-06 ruling) or read `Outside | Err` as false (trace, runout NoCrossing).
+- Tests: scx-blend foot::tests::only_an_undecided_foot_is_none (the mapping and the blend error's kind/name). No case reaches a failed inversion end to end (test-gaps line).
+- sampled: none. retries: none (swallows removed, none added). slow-downs: none added (same calls, one match). solidcore bugs: none.
+## PF1502 ssi38 slice 1 as built (12-06, area-ssi38-1): corner holes sized by their image
+
+- scx-only (the pin's check has no face-pair intersection). `scx_check::cross::corner::hole` still starts from the speed box (`h |S| <= r / 4` a side over the face's whole box), but each doubling is now kept while the doubled box's certified image (`Surface::box_over`) lies within `r` of the vertex, instead of while its speeds' sum keeps it within `r / 2`. The image enclosure is the ball's own condition (a point with its parameters in the hole lies in the box's image, so in the ball), so the hole grows to what the bound proves and no further; nothing is re-asked, no tolerance changes.
+- The 1207 hole-size question: the refusing ask on bar-top r0-5#3 out:0 (F2 NURBS / F10 cylinder, vertex v19, r = 2.38e-2) was F2's box left of its hole against F10 less its hole, Unresolved 3.07e-3 from v19. The general intersector subdivides F2's domain there, so the F2 hole decides it: the speed rule held it to u [0.50111, 0.50122] x v [0, 1.34e-3] (image about r/8 a side: the next doubling passed `r / 4` a side by the speed bounds). With the image rule it is u [0.50095, 0.50139] x v [0, 2.69e-3] (4x, 2x), and F10's u [2.3407, 2.3562] x v [-16.5573, -16.5454] (4x, 2x); the ask's sides then lie past the near-tangent zone (x = 5.9e-3) and it resolves. No gap-ratio rule was needed: the bound itself was the slack.
+- Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
+- Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
+- sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.

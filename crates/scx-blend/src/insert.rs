@@ -324,6 +324,15 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// An asked edge's end vertex where the body touches itself was not split by its fans
+    /// before the blend, or not joined again after it (row `PF1564`, the pin's
+    /// `SplitBlendedVertexFans` / `JoinBlendedVertexFans`).
+    Fans {
+        /// The vertex.
+        vertex: VertexId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -599,6 +608,9 @@ pub enum InsertError {
     Exhausted(Exhausted),
     /// The caller stopped the blend.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
     /// A new face runs through the cavity behind a wall (row `BL40`).
     BreaksThrough(Box<crate::room::BreaksThrough>),
     /// Two rounds at a turn so near straight that their mitre's place is not certified
@@ -700,7 +712,7 @@ impl InsertError {
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
-            Self::Flatten { cause, .. } => cause.kind(),
+            Self::Flatten { cause, .. } | Self::Fans { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -711,6 +723,7 @@ impl InsertError {
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Foot(cause) => cause.kind(),
         }
     }
 
@@ -725,6 +738,7 @@ impl InsertError {
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
+            Self::Fans { .. } => "blend_fans",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -760,6 +774,7 @@ impl InsertError {
             Self::Lineage(_) => "blend_lineage",
             Self::Exhausted(_) => "blend_exhausted",
             Self::Stopped => "blend_stopped",
+            Self::Foot(_) => "blend_foot",
             Self::BreaksThrough(_) => "blend_breaks_through",
             Self::NearStraight { .. } => "blend_near_straight",
             Self::TooLarge { .. } => "blend_too_large",
@@ -926,6 +941,10 @@ impl fmt::Display for InsertError {
                     "a feature in a round's band is not kept: {cause} (row PT202)"
                 )
             }
+            Self::Fans { cause, .. } => write!(
+                f,
+                "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
+            ),
             Self::Flatten { cause, .. } => write!(
                 f,
                 "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
@@ -979,6 +998,7 @@ impl fmt::Display for InsertError {
             Self::Lineage(cause) => write!(f, "{cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend was stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
             Self::BreaksThrough(b) => match b.fit() {
                 Some(fit) => write!(
                     f,
@@ -1095,7 +1115,18 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
-    match blend_asked(body, asks, opts, cx) {
+    // an asked edge's end where the body touches itself, split by its fans first and joined
+    // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
+    let split = crate::blended_fans::split(body, asks, cx)?;
+    let (body, blended) = match &split {
+        None => (body, blend_asked(body, asks, opts, cx)),
+        Some(s) => (
+            &s.body,
+            blend_asked(&s.body, asks, opts, cx)
+                .and_then(|done| crate::blended_fans::join(s.changes.clone(), &s.points, done, cx)),
+        ),
+    };
+    match blended {
         // a corner refused at a vertex where a face beside an asked edge closes to a point:
         // that face is why (row `NG8`, the pin's `narrowed`)
         Err(refused @ InsertError::Corner { .. }) => Err(crate::narrowing::named(
@@ -4501,7 +4532,7 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
-                extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
+                extra.extend(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Apex) => {
                 budget.charge(1)?;
@@ -6110,12 +6141,13 @@ impl Insert<'_> {
             lens_edges.push(l.tip);
         }
         let mut contact_edges = Vec::new();
-        // ribs between two faces of one corner (a split apex's, row BL29c), made once
+        // ribs between two faces of one corner (a split apex's, row BL29c; a chamfer corner
+        // patch's spokes to its centre, row PF1298), made once
         for cf in extra {
             for seam in &cf.seams {
                 let key = (cf.vertex, Some(seam.slot));
                 if !self.ribs.iter().any(|(k, _)| *k == key) {
-                    let id = self.rib(cf.vertex, &seam.curve, seam.over)?;
+                    let id = self.free_rib(cf.vertex, &seam.curve, seam.over)?;
                     self.ribs.push((key, id));
                     contact_edges.push(id);
                 }
@@ -6999,7 +7031,20 @@ impl Insert<'_> {
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
             return Ok(id);
         }
-        let (curve, over) = (rib.curve(), rib.over());
+        let id = self.free_rib(vertex, rib.curve(), rib.over())?;
+        self.ribs.push((key, id));
+        Ok(id)
+    }
+
+    /// A rib at `vertex` on `curve` over `over` whose ends may be off every support (a
+    /// mitred chain's inner points, a chamfer corner patch's centre, row `PF1298`): each end
+    /// the vertex already there, else a new one.
+    fn free_rib(
+        &mut self,
+        vertex: VertexId,
+        curve: &Curve,
+        over: Extent1d,
+    ) -> Result<EdgeId, InsertError> {
         let mut ends = [vertex; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
@@ -7029,7 +7074,6 @@ impl Insert<'_> {
             [a, b],
         ))?;
         self.draft.derive(id, Origin::Vertex(vertex))?;
-        self.ribs.push((key, id));
         Ok(id)
     }
 
@@ -7125,10 +7169,23 @@ impl Insert<'_> {
         // between them (the blend face's rib, or the first contact's support)
         let (rec, here, there) = match cf.sides {
             SidesFrom::Rib => {
-                let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
-                    return Err(bad);
+                // the blend face's rib this face shares: its one rib, or the one of its mitred
+                // chain this face names (a chamfer corner patch's quadrilateral, row PF1298)
+                let shared = match like.ends().get(lk) {
+                    Some(FaceEnd::Rounded { slot, rib, .. }) => cf
+                        .ribs
+                        .iter()
+                        .find(|(s, _)| s == slot)
+                        .map(|(_, on)| (rib, on)),
+                    Some(FaceEnd::Mitred { ribs, .. }) => ribs.iter().find_map(|(slot, rib)| {
+                        cf.ribs
+                            .iter()
+                            .find(|(s, _)| s == slot)
+                            .map(|(_, on)| (rib, on))
+                    }),
+                    _ => None,
                 };
-                let Some((_, on_corner)) = cf.ribs.iter().find(|(s, _)| s == slot) else {
+                let Some((rib, on_corner)) = shared else {
                     return Err(bad);
                 };
                 let t = rib.over().mid();
@@ -9220,20 +9277,18 @@ impl Insert<'_> {
         for (e, q) in ends.iter_mut().zip([at, to]) {
             e.0 = q;
             for (k, s) in [&ss, &fs].into_iter().enumerate() {
-                let foot = match s.invert(
+                // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+                let inverted = s.invert(
                     q,
                     None,
                     dom.get(k).copied().flatten().as_ref(),
                     budget,
                     self.stop,
-                ) {
-                    Ok(i) => i.into_foot(),
-                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
-                        return Err(InsertError::Exhausted(x));
-                    }
-                    Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
+                );
+                let Some(i) = crate::foot::on_surface(inverted)? else {
+                    return Ok(None);
                 };
+                let foot = i.into_foot();
                 if let Some(slot) = e.1.get_mut(k) {
                     *slot = foot.at;
                 }
@@ -9327,12 +9382,10 @@ impl Insert<'_> {
             return Ok(None);
         };
         let longer = Curve::Nurbs(Arc::new(longer));
-        let foot = match longer.invert_within(to, Some(&wide), budget, self.stop) {
-            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
-            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
-        };
+        // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+        let (Inversion::Inside(f) | Inversion::Outside(f)) =
+            crate::foot::on_curve(longer.invert_within(to, Some(&wide), budget, self.stop))?;
+        let foot = f;
         if !(foot.distance <= self.reach) {
             return Ok(None);
         }
@@ -11549,12 +11602,13 @@ fn invert_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Inversion>, InsertError> {
-    match curve.invert_within(p, Some(interval), budget, stop) {
-        Ok(inv) => Ok(Some(inv)),
-        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
-        Err(CurveError::Stopped) => Err(InsertError::Stopped),
-        Err(_) => Ok(None),
-    }
+    // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+    Ok(Some(crate::foot::on_curve(curve.invert_within(
+        p,
+        Some(interval),
+        budget,
+        stop,
+    ))?))
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
@@ -11715,7 +11769,9 @@ fn curved_piece(
         let i = match curve.invert_within(p, Some(interval), &mut budget, stop) {
             Ok(i) => i,
             Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
+            Err(CurveError::Exhausted(_)) => return Ok(None),
+            // any other failure is the step's refusal, not no piece (row `PF1555`)
+            Err(e) => return Err(InsertError::Foot(crate::Unread::Curve(e))),
         };
         let f = curve.foot_within(interval, p, i);
         if f.distance > tol {
