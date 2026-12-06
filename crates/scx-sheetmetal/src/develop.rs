@@ -435,7 +435,7 @@ pub fn develop(
         .zip(&placements)
         .map(|(flat, place)| {
             flat.map(|f| FlatPanel {
-                outline: place.outline(&f.outline),
+                outline: f.outline.moved(place),
                 from: f
                     .from
                     .into_iter()
@@ -468,7 +468,7 @@ pub fn develop(
                     *place = place.shifted(shift);
                 }
                 if let Some(Some(flat)) = panels.get_mut(p.index()) {
-                    flat.outline = by.outline(&flat.outline);
+                    flat.outline = flat.outline.moved(&by);
                 }
             }
             x += b.size().x + gap;
@@ -558,7 +558,7 @@ pub fn develop(
         let place = out
             .placement(cut.panel)
             .ok_or(Refusal::NoPanel(cut.panel))?;
-        out.cuts.push(place.outline(&cut.region));
+        out.cuts.push(cut.region.moved(&place));
     }
     Ok(out)
 }

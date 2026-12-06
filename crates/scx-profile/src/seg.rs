@@ -631,11 +631,26 @@ pub fn simple_loops<K: Clone, T: Clone>(
 }
 
 /// The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by
-/// de Casteljau's algorithm (split at `s0`, keep the right; split that at the remaining
-/// fraction, keep the left).
+/// de Casteljau's algorithm ([`casteljau_part`]).
 #[must_use]
 pub fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
-    let split = |q: &[Point2], t: f64| -> (Vec<Point2>, Vec<Point2>) {
+    casteljau_part(pts, s0, s1, |a, b, t| {
+        Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+    })
+}
+
+/// The controls of the Bézier `pts` over `[s0, s1]` of its parameter, for controls of any
+/// type (`lerp` their affine step: points, or a rational curve's homogeneous controls), by de
+/// Casteljau's algorithm: split at `s0` and keep the right, split that at the remaining
+/// fraction and keep the left.
+#[must_use]
+pub fn casteljau_part<T: Copy>(
+    pts: &[T],
+    s0: f64,
+    s1: f64,
+    lerp: impl Fn(T, T, f64) -> T,
+) -> Vec<T> {
+    let split = |q: &[T], t: f64| -> (Vec<T>, Vec<T>) {
         let mut row = q.to_vec();
         let (mut left, mut right) = (Vec::with_capacity(q.len()), Vec::with_capacity(q.len()));
         while let (Some(&f), Some(&l)) = (row.first(), row.last()) {
@@ -644,7 +659,7 @@ pub fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
             row = row
                 .windows(2)
                 .map(|w| match w {
-                    [a, b] => Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)),
+                    [a, b] => lerp(*a, *b, t),
                     _ => f,
                 })
                 .collect();

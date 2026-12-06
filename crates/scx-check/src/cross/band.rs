@@ -67,6 +67,15 @@
 //! along the smooth joint's rim (rig `report-fillet-curvature-three-edges-at-bar-corner`:
 //! a wall against a round, 8 to 12 s a pair).
 //!
+//! **Tubes** (row `PF1603`). At a smooth joint whose pcurve on a face runs through that
+//! face's box rather than along a side (a round's foot on a plane), the face's band is a
+//! tube of uv boxes along the pcurve, one per piece, each laid across the pcurve in a
+//! direction of its own ([`tube`] module doc). Every point of a piece's box is proved to be
+//! the pcurve's image at a parameter of a few pieces about it moved along that direction, and
+//! every face point of it to lie on the face's side, so the proof below holds for the pieces
+//! with no slack. Pieces may drop at the edge's ends, which are asked with the rest of the
+//! box. A crease keeps today's route (asked whole); a face on a closed surface has no tube.
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -81,6 +90,8 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
+
+mod tube;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
 /// face: far past the coincidence, so the intersector separates the band's sides from the
@@ -222,18 +233,64 @@ impl Band {
     }
 }
 
+/// A face's band along one shared edge, as the asks cut it: a strip at a side of its box,
+/// or a tube of boxes along a pcurve that runs through it (module doc, "Tubes").
+#[derive(Clone, Debug)]
+pub(super) enum Strip {
+    /// Along a side of the box.
+    Side(Band),
+    /// Along the pcurve: the tube's boxes, disjoint.
+    Tube(Vec<Extent2d>),
+}
+
+impl Strip {
+    /// `bx` less the band.
+    pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
+        match self {
+            Self::Side(b) => b.beyond(bx),
+            Self::Tube(t) => t.iter().fold(vec![bx], |left, &hole| {
+                left.into_iter()
+                    .flat_map(|x| super::corner::less(x, hole))
+                    .collect()
+            }),
+        }
+    }
+
+    /// The band's parts of `bx`, disjoint.
+    pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
+        match self {
+            Self::Side(b) => b.within(bx).into_iter().collect(),
+            Self::Tube(t) => t
+                .iter()
+                .filter_map(|x| x.intersect(bx))
+                .filter(|x| x.x_min() < x.x_max() && x.y_min() < x.y_max())
+                .collect(),
+        }
+    }
+}
+
+/// How one face's band is laid.
+enum Kind<'a> {
+    /// At a side of the box.
+    Side {
+        surface: &'a Surface,
+        pcurve: &'a Curve2,
+        band: Band,
+        /// The band's uv box.
+        uv: Extent2d,
+        /// How far the pcurve's images may lie from the side's, in mm: its enclosure's
+        /// offset from the side times the speed across.
+        off: f64,
+    },
+    /// Along the pcurve.
+    Tube(tube::Tube<'a>),
+}
+
 /// One face's side of the proof.
 struct Side<'a> {
-    surface: &'a Surface,
-    pcurve: &'a Curve2,
-    band: Band,
-    /// The band's uv box.
-    uv: Extent2d,
     /// The face's accuracy, in mm.
     acc: f64,
-    /// How far the pcurve's images may lie from the side's, in mm: its enclosure's offset
-    /// from the side times the speed across.
-    off: f64,
+    kind: Kind<'a>,
 }
 
 /// A piece of a band.
@@ -283,7 +340,7 @@ pub(super) fn banded(
     allowed: f64,
     accs: [f64; 2],
     budget: &mut Budget,
-) -> Vec<(EdgeId, [Band; 2])> {
+) -> Vec<(EdgeId, [Strip; 2])> {
     shared
         .iter()
         .filter_map(|&e| {
@@ -306,7 +363,7 @@ fn band_of(
     allowed: f64,
     accs: [f64; 2],
     budget: &mut Budget,
-) -> Option<[Band; 2]> {
+) -> Option<[Strip; 2]> {
     let edge = body.edge(e)?;
     if edge.fins().len() != 2 {
         return None;
@@ -378,8 +435,37 @@ fn band_of(
         } else {
             width
         };
-        if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo) && off <= width) {
+        if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo)) {
             return None;
+        }
+        // perf: a tube turns a pair refused at once (procedural, unbanded) into one asked as
+        // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair; round and check 39.7e9 ->
+        // 69.8e9 instructions; PF1603 slice 1, SD row).
+        // A pcurve that is not a side of the box gets a tube along it at a smooth joint
+        // (module doc, "Tubes"), on a surface open in both directions. A crease keeps
+        // today's route: asked whole.
+        if off > width {
+            let dom = surface.domain();
+            if !smooth || dom.u.period().is_some() || dom.v.period().is_some() {
+                return None;
+            }
+            sides.push(Side {
+                acc,
+                kind: Kind::Tube(tube::Tube {
+                    face,
+                    surface,
+                    pcurve,
+                    own: found.record(),
+                    sense: if found.sense() == scx_num::frame::Sense::Forward {
+                        1.0
+                    } else {
+                        -1.0
+                    },
+                    reach,
+                    bx,
+                }),
+            });
+            continue;
         }
         // Past the edge's ends the band's points are no image's, and the pieces' slack would
         // hold that shortfall at any count (a triangle's side in its box). So where the edge
@@ -401,12 +487,14 @@ fn band_of(
             along,
         };
         sides.push(Side {
-            surface,
-            pcurve,
-            band,
-            uv: band.whole(bx)?,
             acc,
-            off: (Ivl::from(off) * Ivl::from(speed)).hi,
+            kind: Kind::Side {
+                surface,
+                pcurve,
+                band,
+                uv: band.whole(bx)?,
+                off: (Ivl::from(off) * Ivl::from(speed)).hi,
+            },
         });
     }
     let [a, b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
@@ -414,8 +502,14 @@ fn band_of(
     let sides = [a, b];
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES {
-        if proved(curve, (t0, t1), closed, &sides, n, allowed, budget)? {
-            return Some(sides.map(|s| s.band));
+        if let Verdict::Proved(tubes) = proved(curve, (t0, t1), closed, &sides, n, allowed, budget)?
+        {
+            let [ta, tb] = tubes;
+            let strip = |s: &Side<'_>, t: Vec<Extent2d>| match s.kind {
+                Kind::Side { band, .. } => Strip::Side(band),
+                Kind::Tube(_) => Strip::Tube(t),
+            };
+            return Some([strip(&sides[0], ta), strip(&sides[1], tb)]);
         }
         n *= 2;
     }
@@ -495,8 +589,17 @@ pub(super) fn image_gap(
     Some(worst)
 }
 
-/// Whether the bands cut into `n` pieces along the edge are proved (module doc); `None` when
-/// the budget runs out or an enclosure fails.
+/// The bands' verdict at one count of pieces.
+enum Verdict {
+    /// Proved, with each side's tube boxes (empty for a side band).
+    Proved([Vec<Extent2d>; 2]),
+    /// Not proved at this count.
+    Not,
+}
+
+/// Whether the bands cut into `n` pieces along the edge are proved (module doc): with each
+/// side's tube boxes (empty for a side band) when they are; `None` when the budget runs out
+/// or an enclosure fails.
 fn proved(
     curve: &Curve,
     (t0, t1): (f64, f64),
@@ -505,7 +608,7 @@ fn proved(
     n: usize,
     allowed: f64,
     budget: &mut Budget,
-) -> Option<bool> {
+) -> Option<Verdict> {
     let cut = |k: usize| {
         if k >= n {
             t1
@@ -515,19 +618,39 @@ fn proved(
     };
     let mut pieces: [Vec<Piece>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
     let mut far = 0.0f64;
-    for (s, out) in sides.iter().zip(pieces.iter_mut()) {
+    let mut tubes: [Vec<Extent2d>; 2] = [Vec::new(), Vec::new()];
+    for ((s, out), tube_boxes) in sides.iter().zip(pieces.iter_mut()).zip(tubes.iter_mut()) {
+        let (surface, pcurve, band, uv, off) = match &s.kind {
+            Kind::Side {
+                surface,
+                pcurve,
+                band,
+                uv,
+                off,
+            } => (*surface, *pcurve, *band, *uv, *off),
+            Kind::Tube(t) => {
+                match t.pieces((t0, t1), n, &mut far, budget).ok()? {
+                    Some((p, b)) => {
+                        *out = p;
+                        *tube_boxes = b;
+                    }
+                    None => return Some(Verdict::Not),
+                }
+                continue;
+            }
+        };
         let along_of = |t0: f64, t1: f64| {
-            let p = s.pcurve.enclose_over(t0, t1);
-            if s.band.across == 0 { p.y } else { p.x }
+            let p = pcurve.enclose_over(t0, t1);
+            if band.across == 0 { p.y } else { p.x }
         };
         // The speed along the side over the whole band: the segment from a point of a piece's
         // side to the nearest one it is known to reach stays in the band.
-        let [su, sv] = speeds(s.surface, s.uv)?;
-        let speed = if s.band.across == 0 { sv } else { su };
-        let (a0, a1) = if s.band.across == 0 {
-            (s.uv.y_min(), s.uv.y_max())
+        let [su, sv] = speeds(surface, uv)?;
+        let speed = if band.across == 0 { sv } else { su };
+        let (a0, a1) = if band.across == 0 {
+            (uv.y_min(), uv.y_max())
         } else {
-            (s.uv.x_min(), s.uv.x_max())
+            (uv.x_min(), uv.x_max())
         };
         // Each piece's reach along the side, then the outermost ones taken to the box's ends.
         let mut reach: Vec<(f64, f64)> = (0..n)
@@ -562,25 +685,25 @@ fn proved(
             } else {
                 hi - lo
             };
-            let (c0, c1) = if s.band.high {
-                (s.band.far(), s.band.side)
+            let (c0, c1) = if band.high {
+                (band.far(), band.side)
             } else {
-                (s.band.side, s.band.far())
+                (band.side, band.far())
             };
-            let uv = if s.band.across == 0 {
+            let uv = if band.across == 0 {
                 Extent2d::from_bounds(c0, lo, c1, hi)?
             } else {
                 Extent2d::from_bounds(lo, c0, hi, c1)?
             };
-            let bx = s.surface.box_over(uv)?;
+            let bx = surface.box_over(uv)?;
             // The partial into the band, from its side toward its far side.
             let mut d = [Ivl::from(0.0); 3];
             for (dk, axis) in d.iter_mut().zip(axes()) {
-                let a = s.surface.along(axis, uv)?;
-                let du = if s.band.across == 0 { a.du } else { a.dv };
-                *dk = if s.band.high { -du } else { du };
+                let a = surface.along(axis, uv)?;
+                let du = if band.across == 0 { a.du } else { a.dv };
+                *dk = if band.high { -du } else { du };
             }
-            let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(s.off)).hi;
+            let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(off)).hi;
             for c in [bx.min(), bx.max()] {
                 far = far.max(c.x.abs()).max(c.y.abs()).max(c.z.abs());
             }
@@ -652,18 +775,18 @@ fn proved(
             let (ka, kb) = match (cramer, sided) {
                 (Some(c), Some(d)) => (c.0.min(d.0), c.1.min(d.1)),
                 (Some(k), None) | (None, Some(k)) => k,
-                (None, None) => return Some(false),
+                (None, None) => return Some(Verdict::Not),
             };
             let da =
                 grow(Ivl::from(ka) * Ivl::from(na) + Ivl::from(sides[0].acc) + Ivl::from(p.slack));
             let db =
                 grow(Ivl::from(kb) * Ivl::from(nb) + Ivl::from(sides[1].acc) + Ivl::from(q.slack));
             if da.min(db) > allowed {
-                return Some(false);
+                return Some(Verdict::Not);
             }
         }
     }
-    Some(true)
+    Some(Verdict::Proved(tubes))
 }
 
 /// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
@@ -780,6 +903,40 @@ mod tests {
             }
             let whole = span(bx);
             assert_eq!((rest.0.min(near.0), rest.1.max(near.1)), whole);
+        }
+    }
+
+    /// A tube's boxes (row PF1603), overlapping as laid, are asked disjoint: the band's
+    /// parts and the rest of the box tile the box, with no area twice.
+    #[test]
+    fn a_tube_and_the_rest_tile_the_box() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let area = |e: &Extent2d| e.x_length() * e.y_length();
+        let bx = b(0.0, 0.0, 4.0, 4.0);
+        // Two boxes along a diagonal, overlapping, the second partly outside `bx`.
+        let laid = [b(1.0, 1.0, 2.0, 2.0), b(1.5, 1.5, 4.5, 3.0)];
+        let disjoint = laid.iter().fold(Vec::<Extent2d>::new(), |done, &x| {
+            let fresh = done.iter().fold(vec![x], |left, &d| {
+                left.into_iter()
+                    .flat_map(|y| super::super::corner::less(y, d))
+                    .collect()
+            });
+            done.into_iter().chain(fresh).collect()
+        });
+        let tube = Strip::Tube(disjoint);
+        let (inside, rest) = (tube.within(bx), tube.beyond(bx));
+        let total: f64 = inside.iter().chain(&rest).map(area).sum();
+        assert!((total - area(&bx)).abs() < 1e-12, "{total}");
+        let all: Vec<_> = inside.iter().chain(&rest).collect();
+        for (i, x) in all.iter().enumerate() {
+            for y in &all[i + 1..] {
+                assert!(
+                    x.intersect(**y).is_none_or(|z| area(&z) == 0.0),
+                    "{x:?} {y:?}"
+                );
+            }
         }
     }
 

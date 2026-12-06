@@ -165,10 +165,6 @@ fn angle_of(v: Vec2) -> f64 {
     fmath::atan2(v.y, v.x)
 }
 
-fn cross(a: Vec2, b: Vec2) -> f64 {
-    a.x * b.y - a.y * b.x
-}
-
 fn unit(v: Vec2) -> Option<Vec2> {
     let l = v.length();
     (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
@@ -321,11 +317,11 @@ fn crossings(a: &Piece, b: &Piece) -> Vec<Point2> {
     match (*a, *b) {
         (Piece::Line { a: p0, b: p1 }, Piece::Line { a: q0, b: q1 }) => {
             let (d1, d2) = (p1 - p0, q1 - q0);
-            let den = cross(d1, d2);
+            let den = d1.cross(d2);
             if den == 0.0 {
                 return Vec::new();
             }
-            vec![p0 + d1 * (cross(q0 - p0, d2) / den)]
+            vec![p0 + d1 * ((q0 - p0).cross(d2) / den)]
         }
         (Piece::Line { a: p, b: q }, Piece::Arc { c, r, .. })
         | (Piece::Arc { c, r, .. }, Piece::Line { a: p, b: q }) => line_circle(p, q, c, r),
@@ -395,7 +391,7 @@ fn distance(a: &Piece, b: &Piece, tol: f64) -> f64 {
 fn span_on(a: &Piece, b: &Piece, tol: f64) -> Option<(f64, f64)> {
     match (*a, *b) {
         (Piece::Line { a: p, b: q }, Piece::Line { a: u, b: v }) => {
-            let off = |x: Point2, s: Point2, d: Vec2| cross(d, x - s).abs();
+            let off = |x: Point2, s: Point2, d: Vec2| d.cross(x - s).abs();
             let (da, db) = (unit(q - p)?, unit(v - u)?);
             let near = off(u, p, da) <= tol
                 && off(v, p, da) <= tol

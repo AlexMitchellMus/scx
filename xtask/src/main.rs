@@ -89,6 +89,7 @@ mod parity;
 mod pin_cases;
 mod pin_ledger;
 mod test_programs;
+mod value_lint;
 mod warm_target;
 
 use std::fmt::Write as _;
@@ -1323,6 +1324,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", own_workspace_lints(root)?);
     println!("{}", headers(root)?);
     println!("{}", display_lint::check(root)?);
+    println!("{}", value_lint::check(root)?);
     println!("{}", ledger::check(root)?);
     println!("{}", test_programs::check(root)?);
     Ok("lint: passed".to_string())

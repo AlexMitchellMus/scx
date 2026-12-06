@@ -177,6 +177,19 @@ impl UnitVec2 {
     pub const fn perp(self) -> Self {
         Self(Vec2::new(-self.0.y, self.0.x))
     }
+
+    /// The direction at `angle` radians counter-clockwise from X: `(cos, sin)` by
+    /// [`fmath::sin_cos`](crate::fmath::sin_cos). `None` for an angle that is not finite.
+    /// Correctly rounded components keep the square within a few ulps of 1, well inside
+    /// [`EFF_ZERO_SQ`].
+    #[must_use]
+    pub fn from_angle(angle: f64) -> Option<Self> {
+        if !angle.is_finite() {
+            return None;
+        }
+        let (sin, cos) = crate::fmath::sin_cos(angle);
+        Some(Self(Vec2::new(cos, sin)))
+    }
 }
 
 impl core::ops::Deref for UnitVec2 {
@@ -223,6 +236,10 @@ impl<T> Point2<T> {
 impl Vec2 {
     /// The zero vector.
     pub const ZERO: Self = Self::new(0.0, 0.0);
+    /// The unit vector along X.
+    pub const X: Self = Self::new(1.0, 0.0);
+    /// The unit vector along Y.
+    pub const Y: Self = Self::new(0.0, 1.0);
 
     /// Creates a vector from `[x, y]` (`SmVector2d(double *)`).
     #[must_use]
@@ -293,6 +310,32 @@ impl Vec2 {
             return Some(UnitVec2(Self::new(self.x / len, self.y / len)));
         }
         Some(UnitVec2(self))
+    }
+
+    /// The z component of the 3-D cross product of the two vectors in the xy plane,
+    /// `(x * o.y) - (y * o.x)`: positive when `o` turns counter-clockwise from `self`.
+    #[must_use]
+    pub fn cross(self, o: Self) -> f64 {
+        (self.x * o.y) - (self.y * o.x)
+    }
+
+    /// The vector turned a quarter turn counter-clockwise, `(-y, x)`: exact.
+    #[must_use]
+    pub const fn perp(self) -> Self {
+        Self::new(-self.y, self.x)
+    }
+
+    /// The angle of the vector counter-clockwise from X, in radians from -pi to pi:
+    /// [`fmath::atan2`](crate::fmath::atan2)`(y, x)`. 0 for the zero vector (atan2's rule).
+    #[must_use]
+    pub fn angle(self) -> f64 {
+        crate::fmath::atan2(self.y, self.x)
+    }
+
+    /// Whether both components are finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
     }
 
     /// Largest absolute coordinate (`GetMaxDimension`).
@@ -451,6 +494,19 @@ impl Point2 {
     #[must_use]
     pub fn midpoint(self, q: Self) -> Self {
         Self::new((self.x + q.x) * 0.5, (self.y + q.y) * 0.5)
+    }
+
+    /// The point `t` of the way from `self` to `q`: `self + (q - self) t`, exactly `self` at 0,
+    /// as [`Point3::lerp`](crate::vector3d::Point3::lerp).
+    #[must_use]
+    pub fn lerp(self, q: Self, t: f64) -> Self {
+        self + (q - self) * t
+    }
+
+    /// Whether both coordinates are finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
     }
 
     /// Upstream's tolerant equality (`operator==`) on points, as [`Vec2::approx_eq`].
@@ -657,6 +713,44 @@ mod tests {
         assert_eq!(Vec2::new(f64::INFINITY, 1.0).normalized(), None);
         let big = Vec2::new(1e200, -1e200).normalized().unwrap();
         assert!((big.length() - 1.0).abs() < 1e-15 && big.x > 0.0 && big.y < 0.0);
+    }
+
+    #[test]
+    fn cross_perp_angle_lerp() {
+        let a = Vec2::new(3.0, 4.0);
+        let b = Vec2::new(-2.0, 5.0);
+        assert_eq!(a.cross(b), 3.0 * 5.0 - 4.0 * -2.0);
+        assert_eq!(b.cross(a), -a.cross(b));
+        assert_eq!(Vec2::X.cross(Vec2::Y), 1.0);
+        assert_eq!(a.perp(), Vec2::new(-4.0, 3.0));
+        assert_eq!(a.perp().dot(a), 0.0);
+        assert_eq!(a.cross(a.perp()), a.length_squared());
+        assert_eq!(Vec2::X.angle(), 0.0);
+        assert_eq!(Vec2::Y.angle(), PI / 2.0);
+        assert_eq!(Vec2::new(-1.0, 0.0).angle(), PI);
+        assert_eq!(Vec2::new(-1.0, -0.0).angle(), -PI);
+        assert_eq!(Vec2::ZERO.angle(), 0.0);
+        assert!(close(Vec2::new(1.0, -1.0).angle(), -PI / 4.0));
+        for k in -8..=8 {
+            let t = f64::from(k) * 0.37;
+            let u = UnitVec2::from_angle(t).unwrap();
+            assert!((u.length_squared() - 1.0).abs() <= 4.0 * f64::EPSILON);
+            assert!(close(
+                u.angle(),
+                crate::fmath::atan2(crate::fmath::sin(t), crate::fmath::cos(t))
+            ));
+        }
+        assert_eq!(UnitVec2::from_angle(0.0).unwrap(), UnitVec2::X);
+        assert!(UnitVec2::from_angle(f64::NAN).is_none());
+        assert!(UnitVec2::from_angle(f64::INFINITY).is_none());
+        assert!(a.is_finite() && !Vec2::new(f64::NAN, 0.0).is_finite());
+        assert!(!Vec2::new(0.0, f64::NEG_INFINITY).is_finite());
+        let p = Point2::new(1.0, 2.0);
+        let q = Point2::new(5.0, -2.0);
+        assert_eq!(p.lerp(q, 0.0), p);
+        assert_eq!(p.lerp(q, 1.0), q);
+        assert_eq!(p.lerp(q, 0.25), Point2::new(2.0, 1.0));
+        assert!(p.is_finite() && !Point2::new(f64::INFINITY, 0.0).is_finite());
     }
 
     #[test]

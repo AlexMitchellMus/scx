@@ -32,7 +32,7 @@ use crate::outline::Outline;
 use crate::refusal::{JointRefusal, Refusal, SheetCause, SheetDefect, SheetError};
 use crate::rip::with_ends;
 use crate::rule::BendRule;
-use crate::seg::{Seg, cross, perp};
+use crate::seg::Seg;
 use crate::sheet::{PanelId, Sheet};
 use crate::surface::Surface;
 
@@ -265,7 +265,7 @@ pub(crate) fn outline_end(
             let (u, v) = (m - a, *b - *m2);
             if m.distance(*m2) <= EDGE_TOL
                 && u.dot(v) > 0.0
-                && cross(u, v).abs() <= EDGE_TOL * u.length().max(v.length())
+                && u.cross(v).abs() <= EDGE_TOL * u.length().max(v.length())
             {
                 if let Some(last) = joined.last_mut() {
                     *last = Seg::Line { start: a, end: *b };
@@ -586,7 +586,7 @@ fn straight_start(walk: Vec<Seg>) -> Vec<Seg> {
         };
         let dir = *dir;
         if p.distance(end) > EDGE_TOL
-            || cross(dir, q - start).abs() > EDGE_TOL
+            || dir.cross(q - start).abs() > EDGE_TOL
             || (q - end).dot(dir) <= EDGE_TOL
         {
             break;
@@ -626,7 +626,7 @@ pub(crate) fn obround(
     let (c, a, b) = (frame.at(along, mid), frame.at(s0, mid), frame.at(s1, mid));
     let deep = frame.at(along, l0);
     // The half turn from `b` to `a` through the slot's deepest point: the turn that passes it.
-    let sense = if cross(b - c, deep - c) > 0.0 {
+    let sense = if (b - c).cross(deep - c) > 0.0 {
         scx_num::frame::Sense::Forward
     } else {
         scx_num::frame::Sense::Reversed
@@ -669,12 +669,12 @@ pub(crate) fn panel_across(sheet: &Sheet, panel: PanelId, at: &Anchor) -> Result
     if p.surface != Surface::Plane {
         return Err(SheetError::Unsupported(SheetCause::CurvedAcross(panel)));
     }
-    let across = perp(at.dir);
+    let across = at.dir.perp();
     Ok(region
         .outer()
         .iter()
         .flat_map(|s| extremes(s, &[across]))
-        .map(|q| cross(q - at.origin, at.dir).abs())
+        .map(|q| (q - at.origin).cross(at.dir).abs())
         .fold(0.0, f64::max))
 }
 
@@ -711,12 +711,12 @@ pub(crate) fn corner_cut(
         centre_line(za).ok_or_else(refused)?,
         centre_line(zb).ok_or_else(refused)?,
     );
-    let turn = cross(u, w);
+    let turn = u.cross(w);
     let r = corner.size.mm() / 2.0;
     if !(turn.abs() > 1e-9 && r > 0.0) {
         return Err(refused());
     }
-    let c = p + u * (cross(q - p, w) / turn);
+    let c = p + u * ((q - p).cross(w) / turn);
     let outer = if round {
         // Two arcs that meet only in the gap past the corner ([`gap_span`]), a quarter of the way
         // in from each side of it; where the circle reaches no gap, two halves from 0.

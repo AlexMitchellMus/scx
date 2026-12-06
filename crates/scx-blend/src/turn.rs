@@ -3622,7 +3622,11 @@ pub(crate) fn curved_apex(
             ribs.push((3 + 3 * a + b, rib));
         }
         if let Some(end) = f.ends.get_mut(x.2) {
-            *end = FaceEnd::Mitred { vertex: v, ribs };
+            *end = FaceEnd::Mitred {
+                vertex: v,
+                ribs,
+                cuts: Vec::new(),
+            };
         }
     }
     Ok(())

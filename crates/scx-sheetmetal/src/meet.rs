@@ -22,7 +22,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use crate::cross::{extent_along, extremes};
 use crate::develop::Zone;
 use crate::outline::Outline;
-use crate::seg::{Seg, cross};
+use crate::seg::Seg;
 
 /// How far (mm) a point may lie off a line and still lie on it, and how long a stretch two
 /// edges share must be to count: the planar booleans' rounding of the edges they cut.
@@ -101,7 +101,7 @@ fn way(zone: &Zone) -> Option<UnitVec2> {
 #[must_use]
 pub fn zones_cross(a: &Zone, b: &Zone) -> bool {
     match (way(a), way(b)) {
-        (Some(d), Some(e)) => cross(*d, *e).abs() > PARALLEL,
+        (Some(d), Some(e)) => (*d).cross(*e).abs() > PARALLEL,
         _ => false,
     }
 }
@@ -181,13 +181,13 @@ pub fn shared_edge_ways(a: &Outline, b: &Outline, zone: &Zone) -> Result<SharedE
         let d = *d;
         let len = p.distance(q);
         for &(u, v) in &others {
-            if cross(d, u - p).abs() > ON_LINE || cross(d, v - p).abs() > ON_LINE {
+            if d.cross(u - p).abs() > ON_LINE || d.cross(v - p).abs() > ON_LINE {
                 continue;
             }
             let (s, t) = ((u - p).dot(d), (v - p).dot(d));
             let common = s.max(t).min(len) - s.min(t).max(0.0);
             if common > ON_LINE {
-                if cross(d, e).abs() < SQUARE {
+                if d.cross(e).abs() < SQUARE {
                     shared.along += common;
                 } else if d.dot(e).abs() < SQUARE {
                     shared.across += common;

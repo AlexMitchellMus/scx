@@ -14,7 +14,6 @@ use scx_num::eft::fma;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::bounds::{BoundsCause, BoundsRefusal, finite_point, positive, refuse};
-use crate::recognition::Vector2;
 
 type Result<T> = core::result::Result<T, BoundsRefusal>;
 

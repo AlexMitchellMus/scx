@@ -23,7 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::seg::{Seg, SegFault, arc_angles, cross, perp};
+use crate::seg::{Seg, SegFault, arc_angles};
 
 /// The least a line or an arc of the shifted profile may keep, the least `1 + n₁·n₂` at a sharp
 /// joint of two lines, and the least an arc's shifted radius may leave (mm, or radians for an
@@ -140,7 +140,7 @@ pub fn offset_contour(
         let corner = a.end;
         let (na, nb) = (a.n_end, b.n_start);
         // The turn between the two travels: the normals turn as they do.
-        let turn = fmath::atan2(cross(na, nb).abs(), na.dot(nb));
+        let turn = fmath::atan2(na.cross(nb).abs(), na.dot(nb));
         let point = if turn <= smooth {
             match b.kind {
                 Kind::Arc { .. } => b.shifted_end(corner, nb, depth),
@@ -210,8 +210,8 @@ impl Piece {
         let away = |t: Vec2| -> Result<Vec2, ContourRefusal> {
             let d = t.normalized().ok_or(short)?.as_vec();
             Ok(match side {
-                ContourSide::Right => perp(d),
-                ContourSide::Left => -perp(d),
+                ContourSide::Right => d.perp(),
+                ContourSide::Left => -d.perp(),
             })
         };
         let (start, end) = (seg.start(), seg.end());
@@ -230,8 +230,8 @@ impl Piece {
                 let [radius, _, sweep] = arc_angles(centre, start, end, sense);
                 // The travel is the radius turned a quarter the arc's way.
                 let travel = |p: Point2| match sense {
-                    Sense::Forward => perp(p - centre),
-                    Sense::Reversed => -perp(p - centre),
+                    Sense::Forward => (p - centre).perp(),
+                    Sense::Reversed => -(p - centre).perp(),
                 };
                 // Counter-clockwise, the right of the travel is outside the circle.
                 let inward = matches!(
@@ -389,13 +389,13 @@ fn crossing(a: Shifted, b: Shifted, corner: Point2) -> Option<Point2> {
             let h2 = r0 * r0 - along * along;
             (h2 >= 0.0).then(|| {
                 let u = between / dist;
-                let (mid, across) = (c0 + u * along, perp(u) * h2.sqrt());
+                let (mid, across) = (c0 + u * along, u.perp() * h2.sqrt());
                 nearest(mid + across, mid - across)
             })
         }
         (Shifted::Line { p: p0, d: d0 }, Shifted::Line { p: p1, d: d1 }) => {
-            let det = cross(d0, d1);
-            (det.abs() > PARALLEL_TOL).then(|| p0 + d0 * (cross(p1 - p0, d1) / det))
+            let det = d0.cross(d1);
+            (det.abs() > PARALLEL_TOL).then(|| p0 + d0 * ((p1 - p0).cross(d1) / det))
         }
     }
 }

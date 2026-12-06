@@ -1,0 +1,695 @@
+// Written for solidcorex. Apache-2.0.
+//! A segment's box, its parts and its length (research 95 B15, B17, B22): what SolidCraft's
+//! `Seg2Geom::bounds`, sheet metal's `Seg::split_at` and `Seg::length` give, read on the checked
+//! [`Segment`].
+//!
+//! | pin | scx | difference |
+//! |---|---|---|
+//! | `Seg2Geom::bounds` (a curve's 1e-3 polyline) | [`Segment::bounds`] | a box proved to hold the curve: a conic's own extremes, a curve's control points |
+//! | `Seg::split_at(t)` (sheet metal) | [`Segment::split_at`], [`Segment::part`] | same kind; a circle's part is an arc |
+//! | `Seg2Geom::length` (16 x 5 Gauss-Legendre), `Seg::length(tol) -> Measure` | [`Segment::length`] | an enclosure, not a bare number |
+
+use core::f64::consts::{FRAC_PI_2, TAU};
+
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::{Extent2d, Hull2d};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+
+use crate::Segment;
+use crate::ellipse_arc::EllipseArc2;
+use crate::region::{Loop, Place, Region};
+
+/// The most pieces [`Segment::length`] halves a curve into (sheet metal's `MAX_LENGTH_PIECES`).
+const MAX_LENGTH_PIECES: usize = 1 << 12;
+
+impl Segment {
+    /// A box that holds it, ends included: a line's ends; an arc's, a circle's or an
+    /// ellipse arc's ends and the extremes its turn passes ([`EllipseArc2::bounding_box`],
+    /// widened outward); a cubic's, a hyperbola's and a Bezier's control points (each lies in
+    /// its control polygon's convex hull; a hyperbola's weights are positive). `None` where a
+    /// number is not finite. The pin's `Seg2Geom::bounds` boxes a 1e-3 polyline of a curve,
+    /// which can cut a bulge short; this one is never smaller than the curve.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Extent2d> {
+        let mut hull = Hull2d::EMPTY;
+        let mut add = |p: Point2| {
+            hull.add(p);
+            p.is_finite()
+        };
+        let finite = add(self.start()) & add(self.end());
+        let rest = match *self {
+            Self::Line { .. } => true,
+            Self::Arc { .. } | Self::Circle { .. } | Self::Ellipse { .. } => {
+                let (centre, major, ratio, phi0, sweep) = self.conic_turn()?;
+                let (from, turn) = if sweep < 0.0 {
+                    (phi0 + sweep, -sweep)
+                } else {
+                    (phi0, sweep)
+                };
+                let arc =
+                    EllipseArc2::from_sweep(centre, major, ratio, from, turn.min(TAU)).ok()?;
+                hull.add_extent(arc.bounding_box()?);
+                true
+            }
+            Self::Cubic { c1, c2, .. } => add(c1) & add(c2),
+            Self::Hyperbola { apex, .. } => add(apex),
+            Self::Bezier(b) => b.controls().iter().fold(true, |ok, &p| ok & add(p)),
+        };
+        if finite && rest { hull.finish() } else { None }
+    }
+
+    /// It cut at `s`, strictly inside `(0, 1)`, into the piece before and the piece after,
+    /// meeting at the one point [`Segment::point_at`] gives for `s`; each piece is of its
+    /// kind (a circle's are arcs). `None` for an `s` outside, or where a piece cannot be made
+    /// (a number not finite). Sheet metal's `Seg::split_at`.
+    #[must_use]
+    pub fn split_at(&self, s: f64) -> Option<(Self, Self)> {
+        if !(s > 0.0 && s < 1.0) {
+            return None;
+        }
+        Some((self.part(0.0, s)?, self.part(s, 1.0)?))
+    }
+
+    /// The piece over `[s0, s1]` of [`Segment::point_at`]'s parameter, `0 <= s0 < s1 <= 1`,
+    /// of the same kind (a circle's proper part is an arc), its ends the points `point_at`
+    /// gives (the given ends at 0 and 1): a line's sub-line; an arc's or an ellipse arc's
+    /// sub-arc on the same carrier; a cubic's and a Bezier's de Casteljau sub-curve; a
+    /// hyperbola's from its homogeneous controls, put back in standard form (end weights 1,
+    /// middle weight `w1 / sqrt(w0 w2)`). The whole range is the segment itself. `None` for a
+    /// range outside or empty, or a conic piece so short its ends round to one point.
+    /// SolidCraft's `Seg2Geom::part` and `split_at` (which clamp a cut to 1e-9 from an end).
+    #[must_use]
+    pub fn part(&self, s0: f64, s1: f64) -> Option<Self> {
+        if !(0.0 <= s0 && s0 < s1 && s1 <= 1.0) {
+            return None;
+        }
+        if s0 == 0.0 && s1 == 1.0 {
+            return Some(*self);
+        }
+        let at = |s: f64| {
+            if s == 0.0 {
+                self.start()
+            } else if s == 1.0 {
+                self.end()
+            } else {
+                self.point_at(s)
+            }
+        };
+        let (a, b) = (at(s0), at(s1));
+        if !(a.is_finite() && b.is_finite()) {
+            return None;
+        }
+        let piece = match *self {
+            Self::Line { .. } => Self::line(a, b),
+            Self::Arc { centre, sense, .. } | Self::Circle { centre, sense, .. } => {
+                Self::arc(centre, a, b, sense)
+            }
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                sense,
+                ..
+            } => Self::ellipse(centre, major, ratio, [a, b], sense),
+            Self::Cubic { start, c1, c2, end } => {
+                match scx_profile::sub_bezier(&[start, c1, c2, end], s0, s1)[..] {
+                    [_, q1, q2, _] => Self::cubic(a, q1, q2, b),
+                    _ => return None,
+                }
+            }
+            Self::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => {
+                let hom = |p: Point2, w: f64| [p.x * w, p.y * w, w];
+                let rows = [hom(start, 1.0), hom(apex, weight), hom(end, 1.0)];
+                let sub = scx_profile::casteljau_part(&rows, s0, s1, |p, q, t| {
+                    [
+                        p[0] + t * (q[0] - p[0]),
+                        p[1] + t * (q[1] - p[1]),
+                        p[2] + t * (q[2] - p[2]),
+                    ]
+                });
+                let [h0, h1, h2] = <[[f64; 3]; 3]>::try_from(sub).ok()?;
+                let apex = Point2::new(h1[0] / h1[2], h1[1] / h1[2]);
+                Self::hyperbola(a, apex, b, h1[2] / (h0[2] * h2[2]).sqrt())?
+            }
+            Self::Bezier(bz) => {
+                let mut q = scx_profile::sub_bezier(bz.controls(), s0, s1);
+                if let Some(f) = q.first_mut() {
+                    *f = a;
+                }
+                if let Some(l) = q.last_mut() {
+                    *l = b;
+                }
+                Self::bezier(&q)?
+            }
+        };
+        // A conic piece is read back from its ends: one so short that they round together
+        // (or past each other) would read as a whole turn. Its turn must be the share of the
+        // segment's it stands for (the pin clamps a cut to `MIN_SPLIT` from an end instead,
+        // whose ends can still round together).
+        if let (Some(whole), Some(got)) = (self.conic_turn(), piece.conic_turn()) {
+            let want = whole.4 * (s1 - s0);
+            let close = (got.4 - want).abs() < core::f64::consts::PI;
+            if !close {
+                return None;
+            }
+        }
+        Some(piece)
+    }
+
+    /// An enclosure of its length, as narrow as `tol` where the work allows: a line's, an
+    /// arc's and a circle's in closed form (rounding and the arc's two radii included); a
+    /// cubic's, a hyperbola's and a Bezier's between the sums of its pieces' chords and of
+    /// their control polygons (a convex hull holds each piece, so its length lies between),
+    /// an ellipse arc's the same over its quarter-turn pieces read as rational quadratics;
+    /// the pieces halved evenly until the sums meet within `tol` or there are
+    /// `MAX_LENGTH_PIECES` of them. `None` where a number is not finite. Sheet metal's
+    /// `Seg::length` (the same bounds); the pin's `Seg2Geom::length` gives a Gauss-Legendre
+    /// number with no bound.
+    #[must_use]
+    pub fn length(&self, tol: f64) -> Option<Extent1d> {
+        let around = |l: f64, within: f64| Extent1d::new(l - within, l + within);
+        match *self {
+            Self::Line { start, end } => {
+                let l = start.distance(end);
+                around(l, gamma(4) * l)
+            }
+            Self::Arc {
+                centre, start, end, ..
+            } => {
+                let (_, _, _, _, sweep) = self.conic_turn()?;
+                let (ru, rv) = (start.distance(centre), end.distance(centre));
+                let l = 0.5 * (ru + rv) * sweep.abs();
+                around(l, gamma(16) * l + 0.5 * (ru - rv).abs() * sweep.abs())
+            }
+            Self::Circle { radius, .. } => {
+                let l = TAU * radius;
+                around(l, gamma(8) * l)
+            }
+            Self::Ellipse { .. } => {
+                let (_, _, _, _, sweep) = self.conic_turn()?;
+                // quarter turns or less, so each piece's control triangle is proper
+                let n = (sweep.abs() / FRAC_PI_2).ceil().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let k = n as usize;
+                let mut pieces = Vec::with_capacity(k);
+                for i in 0..k {
+                    #[allow(clippy::cast_precision_loss, reason = "k is at most 5")]
+                    let (s0, s1) = (i as f64 / n, (i + 1) as f64 / n);
+                    pieces.push(self.part(s0, s1.min(1.0))?);
+                }
+                length_by_halving(pieces, tol, 2)
+            }
+            Self::Cubic { .. } => length_by_halving(vec![*self], tol, 3),
+            Self::Hyperbola { .. } => length_by_halving(vec![*self], tol, 2),
+            Self::Bezier(b) => length_by_halving(vec![*self], tol, b.degree()),
+        }
+    }
+
+    /// An arc's, a circle's or an ellipse arc's carrier and turn: centre, major semi-axis,
+    /// minor over major (at most 1), the angle at its start and its signed sweep, by the
+    /// parameter `c + M cos phi + ratio M_perp sin phi`. `None` for any other kind, or an
+    /// ellipse whose axes do not make one.
+    fn conic_turn(&self) -> Option<(Point2, Vec2, f64, f64, f64)> {
+        match *self {
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let r = start.distance(centre).max(end.distance(centre));
+                let p0 = scx_num::fmath::atan2(start.y - centre.y, start.x - centre.x);
+                let p1 = scx_num::fmath::atan2(end.y - centre.y, end.x - centre.x);
+                Some((
+                    centre,
+                    Vec2::new(r, 0.0),
+                    1.0,
+                    p0,
+                    crate::general::sweep(p0, p1, sense),
+                ))
+            }
+            Self::Circle {
+                centre,
+                radius,
+                seam,
+                sense,
+            } => {
+                let r = radius.max(self.start().distance(centre));
+                let from = if seam == UnitVec2::X {
+                    0.0
+                } else {
+                    scx_num::fmath::atan2(seam.y, seam.x)
+                };
+                Some((centre, Vec2::new(r, 0.0), 1.0, from, sense.sign() * TAU))
+            }
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                ..
+            } => {
+                let (p0, sweep) = self.ellipse_angles()?;
+                if ratio <= 1.0 {
+                    Some((centre, major, ratio, p0, sweep))
+                } else {
+                    // the longer axis is the minor one: M' = ratio M_perp at phi - pi / 2
+                    Some((
+                        centre,
+                        major.perp() * ratio,
+                        1.0 / ratio,
+                        p0 - FRAC_PI_2,
+                        sweep,
+                    ))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Its chord and its control polygon's length, for [`Segment::length`]'s halving: an
+    /// ellipse piece of a quarter turn or less by its rational quadratic's control triangle.
+    fn chord_and_polygon(&self) -> Option<(f64, f64)> {
+        let chord = self.start().distance(self.end());
+        let polygon = |q: &[Point2]| -> f64 {
+            q.iter()
+                .zip(q.iter().skip(1))
+                .map(|(a, b)| a.distance(*b))
+                .sum()
+        };
+        let poly = match *self {
+            Self::Cubic { start, c1, c2, end } => polygon(&[start, c1, c2, end]),
+            Self::Hyperbola {
+                start, apex, end, ..
+            } => polygon(&[start, apex, end]),
+            Self::Bezier(b) => polygon(b.controls()),
+            Self::Ellipse { .. } => {
+                let (c, major, ratio, p0, sweep) = self.conic_turn()?;
+                let h = 0.5 * sweep;
+                let (sm, cm) = scx_num::fmath::sin_cos(p0 + h);
+                let k = 1.0 / scx_num::fmath::sin_cos(h).1;
+                let apex = c + major * (cm * k) + major.perp() * (ratio * sm * k);
+                polygon(&[self.start(), apex, self.end()])
+            }
+            _ => chord,
+        };
+        Some((chord, poly))
+    }
+}
+
+/// The length enclosure of `pieces` (each a curve of degree `degree`), halving each until
+/// the sums of chords and control polygons meet within `tol`.
+fn length_by_halving(mut pieces: Vec<Segment>, tol: f64, degree: usize) -> Option<Extent1d> {
+    let far = pieces
+        .iter()
+        .filter_map(Segment::bounds)
+        .map(|b| {
+            b.min()
+                .to_vec()
+                .max_dimension()
+                .max(b.max().to_vec().max_dimension())
+        })
+        .fold(0.0_f64, f64::max);
+    let mut depth = 0usize;
+    loop {
+        let (mut lo, mut hi) = (0.0, 0.0);
+        for p in &pieces {
+            let (a, b) = p.chord_and_polygon()?;
+            lo += a;
+            hi += b;
+        }
+        // Every level of halving rounds each control point within a few units of the
+        // furthest coordinate; every edge of every piece's polygon moves by twice that
+        // (sheet metal's bound).
+        let level = gamma(4 * (depth + 1) * (degree + 2));
+        #[allow(clippy::cast_precision_loss, reason = "counts below 2^13")]
+        let rounding =
+            gamma(2 * degree + 8) * hi + pieces.len() as f64 * 2.0 * degree as f64 * level * far;
+        if !(hi - lo).is_finite() {
+            return None;
+        }
+        if hi - lo <= tol || pieces.len() >= MAX_LENGTH_PIECES {
+            return Extent1d::new((lo - rounding).max(0.0), hi + rounding);
+        }
+        let mut next = Vec::with_capacity(2 * pieces.len());
+        for p in &pieces {
+            match p.split_at(0.5) {
+                Some((a, b)) => {
+                    next.push(a);
+                    next.push(b);
+                }
+                None => next.push(*p),
+            }
+        }
+        pieces = next;
+        depth += 1;
+    }
+}
+
+/// The most pieces [`Segment::polyline`] cuts a segment into (SolidCraft's 4096).
+pub const MAX_POLYLINE_PIECES: usize = 4096;
+
+impl Segment {
+    /// How many equal steps of its parameter keep every chord within `tol` of it, unrounded,
+    /// with no floor or cap (SolidCraft's `Seg2Geom::chords`): a line's 1; an arc's and a
+    /// circle's by the chord's bulge (`sweep / (2 acos(1 - tol / r))`); the others by
+    /// `sqrt(D2 / (8 tol))`, a chord over a step `h` straying at most `h^2 D2 / 8` where `D2`
+    /// bounds the second derivative: a cubic's and a Bezier's from their controls' second
+    /// differences (Wang's bound, the pin's), an ellipse arc's `|major| sweep^2`, a
+    /// hyperbola's from the enclosures of its second derivative over 16 pieces (the pin's
+    /// conic rule is not a bound for a rational curve). `None` for a `tol` not above 0 or a
+    /// count not finite.
+    #[must_use]
+    pub fn chord_count(&self, tol: f64) -> Option<f64> {
+        if !(tol > 0.0 && tol.is_finite()) {
+            return None;
+        }
+        let bound = |d2: f64| (d2 / (8.0 * tol)).sqrt();
+        let second = |q: &[Point2]| -> f64 {
+            q.iter()
+                .zip(q.iter().skip(1))
+                .zip(q.iter().skip(2))
+                .map(|((a, b), c)| ((*a - *b) - (*b - *c)).length())
+                .fold(0.0, f64::max)
+        };
+        let n = match *self {
+            Self::Line { .. } => 1.0,
+            Self::Arc { .. } | Self::Circle { .. } => {
+                let (_, major, _, _, sweep) = self.conic_turn()?;
+                let r = major.length();
+                let step = if tol < r {
+                    2.0 * scx_num::fmath::acos((1.0 - tol / r).clamp(-1.0, 1.0))
+                } else {
+                    TAU / 8.0
+                };
+                sweep.abs() / step
+            }
+            Self::Ellipse { .. } => {
+                let (_, major, _, _, sweep) = self.conic_turn()?;
+                bound(major.length() * sweep * sweep)
+            }
+            Self::Cubic { start, c1, c2, end } => bound(6.0 * second(&[start, c1, c2, end])),
+            Self::Bezier(b) => {
+                #[allow(clippy::cast_precision_loss, reason = "the degree is at most 9")]
+                let nn = (b.degree() * (b.degree() - 1)) as f64;
+                bound(nn * second(b.controls()))
+            }
+            Self::Hyperbola { .. } => {
+                let par = crate::general::Param::of(self);
+                let mut d2 = 0.0_f64;
+                for i in 0..16_u32 {
+                    let s = crate::cert::Iv(scx_num::interval::Ivl::new(
+                        f64::from(i) / 16.0,
+                        f64::from(i + 1) / 16.0,
+                    ));
+                    let [_, q, ..] = par.derivs(s);
+                    let ax = q.x.0.lo.abs().max(q.x.0.hi.abs());
+                    let ay = q.y.0.lo.abs().max(q.y.0.hi.abs());
+                    d2 = d2.max(scx_num::fmath::hypot(ax, ay));
+                }
+                bound(d2)
+            }
+        };
+        n.is_finite().then_some(n)
+    }
+
+    /// Points along it, both ends included, whose chords keep within `tol` of it
+    /// ([`Segment::chord_count`] equal steps of its parameter), as SolidCraft's
+    /// `Seg2Geom::polyline` takes them: a line's two ends; otherwise 2 to
+    /// [`MAX_POLYLINE_PIECES`] steps, `tol` at least 1e-9 and an arc's at least a millionth of
+    /// its radius. Past the cap the chords may stray more than `tol` (the pin's cap, kept: the
+    /// polyline is for display and picking, not for decisions). `None` for a `tol` not above 0
+    /// or a count not finite.
+    #[must_use]
+    pub fn polyline(&self, tol: f64) -> Option<Vec<Point2>> {
+        if let Self::Line { start, end } = *self {
+            return (tol > 0.0).then(|| vec![start, end]);
+        }
+        if tol.is_nan() || tol <= 0.0 {
+            return None;
+        }
+        let floor = match self {
+            Self::Arc { .. } | Self::Circle { .. } => {
+                self.conic_turn().map_or(0.0, |t| t.1.length() * 1e-6)
+            }
+            _ => 0.0,
+        };
+        let n = self.chord_count(tol.max(floor).max(1e-9))?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = (n.ceil() as usize).clamp(2, MAX_POLYLINE_PIECES);
+        #[allow(clippy::cast_precision_loss, reason = "n is at most 4096")]
+        let nf = n as f64;
+        let mut out = Vec::with_capacity(n + 1);
+        out.push(self.start());
+        #[allow(clippy::cast_precision_loss, reason = "i is at most 4096")]
+        out.extend((1..n).map(|i| self.point_at(i as f64 / nf)));
+        out.push(self.end());
+        Some(out)
+    }
+
+    /// The signed area and first moment, about `o`, of the region bounded by the rays from `o`
+    /// to its ends and by it (positive counter-clockwise): the triangle `o, start, end` and
+    /// the region between its chord and it, each in closed form for a line, an arc, a circle
+    /// (the affine image of a circular segment), an ellipse arc (likewise) and a hyperbola
+    /// arc (the affine image of a standard one, [`hyperbola_segment`]); a cubic's and a
+    /// Bezier's by Green's theorem with a Gauss-Legendre rule exact for their degree.
+    fn sector_moment(&self, o: Point2) -> Option<(f64, Vec2)> {
+        let (a, b) = (self.start() - o, self.end() - o);
+        let t_area = 0.5 * a.cross(b);
+        let t_moment = (a + b) * (t_area / 3.0);
+        let (s_area, s_moment) = match *self {
+            Self::Line { .. } => (0.0, Vec2::ZERO),
+            Self::Arc { .. } | Self::Circle { .. } | Self::Ellipse { .. } => {
+                let (c, major, ratio, p0, d) = self.conic_turn()?;
+                let ad = d.abs();
+                let (dms, half) = (minus_sin(ad), scx_num::fmath::sin_cos(0.5 * ad).0);
+                let area = 0.5 * ratio * major.length_squared() * dms * d.signum();
+                // the unit circle's segment has its centroid on its bisector at
+                // 4 sin^3(d / 2) / (3 (d - sin d)) from the centre
+                let f = if dms > 0.0 {
+                    4.0 * half * half * half / (3.0 * dms)
+                } else {
+                    1.0
+                };
+                let (sm, cm) = scx_num::fmath::sin_cos(p0 + 0.5 * d);
+                let g = (c - o) + major * (cm * f) + major.perp() * (ratio * sm * f);
+                (area, g * area)
+            }
+            Self::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => {
+                let (share, lambda) = hyperbola_segment(weight);
+                let area = 0.5 * (apex - start).cross(end - start) * share;
+                let mid = start.lerp(end, 0.5);
+                let g = (mid - o) + (apex - mid) * lambda;
+                (area, g * area)
+            }
+            Self::Cubic { .. } | Self::Bezier(_) => {
+                let degree = match self {
+                    Self::Bezier(bz) => bz.degree(),
+                    _ => 3,
+                };
+                // x^2 y' is of degree 3n - 1: a rule of k points is exact to 2k - 1
+                let rule = gauss_legendre((3 * degree).div_ceil(2) + 1);
+                let (mut area, mut mx, mut my) = (0.0, 0.0, 0.0);
+                for (s, w) in rule {
+                    let q = self.point_at(s) - o;
+                    let d = self.derivative_at(s);
+                    area += w * 0.5 * q.cross(d);
+                    mx += w * 0.5 * q.x * q.x * d.y;
+                    my -= w * 0.5 * q.y * q.y * d.x;
+                }
+                // Green over the rays o -> start and end -> o, then less the triangle (the
+                // curve's integral already holds the whole sector)
+                mx += (a.x * a.x * a.y - b.x * b.x * b.y) / 6.0;
+                my += (b.y * b.y * b.x - a.y * a.y * a.x) / 6.0;
+                (area - t_area, Vec2::new(mx, my) - t_moment)
+            }
+        };
+        let m = t_moment + s_moment;
+        (t_area + s_area)
+            .is_finite()
+            .then_some((t_area + s_area, m))
+    }
+}
+
+/// `d - sin d` for `d >= 0`, by its series where the difference cancels.
+fn minus_sin(d: f64) -> f64 {
+    if d < 0.1 {
+        let d2 = d * d;
+        d * d2 / 6.0 * (1.0 - d2 / 20.0 * (1.0 - d2 / 42.0 * (1.0 - d2 / 72.0)))
+    } else {
+        d - scx_num::fmath::sin_cos(d).0
+    }
+}
+
+/// For the hyperbola arc of middle weight `w` above 1 (end weights 1) in its control
+/// triangle: the share of the triangle's area between the arc and its chord,
+/// `w (w - acosh w / sqrt(w^2 - 1)) / (w^2 - 1)`, and how far up the median from the chord's
+/// middle to the apex that region's centroid lies. In the standard frame (ends `(-1, 0)` and
+/// `(1, 0)`, apex `(0, 1)`) the arc is `y = (1 - x^2) / (1 + sqrt(a + k x^2))`, `a = 1 / w^2`,
+/// `k = 1 - a`: the area is `(2 - I) / k` and the moment `(2 - 2 I + 2 a + 2 k / 3) / (2 k^2)`,
+/// `I = 1 + acosh w / (w sqrt(w^2 - 1))`. Near `w = 1` those cancel, so a 20-point
+/// Gauss-Legendre rule on the arc's (smooth) height is used there instead.
+fn hyperbola_segment(w: f64) -> (f64, f64) {
+    let a = 1.0 / (w * w);
+    let k = 1.0 - a;
+    if w >= 1.1 {
+        let root = (w * w - 1.0).sqrt();
+        let i = 1.0 + scx_num::fmath::ln(w + root) / (w * root);
+        let area = (2.0 - i) / k;
+        let moment = (2.0 - 2.0 * i + 2.0 * a + 2.0 * k / 3.0) / (2.0 * k * k);
+        // the triangle's area is 1 in this frame
+        (area, moment / area)
+    } else {
+        let (mut area, mut moment) = (0.0, 0.0);
+        for (s, wt) in gauss_legendre(20) {
+            let x = 2.0 * s - 1.0;
+            let y = (1.0 - x * x) / (1.0 + (a + k * x * x).sqrt());
+            area += 2.0 * wt * y;
+            moment += wt * y * y;
+        }
+        (area, moment / area)
+    }
+}
+
+/// The `n`-point Gauss-Legendre rule on `[0, 1]`: nodes and weights, each node a root of
+/// the Legendre polynomial by Newton's method from its asymptotic guess.
+fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(n);
+    #[allow(clippy::cast_precision_loss, reason = "n is at most 20")]
+    let nf = n as f64;
+    for i in 1..=n {
+        #[allow(clippy::cast_precision_loss, reason = "i is at most 20")]
+        let mut x =
+            scx_num::fmath::sin_cos(core::f64::consts::PI * (i as f64 - 0.25) / (nf + 0.5)).1;
+        let mut dp = 1.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for j in 2..=n {
+                #[allow(clippy::cast_precision_loss, reason = "j is at most 20")]
+                let jf = j as f64;
+                (p0, p1) = (p1, ((2.0 * jf - 1.0) * x * p1 - (jf - 1.0) * p0) / jf);
+            }
+            dp = nf * (x * p1 - p0) / (x * x - 1.0);
+            let dx = p1 / dp;
+            x -= dx;
+            if dx.abs() < 1e-16 {
+                break;
+            }
+        }
+        out.push((0.5 * (1.0 - x), 1.0 / ((1.0 - x * x) * dp * dp)));
+    }
+    out
+}
+
+impl Loop {
+    /// The loop as points within `tol` ([`Segment::polyline`]): each segment's points but its
+    /// last, which the next segment starts on (SolidCraft's `Loop2Geom::polyline`). `None`
+    /// where a segment's is.
+    #[must_use]
+    pub fn polyline(&self, tol: f64) -> Option<Vec<Point2>> {
+        let mut out = Vec::new();
+        for s in self.segments() {
+            let p = s.polyline(tol)?;
+            let n = p.len().saturating_sub(1);
+            out.extend(p.into_iter().take(n));
+        }
+        Some(out)
+    }
+
+    /// Its signed area and first moment about `o` ([`Segment::sector_moment`] summed).
+    fn moment(&self, o: Point2) -> Option<(f64, Vec2)> {
+        let mut area = 0.0;
+        let mut m = Vec2::ZERO;
+        for s in self.segments() {
+            let (a, v) = s.sector_moment(o)?;
+            area += a;
+            m += v;
+        }
+        Some((area, m))
+    }
+
+    /// The centroid of the area it encloses, from the exact area moments of its segments
+    /// (SolidCraft's `Loop2Geom::centroid` reads a 1e-3 polyline). `None` for a loop that
+    /// encloses no area.
+    #[must_use]
+    pub fn centroid(&self) -> Option<Point2> {
+        let o = self.segments().first()?.start();
+        let (area, m) = self.moment(o)?;
+        let c = o + m * (1.0 / area);
+        (area != 0.0 && c.is_finite()).then_some(c)
+    }
+}
+
+impl Region {
+    /// The centroid of its area, holes taken out, from the exact area moments of its
+    /// segments (SolidCraft's `Region2Geom::centroid` weighs polyline centroids). `None` for
+    /// no area.
+    #[must_use]
+    pub fn centroid(&self) -> Option<Point2> {
+        let o = self.outer().segments().first()?.start();
+        let (mut area, mut m) = self.outer().moment(o)?;
+        for h in self.holes() {
+            let (a, v) = h.moment(o)?;
+            area += a;
+            m += v;
+        }
+        let c = o + m * (1.0 / area);
+        (area != 0.0 && c.is_finite()).then_some(c)
+    }
+
+    /// A point strictly inside it, for picking and labels, proved by [`Region::classify`]
+    /// ([`Place::Inside`]): the centroid when it is inside; else the middle of an inside span
+    /// of one of 15 lines across its height, from the loops' polylines at a thousandth of its
+    /// size (SolidCraft's `Region2Geom::interior_point`, whose candidates are taken on trust
+    /// and which falls back to the centroid). `None` when no candidate is proved inside.
+    #[must_use]
+    pub fn interior_point(&self) -> Option<Point2> {
+        let inside = |p: Point2| matches!(self.classify(p), Ok(Place::Inside));
+        if let Some(c) = self.centroid().filter(|c| inside(*c)) {
+            return Some(c);
+        }
+        let mut hull = Hull2d::EMPTY;
+        for s in self.outer().segments() {
+            hull.add_extent(s.bounds()?);
+        }
+        let b = hull.finish()?;
+        let tol = 1e-3 * (b.max() - b.min()).length();
+        let loops: Vec<Vec<Point2>> = core::iter::once(self.outer())
+            .chain(self.holes())
+            .map(|l| l.polyline(tol))
+            .collect::<Option<_>>()?;
+        let (y0, y1) = (b.y_min(), b.y_max());
+        for k in 1..16_u32 {
+            let y = y0 + (y1 - y0) * f64::from(k) / 16.0;
+            let mut xs = Vec::new();
+            for pl in &loops {
+                let next = pl.iter().skip(1).chain(pl.first());
+                for (a, c) in pl.iter().zip(next) {
+                    if (a.y > y) != (c.y > y) {
+                        xs.push(a.x + (y - a.y) / (c.y - a.y) * (c.x - a.x));
+                    }
+                }
+            }
+            xs.sort_by(f64::total_cmp);
+            for w in xs.chunks(2) {
+                if let [a, c] = *w {
+                    let p = Point2::new(0.5 * (a + c), y);
+                    if inside(p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+}

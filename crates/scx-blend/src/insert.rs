@@ -5645,6 +5645,8 @@ impl Insert<'_> {
         let mut crests = Vec::new();
         // the lenses past chains' ends (row PF997)
         let mut lenses: Vec<LensEnd> = Vec::new();
+        // the supports a mitred corner's chamfers cut beside a sharp edge (row PF1297)
+        let mut support_cuts: Vec<(FaceId, (EdgeId, Curve2, Extent1d))> = Vec::new();
         // the corners whose two end faces' shared edge is not at the vertex (row BL7n-b)
         let mut past: Vec<(VertexId, EdgeId)> = Vec::new();
         // the ends whose rail ends past its side edge's far end (the pin's #15767), with
@@ -5845,10 +5847,22 @@ impl Insert<'_> {
                             mitred.push((c, r, k, chain));
                             first.ok_or(InsertError::Rib { vertex: *vertex })?
                         }
-                        FaceEnd::Mitred { vertex, ribs } => {
+                        FaceEnd::Mitred { vertex, ribs, cuts } => {
                             let mut chain = Vec::with_capacity(ribs.len());
                             for (s, rib) in ribs {
-                                chain.push(self.shared_free(*vertex, *s, rib)?);
+                                let id = match cuts.iter().find(|c| c.0 == *s) {
+                                    // a support cut beside a sharp edge (row PF1297): the
+                                    // support takes it in the gap its re-ended edges leave
+                                    Some(&(_, g)) => {
+                                        let id = self.cut_rib(*vertex, rib, &[g])?;
+                                        let on =
+                                            rib.on_face().ok_or(InsertError::Loop { face: g })?;
+                                        support_cuts.push((g, (id, on.clone(), rib.over())));
+                                        id
+                                    }
+                                    None => self.shared_free(*vertex, *s, rib)?,
+                                };
+                                chain.push(id);
                             }
                             let first = chain.first().copied();
                             mitred.push((c, r, k, chain));
@@ -5965,6 +5979,18 @@ impl Insert<'_> {
                     .ok_or(InsertError::Loop { face })?;
             }
             corners.push(l.lens.end);
+        }
+        // each support a mitred corner cut closes its gap with its cuts (row PF1297)
+        let mut cut_faces: Vec<FaceId> = support_cuts.iter().map(|c| c.0).collect();
+        cut_faces.sort_unstable();
+        cut_faces.dedup();
+        for face in cut_faces {
+            let pieces: Vec<(EdgeId, Curve2, Extent1d)> = support_cuts
+                .iter()
+                .filter(|c| c.0 == face)
+                .map(|c| c.1.clone())
+                .collect();
+            self.close_gap_with(face, &pieces)?;
         }
         for (face, news, ends, join) in joined_on(core::mem::take(&mut self.free_pieces)) {
             self.splice_piece(face, &news, ends, join)?;

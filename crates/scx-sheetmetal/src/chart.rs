@@ -29,7 +29,7 @@ use crate::hermite::{self, ROUNDING};
 use crate::outline::Outline;
 use crate::refusal::PanelRefusal;
 use crate::rule::RollNeutral;
-use crate::seg::{Seg, arc_angles, perp};
+use crate::seg::{Seg, arc_angles};
 use crate::surface::Surface;
 
 /// How close a curve's flat image is followed where the chart does not keep its kind: above 0
@@ -183,7 +183,7 @@ impl Chart {
             Self::Cone { shift, scale } => {
                 let (s, c) = fmath::sin_cos(p.y * scale);
                 let out = Vec2::new(c, s);
-                out * v.x + perp(out) * ((p.x + shift) * scale * v.y)
+                out * v.x + out.perp() * ((p.x + shift) * scale * v.y)
             }
         }
     }
