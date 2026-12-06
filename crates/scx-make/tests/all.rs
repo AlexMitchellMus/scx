@@ -65,6 +65,7 @@ mod pin_move_pm1_5;
 mod pipe_seam;
 mod planar_free_form_edges;
 mod prism;
+mod profile_curves;
 mod radial;
 mod record;
 mod relations;

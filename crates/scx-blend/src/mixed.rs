@@ -860,6 +860,7 @@ fn finish(
                     on_face: None,
                     sampled: Some(Arc::clone(&record)),
                     stands: None,
+                    standoff: None,
                 },
             };
         }
