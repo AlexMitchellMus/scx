@@ -115,7 +115,8 @@ fn a_feature_whose_gap_does_not_close_is_kept_and_the_others_come_off() {
         )]],
         10.0,
     );
-    // a side wall: its neighbours come in parallel pairs and never meet
+    // a side wall: its neighbours come in parallel pairs and never meet; all four hold the
+    // lines across the wall, so they never enclose it (the pin's `NotEnclosed`, PF1228)
     let (hole, side) = (m.faces.walls[1][0], m.faces.walls[0][0]);
     let done = run(
         &m.body,
@@ -130,7 +131,7 @@ fn a_feature_whose_gap_does_not_close_is_kept_and_the_others_come_off() {
         kept.cause,
         LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
             faces: vec![side],
-            why: NoClosure::NoMeet,
+            why: NoClosure::NotEnclosed,
         })
     );
     // the kept face is still the body's
@@ -153,7 +154,7 @@ fn when_no_feature_comes_off_the_first_kept_one_refuses_the_call() {
         err,
         LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
             faces: vec![top],
-            why: NoClosure::NoMeet,
+            why: NoClosure::NotEnclosed,
         }))
     );
     assert_eq!(

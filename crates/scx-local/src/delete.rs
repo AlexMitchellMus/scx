@@ -794,7 +794,16 @@ fn plan(
         let added = if rebuild == Rebuild::PlanarCap {
             capped(work, &faces, cycles, (reach, strict), &mut plan, cx)?
         } else {
-            close(work, &faces, cycles, (reach, strict), &mut plan, cx)?
+            match close(work, &faces, cycles, (reach, strict), &mut plan, cx) {
+                Err(e) if no_meet(&e) && never_closes(body, &faces, cycles)? => {
+                    return Err(DeleteRefusal::GapDoesNotClose {
+                        faces: faces.clone(),
+                        why: NoClosure::NotEnclosed,
+                    }
+                    .into());
+                }
+                r => r?,
+            }
         };
         let cap = plan.caps.len() > caps;
         let mut hull = *nth(&added.parts, 0)?;
@@ -1914,6 +1923,37 @@ fn capped(
     }
     plan.caps.extend(caps);
     Ok(Reach::whole(cover))
+}
+
+/// Whether `e` is a gap refused because two of its neighbours do not meet.
+fn no_meet(e: &LocalError) -> bool {
+    matches!(
+        e,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            why: NoClosure::NoMeet,
+            ..
+        }))
+    )
+}
+
+/// Whether one of a piece's gap cycles is proved to close on no patch of its neighbours
+/// (the pin's `open_piece_limit` cause `NotEnclosed`): for one cycle, its neighbours all
+/// hold one direction and the deleted planes face one strict side of it
+/// ([`prism::never_encloses`]); for several, a cycle that is one loop of a deleted plane
+/// so held ([`prism::cycle_never_encloses`]) or the whole outer loop of one plane
+/// neighbour ([`prism::lone_plane`]). Asked only once the closures refused the gap
+/// `NoMeet` (PF1228 slice 2): the proof names the pin's cause, it builds nothing.
+fn never_closes(body: &Brep, faces: &[FaceId], cycles: &[Vec<Bound>]) -> Result<bool, LocalError> {
+    if let [c] = cycles {
+        let neighbours: BTreeSet<FaceId> = c.iter().map(|b| b.face).collect();
+        return prism::never_encloses(body, faces, &neighbours);
+    }
+    for c in cycles {
+        if prism::cycle_never_encloses(body, faces, c)? || prism::lone_plane(body, c)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Plans the closure of one piece into `plan`; returns what it adds.
