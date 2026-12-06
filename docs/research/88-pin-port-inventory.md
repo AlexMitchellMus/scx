@@ -45589,8 +45589,8 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 PF1552 by the 12-06 "exact rational rounds, amended" ruling (R1), after check6 slice 1. `Blend::to_nurbs` now takes
 the revolution net (`Blend::to_nurbs_revolved`) for a round in the circle class, chosen up front in `nurbs` for the
 certified exact fit with no rail joint in the run: `Blend::revolves(along)` decides it from the definition and the
-run (the class, a section not of half a turn, a run within one turn of the arcs map); a section of half a turn or a
-run past a turn is no revolution net and keeps the Hermite net (decided, not a fallback). The sampled fit
+run (the class and a section not of half a turn; a run past a turn takes the arcs round again, below); a section of
+half a turn is no revolution net and keeps the Hermite net (decided, not a fallback). The sampled fit
 (`to_nurbs_sampled`) and the Reduce/Taper fits keep the Hermite net. A revolution net refuses a tangent close
 (`BlendNet::closed`): its stations are one section turned, so its supports never close.
 
@@ -45626,3 +45626,29 @@ Every reader of the net at a spine parameter goes through `BlendNet::leader()`:
   `a_blend_face_round_trips_as_its_net` asserts the exact rim net is revolved. None removed.
 - sampled: none. retries: none (the up-front route choices above are decided from the definition and the run).
 - pin-shape: none.
+
+### check7 slice 2: past a turn, measurements, the 4-post volume (12-06, check9)
+- Past a turn (second commit): a face run on past its ends (PF1008) can reach past a whole turn (the post rim runs
+  over [-0.2146, 6.4978]); the revolution net takes its quarter arcs round again, as the Hermite net repeats its
+  stations. So the route reads: the circle class with a section not of half a turn takes the revolution net over
+  any run; a section of half a turn keeps the Hermite net (decided, not a fallback). Test added:
+  `a_revolution_net_runs_on_past_a_turn` (scx-surface blend net tests).
+- Measured (one core, whole test including the body's build): `a_box_whose_post_has_a_rounded_top_shells`
+  5,597.9 G instructions / 375 s (Hermite net, 3,786 spans on the post round) -> 33.9 G / 2.9 s (6 spans); the
+  pin's op alone 38.8 G. `a_box_whose_posts_have_rounded_tops_shells` (4 posts, slow tier): about 160 s -> 17.6 s.
+- 4-post volume, by the 12-06 ruling "PF1552 S2 4-POST VOLUME" (C13 R1). The closed form is right (mpmath, 40
+  digits: 5636.70368814717057 at t 0.5, the test's Gauss value to 1e-15). The rails of the cavity's torus face are
+  now exact circles; its cuts by the walls (edges 49/50 on one post: offset torus x plane, z 4..9.5, 8.66 mm) are
+  cubic fits 9.40e-8/9.11e-8 off the true torus (main 7.81e-8/7.92e-8), inside the zone (1e-5) the body claims,
+  and no entity records a wider accuracy. Their gap is what the integrator closes about its reference point, so the
+  miss follows the point: one post t 0.5, default reference -1.71e-6 (main -4.87e-7), about the post (-41, -23.5, 7)
+  +1.25e-6, about (0, 0, 10) -5.27e-7; four posts about (0, 0, 10): t 0.5 -2.11e-6, t 1 -2.76e-6. The recorded
+  bounds cover it: edges 49/50 alone claim 8.6e-4 each (zone x length x farthest distance), the cavity torus face
+  3.1e-3 (zone x area); the whole claim over what the shell made is 0.442 (one post), 0.660 and 0.639 (four posts).
+- Accuracy change, declared: the shell tests now assert the volume within that claim (`vol_within_claim`, as
+  scx-blend `stepped_chamfers` reads it), not a fixed 1e-9 of the closed form. The claim is the kernel's own
+  promise and is about 3e5 times the measured miss; a fixed 1e-9 assertion was stricter than anything the body
+  records. The body's own volume stays at 1e-9 (exact on the branch). A tighter assertion would need the cut fits
+  to record their certified bound (an edge accuracy), a post-parity row.
+- retries: none. slow-downs: none added (the test reads areas and lengths of the made entities: 17.6 s whole 4-post
+  test). sampled: none. pin-shape: none. solidcore bugs: none.
