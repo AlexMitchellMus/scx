@@ -38618,6 +38618,41 @@ result and its report owe ScxRetry; one straight rim owes nothing). Removed: non
 retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
 reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
 
+## offset-gaps 15 port slice 1 as built (12-05): PF70 step beside a round that shrinks
+
+Continues og14's WIP (`area-og14-2-wip`). The pin's `is_step_across_edge` / `create_step_wall`
+(WR-530 addendum) now also covers a straight edge between a cylinder round and a plane.
+
+- `scx_local::replace::step::Work::support`: a cylinder face is read as its tangent plane along the
+  ruling at the edge (axis along the edge), so the existing three-plane planning builds the wall
+  exactly.
+- `Work::reads_round`, decided up front from the surfaces: a cylinder is read this way only when the
+  change makes its radius smaller and its plane neighbour stays. The smaller circle about the same
+  axis stays clear of the plane. A larger one crosses it, and so does a plane moved in beside a
+  cylinder that stays, so those edges remain sections.
+- The slot-open-at-its-round-end wrong volume (862.54 against 895.24, og14 hand-off) came from
+  reading the round end that stays by its tangent plane: the step took the whole half disc instead
+  of keeping the round out to the moved side walls (8 x (12.5 pi - 12 - 25 asin 0.8) = 32.70, the
+  whole gap). The move_faces test `a_round_moved_out_has_its_closed_form_volume` (pin
+  local_operation.rs:4017) also guards the growing case.
+- `scx_offset::blends::found`: a cylinder round asked at d with one support at d and the other
+  unasked is offset in place when r' > 0 (closed by the step). At r' <= 0 it is taken off and not
+  made again (`Route::Exact(None)`), so the moved support meets the staying one at a sharp edge (the
+  extended join's truth). Before this, both cases were `BlendWhy::Distance`.
+- Reached through `offset_faces` (a round and one support asked, the other not). `shell` still
+  takes `bridge::shell_bridged` for a flat open face with a cresting round, per the ruling (the step
+  route replaces the bridge only once it covers every bridge case). With the bridge switched off
+  experimentally, 70/75 shell tests passed before this slice and 73/75 after: the slot and r <= 1
+  collapse now pass. Still open: a box rounded clear of its hole (r 3), and PF70 r 3.5 / r 4.
+  These are `TopologyChanges`, because the hole's offset tube (r 3.5) crosses the step edge and the
+  round, which a local replace cannot follow. The capsule with a rounded bottom needs a ring step
+  across a torus (`TopologyChanges` on faces 1 and 5). The experimental switch is removed.
+- Tests added (scx-offset shell_open_smooth): `a_slot_moved_in_but_its_round_end_keeps_the_round_up_to_its_inner_walls`,
+  `a_rounded_block_moved_in_but_its_top_steps_up_or_drops_the_round` (r 0.5, 0.999, 1, 1.001, 3).
+  None removed. PF70's r 3.5 / r 4 test stays ignored.
+- retries: none (the route is decided from the surfaces and radii before planning).
+- sampled: none.
+- solidcore bugs: none.
 
 ## blend-trace3 port slice 1 as built (12-05): PF1250, a cap's spoke on a round traced on its net
 

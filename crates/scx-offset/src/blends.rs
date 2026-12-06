@@ -175,6 +175,31 @@ fn found(
         if let Some(db) = asked.get(&f)
             && (db.mm() != d1 || db.mm() != d2)
         {
+            // A cylinder round asked with one support at its distance and the other unasked
+            // (a shell's open face) is offset in place as an ordinary face, as the pin's
+            // extended offset offsets every face of a shell: where the unasked support is
+            // tangent to it along a ruling, the two stay parallel and apart, and the step
+            // wall closes them (`scx_local` replace `step`, the pin's WR-530 addendum, PF70).
+            // One whose offset radius is zero or less collapses: it is taken off and not
+            // made again, the moved support meeting the one that stays at a sharp edge (the
+            // extended join's truth, as for `r' <= 0` below).
+            let db = db.mm();
+            if moves == Moves::Offset
+                && let Surface::Cylinder(c) = face.surface()
+                && ((d1 == db && d2 == 0.0) || (d1 == 0.0 && d2 == db))
+            {
+                if c.radius().mm() + c.sense().sign() * db <= 0.0 {
+                    out.push(Carried {
+                        face: f,
+                        supports,
+                        size,
+                        section,
+                        route: Route::Exact(None),
+                        linked: linked.contains(&f),
+                    });
+                }
+                continue;
+            }
             return Err(unsupported(f, BlendWhy::Distance));
         }
         let route = if moves == Moves::Offset && d1 == d2 && d1 != 0.0 {
