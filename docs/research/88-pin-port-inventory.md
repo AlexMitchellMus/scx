@@ -39662,6 +39662,14 @@ The pin's `chamfer_side::faces_along` puts the face of the edge's blend edge use
 Tests: `the_first_face_is_the_pins_the_one_whose_outer_loop_runs_against_the_edge` checks the rule on all 12 edges of a block. None removed.
 sampled: none. retries: none. slow-downs: one fin lookup per face (two per edge) on an already-read edge; no new geometry work. solidcore bugs: none.
 
+## ssi12 port slice 4 as built (12-06): PF1216 rest, the ScxRetry owing passed on from the callers with no `cx` (area-ssi12-4)
+
+- What: the answer's `Traced::owed` (PF1216's dense-cubic fallback, slice 3) is now handed up from the four callers that dropped it. scx-blend `corner.rs` `section_spoke`: `SpokePiece::owed` (None for the closed forms); the insert gathers it at `Insert::spoke`'s one call into a new `Insert::retried` Vec, appended to the pass's `retried` and noted on the operation with the corners' and caps' retries (`cx.scratch.owe`). `spoke_holds` reads the piece as a check only and ignores it. scx-blend `geom.rs` `cut_pieces`: `CutPiece::owed` carries the owing and the branch certificate's bound from both surfaces; `cut_through_on` records the rib as `Rib::sampled` = Sampled owing ScxRetry at that bound (a cut rib otherwise has no record), so the rib's edge records it as marched ribs do. scx-bodyq `project.rs` `fit`: new `OnFace::retried` on every run cut from the traced branches (no `cx` in the query; the caller holding one notes it). scx-ssi `views.rs` `curves_from_views`: returns `Views { branches, owed }`.
+- No pin function (scx's own fallback; the pin has no twin). Ledger: none new (the site stays field.rs's).
+- Rows moved (re-blessed per test process, against pin 303f928276): fillets_pin_tests pt-230b5544787b2cc4#0 from `built -` to `built sampled owed=ScxRetry`, the same body. Corrected: 20 fillets_pin_tests rows (pt-041988bef113cbb2#0 and 19 more) from `built sampled owed=ScxRetry` back to `built -`, a mis-bless of slice 3 (blessed with several suites in one process; each alone, three fresh runs, reads `built -` every time). The four 17600 rows are left to their owner.
+- Tests: `scx-ssi tests/views.rs` asserts every view pair it builds owes nothing; `scx-bodyq tests/project_onto_body.rs` `a_circle_onto_a_wall_lands_on_both_sides_by_the_fitter` asserts `retried == None`. The owing side is held by the count row above (test-gaps line added). None removed.
+- Cost: no added work (an `Option<Owed>` per piece; the cut rib's record is one allocation where the fallback fired).
+- retries: no new retry; the existing PF1216 fallback's owing now reaches the result from four more callers. slow-downs: none added; not measured, batch case-cost. sampled: a cut rib traced through the fallback is now recorded Sampled (ScxRetry) at its certificate's bound, which is within the approximation tolerance (a looser one is refused as before). solidcore bugs: none.
 ## swap offset 3 slice 1 as built (12-06, area-swap-offset3-1): coplanar neighbours through offset and shell (PF1431)
 
 **Gap.** scx's sweep of a profile along line, arc, line gives each run its own flat walls, so a wall of a straight run and the same-side wall of the bend lie in one plane and share an edge (every multi-segment swept or extruded body). Offset alike, their new surfaces are one plane: no section, so the extended join left the edge where the planes do not place it, and the gate refused `TopologyChanges` naming the two walls (SolidCraft rig case shell/566 on scx's own sweep, the pin's `issue_1476_swept_bar_shell`).
@@ -39768,7 +39776,31 @@ PR1's pin-test blend cases left 45 where the pin refuses and scx builds and 10 w
 
 Tests: scx-blend `setback_insert::a_setback_where_its_round_only_ends_is_refused` (the round's 50 setback and the chamfer's at the block corner refused AtEnd; a setback with no vertex on the same round builds, 1000 - 10(1 - π/4)). The pin test `arguments_are_checked_before_the_kernel` is covered for these two calls by that test and by the three pin-test cases now refusing; its other calls (repeated edge, edge out of range, zero, NaN and too large sizes, size count) were already refused by scx or the runner.
 retries: none (diff checked for the retry shapes). slow-downs: none added; the check is one scan of the setbacks per End corner (not measured, batch case-cost). sampled: none. solidcore bugs: `hole-round-beside-sphere-or-cone-seam-invalid` (new).
+## budget2 slice 1 as built (12-06, area-budget2-1): the check's cross loops charge and stop (PF1434)
 
+**What one unit costs.** scx keeps its work units (ruling 12-06 BUDGET UNITS): one unit is one charged evaluation (a solver branch, a point or a piece bound of a certified search, a marching step, a node of a span-tree walk, a turn of any other loop that can run long). Its time follows the geometry it reads: about 1 us on lines, conics and low-degree surfaces, up to about 18 us on fitted nets with many knots. On the 2406 thread case (42 faces) a Full check under 2^14, 2^16 and 2^18 units takes 0.10 s, 0.42 s and 1.5 s (about 6 us a unit), and under 2^22 it ends in 3.1 s with its pairs past their shares left undecided; the unbudgeted Full check of the adopted thread net SolidCraft reported spent about 15 million units in 266 s (about 18 us a unit). A caller picks its limit from these: units are not re-scaled to time. The rustdoc on `scx_num::budget::Budget` says the same.
+
+**What charges now.** The loops the budget1 audit found unbudgeted:
+- `scx_check` cross.rs `unbounded` and `Follow::pieces` (the samples' correspondence bound on a followed branch: up to 12 halvings per knot piece, Newton `toward` and jet enclosures each): one unit per knot node and per piece bounded, and the stop polled there; `followed` threads its budget and stop in and returns `Halt::Exhausted` / `Halt::Cancelled`.
+- `scx_surface` gap.rs `nearest_of_many` (the span-tree walk of a curve of up to 10^5 spans): one unit per node visited, stop polled.
+- gap.rs `Nearest::over` (three interval jets per piece bound): polls the stop, charges nothing: the search bounds at most two pieces per point it evaluates and each point charges a unit, so the bounds stay within a fixed multiple of the units. A first build charged a unit per bound; that tripled the units of the nearest searches and moved rig shell/21299#9 (`shell` under the rig's 10^9 budget) from built to `offset_exhausted`, a built case refused, so the charge was dropped (the case builds again, measured).
+- cross.rs `piece`: already charged its unit; it now polls the stop with it. The hull box it reads (`enclose_over`) walks every span the piece crosses, but one halving level crosses each span once, so that work is about `n log n` reads for a curve of `n` spans in all, not per unit; it stays inside the piece's unit.
+
+**Effect.** Results are unchanged; only stop points move. On the rig (measured with the first build, which also charged `Nearest::over`): 24060's Full check spent 22955 units where it spent 9513 (same 17 ms); 2406's under 2^22 spent 1269259 units where it spent 1243449 (3.1 s vs 3.2 s). A stop set mid-check on 2406 returns `Cancelled` 0.7 ms after it is set (10.6 ms before). With the final build `gap::tests::the_work_of_an_arc_against_a_many_span_edge_does_not_grow_with_the_spans` reads 946 -> 1081 units on 2048 spans and 379 -> 414 on 64 (the walk), inside its bounds; no count line moves. Open: shell/21299#9 runs close to the rig's 10^9 units (about 4-7 min on one core), so any new charge on its path can refuse it; a future charge there needs that case run first.
+
+Tests: `cross::tests::following_a_knot_dense_curve_charges_and_stops` (a 4096-span follow: charges at least a unit a span, ends `Exhausted` at limit + 1 and `Cancelled` with nothing charged), `gap::tests::walking_the_span_tree_charges_and_stops`, `faces_cross_nurbs::a_knot_dense_check_stops_on_its_budget_and_its_stop` (a 24-knot-per-direction twin of the poking cavity: limits through the full work end `Exhausted` or leave pairs undecided; a stop from another thread ends it `Cancelled`).
+
+sampled: none. retries: none (every new exit is the budget's or the stop's, returned typed). slow-downs: one budget charge and one stop poll per loop turn, the only added work; measured on the rig cases above (same times within noise). solidcore bugs: none.
+
+## swap offset4 port slice 1 as built (12-06, area-swap-offset4-1): PF1439, a closed wall exactly the room inside refused
+
+The pin's `thicken_closed` and `shell` run the room test (`shell_wall_room`) before an inward wall. Where it shows no cavity, the call is refused (`NoRoom`). A ball shelled by its radius or a cube by half its side (sphere `-10`, symmetric `20`, cube `-10`, cube symmetric `20`) shows none. scx's `hollow` read the offset's `Collapses { short }` within the zone as "the walls just meet" (research 74 §93) and gave the body back unchanged. With no face open, it now refuses as the pin does, as `OffsetError::WallTooThin` through `wall` (room = asked less the shortfall). The answer is decided from the offset's typed collapse before anything is built. With a face open, the §93 answer stands (not in the ruling).
+
+Mapping: pin `solidcore_ops::offset::thicken_closed` -> `scx_offset::shell` (whole); `closed_thicken::thicken_closed_symmetric` -> `offset_sheet` then `shell` (whole); `solidcore_ops::offset::room_answer` -> replaced by `scx_offset::shell::wall`.
+
+Tests: added `thicken_closed::a_closed_thicken_of_exactly_the_room_inside_is_refused` (the four exact cases). Changed on purpose: `offset_apex::a_ball_shelled_by_its_radius_is_the_ball` became `a_ball_shelled_by_its_radius_is_refused`. It asserted the old answer (the ball given back), which the ruling reverses.
+
+sampled: none. retries: none. slow-downs: none (one arm now returns a refusal instead of a clone; no work added). solidcore bugs: none.
 ## sketch2 port slice 1 as built (12-06, area-sketch2-1): PF1398 planar spline closest point, PF1440 segment control box
 
 Started from newcalls1's WIP (`area-newcalls1-pf1398-wip`, which took the foot from `Curve::invert_within` and re-searched outside a window for a near tie). That route cost 26.6x the pin per query (15.5x for the search alone) and the window's cut counted as a rival foot (every closed spline came out non-smooth). Ruled 12-06 (coordinator): port the pin's own search.
@@ -39825,6 +39857,67 @@ The pin (303f928276) added two ops reads SolidCraft's `carried_on_round` calls a
 - The repin-changed rows of ops `spline_projection` (project_edges, has_parallel_projection, circle_edge, projected_edge, project_curve) now map whole.
 - Tests: ported `a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it` (all its cases: one and three quarters, the tight tolerance, a whole turn, an exact circle short of a turn, a wide cubic, a turned end, straight curves, a cornered quarter read on its own span).
 - sampled: none. retries: none. slow-downs: none (a new read; one unit a control point charged). solidcore bugs: none.
+
+## PF1247 as built (12-06)
+
+Branch area-ops-misc4-1 (ops-misc3's two wip commits, then ops-misc4's fixes). scx-import-sc imports a
+record cone of half-angle 0 as `Surface::Cylinder`, exactly (frame and radius as recorded; a cylinder the
+kernel refuses keeps its form). Every delete path that saw the NURBS form and now sees the cylinder was
+checked on the defeature replay; each regression was a separate scx bug the exact surface exposed:
+
+- **Plane cylinder cap** (scx-local delete.rs `close`): the `unbounded()` check moves from collapse's
+  no-runs arm to close()'s NeighbourCount arm, after `prism::never_encloses`, so a plane cap on its
+  cylinder refuses NotEnclosed (the pin's feature-executive cause); only a non-plane cap says Unbounded.
+  defillet_1, flathead_screw_top_0 stay NotEnclosed; delete_face.rs::deleting_a_planar_cylinder_cap moves
+  Unbounded -> NotEnclosed on purpose (renamed scx-local test
+  a_plane_cylinder_cap_deleted_is_refused_as_not_enclosed).
+- **fuse_pair self-pair** (LO12): the 12-06 ruling as first worded (a fuse never pairs a face with
+  itself) also refused scx-local's a_shaft_flat_deleted_gives_the_shaft and
+  a_hub_keyway_deleted_gives_the_hub, which close by fusing the shaft's (hub's) one cylinder face with
+  itself across the gap. So the check, still up front in fuse_pair, is narrower: a self-pair is a fuse
+  only when both new edges run the short way round their spokes' turns (at most half a turn,
+  `past_half_turn`). flathead_screw_top_4/6 (one slot wall deleted, cycle [top, cyl, floor, cyl]) would
+  run the long way round the slot cylinder, through the other wall: they fall to the gap's refusal
+  (NoMeet, as main; pin NotEnclosed).
+- **Conic boxes** (`Curve::enclose_tight_over`, scx-curve extent.rs, used by delete.rs `enclose`): the
+  interval form of `o + a x cos t + b y sin t` takes cos and sin apart, so a turned ellipse arc's box
+  reached a fifth of its radius past the arc; on fillet1019's top round (run-on spoke now an exact
+  ellipse) it reached side plane 6 and the gate refused MeetsOtherFaces. Each coordinate is now enclosed
+  at the ends and at its stationary angles in range (the closed form of `Curve2::extent_over`), certified
+  to rounding. The handoff suspected the hit root; debugging showed the hits identical with both
+  surfaces and the box loose.
+- **Periodic old runs** (replace.rs `run_holding`): a spoke run on along a circle read its old run with one
+  end's foot at 0 for 2 pi, and took the rest of the turn; the growth then reached 6.68 against a reach of
+  5.05 (fillet_each_torii_fillet, InsufficientReach on two features). A periodic curve's run holding the
+  middle foot goes on a period.
+- **Meet-edge arc** (delete.rs `meet_edge`, `arc_near`): the new edge stands for runs t and t + 2, so the
+  arc is the one nearest either run's gap-edge middle. LShape_I's run t is a long plane edge whose middle
+  lies off the bore's side; the half circle chosen was the far half and the bore face's loop wound a whole
+  turn (Defect Pcurves:Winds). With the bore's rim it takes its own half.
+
+Count file (defeature_replay): gains filleted_box_6/7/8/9, fillet_each_filleted_box(_pair),
+fillet1019_3, fillet_each_torii_fillet (features now match), cyl_on_box_w_fillet_4 -> NotEnclosed,
+extended_surface_7_LShape_I_feat_rb0 refused -> match-pin (features match), extended_surface_7_LShape_I
+refused -> match-pin (features unsupported: SsiPair). Cause changes, still refused: flathead_screw_top_1/2
+Surface -> NeighbourCount; torii_b_rb23 Replace:Undecided -> NeighbourCount; LShape_II Replace:Section ->
+Delete:TangentMeet; fillet1019_5 Replace:Section -> GapDoesNotClose:NoMeet. Open: fillet1019_8's base
+still matches the pin (1e-8) and issue_3218 matches truth, but its feature body (separate's filled +
+stood) is 198.968609 against the pin's 198.968329 (rel 1.4e-6, over REL 1e-8); on main it was not
+compared (Boolean on the NURBS form). Not judged against truth.
+Fillets pin tests: pt-6593a05fa998eed9 unsupported -> refused geom_passes_over_end_face (pin refuses
+geom_run_out; the count ranks refused below unsupported, so the row is re-blessed on purpose). The fillets
+corpus and blend replay counts are unchanged.
+Tests: scx-curve a_turned_ellipse_arc_is_enclosed_by_its_extremes; scx-local
+the_run_holding_a_middle_point_on_a_circle_goes_on_past_its_period; the replay rows above.
+sampled: none. retries: none (the fuse check, conic box and arc choice are decided up front; no
+fallback). slow-downs: not measured (batch case-cost); enclose_tight_over evaluates up to 2 + 3x3
+interval points per conic box instead of one interval evaluation. solidcore bugs: none.
+## swap-proj1 slice 3 as built (12-06): PF1382 the rig's `split_faces` arm
+
+- `scx_rig` maps SolidCraft's `split_faces` (`faces`, `tools`) to `scx_boolean::split_faces` (new module `split`). The rig traces each tool as the pin's bounded patch (a plane over `u`, `v`; a cylinder over an angle and a height); scx's tools are whole surfaces, so a patch maps to its surface only where it covers every picked face (each face box corner inside the plane's ranges; a cylinder of a whole turn whose height spans the boxes). A patch short of the faces, and the traced kinds not mapped yet (cone, sphere, torus, NURBS: none in the rig's cases), land `unsupported split_faces tool <what>`. Faces are picked by record index, so on a body scx built (no index) the call lands `unsupported split_faces faces on a built body`.
+- Rig: booleans/cov-split-face-by-a-sketch-circle (built truth), booleans/cov-split-face-by-another-bodys-face (built unchecked), fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4 (built rig, #12 and #16 built).
+- Left of PF1382 (scx-boolean, not touched here): two circles touching on a planar face (`SplitUnsupported::Touching`, stage 5 does not trace them yet) and crossings on a procedural face (`SplitUnsupported::Crossing`; `imprint_curves`' uv route refuses procedural faces too). No rig case or pin test reaches either. NURBS, horn torus and procedural tools with an exact NURBS image already cut on main (`iso_tool`); a procedural kind with no exact image (sweep, offset, blend) is still `SplitUnsupported::Surface`.
+- sampled: none. retries: none. slow-downs: none (a rig mapping; the box corners of the picked faces). solidcore bugs: none.
 Cause, traced: the draft cylinder's vertex sits 1e-5 radially out from the turned pad's rim circle at z 60 (reach 1e-5). Its foot on the pad's side face lands on the rim (uv side Near) and reads 9.9999999996e-6 from the face; the same vertex reads 1.0000000007e-5 from the rim edge. With B10-4, `boundary_near` at a vertex takes only the vertex's own verdict (`meet`, `vertex_on_edge`), which says apart, so `vf` got `Near::Clear` on a foot that is not Inside and refused. Before B10-4 the foot itself was measured against the rim (1.8e-14 away), `vf` deferred to the rim, and `ve` read the vertex apart: no contact, and the case built.
 
 Fix: in `vf`, a foot that reads on the rim while the vertex's one verdict finds no rim entity is apart from the face, as it is from the rim (the face's nearest point there is its rim: one length rounded twice). The rim must still hold the foot when measured from the foot itself; a rim with nothing there is still `NearWithoutBoundary`. The second `boundary_near` runs only on that path (one extra rim measurement per such vertex), decided by the first answer, not a retry.

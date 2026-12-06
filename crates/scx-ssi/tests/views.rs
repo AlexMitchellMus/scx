@@ -96,6 +96,11 @@ fn views(
         &mut Budget::unlimited(),
         &Stop::new(),
     )
+    .map(|v| {
+        // the march proves each crossing run of these views: no retry is owed (PF1216)
+        assert_eq!(v.owed, None);
+        v.branches
+    })
 }
 
 /// Each branch's points lie on both views to `2 tol (1 + slope)` (a gap along the view's

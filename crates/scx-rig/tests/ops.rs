@@ -465,3 +465,95 @@ fn a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces() {
     close(volume(&m), 2000.0);
     assert_eq!(m.faces().count(), 6);
 }
+
+/// `split_faces` on the cube as if opened from a record, its faces in id order; the index of
+/// its top face.
+fn split(p: &str) -> Result<Brep, Land> {
+    let c = cube();
+    let index = scx_import_sc::RecordIndex {
+        faces: c.faces().map(scx_brep::Face::id).collect(),
+        ..Default::default()
+    };
+    let doc = Document::default();
+    let p = parse(p).unwrap();
+    run(
+        "split_faces",
+        &p,
+        &[Operand::opened(&c, &index)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|r| r.body)
+}
+
+fn top() -> usize {
+    cube()
+        .faces()
+        .position(|f| f.bounding_box().unwrap().min().z > 9.0)
+        .unwrap()
+}
+
+fn plane_tool(u: [f64; 2]) -> String {
+    format!(
+        r#"{{"plane": {{"origin": [5.0, 0.0, 0.0], "xaxis": [0.0, 1.0, 0.0],
+        "yaxis": [0.0, 0.0, 1.0], "u": {u:?}, "v": [-100.0, 100.0]}}}}"#
+    )
+}
+
+#[test]
+fn a_face_split_by_a_traced_plane_patch_covering_it_is_two_faces() {
+    let p = format!(
+        r#"{{"faces": [{}], "tools": [{}]}}"#,
+        top(),
+        plane_tool([-100.0, 100.0])
+    );
+    let b = split(&p).unwrap();
+    assert_eq!(b.faces().len(), 7);
+    close(volume(&b), 1000.0);
+}
+
+#[test]
+fn a_face_split_by_a_whole_traced_cylinder_is_a_disc_and_a_ring() {
+    let p = format!(
+        r#"{{"faces": [{}], "tools": [{{"cylinder": {{"origin": [5.0, 5.0, 0.0],
+        "xaxis": [1.0, 0.0, 0.0], "yaxis": [0.0, 1.0, 0.0], "radius": 2.0,
+        "angle_deg": [0.0, 360.0], "height": [-50.0, 50.0]}}}}]}}"#,
+        top()
+    );
+    let b = split(&p).unwrap();
+    assert_eq!(b.faces().len(), 7);
+    close(volume(&b), 1000.0);
+}
+
+#[test]
+fn a_traced_patch_short_of_the_faces_and_an_unmapped_kind_land_unsupported() {
+    let short = format!(
+        r#"{{"faces": [{}], "tools": [{}]}}"#,
+        top(),
+        plane_tool([0.0, 3.0])
+    );
+    assert_eq!(
+        split(&short).err(),
+        Some(Land::Unsupported(
+            "split_faces tool plane short of the faces".into()
+        ))
+    );
+    let cone = format!(
+        r#"{{"faces": [{}], "tools": [{{"cone": {{"apex": [5.0, 5.0, 0.0]}}}}]}}"#,
+        top()
+    );
+    assert_eq!(
+        split(&cone).err(),
+        Some(Land::Unsupported("split_faces tool cone".into()))
+    );
+    let c = cube();
+    let built = format!(
+        r#"{{"faces": [0], "tools": [{}]}}"#,
+        plane_tool([-100.0, 100.0])
+    );
+    assert_eq!(
+        go("split_faces", &built, &[&c]).err(),
+        Some(Land::Unsupported(
+            "split_faces faces on a built body".into()
+        ))
+    );
+}

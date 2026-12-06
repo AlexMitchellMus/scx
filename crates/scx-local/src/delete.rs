@@ -134,7 +134,9 @@ pub enum NoClosure {
     /// The cycle is a neighbour's outer loop: dropping it leaves the face unbounded.
     OuterBoundary,
     /// The cycle is one circle round a cylinder neighbour's axis (the wall of a deleted
-    /// cap): the cylinder runs on without end past it, so nothing closes the gap.
+    /// cap) and the cap is not one [`NoClosure::NotEnclosed`] decides (a plane cap is that
+    /// case, as the pin names it): the cylinder runs on without end past it, so nothing
+    /// closes the gap.
     Unbounded,
     /// Every neighbour holds the lines along one direction, and the gap's cycle winds round
     /// it. However far they run on, the neighbours never enclose the gap ([`prism`], PF1245,
@@ -1816,6 +1818,15 @@ fn close(
                 }
                 .into());
             }
+            // A cap that is not a plane on its cylinder's own circle: the cylinder runs on past
+            // it all the same.
+            if count == 1 && unbounded(work.body, c)? {
+                return Err(DeleteRefusal::GapDoesNotClose {
+                    faces: faces.to_vec(),
+                    why: NoClosure::Unbounded,
+                }
+                .into());
+            }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             if count == 1 {
                 return Err(e.into());
@@ -3203,13 +3214,6 @@ fn collapse(
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let Some(runs) = runs_of(c) else {
-        if unbounded(body, c)? {
-            return Err(DeleteRefusal::GapDoesNotClose {
-                faces: faces.to_vec(),
-                why: NoClosure::Unbounded,
-            }
-            .into());
-        }
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
             count: 1,
@@ -4758,6 +4762,15 @@ fn fuse_pair(
         let eb = straight(work, sb.0, &sb.1, a.junction, b.junction)?;
         let ed = straight(work, sd.0, &sd.1, c.junction, d.junction)?;
         if let (Some(eb), Some(ed)) = (eb, ed) {
+            // A face paired with itself (one face met twice round the cycle: a shaft's flat,
+            // a hub's keyway) fuses across the gap, the short way round its spokes' turns. A
+            // new edge longer than half a turn runs round the far side of the face, through
+            // its other walls (a slot wall deleted between two arcs of the slot's own
+            // cylinder), so that self-pair is not a fuse and the cycle falls to the gap's own
+            // refusal.
+            if a.face == c.face && [&eb, &ed].iter().any(|e| past_half_turn(&e.0, e.1)) {
+                continue;
+            }
             found.push((t, eb, ed));
         }
     }
@@ -4833,6 +4846,14 @@ fn fuse_pair(
     plan.open.extend(spokes.iter().map(|(e, _)| *e));
     plan.fuse.push((a.face, c.face));
     Ok(Some(patch))
+}
+
+/// Whether `ivl` of `c` runs over more than half of `c`'s turn (never for a curve that does
+/// not close).
+fn past_half_turn(c: &Curve, ivl: Extent1d) -> bool {
+    c.domain()
+        .period()
+        .is_some_and(|per| ivl.max() - ivl.min() > 0.5 * per)
 }
 
 /// Where earlier closures placed each vertex they moved, merged ones included.
@@ -5156,14 +5177,19 @@ fn meet_edge(
     if pc.contact == Contact::Tangent {
         return Err(DeleteUnsupported::TangentMeet { edge: gap_edge }.into());
     }
-    // The new edge stands for run t, so it is the arc on the deleted strip's side: the one
-    // whose middle is nearest the middle of run t's gap edge. The junctions' centroid is not
-    // that side when the strip turns more than half way round (a round of three quarters of a
-    // post's rim, the pin's #17650): its ends' centroid lies off the short arc's middle. With
-    // seams carried, the arc through their new points.
+    // The new edge stands for runs t and t + 2, so it is the arc on the deleted strip's side:
+    // the one whose middle is nearest the middle of either run's gap edge. One run's gap edge
+    // may run far along the strip, its middle off the arc's side (a plane run along a slot
+    // whose bore is the other run: extended_surface_7_LShape_I); the bore's own rim is on it.
+    // The junctions' centroid is not that side when the strip turns more than half way round
+    // (a round of three quarters of a post's rim, the pin's #17650): its ends' centroid lies
+    // off the short arc's middle. With seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
-        let near = edge_middle(body, gap_edge)?;
-        let Some(a) = arc(work, &pc.curve, pb, pa, near)? else {
+        let near = [
+            edge_middle(body, gap_edge)?,
+            edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
+        ];
+        let Some(a) = arc_near(work, &pc.curve, pb, pa, &near)? else {
             return Ok(None);
         };
         a
@@ -5476,12 +5502,27 @@ fn arc(
     to: Point3,
     near: Point3,
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    arc_near(work, c, from, to, &[near])
+}
+
+/// [`arc`], the arc whose middle is nearest any of `near`.
+fn arc_near(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+    near: &[Point3],
+) -> Result<Option<(Curve, Extent1d)>, LocalError> {
     let mut best: Option<(f64, Curve, Extent1d)> = None;
     for cand in [c.clone(), c.reversed()] {
         let Some(ivl) = span_of(work, &cand, from, to)? else {
             continue;
         };
-        let d = cand.point(ivl.mid()).distance(near);
+        let m = cand.point(ivl.mid());
+        let d = near
+            .iter()
+            .map(|q| m.distance(*q))
+            .fold(f64::INFINITY, f64::min);
         if best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
             best = Some((d, cand, ivl));
         }
@@ -5511,8 +5552,10 @@ fn growth(
     Ok(out)
 }
 
+/// The box of `c` over `[a, b]`: a circle's or an ellipse's by its extremes
+/// ([`Curve::enclose_tight_over`]), any other curve's by its enclosure.
 fn enclose(c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
-    let p = c.enclose_over(a, b);
+    let p = c.enclose_tight_over(a, b);
     Ok(Extent3d::from_intervals(span(p.x)?, span(p.y)?, span(p.z)?))
 }
 
