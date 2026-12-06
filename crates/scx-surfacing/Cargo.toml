@@ -21,12 +21,13 @@ scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 # The hole a fill patches is scx-repair's selected loop (PT32).
 scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }
+# A patch sheet's faces are on NURBS surfaces (KC-5).
+scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 # The fill's G1 truth is a block rounded by scx-blend less one ball corner (PT32).
 scx-blend = { path = "../scx-blend" }
 scx-mass = { path = "../scx-mass" }
-scx-surface = { path = "../scx-surface" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
