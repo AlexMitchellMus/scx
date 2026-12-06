@@ -43322,6 +43322,14 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 - Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
 - sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
 
+### thread-record2 slice 2 as built (12-06)
+
+- Why 06-threads/001 kept three refused runs after slice 1: each run starts at a seam node made by `field::seam_cut`, which placed the cut by interpolating along the step. On the analytic side the cut's seam coordinate came out 8.7e-19, not 0, so `march`'s exact seam test (`on_seam`) missed it, the end stayed the chord point, and `March::branch` refused the first span (about 4e-6 off the seam) as `Uncertified`.
+- Change: `seam_cut` puts the cut's seam coordinate on the extent edge exactly (the edge the step crosses, and the other edge for the continuing piece); the other coordinate is still interpolated. No pin function (scx proof machinery); ledger none.
+- Rows: 10 more booleans rows from `built sampled owed=ScxRetry` to `built truth+pin`: ladder/06-threads 001, 003, 004, 008, 015, 020; threads 1250, 2038-cut-threaded-stud, 2209-m44x1.5-flange-hub, 2406.
+- 06-threads/001: record 3.29 MB -> 2.54 MB, largest edge 1883 -> 211 knots. Op (instructions:u, best of 3, op only): 13.45G main -> 11.88G (0.883x; pin 28.31G). 4726 (27.06G) and 002 (16.95G) are as in slice 1.
+- Tests: the slice 1 field test, the seam_band and pin_move_pm1_5c tests, and all of scx-ssi and scx-local pass (764 tests); t_rig threads passes. None added and none removed: the booleans rows above are the test for this slice.
+- retries: none added; the dense cubic (Owed::ScxRetry) runs on 10 fewer cases. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
 ## ssi26 port slice 1 as built (2026-12-06): PF815, a deep crossing outside the window
 
 **Case.** `tests/tangent.rs`: a wall inside a cylinder r 10 touches it along the line x = 10, y = 0. The wide wall (`INSIDE_WIDE`) also crosses the whole cylinder again at y = 10. That is a quarter turn round, outside the cylinder's window of one radian each side. Its middle net piece holds both. `valley::piece` met a floor vertex below the coincidence (`Test::Deep`) in a square spanning both, and dropped the whole piece. The trace's refusal (`Unresolved`) stood. The pin builds the one line (probed on 303f928276: one curve from (10, 0, 0) to (10, 0, 20)).
