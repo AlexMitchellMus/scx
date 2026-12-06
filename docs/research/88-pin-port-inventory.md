@@ -47203,6 +47203,78 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+## mass1 port slice 2 as built (12-06, area-mass1-2): PF1583 crest vertices record their own gap
+
+**Cause.** On the lobed disc rounded at r 0.5, bulge 49.5 to 49.9 (the round capped past each vertex, its trace run on to the crest), the two crest vertices recorded Sampled `RailEnd` accuracies of 0.2019 (49.5), 0.2098, 0.2415 and 0.2656 mm. The figure came from `Insert::open_rails`: the rail end's distance from the side edge it was read against (`foot_on` of the end on that edge). It is the vertex's own gap only where the vertex ends on that edge. Here the cap closes from the rail's end to the side edge, and the cap's top edge is exactly that long (0.20194 mm at 49.5). Measured at 49.5: each crest vertex lies on the ends of its edges' curves within 0 (rail), 1.1e-12 (cap edge) and 2.29e-10 (the cap's rib), and on the lifts of their uses' pcurve ends within the same.
+
+**Change.** `Insert::owe` notes each vertex it first records with `RailEnd`. Once the insert is done (after the continued side edges are joined, before `finish`), `insert::remeasured` sets the accuracy of each such vertex that still owes only `RailEnd` to the largest distance from its point to the ends of its edges' curves and of their uses' lifted pcurves, as built (floor `f64::EPSILON`, as `owe`'s). The basis stays `Sampled { RailEnd }`: the place is still not proved to be the rail's only crossing; what changes is the size, now the built gap at the vertex and not a distance the cap spans. Where a vertex does end on the side edge, the built gap is the same distance the old record measured.
+
+| pin | scx |
+|---|---|
+| `blend::fillet_solver::p3::calc_rail_x_edge_with_ops` (the rail end found at samples; the pin keeps no vertex tolerance from it) | `scx_blend::insert::remeasured` (new): the owed end's vertex records its built gap |
+
+**Results.** Crest vertices at 49.5 to 49.9: 0.2019..0.2656 mm -> under 1e-9 (the built gap, 2.29e-10 at 49.5), still owing `RailEnd`. Volumes are unchanged (the vertex record is not read by the volume). scx-blend: every test passes except `end_rail_rollover::the_middle_edge_r1_9_is_not_refused_as_rolling_past_an_end`, which I stopped after 1890 s on the server (it takes 1037 to 1162 s on CI on main too). t_blend_replay passes.
+
+**Tests.** scx-difftest `t_blend_replay::the_lobed_disc_s_crest_vertices_record_their_own_gap`: bulges 49.5, 49.55, 49.75, 49.9. Each has two vertices owing `RailEnd`; each record holds the vertex's built gap and is at most 1e-9. It fails on main (0.2019 mm). Removed: none.
+
+**Cost.** One pass over the vertices first recorded with `RailEnd` (two in these cases), each reading its edges' end points and uses' end lifts; over a draft, `Vertex::edges` scans the edge table, so this is O(edges) per such vertex. Not measured with perf: it is a few point evaluations per insert next to a blend.
+
+retries: none. sampled: the existing `Owed::RailEnd` sites, now holding the built gap (insert.rs `remeasured`); no new sampled site. solidcore bugs: none. pin-shape: none. slow-downs: the pass above, not measured (a few point evaluations per owed vertex); case-cost not run (the coordinator's, per gate batch). Ledger: no pin fn decided.
+
+### mass1 port slice 3 as built (12-06, PF1582)
+
+- Question: `scx_blend::insert::use_bound` returned `None` for a certified bound at or
+  below the tolerance, for rail, fitted (`on_net`) and cone-wall uses. Under 01 §2.1 a use
+  with no bound reads as exact up to rounding, and `scx_mass::face::closing` closes only
+  recorded edges.
+- Finding: the claim is false whenever 0 < b <= tol. The bound is a nonzero certified
+  Krawczyk distance, typically 5e-6 mm, so dropping it overstates the use. A probe over the
+  scx-blend tests found 253 calls in that range (most in still_ball NURBS rounds, turn_nets,
+  touching_pipes, rails_cross, arm_foot_corner, nurbs_support, basin_walls and
+  tangent_rollover), plus 49 in the rig fillet test. On the lobed disc no rail use falls in
+  that range, so its records do not change.
+- Built: `use_bound` drops the tolerance and returns `None` only for `b == 0`. Every other
+  certified bound is recorded as `Certified(PcurveOnSurface, Krawczyk)`, as a traced cut's
+  already is (`PF1562`). Callers: the insert face-rail match, `on_net`, `cone_wall::write`.
+- Effect: uses that held no record now carry their bound (<= 1e-5 mm). Volume closure then
+  closes those edges, so a volume can move by at most the strip area across a gap of that
+  bound. Volumes per case were not measured in this slice. All 1280 scx-blend tests and
+  the rig fillets pass unchanged.
+- Test: `insert::tests::a_use_bound_inside_the_tolerance_is_recorded`.
+
+### mass2 port slice 1 as built (12-06, PF1582 knock-on in scx-check bands)
+
+- Rebased mass1 slices 2-3 (PF1583, PF1582) on main after PF1603. The CI failure
+  (`t_rig::rig_1207_r0_5_blend_pairs_banded_on_their_nets`) became, on the new main, one
+  extra refusal: the two rounds' faces F9/F11 `SsiRefused { Procedural }`. The F7/F11
+  `AtAllowance` pair (bracket [0, 7.385e-5] at allowance 4e-5) is on main too.
+- Cause: the band along the smooth joint F9/F11 share (e27) read each face's whole
+  accuracy, the largest bound over all its uses, edges and vertices. PF1582 now records
+  F11's bound on its circle edge e28 (4.36e-6). F9's comes from its edge e26 (4.93e-6).
+  Against the allowance (1e-5, the zone) the two left no margin, so no piece count proved
+  the band. The pair was then refused as procedural (PF1579's rule).
+- Truth (independent, sampled): e27's pcurve images lie within 0 and 3.3e-13 mm of the edge
+  on F9 and F11 (20001 points each). A sweep of each face's uv box (151 rows each way,
+  bisection on the signed distance to the other surface) finds every common point on the
+  joint, with depth at most 9.2e-7 mm against the allowance 1e-5. They do not cross. F7/F11
+  (plane against the second round): every common point lies on the plane's boundary, depth
+  at most 2.2e-13 mm (800 rows, F11's feet at its corner). They do not cross either, so the
+  AtAllowance bracket is loose, not a hidden crossing. That pair is unchanged by this slice
+  and as on main.
+- Built (scx-check `cross::band::band_of`): each side's accuracy is the face's accuracy on
+  the shared edge. That is the largest of the use's recorded bound, the edge's and its end
+  vertices': the terms `Face::accuracy` takes for that one use. It is no longer the whole
+  face's. The proof reads only `|S(p(t)) - C(t)|` along this edge and `sd` to it, which these
+  bound. `banded` and `band_of` drop their `accs` argument. No tolerance or allowance
+  changed, PF1582's records are kept, and the test is not loosened.
+- Rows: 1207 r0-5#3 F9/F11 is decided again (refused 2 -> 1, as on main).
+- Cost: 1207 r0-5 round + check (the rig test, instructions:u, one core, best of 3),
+  PF1582 alone -> this slice: 76.85e9 -> 69.20e9 (-10%). The band proves in place of the
+  refused ask. Main was not rebuilt for the same figure.
+- Tests: `rig_1207_r0_5_blend_pairs_banded_on_their_nets` also asserts F9/F11 is not
+  refused, with the doc noting PF1582. Removed: none.
+- retries: none. sampled: none. slow-downs: none measured (the check is cheaper on 1207);
+  no added work. solidcore bugs: none. pin-shape: none.
 
 ## blend-cases11 slice 1 as built (12-06, area-blend-cases11-1): PF1568 traced rib records its bound, PF1556 closes with boolean25 slice 1
 

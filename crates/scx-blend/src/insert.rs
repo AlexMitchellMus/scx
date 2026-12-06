@@ -4841,6 +4841,7 @@ fn once_routed(
         crowded,
         open,
         continued: Vec::new(),
+        rail_ends: Vec::new(),
         retried: Vec::new(),
         stood: Vec::new(),
         stop: cx.stop,
@@ -4864,6 +4865,7 @@ fn once_routed(
         &mut filled,
     )?;
     let continued = core::mem::take(&mut ins.continued);
+    let rail_ends = core::mem::take(&mut ins.rail_ends);
     retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // a side edge and its continuation become one edge where nothing else ends at the corner
@@ -4873,6 +4875,7 @@ fn once_routed(
     for v in continued {
         let _kept = draft.join_curves_at(v, cx.doc);
     }
+    remeasured(&mut draft, &rail_ends);
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -5596,6 +5599,10 @@ struct Insert<'a> {
     /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
     /// once the insert is done (row `PF994`).
     continued: Vec<VertexId>,
+    /// Each vertex first recorded by a rail end owed at samples ([`Owed::RailEnd`]), its
+    /// accuracy measured again from what is built once the insert is done ([`remeasured`],
+    /// row `PF1583`).
+    rail_ends: Vec<VertexId>,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
@@ -5617,6 +5624,71 @@ struct OpenRail {
     end: usize,
     gap: f64,
     owed: Owed,
+}
+
+/// Row `PF1583`: each of `ids` still owing only [`Owed::RailEnd`] records how far its point
+/// lies from the ends of its edges' curves and of their uses' pcurves' lifts, as built, in
+/// place of the gap measured where the rail's end was found. That gap is the rail end's
+/// distance from the side edge it was read against, which is the vertex's own distance
+/// from its geometry only where the vertex ends on that edge; where the round is capped
+/// past the vertex (the lobed disc's run-on to the crest, 49.5 to 49.9) the cap's edge
+/// spans that distance and the vertex lies on all its geometry to 2.3e-10, not 0.2 mm. The
+/// ends are read, not sampled along, so the figure is the built gap at the vertex; the
+/// basis stays Sampled, the crossing's being the only one still owed.
+fn remeasured(draft: &mut Draft, ids: &[VertexId]) {
+    for &v in ids {
+        let Some(vertex) = draft.vertex(v) else {
+            continue;
+        };
+        let owes_rail_end = vertex
+            .accuracy()
+            .is_some_and(|r| r.basis.owed() == Some(Owed::RailEnd));
+        if !owes_rail_end {
+            continue;
+        }
+        let p = vertex.point();
+        let mut gap: f64 = 0.0;
+        for e in vertex.edges() {
+            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+                continue;
+            };
+            let ends = [
+                e.start().map(scx_brep::Vertex::id),
+                e.end().map(scx_brep::Vertex::id),
+            ];
+            for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
+                if ends.get(k).copied().flatten() != Some(v) {
+                    continue;
+                }
+                gap = gap.max((curve.point(t) - p).length());
+                for u in e.uses().flatten() {
+                    let UseGeom::Pcurve {
+                        curve: pc,
+                        interval: over,
+                    } = u.geom()
+                    else {
+                        continue;
+                    };
+                    let Some(face) = draft.face(u.fin().face) else {
+                        continue;
+                    };
+                    let s = if k == 0 { over.min() } else { over.max() };
+                    gap = gap.max((face.surface().point(pc.point(s)) - p).length());
+                }
+            }
+        }
+        let Some(acc) = Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))) else {
+            continue;
+        };
+        if let Some(rec) = draft.vertex_mut(v) {
+            rec.accuracy = Some(Arc::new(Recorded {
+                acc,
+                basis: Basis::Sampled {
+                    owed: Owed::RailEnd,
+                },
+            }));
+        }
+    }
 }
 
 /// The free pieces to splice ([`Insert::splice_piece`]), two on one face that run on from
@@ -5802,7 +5874,7 @@ impl Insert<'_> {
                 corners.extend(ends);
                 olds.push(seam_keys(f, ends));
             }
-            rails.push(self.rails(got, &olds, chain, &knots, tol, budget)?);
+            rails.push(self.rails(got, &olds, chain, &knots, budget)?);
         }
         corners.sort_unstable();
         corners.dedup();
@@ -6627,7 +6699,6 @@ impl Insert<'_> {
         olds: &[[VertexId; 2]],
         chain: usize,
         knots: &[Knot],
-        tol: f64,
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
         // a pole's one vertex first, at both its edge's old ends, so the rails beside it
@@ -6663,7 +6734,7 @@ impl Insert<'_> {
                     match (f.sampled(), backward_of(f)) {
                         (Some(basis), _) => sampled_bound(b, basis),
                         (None, Some(back)) => backward_bound(b, back),
-                        (None, None) => use_bound(b, tol),
+                        (None, None) => use_bound(b),
                     }
                     .map_err(|Uncertified| InsertError::Unbounded {
                         edge: f.edge(),
@@ -7372,12 +7443,16 @@ impl Insert<'_> {
         let Some(rec) = self.draft.vertex_mut(id) else {
             return;
         };
+        let first = rec.accuracy.is_none();
         let (acc, basis) = match rec.accuracy.as_deref() {
             Some(r) => (Some(r.acc), r.basis.join(basis)),
             None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
         };
         if let Some(acc) = acc {
             rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+        }
+        if first && owed == Owed::RailEnd {
+            self.rail_ends.push(id);
         }
     }
 
@@ -11880,14 +11955,15 @@ fn chain_between(
     (at == to).then_some(run)
 }
 
-/// The recorded bound of a use within `bound`, `None` inside the tolerance; refused where
-/// the bound is not certified.
-pub(crate) fn use_bound(
-    bound: Option<f64>,
-    tol: f64,
-) -> Result<Option<Arc<Recorded>>, Uncertified> {
+/// The recorded bound of a use within `bound`: `None` only for a use exact on its surface (a
+/// bound of `0`, a closed form); refused where the bound is not certified.
+///
+/// Row `PF1582`: a use with no bound reads as exact up to rounding (01 §2.1), and the
+/// volume closes only recorded edges (`scx_mass::face::closing`), so a certified bound
+/// inside the tolerance is recorded too, as a traced cut's is (`Rib::stands`, `PF1562`).
+pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let b = bound.ok_or(Uncertified)?;
-    if b <= tol {
+    if b == 0.0 {
         return Ok(None);
     }
     certified(b).map(Some)
@@ -12141,7 +12217,7 @@ fn on_net(
         Err(PcurveFitError::Stopped) => return Some(Err(InsertError::Stopped)),
         Err(_) => return None,
     };
-    let bound = use_bound(Some(fit.bound), tol).ok()?;
+    let bound = use_bound(Some(fit.bound)).ok()?;
     Some(Ok((
         UseGeom::Pcurve {
             curve: PcurveFit::Fitted(fit).curve(),
@@ -12599,6 +12675,18 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// Row `PF1582`: a certified bound inside the tolerance is recorded, not dropped; only an
+    /// exact use (`0`) reads as unbounded, and a missing bound is refused.
+    #[test]
+    fn a_use_bound_inside_the_tolerance_is_recorded() {
+        let Ok(Some(got)) = super::use_bound(Some(5e-6)) else {
+            panic!("refused")
+        };
+        assert!((got.acc.length().mm() - 5e-6).abs() < 1e-18);
+        assert!(matches!(super::use_bound(Some(0.0)), Ok(None)));
+        assert!(super::use_bound(None).is_err());
+    }
 
     /// The stretch from `[lo, hi]` on past `end` to the foot of `p`, no further than `far`.
     fn on(c: &Curve, [lo, hi]: [f64; 2], end: usize, p: Point3, far: f64) -> [f64; 2] {
