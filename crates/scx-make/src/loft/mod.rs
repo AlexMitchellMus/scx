@@ -18,6 +18,7 @@ mod free;
 mod grid;
 mod guide;
 mod handles;
+mod holes;
 mod hull;
 mod leave;
 mod nurbs;
@@ -47,6 +48,7 @@ pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
 pub use handles::{
     EndArrows, EndArrowsGiven, arrow_angle, end_arrows, outline_lengths, outline_place,
 };
+pub use holes::{HoledSection, MAX_HOLES, pair_holes};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
 pub use leave::{LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave};
 pub use pair::{

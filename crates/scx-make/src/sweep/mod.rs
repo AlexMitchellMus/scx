@@ -57,6 +57,7 @@
 //! oblique plain profile, is refused by name ([`Unsupported::HelixPiece`]).
 
 mod along;
+mod bent;
 mod bridges;
 mod cornered;
 mod placed;
@@ -907,9 +908,10 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///
 /// - [`Refusal::Resolution`] when the profile was built at a resolution other than `doc`'s.
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
-///   its tangent and the path has a corner or closes (along a smooth open one such a profile
-///   is carried from where it lies, refused [`Refusal::Law`] crossing where a piece carries
-///   it along its own plane or across it both ways, PF1046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
+///   its tangent and its plane neither crosses the path (a plane that does carries the profile
+///   back to the start, KC-2) nor, along a smooth open path, holds the start (a profile tilted
+///   there is carried from where it lies, refused [`Refusal::Law`] crossing where a piece
+///   carries it along its own plane or across it both ways, PF1046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
 ///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
@@ -949,22 +951,26 @@ pub fn sweep(
         }
         None => frame,
     };
-    // A plain profile not square at the path's start is carried from where it lies along a
-    // smooth open path (PF1046, the pin's `sweep_along_segments`), on the procedural walls.
     let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
     let smooth = smooth_open(path, doc.resolution());
-    let on_start = along::starts_on(plane, path, doc.resolution().zone().mm())?;
-    // A plain profile drawn part way along a path with a corner or round a closed one is
-    // carried back to the start by the sweep's own motion (KC-2, SolidCraft's
-    // `at_path_start`), decided up front.
-    if plain
-        && !smooth
-        && !on_start
-        && let Some((moved, start)) =
-            placed::carried_back(profile, plane, path, doc.resolution().zone().mm())?
-    {
-        return ends::plain(&moved, &start, path, cx);
-    }
+    let zone = doc.resolution().zone().mm();
+    // A plain profile drawn part way along the path, its plane crossing it, is carried back
+    // to the start by the sweep's own motion and sweeps the whole path (KC-2, SolidCraft's
+    // `at_path_start`), decided up front; along a smooth open path too, where the pin carries
+    // it from where it lies (PF1046, the pin's `sweep_along_segments`; the 12-06 ruling takes
+    // SolidCraft's body).
+    let carried = if plain && !along::starts_on(plane, path, zone)? {
+        placed::carried_back(profile, plane, path, zone)?
+    } else {
+        None
+    };
+    let (profile, plane) = match &carried {
+        Some((moved, start)) => (moved, start),
+        None => (profile, plane),
+    };
+    let on_start = along::starts_on(plane, path, zone)?;
+    // A plain profile not square at the path's start (and not carried there) is carried from
+    // where it lies along a smooth open path (PF1046), on the procedural walls.
     let oblique = plain && smooth && !on_start;
     // Rails, or a helix piece, along a smooth open path: the skin through the stations
     // (module `skin`, the pin's `sweep_controlled`), decided up front.

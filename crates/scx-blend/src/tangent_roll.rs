@@ -49,7 +49,6 @@
 //! beyond as the ball's centre does, at that side's offset.
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide};
-use scx_curve::CurveError;
 use scx_curve::arcs::Arcs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -210,26 +209,22 @@ pub(crate) fn decide(
         {
             continue;
         }
-        // the smooth edge nearest the contact
-        let mut best: Option<(f64, EdgeId, FaceId)> = None;
+        // the smooth edge nearest the contact, by its distance to the edge itself (PF1507)
+        let mut runs = Vec::with_capacity(found.len());
         for &(x, b) in found {
             let (curve, [a, z]) = curve_of(body, x).map_err(read_err)?;
-            budget.charge(1)?;
-            let d = match curve.invert_within(foot, Extent1d::new(a, z).as_ref(), budget, stop) {
-                Ok(inv) => inv.foot().distance,
-                Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-                Err(CurveError::Stopped) => return Err(PlanError::Stopped),
-                // the pin's own skip of a candidate whose test fails (RD15)
-                Err(_) => {
-                    out.retried = Some(Owed::PinRetry);
-                    continue;
-                }
-            };
-            if best.is_none_or(|(m, ..)| d < m) {
-                best = Some((d, x, b));
-            }
+            runs.push((curve, Extent1d::new(a, z), (x, b)));
         }
-        let Some((_, far, onto)) = best else {
+        let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
+            Ok(n) => n,
+            Err(crate::flat::Halt::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(crate::flat::Halt::Stopped) => return Err(PlanError::Stopped),
+        };
+        // the pin's own skip of a candidate whose test fails (RD15)
+        if nearest.skipped {
+            out.retried = Some(Owed::PinRetry);
+        }
+        let Some((_, (far, onto))) = nearest.nearest else {
             continue;
         };
         // the ball's side of the face beyond's surface: the side it is on of the face it

@@ -91,6 +91,7 @@ fn assert_within(got: f64, error: f64, want: f64, tol: f64, what: &str) {
 fn kind(b: &Brep, w: &Wall) -> &'static str {
     match *w {
         Wall::OnAxis => "axis",
+        Wall::Buried => "buried",
         Wall::Face(f) | Wall::Split { before: f, .. } => match b.face(f).unwrap().surface() {
             Surface::Plane(_) => "plane",
             Surface::Cylinder(_) => "cylinder",
