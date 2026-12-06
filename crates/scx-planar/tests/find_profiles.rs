@@ -676,3 +676,49 @@ fn two_caps_leaving_one_line_along_its_direction_each_close_a_profile() {
         }
     }
 }
+
+/// PF1464, the pin's `circle_touching_two_caps_corner_closes_the_regions_there` at
+/// `e = 8e-5`, `tilt = 5.5e-6`: the circle touches the tilted cap's arc inside 1.2e-4 from
+/// (15, 15), where the arc leaves the top line, the sliver between about 1e-9 wide. The
+/// touch is that joint: five profiles, the circle's two halves over the ring's top line
+/// bounded by it and the circle alone, the upper `81 pi / 2 + 9 e` less the cap of the
+/// smaller radius (the pin's `above`).
+#[test]
+fn a_circle_touching_a_cap_inside_near_its_joint_touches_at_the_joint() {
+    let (e, tilt) = (8e-5, 5.5e-6);
+    let dd = tilt * 15.0;
+    let pieces = vec![
+        line((0.0, -50.0), (0.0, 0.0)),
+        arc_ccw((6.0, 0.0), (6.0, 6.0), (0.0, 0.0)),
+        line((6.0, 6.0), (94.0, 6.0)),
+        arc_ccw((94.0, 0.0), (100.0, 0.0), (94.0, 6.0)),
+        line((100.0, 0.0), (100.0, -50.0)),
+        line((100.0, -50.0), (0.0, -50.0)),
+        line((85.0, 15.0), (15.0, 15.0)),
+        arc_ccw((15.0 + dd, -dd), (15.0, 15.0), (0.0, 0.0)),
+        arc_ccw((85.0, 0.0), (100.0, 0.0), (85.0, 15.0)),
+        circle(15.0, 6.0 + e, 9.0 - e),
+    ];
+    let found = find_at(&pieces, 1e-5).profiles;
+    assert_eq!(
+        found.len(),
+        5,
+        "{:?}",
+        found.iter().map(|p| &p.outer_pieces).collect::<Vec<_>>()
+    );
+    let halves: Vec<f64> = found
+        .iter()
+        .filter(|p| p.outer_pieces.iter().all(|&c| c == 2 || c == 9))
+        .map(|p| p.region.area())
+        .collect();
+    assert_eq!(halves.len(), 2, "{halves:?}");
+    assert!(
+        halves.iter().any(|a| (a - 127.2336805209291).abs() < 1e-3),
+        "{halves:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|p| [1, 7, 9].iter().all(|c| p.outer_pieces.contains(c)))
+    );
+}

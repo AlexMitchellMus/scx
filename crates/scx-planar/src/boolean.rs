@@ -1347,6 +1347,28 @@ fn touch(p: &Atom, q: &Atom, zone: f64) -> Result<Option<Point2>, RegionBooleanE
     }
 }
 
+/// A touch `t` of `p` and `q` moved onto an end of either that lies on the other within
+/// `zone` and within the joint's reach of `t` ([`joint_reach`] at the larger radius), the
+/// nearest such end; `t` where there is none (PF1464). From a tangency the two curves part
+/// monotonically, so an end on the other curve bounds a stretch along which they stay within
+/// `zone`: the touch and the joint are one meet, as the pin's sampling at its own tolerance
+/// reads them, and no piece shorter than that reach is cut between them. (A circle touching
+/// a cap's arc inside, 1.2e-4 from where the arc leaves its line: the sliver between is
+/// about 1e-9 wide.)
+fn at_end_near(p: &Atom, q: &Atom, t: Point2, zone: f64) -> Point2 {
+    let r = |a: &Atom| match a.geo {
+        Geo::Arc { r, .. } => r,
+        _ => 0.0,
+    };
+    let reach = joint_reach(r(p).max(r(q)), zone);
+    [(p.a, q), (p.b, q), (q.a, p), (q.b, p)]
+        .into_iter()
+        .filter(|&(e, other)| dist(e, t) <= reach && lies_on(other, e, zone))
+        .map(|(e, _)| e)
+        .min_by(|x, y| dist(*x, t).total_cmp(&dist(*y, t)))
+        .unwrap_or(t)
+}
+
 /// How near, in resolutions, a crossing must be to the end a sampled chord touches at to be
 /// kept (the pin's `tol * 100`, sketch `profiles.rs`).
 pub(crate) const SAMPLED_NEAR: f64 = 100.0;
@@ -1391,6 +1413,7 @@ pub(crate) fn cut_pairs(
             && let Some(pt) = touch(p, q, pad)?
         {
             // The crossings, if any, are within the sliver: the touch stands for them.
+            let pt = at_end_near(p, q, pt, pad);
             if lies_on(p, pt, pad) && lies_on(q, pt, pad) {
                 at.entry(i).or_default().push(pt);
                 at.entry(j).or_default().push(pt);

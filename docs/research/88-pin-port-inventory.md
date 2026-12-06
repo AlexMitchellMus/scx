@@ -40556,3 +40556,15 @@ sampled: none. retries: none. slow-downs: none added (one filter over the floors
 **Tests.** scx-planar `find_profiles::two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (tilts 0, 1e-7, 5e-6: four profiles, outlines closed to 1e-6, the region under the narrow cap 630 + 81 pi / 2 within 1e-3). None removed.
 
 sampled: none. retries: none. slow-downs: not measured, batch case-cost; per traced vertex the candidates are kept in a short list and read twice (the turns at a vertex are few), plus one `joint_reach` per pair compared. solidcore bugs: none.
+
+## planar1 port slice 4 as built (12-06): PF1464 a touch near a joint is the joint
+
+**Cause.** The last PF1441 replay line, `circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055`: the circle of radius 8.99992 touches the tilted cap's arc (radius 15.0000825) from inside, their centres `r1 - r2` apart to rounding. `boolean::touch` puts the touch on the centre line, 1.24e-4 from (15, 15) where the arc leaves the top line, and `cut` cut both curves there as well as at the joint (an end lying on the other curve), so a 1.24e-4 stretch of the cap bounded the circle's upper half (the sliver between is about 1e-9 wide). The pin samples its curves at 1e-3 and reads one touch at the joint.
+
+**Fix.** `boolean::at_end_near`: a decided touch moves onto the nearest end of either curve that lies on the other within the zone and within the joint's reach of the touch (`contact::joint_reach` at the larger radius). From a tangency the curves part monotonically, so such an end bounds a stretch along which they stay within the zone: touch and joint are one meet. Mapping: pin sketch `profiles.rs` sampling-tolerance reading of a near-tangent touch (no one function: its sampled crossings and `merge_nearby_endpoints`) -> `scx_planar::boolean::at_end_near` (partial: the touch-at-a-joint case only).
+
+**Replay.** sketch_replay differs 2 -> 1, match-truth 174 -> 175: the circle_touching line matches truth (five profiles, both halves).
+
+**Tests.** scx-planar `find_profiles::a_circle_touching_a_cap_inside_near_its_joint_touches_at_the_joint` (five profiles, two halves bounded by the ring's top and the circle alone, the upper one the pin's `above` within 1e-3, the region left of the circle closed). None removed.
+
+sampled: none. retries: none. slow-downs: four end-to-touch distances and at most four `lies_on` per decided touch (only pairs that touch). solidcore bugs: none.
