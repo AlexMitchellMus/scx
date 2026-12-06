@@ -1957,6 +1957,8 @@ fn ready(
         && run.closed().and_then(|c| c.pole).is_none();
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
+    // the ends whose rail ends past its side edge's far end ([`crate::turned_back`])
+    let mut turned = [None, None];
     let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         if kind != Some(CornerKind::End(EndKind::RunsOut))
@@ -2022,7 +2024,7 @@ fn ready(
             // a rail nearest its dipping edge short of it ends there, capped (row NG4); one
             // per end
             let free = crestable && crests.get(end).is_some_and(Option::is_none);
-            let t = match spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)) {
+            let found = match spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)) {
                 Err(crate::runout::Missed::Crest(t)) if free => {
                     if let Some(slot) = crests.get_mut(end) {
                         *slot = Some(k);
@@ -2030,19 +2032,36 @@ fn ready(
                     Ok(t)
                 }
                 found => found,
-            }
-            .map_err(|m| {
-                missed_end(
-                    body,
-                    run,
-                    (e, k, f, v),
-                    end,
-                    [t_v, *reached, inner],
-                    m,
-                    budget,
-                    stop,
-                )
-            })?;
+            };
+            let t = match found {
+                Ok(t) => t,
+                // a rail that crossed its side edge's line past the far end W, where the end
+                // face stops, ends there, on the end face's surface beyond the face (the pin's
+                // `rail_passes_side_edge_end`, #17590, #22188, row PF1596): the end is cut as
+                // at an end face ([`crate::turned_back`])
+                Err(crate::runout::Missed::PastFar(_))
+                    if let Some(tb) = plan.corner(v).and_then(|c| {
+                        crate::turned_back::turned_back(body, run, v, f, c.others(), tol)
+                    }) && tb.rail == k =>
+                {
+                    if let Some(slot) = turned.get_mut(end) {
+                        *slot = Some(tb);
+                    }
+                    tb.t
+                }
+                Err(m) => {
+                    return Err(missed_end(
+                        body,
+                        run,
+                        (e, k, f, v),
+                        end,
+                        [t_v, *reached, inner],
+                        m,
+                        budget,
+                        stop,
+                    ));
+                }
+            };
             if let Some(slot) = r.get_mut(end) {
                 *slot = t;
             }
@@ -2107,9 +2126,9 @@ fn ready(
     // (the pin's `rolled_rail_turns_back`, #15767 case 1) ends where it crosses the end
     // face's surface, inside the face it rolled onto, read first: its end face is the
     // rolled-off face's neighbour, which [`end_face`] does not name
-    let mut turned = [None, None];
     for (slot, (end, v)) in turned.iter_mut().zip([(0, verts.0), (1, verts.1)]) {
-        if kinds.get(end).copied().flatten() != Some(CornerKind::End(EndKind::OnEndFace))
+        if slot.is_some()
+            || kinds.get(end).copied().flatten() != Some(CornerKind::End(EndKind::OnEndFace))
             || capped.get(end).copied().unwrap_or(true)
             || seams.get(end).is_some_and(Option::is_some)
         {
