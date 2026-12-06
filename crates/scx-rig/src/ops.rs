@@ -44,6 +44,7 @@ pub const MAPPED: &[&str] = &[
     "blend_setback_open",
     "chamfer_sides",
     "fillet_variable",
+    "fillet_two_distances",
     "shell",
     "transform",
     "make_torus",
@@ -799,8 +800,8 @@ fn union_all(inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     booleaned(scx_boolean::boolean_all(first, rest, BooleanOp::Union, cx))
 }
 
-/// `blend_dropping`, `blend_setback(_open)`, `chamfer_sides` and `fillet_variable` on one
-/// operand: `scx_blend::blend_with` of the asks [`crate::blend::asks`] reads from the call.
+/// `blend_dropping`, `blend_setback(_open)`, `chamfer_sides`, `fillet_variable` and
+/// `fillet_two_distances` on one operand: `scx_blend::blend_with` of the asks [`crate::blend::asks`] reads from the call.
 fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let [o] = inputs else {
         return Err(input(op, "one operand"));

@@ -173,6 +173,7 @@ mod tube_across_crease;
 mod turn_nets;
 mod turn_setback;
 mod turned_over_sides;
+mod two_distance_conic;
 mod two_end_faces;
 mod unequal_join_chain;
 mod unequal_turn;

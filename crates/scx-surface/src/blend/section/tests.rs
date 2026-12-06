@@ -377,6 +377,48 @@ fn rho_root_two_less_one_at_a_square_edge_is_the_quarter_circle() {
     }
 }
 
+/// Two unequal offsets with the square circle's conic (the pin's two-distance fillet, row
+/// `PF1391`): the section runs from foot to foot with its apex on the edge, where the faces'
+/// tangents meet, and is the quarter ellipse about the offsets' point whose semi-axes are the
+/// setbacks: `((y - r2)/r2)^2 + ((z - r1)/r1)^2 = 1`.
+#[test]
+fn a_conic_between_two_offsets_is_the_quarter_ellipse_at_a_square_edge() {
+    let o = Point3::ORIGIN;
+    let edge = rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    let (r1, r2) = (2.0, 5.0);
+    let rho = core::f64::consts::SQRT_2 - 1.0;
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(plane(o, Vec3::new(0.0, 0.0, 1.0))),
+                Side::Front,
+                edge.clone(),
+            ),
+            Support::new(
+                Arc::new(plane(o, Vec3::new(0.0, -1.0, 0.0))),
+                Side::Back,
+                edge,
+            ),
+        ],
+        x_line(o),
+        Size::Offsets([mm(r1), mm(r2)]),
+        Section::Conic(Rho::new(rho).unwrap()),
+    )
+    .unwrap();
+    let s = b
+        .station_in(0.0, &mut crate::blend::StationCache::new())
+        .unwrap();
+    let c = b.section_at(&s, &mut SectionMemo::new()).unwrap();
+    let pts = c.curve().points();
+    let apex = Point3::new(pts[1][0], pts[1][1], pts[1][2]);
+    assert!(apex.distance(o) <= 1e-14, "{apex:?}");
+    for i in 0..=16 {
+        let q = at(c.curve(), f64::from(i) / 16.0);
+        let (y, z) = ((q.y - r2) / r2, (q.z - r1) / r1);
+        assert!((y * y + z * z - 1.0).abs() <= 1e-14, "{q:?}");
+    }
+}
+
 /// The conic's points satisfy its implicit equation `l_A^2 = 4 k^2 l_0 l_2` in barycentric
 /// coordinates on its control triangle (`k` the middle weight).
 #[test]
