@@ -39777,6 +39777,15 @@ PR1's pin-test blend cases left 45 where the pin refuses and scx builds and 10 w
 Tests: scx-blend `setback_insert::a_setback_where_its_round_only_ends_is_refused` (the round's 50 setback and the chamfer's at the block corner refused AtEnd; a setback with no vertex on the same round builds, 1000 - 10(1 - π/4)). The pin test `arguments_are_checked_before_the_kernel` is covered for these two calls by that test and by the three pin-test cases now refusing; its other calls (repeated edge, edge out of range, zero, NaN and too large sizes, size count) were already refused by scx or the runner.
 retries: none (diff checked for the retry shapes). slow-downs: none added; the check is one scan of the setbacks per End corner (not measured, batch case-cost). sampled: none. solidcore bugs: `hole-round-beside-sphere-or-cone-seam-invalid` (new).
 
+## swap offset4 port slice 1 as built (12-06, area-swap-offset4-1): PF1439, a closed wall exactly the room inside refused
+
+The pin's `thicken_closed` and `shell` run the room test (`shell_wall_room`) before an inward wall. Where it shows no cavity, the call is refused (`NoRoom`). A ball shelled by its radius or a cube by half its side (sphere `-10`, symmetric `20`, cube `-10`, cube symmetric `20`) shows none. scx's `hollow` read the offset's `Collapses { short }` within the zone as "the walls just meet" (research 74 §93) and gave the body back unchanged. With no face open, it now refuses as the pin does, as `OffsetError::WallTooThin` through `wall` (room = asked less the shortfall). The answer is decided from the offset's typed collapse before anything is built. With a face open, the §93 answer stands (not in the ruling).
+
+Mapping: pin `solidcore_ops::offset::thicken_closed` -> `scx_offset::shell` (whole); `closed_thicken::thicken_closed_symmetric` -> `offset_sheet` then `shell` (whole); `solidcore_ops::offset::room_answer` -> replaced by `scx_offset::shell::wall`.
+
+Tests: added `thicken_closed::a_closed_thicken_of_exactly_the_room_inside_is_refused` (the four exact cases). Changed on purpose: `offset_apex::a_ball_shelled_by_its_radius_is_the_ball` became `a_ball_shelled_by_its_radius_is_refused`. It asserted the old answer (the ball given back), which the ruling reverses.
+
+sampled: none. retries: none. slow-downs: none (one arm now returns a refusal instead of a clone; no work added). solidcore bugs: none.
 ## sketch2 port slice 1 as built (12-06, area-sketch2-1): PF1398 planar spline closest point, PF1440 segment control box
 
 Started from newcalls1's WIP (`area-newcalls1-pf1398-wip`, which took the foot from `Curve::invert_within` and re-searched outside a window for a near tie). That route cost 26.6x the pin per query (15.5x for the search alone) and the window's cut counted as a rival foot (every closed spline came out non-smooth). Ruled 12-06 (coordinator): port the pin's own search.
