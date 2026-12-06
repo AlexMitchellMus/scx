@@ -39261,6 +39261,28 @@ The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-
 
 sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.
 
+## swap offset 1 slice 3 as built (12-06): the shell's bridge removed
+
+- **Change.** `scx_offset::bridge` (`shell_bridged`, about 240 lines; it shelled with the flat open
+  face closed and cut the opening through) is removed with its refusal `ShellWhy::Opening`. The
+  step route (the cavity's wall stepped square up to the opening, the lens it cuts resolved by
+  `scx_local`'s crossing, PF1283 to PF1285) builds every case the bridge built. Ledger: the pin's
+  `reach::opening` rows now map to `scx_offset::shell::hollow`.
+- **Counts, bridge removed (12-06).** scx-offset and scx-local test programs: 894 run, 894
+  passed, 20 skipped. Difftests: 617 run, 617 passed, 2 skipped. No corpus case or difftest
+  loses a body.
+- **Tests removed, on purpose** (the bridge's own unit tests):
+  `bridge::tests::a_concave_round_beside_a_flat_open_face_steps_to_it` (the same body and closed
+  form as `shell_open_smooth::a_concave_round_beside_a_flat_open_face_ends_the_wall_flat`) and
+  `bridge::tests::a_hole_s_tube_crossing_the_step_cuts_through_the_round_below` (proved the step
+  equals the bridge and the pin's 867.724484031 at r 3; the same body and value stay held by
+  `shell_round_to_hole::a_box_rounded_clear_of_its_hole_shells_open_at_its_top_to_its_closed_form`).
+  `bridge::tests::a_rounded_bottom_open_steps_down_round_its_torus` moves to
+  `shell_open_smooth::a_cylinder_rounded_at_its_bottom_shelled_open_there_steps_down_round_the_torus`
+  through the public `shell`. Changed: the ignored r 3.5 / r 4 test's reason names the step.
+- retries: none. sampled: none. slow-downs: none; a negative-thickness shell no longer runs the
+  bridge's check (a closed-top shell where a flat open face crested a round), so cases it took
+  build once by the step. solidcore bugs: none.
 ## swap threads2 slice 1 as built (12-06, area-swap-threads2-1): any curve on the plain-frame sweep (PF1045 rest)
 
 The plain sweep (`sweep::walls`, no law, mitred line pieces and arc pieces) refused an ellipse arc, a cubic, a hyperbola arc or a Bézier in the profile as `Unsupported::Segment`; the pin's path sweep (`PrimitiveCreation::curve_sweep`, SMLib's sweep) takes any profile curve. Now:
