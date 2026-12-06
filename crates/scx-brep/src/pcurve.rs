@@ -171,6 +171,16 @@ pub enum PcurveWriteError {
         /// The use.
         at: usize,
     },
+    /// Use `at` of loop `lp` is a pass of a pole whose ends meet at one angle, between two
+    /// curves tangent there, and the writer cannot tell whether the face lies between them
+    /// (no turn) or all round the pole (a whole turn): neither curve is the pole's seam
+    /// line, or the other does not stand off it by more than the rounding where it is read.
+    PoleTurnUndecided {
+        /// The loop.
+        lp: usize,
+        /// The use.
+        at: usize,
+    },
     /// The fitting writer could not fit the edge's pcurve ([`Draft::fitted_loops`]).
     Fit {
         /// The edge.
@@ -209,6 +219,7 @@ impl PcurveWriteError {
             Self::NeedsFit { .. }
             | Self::NoCurveUse { .. }
             | Self::CollapsedRun { .. }
+            | Self::PoleTurnUndecided { .. }
             | Self::PastReach { .. } => ErrorKind::Unsupported,
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Gap { cause, .. } => cause.kind(),
@@ -240,6 +251,7 @@ impl PcurveWriteError {
             Self::Reversed { .. } => "pcurve_loop_reversed",
             Self::NoCurveUse { .. } => "pcurve_no_curve_use",
             Self::CollapsedRun { .. } => "pcurve_collapsed_run",
+            Self::PoleTurnUndecided { .. } => "pcurve_pole_turn_undecided",
             Self::Gap { .. } => "pcurve_gap_unbounded",
             Self::PastReach { .. } => "pcurve_past_reach",
             Self::Fit { cause, .. } => cause.name(),
@@ -282,6 +294,11 @@ impl fmt::Display for PcurveWriteError {
             Self::CollapsedRun { lp, at } => {
                 write!(f, "loop {lp}: use {at} is a second collapsed edge in a row")
             }
+            Self::PoleTurnUndecided { lp, at } => write!(
+                f,
+                "loop {lp}: use {at} passes a pole between two curves tangent there, \
+                 and whether it turns is not decided"
+            ),
             Self::Gap { edge, cause } => write!(
                 f,
                 "edge {edge}: the gap of its projected pcurve has no certified bound: {cause}"
@@ -970,6 +987,8 @@ fn place_items(
     // pcurve's middle (which side of a pole the face lies on).
     let mut at: Option<(Point2, f64)> = None;
     let mut side = Point2::ORIGIN;
+    // The last curve use as placed: the one a pole pass arrives on.
+    let mut arrived: Option<OnPole> = None;
     for j in 0..n {
         let k = (first + j) % n;
         let Some(item) = items.get(k) else { continue };
@@ -989,6 +1008,13 @@ fn place_items(
                 let ends = use_ends(&pc, *interval, item.sense);
                 side = pc.point(0.5 * (interval.min() + interval.max()));
                 at = Some((ends[1], item.end_budget));
+                arrived = Some(OnPole {
+                    edge: item.edge,
+                    pc: pc.clone(),
+                    interval: *interval,
+                    at_end: item.sense == Sense::Forward,
+                    budget: item.end_budget,
+                });
                 (
                     UseGeom::Pcurve {
                         curve: pc,
@@ -1006,15 +1032,29 @@ fn place_items(
                 // evenly: each use of the run its part, the last ending at the target.
                 let mut run = 1_u32;
                 let mut next = (k + 1) % n;
-                // The use the run turns to: where it starts, and its middle (which side of
-                // the pole's line it leaves on).
-                let (target, ahead) = loop {
+                // The use the run turns to: where it starts, and its curve (the one the pass
+                // leaves on), as placed or as given.
+                let (target, leaving) = loop {
+                    let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
+                    let budget = items.get(next).map_or(zone, |i| i.start_budget);
+                    let edge = items.get(next).map_or(item.edge, |i| i.edge);
+                    let on = |pc: &Curve2, interval: Extent1d| OnPole {
+                        edge,
+                        pc: pc.clone(),
+                        interval,
+                        at_end: nx == Sense::Reversed,
+                        budget,
+                    };
                     match (items.get(next).map(|i| &i.kind), placed.get(next)) {
-                        (_, Some(Some((g, [s, _])))) => break (*s, middle(g)),
+                        (_, Some(Some((g, [s, _])))) => {
+                            let leaving = match g {
+                                UseGeom::Pcurve { curve, interval } => Some(on(curve, *interval)),
+                                UseGeom::Point(_) => None,
+                            };
+                            break (*s, leaving);
+                        }
                         (Some(Kind::Curve { pc, interval, .. }), _) => {
-                            let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
-                            let mid = pc.point(0.5 * (interval.min() + interval.max()));
-                            break (use_ends(pc, *interval, nx)[0], Some(mid));
+                            break (use_ends(pc, *interval, nx)[0], Some(on(pc, *interval)));
                         }
                         (Some(Kind::Collapsed { .. }), _) if (run as usize) < n => {
                             run += 1;
@@ -1029,12 +1069,25 @@ fn place_items(
                 // arrives at: the pole's own, or a period from it where `v` is periodic (a
                 // horn torus's). Along `v` (a net's pole at a side of `u`) the left is the
                 // other side.
+                // A lone pass whose ends meet at one angle is no turn where the face lies
+                // between the two curves ([`unturning`]).
+                let lone = |along: usize, gap: f64, period: f64, sign: f64| {
+                    if run != 1 || !meets(gap, period) {
+                        return Ok(false);
+                    }
+                    let (Some(a), Some(l)) = (arrived.as_ref(), leaving.as_ref()) else {
+                        return Ok(false);
+                    };
+                    // The leaving curve on the arriving one's copy.
+                    let l = l.onto(target - start, periods)?;
+                    unturning(surface, along, sign, [a, &l], zone)
+                        .ok_or(PcurveWriteError::PoleTurnUndecided { lp, at: k })
+                };
                 let turn = match (pole, periods) {
                     (Some(ParamAxis::U), [Some(period), _]) => {
                         let sign = if side.y < start.y { -1.0 } else { 1.0 };
                         let gap = target.x - start.x;
-                        let ahead = ahead.map(|a| a.x - gap);
-                        let du = if run == 1 && unturning(gap, period, sign, side.x, ahead) {
+                        let du = if lone(0, gap, period, sign)? {
                             0.0
                         } else {
                             toward(gap, period, sign) / f64::from(run)
@@ -1044,8 +1097,7 @@ fn place_items(
                     (Some(ParamAxis::V), [_, Some(period)]) => {
                         let sign = if side.x < start.x { 1.0 } else { -1.0 };
                         let gap = target.y - start.y;
-                        let ahead = ahead.map(|a| a.y - gap);
-                        let dv = if run == 1 && unturning(gap, period, sign, side.y, ahead) {
+                        let dv = if lone(1, gap, period, sign)? {
                             0.0
                         } else {
                             toward(gap, period, sign) / f64::from(run)
@@ -2257,28 +2309,134 @@ fn meets(gap: f64, period: f64) -> bool {
     m > period * (1.0 - 1e-12) || m < period * 1e-12
 }
 
-/// Whether a pole pass whose ends meet at one angle (a `gap` of whole periods, which
-/// [`toward`] reads as the whole turn) is no turn instead: the curve the loop arrives on
-/// (its middle at `behind` along the pole's line) and the one it leaves on (its middle at
-/// `ahead`, moved onto the arrival's copy) are two curves tangent at the pole, the leaving
-/// one on the face's side (`sign`, the way the turn runs) of the arriving one. The face then
-/// lies between them in the sector the pass spans, of no angle: a boundary circle through a
-/// sphere's pole along its seam's meridian (brep-bench's napkin ring with its ball's poles
-/// on its rims), where a whole turn would wrap the face round its pole twice. A loop that
-/// goes up one side of a seam and down the other (a cap round its pole) arrives and leaves
-/// on one line, no side of it, and keeps its whole turn.
-fn unturning(gap: f64, period: f64, sign: f64, behind: f64, ahead: Option<f64>) -> bool {
-    meets(gap, period) && ahead.is_some_and(|a| (a - behind) * sign > 0.0)
+/// A curve use at a pole pass: its pcurve as placed, whether the pole is at its interval's
+/// end (else its start), and the accuracy budget of that end.
+#[derive(Clone)]
+struct OnPole {
+    edge: EdgeId,
+    pc: Curve2,
+    interval: Extent1d,
+    at_end: bool,
+    budget: f64,
 }
 
-/// The middle of a placed use's pcurve; `None` for a point.
-fn middle(geom: &UseGeom) -> Option<Point2> {
-    match geom {
-        UseGeom::Pcurve { curve, interval } => {
-            Some(curve.point(0.5 * (interval.min() + interval.max())))
+impl OnPole {
+    /// The use moved by the whole periods in `gap` back onto the copy the gap starts on.
+    fn onto(&self, gap: Vec2, periods: [Option<f64>; 2]) -> Result<Self, PcurveWriteError> {
+        let m = whole(gap, periods);
+        if m == [0.0, 0.0] {
+            return Ok(self.clone());
         }
-        UseGeom::Point(_) => None,
+        let pc = shifted(&self.pc, [-m[0], -m[1]], periods)
+            .ok_or(PcurveWriteError::NeedsFit { edge: self.edge })?;
+        Ok(Self { pc, ..self.clone() })
     }
+
+    /// The parameter at the middle, and the half of the interval from the pole to it.
+    fn half(&self) -> (f64, f64, f64) {
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        let mid = 0.5 * (lo + hi);
+        if self.at_end {
+            (mid, mid, hi)
+        } else {
+            (mid, lo, mid)
+        }
+    }
+
+    /// The constant coordinate `along` (0 for u) and the span of the other of a straight line
+    /// across the pole's line: a seam through the pole. `None` for any other curve.
+    fn seam(&self, along: usize) -> Option<(f64, [f64; 2])> {
+        let straight = match &self.pc {
+            Curve2::Line(l) => {
+                let d = l.direction();
+                (if along == 0 { d.x } else { d.y }) == 0.0
+            }
+            Curve2::AngleLine(l) => {
+                let across = if along == 0 {
+                    AngleAxis::V
+                } else {
+                    AngleAxis::U
+                };
+                l.axis() == across && l.rate() == 0.0
+            }
+            _ => false,
+        };
+        if !straight {
+            return None;
+        }
+        let (a, b) = (
+            self.pc.point(self.interval.min()),
+            self.pc.point(self.interval.max()),
+        );
+        let (c, p, q) = if along == 0 {
+            (a.x, a.y, b.y)
+        } else {
+            (a.y, a.x, b.x)
+        };
+        Some((c, [p.min(q), p.max(q)]))
+    }
+}
+
+/// Whether a lone pole pass whose ends meet at one angle (whole periods along the pole's
+/// line, coordinate `along`; [`toward`] reads that as the whole turn) is no turn, between
+/// the curve it arrives on and the one it leaves on (`[arriving, leaving]`, both on one
+/// copy), the turn running the way of `sign`; `None` when that is not decided.
+///
+/// The two curves are tangent at the pole. The face lies to the turn's side (`sign`) of the
+/// arriving curve and to the other side of the leaving one; it lies between them (no turn,
+/// a sector of no angle: a boundary circle through a sphere's pole along its seam's
+/// meridian, brep-bench's napkin ring with its ball's poles on its rims) when the leaving
+/// curve is on the turn's side of the arriving one, else all round the pole (a whole turn).
+///
+/// **Decided, not sampled.** One of the two must be the pole's seam: a straight line across
+/// the pole's line at `c`, spanning `[b0, b1]` across it. The other's half from the pole to
+/// its middle must be enclosed within that span across. Boundary curves of one face do not
+/// cross inside their spans (the loop is valid; the pin's parity), so that half, starting at
+/// the pole, cannot pass the seam line or any copy of it while it stays within its span: its
+/// middle's side of `c` is its side all along it. The middle must stand off the seam by more
+/// than the rounding there, its 3D distance from the seam's point at its height over the
+/// face's zone plus both ends' budgets, else `None`. Arriving and leaving on seams (one line
+/// both ways: a cap's loop going up one side of its seam and down the other) is the whole
+/// turn, as before. Neither a seam: `None`.
+fn unturning(
+    surface: &Surface,
+    along: usize,
+    sign: f64,
+    [arriving, leaving]: [&OnPole; 2],
+    zone: f64,
+) -> Option<bool> {
+    let (curve, is_arriving, (c, [b0, b1])) = match (arriving.seam(along), leaving.seam(along)) {
+        (Some(_), Some(_)) => return Some(false),
+        (None, Some(s)) => (arriving, true, s),
+        (Some(s), None) => (leaving, false, s),
+        (None, None) => return None,
+    };
+    let (mid, h0, h1) = curve.half();
+    let bx = curve.pc.enclose_over(h0, h1);
+    let across = if along == 0 { bx.y } else { bx.x };
+    let within = across.lo >= b0 && across.hi <= b1;
+    if !within {
+        return None;
+    }
+    let m = curve.pc.point(mid);
+    let (d, on_seam) = if along == 0 {
+        (m.x - c, Point2::new(c, m.y))
+    } else {
+        (m.y - c, Point2::new(m.x, c))
+    };
+    let sep = (surface.point(m) - surface.point(on_seam)).length();
+    // NaN stands off by nothing.
+    if sep.partial_cmp(&(zone + arriving.budget + leaving.budget))
+        != Some(core::cmp::Ordering::Greater)
+    {
+        return None;
+    }
+    // The leaving curve on the turn's side of the arriving one.
+    Some(if is_arriving {
+        d * sign < 0.0
+    } else {
+        d * sign > 0.0
+    })
 }
 
 /// A loop that passes one pole twice (a cut ending at the pole the face's own pole use
