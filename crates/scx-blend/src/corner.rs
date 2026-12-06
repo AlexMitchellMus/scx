@@ -1181,6 +1181,15 @@ pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
             second: by(second),
             along,
         })),
+        Size::Chamfer(Chamfer::Offsets {
+            first,
+            second,
+            along,
+        }) => Some(Size::Chamfer(Chamfer::Offsets {
+            first: by(first),
+            second: by(second),
+            along,
+        })),
         Size::Chamfer(Chamfer::DistanceAngle {
             distance,
             angle,

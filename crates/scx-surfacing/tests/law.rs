@@ -179,7 +179,8 @@ fn a_law_extension_off_a_plane() {
 }
 
 /// The quarter cylinder (radius 10, heights 0..20, 100 pi), its top arc extended 5: at 0
-/// degrees the cylinder continued, 10 pi/2 25 = 125 pi, up to z = 25 (the strip an exact NURBS cylinder piece);
+/// degrees the cylinder continued, 10 pi/2 25 = 125 pi, up to z = 25 (the strip a piece of the same
+/// cylinder, `Surface::Cylinder` about z, where the pin builds its ruled NURBS form);
 /// at 30 degrees (toward the outward normal) a quarter of the cone frustum from radius 10 to
 /// 12.5 with slant 5, pi/4 (10 + 12.5) 5 more, up to z = 20 + 5 cos 30. The straight side
 /// x = 10 extended 5 at 0 degrees: a 20 x 5 plane, 100 pi + 100, down to y = -5 (the pin's
@@ -199,6 +200,18 @@ fn a_law_extension_off_a_cylinder() {
     assert!(rel(area_of(&up), 125.0 * PI) < 1e-9, "{}", area_of(&up));
     assert!((vertex_box(&up).1.z - 25.0).abs() < 1e-9);
     assert_eq!(up.faces().len(), 2);
+    for f in up.faces() {
+        let Surface::Cylinder(cyl) = &f.record().surface else {
+            panic!("a cylinder: {:?}", f.record().surface)
+        };
+        let (o, z) = (cyl.frame().origin(), Vec3::from(cyl.frame().z()));
+        assert!((cyl.radius().mm() - 10.0).abs() < 1e-9);
+        assert!(
+            o.x.abs() < 1e-9
+                && o.y.abs() < 1e-9
+                && z.cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-12
+        );
+    }
     let cone = law(&c, &top, 30.0, 5.0).unwrap();
     let want = 100.0 * PI + FRAC_PI_4 * 22.5 * 5.0;
     assert!(
