@@ -54,7 +54,8 @@
 //!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
-//! `TopologyChanges`, never a self-crossing body.
+//! `TopologyChanges`, never a self-crossing body. Two of the input's faces the wall keeps
+//! as they were are not asked again (row `PF1445`): they crossed nowhere before the shell.
 //!
 //! **Wall room.** A wall that does not fit is [`OffsetError::WallTooThin`] with the largest
 //! wall that does: a face's surface collapsing (a cylinder's radius) names that face and its
@@ -88,7 +89,7 @@ use crate::drop::{collapsing, hollow_dropped};
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
-use crate::join::{Join, Offset, gate, offset_faces_by};
+use crate::join::{Join, Offset, gate_new, offset_faces_by};
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
@@ -464,7 +465,14 @@ pub(crate) fn hollow(
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
-    match gate(&made, cx) {
+    // The body's faces other than the open ones are the wall's outer faces as they were
+    // (`inward` and `outward` turn their sides only); the cavity's copies and the rims are new.
+    let kept: BTreeSet<FaceId> = body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !rims.contains_key(f))
+        .collect();
+    match gate_new(&made, &kept, cx) {
         Ok(()) => Ok(Done::new(made, changes, Report::empty(work))),
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's

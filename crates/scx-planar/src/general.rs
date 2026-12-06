@@ -401,8 +401,11 @@ pub(crate) fn param_of_shape(s: &Shape) -> Param {
 
 /// A length over which the segment stays within the resolution of its tangent, squared
 /// over the resolution: the radius for an arc, the largest radius of curvature `a^2 / b`
-/// for an ellipse, the box's diagonal for a cubic, 0 for a line.
-fn reach(s: &Shape) -> f64 {
+/// for an ellipse, 0 for a line; for a cubic, a Bézier or a hyperbola, the larger of the
+/// box's diagonal and the radius of curvature at either end, where a joint lies (PF1451: a
+/// hyperbola of weight 4 closed by its end tangents leaves them with radius 320 on a box
+/// of 14), that radius no further than makes the joint's reach the box's own size.
+fn reach(s: &Shape, res: f64) -> f64 {
     match s {
         Shape::Line(_) => 0.0,
         Shape::Arc(g) => g.r.hi(),
@@ -411,10 +414,62 @@ fn reach(s: &Shape) -> f64 {
             let b = a * ratio;
             (a * a / b).max(b * b / a)
         }
-        Shape::General(_) => {
+        Shape::General(seg) => {
             let b = s.bbox(0.0);
-            fmath::hypot(b[1] - b[0], b[3] - b[2])
+            let diag = fmath::hypot(b[1] - b[0], b[3] - b[2]);
+            // `4 sqrt(r res)` (the joint's reach) at most the diagonal.
+            let cap = diag * diag / (16.0 * res);
+            let ends = end_radii(seg).map_or(0.0, |(r0, r1)| r0.max(r1).min(cap));
+            diag.max(ends)
         }
+    }
+}
+
+/// The radius of curvature at each end of a cubic, a Bézier or a hyperbola, from its control
+/// polygon: a rational Bézier of degree `n` bends at its start by
+/// `(n - 1) / n * w0 w2 / w1^2 * h / a^2`, `a` the first leg, `h` the third control's
+/// distance from the first leg's line (a straight end has infinite radius). `None` for
+/// any other segment.
+fn end_radii(seg: &Segment) -> Option<(f64, f64)> {
+    let radius = |p0: Point2, p1: Point2, p2: Point2, n: f64, ws: f64| {
+        let (ax, ay) = (p1.x - p0.x, p1.y - p0.y);
+        let a2 = ax * ax + ay * ay;
+        let h = ((p2.x - p0.x) * ay - (p2.y - p0.y) * ax).abs() / a2.sqrt();
+        let k = (n - 1.0) / n * ws * h / a2;
+        if k > 0.0 { 1.0 / k } else { f64::INFINITY }
+    };
+    match *seg {
+        Segment::Cubic { start, c1, c2, end } => Some((
+            radius(start, c1, c2, 3.0, 1.0),
+            radius(end, c2, c1, 3.0, 1.0),
+        )),
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => {
+            let ws = 1.0 / (weight * weight);
+            Some((
+                radius(start, apex, end, 2.0, ws),
+                radius(end, apex, start, 2.0, ws),
+            ))
+        }
+        Segment::Bezier(b) => {
+            let c = b.controls();
+            let n = c.len().checked_sub(1)?;
+            let (p0, p1, p2) = (*c.first()?, *c.get(1)?, *c.get(2)?);
+            let (q0, q1, q2) = (
+                *c.get(n)?,
+                *c.get(n.checked_sub(1)?)?,
+                *c.get(n.checked_sub(2)?)?,
+            );
+            Some((
+                radius(p0, p1, p2, n as f64, 1.0),
+                radius(q0, q1, q2, n as f64, 1.0),
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -448,7 +503,7 @@ fn within(b: &IP, j: Point2, rho2: Iv) -> bool {
 /// [`Contact::Apart`] or [`Contact::Touching`].
 pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
     let (pa, pb) = (param_of_shape(a), param_of_shape(b));
-    let r = reach(a).max(reach(b));
+    let r = reach(a, res).max(reach(b, res));
     let rho = crate::contact::joint_reach(r, res);
     let rho2 = Iv::exact(rho * rho);
     let ires = Iv::exact(res);

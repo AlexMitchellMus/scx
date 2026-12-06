@@ -350,3 +350,41 @@ fn a_stop_ends_it_cancelled() {
         Err(CheckError::Cancelled)
     );
 }
+
+/// `faces_cross_new` (row PF1445) asks only the pairs with a face not kept: with the void's
+/// faces new it finds the wall's four crossings as `faces_cross` does; with the wall kept and
+/// all but one near face kept, only that face's crossing; with every face kept it asks no
+/// pair and spends nothing.
+#[test]
+fn kept_pairs_are_not_asked_again() {
+    let (b, wall, near) = poking(10.0 * ACC);
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let whole = scx_check::faces_cross(&b, &mut cx).unwrap();
+    let all: BTreeSet<FaceId> = b.faces().map(|f| f.id()).collect();
+    let nears: BTreeSet<FaceId> = near.iter().map(|&(n, _)| n).collect();
+
+    let outer: BTreeSet<FaceId> = all.iter().copied().filter(|f| !nears.contains(f)).collect();
+    let fresh = scx_check::faces_cross_new(&b, &outer, &mut cx).unwrap();
+    assert_eq!(fresh.list, whole.list);
+    assert_eq!(fresh.list.len(), 4, "{:?}", fresh.list);
+    assert!(fresh.undecided.is_empty(), "{:?}", fresh.undecided);
+
+    let one = near[0].0;
+    let mut kept = all.clone();
+    kept.remove(&one);
+    let single = scx_check::faces_cross_new(&b, &kept, &mut cx).unwrap();
+    let got: Vec<_> = crosses(&single)
+        .into_iter()
+        .map(|x| match x {
+            Finding::FacesCross { a, b: c, .. } => (*a, *c),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(got, vec![pair(wall, one)]);
+
+    let none = scx_check::faces_cross_new(&b, &all, &mut cx).unwrap();
+    assert!(none.is_clean(), "{:?} {:?}", none.list, none.undecided);
+    assert_eq!(none.spent.work, 0);
+}

@@ -12,6 +12,7 @@
 
 mod error;
 mod helix;
+mod path_shape;
 mod path_sweep;
 mod point_path;
 mod project;
@@ -22,6 +23,7 @@ pub use helix::{
     ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, loft_to_point,
     loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
 };
+pub use path_shape::{ArcPath, LinePath, path_as_arc, path_as_line};
 pub use path_sweep::{MAX_PATH_SEGMENTS, PathSweepCause, PathSwept, SUBSTEPS, sweep_point_path};
 pub use point_path::{
     PathCause, PathPiece, PointPath, SectionCause, along_path, along_segs, curve_path, curve_segs,

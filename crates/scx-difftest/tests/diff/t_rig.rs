@@ -34,6 +34,12 @@
 //! whose key holds the text, without the gate. A case taking 20 s or more, and a call taking
 //! 10 s or more, is named on stderr (`--no-capture` shows it).
 //!
+//! **Saving** (SolidCraft saves every result): each body a call builds is written with
+//! `scx_record::encode`, read back and written again; where that fails or the second record
+//! differs from the first, the call's line ends ` record=<why>` (and the whole-case line
+//! ` record=#<i> <why>` for the chain's first such call). A line that newly ends so fails the
+//! gate; each one blessed is a PF row.
+//!
 //! **The slow list** (`rig_slow.txt`, the 12-06 RIG SLOW CASES ruling): cases that take minutes
 //! for a known slow-down (each line names its SD row) are skipped unless `SCX_RIG_SLOW=1`, so
 //! branch runs and gates stay fast; their rows stay in `rig_count.txt` as blessed, and a bless
@@ -125,19 +131,51 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, scx_rig::Land>) -> Result<T, scx_rig
     })
 }
 
-/// One call through `scx_rig` under its own budget.
+/// One call through `scx_rig` under its own budget: every body it made, in the trace's output
+/// order.
 fn call(
     op: &str,
     params: &Json,
     ins: &[Operand<'_>],
     doc: &Document,
-) -> Result<Brep, scx_rig::Land> {
+) -> Result<Vec<Brep>, scx_rig::Land> {
     let params = tree(params).map_err(scx_rig::Land::Input)?;
     let settings = Settings::new().with_budget(BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
-    guarded(|| scx_rig::ops::run(op, &params, ins, &mut cx).map(|r| r.body))
+    guarded(|| scx_rig::ops::run_all(op, &params, ins, &mut cx).map(|r| r.bodies))
+}
+
+/// Why `b` does not save: its record does not write, does not read back, or reads back as a
+/// body whose record differs. `None` where it saves.
+fn unsaved(b: &Brep, doc: &Document) -> Option<String> {
+    use scx_record::{ReadCause, WriteCause};
+    let bytes = match scx_record::encode(b) {
+        Ok(x) => x,
+        Err(e) => {
+            return Some(match e.cause {
+                WriteCause::NoRecord { record } | WriteCause::MixedRational { record } => {
+                    format!("encode_{}_{record}", e.name())
+                }
+                _ => format!("encode_{}", e.name()),
+            });
+        }
+    };
+    let back = match scx_record::decode(&bytes, doc, scx_record::Limits::DEFAULT) {
+        Ok(x) => x,
+        Err(e) => {
+            return Some(match &e.cause {
+                ReadCause::Invalid(f) => format!("decode_invalid_{}", f.name()),
+                _ => format!("decode_{}", e.name()),
+            });
+        }
+    };
+    match scx_record::encode(&back) {
+        Ok(again) if again == bytes => None,
+        Ok(_) => Some("changed".to_owned()),
+        Err(e) => Some(format!("reencode_{}", e.name())),
+    }
 }
 
 fn land_text(l: &scx_rig::Land) -> String {
@@ -168,6 +206,7 @@ fn run_case(key: &str, path: &Path) -> Lines {
         .map(|k| (k.clone(), Slot::Rec(k.clone())))
         .collect();
     let mut first_fail: Option<String> = None;
+    let mut first_unsaved: Option<String> = None;
     let steps = case["calls"].as_array().cloned().unwrap_or_default();
     for (i, s) in steps.iter().enumerate() {
         let op = s["op"].as_str().unwrap_or("").to_owned();
@@ -222,6 +261,13 @@ fn run_case(key: &str, path: &Path) -> Lines {
             };
             (got, all_recorded)
         };
+        let saved = match &got {
+            Ok(made) => made.iter().find_map(|b| unsaved(b, &doc)),
+            Err(_) => None,
+        };
+        if first_unsaved.is_none() {
+            first_unsaved = saved.as_ref().map(|w| format!("#{i} {w}"));
+        }
         if all_recorded {
             let pin = if s.get("error").is_some() {
                 "refused"
@@ -232,12 +278,20 @@ fn run_case(key: &str, path: &Path) -> Lines {
                 Ok(_) => "built".to_owned(),
                 Err(l) => land_text(l),
             };
-            lines.push((format!("{key}#{i}"), format!("{op} {scx} pin={pin}")));
+            let record = saved.map(|w| format!(" record={w}")).unwrap_or_default();
+            lines.push((
+                format!("{key}#{i}"),
+                format!("{op} {scx} pin={pin}{record}"),
+            ));
         }
         match got {
-            Ok(b) => {
-                if let Some(o) = outs.first() {
-                    slots.insert(o.clone(), Slot::Built(b));
+            Ok(made) => {
+                // a call making fewer bodies than the trace names (a split that left the
+                // body whole) leaves the rest missing
+                let mut made = made.into_iter();
+                for o in &outs {
+                    let slot = made.next().map_or(Slot::Missing, Slot::Built);
+                    slots.insert(o.clone(), slot);
                 }
             }
             Err(l) => {
@@ -310,7 +364,10 @@ fn run_case(key: &str, path: &Path) -> Lines {
             }
         }
     };
-    lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}")));
+    let record = first_unsaved
+        .map(|w| format!(" record={w}"))
+        .unwrap_or_default();
+    lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}{record}")));
     lines
 }
 
@@ -432,6 +489,8 @@ fn rig_corpus_progress() {
         };
         if rank(t) < rank(was) {
             fails.push(format!("{k}: lands worse than {COUNT_FILE:?} records: {t}"));
+        } else if t.contains(" record=") && !was.contains(" record=") {
+            fails.push(format!("{k}: a result no longer saves: {t}"));
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));

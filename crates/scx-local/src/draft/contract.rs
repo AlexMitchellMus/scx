@@ -32,7 +32,7 @@
 
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_make::Turn;
 use scx_num::frame::Frame;
@@ -113,53 +113,72 @@ pub(super) fn choose(
         return Ok(None);
     }
     // 2. The rims: each arc's height and radius on the old axis, and its share of a turn.
+    // Any other edge of the loop runs across the wall: a cut, where a recess (a notch through
+    // a rim) cuts into it (the pin's `SideBoundary::cuts`, #18252).
     let mut ends: Vec<(f64, f64)> = Vec::new();
+    let mut cuts = Vec::new();
+    let mut arcs: Vec<(EdgeId, f64)> = Vec::new();
     for u in face.uses() {
         let e = u.edge();
         if e.fins().all(|fin| fin.face == *f) {
             continue;
         }
-        let EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            interval,
-        } = e.shape()
-        else {
-            return Ok(None);
-        };
-        for fin in e.fins() {
-            if fin.face != *f
-                && !body
+        let on_planes = e.fins().all(|fin| {
+            fin.face == *f
+                || body
                     .face(fin.face)
                     .is_some_and(|g| matches!(g.surface(), Surface::Plane(_)))
-            {
-                return Ok(None);
+        });
+        let rim = match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } if on_planes => {
+                let centre = c.frame().origin();
+                let h = (centre - was.o).dot(was.z);
+                let off = ((centre - was.o) - was.z * h).length();
+                let tilt = c.frame().z().as_vec().cross(was.z).length();
+                let r = c.radius().mm();
+                (off <= tol && tilt * r <= tol && (r - was.radius(h)).abs() <= tol)
+                    .then_some((c, interval, h))
             }
-        }
-        let centre = c.frame().origin();
-        let h = (centre - was.o).dot(was.z);
-        let off = ((centre - was.o) - was.z * h).length();
-        let tilt = c.frame().z().as_vec().cross(was.z).length();
-        let r = c.radius().mm();
-        if off > tol || tilt * r > tol || (r - was.radius(h)).abs() > tol {
-            return Ok(None);
-        }
+            _ => None,
+        };
+        let Some((c, interval, h)) = rim else {
+            cuts.push(e.id());
+            continue;
+        };
         let Some(period) = c.domain().period() else {
             return Ok(None);
         };
         let share = (interval.max() - interval.min()) / period;
+        arcs.push((e.id(), h));
         match ends.iter_mut().find(|(at, _)| (at - h).abs() <= tol) {
             Some((_, s)) => *s += share,
             None => ends.push((h, share)),
         }
     }
+    // An arc on the old circle between the end heights (a recess's floor meeting the wall) is
+    // a cut too: the rims are the arcs at the lowest and the highest heights.
+    if ends.len() > 2 && !cuts.is_empty() {
+        let lo = ends.iter().map(|x| x.0).fold(f64::INFINITY, f64::min);
+        let hi = ends.iter().map(|x| x.0).fold(f64::NEG_INFINITY, f64::max);
+        let inner = |h: f64| (h - lo).abs() > tol && (h - hi).abs() > tol;
+        cuts.extend(arcs.iter().filter(|a| inner(a.1)).map(|a| a.0));
+        ends.retain(|x| !inner(x.0));
+    }
     let [(h0, s0), (h1, s1)] = ends.as_slice() else {
         return Ok(None);
     };
     let whole = |s: f64, h: f64| (s - 1.0).abs() * core::f64::consts::TAU * was.radius(h) <= tol;
-    if !whole(*s0, *h0) || !whole(*s1, *h1) {
+    if cuts.is_empty() && (!whole(*s0, *h0) || !whole(*s1, *h1)) {
         return Ok(None);
     }
     let heights = if h0 < h1 { [*h0, *h1] } else { [*h1, *h0] };
+    // With cuts, the recesses must lie inside the old support (`recesses_inside`).
+    if !cuts.is_empty() && !recesses_inside(body, *f, was, heights, &cuts, tol) {
+        return Ok(None);
+    }
     // 1. The new axis on the old one over the extent.
     let extent = heights.iter().fold(0.0_f64, |m, h| m.max(h.abs()));
     let away = now.o - was.o;
@@ -229,6 +248,116 @@ pub(super) fn choose(
         frame,
         surface: new.clone(),
     }))
+}
+
+/// The most faces a wall's recesses may have for [`recesses_inside`] to prove them (the pin's
+/// `RECESS_FACES`).
+const RECESS_FACES: usize = 64;
+
+/// Whether the recesses cut into the wall `f` (on the round `was`, over the slab `heights`)
+/// lie inside its old support, so that the body less the radial sweep takes exactly what the
+/// drafted wall leaves out, as for a whole wall (the pin's `recesses_inside`, #18252). The
+/// recesses are the faces across the `cuts` and the faces joined to them through edges, short
+/// of the wall and the planes across its rims (at most [`RECESS_FACES`]). Each is proved to
+/// have `g = rho - r(h) <= tol` over it (`rho` the distance from the axis, `r(h)` the old
+/// radius at its height), and within the slab's heights:
+///
+/// - `g` is convex (a norm of an affine map less an affine function), so over a plane face it
+///   peaks on the boundary (the face lies in its boundary's convex hull); over a cylinder
+///   along the axis it is affine along each ruling, so it peaks on the boundary too;
+/// - an edge shared with the wall lies on the old surface (`g = 0`); any other edge's box
+///   ([`Curve::enclose_tight_over`]) holds it, and `g`, convex, peaks over a box at a
+///   corner.
+///
+/// Any other surface or curve without a box is not proved: `false`, and the draft is left to
+/// [`replace_faces`](crate::replace_faces) (which refuses it as before).
+fn recesses_inside(
+    body: &Brep,
+    f: FaceId,
+    was: Round,
+    heights: [f64; 2],
+    cuts: &[EdgeId],
+    tol: f64,
+) -> bool {
+    // the planes across the rims: the faces across the wall's edges that are not cuts
+    let rims: Vec<FaceId> = body
+        .face(f)
+        .into_iter()
+        .flat_map(|face| face.uses().map(scx_brep::Use::edge))
+        .filter(|e| !cuts.contains(&e.id()))
+        .flat_map(|e| e.fins().map(|x| x.face))
+        .filter(|&g| g != f)
+        .collect();
+    let mut recess: Vec<FaceId> = Vec::new();
+    let join = |g: FaceId, recess: &mut Vec<FaceId>| {
+        if g != f && !rims.contains(&g) && !recess.contains(&g) {
+            recess.push(g);
+        }
+    };
+    for &e in cuts {
+        let Some(edge) = body.edge(e) else {
+            return false;
+        };
+        for fin in edge.fins() {
+            join(fin.face, &mut recess);
+        }
+    }
+    let mut next = 0;
+    while let Some(&g) = recess.get(next) {
+        next += 1;
+        if recess.len() > RECESS_FACES {
+            return false;
+        }
+        let Some(face) = body.face(g) else {
+            return false;
+        };
+        for u in face.uses() {
+            for fin in u.edge().fins() {
+                join(fin.face, &mut recess);
+            }
+        }
+    }
+    if recess.is_empty() {
+        return false;
+    }
+    let g_at = |p: Point3| {
+        let d = p - was.o;
+        let h = d.dot(was.z);
+        let rho = (d - was.z * h).length();
+        let mag = d.x.abs() + d.y.abs() + d.z.abs() + was.r0.abs() + (was.k * h).abs();
+        (rho - was.radius(h), h, scx_num::certified::gamma(16) * mag)
+    };
+    let (lo, hi) = (heights[0] - tol, heights[1] + tol);
+    recess.iter().all(|&g| {
+        let Some(face) = body.face(g) else {
+            return false;
+        };
+        let kind_ok = match face.surface() {
+            Surface::Plane(_) => true,
+            Surface::Cylinder(c) => c.frame().z().as_vec().cross(was.z).length() <= 1e-12,
+            _ => false,
+        };
+        kind_ok
+            && face.uses().all(|u| {
+                let e = u.edge();
+                if e.fins().any(|fin| fin.face == f) {
+                    return true;
+                }
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let b = curve.enclose_tight_over(interval.min(), interval.max());
+                let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                [b.x.lo, b.x.hi].into_iter().all(|x| {
+                    [b.y.lo, b.y.hi].into_iter().all(|y| {
+                        [b.z.lo, b.z.hi].into_iter().all(|z| {
+                            let (gv, h, err) = g_at(Point3::new(x, y, z));
+                            gv + err <= tol - acc && h >= lo && h <= hi
+                        })
+                    })
+                })
+            })
+    })
 }
 
 /// The sign of the old surface's natural normal along the radius away from the axis.

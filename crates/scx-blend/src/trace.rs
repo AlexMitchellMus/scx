@@ -1825,8 +1825,12 @@ fn run<R: Reach>(
     // #21004). Not a retry or a swallowed refusal: a size whose setbacks are not read here
     // (a cause from `held` or `setbacks`) is refused by the reading just below
     // (`at_wedge`), which reads the same setbacks first and returns that cause; a cusp's
-    // non-equal sizes are refused by `in_cusp` above
-    if section == Section::Chord {
+    // non-equal sizes are refused by `in_cusp` above. A chamfer's conic (the pin's
+    // two-distance fillet, row `PF1391`) has its setbacks read alike (the pin's
+    // `prepare_sized_offsets`)
+    if section == Section::Chord
+        || (matches!(section, Section::Conic(_)) && matches!(asked, Size::Chamfer(_)))
+    {
         let setbacks = match asked.held(e, reading.faces) {
             Ok(Some(held)) => Some(held.map(Length::mm)),
             // a distance and angle beside a curved face: its true feet's setbacks

@@ -44,6 +44,7 @@ pub const MAPPED: &[&str] = &[
     "blend_setback_open",
     "chamfer_sides",
     "fillet_variable",
+    "fillet_two_distances",
     "shell",
     "transform",
     "make_torus",
@@ -54,6 +55,8 @@ pub const MAPPED: &[&str] = &[
     "screw_sweep",
     "untrim_face",
     "extend_sheet",
+    "split_body",
+    "split_body_by_sheet",
 ];
 
 /// A traced op scx built.
@@ -68,6 +71,37 @@ pub struct Ran {
 impl Ran {
     const fn made(body: Brep) -> Self {
         Self { body, work: 0 }
+    }
+}
+
+/// What a traced call that may make several bodies made ([`run_all`]).
+#[derive(Debug, Clone)]
+pub struct Outputs {
+    /// The bodies, in the order the trace names its outputs.
+    pub bodies: Vec<Brep>,
+    /// The work the scx call reports.
+    pub work: u64,
+}
+
+/// The traced op `op` as [`run`] runs it, with every body it makes: a split's parts
+/// (`split_body`, `split_body_by_sheet`) one body each, any other op its one body.
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_all(
+    op: &str,
+    params: &Json,
+    inputs: &[Operand<'_>],
+    cx: &mut Cx<'_>,
+) -> Result<Outputs, Land> {
+    match op {
+        "split_body" => crate::split::split_body(params, inputs, cx),
+        "split_body_by_sheet" => crate::split::split_body_by_sheet(params, inputs, cx),
+        _ => run(op, params, inputs, cx).map(|r| Outputs {
+            bodies: vec![r.body],
+            work: r.work,
+        }),
     }
 }
 
@@ -110,6 +144,13 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "untrim_face" => untrim_face(params, inputs, cx),
         "extend_sheet" => extend_sheet(params, inputs, cx),
         "split_faces" => crate::split::split_faces(params, inputs, cx),
+        "split_body" | "split_body_by_sheet" => {
+            let Outputs { bodies, work } = run_all(op, params, inputs, cx)?;
+            match <[Brep; 1]>::try_from(bodies) {
+                Ok([body]) => Ok(Ran { body, work }),
+                Err(_) => Err(input(op, "makes several bodies: ops::run_all")),
+            }
+        }
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
 }
@@ -282,28 +323,7 @@ fn extrude_open(p: &Json, d: Vec3, len: f64, draft: f64, cx: &mut Cx<'_>) -> Res
         return Err(Land::Unsupported("extrude open draft".into()));
     }
     let frame = extrude_frame(p, d)?;
-    let res = cx.doc.resolution();
-    let Placed {
-        segments: segs,
-        joints,
-    } = placed(get(p, "profile"), &frame, res.zone().mm())?;
-    let chain = match Polycurve::new(segs, res) {
-        Ok(c) => c,
-        Err(PlanarError::Open { .. }) => {
-            return Err(Land::Unsupported("extrude open several chains".into()));
-        }
-        Err(e) => {
-            return Err(Land::Refused(
-                format!("extrude profile {e}").replace(' ', "_"),
-            ));
-        }
-    };
-    let zone = res.zone().mm();
-    let joins: Vec<bool> = chain
-        .segments()
-        .iter()
-        .map(|s| joints.iter().any(|&j| (s.start() - j).length() <= zone))
-        .collect();
+    let (chain, joins) = open_chain("extrude", get(p, "profile"), &frame, cx)?;
     made(scx_make::extrude_sheet_joined(
         &chain,
         &joins,
@@ -311,6 +331,47 @@ fn extrude_open(p: &Json, d: Vec3, len: f64, draft: f64, cx: &mut Cx<'_>) -> Res
         extrude_span(len),
         cx,
     ))
+}
+
+/// The profile of an open (uncapped) `op`, placed in `frame`'s plane, as one polycurve (open,
+/// or closed), with whether each of its segments starts at a joint within one NURBS piece
+/// ([`Placed::joints`]). A profile of several chains (a gap between pieces) is not mapped yet;
+/// a chain that crosses or touches itself is refused, `<op>_profile_<why>`.
+fn open_chain(
+    op: &str,
+    profile: &Json,
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<(Polycurve, Vec<bool>), Land> {
+    let res = cx.doc.resolution();
+    let zone = res.zone().mm();
+    let Placed {
+        segments: segs,
+        joints,
+    } = placed(profile, frame, zone)?;
+    let chain = match Polycurve::new(segs, res) {
+        Ok(c) => c,
+        Err(PlanarError::Open { .. }) => {
+            return Err(Land::Unsupported(format!("{op} open several chains")));
+        }
+        Err(e) => {
+            return Err(Land::Refused(format!("{op} profile {e}").replace(' ', "_")));
+        }
+    };
+    let joins = chain
+        .segments()
+        .iter()
+        .map(|s| joints.iter().any(|&j| (s.start() - j).length() <= zone))
+        .collect();
+    Ok((chain, joins))
+}
+
+/// Whether the profile, placed in `frame`'s plane, is one open chain of pieces end to end
+/// (its last piece not ending where its first starts): a `Polycurve` that is not closed.
+fn open_one_chain(profile: &Json, frame: &Frame, cx: &mut Cx<'_>) -> Result<bool, Land> {
+    let res = cx.doc.resolution();
+    let segs = placed(profile, frame, res.zone().mm())?.segments;
+    Ok(Polycurve::new(segs, res).is_ok_and(|c| !c.closed()))
 }
 
 /// A drafted `extrude`: `scx_taper::extrude` of the one region the profile bounds, over
@@ -348,7 +409,11 @@ fn drafted(p: &Json, frame: &Frame, len: f64, draft: f64, cx: &mut Cx<'_>) -> Re
 
 /// `revolve` (profile, origin, direction, angle, cap): `scx_make::revolve` of each region the
 /// profile bounds, in its plane through the axis, by `angle` about `direction` (a whole turn
-/// from 2 pi). An open (uncapped) partial revolve is not mapped yet.
+/// from 2 pi). Uncapped (`cap` false, the pin's rotational sweep with no caps), a partial turn
+/// of any profile, and a whole turn of a profile that bounds no region (an open chain), is
+/// `scx_make::revolve_open` of the profile as one polycurve: its walls alone, a sheet. A whole
+/// turn of a closed profile is the same closed solid capped or not, and keeps the regions'
+/// route.
 fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let (Some(o), Some(axis), Some(angle)) = (
         point(get(p, "origin")),
@@ -357,16 +422,26 @@ fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     ) else {
         return Err(input("revolve", "origin, direction or angle"));
     };
-    let axis = axis.as_vec();
+    let open = get(p, "cap").as_bool() == Some(false);
+    turned(get(p, "profile"), o, axis.as_vec(), angle, open, cx)
+}
+
+/// [`revolve`]'s build: `profile` turned `angle` about the unit `axis` through `o`, uncapped
+/// when `open`.
+fn turned(
+    profile: &Json,
+    o: Point3,
+    axis: Vec3,
+    angle: f64,
+    open: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, Land> {
     let whole = angle.abs() >= core::f64::consts::TAU - 1e-12;
-    if !whole && get(p, "cap").as_bool() == Some(false) {
-        return Err(Land::Unsupported("revolve open".into()));
-    }
     // the profile's plane: through the axis and the profile point farthest from it (an
     // arc's middle counted: a half circle's ends and centre may all lie on the axis)
-    let off = points(get(p, "profile"))
+    let off = points(profile)
         .into_iter()
-        .chain(arc_mids(get(p, "profile")))
+        .chain(arc_mids(profile))
         .map(|q| {
             let d = q - o;
             d - axis * d.dot(axis)
@@ -394,8 +469,15 @@ fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
             to: 0.0,
         }
     };
+    // Uncapped, a partial turn is always the sheet; a whole turn is when the profile is one
+    // open chain, decided from the profile (closed loops, one or several, are the regions'
+    // closed solid, as before, and their refusals stay theirs).
+    if open && (!whole || open_one_chain(profile, &frame, cx)?) {
+        let (chain, joins) = open_chain("revolve", profile, &frame, cx)?;
+        return made(scx_make::revolve_open(&chain, &joins, &frame, turn, cx));
+    }
     let mut bodies = Vec::new();
-    for r in regions("revolve", get(p, "profile"), &frame, cx)? {
+    for r in regions("revolve", profile, &frame, cx)? {
         bodies.push(made(scx_make::revolve(&r, &frame, turn, cx))?);
     }
     joined(bodies, cx)
@@ -450,21 +532,21 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
 /// carries it as drawn ([`scx_make::Orientation::Parallel`], in the profile's own plane, with
 /// no least crossing: the pin's `SweepFrame::Translate` takes any path that leaves that plane).
 /// Along lines and arcs the sweep is exact; along a NURBS piece it is Sampled
-/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is not mapped yet.
+/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is [`sweep_open`].
 fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let translate = match get(p, "frame").as_str() {
         Some("follow") => false,
         Some("translate") => true,
         _ => return Err(input("sweep", "frame")),
     };
-    if get(p, "cap").as_bool() == Some(false) {
-        return Err(Land::Unsupported("sweep open".into()));
-    }
     let path_land = |e: scx_paths::PathCause| landed(e.kind(), e.name());
     let mut segs = Vec::new();
     for side in crate::space::sides(get(p, "path"))? {
         let span = [side.interval.min(), side.interval.max()];
         segs.extend(scx_paths::curve_segs(&side.curve, span).map_err(path_land)?);
+    }
+    if get(p, "cap").as_bool() == Some(false) {
+        return sweep_open(p, &segs, translate, cx);
     }
     let (from, t) = scx_paths::along_segs(&segs, 0.0).map_err(path_land)?;
     let zone = cx.doc.resolution().zone().mm();
@@ -501,6 +583,35 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         bodies.push(made.body);
     }
     joined(bodies, cx)
+}
+
+/// An open (uncapped) `sweep`, by the pin's `sweep_placed` routes in its order: a path of
+/// lines along one line (`scx_paths::path_as_line`) is the linear sweep, the profile's walls
+/// along it ([`extrude_open`]'s `scx_make::extrude_sheet_joined`); with `frame: follow`, a path
+/// of arcs about one axis (`scx_paths::path_as_arc`) is the rotational sweep, the profile
+/// turned about it uncapped ([`turned`]'s `scx_make::revolve_open`). Any other path (the
+/// pin's sweep along segments and its curve sweep, uncapped) is not mapped yet.
+fn sweep_open(
+    p: &Json,
+    segs: &[scx_paths::PathSeg],
+    translate: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, Land> {
+    let zone = cx.doc.resolution().zone().mm();
+    if let Some(line) = scx_paths::path_as_line(segs, zone) {
+        let d = line.direction.as_vec();
+        let frame = extrude_frame(p, d)?;
+        let (chain, joins) = open_chain("sweep", get(p, "profile"), &frame, cx)?;
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(line.length));
+        return made(scx_make::extrude_sheet_joined(
+            &chain, &joins, &frame, span, cx,
+        ));
+    }
+    if !translate && let Some(arc) = scx_paths::path_as_arc(segs, zone) {
+        let profile = get(p, "profile");
+        return turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, true, cx);
+    }
+    Err(Land::Unsupported("sweep open path".into()))
 }
 
 /// `make_sphere` (center, radius): `scx_make::sphere`.
@@ -759,8 +870,8 @@ fn union_all(inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     booleaned(scx_boolean::boolean_all(first, rest, BooleanOp::Union, cx))
 }
 
-/// `blend_dropping`, `blend_setback(_open)`, `chamfer_sides` and `fillet_variable` on one
-/// operand: `scx_blend::blend_with` of the asks [`crate::blend::asks`] reads from the call.
+/// `blend_dropping`, `blend_setback(_open)`, `chamfer_sides`, `fillet_variable` and
+/// `fillet_two_distances` on one operand: `scx_blend::blend_with` of the asks [`crate::blend::asks`] reads from the call.
 fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let [o] = inputs else {
         return Err(input(op, "one operand"));

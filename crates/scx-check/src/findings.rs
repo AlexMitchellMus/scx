@@ -88,6 +88,8 @@
 //! - [`Finding::TrimShape`]: the trim is slow or turns sharply where it is read, and the
 //!   certified bound on its image does not clear it. Sampled, as `basis` says.
 
+use std::collections::BTreeSet;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -677,6 +679,44 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
     let mut budget = cx.budget();
     let (class, _) = classify(body);
     let crossed = cross::run(body, false, &mut budget, cx.stop)?;
+    let mut list = crossed.list;
+    let mut undecided = crossed.undecided;
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
+/// [`faces_cross`] on the pairs of `body` that are not two faces of `kept`: for a caller that
+/// carries some faces over unchanged (surface and loops) from a body already known to have no
+/// two faces passing through each other, so that only pairs with a new or changed face can
+/// cross (an offset's shell, whose outer faces are its input's). The pairs are
+/// [`faces_cross`]'s (boxes meeting, the lower id first), less those two kept faces make;
+/// which pairs are asked is decided from `kept` before any is. Reads only; the work is
+/// charged to a fresh budget of `cx`'s settings as [`faces_cross`] charges it.
+///
+/// # Errors
+///
+/// As [`faces_cross`].
+pub fn faces_cross_new(
+    body: &Brep,
+    kept: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let (class, _) = classify(body);
+    let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
+        .into_iter()
+        .filter(|(a, b)| !(kept.contains(a) && kept.contains(b)))
+        .collect();
+    let crossed = cross::run_pairs(body, &pairs, false, &mut budget, cx.stop)?;
     let mut list = crossed.list;
     let mut undecided = crossed.undecided;
     list.sort_by_key(gaps::finding_key);

@@ -204,6 +204,8 @@ pub(crate) struct Lobes {
     pub(crate) from: Vec<usize>,
     /// The legs at each such vertex, two a pass, read from the edges' own curves.
     legs: BTreeMap<VertexId, Vec<Leg>>,
+    /// The recorded accuracy of each such vertex that has one, in mm.
+    accuracy: BTreeMap<VertexId, f64>,
 }
 
 /// An edge as it leaves a vertex where a loop passes more than once, from the edge's own
@@ -371,6 +373,11 @@ impl Lobes {
             .uses()
             .map(|u| (u.start().id(), u.start().point()))
             .collect();
+        let accuracy: BTreeMap<VertexId, f64> = face
+            .uses()
+            .filter(|u| shared.contains(&u.start().id()))
+            .filter_map(|u| Some((u.start().id(), u.start().accuracy()?.acc.length().mm())))
+            .collect();
         let fr = pl.frame();
         let mut legs: BTreeMap<VertexId, Vec<Leg>> = BTreeMap::new();
         for (k, lp) in face.loops().enumerate() {
@@ -442,7 +449,12 @@ impl Lobes {
             })?;
         lobes.swap(0, outer);
         from.swap(0, outer);
-        Some(Self { lobes, from, legs })
+        Some(Self {
+            lobes,
+            from,
+            legs,
+            accuracy,
+        })
     }
 
     /// Where the edges at a shared vertex cross there: two of the legs there ([`Leg`], each
@@ -450,12 +462,15 @@ impl Lobes {
     /// may be the vertex), each on both legs, in a lens deeper than the `zone`. A lens that
     /// thin is one the cut ([`Self::cut`]) cannot tell from a touch: its sides stay within a
     /// few zones of each other, so the cut grows past its far end. A lens within the zone
-    /// is a double root within the rounding, a touch, and is left to the cut. A leg read
+    /// is a double root within the rounding, a touch, and is left to the cut; so is one within
+    /// the vertex's recorded accuracy, where the walls are held to touch only within it (a
+    /// boolean's touch of walls a hair into each other, the pin's #24992). A leg read
     /// from an end jet holds only near the vertex: its lens counts up to `spread` deep, the
     /// cut's reach. `Some(true)` where every leg that crosses comes from one loop (a loop
     /// crossing itself), `Some(false)` where they come from two, `None` where none cross.
     pub(crate) fn legs_cross(&self, zone: f64, spread: f64) -> Option<bool> {
-        self.legs.values().find_map(|legs| {
+        self.legs.iter().find_map(|(v, legs)| {
+            let within = self.accuracy.get(v).map_or(zone, |&a| a.max(zone));
             // The crossings found, each once (the vertex is on every pair of legs), with the
             // loops of their legs.
             let mut crossings: Vec<(Point2, [usize; 2])> = Vec::new();
@@ -464,7 +479,7 @@ impl Lobes {
                     let Some((depth, qs)) = lens(la, lb, zone) else {
                         continue;
                     };
-                    if depth <= zone || (!(la.exact && lb.exact) && depth > spread) {
+                    if depth <= within || (!(la.exact && lb.exact) && depth > spread) {
                         continue;
                     }
                     for q in qs {
@@ -1657,6 +1672,7 @@ mod tests {
             lobes: vec![square.collect(), round(-1.0, 0.0), round(c, s)],
             from: vec![0, 1, 1],
             legs: BTreeMap::new(),
+            accuracy: BTreeMap::new(),
         }
     }
 
@@ -1741,6 +1757,31 @@ mod tests {
         };
         assert_eq!(jets(3.0 * zone), Some(false));
         assert_eq!(jets(5.0 * zone), None);
+    }
+
+    /// A lens past the zone but within the vertex's recorded accuracy is a touch, as the
+    /// walls are held to touch only within it (#24992: a boolean's touch of two pins a hair
+    /// into each other); past the accuracy it crosses as before.
+    #[test]
+    fn a_lens_within_the_vertexs_accuracy_is_a_touch() {
+        use crate::replace::ReplaceRefusal as R;
+        let zone = Document::default().resolution().zone().mm();
+        let held = |d: f64, acc: f64| {
+            let mut l = two_circles_off(d);
+            l.accuracy.insert(VertexId::from_raw(0), acc);
+            refused(&l)
+        };
+        assert_eq!(held(1.5 * zone, 2.0 * zone), None);
+        assert_eq!(held(1.9 * zone, 2.0 * zone), None);
+        assert!(matches!(
+            held(3.0 * zone, 2.0 * zone),
+            Some(R::LoopsCross { .. })
+        ));
+        // An accuracy under the zone reads as the zone.
+        assert!(matches!(
+            held(1.5 * zone, 0.5 * zone),
+            Some(R::LoopsCross { .. })
+        ));
     }
 
     /// The rims of two bosses `d` into each other, the vertex taken to one of the two points
