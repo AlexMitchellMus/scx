@@ -1095,6 +1095,106 @@ fn a_sphere_touches_a_cylinder_or_torus_off_its_axis() {
     touch("moved", &moved, &mb, arr(to([0.0, 2.0, 3.0])));
 }
 
+// --------------------------------- a torus and a parallel cylinder on opposite sides (PF1586)
+
+/// A ring torus and a cylinder whose axes are parallel, their extents on opposite sides of
+/// the plane through both axes (PF1586, the pin's #22569 cusp at cut 2): they meet only on
+/// that plane, where the cylinder's rulings meet the torus's meridians. R 56, r 30 about z,
+/// over the angles `[-0.6, 0]` (below the plane y = 0) and the lower half of the tube's
+/// outside; a cylinder of radius 18 along z over the angles `[0, w]` (above it). At 68 from
+/// the axis its ruling at 86 touches the outer equator at a corner of both extents, as the
+/// cusp's faces do: one `Tangent` point, within the tolerance either way, nothing past it,
+/// the same in either order and under a rigid motion. At 60 both rulings cross the
+/// meridian, each once below the plane: two `Transversal` points. Extents on one side cross
+/// along a quartic: `General`.
+#[test]
+fn a_torus_and_a_parallel_cylinder_on_opposite_sides_meet_on_the_plane_of_their_axes() {
+    let lower = [TAU - 0.6, TAU];
+    let ring = |f| torus(f, 56.0, 30.0, Sense::Forward, lower, [PI, TAU]);
+    let post = |f, w: f64, h: [f64; 2]| cylinder(f, 18.0, Sense::Forward, [0.0, w], h);
+    let at = |x: f64| frame(p(x, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let got = |name: &str, a: &Side, b: &Side, want: &[([f64; 3], Contact)]| {
+        for (x, y) in [(a, b), (b, a)] {
+            let (curves, points) = pieces(name, solve(x, y));
+            assert!(curves.is_empty(), "{name}: {curves:?}");
+            assert_eq!(points.len(), want.len(), "{name}: {points:?}");
+            for &(w, contact) in want {
+                assert!(
+                    points
+                        .iter()
+                        .any(|q| q.contact == contact && q.point.distance(pa(w)) <= TOL),
+                    "{name}: {w:?} {contact:?} not in {points:?}"
+                );
+            }
+        }
+    };
+    let touch = [([86.0, 0.0, 0.0], Contact::Tangent)];
+    got(
+        "cusp",
+        &ring(world()),
+        &post(at(68.0), 1.0, [0.0, 10.0]),
+        &touch,
+    );
+    // Pressed in or missed by half the tolerance: the same touch.
+    for e in [-0.5 * TOL, 0.5 * TOL] {
+        let name = format!("off by {e}");
+        got(
+            &name,
+            &ring(world()),
+            &post(at(68.0 + e), 1.0, [0.0, 10.0]),
+            &touch,
+        );
+    }
+    // Apart by more than the tolerance.
+    let (curves, points) = pieces(
+        "apart",
+        solve(
+            &ring(world()),
+            &post(at(68.0 + 4.0 * TOL), 1.0, [0.0, 10.0]),
+        ),
+    );
+    assert!(curves.is_empty() && points.is_empty(), "{points:?}");
+    // Both rulings crossing the meridian below the plane z = 0.
+    let crossing = [
+        (
+            [78.0, 0.0, -(900.0_f64 - 22.0 * 22.0).sqrt()],
+            Contact::Transversal,
+        ),
+        (
+            [42.0, 0.0, -(900.0_f64 - 14.0 * 14.0).sqrt()],
+            Contact::Transversal,
+        ),
+    ];
+    got(
+        "crossing",
+        &ring(world()),
+        &post(at(60.0), PI, [-30.0, 0.0]),
+        &crossing,
+    );
+    // The cylinder's extent on the torus's side too: the quartic crosses inside both.
+    let below = cylinder(
+        at(68.0),
+        18.0,
+        Sense::Forward,
+        [TAU - 1.0, TAU],
+        [-10.0, 10.0],
+    );
+    assert!(solve(&ring(world()), &below).is_general());
+    assert!(solve(&below, &ring(world())).is_general());
+    // A rigid motion carries the touch with it.
+    let o = p(1.0, -2.0, 0.5);
+    let (z, x) = (va([0.3, -0.4, 0.866]), va([0.8, 0.6, 0.0]));
+    let tf = frame(o, z, x);
+    let y = *tf.z().cross(*tf.x()).normalized().unwrap();
+    let to = |l: [f64; 3]| o + *tf.x() * l[0] + y * l[1] + *tf.z() * l[2];
+    got(
+        "moved",
+        &ring(tf),
+        &post(frame(to([68.0, 0.0, 0.0]), z, x), 1.0, [0.0, 10.0]),
+        &[(arr(to([86.0, 0.0, 0.0])), Contact::Tangent)],
+    );
+}
+
 // ------------------------------------------- ported from the pin (81 §9): unequal extents
 
 /// Two radius-5 cylinders along z, the second's axis at `(e, 0)`, over the heights `ha` and

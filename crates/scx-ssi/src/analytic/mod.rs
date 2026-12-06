@@ -30,6 +30,9 @@
 //!   §4.2);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
+//! - a ring torus and a cylinder with parallel axes, their extents on opposite sides of the
+//!   plane through both axes: the points where the cylinder's rulings meet the torus's
+//!   meridians on that plane (`mirrored.rs`, row PF1586);
 //! - a sphere and a cylinder through its centre with the sphere's radius more than the
 //!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
 //!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
@@ -115,6 +118,7 @@
 //! | two cylinders or cones about one inscribed sphere | `a`'s sections by the two planes `L_a = +- L_b` (conics), cut at the branch points where the circles of contact cross, each a `Tangent` point | the axes' distance plus the spheres' radii apart past the tolerance; a section holding a tangent piece or a touch; the circles of contact touching |
 //!
 //! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
+//! | a ring torus and a cylinder, axes parallel, extents on opposite sides of the plane through the axes | the rulings' crossings and touches of the meridians on that plane, or empty | a tilt moving a point past the tolerance, a miss between the tolerance and its slack, extents on one side (a quartic) |
 //!
 //! A curve that runs through a branch point is cut there: the surfaces are tangent at it,
 //! and `n_a x n_b` turns over across it, so each piece runs along its own.
@@ -128,6 +132,7 @@ mod band;
 mod clip;
 mod coaxial;
 mod extruded;
+mod mirrored;
 mod nodal;
 mod overlap;
 mod quadric;

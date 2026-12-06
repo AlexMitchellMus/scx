@@ -1411,6 +1411,8 @@ fn cusp_block() -> CuspBlock {
     body = subtract(&body, &s1).unwrap_or_else(|e| panic!("cut 1: {e:?}"));
     // cut 2: two curved triangles touching at their cusps, swept along the top arc
     let path2 = [cusp_arc_x([0.0, 0.0, -c], rb, FRAC_PI_2, phi_t)];
+    let before = volume(&body);
+    let mut removed = 0.0;
     for s in [1.0_f64, -1.0] {
         let za = ya(s * w);
         let (a, b, cc) = ([s * w, 0.0, za], [0.0, 0.0, r0], [s * w, 0.0, r0]);
@@ -1422,16 +1424,28 @@ fn cusp_block() -> CuspBlock {
             [arc(FRAC_PI_2, ta), line(a, cc), line(cc, b)]
         };
         let s2 = placed_sweep(&tri, &path2);
+        removed += volume(&s2);
         body = subtract(&body, &s2).unwrap_or_else(|e| panic!("cut 2 ({s}): {e:?}"));
     }
+    // The pin's [9, 19, 12] keeps the two tools' pieces of the one torus as two faces, split
+    // along its outer equator from the ball to the cusp; scx's boolean leaves one face of the
+    // torus there (one face, one edge and one vertex fewer, the same solid).
     assert_eq!(
         (
             body.faces().len(),
             body.edges().len(),
             body.vertices().len()
         ),
-        (9, 19, 12),
+        (8, 17, 11),
         "the block after cut 2"
+    );
+    // Each tool lies in the block, touching its top, its sides and each other: the cut
+    // removes their volumes, no more and no less.
+    let after = volume(&body);
+    assert!(
+        (before - removed - after).abs() <= 1e-9 * before,
+        "cut 2: {after} vs {}",
+        before - removed
     );
     let alpha = phi_t - FRAC_PI_2;
     let v = [0.0, -sin(alpha), cos(alpha)];
@@ -1483,6 +1497,16 @@ fn cusp_tools(block: &CuspBlock, seed: u32, noise: f64) -> [Brep; 2] {
     ]
 }
 
+/// The pin's `cusp_block` (#15049, #22569) as far as cut 2: the tool's torus touches the
+/// block's back-arc cylinder at the cusp alone, a corner of both faces' extents (PF1586,
+/// `scx_ssi`'s parallel torus and cylinder on opposite sides of their axes' plane), and the
+/// cut removes the tools' volumes ([`cusp_block`]'s checks).
+#[test]
+fn a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp() {
+    let block = cusp_block();
+    assert!(volume(&block.body) > 0.0);
+}
+
 /// Pin #15049 and #22569 (`a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_
 /// rounding`): a sweep cut whose profile has a cusp, an arc running tangentially into a
 /// line, swept round the axis of a cylinder that line sweeps onto. For each of the pin's
@@ -1491,12 +1515,12 @@ fn cusp_tools(block: &CuspBlock, seed: u32, noise: f64) -> [Brep; 2] {
 /// also asks its full check and points on the result's faces; scx-rig's tests have no
 /// check, so those are a test-gaps line.
 ///
-/// Open: scx refuses cut 2, before #22569's contacts: the tool's torus (the triangle's arc
-/// swept along the top arc) touches the block's back-arc cylinder (radius 18, axis parallel
-/// to the torus's) at one point, the cusp, at a corner of both faces' extents
-/// (`SsiPair Cylinder-Torus Unresolved` at (5e-5, -48.79, 14.82), a box 5.4e-6 across).
+/// Open: cut 2 builds (PF1586, [`a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp`]);
+/// cut 3's first tool is not made: its arc (radius 30, about a centre 12 from the back arc's
+/// axis) swept along the back arc is a spindle torus, which the sweep's walls refuse
+/// (`Unsupported("spindle_torus")`), before any of #22569's contacts.
 #[test]
-#[ignore = "Open: cut 2 refuses SsiPair Cylinder-Torus Unresolved at the cusp (the pin's #15049 contacts)"]
+#[ignore = "Open: cut 3's tool sweep refuses Unsupported spindle_torus (a profile arc whose circle crosses the path's axis)"]
 fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
     let block = cusp_block();
     let whole = volume(&block.body);
