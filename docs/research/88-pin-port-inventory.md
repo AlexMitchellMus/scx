@@ -45413,7 +45413,7 @@ The pin: its screw-wall section with a coaxial cylinder gives the wall's uv line
 
 **Tests.** `scx-make` `thread_on_shank::{the_thread_cut_to_its_can_holds_the_closed_form_volume, the_shank_with_its_thread_adds_the_thread_outside_it, the_shank_and_the_thread_less_each_other}` (all refuse on main). `scx-brep` `a_band_winding_ten_turns_holds_its_ninth` (boolean26). Removed none.
 
-**Cost** (instructions:u, one pinned core, best of 3, release; the op = run minus the run that only builds the operands): the union, scx 8.878 G against the pin's 9.863 G (0.90x). Main refused it.
+**Cost** (instructions:u, one pinned core, best of 3, release; the op = run minus the run that only builds the operands): the union, scx 9.536 G against the pin's 9.863 G (0.97x). Main refused it.
 
 retries: `build::on_net` is a new last step in the existing PF1251 splice chain (scx's own; Owed::ScxRetry, recorded on the result through `late`): it runs only where every earlier step left the merged face winding. The pin completes the merged face's seam up front (`complete_merged_face_seam`); extending the run-on to this shape would retire it. The flank's cubic arcs are the existing PF1216 fallback (Owed::ScxRetry).
 slow-downs: one seam solve per seam node a cubic run ends at; the lift loop runs over the hull's width in periods (7.7 here).
