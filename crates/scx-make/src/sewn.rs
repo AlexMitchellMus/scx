@@ -328,6 +328,17 @@ pub enum SewFault {
         /// The other end.
         b: Point3,
     },
+    /// The faces close one solid that touches itself along the line `a`-`b` whose ends split
+    /// into a vertex per fan: each wedge's contact edge lies on the other's and its end
+    /// vertices on the other's, which scx's check rejects as coincident. The pin keeps the two
+    /// coincident edges (SMLib's form); scx refuses it until the contact is made one radial
+    /// edge (coordinator ruling 12-06 SEW: SPLIT-END LINE CONTACT, PF1548).
+    LineContact {
+        /// One end of the line.
+        a: Point3,
+        /// The other end.
+        b: Point3,
+    },
 }
 
 impl fmt::Display for SewFault {
@@ -361,6 +372,12 @@ impl fmt::Display for SewFault {
                 f,
                 "the solid touches itself along the line from ({}, {}, {}) to ({}, {}, {}): \
                  not a manifold",
+                a.x, a.y, a.z, b.x, b.y, b.z
+            ),
+            Self::LineContact { a, b } => write!(
+                f,
+                "the solid touches itself along the line from ({}, {}, {}) to ({}, {}, {}) \
+                 (its ends split): two coincident edges, not built",
                 a.x, a.y, a.z, b.x, b.y, b.z
             ),
         }
@@ -1350,17 +1367,20 @@ fn split_vertex_fans(points: &mut Vec<Point3>, edges: &mut [SplineEdge], users: 
 /// A contact line's ends, and each of its edges with its end vertices.
 type ContactLine = ((Point3, Point3), Vec<(usize, [usize; 2])>);
 
-/// The first contact line whose two edges (one per sheet) still share a vertex once the
-/// vertex fans are split: there the solid's two wedges of material meet through one vertex,
-/// so it pinches along the line and is not a manifold (coordinator ruling 12-06, KC-24). A
-/// line whose ends split into a vertex per fan is two edges apart and not looked at.
-fn pinch(
+/// The refusal for the first contact line, once the vertex fans are split (scx makes no
+/// edge contact yet; PF1548 will make it one radial edge). Where its two edges (one per
+/// sheet) still share a vertex, the solid's two wedges of material meet through it, so it
+/// pinches along the line and is not a manifold: [`SewFault::Pinch`] (coordinator ruling
+/// 12-06, KC-24). Where its ends split into a vertex per fan, the two edges and their end
+/// vertices coincide, which the check rejects: [`SewFault::LineContact`] (ruling 12-06 SEW:
+/// SPLIT-END LINE CONTACT).
+fn contact_line(
     faces: &[SewFace],
     sheets: &Sheets,
     loops_of: &[Loops],
     edges: &[SplineEdge],
     grid: Grid,
-) -> Option<(Point3, Point3)> {
+) -> Option<SewFault> {
     // Each contact line by its end cells: its ends and its edges' end vertices.
     let mut lines: BTreeMap<(Key, Key), ContactLine> = BTreeMap::new();
     for (fi, (f, loops)) in faces.iter().zip(loops_of).enumerate() {
@@ -1383,13 +1403,21 @@ fn pinch(
             }
         }
     }
-    lines.values().find_map(|(at, ends)| {
+    lines.values().find_map(|((a, b), ends)| {
+        let (a, b) = (*a, *b);
+        if ends.len() < 2 {
+            return None;
+        }
         let shared = ends.iter().enumerate().any(|(i, (_, p))| {
             ends.iter()
                 .skip(i + 1)
                 .any(|(_, q)| p.iter().any(|v| q.contains(v)))
         });
-        shared.then_some(*at)
+        Some(if shared {
+            SewFault::Pinch { a, b }
+        } else {
+            SewFault::LineContact { a, b }
+        })
     })
 }
 
@@ -1606,8 +1634,8 @@ fn sew_impl(
             return Err(refuse(SewFault::EdgeContactOnly));
         }
         split_vertex_fans(&mut built.points, &mut built.edges, &users);
-        if let Some((a, b)) = pinch(faces, &sheets, &loops_of, &built.edges, grid) {
-            return Err(refuse(SewFault::Pinch { a, b }));
+        if let Some(fault) = contact_line(faces, &sheets, &loops_of, &built.edges, grid) {
+            return Err(refuse(fault));
         }
     }
     join_touching_loops(&mut loops_of, &built.edges);

@@ -87,7 +87,7 @@ pub(super) fn turned(
     let r = r.mm();
     let Some(Reading::Still {
         still, off, focal, ..
-    }) = read(ask, budget, stop)?
+    }) = read(ask, true, budget, stop)?
     else {
         return Ok(None);
     };
@@ -315,7 +315,7 @@ pub(super) fn open_zone(
         return Ok(None);
     }
     let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
-    let (c, k, named, focal) = match read(ask, budget, stop)? {
+    let (c, k, named, focal) = match read(ask, true, budget, stop)? {
         Some(Reading::Partial { k, least }) => {
             let Some(&face) = ask.faces.get(k) else {
                 return Ok(None);
@@ -456,6 +456,7 @@ const SECTION_STEPS: usize = 50;
 /// was read as and that surface's radius from the ball's, summed.
 fn read(
     ask: &Ask<'_, '_>,
+    held: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Reading>, TraceError> {
@@ -480,7 +481,7 @@ fn read(
         _ => return Ok(None),
     };
     // the pole's face must carry the chain on at both ends, or the round is not built
-    if !held_on(ask, 1 - k) {
+    if held && !held_on(ask, 1 - k) {
         return Ok(None);
     }
     let own = if k == 0 { s0 } else { s1 };
@@ -523,6 +524,29 @@ fn read(
         .still(Length::from_mm(SHARE * ask.tol))
         .filter(|s| s.collapsed() == k)
         .map(|s| Reading::of(s, deviation + s.gap(), ask)))
+}
+
+/// Whether the asked blend's ball stands still ([`read`]), the chain's links beside it not
+/// asked: its section is the great circle's, not one square to the edge, so a station of the
+/// edge's has none ([`crate::trace::contact`]; row `PF1495`). The pin decides such a round by
+/// its closed form (`classify_ball_on_collapsed_offset`) and probes no rail of it past a face
+/// (`tangent_rollover_supports`, before `rails_wholly_past`).
+///
+/// # Errors
+///
+/// The budget's and the stop's, and a refused read of the collapsed face.
+pub(crate) fn stands(
+    ask: &Ask<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (Section::Circle, Size::Constant(_)) = (ask.blend.section(), ask.blend.size()) else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        read(ask, false, budget, stop)?,
+        Some(Reading::Still { .. })
+    ))
 }
 
 /// What [`read`] finds of a still ball.

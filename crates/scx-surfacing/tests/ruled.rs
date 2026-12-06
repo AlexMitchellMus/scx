@@ -2,8 +2,8 @@
 //! Ruled strips off a body's edge chain (`scx_surfacing::ruled`, row `KC-23`), judged against
 //! closed forms: the pin's (SolidCraft kernel `surface_ruled`) tests carried over, a straight
 //! edge in every mode, a circle in every mode, a closed chain round a block's top mitred and
-//! rounded, an inside corner cut back, a free strip's far curve and its handles, and the
-//! refusals typed.
+//! rounded, an inside corner cut back, a free strip's far curve and its handles, the close
+//! strips of the law extension (refined to a tolerance, folds refused), and the refusals typed.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -28,8 +28,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
+use scx_surface::ruled_strip::{STRAY_SAMPLES, far_tolerance, ruling_angle};
 use scx_surfacing::ruled::{
     Corners, Piece, RuledStrip, Rulings, StripError, StripRefusal, far_handles, ruled_strip,
+    ruled_strip_close,
 };
 use scx_testkit::bodies::made::{Span, block, cylinder, extrude};
 
@@ -571,4 +573,213 @@ fn hostile_settings_are_refused() {
         refusal(strip(Rulings::Normal, 2.0, top), &apart),
         StripError::Refused(StripRefusal::NotOneChain)
     );
+}
+
+/// The saddle `z = xy / 20` over the 10 x 10 square, as one bilinear sheet, and its edge
+/// `y = 0` (where the normal turns from +z towards -y as x grows).
+fn saddle() -> (Brep, FaceId, [EdgeId; 1]) {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 5.0],
+        ],
+    )
+    .unwrap();
+    let surface = NurbsSurface::new(k(), k(), net, None).unwrap();
+    let made = with_cx(|cx| scx_make::nurbs_sheet(surface, None, cx)).unwrap();
+    let edge = [edge_at(&made.body, p(5.0, 0.0, 0.0))];
+    (made.body, made.faces, edge)
+}
+
+/// The ruling's end over the saddle's edge at `u` (x = 10u), 3 along the unit normal:
+/// (10u, -3u/r, 6/r), r = sqrt(u^2 + 4).
+fn saddle_end(u: f64) -> Point3 {
+    let r = (u * u + 4.0).sqrt();
+    p(10.0 * u, -3.0 * u / r, 6.0 / r)
+}
+
+/// The far edge of a one-strip sheet off the saddle's edge (the edge whose ends are both
+/// off the base): 20 001 even points along it, and its control point count.
+fn far_edge(b: &Brep) -> (Vec<Point3>, usize) {
+    b.edges()
+        .find_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let iv = *interval;
+            let (a, z) = (curve.point(iv.min()), curve.point(iv.max()));
+            if !(a.z > 1e-9 && z.z > 1e-9) {
+                return None;
+            }
+            let count = curve.nurbs_over(iv).map_or(0, |n| n.points().len());
+            let pts = (0..=20_000)
+                .map(|i| curve.point(iv.min() + (iv.max() - iv.min()) * f64::from(i) / 20_000.0))
+                .collect();
+            Some((pts, count))
+        })
+        .unwrap()
+}
+
+/// The largest distance from the rulings' ends at `samples` + 1 even parameters of the edge
+/// to the far edge (by a dense polyline of it, 20 000 chords, each off the curve by far less
+/// than the tolerance).
+fn far_deviation(b: &Brep, samples: u32) -> f64 {
+    let (on_far, _) = far_edge(b);
+    (0..=samples)
+        .map(|i| {
+            let want = saddle_end(f64::from(i) / f64::from(samples));
+            on_far
+                .windows(2)
+                .map(|w| segment_distance(w[0], w[1], want))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The distance from `q` to the segment `a`-`b`.
+fn segment_distance(a: Point3, b: Point3, q: Point3) -> f64 {
+    let ab = b - a;
+    let t = ((q - a).dot(ab) / ab.dot(ab).max(1e-300)).clamp(0.0, 1.0);
+    q.distance(a + ab * t)
+}
+
+/// The law extension's strip off a free-form edge (the pin's `ruled_surface_close`, from
+/// `a_law_extension_of_a_trimmed_curved_edge`: "the far edge follows the rulings' ends, to the
+/// law tolerance, 1e-5 of size + length"): the saddle's edge, 3 along the normal. The faired
+/// strip strays 8.5e-2; the close strip's edge is halved until its far curve passes within
+/// the tolerance at the samples, and within it plus the pin's 1e-4 slack between them. It
+/// stays one face, free, owed as the pin's fit.
+#[test]
+fn a_close_strip_follows_its_rulings_ends() {
+    let (b, face, edge) = saddle();
+    let r = strip(Rulings::Normal, 3.0, face);
+    let size = 225f64.sqrt();
+    let tol = far_tolerance(size, 3.0);
+    let s = with_cx(|cx| ruled_strip_close(&b, &edge, &r, tol, cx)).unwrap();
+    assert_eq!(s.done.body.faces().len(), 1);
+    assert_eq!(s.free, vec![true]);
+    assert!(
+        s.done
+            .report
+            .warnings
+            .iter()
+            .any(|w| format!("{w:?}").contains("RuledFarCurve")),
+        "the fit is recorded owed: {:?}",
+        s.done.report.warnings
+    );
+    let at_samples = far_deviation(&s.done.body, u32::try_from(STRAY_SAMPLES).unwrap());
+    let between = far_deviation(&s.done.body, 1000);
+    let (_, count) = far_edge(&s.done.body);
+    println!(
+        "close far curve: {count} control points, {at_samples:e} at the samples, {between:e} between (tol {tol:e})"
+    );
+    assert!(at_samples <= tol * 1.01, "{at_samples} vs {tol}");
+    assert!(between < tol + 1e-4, "{between} vs {tol}");
+    // the cubic's 4 control points did not reach it: the edge was halved
+    assert!(count > 4, "{count}");
+    let faired = with_cx(|cx| ruled_strip(&b, &edge, &r, cx)).unwrap();
+    assert!(far_deviation(&faired.done.body, 100) > 1e-2);
+    // the same strip as the faired one in its corners: the rulings' ends at the edge's ends
+    for q in [saddle_end(0.0), saddle_end(1.0)] {
+        assert!(
+            s.done
+                .body
+                .vertices()
+                .any(|vx| vx.point().distance(q) < 1e-9),
+            "{q:?}"
+        );
+    }
+}
+
+/// A close strip asked for more than the halvings can give is refused, typed, never built
+/// loose; a tolerance not finite and positive and handles are refused up front.
+#[test]
+fn a_close_strip_refuses_what_it_cannot_follow() {
+    let (b, face, edge) = saddle();
+    let r = strip(Rulings::Normal, 3.0, face);
+    let close = |r: &RuledStrip, tol: f64| with_cx(|cx| ruled_strip_close(&b, &edge, r, tol, cx));
+    assert_eq!(
+        close(&r, 1e-13).unwrap_err(),
+        StripError::Refused(StripRefusal::FarStrays {
+            strip: 0,
+            tol: 1e-13
+        })
+    );
+    for tol in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            close(&r, tol).unwrap_err(),
+            StripError::Refused(StripRefusal::Tolerance(_))
+        ));
+    }
+    let handles = RuledStrip {
+        handles: vec![Some(vec![p(0.0, 0.0, 0.0); 2])],
+        ..r.clone()
+    };
+    assert_eq!(
+        close(&handles, 1e-3).unwrap_err(),
+        StripError::Refused(StripRefusal::HandlesForClose)
+    );
+    // no handles given, `None` per strip, is the default
+    let none = RuledStrip {
+        handles: vec![None],
+        ..r
+    };
+    assert!(close(&none, 1e-3).is_ok());
+}
+
+/// The law extension off a cylinder's top rim (radius 10), its wall the face beside it (the
+/// pin's `a_law_extension_off_a_cylinder` and `law_extensions_refused`, the strip alone): at
+/// 0 degrees the wall continued 5 up, 2 pi 10 5; at 30 degrees toward the wall's normal the
+/// cone frustum out to radius 12.5, slant 5, pi (10 + 12.5) 5; at -60 degrees leaning in, 5
+/// long it reaches radius 10 - 5 sin 60 (pi (10 + 5.67) 5), but 15 long its rulings cross the
+/// axis and the strip folds: refused.
+#[test]
+fn a_close_strip_off_a_rim_folds_past_its_axis() {
+    let made = cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &doc()).unwrap();
+    let c = made.body;
+    let (top, wall) = (made.faces.top, made.faces.wall);
+    let rim: Vec<EdgeId> = c.face(top).unwrap().uses().map(|u| u.edge().id()).collect();
+    let law = |deg: f64, d: f64| {
+        strip(
+            Rulings::Angle {
+                angle: ruling_angle(deg.to_radians()).unwrap(),
+                reference: None,
+            },
+            d,
+            wall,
+        )
+    };
+    let tol = far_tolerance(30.0, 5.0);
+    let s60 = 60f64.to_radians().sin();
+    for (deg, want, top_z) in [
+        (0.0, 2.0 * PI * 10.0 * 5.0, 25.0),
+        (30.0, PI * 22.5 * 5.0, 20.0 + 5.0 * 30f64.to_radians().cos()),
+        (-60.0, PI * (20.0 - 5.0 * s60) * 5.0, 22.5),
+    ] {
+        let s = with_cx(|cx| ruled_strip_close(&c, &rim, &law(deg, 5.0), tol, cx)).unwrap();
+        let body = &s.done.body;
+        assert!(
+            rel(area_of(body), want) < 1e-6,
+            "{deg}: {} vs {want}",
+            area_of(body)
+        );
+        assert!(s.free.iter().all(|f| !f), "{deg}: exact");
+        let (_, hi) = vertex_box(body);
+        assert!((hi.z - top_z).abs() < 1e-9, "{deg}: {hi:?}");
+    }
+    assert_eq!(
+        with_cx(|cx| ruled_strip_close(&c, &rim, &law(-60.0, 15.0), tol, cx)).unwrap_err(),
+        StripError::Refused(StripRefusal::Folds { strip: 0 })
+    );
+    // the faired ruled surface takes no fold check (the pin's: only the close arm has one)
+    let faired = with_cx(|cx| ruled_strip(&c, &rim, &law(-60.0, 15.0), cx));
+    assert!(!matches!(
+        faired,
+        Err(StripError::Refused(StripRefusal::Folds { .. }))
+    ));
 }

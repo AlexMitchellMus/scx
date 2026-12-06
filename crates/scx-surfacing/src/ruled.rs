@@ -26,14 +26,18 @@
 //! |---|---|
 //! | `ruled_surface`, `ruled_surface_with`, `built` | [`ruled_strip`] (whole) |
 //! | `ruled_far_handles` | [`far_handles`] (whole) |
-//! | `ruled_surface_close` (the law extension's strips) | not ported in this slice: the `refine` arm of `planned` |
-//! | `planned`: the chain, the face beside each edge, the readings, the far curves | `plan` (whole but `refine`); the chain by edges, not by picked points (the pin's `picked_chain` by points is app level): [`chain`] |
+//! | `ruled_surface_close` (the law extension's strips) | [`ruled_strip_close`] (whole): `plan`'s `Fit::Close` arm |
+//! | `planned`: the chain, the face beside each edge, the readings, the far curves, the `refine` loop and fold check | `plan` (whole); the chain by edges, not by picked points (the pin's `picked_chain` by points is app level): [`chain`] |
 //! | `Ruled`, `RuledMode`, `RuledCorners` | [`RuledStrip`], [`Rulings`], [`Corners`] |
 //! | `Field::ruling`, `Rulings::at`, `Sampled::of`, `affine`, `Affine` | `ruling`, `reading`, `sampled`, `affine` (whole) |
-//! | `base_curve`, `cubic_if_straight`, `without_smooth_joints`, `halved` | `base_form` over [`scx_curve::Curve::nurbs_over`]; `cubic_if_straight` by exact degree elevation; `without_smooth_joints` by the certified knot removal (`halved` belongs to the close arm) |
-//! | `far_curves`, `Normal`, `rational_basis`, `end_directions`, `Far` | `far_curves` (whole, Sampled), the normal equations solved by [`scx_num::matrix::Matrix`]'s LU |
+//! | `base_curve`, `cubic_if_straight`, `without_smooth_joints`, `halved` | `base_form` over [`scx_curve::Curve::nurbs_over`]; `cubic_if_straight` by exact degree elevation; `without_smooth_joints` by the certified knot removal; `halved` over [`scx_nurbs::KnotVector::span_midpoints`] and Boehm insertion |
+//! | `far_curves` (faired and `close`), `CLOSE_PER_SPAN`, `Normal`, `rational_basis`, `end_directions`, `Far` | `far_curves` (whole, Sampled), the normal equations solved by [`scx_num::matrix::Matrix`]'s LU |
 //! | `Joint::new`, `side`, `corner_faces`, `Strip::face`, `revolved`, `polygon`, `face_of` | `joint`, `Joint::side`, `corner_faces`, `strip_face` over the core makers (whole) |
 //! | `sheet_of` (SMLib stitching) | [`scx_stitch::stitch`] with [`Want::Sheets`] |
+//!
+//! [`ruled_strip_close`] refines its free far curves by a stated bound (halving the edges'
+//! spans while a far curve strays past the tolerance, a bounded number of rounds, then a typed
+//! refusal): the pin's adaptive refinement, not a retry.
 //!
 //! The pin's constants are kept and named where they are used (`SAMPLES`, `SAME_RULING`, the
 //! fit's weights); the pin's `eps` (`1e-9 (1 + size + distance)`) is kept as its classification
@@ -75,6 +79,9 @@ const W_JOIN: f64 = 1e3;
 const FAIR_PER_SPAN: usize = 4;
 /// Most free control points one fit takes, a dense system (the pin's `MAX_FREE`).
 pub const MAX_FREE: usize = 1200;
+/// Closeness samples inside each knot span where a close far curve is fitted (the pin's
+/// `CLOSE_PER_SPAN`).
+const CLOSE_PER_SPAN: usize = 6;
 
 /// The direction a strip leaves its edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +204,26 @@ pub enum StripRefusal {
     StripsCross(Point3),
     /// At a round corner the strips turn back on each other.
     TurnBack(Point3),
+    /// A close strip's tolerance is not finite and positive ([`ruled_strip_close`]).
+    Tolerance(f64),
+    /// Handles given to [`ruled_strip_close`], whose far curves follow the rulings' ends.
+    HandlesForClose,
+    /// A close strip's far edge still strays past the tolerance from its rulings' ends after
+    /// [`scx_surface::ruled_strip::MAX_HALVINGS`] rounds of halving its edge's spans, or
+    /// another round would pass [`MAX_FREE`] (the pin's refusal: try a shorter distance or a
+    /// smaller angle).
+    FarStrays {
+        /// The strip's place in the chain (the first still straying).
+        strip: usize,
+        /// The tolerance asked.
+        tol: f64,
+    },
+    /// A close strip folds over itself: its far edge runs against its edge, so its rulings
+    /// cross before they end (try a shorter distance or a smaller angle).
+    Folds {
+        /// The strip's place in the chain.
+        strip: usize,
+    },
 }
 
 /// What this build does not make yet.
@@ -232,6 +259,8 @@ pub enum StripError {
     Nurbs(NurbsError),
     /// The faces did not stitch.
     Stitch(StitchError),
+    /// A close strip's check could not evaluate its far edge or its rulings' ends.
+    Check(scx_surface::ruled_strip::StripError),
 }
 
 /// A point's coordinates, in mm.
@@ -274,6 +303,20 @@ impl fmt::Display for StripRefusal {
             ),
             Self::StripsCross(p) => point_at(f, "the strips cross", *p),
             Self::TurnBack(p) => point_at(f, "the chain turns back", *p),
+            Self::Tolerance(t) => write!(f, "the tolerance {t} is not finite and positive"),
+            Self::HandlesForClose => {
+                f.write_str("a close strip's far curves follow its rulings: it takes no handles")
+            }
+            Self::FarStrays { strip, tol } => write!(
+                f,
+                "strip {strip}'s far edge can't be made to follow its rulings within {tol} mm: \
+                 try a shorter distance or a smaller angle"
+            ),
+            Self::Folds { strip } => write!(
+                f,
+                "strip {strip} would fold over itself (its rulings cross before they end): \
+                 use a shorter distance or a smaller angle"
+            ),
         }
     }
 }
@@ -303,6 +346,18 @@ impl fmt::Display for StripError {
             Self::Ruled(e) => write!(f, "ruled strip: {e}"),
             Self::Nurbs(e) => write!(f, "ruled strip: {e}"),
             Self::Stitch(e) => write!(f, "ruled strip: {e}"),
+            Self::Check(e) => {
+                use scx_surface::ruled_strip::StripError as Check;
+                f.write_str(match e {
+                    Check::NotEvaluated => {
+                        "ruled strip: a close strip's far edge or ruling end can't be evaluated"
+                    }
+                    Check::NotANumber => {
+                        "ruled strip: a close strip's distance from its rulings is not a number"
+                    }
+                    _ => "ruled strip: a close strip's check has no answer",
+                })
+            }
         }
     }
 }
@@ -914,6 +969,44 @@ impl Normal {
     }
 }
 
+/// Whether a close strip's far curve `top` strays more than `tol` from its rulings' ends at
+/// any of [`scx_surface::ruled_strip::STRAY_SAMPLES`] + 1 parameters (the pin's
+/// `ruled_strip::strays`; Sampled, [`Owed::RuledFarCurve`]). A ruling end that cannot be read
+/// gives that read's error.
+fn strays_from(
+    far: &Far<'_>,
+    top: &NurbsCurve<3>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, StripError> {
+    let mut failed = None;
+    let strays = scx_surface::ruled_strip::strays(tol, |f| {
+        let on = point(top, f)?;
+        match far.end_at(f, cx) {
+            Ok(end) => Some((on.to_vec(), end.to_vec())),
+            Err(e) => {
+                failed = Some(e);
+                None
+            }
+        }
+    });
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    strays.map_err(StripError::Check)
+}
+
+/// `c` with a knot inserted once at the middle of each of its spans (the pin's `halved` over
+/// `curve_knots::halve_spans`; Boehm's insertion): the same curve, twice the spans, so a far
+/// curve on its knots has twice the freedom.
+fn halved(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, StripError> {
+    let mut out = c.clone();
+    for t in c.knot_vector().span_midpoints() {
+        out = out.insert_knot(t, 1)?;
+    }
+    Ok(out)
+}
+
 /// `c` with the Cartesian control points `pts`, its knots and weights kept.
 fn with_points(c: &NurbsCurve<3>, pts: &[Point3]) -> Result<NurbsCurve<3>, StripError> {
     Ok(NurbsCurve::new(
@@ -927,10 +1020,18 @@ fn with_points(c: &NurbsCurve<3>, pts: &[Point3]) -> Result<NurbsCurve<3>, Strip
 /// `far_curves`): closeness at the Greville abscissae, fairness, end tangents along the chord,
 /// and first and second derivatives matched across smooth shared joints. Sampled:
 /// [`Owed::RuledFarCurve`].
+///
+/// With `close` ([`ruled_strip_close`], the law extension's strips) each far curve instead
+/// follows its rulings' ends as closely as its edge's spline space allows: from corner to
+/// corner, its interior control points the least-squares fit of the rulings' ends at the
+/// Greville abscissae and at [`CLOSE_PER_SPAN`] parameters inside each span, with no bending,
+/// end-tangent or joint terms. With spans enough (`plan` halves them) it runs as near the ends
+/// as asked.
 fn far_curves(
     fars: &[Option<Far<'_>>],
     exact: &[Option<NurbsCurve<3>>],
     smooth: &[bool],
+    close: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Option<NurbsCurve<3>>>, StripError> {
     let m = fars
@@ -980,6 +1081,17 @@ fn far_curves(
                 _ => None,
             })
             .collect();
+        if close {
+            // closeness inside each span too, and nothing else
+            for (a, z) in spans {
+                for q in 0..CLOSE_PER_SPAN {
+                    let t = a + (z - a) * (q as f64 + 0.5) / CLOSE_PER_SPAN as f64;
+                    let end = far.end_at(((t - t0) / (t1 - t0)).clamp(0.0, 1.0), cx)?;
+                    sys.row(&terms(t, 0, 1.0)?, end.to_vec(), W_CLOSE);
+                }
+            }
+            continue;
+        }
         // fairness: |F''|^2 by arc length over each span, times length^3 (dimensionless)
         for (a, z) in spans {
             for q in 0..FAIR_PER_SPAN {
@@ -1008,7 +1120,7 @@ fn far_curves(
     }
     // joints: the first and second derivatives by arc length agree across a smooth joint
     for k in 0..n {
-        if !smooth.get(k).copied().unwrap_or(false) {
+        if close || !smooth.get(k).copied().unwrap_or(false) {
             continue;
         }
         let next = (k + 1) % n;
@@ -1689,10 +1801,25 @@ fn checked(r: &RuledStrip) -> Result<Rulings, StripError> {
     })
 }
 
+/// How the free strips' far curves are fitted.
+#[derive(Clone, Copy, Debug)]
+enum Fit {
+    /// Faired, the caller's handles taken where given ([`ruled_strip`]).
+    Fair,
+    /// Close to the rulings' ends, within this tolerance, the edges' spans halved until they
+    /// are ([`ruled_strip_close`]); a strip that folds is refused.
+    Close(f64),
+}
+
+/// The chain of `edges`, each edge's rulings read, and its strips with their far edges (the
+/// pin's `planned`): free far curves faired with `r`'s handles, or for [`Fit::Close`] fitted
+/// to the rulings' ends and refined until they pass within the tolerance (the pin's `refine`
+/// arm), each strip then checked for folding.
 fn plan(
     body: &Brep,
     edges: &[EdgeId],
     r: &RuledStrip,
+    fit: Fit,
     cx: &mut Cx<'_>,
 ) -> Result<Plan, StripError> {
     let rulings = checked(r)?;
@@ -1871,6 +1998,7 @@ fn plan(
         })
         .collect();
     let corner = |r: &Reading| r.p + r.ruling * d;
+    // exact strips' far edges are their edges' images (their bases are never halved)
     let exact: Vec<Option<NurbsCurve<3>>> = readings
         .iter()
         .zip(&bases)
@@ -1886,43 +2014,82 @@ fn plan(
         })
         .map(Option::transpose)
         .collect::<Result<_, _>>()?;
-    let mut index = 0;
-    let mut fars = Vec::with_capacity(n);
-    for (k, (s, side)) in readings.iter().zip(&sides).enumerate() {
-        let given = handles.get(k).cloned().flatten();
-        if s.affine.is_some() {
-            if given.is_some() {
-                return refused(StripRefusal::HandlesForExact { strip: k });
+    // Fit::Close: refinement by a stated bound, not a retry. Each round fits the far curves
+    // on the bases as they stand; a free strip whose far curve strays past `tol` from its
+    // rulings' ends (at STRAY_SAMPLES parameters) has its base's spans halved by exact knot
+    // insertion (the same curve, twice the freedom) and the fit is made again, for at most
+    // MAX_HALVINGS rounds and while the free points stay within MAX_FREE; past that it is
+    // refused. The pin's `planned` loop with `refine: Some(tol)`.
+    let mut round = 0;
+    let tops = loop {
+        let mut index = 0;
+        let mut fars = Vec::with_capacity(n);
+        for (k, (s, side)) in readings.iter().zip(&sides).enumerate() {
+            let given = handles.get(k).cloned().flatten();
+            if s.affine.is_some() {
+                if given.is_some() {
+                    return refused(StripRefusal::HandlesForExact { strip: k });
+                }
+                fars.push(None);
+                continue;
             }
-            fars.push(None);
-            continue;
+            let base = bases
+                .get(k)
+                .ok_or(StripError::Refused(StripRefusal::Edges(0)))?;
+            let count = base.points().len();
+            if given.as_ref().is_some_and(|g| g.len() + 2 != count) {
+                return refused(StripRefusal::Handles {
+                    strip: k,
+                    want: count.saturating_sub(2),
+                });
+            }
+            let start = index;
+            if given.is_none() {
+                index += count.saturating_sub(2);
+            }
+            fars.push(Some(Far {
+                edge: side,
+                base,
+                field,
+                a: corner(&s.first),
+                b: corner(&s.last),
+                given,
+                index: start,
+            }));
         }
-        let base = bases
-            .get(k)
-            .ok_or(StripError::Refused(StripRefusal::Edges(0)))?;
-        let count = base.points().len();
-        if given.as_ref().is_some_and(|g| g.len() + 2 != count) {
-            return refused(StripRefusal::Handles {
-                strip: k,
-                want: count.saturating_sub(2),
-            });
+        let tops = far_curves(&fars, &exact, &smooth, matches!(fit, Fit::Close(_)), cx)?;
+        let Fit::Close(tol) = fit else {
+            break tops;
+        };
+        let mut far_off = Vec::new();
+        for (k, (far, top)) in fars.iter().zip(&tops).enumerate() {
+            let (Some(far), Some(top)) = (far, top) else {
+                continue;
+            };
+            if strays_from(far, top, tol, cx)? {
+                far_off.push(k);
+            }
         }
-        let start = index;
-        if given.is_none() {
-            index += count.saturating_sub(2);
+        drop(fars);
+        let Some(&first) = far_off.first() else {
+            break tops;
+        };
+        let free_points: usize = bases
+            .iter()
+            .zip(&readings)
+            .filter(|(_, s)| s.affine.is_none())
+            .map(|(b, _)| b.points().len())
+            .sum();
+        if round >= scx_surface::ruled_strip::MAX_HALVINGS || 2 * free_points > MAX_FREE {
+            return refused(StripRefusal::FarStrays { strip: first, tol });
         }
-        fars.push(Some(Far {
-            edge: side,
-            base,
-            field,
-            a: corner(&s.first),
-            b: corner(&s.last),
-            given,
-            index: start,
-        }));
-    }
-    let tops = far_curves(&fars, &exact, &smooth, cx)?;
-    drop(fars);
+        for k in far_off {
+            if let Some(b) = bases.get_mut(k) {
+                *b = halved(b)?;
+            }
+        }
+        round += 1;
+    };
     let mut strips = Vec::with_capacity(n);
     let mut free = Vec::with_capacity(n);
     for (k, s) in readings.iter().enumerate() {
@@ -1944,6 +2111,19 @@ fn plan(
             .get(k)
             .map(|c| c.0)
             .ok_or(StripError::Refused(StripRefusal::Edges(0)))?;
+        // A close strip (the law extension's) that folds over itself is refused: where its
+        // far edge runs against its edge (or stands still) the rulings between have crossed
+        // and the strip overlaps itself (an arc's rulings leaning in past its axis). Far edge
+        // and edge share their parameter, so their tangents are compared at the same ones.
+        if matches!(fit, Fit::Close(_)) {
+            let folds = scx_surface::ruled_strip::strip_folds(|f| {
+                Some((point_tangent(&base, f)?.1, point_tangent(&top, f)?.1))
+            })
+            .map_err(StripError::Check)?;
+            if folds {
+                return refused(StripRefusal::Folds { strip: k });
+            }
+        }
         free.push(s.affine.is_none());
         strips.push(Strip::new(e, curve, base, top, s, d));
     }
@@ -1969,7 +2149,7 @@ pub fn far_handles(
     r: &RuledStrip,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Option<Vec<Point3>>>, StripError> {
-    let plan = plan(body, edges, r, cx)?;
+    let plan = plan(body, edges, r, Fit::Fair, cx)?;
     Ok(plan
         .strips
         .iter()
@@ -2003,6 +2183,52 @@ pub fn ruled_strip(
     r: &RuledStrip,
     cx: &mut Cx<'_>,
 ) -> Result<Ruled, StripError> {
+    built(body, edges, r, Fit::Fair, cx)
+}
+
+/// The ruled surface off the chain of `body`'s `edges` whose free strips' far curves pass
+/// within `tol` of their rulings' ends (the pin's `ruled_surface_close`, the law extension's
+/// strip): each free strip's edge is taken with its spans halved (exact knot insertion, the
+/// same curve) until its far curve, fitted to the rulings' ends alone, comes that close at
+/// [`scx_surface::ruled_strip::STRAY_SAMPLES`] parameters
+/// ([`scx_surface::ruled_strip::strays`]), for at most
+/// [`scx_surface::ruled_strip::MAX_HALVINGS`] rounds. This is refinement by a stated bound,
+/// decided by the measured distance each round, not a retry. A strip that folds over itself is
+/// refused ([`scx_surface::ruled_strip::strip_folds`]). The far curves are the pin's fit,
+/// Sampled ([`Owed::RuledFarCurve`]): between the samples nothing is measured.
+///
+/// # Errors
+///
+/// As [`ruled_strip`], and [`StripRefusal::Tolerance`] for a `tol` not finite and positive,
+/// [`StripRefusal::HandlesForClose`] for handles given, [`StripRefusal::FarStrays`] for a far
+/// curve still straying when the rounds or the free points run out,
+/// [`StripRefusal::Folds`] for a strip that folds, and [`StripError::Check`] where the check
+/// cannot evaluate a far edge.
+pub fn ruled_strip_close(
+    body: &Brep,
+    edges: &[EdgeId],
+    r: &RuledStrip,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Ruled, StripError> {
+    if !(tol.is_finite() && tol > 0.0) {
+        return refused(StripRefusal::Tolerance(tol));
+    }
+    if r.handles.iter().any(Option::is_some) {
+        return refused(StripRefusal::HandlesForClose);
+    }
+    built(body, edges, r, Fit::Close(tol), cx)
+}
+
+/// The strips of `plan` (with `fit`), their joints and corner faces, stitched into one sheet
+/// (the pin's `built`).
+fn built(
+    body: &Brep,
+    edges: &[EdgeId],
+    r: &RuledStrip,
+    fit: Fit,
+    cx: &mut Cx<'_>,
+) -> Result<Ruled, StripError> {
     let mark = cx.scratch.owed_mark();
     let Plan {
         chain,
@@ -2010,7 +2236,7 @@ pub fn ruled_strip(
         eps,
         strips,
         free,
-    } = plan(body, edges, r, cx)?;
+    } = plan(body, edges, r, fit, cx)?;
     let rulings = checked(r)?;
     let n = chain.len();
     let mut joints = Vec::with_capacity(n + 1);
