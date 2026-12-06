@@ -124,7 +124,9 @@ pub use refusal::{
 };
 pub use rigid::{FRAME_TOL, Rigid2, Rigid3};
 pub use rule::{BendRule, RollNeutral};
-pub use seg::{ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault};
+pub use seg::{
+    ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault, SegMeasure, check_segment,
+};
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};
 pub use slit::{MIN_REACH, ON_END, tear_slit};
 pub use surface::{Material, Panel, Surface};

@@ -460,12 +460,17 @@ fn covered(a: &Piece, others: &[Piece], tol: f64) -> bool {
 }
 
 impl Segment {
-    /// How far `p` is from the line or circular arc, exactly (the foot on a line clamped to its
-    /// ends; on an arc the radial distance where `p` is within its angles, else the nearer
-    /// end); `None` for another kind of segment or a distance that is not finite.
+    /// How far `p` is from the segment (SolidCraft's `Seg2Geom::distance_to`): for a line or a
+    /// circular arc exactly (the foot on a line clamped to its ends; on an arc the radial
+    /// distance where `p` is within its angles, else the nearer end); for another kind the
+    /// distance to the point at [`Segment::closest_param`]. `None` for a distance that is not
+    /// finite.
     #[must_use]
     pub fn distance_to(&self, p: Point2) -> Option<f64> {
-        let d = point_distance(p, &Piece::of(self)?);
+        let d = match Piece::of(self) {
+            Some(piece) => point_distance(p, &piece),
+            None => self.point_at(self.closest_param(p)?).distance(p),
+        };
         d.is_finite().then_some(d)
     }
 }

@@ -115,10 +115,15 @@ fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
 /// cut by the sphere of radius 35.75 about `(0, 0, 12.5)`, which trims its four upright edges
 /// away; its top edges `+x`, `-x`, `-y`, `+y`.
 fn sphere_trimmed_block() -> (Brep, [EdgeId; 4]) {
-    let blk = block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]);
+    sphere_trimmed_block_at(1.0)
+}
+
+/// [`sphere_trimmed_block`] scaled by `s` about the origin.
+fn sphere_trimmed_block_at(s: f64) -> (Brep, [EdgeId; 4]) {
+    let blk = block([-30.0 * s, -20.0 * s, 0.0], [60.0 * s, 40.0 * s, 25.0 * s]);
     let ball = scx_make::sphere(
-        &frame([0.0, 0.0, 12.5], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        mm(35.75),
+        &frame([0.0, 0.0, 12.5 * s], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        mm(35.75 * s),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
@@ -130,7 +135,7 @@ fn sphere_trimmed_block() -> (Brep, [EdgeId; 4]) {
         [-15.0, -20.0, 25.0],
         [15.0, 20.0, 25.0],
     ]
-    .map(|p| edge_at(&part, p));
+    .map(|p| edge_at(&part, p.map(|c| c * s)));
     (part, top)
 }
 
@@ -292,43 +297,106 @@ fn top_edges_below_the_crossing(which: usize) {
     }
 }
 
-/// solidcore #23105, past the crossing (`bug:crossing-rounds-mitred`): the pin builds two neighbouring rounds in turns and
-/// mitres them where their bands cross (volume [`mitred_sphere_block_volume`], 59677.6979 on
-/// all four at 2). scx refuses them where their rails cross, at `x = 30 - r`, `y = ±(20 - r)`
-/// on the top face: neighbours share a vertex, so the pin's band fit names none, and the
-/// crossing is refused as it is (coordinator 12-04; before, a search of trial builds named
-/// the crossing's radius as too large). Built in turns by hand (`+x`, then `+y` on the
-/// result), scx builds at 1 (the closed form) but the second turn stops at 2 on
-/// `RibNeedsGeneral` across the first round (row `PT11`); the mitre is carried by row `PT8`
-/// (research 80 `PM1-3cbd as built`).
-#[test]
-fn neighbouring_rounds_crossing_past_their_ends_are_refused_at_the_crossing() {
+/// solidcore #23105 past the crossing (SolidCraft #22798; row `PF1597`, the pin's
+/// `rounds_whose_rails_cross_past_their_edges_ends_on_a_sphere_are_mitred`): two neighbouring
+/// rounds, whose edges share no vertex, cross past their edges' ends on the top face, and are
+/// built in turns (`crossing_in_turns`): their cylinders meet in the conic on the bisecting
+/// plane `x - (30 - r) = y - (20 - r)`, from the rails' crossing down to the sphere. Counts as
+/// below the crossing (each mitre takes the top face's arc's place), a valid solid at the
+/// closed form's volume, at scales 1 and 40 and in either order of selection; the mitre at the
+/// corner `(30, 20)` is an ellipse, its point halfway along on the result's edge. Each face
+/// the turns make owes `PinRetry` (RD64).
+fn crossing_rounds_mitred(edges_of: impl Fn(&[EdgeId; 4]) -> Vec<EdgeId>, rounded: [bool; 4]) {
     let fit = crossing_fit();
     assert!(rel(mitred_sphere_block_volume(2.0, [true; 4]), 59_677.697_9) < 1e-9);
-    let (part, top) = sphere_trimmed_block();
-    for edges in [top.to_vec(), vec![top[0], top[3]]] {
+    for s in [1.0, 40.0] {
+        let (part, top) = sphere_trimmed_block_at(s);
+        let edges = edges_of(&top);
         for r in [fit + 0.01, 2.0] {
+            let case = format!("scale {s}, {edges:?} round {r}");
             let ask = BlendAsk {
                 edges: edges.clone(),
-                size: Size::Radius(mm(r)),
+                size: Size::Radius(mm(r * s)),
                 section: Section::Circle,
             };
-            match with_cx(|cx| blend(&part, &[ask], cx)) {
-                Err(InsertError::BandsCross { at, .. }) => {
-                    let (x, y) = (30.0 - r, 20.0 - r);
-                    assert!(
-                        (at.x - x).abs() < 1e-6 && (at.y.abs() - y).abs() < 1e-6,
-                        "{edges:?} round {r}: crosses at {at:?}, not ({x}, ±{y})"
-                    );
-                    assert!((at.z - 25.0).abs() < 1e-9, "{edges:?} round {r}: {at:?}");
+            let made =
+                with_cx(|cx| blend(&part, &[ask], cx)).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(made.made.len(), edges.len(), "{case}: one face a round");
+            let b = &made.done.body;
+            // each round adds a face, three edges and two vertices to the part, as below the
+            // crossing (the pin counts its part 10, 26, 18: its side circles split at z = 12.5)
+            let n = edges.len();
+            assert_eq!(
+                [b.faces().count(), b.edges().count(), b.vertices().count()],
+                [
+                    part.faces().count() + n,
+                    part.edges().count() + 3 * n,
+                    part.vertices().count() + 2 * n
+                ],
+                "{case}"
+            );
+            assert_eq!(class(b), Class::Solid, "{case}");
+            // built in turns after the blend's refusal: the pin's retry, recorded (RD64)
+            assert!(
+                scx_brep::op::sampled_warnings(b)
+                    .iter()
+                    .any(|w| format!("{w:?}").contains("PinRetry")),
+                "{case}: owes no PinRetry"
+            );
+            let want = mitred_sphere_block_volume(r, rounded) * s * s * s;
+            assert!(
+                rel(vol(b), want) < 1e-9,
+                "{case}: {} against {want}",
+                vol(b)
+            );
+            if s == 1.0 && rounded[0] && rounded[2] {
+                let m = |t: f64| {
+                    let (sn, cs) = (fmath::sin(t), fmath::cos(t));
+                    [30.0 - r + r * sn, 20.0 - r + r * sn, 25.0 - r + r * cs]
+                };
+                let outside = |p: [f64; 3]| {
+                    p[0] * p[0] + p[1] * p[1] + (p[2] - 12.5) * (p[2] - 12.5) > 35.75 * 35.75
+                };
+                let (mut lo, mut hi) = (0.0, PI / 2.0);
+                assert!(!outside(m(lo)) && outside(m(hi)), "{case}");
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    if outside(m(mid)) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
                 }
-                other => panic!(
-                    "{edges:?} round {r}: {:?}",
-                    other.map(|d| d.done.body.faces().len())
-                ),
+                let mitre = edge_at(b, m(0.5 * lo));
+                let shape = b.edge(mitre).unwrap().shape();
+                assert!(
+                    matches!(
+                        shape,
+                        EdgeShape::Curve {
+                            curve: scx_curve::Curve::Ellipse(_),
+                            ..
+                        }
+                    ),
+                    "{case}: the mitre is no conic: {shape:?}"
+                );
             }
         }
     }
+}
+
+#[test]
+fn all_four_top_edges_of_a_sphere_trimmed_block_crossing_past_their_ends_are_mitred() {
+    crossing_rounds_mitred(|t| t.to_vec(), [true; 4]);
+}
+
+#[test]
+fn two_neighbouring_top_edges_crossing_past_their_ends_are_mitred() {
+    crossing_rounds_mitred(|t| vec![t[0], t[3]], [true, false, true, false]);
+}
+
+#[test]
+fn two_neighbouring_top_edges_selected_the_other_way_round_are_mitred() {
+    crossing_rounds_mitred(|t| vec![t[3], t[0]], [true, false, true, false]);
 }
 
 /// The L block of solidcore #23152: `40 x 30 x 20` less the notch `x > 20, y > 15`; its

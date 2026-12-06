@@ -52,7 +52,7 @@ use scx_surface::{Closed, Surface};
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, poles};
 use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
@@ -563,7 +563,15 @@ fn selected(
         m.draft.end_at_one_uv(f, &doc).map_err(|_| defect())?;
     }
     m.record_sampled();
-    let (body, changes) = m.draft.finish(&doc).map_err(|_| defect())?;
+    // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
+    // resolution within rounding, its edges across it measured a hair under) is a body this
+    // document cannot hold, as a sliver thinner than it is: refused, not a defect.
+    let (body, changes) = m.draft.finish(&doc).map_err(|e| match e.cause {
+        scx_brep::FinishCause::Geometry(scx_brep::GeometryCause::EdgeTooShort { .. }) => {
+            BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
+        }
+        _ => defect(),
+    })?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
     if body.bounding_box().is_none() && body.faces().next().is_some() {
