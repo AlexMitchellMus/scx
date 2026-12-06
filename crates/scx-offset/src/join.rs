@@ -492,21 +492,17 @@ fn replaced_on_nets(
     // An edge between two faces tangent along it and moved alike is moved along their shared
     // normal, not met: their nets touch there and have no transverse section (row `PF81`).
     // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
-    // Only a net's edges are read.
+    // A net's edges are read, and closed-form ones only between two faces whose offsets are
+    // one surface (row `PF1431`, coplanar walls of a swept or extruded body).
     // A smooth vertex every face there moves away from alike goes to its image (row `PF6`).
     let images = crate::smooth::vertex_images(body, &alongs);
-    if !nets {
-        return Ok(scx_local::replace_faces_opened(
-            body,
-            &with,
-            BTreeMap::new(),
-            images,
-            open,
-            cx,
-        ));
-    }
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let mut given = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
+    if !nets {
+        return Ok(scx_local::replace_faces_opened(
+            body, &with, given, images, open, cx,
+        ));
+    }
     given.extend(rails);
     let mut made = scx_local::replace_faces_opened(body, &with, given, images, open, cx);
     if let Ok(done) = &mut made

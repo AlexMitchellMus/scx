@@ -39591,3 +39591,21 @@ The pin's `chamfer_side::faces_along` puts the face of the edge's blend edge use
 
 Tests: `the_first_face_is_the_pins_the_one_whose_outer_loop_runs_against_the_edge` checks the rule on all 12 edges of a block. None removed.
 sampled: none. retries: none. slow-downs: one fin lookup per face (two per edge) on an already-read edge; no new geometry work. solidcore bugs: none.
+
+## swap offset 3 slice 1 as built (12-06, area-swap-offset3-1): coplanar neighbours through offset and shell (PF1431)
+
+**Gap.** scx's sweep of a profile along line, arc, line gives each run its own flat walls, so a wall of a straight run and the same-side wall of the bend lie in one plane and share an edge (every multi-segment swept or extruded body). Offset alike, their new surfaces are one plane: no section, so the extended join left the edge where the planes do not place it, and the gate refused `TopologyChanges` naming the two walls (SolidCraft rig case shell/566 on scx's own sweep, the pin's `issue_1476_swept_bar_shell`).
+
+**Pin** (303f928276). The executive never intersects such a pair: `EdgeuseOffset` mates every tangent sector, the edge moved along the faces' shared normal, and `relates_mated_offsets` leaves the pair out of `PiecewiseMerge`'s intersections.
+
+**scx.** `smooth::moved_edges` (row PF81, nets only) already gives the join an edge moved along the shared normal, checked on both new surfaces. It now also takes an edge between two closed-form faces whose new surfaces are one surface (`scx_surface::same_surface` over the two faces' boxes), and the join asks it on the closed-form path too. Every other closed-form pair is met by its closed form as before.
+
+Mapping:
+- pin `offset_executive::p1::relates_mated_offsets` (with `EdgeuseOffset`'s tangent-sector mate) -> `scx_offset::smooth::moved_edges` (whole for this case: one-surface pairs and nets; other tangent pairs are met in `scx_local::replace` as before).
+
+Cases: the bar (8 x 5, line 30, arc r 30 quarter, line 30), shelled -0.5 open at its start: main refused `TopologyChanges[0,4]`; now one solid at the closed form 40 L - 28 (L - 0.5), L = 60 + 15 pi (1299.48668, to 1e-9), class Solid. The pin's own body (a spline sweep) gives 1299.48310 at SolidCraft's fixes. t_rig shell cases (SCX_RIG_ONLY=shell): 161 lines, identical to rig_count.
+
+Cost (instructions:u, one core, best of 3, op alone): the bar's shell 2.0915e9 against the pin's 71.94e9 on its recorded operand (0.029x); main refused it at 2.23e7. A shelled 10 cube 6.163e6 -> 6.199e6 (+0.58%): the one-surface test on each closed-form edge.
+
+Tests: new `swept_bar_shell::a_swept_bar_shelled_open_at_its_start_is_its_closed_form` (ports the pin's `issue_1476_swept_bar_shells_*` on scx's own sweep; the pin's recorded .smd operand is replayed by t_rig shell/566, already built). None removed.
+sampled: none. retries: none. slow-downs: +0.58% on a shelled box (one same-surface test per closed-form edge of an offset). solidcore bugs: none.
