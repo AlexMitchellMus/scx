@@ -205,7 +205,7 @@ fn a_rigid_motion_moves_every_kind_exactly_and_undoes() {
         match (s, &moved) {
             (Segment::Arc { sense: a, .. }, Segment::Arc { sense: b, .. }) => assert_eq!(a, b),
             (Segment::Ellipse { ratio: a, .. }, Segment::Ellipse { ratio: b, .. })
-            | (Segment::Hyperbola { weight: a, .. }, Segment::Hyperbola { weight: b, .. }) => {
+            | (Segment::Conic { weight: a, .. }, Segment::Conic { weight: b, .. }) => {
                 assert_eq!(a, b);
             }
             (Segment::Line { .. }, Segment::Line { .. })
