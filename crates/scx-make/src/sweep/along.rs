@@ -46,17 +46,19 @@ use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
 use scx_surface::{
-    Carry, PathMotion, Plane, Procedural, ProceduralError, Surface, SurfaceError, Sweep,
+    Carry, Cone, Cylinder, PathMotion, Plane, Procedural, ProceduralError, Surface, SurfaceError,
+    Sweep,
 };
 
 use super::{LawFault, Orientation, Placement, Shape};
@@ -74,6 +76,26 @@ struct Wall {
     generator: Curve,
     range: Extent1d,
     end: Curve,
+    /// For a whole circle centred on a straight path's line: its wall exactly (KC-4).
+    round: Option<Round>,
+}
+
+/// A whole circle of the profile centred on a straight path's line, the profile square to it
+/// (KC-4, SolidCraft's `circle_on_axis` on its `straight_axis`): the twist turns it onto
+/// itself and the end scale grows it in proportion to the length, so its wall is exactly a
+/// cylinder, or a cone under an end scale, its seam the straight line between its seam
+/// points at the two ends. SolidCraft skins the rest and cuts such holes back as cylinders
+/// by a Boolean; here the wall is that surface from the start.
+#[derive(Clone, Copy)]
+struct Round {
+    /// The circle's centre at the start and at the end.
+    centres: [Point3; 2],
+    /// Its radius at the start and at the end.
+    radii: [f64; 2],
+    /// The unit direction of its seam from its centre (the same at both ends).
+    seam: Vec3,
+    /// The segment's own sense: forward for the counter-clockwise outer loop.
+    sense: Sense,
 }
 
 /// One edge of a vertex's path along the walls: the face's `u` at its parameter `t` is
@@ -180,6 +202,18 @@ pub(super) fn build(
         zone,
     )?;
 
+    // A path of lines along one line (every joint on the start's line, within the zone):
+    // a whole circle centred on it keeps its wall exactly (`Round`, KC-4).
+    let t0 = first.tangent.as_vec();
+    let off_line = |q: Point3| {
+        let w = q - first.at;
+        (w - t0 * t0.dot(w)).length()
+    };
+    let straight = path.joints().all(|(piece, ..)| match *piece {
+        Piece::Line { from, to } => off_line(from) <= zone && off_line(to) <= zone,
+        _ => false,
+    });
+
     let unit = interval(0.0, 1.0)?;
     let mut loops = Vec::new();
     // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
@@ -197,6 +231,7 @@ pub(super) fn build(
                         generator: Curve::Line(Line::new(lift(a), lift(b) - lift(a))?),
                         range: unit,
                         end: Curve::Line(Line::new(place(a), place(b) - place(a))?),
+                        round: None,
                     }
                 }
                 Segment::Arc {
@@ -214,6 +249,7 @@ pub(super) fn build(
                         generator: Curve::Nurbs(Arc::new(arc_nurbs(centre, a, b, turn, &lift)?)),
                         range: unit,
                         end: Curve::Nurbs(Arc::new(arc_nurbs(centre, a, b, turn, &place)?)),
+                        round: None,
                     }
                 }
                 Segment::Circle {
@@ -229,6 +265,15 @@ pub(super) fn build(
                     let (u, v) = scx_planar::seam_axes(x, y, seam);
                     let b = v * (radius * turn.sign());
                     let a = u * radius;
+                    let round = (straight
+                        && !(parallel || oblique)
+                        && fmath::hypot(centre.x, centre.y) <= zone)
+                        .then_some(Round {
+                            centres: [lift(centre), place(centre)],
+                            radii: [radius, radius * shape.end_scale],
+                            seam: u,
+                            sense,
+                        });
                     Wall {
                         generator: Curve::Nurbs(Arc::new(circle_nurbs(lift(centre), a, b)?)),
                         range: unit,
@@ -237,6 +282,7 @@ pub(super) fn build(
                             end.apply(a),
                             end.apply(b),
                         )?)),
+                        round,
                     }
                 }
                 // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
@@ -254,6 +300,7 @@ pub(super) fn build(
                             &|q| place(q).to_array(),
                             at,
                         )?)),
+                        round: None,
                     }
                 }
             };
@@ -291,6 +338,23 @@ pub(super) fn build(
     let mut start_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
     let mut end_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
     for lp in &loops {
+        if let ([w], [g]) = (lp.walls.as_slice(), lp.given.as_slice())
+            && let Some(r) = w.round
+        {
+            let (face, rim0, rim1) = round_wall(&mut asm, &r, (t0, length), zone)?;
+            let mut per = vec![None; 1];
+            if let Some(slot) = per.get_mut(*g) {
+                *slot = Some(face);
+            }
+            faces.push(
+                per.into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(MakeError::Defect(Defect::Interval))?,
+            );
+            start_rims.push(vec![rim0]);
+            end_rims.push(vec![rim1]);
+            continue;
+        }
         let n = lp.walls.len();
         let mut surfaces = Vec::with_capacity(n);
         for w in &lp.walls {
@@ -473,6 +537,48 @@ pub(super) fn build(
             basis: None,
         },
     })
+}
+
+/// The wall of a whole circle centred on a straight path's line ([`Round`]), the path along
+/// the unit `t` for `length`, `zone` the resolution's: the face, and its rims at the start and the end, each running
+/// as the loop's generator does (against the loop), from the seam point at that end. The
+/// face's loop runs as the procedural walls' do: up the seam, along the end rim, down the
+/// seam, back along the start rim.
+fn round_wall(
+    asm: &mut Assembly<'_>,
+    r: &Round,
+    (t, length): (Vec3, f64),
+    zone: f64,
+) -> Result<(FaceId, EdgeId, EdgeId), MakeError> {
+    let [c0, c1] = r.centres;
+    let [r0, r1] = r.radii;
+    let v0 = asm.vertex(c0 + r.seam * r0)?;
+    let v1 = asm.vertex(c1 + r.seam * r1)?;
+    let (seam, up) = asm.line(v0, v1)?;
+    let turn = Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?;
+    let mut rim = |c: Point3, radius: f64, v: VertexId| -> Result<EdgeId, MakeError> {
+        let frame = Frame::new(c, t, r.seam).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let circle = Circle::new(frame, Length::from_mm(radius), r.sense.reversed())?;
+        asm.edge(Curve::Circle(circle), turn, [v, v])
+    };
+    let rim0 = rim(c0, r0, v0)?;
+    let rim1 = rim(c1, r1, v1)?;
+    let frame = Frame::new(c0, t, r.seam).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let surface = if (r1 - r0).abs() <= zone {
+        Surface::Cylinder(Cylinder::new(frame, Length::from_mm(r0), r.sense)?)
+    } else {
+        // the cone's height runs along its axis times its sense (as the walls')
+        let half_angle = fmath::atan((r1 - r0) / (r.sense.sign() * length));
+        Surface::Cone(Cone::new(frame, Length::from_mm(r0), half_angle, r.sense)?)
+    };
+    let uses = vec![
+        (seam, up),
+        (rim1, Sense::Forward),
+        (seam, up.reversed()),
+        (rim0, Sense::Reversed),
+    ];
+    let face = asm.face(surface, &[uses])?;
+    Ok((face, rim0, rim1))
 }
 
 /// Whether `plane` is at the path's start (its first station `first`) along its tangent, within
