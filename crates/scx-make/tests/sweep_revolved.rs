@@ -196,8 +196,9 @@ fn what_the_revolved_route_does_not_build_is_refused_by_name() {
         turn_z(&ball, 1.0).unwrap_err().name(),
         "sweep_solid_across_axis"
     );
-    // A block tilted to the axis: the slab route's refusal. (A ring about an axis that
-    // meets the turn's is built by BB2's meeting route, `tests/sweep_meeting.rs`.)
+    // A block tilted to the axis turned a whole turn: the slab route's refusal (a part turn
+    // is built by the plane-bounded route, `tests/sweep_turn_planes.rs`). (A ring about an
+    // axis that meets the turn's is built by BB2's meeting route, `tests/sweep_meeting.rs`.)
     {
         let body = block(
             &Frame::new(p(3.0, 0.0, 0.0), Vec3::new(0.2, 0.0, 1.0), Vec3::X).unwrap(),
@@ -206,7 +207,7 @@ fn what_the_revolved_route_does_not_build_is_refused_by_name() {
         )
         .unwrap()
         .body;
-        let e = turn_z(&body, 1.0).unwrap_err();
+        let e = turn_z(&body, TAU).unwrap_err();
         assert!(
             matches!(
                 e,

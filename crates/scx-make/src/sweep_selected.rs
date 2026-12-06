@@ -1280,6 +1280,30 @@ fn face_piece(
     }
 }
 
+/// The solid the planar `face` sweeps turning by `angle` (positive) about the line through
+/// `origin` along the unit `axis`, moving to its front where `s` is positive: [`moved_piece`]
+/// under a turn, for the whole-body turn's front faces (`sweep_turn_planes`). The caller has
+/// decided that the turn crosses the face's plane one way over the face.
+pub(crate) fn turned_piece(
+    face: Face<'_>,
+    origin: Point3,
+    axis: Vec3,
+    angle: f64,
+    s: f64,
+    cx: &Cx<'_>,
+) -> Result<Brep, SweepSolidError> {
+    moved_piece(
+        face,
+        Move::Turn {
+            origin,
+            axis,
+            angle,
+        },
+        s,
+        cx,
+    )
+}
+
 /// The solid a face sweeps between itself and its moved copy, moving to its front where `s`
 /// is positive: the pin's `non_manifold_sweep_with` of a face, the face, its moved copy and
 /// the surface each edge sweeps, joined along the paths of its vertices. Under a turn the

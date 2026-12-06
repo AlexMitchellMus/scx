@@ -884,7 +884,52 @@ pub(super) fn loft_curves_within(
     let q = CROSS_DEGREE.min(strands.len() - 1);
     let skin =
         interpolate_rows(&rows, &v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
-    loft_face(&skin, &strands, &v_at, cx, budget, stop)
+    let surface = met_ends(skin_surface(&skin)?, &strands, doc.resolution().zone().mm())?;
+    loft_face_of(surface, &strands, &v_at, cx, budget, stop)
+}
+
+/// `surface`, a loft's skin through `strands`, with each side where every curve ends at one
+/// point made that point (the pin's `Network::meet`, #25336): the collapsed side of a
+/// three-sided patch, the first curve's end standing for it, stored once in every control
+/// point of the side.
+///
+/// Each curve is fitted from its own end, and curves that end in one point computed apart end
+/// a rounding apart (solidcraft#24714: one sketch point read through two sketch planes, 9e-13
+/// on a body 7000 long). Left so, the net has a side of that length pointing where the
+/// rounding left it: the surface turns through an angle along it, its normal there is not the
+/// patch's, and no offset of the face is regular. The ends meet within the zone of the first
+/// (the side the face's vertex stands for); the curves' bounds from the surface are taken
+/// after, so they carry the move.
+pub(super) fn met_ends(
+    surface: NurbsSurface<3>,
+    strands: &[Strand],
+    zone: f64,
+) -> Result<NurbsSurface<3>, PatchError> {
+    let net = surface.points();
+    let (nu, nv) = (net.nrows(), net.ncols());
+    let mut points = net.points().to_vec();
+    let mut moved = false;
+    for (s, row) in [(0.0, 0), (1.0, nu.saturating_sub(1))] {
+        let ends: Vec<Point3> = strands
+            .iter()
+            .map(|c| c.point(s))
+            .collect::<Result<_, _>>()?;
+        let Some((&first, rest)) = ends.split_first() else {
+            continue;
+        };
+        if rest.is_empty() || rest.iter().any(|p| p.distance(first) > zone) {
+            continue;
+        }
+        for slot in points.iter_mut().skip(row * nv).take(nv) {
+            *slot = [first.x, first.y, first.z];
+        }
+        moved = true;
+    }
+    if !moved {
+        return Ok(surface);
+    }
+    let net = Net::new(nu, nv, points).map_err(PatchError::Surface)?;
+    surface.with_points(net).map_err(PatchError::Surface)
 }
 
 /// A loft's curves in their exact forms, each turned to run as the one before, and the
@@ -951,19 +996,6 @@ pub(super) fn loft_strands(
     Ok((strands, v_at))
 }
 
-/// The face of a loft's skin (homogeneous, polynomial in four dimensions) and each curve's
-/// proved bound from its iso-curve.
-pub(super) fn loft_face(
-    skin: &NurbsSurface<4>,
-    strands: &[Strand],
-    v_at: &[f64],
-    cx: &mut Cx<'_>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Made<LoftCurvesFaces>, PatchError> {
-    loft_face_of(skin_surface(skin)?, strands, v_at, cx, budget, stop)
-}
-
 /// The surface of a loft's skin (homogeneous, polynomial in four dimensions).
 pub(super) fn skin_surface(skin: &NurbsSurface<4>) -> Result<NurbsSurface<3>, PatchError> {
     let (nu, nv) = (skin.points().nrows(), skin.points().ncols());
@@ -976,7 +1008,7 @@ pub(super) fn skin_surface(skin: &NurbsSurface<4>) -> Result<NurbsSurface<3>, Pa
     )
 }
 
-/// [`loft_face`] of the skin's surface.
+/// The face of a loft's skin surface and each curve's proved bound from its iso-curve.
 pub(super) fn loft_face_of(
     surface: NurbsSurface<3>,
     strands: &[Strand],

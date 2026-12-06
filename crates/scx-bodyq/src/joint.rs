@@ -292,7 +292,9 @@ fn neg(v: Vec3<Ivl>) -> Vec3<Ivl> {
 ///
 /// Refused for an edge the body does not have, a vertex that is not an end of it, a smooth
 /// angle out of range ([`Tolerance`](BodyqRefusal::Tolerance)), an edge with fewer than two
-/// faces. Unsupported for more than two faces or a NURBS face.
+/// faces. Unsupported for more than two faces, or a face with neither a closed-form field nor
+/// a NURBS form read through its use's pcurve (a NURBS face or a blend is read there, as the
+/// pin's `face_use_normal`).
 pub fn convex_at(
     body: &Brep,
     edge: EdgeId,
@@ -383,15 +385,16 @@ fn convex_on(
         if front == back {
             return Ok(Err(Convexity::NoMaterial { face: fin.face }));
         }
-        let Some((field, sense)) = Field::of(face.surface()) else {
-            return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                at: Entity::Face(fin.face),
-            }));
+        // a face with no closed-form field (a NURBS face, a blend) is read through its use:
+        // its natural normal at the pcurve's point on its NURBS form, the pin's
+        // `face_use_normal`
+        let natural = match Field::of(face.surface()) {
+            Some((field, sense)) => field.foot::<Ivl>(p).map(|f| f.n0 * Ivl::from(sense)),
+            None => crate::along::Side::net(body, edge, fin, 1.0)?.normal_at(p, tangent, t),
         };
-        let Some(foot) = field.foot::<Ivl>(p) else {
+        let Some(natural) = natural else {
             return Ok(Err(Convexity::Undecided));
         };
-        let natural = foot.n0 * Ivl::from(sense);
         let into = if front { natural } else { neg(natural) };
         let run = if fin.sense == scx_num::frame::Sense::Forward {
             tangent

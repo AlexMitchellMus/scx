@@ -15,6 +15,7 @@ mod geometry;
 
 pub(crate) use geometry::joint_off_pole;
 mod orient;
+pub(crate) use orient::shells_enclose;
 mod radial;
 
 pub(crate) use geometry::{jumps, past_a_period};

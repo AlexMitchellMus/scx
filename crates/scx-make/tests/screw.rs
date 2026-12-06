@@ -24,7 +24,7 @@
 
 use core::f64::consts::{PI, TAU};
 use scx_brep::op::PlainCx;
-use scx_check::{Class, Contacts, Finding, Scope};
+use scx_check::{Class, Contacts, Scope};
 
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_make::{
@@ -1043,13 +1043,6 @@ fn near_whole(turns: f64) -> Tolerance {
 /// exactly in uv. The check finds nothing wrong (no edge within the resolution, no two
 /// vertices within it) and the contract holds.
 fn assert_near_whole(loops: &[Vec<Seg>], turns: f64, want: f64) {
-    near_whole_finds(loops, turns, want, |list, what| {
-        assert!(list.is_empty(), "{what}: {list:?}");
-    });
-}
-
-/// [`assert_near_whole`], the check's findings given to `told`.
-fn near_whole_finds(loops: &[Vec<Seg>], turns: f64, want: f64, told: impl Fn(&[Finding], &str)) {
     let all: Vec<Seg> = loops.iter().flatten().cloned().collect();
     let doc = Document::default();
     let tol = near_whole(turns);
@@ -1065,7 +1058,7 @@ fn near_whole_finds(loops: &[Vec<Seg>], turns: f64, want: f64, told: impl Fn(&[F
         }
         let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
         assert_eq!(found.class, Class::Solid, "{what}");
-        told(&found.list, &what);
+        assert!(found.list.is_empty(), "{what}: {:?}", found.list);
         scx_check::contract(&b, &mut PlainCx::new().cx(&doc), Contacts::Refused).unwrap();
     }
 }
@@ -1153,8 +1146,8 @@ fn meeting_turns_end_near_a_whole_turn_corner_on_the_axis() {
 }
 
 /// Off the axis a corner's path between the last turn's end and the whole turn is an edge,
-/// and no body holds one within the resolution: the coil is refused until the nearest corner
-/// has passed the whole turn too. The rectangle from `r = 1` to 4 has moments 15 and 45/4.
+/// and no body holds one within the resolution: the coil is refused until the nearest corner,
+/// and the edge along the axis through it (PF948), have passed the whole turn too. The rectangle from `r = 1` to 4 has moments 15 and 45/4.
 #[test]
 fn meeting_turns_end_near_a_whole_turn_off_the_axis() {
     let zone = Document::default().resolution().zone().mm();
@@ -1168,23 +1161,17 @@ fn meeting_turns_end_near_a_whole_turn_off_the_axis() {
                 assert_eq!(refusal(profile, &m), fault);
             }
         }
-        let turns = 3.0 + side * past(1.02 * zone, 1.0);
+        // PF948: the corner at r = 1 moves 1.02 resolutions along its path but its edge along
+        // the axis lies only 0.992 of one from the whole turn's (the rise runs along that
+        // edge), so the coil is refused as the pin refuses it, not built with the two edges
+        // unsplit (`EdgesOverlap`).
+        let m = motion(1.5, 3.0 + side * past(1.02 * zone, 1.0), &[], Walls::Pieces);
+        let fault = ScrewFault::Meeting(MeetingFault::LastTurn);
+        assert_eq!(refusal(&rectangle, &m), fault);
+        // Past the resolution at the edge along the axis, the turn's end is a plane of its own.
+        let turns = 3.0 + side * 1.02 * zone / TAU;
         let want = TAU * (15.0 + (turns - 1.0) * 45.0 / 4.0);
-        // Open (88, PF776 as built): the corner moves 1.02 resolutions along its path but rises 0.992 of
-        // one, so the radial edges of the turn's end lie within a resolution of the whole
-        // turn's, unsplit. Its fix takes this back to `assert_near_whole`.
-        near_whole_finds(&rectangle, turns, want, |list, what| {
-            assert!(!list.is_empty(), "{what}");
-            for f in list {
-                let Finding::EdgesOverlap { gap, .. } = f else {
-                    panic!("{what}: {f:?}");
-                };
-                assert!(
-                    0.992 * zone < gap.lower() && gap.upper() < 0.993 * zone,
-                    "{what}: {f:?}"
-                );
-            }
-        });
+        assert_near_whole(&rectangle, turns, want);
         let turns = 2.5 + side * past(1.02 * zone, 4.0);
         let want = TAU * (15.0 + (turns - 1.0) * 45.0 / 4.0);
         assert_near_whole(&rectangle, turns, want);

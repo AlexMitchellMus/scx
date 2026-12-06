@@ -467,6 +467,9 @@ fn equation(
             let b = defect(h2.mul(&rad2))?;
             defect(sq(&s)?.add_scaled(&b, -(4.0 * big * big)))
         }
+        Shape::Hyperboloid { r, c, .. } => {
+            defect(defect(rad2.add_scaled(&h2, -(r * r)))?.add_scaled(&sq(z)?, -(c * c)))
+        }
     }
 }
 

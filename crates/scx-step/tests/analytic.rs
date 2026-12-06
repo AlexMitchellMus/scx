@@ -2980,6 +2980,62 @@ fn a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole() {
     near(vol(&s), 2.0 / 3.0 * PI * a * r * r);
 }
 
+/// The pin's `a_band_on_a_spline_closed_in_both_parameters_keeps_its_face` (#24902): the upper
+/// half of a torus (major 20, minor 5) between its rims at radius 15 and 25, closed by the
+/// annulus between them, with no seam edge, its face on the torus written as the exact rational
+/// B-spline closed in both parameters (round the axis and round the tube). The rims wind round
+/// the axis, so the seam runs round the tube on the band's side: the half of the tube through
+/// z = 5, not the lower half both rims also bound. The solid is half the torus, `pi^2 R r^2`,
+/// as `a_half_torus_between_its_rims_with_no_seam_edge_is_half_the_torus` reads it on the
+/// torus itself.
+#[test]
+fn a_band_on_a_spline_closed_in_both_parameters_keeps_its_face() {
+    use scx_surface::Torus;
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let torus = Torus::new(
+        f,
+        Length::from_mm(20.0),
+        Length::from_mm(5.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let n = torus
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let mut w = W::default();
+    // Written exactly: stretched by 1 about x = 1.
+    let band = stretched_rational(&mut w, &n, 1.0);
+    let ring = |w: &mut W, r: f64| {
+        let v = w.vertex([r, 0.0, 0.0]);
+        let ax = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let k = w.add(format!("CIRCLE('',#{ax},{})", real(r)));
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let (inner, outer) = (ring(&mut w, 15.0), ring(&mut w, 25.0));
+    let (ox, iy) = (w.oe(outer, true), w.oe(inner, false));
+    let (bx, by) = (w.bound(&[ox], true, true), w.bound(&[iy], false, true));
+    let tube = w.face(&[bx, by], band, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let (ox, iy) = (w.oe(outer, false), w.oe(inner, true));
+    let (bx, by) = (w.bound(&[ox], true, true), w.bound(&[iy], false, true));
+    let annulus = w.face(&[bx, by], plane, false);
+    let shell = closed_shell(&mut w, &[tube, annulus]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    // The two rims and the added seam.
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    near(vol(&s), PI * PI * 20.0 * 25.0);
+    near(
+        sheet_area(&s),
+        2.0 * PI * PI * 20.0 * 5.0 + PI * (625.0 - 225.0),
+    );
+}
+
 /// A whole ellipsoid (semi-axes 7.5 along x, 5 along y and z about (1, 2, 0)), the exact
 /// rational B-spline of the stretched sphere closed round its axis with both ends of `v` one
 /// point, its one face bounded by a slit alone along the spline's column at its first `u` knot
@@ -3342,6 +3398,40 @@ fn a_face_on_a_surface_replica_is_the_moved_surface() {
         let s = built(&cylinder_solid(w, &c, true));
         assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{form}");
         assert!(!turned(&s), "{:?}", s.notes);
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// The pin's `surface_replica_of_a_swept_surface_moves_its_profile` (#24325, a moved copy's
+/// swept faces as an FCStd export writes them): the side of the cylinder on a `SURFACE_REPLICA`
+/// of a swept surface 7 mm lower, the circle extruded along z or the line x = 6 revolved about
+/// the axis, moved up by an operator written with all three labels (`'','','',...`). The same
+/// solid each time.
+#[test]
+fn a_face_on_a_replica_of_a_swept_surface_is_the_moved_sweep() {
+    for revolved in [false, true] {
+        let mut w = W::default();
+        let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+        let z = w.dir([0.0, 0.0, 1.0]);
+        let parent = if revolved {
+            let o = w.pt([6.0, 2.0, -7.0]);
+            let v = w.add(format!("VECTOR('',#{z},1.)"));
+            let line = w.add(format!("LINE('',#{o},#{v})"));
+            let at = w.pt([1.0, 2.0, -7.0]);
+            let axis = w.add(format!("AXIS1_PLACEMENT('',#{at},#{z})"));
+            w.add(format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"))
+        } else {
+            let k = w.circle([1.0, 2.0, -7.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+            let v = w.add(format!("VECTOR('',#{z},10.)"));
+            w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"))
+        };
+        let o = w.pt([0.0, 0.0, 7.0]);
+        let op = w.add(format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#{o},$,$)"
+        ));
+        c.surface = w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"));
+        let s = built(&cylinder_solid(w, &c, true));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "revolved {revolved}");
         near(vol(&s), PI * 25.0 * 10.0);
     }
 }
