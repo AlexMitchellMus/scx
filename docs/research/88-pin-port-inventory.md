@@ -40883,3 +40883,37 @@ SolidCraft calls the rig cannot see (coord swap audit 1, items 1, 3 and 5).
   - Test: `scx-step nurbs::a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back` now also checks that an exact net owes nothing and lists no accuracy. No test reaches the loose path: no constructor makes a procedural net past the zone (coord/test-gaps.md).
 - **The trimmed-surface senses (slice 1, PF1476) probed against the pin.** `topology::read_solids` of the four sense pairs of slice 1's test file: all built, but (`.F.`, `.T.`) and (`.T.`, `.F.`) report the face turned over (its loops disagree with its same_sense). Confirmed: docs/12 `step-trimmed-surface-senses-ignored`.
 - sampled: `crates/scx-step/src/write.rs` (the loose-face loop), Owed::ExportNetGap (151), no case reaches it (none of the corpora's procedural nets is past the zone); the proof owed is a bound on the net's distance from the definition over the face within the file's resolution, too costly to certify at write time beyond the net's recorded bound. retries: none. slow-downs: none added (the same net is written; one list scan per loose face). solidcore bugs: `step-trimmed-surface-senses-ignored`.
+
+## swap offset9 slice 1 as built (12-06, area-swap-offset9-1): a wall moved in past a notch (PF1446, #26099)
+
+Rig `shell/26099-offset-face-wall-in-{just-,}past-a-notch` (the pin builds both) failed
+`offset_local`: a cylinder wall r 20 moved in 0.08 or 0.5 past two notches (a pocket r 3.04 cut
+up from the base, a plug r 3.04 joined back) that close at 0.0690793.
+
+- `scx_offset::passes` reads the events beside a moved cylinder too (the pin's `Level`,
+  `level_height`, `edge_level_range`, `closes_at_level`; swap-offset7/8's draft, with its
+  rounding bounds derived): the notch's ceiling and pocket wall close first.
+- The pin moves the wall to that level and squeezes the point-sized edges there
+  (`step_gaps::squeeze_edges_closed_at_points`, `squeeze_point_edges`). scx takes the closing
+  faces out before the move, as `passes` already does for planes (PF875), so the move is one
+  step. Deleting them stopped at `Delete(Junction)`: the ceiling's corner where the wall meets
+  the plug's top (coplanar with the ceiling) has two edges off the gap. `scx_local::delete`
+  now closes such a three-run cycle with one junction kept (`kept_corner`): the two spoke
+  junctions merge where the wall, the plug's wall and the base meet, and the kept junction
+  takes a new edge down to that point on the wall and plug's section, as the corner closure
+  (`remove_round_junction`) does at each of its junctions. The final body is the pin's.
+- Mapping: `offset_faces::level`, `Level::height_of`, `level_height`, `closes_at_level` ->
+  `scx_offset::passes` (whole); `edge_level_range` (partial: lines and circles square to the
+  axis; other curves decline the event); `step_gaps::squeeze_edges_closed_at_points`,
+  `squeeze_point_edges` -> replaced by `passes::squeezed` + `delete::kept_corner`;
+  `note_closed_edgeuse` (both) not needed (no intermediate move).
+- Cases: both rig 26099 cases build truth (13500.2941, 14061.3331); their #2 lines build.
+
+Tests: `scx-offset` `offset_wall_past_notch` (2): the part built by Booleans, both moves in
+closed form, the check, counts 5/9/6 (the pin's recorded part has its plug wall in two faces,
+6/12/8). No pin tests in #26099 (its corpus cases are the rig rows). No tests removed.
+
+sampled: none (closed forms). retries: none (the kept corner is chosen from the topology,
+before any geometry). slow-downs: a collapse that refused `Junction` at one kept junction of
+three now computes a hit, a section and a spoke extension before closing or refusing; not
+measured beyond the cases above (batch case-cost). solidcore bugs: none. pin-shape: none.
