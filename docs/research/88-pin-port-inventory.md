@@ -40318,6 +40318,35 @@ sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owe
 - Tests: the pin's `trimmed_face_spans_keep_both_sides_of_a_round_hole` and `trimmed_face_samples_curvature_and_outward_normal_on_a_cylinder` ported (tests/trimmed_face.rs), plus the rectangular trim, refusals and a sphere's poles.
 - retries: none (the pole normal is a route chosen by the point: no normal of its own there). slow-downs: not measured: new query, no rig or corpus case reaches it; `v_spans` charges one unit per pcurve piece looked at. sampled: none. solidcore bugs: none.
 
+## defeature2 port slice 1 as built (12-06): PF1239 slice 1, the pin's extended-surface rebuild on plane neighbours (PF1361, PF1245)
+- `solidcore::blend::feature_executive::ext_surface_rebuild` -> `scx_local::delete::extended::close` (partial: plane
+  neighbours with straight edges, one run each on the outer loop; left: rings of cylinder, cone and NURBS neighbours,
+  and the disc of a neighbour holding the gap on an inner loop). Taken from `close()`'s NeighbourCount arm for a cycle
+  of five or more neighbours, after `prism::never_encloses`, decided from the topology and surface kinds alone (no
+  closure is tried first): each neighbour's ring (its plane over its loop's box grown on every side by twice the gap
+  box's largest side, less the face, as a `scx_make::sheet` with the face's outer loop as its hole, front the way out)
+  is cut by every other ring (`scx_boolean::split_faces`, the others as `Tool::Sheet`); a piece is kept when a side's
+  middle lies on a gap edge's own stretch; each neighbour's run of gap uses is replaced by its kept pieces' boundary
+  off the gap (new edges shared by the two pieces they lie between, ending on the cycle's vertices or new ones).
+- `trim_patches` -> `extended::close` keep step (ported); `on_loop_curve`/`on_loop_point` -> its `on_gap` (ported);
+  `open_piece_limit` -> its open-piece test (ported: TangentNeighbours where an edge to another ring's piece lies
+  between planes within `PARALLEL_ANGLE_RAD`, else NotEnclosed; `NoClosure::TangentNeighbours` added);
+  `validate_patch` quality tests 0 and 1 in the same place.
+- `bounds_region` (the built plane faces' region check) reads polynomial NURBS edges of degree at most 3 by their
+  Bezier spans (`loops::plane_region_loops`): the recorded inset cubes' straight edges are cubic splines.
+- Moved (defeature_replay_count): extended_surface_2/3/4 (inset_cube 1x2/1x3/3x1) and fillet_group_inset_cube
+  1x3fillet_rb23/3x1fillet_rb23 NeighbourCount -> match-pin (pin builds; base and feature volumes match);
+  single_face_inset_cube_1x1fillet_5/6 NeighbourCount -> refused-by-name NotEnclosed (the pin's cause). No other row
+  moved; scx-local, scx-offset and scx-blend tests pass.
+- Tests: the seven replay rows above (the pin's golden scripts). TangentNeighbours has no plane case: test-gaps.md.
+- retries: none (the closure is chosen up front from topology and kinds; a refusal after it is final).
+- slow-downs: newly built cases, scx case run (op, feature body, volumes, contract check and judging, less the
+  fixture load) 1025.9M instructions vs the pin's op (do_defeature, feature body included, no volume) 466.6M on
+  extended_surface_3 and 469.1M on the rb23 group: at most 2.2x, op alone not separated (a profile without call
+  graphs puts most of it in NURBS interval hulls of the cubic straight edges). The refusals 1x1fillet_5/6: scx case
+  56.9M vs the pin's refusal 190.6M; main's refusal not measured. Work added: one sheet and one split_faces per
+  neighbour (five or six), only on cycles that refused before. Batch case-cost by the coordinator.
+- sampled: none. solidcore bugs: none.
 ## newcalls2 slice 2 as built (12-06): PF1392 same_revolution
 
 - Pin (303f928276): `query::same_surface::same_revolution` with `resolve_revolution`, `meridian_bounds`, `same_meridian_control_net`, `curve_interval`, `surface::face_surface::meridian_direction`; ops `face_surface::same_revolution` (SolidCraft groups offset and topology faces with it).
