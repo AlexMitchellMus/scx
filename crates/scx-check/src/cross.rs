@@ -441,7 +441,12 @@ fn pair(
     // module doc): every common point is within the allowance of that face's boundary, so
     // no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
-    if side::meets_near_sides_only(a.surface(), b.surface(), accs_mm, allowed) {
+    let faces = [a, b];
+    let gap = |k: usize, strip| {
+        let (face, acc) = (*faces.get(k)?, *accs_mm.get(k)?);
+        side::boundary_gap(face, strip, acc, zone, budget)
+    };
+    if side::meets_near_sides_only(a.surface(), b.surface(), allowed, gap) {
         return Ok(());
     }
     // The closed-form intersection: one unit.

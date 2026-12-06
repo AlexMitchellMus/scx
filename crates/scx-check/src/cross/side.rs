@@ -32,6 +32,8 @@
 //! (on 2903 the tangent row's `H_neg` is one unit of rounding, so the reach is ~1e-8 of
 //! the allowance), and it is decided before anything is asked.
 
+use scx_brep::{EdgeShape, Face, UseGeom};
+use scx_num::budget::Budget;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -43,18 +45,105 @@ use scx_surface::{Plane, Surface};
 
 /// Whether the plane of one of `a`, `b` meets the other, a NURBS surface, only within the
 /// allowance of that face's boundary, from the net (module doc); false for any other pair
-/// of kinds. `accs` are the faces' accuracies in mm, `allowed` the pair's allowance.
+/// of kinds. `gap(k, strip)` bounds how far face `k`'s boundary edges lie from its
+/// boundary's images in uv over `strip` (its accuracy, or less where measured), `None`
+/// where it cannot say; `allowed` is the pair's allowance.
 pub(super) fn meets_near_sides_only(
     a: &Surface,
     b: &Surface,
-    accs: [f64; 2],
     allowed: f64,
+    mut gap: impl FnMut(usize, Extent2d) -> Option<f64>,
 ) -> bool {
-    match (a, b) {
-        (Surface::Plane(p), Surface::Nurbs(n)) => near_sides(p, b, n, accs[1], allowed),
-        (Surface::Nurbs(n), Surface::Plane(p)) => near_sides(p, a, n, accs[0], allowed),
-        _ => false,
+    let (plane, s, n, k) = match (a, b) {
+        (Surface::Plane(p), Surface::Nurbs(n)) => (p, b, n, 1),
+        (Surface::Nurbs(n), Surface::Plane(p)) => (p, a, n, 0),
+        _ => return false,
+    };
+    let Some(heights) = heights(plane, n) else {
+        return false;
+    };
+    [1.0, -1.0].into_iter().any(|way| {
+        [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
+            [false, true].into_iter().any(|high| {
+                let side = Side { way, axis, high };
+                let Some((reach, strip)) = within(s, n, &heights, side) else {
+                    return false;
+                };
+                // The cheap bound first: the boundary's gap is measured only where the
+                // reach leaves room for it.
+                if reach > allowed {
+                    return false;
+                }
+                gap(k, strip).is_some_and(|g| Ivl::from(reach).add_ulp(Ivl::from(g)).hi <= allowed)
+            })
+        })
+    })
+}
+
+/// How far `face`'s boundary edges may lie from the images of its boundary in uv over
+/// `strip`, in mm: over each use whose pcurve's enclosure meets the strip, the face's
+/// accuracy `acc` (or the use's recorded bound, if larger), measured against the edge where
+/// that is past the `zone` ([`super::band::image_gap`], row `PF1483`'s measured edges), the
+/// smaller kept. A collapsed edge's use meeting the strip takes `acc` as recorded. `None`
+/// where an enclosure is not finite.
+pub(super) fn boundary_gap(
+    face: Face<'_>,
+    strip: Extent2d,
+    acc: f64,
+    zone: f64,
+    budget: &mut Budget,
+) -> Option<f64> {
+    let mut worst = 0.0f64;
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        let acc = u.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
+        let gap = match u.geom() {
+            UseGeom::Point(at) => {
+                if !strip.contains_point(*at, 0.0) {
+                    continue;
+                }
+                acc
+            }
+            UseGeom::Pcurve {
+                curve: pcurve,
+                interval: on,
+            } => {
+                let p = pcurve.enclose_over(on.min(), on.max());
+                if !(p.x.lo.is_finite() && p.x.hi.is_finite() && p.y.lo.is_finite())
+                    || !p.y.hi.is_finite()
+                {
+                    return None;
+                }
+                let meets = p.x.lo <= strip.x_max()
+                    && p.x.hi >= strip.x_min()
+                    && p.y.lo <= strip.y_max()
+                    && p.y.hi >= strip.y_min();
+                if !meets {
+                    continue;
+                }
+                let edge = u.edge();
+                match edge.shape() {
+                    EdgeShape::Curve { curve, interval } if acc > zone && *interval == *on => {
+                        let (t0, t1) = (on.min(), on.max());
+                        // perf: one measured gap per such edge use beside a decided side,
+                        // as the bands measure theirs (row PF1483).
+                        super::band::image_gap(
+                            face.surface(),
+                            pcurve,
+                            curve,
+                            (t0, t1),
+                            zone,
+                            acc,
+                            budget,
+                        )
+                        .map_or(acc, |g| g.min(acc))
+                    }
+                    _ => acc,
+                }
+            }
+        };
+        worst = worst.max(gap);
     }
+    Some(worst)
 }
 
 /// One side of a net: the sign `way` its rows from the side are read with, the parameter
@@ -66,24 +155,15 @@ struct Side {
     high: bool,
 }
 
-fn near_sides(plane: &Plane, s: &Surface, n: &NurbsSurface<3>, acc: f64, allowed: f64) -> bool {
-    let Some(heights) = heights(plane, n) else {
-        return false;
-    };
-    [1.0, -1.0].into_iter().any(|way| {
-        [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
-            [false, true].into_iter().any(|high| {
-                let side = Side { way, axis, high };
-                within(s, n, &heights, side)
-                    .is_some_and(|reach| Ivl::from(reach).add_ulp(Ivl::from(acc)).hi <= allowed)
-            })
-        })
-    })
-}
-
 /// How far in space a common point of the plane and `n` may lie from `side` of its domain
-/// (module doc), an upper bound; `None` where the rows do not give one.
-fn within(s: &Surface, n: &NurbsSurface<3>, heights: &[Ivl], side: Side) -> Option<f64> {
+/// (module doc), an upper bound, and the strip of parameters every such point lies in;
+/// `None` where the rows do not give one.
+fn within(
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    heights: &[Ivl],
+    side: Side,
+) -> Option<(f64, Extent2d)> {
     let Side { way, axis, high } = side;
     let kv = n.knot_vector(axis);
     let p = kv.degree();
@@ -130,9 +210,6 @@ fn within(s: &Surface, n: &NurbsSurface<3>, heights: &[Ivl], side: Side) -> Opti
         kv
     };
     let (a, t1, width) = reach(knots.knots(), p, h_min, h_neg)?;
-    if width == 0.0 {
-        return Some(0.0);
-    }
     // The strip `[a, t1]` from the side, in the surface's own parameters.
     let along = if high {
         Extent1d::new(-t1, -a)?
@@ -144,13 +221,16 @@ fn within(s: &Surface, n: &NurbsSurface<3>, heights: &[Ivl], side: Side) -> Opti
         ParamAxis::U => Extent2d::from_intervals(along, d.y_interval()),
         ParamAxis::V => Extent2d::from_intervals(d.x_interval(), along),
     };
+    if width == 0.0 {
+        return Some((0.0, strip));
+    }
     let speeds = super::band::speeds(s, strip)?;
     let speed = match axis {
         ParamAxis::U => speeds[0],
         ParamAxis::V => speeds[1],
     };
     let out = Ivl::from(width).mul_ulp(Ivl::from(speed)).hi;
-    out.is_finite().then_some(out)
+    out.is_finite().then_some((out, strip))
 }
 
 /// For knots `t` read from the low side, degree `p`, the far rows' least height `h_min > 0`
@@ -307,7 +387,7 @@ mod tests {
     const ALLOWED: f64 = 3.2e-4;
 
     fn meets(a: &Surface, b: &Surface) -> bool {
-        meets_near_sides_only(a, b, [0.0; 2], ALLOWED)
+        meets_near_sides_only(a, b, ALLOWED, |_, _| Some(0.0))
     }
 
     #[test]
@@ -316,7 +396,12 @@ mod tests {
         assert!(meets(&corner(0.0), &floor()));
         assert!(!meets(&floor(), &corner(0.1)));
         // Exactly on the side: decided with no allowance at all.
-        assert!(meets_near_sides_only(&floor(), &corner(0.0), [0.0; 2], 0.0));
+        assert!(meets_near_sides_only(
+            &floor(),
+            &corner(0.0),
+            0.0,
+            |_, _| Some(0.0)
+        ));
     }
 
     #[test]
@@ -328,15 +413,19 @@ mod tests {
         assert!(!meets_near_sides_only(
             &floor(),
             &corner(ulp),
-            [0.0; 2],
-            0.0
+            0.0,
+            |_, _| Some(0.0)
         ));
         // The face's accuracy takes the allowance.
-        assert!(!meets_near_sides_only(
+        let acc = |k: usize, _| Some(if k == 1 { ALLOWED } else { 0.0 });
+        assert!(!meets_near_sides_only(&floor(), &corner(ulp), ALLOWED, acc));
+        // The NURBS face is asked about its own boundary only.
+        let other = |k: usize, _| Some(if k == 0 { ALLOWED } else { 0.0 });
+        assert!(meets_near_sides_only(
             &floor(),
             &corner(ulp),
-            [0.0, ALLOWED],
-            ALLOWED
+            ALLOWED,
+            other
         ));
     }
 
@@ -361,7 +450,8 @@ mod tests {
             high: false,
         };
         let s = Surface::Nurbs(Arc::new(n.clone()));
-        let reach = within(&s, &n, &h, side).unwrap();
+        let (reach, strip) = within(&s, &n, &h, side).unwrap();
+        assert!(strip.y_min() == 0.0 && strip.y_max() > 0.0 && strip.x_max() == 1.0);
         // The common points lie at `v = sqrt(e)`, the speed `|S_v|` there is about 2.
         let truth = 2.0 * e.sqrt();
         assert!(reach >= truth, "{reach} < {truth}");
