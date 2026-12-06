@@ -46088,3 +46088,58 @@ along T at P) are not ported; noted in test-gaps. None removed.
 sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified). retries: none (one
 Newton run to its settled step per point, no retry). slow-downs: see the slice report.
 solidcore bugs: none. pin-shape: none.
+
+## blend-pt2 slice 1 as built (12-06): PF1596, a run-out rail past its side edge's far end
+
+**Cause.** The pin asks `rail_passes_side_edge_end` (`fillet_corner/topology/nx1_end.rs`) at
+every corner of mixed convexity: a constant round or chamfer between planes whose rail on the
+side S crosses the side edge E's line past its far vertex W, where the end face P stops (a block
+or boss joined across the edge, #17590, #22188). scx had ported it (`turned_back::turned_back`,
+fillet-corner slice 2) but asked it only at an `OnEndFace` end. Where P stops at W, S runs on
+under it, so the trace runs on and the end is `RunsOut`; its missed crossing (`PastFar`) was
+refused `PastSideEdge` (fits 2.0) on all 13 pin-test calls.
+
+**Change.** `geom.rs`, the run-out pass: on `PastFar` for rail k, `turned_back` is asked at that
+end (the same conditions, decided from the body before anything is cut); where it holds for rail
+k the rail ends at R and the end is recorded turned, so insert caps R -> W on S and cuts the round
+by P's plane continued, exactly as at an end face (`Insert::cap_turned_back`). The end-face pass
+skips an end the run-out pass turned. A spoke (BL35s) is still read first. This is a route chosen
+from the geometry (the pin's own decision), not a retry: nothing is tried again.
+
+**Mapping.** `solidcore::blend::fillet_corner::topology::nx1_end::rail_passes_side_edge_end ->
+scx_blend::turned_back::turned_back (whole; now also asked at a run-out end)`.
+
+**Rows moved** (fillets_pin_tests): 13 refused `geom_past_side_edge` -> built at the pin's volume
+(pt-442b7966, 581e3f39, 5c2e9b45, 8b67c23c, 914cec47, b1dc627f, bab5ba7e, c39a7a38, d0c484a1,
+d35a8916, dfd727c7, ed048b77, ff47ac5e), each `sampled owed=RibTrace`: the end rib on P past P's
+face box is marched (the existing PT10c route in `cut_between`, the pin's `calc_end_edge_geom`
+march). Also pt-650647f8 and pt-79ebedda (issue_2906 `the_rest_of_the_rim_builds`) built sampled
+RibTrace -> built exact, and pt-258d2103 stays unsupported with its cause moved
+`geom_rib_needs_general` -> `geom_rib_trace`. fillets corpus, blend_replay and rig: no row moved.
+
+**Cost** (instructions:u, one core, best of 3, the op alone: blend run less the same run without
+it; scx from the scx-blend test binary, the pin from a probe on 303f928276 with no fixes):
+
+| case | scx op | pin op |
+|---|---|---|
+| block round r 2.5 | 19M | 69M |
+| block round r 3 | 21M | 70M |
+| block round r 3.5 | 22M | 68M |
+| boss round r 2.05 | 109M | 656M |
+| boss round r 4 | 137M | 817M |
+| boss round r 6 | 165M | 1,629M |
+
+No refused case is touched (every moved call now builds).
+
+**Tests.** New `tests/past_side_edge_end.rs`, ported from the pin's `tangent_rollover.rs`:
+`a_round_ending_at_a_block_across_its_edge_ends_below_its_bottom` (r 2.5/3/3.5, both sides,
+35 r^2 (1 - pi/4)), `a_chamfer_ending_at_a_block_across_its_edge_ends_below_its_bottom` (equal 2.5,
+2.5 at 45 degrees, 1.5 and 3; both sides; the prism), and
+`a_round_ending_at_a_boss_across_its_edge_ends_below_its_bottom` (r 2 to 6, Simpson closed form).
+Not ported: the pin's face/edge/vertex counts and rail-line checks (the volume and the solid class
+carry the result), and the `corpus` fix-set loop (scx has no fix sets).
+
+retries: none (diff checked). slow-downs: none (the op is 0.10-0.31x the pin's; case-cost per gate
+batch, by the coordinator). sampled: no new site; the 13 calls land on the existing RibTrace march
+in `geom.rs` `cut_between` (a rail end past a plane end face's box). solidcore bugs: none.
+pin-shape: none.
