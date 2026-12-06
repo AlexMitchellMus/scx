@@ -44098,3 +44098,53 @@ brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 
 - **Cases:** lens Intersect and dimple Subtract give the closed-form lens volumes to 1e-9 (`sphere_lens_volume`; pin 42.245011348187845 and 4188.4725011621595), contract passes.
 - **Tests:** scx-boolean tests/lens_near_pole.rs (new; both refused on main). Removed: none.
 - Mapping: none (scx's own enclosure depth; the pin bounds its loops by sampled polygons, not certified enclosures). sampled: none. retries: none. slow-downs: none on a pcurve enclosed at once; beside a pass, up to 40 levels of the one straddling chain (two enclosures a level) where the old code refused.
+
+## blend-port2 port slice 1 as built (12-06, area-blend-port2-1): PF1287 zero-speed rib
+
+**The question first: does a G2 round get a wrong tangent-end rib?** No. `from_tangent_end`
+took every rib at `s = t` (contact order 2), and geom calls it for `Section::Smooth` too. But
+every rib it returns is either certified on both surfaces (`on_surfaces`) or held by its span
+midpoints against exact points within the tolerance, so a wrong parameterisation costs stations
+or a refusal, never a wrong rib. Between two planes a G2 section meets its faces at order 4
+(even), so `s = t` was already right there: the peg's front G2 round builds 9383.627243528
+against the pin's 9383.627244 (`report-peg-front-curvature-round-r2`). An odd order (G3
+between planes, G2 or G4 on curved faces, a chamfer) was the gap.
+
+**The port (pin `tangent_end_rib_with` 829-945, the fork's cd47efd).** `contact_order` gives
+`k` from the blend: a chamfer 1, a circle or a conic 2, a Gⁿ section `n + 1`, or `n + 2` where
+both supports are planes (where the pin's jet coefficient vanishes). For an odd `k` the rib is
+taken at `s = t^2`, so `alpha ~ t^k` is analytic; for an odd `k` past 1 the three cubics have
+zero speed at the tangent end with the exact second derivative `2 (s1 - s0) dX/ds`
+(`zero_speed_ends`: the end surface's uv from the normal equations of its tangent plane;
+singular there, or `X''` off that plane, declines, the pin's `TangentEndSingular` and defect),
+and only the spans off the rib are halved, at their exact midpoints, the stations kept from one
+count to the next (the pin's adaptive loop). The other end's derivative takes `ds/dt = 2` there.
+The knee (`transverse_knee`) is asked only at order 2, as the pin's `transverse_start` (its
+order-1 arm, `s = t (lin + (1 - lin) t)`, is not ported).
+
+- `tangent_end_rib::section_contact_order -> scx_blend::rib_march::contact_order` (whole)
+- `tangent_end_rib::gn_section_contact_order -> scx_blend::rib_march::contact_order` (whole; pin-shape: decided from the supports' kinds, not the station's jets)
+- `tangent_end_rib::tangent_end_rib_with -> scx_blend::rib_march::from_tangent_end` (partial: the rib cut short at `stop`, PF1287a, needs the Roll-over seam cap; the order-1 `sigma_lin` arm)
+
+**No case moves.** The fillets rig (957 lines) is unchanged. The peg's G3 front round (the
+pin's `g2_and_g3_front_round_gn_section_end_rib_and_quadrature_volumes`, n = 3) still refuses:
+its zero-speed stations pile up at `t = 1/16`, where scx's G3 section evaluates its standoff
+from the front face as 5.1e-11 against the `s^5` law's 3.3e-12, and the rib, `x ~ 40 - 4 sqrt(y)`
+near the tangent end, turns that into 2e-5 along the edge. The concave G2 round on the peg's
+arc refuses as on main (RibTrace Unresolved). Test gap noted.
+
+Tests: `a_rib_of_odd_contact_order_leaves_its_tangent_end_with_zero_speed` (a plane touching
+`z = x^2 - y^3`: the rib `x = y^(3/2)` is the cubic `(t^3, t^2, 0)`, built from the first
+stations, zero speed at the origin) and `a_zero_speed_rib_at_a_singular_end_surface_is_not_built`
+(the pin's unit test of that name, on its collapsed bilinear end surface). The pin's quadrature
+test: n = 2 at equal area already covered (`report-peg-front-curvature-round-r2`); n = 2 at
+`w = 0` not portable (scx's `Fullness` has no thumbweight); n = 3 refused (above).
+
+sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified, as before).
+retries: none (the halving is the pin's refinement by a stated midpoint check; the existing
+`Declined -> between` fall-through in geom is unchanged).
+slow-downs: an odd-order rib now refines its off spans up to 1024 stations, each round
+re-checking every span's midpoint (the pin's loop); on the refusing peg rounds above that is
+extra work before the same refusal. Not measured (no rig line changes; case-cost runs per gate
+batch).
+solidcore bugs: none.
