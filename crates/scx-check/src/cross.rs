@@ -15,7 +15,9 @@
 //!
 //! **The intersection** is `scx_ssi::analytic::intersect` over the faces' uv boxes at the
 //! pair's coincidence `allowed = coincident(res, acc_a, acc_b)`, the tolerance every
-//! operation intersects these faces to. A pair with a NURBS or procedural face, or one the
+//! operation intersects these faces to; a procedural face is asked too, so a pair the
+//! closed forms decide from the definitions (a spindle part against a cylinder, PF1563) is
+//! decided as the builder decides it. A pair with a NURBS face, or one the
 //! closed forms answer [`Closed::General`] for, goes to `scx_ssi::general::intersect` over
 //! the same boxes at the same tolerance (task `CF4`), asking each branch's certificate for
 //! [`WITHIN`]` allowed`. Its refusals are [`Undecided::SsiRefused`] with the cause, its
@@ -373,9 +375,14 @@ fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
     Some(out)
 }
 
-/// Whether a face is one `scx_ssi::analytic` takes.
+/// Whether a face is asked of `scx_ssi::analytic`'s closed forms: every surface but a NURBS
+/// net. A procedural face reaches the closed forms the builder's intersector reads (a spindle
+/// part, an extrusion or revolution cut by a plane, a screw wall on a cylinder's axis, ...),
+/// each chosen from the two definitions before anything is solved, so the check and the
+/// builder share one answer (PF1563); a pair with none answers [`Closed::General`] and goes
+/// to the general intersector as before.
 const fn analytic(s: &Surface) -> bool {
-    !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
+    !matches!(s, Surface::Nurbs(_))
 }
 
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
