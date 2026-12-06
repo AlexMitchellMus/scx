@@ -914,3 +914,76 @@ fn a_line_along_an_extruded_wall_lies_on_it_over_its_height() {
         assert!(got.is_empty(), "{x} {y}: {got:?}");
     }
 }
+
+/// `PF1575`: the cubic wall of `scx-blend`'s traced-wall plate (profile (10, 0.8) -> cubic ->
+/// (0, 6), extruded along z), continued past its face as the round's trace continues it, with
+/// the face's uv box reaching v = 3 + 5.3e-14: past the net's knot at 3 by more than the
+/// parameter's 64-unit cutoff (4.3e-14), but across that sliver the wall moves 5.3e-14 mm among
+/// points of size 10. The plate's top edge at x = 10, z = 3 meets the wall once, at its end
+/// (10, 0.8, 3), the corner of the patch, and the sliver is merged as the rounding of a point it
+/// is (`merge_slivers`): one crossing, not `Undecided` at the sliver's floor.
+#[test]
+fn a_line_to_a_corner_beside_a_sliver_past_a_knot_meets_it_once() {
+    let u = KnotVector::new(
+        3,
+        [-6.020_215_047_547_654; 4]
+            .into_iter()
+            .chain([0.0; 3])
+            .chain([1.0; 3])
+            .chain([7.020_215_047_547_654; 4])
+            .collect(),
+    )
+    .unwrap();
+    let v = KnotVector::new(
+        1,
+        vec![
+            -9.040_430_095_095_31,
+            -9.040_430_095_095_31,
+            0.0,
+            3.0,
+            12.040_430_095_095_308,
+            12.040_430_095_095_308,
+        ],
+    )
+    .unwrap();
+    let profile = [
+        [-480.928_210_353_510_74, 877.173_993_249_146_4],
+        [9.878_301_066_566_678, 3.305_445_165_765_675_6],
+        [28.060_645_142_642_96, -12.444_473_104_604_839],
+        [10.0, 0.8],
+        [7.0, 3.0],
+        [3.0, 6.0],
+        [0.0, 6.0],
+        [-18.060_645_142_642_96, 6.0],
+        [0.121_698_933_433_307_84, -102.728_967_656_157_6],
+        [490.928_210_353_510_56, -1_149.311_141_406_507_7],
+    ];
+    let zs = [-9.040_430_095_095_31, 0.0, 3.0, 12.040_430_095_095_306];
+    let net = profile
+        .iter()
+        .flat_map(|&[x, y]| zs.map(|z| [x, y, z]))
+        .collect();
+    let n = NurbsSurface::new(u, v, Net::new(10, 4, net).unwrap(), None).unwrap();
+    let s = Surface::from(n);
+    let se = Extent2d::from_bounds(
+        -1.665_334_536_937_735_3e-16,
+        -1.0,
+        0.088_586_623_235_450_3,
+        3.000_000_000_000_053_3,
+    )
+    .unwrap();
+    let got = hits(
+        &line([10.0, 0.0, 3.0], [0.0, 0.8, 0.0]),
+        &Extent1d::new(0.0, 1.0).unwrap(),
+        &s,
+        &se,
+    )
+    .unwrap();
+    match points(&got).as_slice() {
+        [(t, p, Contact::Crossing)] => {
+            assert!((t - 1.0).abs() < 1e-9, "{t}");
+            assert!((*p - Point3::new(10.0, 0.8, 3.0)).length() < 1e-9, "{p:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}

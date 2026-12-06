@@ -1501,15 +1501,69 @@ fn a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved() {
 
 /// A leg the face reaches is never refused for having no toe (#23874): round the tee every
 /// station's section of each face reaches at least 40 from the root, so a leg of 22 has a
-/// toe on both faces all along the joint. Whatever refuses it, it is not `NoToe`: along the
-/// branch the bead builds, along the main tube its feet are not proved. The pin's
+/// toe on both faces all along the joint. Whatever refuses it, it is not `NoToe`. Along the
+/// branch a leg of 22 is past the joint's radius of curvature at its saddles (17.3), so the
+/// toe runs back against the stations there and the bead is refused as `ToeFolds` on the
+/// branch's face (row PF1580: the crown built before folded, and `scx_check` rejected it);
+/// the pin refuses it too, as `NotCertified`. The pin's
 /// `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`.
 #[test]
 fn a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe() {
     let (part, es) = branch_on_main();
-    tee_welds(&part, &es, false, 22.0).unwrap();
+    let e = tee_welds(&part, &es, false, 22.0).unwrap_err();
+    assert!(!format!("{e:?}").contains("NoToe"), "{e:?}");
+    assert_eq!(
+        folds_on(&e, 22.0),
+        Some(tube_face(&part, es[0], false)),
+        "{e:?}"
+    );
     let e = tee_welds(&part, &es, true, 22.0).unwrap_err();
     assert!(!format!("{e:?}").contains("NoToe"), "{e:?}");
+}
+
+/// The face every joint's refusal names as the one whose toe runs back against the
+/// stations (`ToeFolds`), with the leg asked and the toe named, checked: the leg is
+/// `leg` and the toe lies on the branch tube (radius 10 about x).
+fn folds_on(e: &BeadsError, leg: f64) -> Option<FaceId> {
+    let BeadsError::Joints(all) = e else {
+        return None;
+    };
+    let mut faces = all.iter().map(|f| match f.error {
+        BeadError::Refused(BeadRefusal::ToeFolds {
+            face,
+            leg: asked,
+            at,
+        }) => {
+            assert!((asked.mm() - leg).abs() < 1e-12, "{asked:?}");
+            assert!((fmath::hypot(at.y, at.z) - 10.0).abs() < 1e-6, "{at:?}");
+            Some(face)
+        }
+        _ => None,
+    });
+    let first = faces.next()??;
+    faces.all(|f| f == Some(first)).then_some(first)
+}
+
+/// Row PF1580: each edge of the tee's joint alone, with a leg of 22 along the branch, is
+/// refused as `ToeFolds` on the branch's face, decided before any of it is built. Before,
+/// each built a bead whose crown crossed its own end plane and came back (`scx_check` at full
+/// scope: `SurfaceFlaw { Folds }` on the crown, `RadialOrder`, `FacesCross`). The toe it
+/// names lies on the branch, 22 from the joint. At a leg of 16, below the joint's least
+/// radius of curvature towards the branch (17.3, at the saddles), the joint's bead builds
+/// as one solid.
+#[test]
+fn a_leg_past_the_joints_curvature_folds_its_toe_and_is_refused() {
+    let (part, es) = branch_on_main();
+    let branch = tube_face(&part, es[0], false);
+    for &e in &es {
+        let err = tee_welds(&part, &[e], false, 22.0).unwrap_err();
+        assert_eq!(folds_on(&err, 22.0), Some(branch), "{err:?}");
+    }
+    let welds = tee_welds(&part, &es, false, 16.0).unwrap();
+    let [weld] = &welds[..] else {
+        panic!("{} welds", welds.len())
+    };
+    assert_eq!(class(weld.body()), Class::Solid);
 }
 
 /// A refusal's size is searched over the whole weld, not the failed piece's alone: round the

@@ -873,6 +873,45 @@ pub(crate) fn slide(
         }
     };
     solid(body)?;
+    square(body, v, dir, &b, cx)
+}
+
+/// [`sweep_solid`](crate::sweep_solid)'s slide by `v` (unit `dir`) of a body whose curved
+/// faces lie on more than one quadric: built here when it is a solid of revolution about a
+/// line square to the slide (a turned part with cones and a bore, say), `None` otherwise
+/// (the caller refuses it).
+///
+/// # Errors
+///
+/// As [`slide`]'s, [`SweepSolidUnsupported::Gap`] for a hole about the axis wider than the
+/// slide among them.
+pub(crate) fn across(
+    body: &Brep,
+    v: Vec3,
+    dir: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Swept>, SweepSolidError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let b = match axis_of(body, Vec3::Z, zone) {
+        Ok(Some(b)) if b.dir.dot(dir).abs() <= PARALLEL => b,
+        _ => return Ok(None),
+    };
+    if solid(body).is_err() {
+        return Ok(None);
+    }
+    square(body, v, dir, &b, cx).map(Some)
+}
+
+/// The slide by `v` (unit `dir`) of a solid of revolution about `b`, square to it (the
+/// module's slide).
+fn square(
+    body: &Brep,
+    v: Vec3,
+    dir: Vec3,
+    b: &Axis,
+    cx: &mut Cx<'_>,
+) -> Result<Swept, SweepSolidError> {
+    let doc = *cx.doc;
     // x across `B` square to the slide, so the half turn from x to -x runs through `dir`.
     let e = dir.cross(b.dir);
     let frame_b = Frame::new(b.at, e.cross(b.dir), e).ok_or(SweepSolidError::Defect {

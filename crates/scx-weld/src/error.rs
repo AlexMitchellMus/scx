@@ -128,6 +128,19 @@ pub enum BeadRefusal {
         /// less the face's accuracy; 0 where none above the resolution's zone does.
         room: Length,
     },
+    /// Along a curved joint, the toe on `face` runs back against the stations at `at`: the
+    /// leg reaches past the joint's radius of curvature towards it, so the crown through the
+    /// toes would fold over itself (a section's points move on with the stations only where
+    /// `|R′|² − (P − R) · R″` is above 0, row PF1580). Proved over a piece of the joint at
+    /// the leg asked.
+    ToeFolds {
+        /// The face.
+        face: FaceId,
+        /// The leg asked on it.
+        leg: Length,
+        /// The toe at the start of the piece it is proved to run back over.
+        at: Point3,
+    },
     /// A joint between faces names a face that is not in its part.
     NoFace {
         /// The face asked.
@@ -265,8 +278,9 @@ pub enum BeadUnsupported {
         /// The stations (or the rung's toes) of the last round.
         stations: usize,
     },
-    /// Along a curved joint, a toe's proof over a piece of the joint, or the corner's rise
-    /// over it, is not decided after its halvings.
+    /// Along a curved joint, a toe's proof over a piece of the joint, the corner's rise
+    /// over it, or whether its toes go on with the stations there
+    /// ([`BeadRefusal::ToeFolds`]), is not decided after its halvings.
     NotCertified {
         /// The halvings taken.
         halvings: usize,
@@ -375,6 +389,7 @@ impl BeadError {
                 BeadRefusal::BeadCutsFace { .. } => "bead_cuts_face",
                 BeadRefusal::NoToe { .. } => "no_toe",
                 BeadRefusal::ToeOffFace { .. } => "toe_off_face",
+                BeadRefusal::ToeFolds { .. } => "toe_folds",
                 BeadRefusal::NoFace { .. } => "no_face",
                 BeadRefusal::SameFace { .. } => "same_face",
                 BeadRefusal::NoOuterSide { .. } => "no_outer_side",
@@ -484,6 +499,14 @@ impl fmt::Display for BeadError {
                     at.y,
                     at.z,
                     room.mm()
+                ),
+                BeadRefusal::ToeFolds { leg, at, .. } => write!(
+                    f,
+                    "the toe at the leg {} mm runs back against the joint at ({}, {}, {}): the leg is past the joint's radius of curvature there",
+                    leg.mm(),
+                    at.x,
+                    at.y,
+                    at.z
                 ),
                 BeadRefusal::NoFace { .. } => write!(f, "the face is not in its part"),
                 BeadRefusal::SameFace { .. } => {

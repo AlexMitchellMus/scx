@@ -174,7 +174,7 @@ fn sphere_along_lines_is_the_capsule() {
         Vec3::new(1.0, 2.0, 3.0),
         Vec3::new(-0.5, 7.0, -2.0),
     ] {
-        let s = sweep(&body, v).unwrap();
+        let s = sweep(&body, v).unwrap_or_else(|e| panic!("{v:?}: {e:?}"));
         assert_eq!(s.route, Route::Quadric);
         is_solid(&s.body);
         close(
@@ -252,17 +252,18 @@ fn cylinder_across_its_axis_adds_its_shadow() {
     assert_eq!(s.route, Route::Quadric);
     is_solid(&s.body);
     close(volume(&s.body), want(v));
-    // At an angle the caps' prisms are oblique, with elliptic walls the Boolean does not
-    // take yet (NURBS): refused before any work.
-    let e = sweep(&body, Vec3::new(2.0, 1.0, 1.5)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::ObliqueArc { .. })
-        ),
-        "{e:?}"
-    );
-    assert_eq!(e.name(), "sweep_solid_oblique_arc");
+    // At an angle to the axis the drum's sum with the motion is written face by face: the
+    // two cap arcs that lead or trail across the motion sweep half elliptic cylinders.
+    for v in [
+        Vec3::new(2.0, 1.0, 1.5),
+        Vec3::new(-0.5, 2.0, -3.0),
+        Vec3::new(0.2, 0.1, 6.0),
+    ] {
+        let s = sweep(&body, v).unwrap_or_else(|e| panic!("{v:?}: {e:?}"));
+        assert_eq!(s.route, Route::Drum);
+        is_solid(&s.body);
+        close(volume(&s.body), want(v));
+    }
 }
 
 #[test]

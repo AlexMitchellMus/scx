@@ -66,6 +66,7 @@ use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
 
 mod bound;
+mod fold;
 mod net;
 mod proof;
 mod size;
@@ -1609,6 +1610,7 @@ impl Joint<'_> {
             near = Some(s);
         }
         self.strips_on_faces(plan, budget, cx)?;
+        self.toes_go_on(sagitta, &plan.within, budget, cx)?;
         if bound && sagitta > 0.0 {
             self.toe_normals_clear(legs, plan, budget, cx)?;
         }

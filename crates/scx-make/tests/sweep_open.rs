@@ -1141,3 +1141,83 @@ fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
         MakeError::Refused(Refusal::Law(_))
     ));
 }
+
+/// kc-make7 slice 2 (KC-18): a tilted chain at a corner next to an arc piece. Each run is swept
+/// tilted, cut on the mitre plane, and the gap where its runs part filled on the arc's side:
+/// the tilted section is turned through the corner, so the arriving and leaving sections cross
+/// the plane in different points, and the gap is the one between the arc side's section's
+/// crossings (module `sweep::gap`). [`tilted`]'s frame, the bent chain `(0,0)-(0,4)-(3,4)`:
+///
+/// - Up 5 then a quarter about `-x` through `(0, 0, 10)` (a corner, the arc leaving), facing
+///   the way, and its mirror, a quarter about `x` through `(0, -5, 0)` then up 5 (the arc
+///   arriving), facing back: the application's `98.475827979` both, six faces.
+/// - The same two the other way round: the gap filled as a face of its own (five faces,
+///   `86.609526...` both); the application sews over the gap (four faces, `83.909998032`),
+///   as at the square corner next to an arc (docs/12 `sheet-arc-corner-sewn-over`).
+/// - The chain `(0,0)-(10,0)` along the corner's axis is in the mitre plane whatever the tilt:
+///   `10 (5 + 5 pi / 2)` (the application adds `110.1` of sheet past the corner, tilted or
+///   square).
+/// - The chain with a half circle over its top: tilted along the first its arc reaches past
+///   the quarter's axis, the walls folding (refused [`Refusal::Law`] crossing, as square it is
+///   refused [`Refusal::TightArc`]); in the other two the gap between the runs' cuts runs past
+///   the path's end, which the gap filling does not take (refused
+///   [`Unsupported::CornerOnArc`]; the application builds `105.247780361`).
+#[test]
+fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let up = Yz::Line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    let back_up = Piece::Arc {
+        centre: p3(0.0, 0.0, 10.0),
+        axis: (-Vec3::X).normalized().unwrap(),
+        start: p3(0.0, 0.0, 5.0),
+        angle: FRAC_PI_2,
+    };
+    let quarter = Yz::Arc(Point3::ORIGIN, p3(0.0, -5.0, 0.0), FRAC_PI_2);
+    let rise = Yz::Line(p3(0.0, -5.0, 5.0), p3(0.0, -5.0, 10.0));
+    let lca = vec![up.piece(), back_up];
+    let acl: Vec<Piece> = [quarter, rise].iter().map(|p| p.piece()).collect();
+    for (pieces, facing_back, want, rel, faces) in [
+        (&lca, false, 98.475827979, 1e-10, 6),
+        (&acl, true, 98.475827979, 1e-10, 6),
+        (&lca, true, 86.609526305, 1e-8, 5),
+        (&acl, false, 86.609526305, 1e-8, 5),
+    ] {
+        let (body, f) = swept_procedural(&bent, &tilted(facing_back), pieces);
+        near(area_of(&body), want, rel);
+        assert_eq!(body.faces().len(), faces, "back {facing_back}");
+        assert_eq!(f.walls.len(), 2);
+        // the chain's end vertices' paths and the two rims
+        assert_eq!(edges(&body).1, 9);
+    }
+    let line = chain(&[[0.0, 0.0], [10.0, 0.0]]);
+    for pieces in [&lca, &acl] {
+        for facing_back in [false, true] {
+            let (body, _) = swept_procedural(&line, &tilted(facing_back), pieces);
+            near(area_of(&body), 10.0 * (5.0 + 2.5 * PI), 1e-10);
+            assert_eq!(body.faces().len(), 2);
+        }
+    }
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    assert!(matches!(
+        refused(&arched, &tilted(false), &lca),
+        MakeError::Refused(Refusal::Law(_))
+    ));
+    for (pieces, facing_back) in [(&lca, true), (&acl, false)] {
+        assert!(matches!(
+            refused(&arched, &tilted(facing_back), pieces),
+            MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 })
+        ));
+    }
+}

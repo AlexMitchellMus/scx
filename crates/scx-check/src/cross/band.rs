@@ -277,23 +277,30 @@ fn axes() -> [Vec3; 3] {
 pub(super) fn banded(
     body: &Brep,
     faces: [Face<'_>; 2],
+    surfaces: [&Surface; 2],
     boxes: [Extent2d; 2],
     shared: &[EdgeId],
     allowed: f64,
     accs: [f64; 2],
     budget: &mut Budget,
-) -> Vec<[Band; 2]> {
+) -> Vec<(EdgeId, [Band; 2])> {
     shared
         .iter()
-        .filter_map(|&e| band_of(body, faces, boxes, e, allowed, accs, budget))
+        .filter_map(|&e| {
+            band_of(body, faces, surfaces, boxes, e, allowed, accs, budget).map(|b| (e, b))
+        })
         .collect()
 }
 
 /// The two faces' bands along the shared edge `e` when it is a crease or a smooth joint whose
 /// pcurves are sides of the faces' boxes and the bands are proved; `None` otherwise.
+/// `surfaces` are the faces' surfaces as the pair is asked (a blend's exact net, whose points
+/// the face's are at the same parameters, so the proof is the face's; PF1579).
+#[allow(clippy::too_many_arguments)]
 fn band_of(
     body: &Brep,
     faces: [Face<'_>; 2],
+    surfaces: [&Surface; 2],
     boxes: [Extent2d; 2],
     e: EdgeId,
     allowed: f64,
@@ -315,7 +322,7 @@ fn band_of(
     let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
-    for ((face, bx), acc) in faces.into_iter().zip(boxes).zip(accs) {
+    for (((face, surface), bx), acc) in faces.into_iter().zip(surfaces).zip(boxes).zip(accs) {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
             if u.edge().id() == e {
@@ -341,7 +348,7 @@ fn band_of(
         // perf: added work on every such banded edge, proved before or not (not counted an
         // edge; rig 1525 b17 whole check 54 s -> 1.1 s, docs/research/88 "ssi20 slice 2").
         let acc = if acc > zone {
-            image_gap(face.surface(), pcurve, curve, (t0, t1), zone, acc, budget)
+            image_gap(surface, pcurve, curve, (t0, t1), zone, acc, budget)
                 .map_or(acc, |g| g.min(acc))
         } else {
             acc
@@ -361,7 +368,6 @@ fn band_of(
         } else {
             (true, hi, gap(hi))
         };
-        let surface = face.surface();
         let [su, sv] = speeds(surface, bx)?;
         let (speed, along_speed) = if across == 0 { (su, sv) } else { (sv, su) };
         let width = reach / speed * (1.0 - 8.0 * f64::EPSILON);
