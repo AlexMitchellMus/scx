@@ -23,6 +23,7 @@ pub mod ops;
 pub mod pick;
 pub mod profile;
 pub mod record;
+pub mod space;
 
 use core::fmt;
 

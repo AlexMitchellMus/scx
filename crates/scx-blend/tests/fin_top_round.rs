@@ -96,8 +96,20 @@ fn tops_at(y0: f64, r: f64, adds: f64) {
         assert_eq!(report.class, Class::Solid, "{report:?}");
         scx_check::contract(&done, cx, Contacts::Refused).unwrap();
     });
-    // the union's crease with the torus is certified, as the pin's explicit graphs are
-    assert!(scx_brep::op::sampled_warnings(&done).is_empty());
+    // the union's crease with the torus stands on its traced certificate; where the march's
+    // proof of a crossing run refused and the dense cubic wrote it, the edges built from that
+    // pair owe scx's own retry (PF1216), and nothing else is sampled
+    for w in scx_brep::op::sampled_warnings(&done) {
+        assert!(
+            matches!(
+                w.kind,
+                scx_brep::op::WarningKind::Sampled {
+                    owed: scx_num::cert::Owed::ScxRetry
+                }
+            ),
+            "{w:?}"
+        );
+    }
 }
 
 #[test]

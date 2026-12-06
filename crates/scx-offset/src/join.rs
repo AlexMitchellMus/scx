@@ -66,7 +66,7 @@ use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_surface::Surface;
 
 use crate::error::{
-    JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
+    OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
 use crate::meets::{Meet, meet_surface};
@@ -162,6 +162,12 @@ pub(crate) fn offset_faces_opened(
     }
     if asks.is_empty() {
         return Err(OffsetError::NoFaces);
+    }
+    // Procedural faces asked or beside an asked face are offset on their nets (PF1050,
+    // `crate::read_nets`), as the pin's B-spline bases are.
+    if let Some(read) = crate::read_nets::read(body, asks, cx)? {
+        let done = offset_faces_opened(&read.body, asks, open, join, cx)?;
+        return crate::read_nets::back(read, asks, done, cx);
     }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
     // join takes the rest on the carried body, whose face ids stand.
@@ -527,14 +533,7 @@ fn resolve(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
-    let resolvable = changes(&refused)
-        || matches!(
-            refused,
-            OffsetError::Unsupported(OffsetUnsupported::Join {
-                why: JoinWhy::Tangent,
-                ..
-            }) | OffsetError::Local(_)
-        );
+    let resolvable = changes(&refused) || matches!(refused, OffsetError::Local(_));
     if !resolvable {
         return Err(refused);
     }
@@ -599,10 +598,6 @@ fn replaced(
             }
         }
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
-            ReplaceUnsupported::TangentMeet { edge } => unsupported(OffsetUnsupported::Join {
-                edge: Some(edge),
-                why: JoinWhy::Tangent,
-            }),
             ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })
             }

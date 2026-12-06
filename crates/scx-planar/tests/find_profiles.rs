@@ -589,3 +589,37 @@ fn an_ellipse_in_two_arcs_cut_by_a_line_gives_its_segments() {
         assert_eq!(f.outer_pieces, vec![0, 1, 2]);
     }
 }
+
+/// The pin's `profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line` (#14512): two
+/// arcs shorter than the zone, between the corner where a line touches the circle and a point
+/// past it, are points. Joined, the second's end moves back past its start; read as drawn it
+/// would run nearly the whole circle and hide the 270-degree sector.
+#[test]
+fn arcs_shorter_than_the_zone_beside_a_touching_line_are_points() {
+    let o = p(0.0, 0.0);
+    let (bl, br) = (
+        p(-0.621_320_343_559_642_5, -1.5),
+        p(0.621_320_343_559_642_5, -1.5),
+    );
+    let right = p(1.060_660_171_779_821_4, -1.060_660_171_779_821_2);
+    let corner = p(-1.060_682_195_678_973_1, -1.060_638_147_870_911);
+    let sliver = p(-1.060_663_388_884_960_4, -1.060_656_954_664_924_3);
+    let sliver_end = p(-1.060_656_954_688_482, -1.060_663_388_861_402_8);
+    let pieces = [
+        Segment::line(bl, br),
+        Segment::line(br, right),
+        Segment::line(bl, corner),
+        Segment::arc(o, right, corner, Sense::Forward),
+        Segment::arc(o, corner, sliver, Sense::Forward),
+        Segment::arc(o, sliver, sliver_end, Sense::Forward),
+    ];
+    let found = find_at(&pieces, 1e-4).profiles;
+    assert_eq!(found.len(), 1);
+    let want = 0.75 * PI * 1.5 * 1.5 + 1.863_961_030_678_927_6;
+    assert!(
+        (found[0].region.area() - want).abs() < 1e-6,
+        "{}",
+        found[0].region.area()
+    );
+    assert_eq!(found[0].outer_pieces, vec![0, 1, 2, 3]);
+}

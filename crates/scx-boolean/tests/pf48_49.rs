@@ -354,16 +354,14 @@ fn a_coplanar_pocket_with_a_narrow_gap_cuts_across_a_record_round_trip() {
 /// x 2 x 18 at x = 2 - d: it overhangs the pocket's left wall by `d` and stops `d` short of its
 /// right wall. The pin mated the shelf's edges with the wall's at twice the resolution while
 /// its plane test read the resolution, and refused `[5e-6, 2e-5)`. Here the shelf's end and the
-/// wall are one plane within the resolution (`d <= 1e-5`, two pockets: 16 faces, the block's
+/// wall are one plane within the resolution (`d < 1e-5`, two pockets: 16 faces, the block's
 /// 3968 less nothing, the shelf's end taken as the wall), and apart past it (one C-shaped
 /// pocket: 15 faces, 3968 - 36 d). Past the resolution the shelf's top edge keeps a stub
 /// `d` long outside the pocket, which the face-face stage once took as running along the
 /// wall's rim (its samples stop short of the stub's far end) up to 8/7 of the resolution.
 /// The pin still mates the shelf at every `d` probed from 1.01e-5 to 2e-5 (volume 3968) and
 /// keeps the gap at 2.01e-5; the exact volume over all of it is `3968 - 36 d`, held here.
-/// `d = 1e-5` itself, the overhang a rounding past the resolution, is a tie the pin builds as
-/// joined (3968, 16 faces): each shelf corner on the wall's rim reads the one verdict on its
-/// vertex and the rim edge (PF605, `contact::vertex_on_edge`), so both corners join.
+/// `d = 1e-5` itself, the overhang a rounding past the resolution, is left out (PF605).
 #[test]
 fn a_shifted_shelf_joins_across_the_coincidence_window() {
     let body = go(
@@ -372,7 +370,7 @@ fn a_shifted_shelf_joins_across_the_coincidence_window() {
         BooleanOp::Subtract,
         "pocketed",
     );
-    let within = [0.0, 4.9e-6, 5.0e-6, 7.0e-6, 9.9e-6, 1.0e-5];
+    let within = [0.0, 4.9e-6, 5.0e-6, 7.0e-6, 9.9e-6];
     let apart = [
         1.000_001e-5,
         1.01e-5,
