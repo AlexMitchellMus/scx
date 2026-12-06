@@ -39261,6 +39261,21 @@ The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-
 
 sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.
 
+## boolean finish8 slice 1 as built (12-06, area-boolean-finish8-1): PF1294, wires in a shell with faces
+
+- `TopologyIntersector::intersect_topology` (wire edges of any shell, p2.rs:1603-1611) -> `scx_boolean::wires::strip` / `write` (whole for this gap): a shell holding faces and wires (or lone vertices) is no longer refused. Its wires and lone vertices are taken out of the stage copy while the shell stays with its faces. A wire end at a vertex that a face's edge also uses is *attached*, and the vertex stays in the copy. The wires are cut and placed by the one PT60 rule. A kept stretch ending at an attached end whose vertex the result kept (the result vertex on a face within coincidence of it) ends at that vertex, and its joined stretches go into the result's shell of their region that holds a face at the vertex. Where the result dropped the vertex, the stretch is a free wire as before.
+- `BooleanUnsupported::WireInFaceShell` now means only this: kept stretches joined to each other would join two different face shells of the result. The two shells would become one, which is not built. No case reaches it.
+- tests: `wire_operands::a_wire_hanging_off_a_kept_face_vertex_stays_on_it` replaces `a_shell_of_faces_and_wires_is_refused` (same body: unit block, wire from its origin corner out along -x in the outside face shell). Union and subtraction keep the whole wire on the kept corner, in a face shell. Intersection drops it. New: `a_wire_whose_face_vertex_is_cut_away_is_kept_free` (a block over the corner takes the vertex; the 0.5 stretch outside is a free wire). The removed test proved the refusal, which is now gone on purpose. The pin has no test of a wire in a face shell (test-gaps line added).
+- sampled: none. retries: none (checked the diff; `kept_vertex` is a nearest-within-coincidence lookup, not a fallback). slow-downs: not measured. Operands without wires in a face shell take the same path as before. The new work is one vertex scan per attached stretch end. Batch case-cost is run by the coordinator.
+- solidcore bugs: none.
+
+## boolean finish8 slice 2 as built (12-06, area-boolean-finish8-2): PF1304 part, touches beside a solid's section
+
+- `planar_section::create_planar_section_curves` (touch points kept beside crossings, 627-681) -> `scx_boolean::intersect::wire_beside` (partial). A solid's section that crosses material and also touches the body elsewhere is no longer `TouchBesideSheet`. It is now the sheet with the tangent sections, lying edges, touch points and merged points it does not hold written beside it, as `wire` writes them. A piece ending at a sheet vertex reuses that vertex and joins the sheet's shell (`wires::face_shell`). `TouchBesideSheet` remains for a piece that meets the sheet inside an edge (the edge would need cutting) or joins two of its shells. `holds` moved from section.rs to intersect.rs.
+- Left (PF1304 rest): a sheet face lying in the plane (`InPlane`) and bodies with both solids and sheets (`Mixed`). The pin skips a face it cannot section; the truth is the in-plane face itself, which is the same sheet-plus-wire shape `wire_beside` now writes.
+- tests: `section::a_touch_beside_the_sheet_is_a_lone_vertex_beside_it` replaces `a_touch_beside_the_sheet_is_unsupported` (same body and plane: the square plus a lone vertex at (5, 0, 1)). New: `a_tangent_line_beside_the_sheet_is_a_wire_beside_it` (a cylinder tangent to x = 1 beside the block's face: square plus a 4 mm wire). The removed test proved the refusal, which is now gone on purpose. The pin's planar_section tests cover touch points on their own; no pin test has a touch beside a sheet.
+- sampled: none. retries: none. slow-downs: not measured. Sections without a touch beside the sheet take the same path. The new path runs only where main refused.
+- solidcore bugs: none (the pin answers curves, not a sheet; scx's answer is the closure).
 ## swap offset 1 slice 3 as built (12-06): the shell's bridge removed
 
 - **Change.** `scx_offset::bridge` (`shell_bridged`, about 240 lines; it shelled with the flat open

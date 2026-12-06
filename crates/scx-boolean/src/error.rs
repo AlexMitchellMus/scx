@@ -224,13 +224,13 @@ pub enum BooleanUnsupported {
         /// The result's edge, or the operand's entity the classification met.
         at: Entity,
     },
-    /// A shell of an operand holds wire edges or lone vertices and also faces: the wires of
-    /// a Boolean's operand are taken out with their shell, which must hold nothing else
-    /// (PT60).
+    /// Kept stretches of an operand's wires, joined to each other, end at vertices of two
+    /// different face shells of the result: the two shells would become one, which the
+    /// result's shells do not record (PF1294; a wire at one face shell's vertex joins it).
     WireInFaceShell {
-        /// The operand.
+        /// The operand whose wires these are.
         operand: Operand,
-        /// The shell.
+        /// The result's shell the second join met.
         shell: scx_brep::ShellId,
     },
     /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
@@ -864,7 +864,7 @@ impl fmt::Display for BooleanError {
             }
             Self::Unsupported(BooleanUnsupported::WireInFaceShell { operand, shell }) => write!(
                 f,
-                "{operand}: {shell} holds wires or lone vertices and faces"
+                "{operand}: wires join {shell} to another face shell"
             ),
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
