@@ -39161,3 +39161,24 @@ sampled: none. retries: none (a route chosen by the surface's kind; no fallback)
 - Walk fix found on the way: an even station fraction within the zone of a joint is dropped, because the joint stands for it. Otherwise a polyline joint at exactly 1/2 left two stations, the ramp slid one onto the mitre, and the loft refused `SectionsTogether`. Before, shape laws along polylines took the exact route, so only rails reached this.
 - No ledger keys: the pin's kernel smlib_sweeps functions have no rows in pin_fn_ledger.tsv.
 - tests: `path_sweep::a_parallel_rail_along_a_polyline_turns_with_its_corners`, the pin's test of that name (n=8, volume π·25·L), plus an L path with a rail along the corner's axis, NoCorner and ClosingCorner. `what_a_free_form_path_refuses_is_named` now expects the straight rail at a corner to be refused as a sweep law (NoCorner) rather than `rails_at_corner`. Not ported: the pin's n=32 dense-polyline variant (cost, test-gaps). sampled: the existing `Owed::PathSkin`, no new site. retries: none. slow-downs: the new test runs 59 s (8 corners, about 7 s per corner in the existing per-run loft and stitch; the one-corner shaped test takes 14 s). It is a new case, not one that was built before, so no corpus case changes.
+## boolean10 port slice 4 as built (12-06): PF605 step 1, one vertex-edge verdict
+
+**Design** (ruled 12-06 by the coordinator, "PF605, the design to start from"): one verdict for each entity pair, decided once from the local size. Runs pass their verdict to their end vertices. Readers only read the verdict. A tie within the rounding of copies counts as touching, because the pin builds every tie (88 table above: the shelf at 1e-5, the pins, the drill with the ball first). This slice is the first step: the vertex-edge pair.
+
+**scx.** `scx-boolean` `contact::vertex_on_edge(side, v, e)` is the one verdict on a vertex and an edge of the other operand: the edge's foot and the coincidence distance, or nothing. Its readers:
+- `ve`, the vertex stage.
+- `boundary_near`, when the point it is asked about is a vertex. That covers `vf`'s foot of a vertex, and `ef`'s hit at an end of the edge, where `t` is the interval's end exactly. The vertex check there is `meet`, the vertex pair's verdict.
+
+Before this, `ef` measured the edge's end point again, 4e-16 from the vertex `ve` measured, and the two disagreed at the tie. The rim re-read at the face's own foot (the #18301 branch) is a different point and still measures that point. A vertex there would turn the hole a hair inside a cone's top rim into `NearWithoutBoundary`, which was tried and backed out.
+
+**Result.** The shelf at exactly d = 1e-5 (#22458 `shifted_shelf_join_succeeds_across_coincidence_tolerance_window`) now builds upright as the pin does: 3968, 16/36/24. The test takes it into its `within` list. It is better than before, where it was `Defect(Trace)`, and the same as the pin. Every other test of scx-boolean, scx-blend, scx-offset and scx-make keeps its expectation (3259 pass). That includes zone_apart's counted open rows (24 `Trace`, 2 unproven), which need the edge-edge and edge-face verdicts.
+
+**Left** (PF605/PF1179, the next steps on one branch):
+1. Edge-face and edge-edge verdicts from the whole run, passed to the end vertices.
+2. `faceface` `place`/`on_rim`.
+3. `write_loops` miss/gap and `Imprint::met`.
+4. `Event::new` taking its tol from the caller.
+
+The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-5 overhang are those steps' tests.
+
+sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.
