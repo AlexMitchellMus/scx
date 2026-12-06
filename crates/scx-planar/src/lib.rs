@@ -98,7 +98,7 @@ pub use boolean::{
 };
 pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
-    supporting_circle,
+    segment_control_box_dist2, supporting_circle,
 };
 pub use collapse::{is_short, without_short};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
