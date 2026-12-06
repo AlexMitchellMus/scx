@@ -41483,3 +41483,17 @@ solidcore bugs: none. pin-shape: none.
 **Cost** (scx-boolean `all`, instructions:u, one pinned core, best of 3, whole test processes; empty run 1.05M): touching test 496M (ten splits with area checks), procedural crossings 2,269M (the one-pass split plus the in-turn comparison and areas), fitted offset 5,730M (the quadric and the net split, volumes). Each case was refused on main; no built case changed route. Pin not measured (no pin case reaches these; the pin's cut_face would need a probe).
 
 Sampled: FitNetRead (147) at `iso_tool::sheet`'s fitted arm, owed by `split.rs` `by_surface_sheet` and `split_faces.rs` `held`; the offset test lands on it; the proof (cuts certified on the definition) is AR-1's. Retries: none (every route is chosen from the kinds up front). Slow-downs: none measured on built cases; added work only where main refused. Solidcore bugs: none. pin-shape: none.
+
+## split2 port slice 4 as built (2026-12-06, area-split2-4): touching circles in imprint_curves (PF1453)
+
+**Pin route.** `merge_curves_on_surface` merges each curve into the face in turn; a circle touching one already there is parted where it reaches it.
+
+**scx.** `imprint_curves` on a plane face notes each pair of touching circles at their touch (the closed form `touch`, decided up front from the kinds) on both cuts, and does not ask the certified crossings of that pair (they find the touch singular). Stage 5 orders the tangent pairs at the vertex by curvature. `CutUnsupported::Touching` is removed (API change), as `SplitUnsupported::Touching` was in slice 3. One rule for both entry points.
+
+**Mapping.** `topology::brep::p2::merge_curves_on_surface` -> `scx_boolean::imprint_curves` (ported; touching circles now traced).
+
+**Tests.** `imprint_curves::touching_circles_are_not_answered_yet` is replaced on purpose by `touching_circles_are_traced_at_their_touch`: the same 432 cases (72 turns of the face, three directions, outside and inside), which asserted the refusal, now assert each piece's area against its closed form and the body's contract. The pin has no test for this.
+
+**Cost.** Each case was refused on main; no built case changes route (the touch is asked only of two circles). Pin not measured (no pin case).
+
+Sampled: none. Retries: none. Slow-downs: none (one closed form per circle pair, as before). Solidcore bugs: none. pin-shape: none.

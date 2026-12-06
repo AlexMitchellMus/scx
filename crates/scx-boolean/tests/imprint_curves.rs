@@ -463,11 +463,11 @@ fn curves_ending_on_others_cut_them_at_any_turn() {
 }
 
 #[test]
-fn touching_circles_are_not_answered_yet() {
-    // Two circles touching, outside or inside: four edges leave the touch in one direction,
-    // and stage 5 traced them wrong (an uncut face, a disc of the wrong area) or not at all
-    // at most turns of a 17 degree touch (81 §12). Refused rather than answered wrong, at
-    // every turn and direction.
+fn touching_circles_are_traced_at_their_touch() {
+    // Two circles touching, outside or inside: each is parted at the touch (a closed form),
+    // and stage 5 orders the four edges leaving it in one direction by their curvatures
+    // (PF1453; this test refused both before). At every turn of the face and direction of the
+    // touch, the face's pieces against their closed forms, and the body sound.
     for deg in (0..360).step_by(5) {
         let (body, top, at) = turned(deg);
         let ring = |u: f64, v: f64, r: f64| {
@@ -483,14 +483,22 @@ fn touching_circles_are_not_answered_yet() {
                 ring(5.0 + 2.0 * c, 5.0 + 2.0 * s, 2.0),
             ];
             let inside = [ring(5.0, 5.0, 4.0), ring(5.0 + 3.0 * c, 5.0 + 3.0 * s, 1.0)];
-            for cuts in [outside, inside] {
-                assert_eq!(
-                    run(&body, top, &cuts).err(),
-                    Some(BooleanError::Unsupported(BooleanUnsupported::Cut(
-                        CutUnsupported::Touching([0, 1])
-                    ))),
-                    "{dir} at {deg}"
-                );
+            let cases = [
+                ("outside", outside, [2.25 * PI, 4.0 * PI, 100.0 - 6.25 * PI]),
+                ("inside", inside, [PI, 15.0 * PI, 100.0 - 16.0 * PI]),
+            ];
+            for (name, cuts, mut want) in cases {
+                let r = run(&body, top, &cuts)
+                    .unwrap_or_else(|e| panic!("{name} {dir} at {deg}: {e:?}"));
+                want.sort_by(f64::total_cmp);
+                assert_areas(&r, &want);
+                let doc = Document::default();
+                let settings = Settings::new();
+                let mut scratch = Scratch::new();
+                let stop = Stop::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
+                    .unwrap_or_else(|e| panic!("{name} {dir} at {deg}: {e:?}"));
             }
         }
     }
