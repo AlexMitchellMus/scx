@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod block;
+mod circle_seam;
 mod closed_form;
 mod closed_solids;
 mod coons_bicubic;
@@ -61,10 +62,12 @@ mod relations;
 mod revolve;
 mod revolve_area_tp;
 mod revolve_axis;
+mod revolve_axis_touch;
 mod revolve_conic;
 mod revolve_cubic;
 mod revolve_ellipse;
 mod revolve_options;
+mod revolve_runs;
 mod revolve_sheet_tp;
 mod round;
 mod screw;
@@ -90,6 +93,7 @@ mod sweep_revolved;
 mod sweep_screw;
 mod sweep_selected;
 mod sweep_solid;
+mod sweep_stations;
 mod sweep_turn;
 mod sweep_two_rails;
 mod torus_profiles;

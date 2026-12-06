@@ -680,7 +680,7 @@ pt-88593053d7927aec#0 refused - pin=built blend_too_large
 pt-889bae22f333cd98#0 refused - pin=refused blend_too_large
 pt-88a10d773d5febc5#0 refused - pin=built blend_face_closes_to_point
 pt-892e7565262982d0#0 built - pin=built -
-pt-893970ef12d60e5d#0 built - pin=refused -
+pt-893970ef12d60e5d#0 refused - pin=refused blend_via_setback: AtEnd
 pt-89577b2d9fea4f7f#0 built sampled pin=built owed=RibTrace
 pt-89d944fe3bfe54ea#0 refused - pin=refused blend_too_small
 pt-8a472ca8f0e47972#0 built - pin=refused -
@@ -975,7 +975,7 @@ pt-c279d2446506f02f#0 built sampled pin=built owed=RailMeetings
 pt-c2cf0262be20a82e#0 built - pin=built -
 pt-c30576cb08a6517b#0 unsupported - pin=built BL7n: geom_rib_trace
 pt-c39a7a3898ae6bd5#0 refused - pin=built geom_past_side_edge fits 2.0000000
-pt-c3b777803ff423a7#0 built - pin=refused -
+pt-c3b777803ff423a7#0 refused - pin=refused blend_via_setback: AtEnd
 pt-c4344db353273337#0 built - pin=built -
 pt-c478b03b15783862#0 built - pin=built -
 pt-c4828513c408f3a4#0 built - pin=built -
@@ -1264,6 +1264,6 @@ pt-fccaa1e5cde5d083#0 built - pin=built -
 pt-fcf223979cc14935#0 built - pin=built -
 pt-fd2497babe86ddd9#0 built - pin=built -
 pt-fd6889a1ff13b696#0 built - pin=built -
-pt-fde73451c095bb88#0 built - pin=refused -
+pt-fde73451c095bb88#0 refused - pin=refused plan_no_edges
 pt-fea3ce97ea3277b3#0 built - pin=built -
 pt-ff47ac5e5b812018#0 refused - pin=built geom_past_side_edge fits 2.0000000

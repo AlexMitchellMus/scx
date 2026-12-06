@@ -268,6 +268,11 @@ pub enum SetbackWhy {
     /// a law's zero) leave rails on a face they share that are not proved apart there: they
     /// would need a corner between them, however narrow (row PF1255).
     RailsNotApart,
+    /// A setback was asked at a vertex where its round ends rather than meets another: the
+    /// blend sets back only corners of blended edges, so the setback has nothing to set back
+    /// (the pin refuses it as `CornerRefused`, its argument check after #3145; a chamfer's
+    /// setback there is refused as unsupported).
+    AtEnd,
 }
 
 impl fmt::Display for SetbackWhy {
@@ -282,6 +287,7 @@ impl fmt::Display for SetbackWhy {
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
+            Self::AtEnd => "a setback was asked where its round ends, not at a corner",
             Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
         })
     }
@@ -539,6 +545,19 @@ pub fn classify(
             CornerRoute::Built(event)
         }
     };
+    // a setback asked at this very vertex where the round only ends: there is no corner to set
+    // back, so it is refused, as the pin refuses it, never left unread (the pin's
+    // `arguments_are_checked_before_the_kernel`, PF1372). A setback with no vertex asks for
+    // whichever of its edge's ends are set back, so it is not read here.
+    if let CornerKind::End(kind) = corner.kind()
+        && blended.iter().any(|&e| {
+            opts.setbacks
+                .iter()
+                .any(|s| s.edge == e && s.vertex == Some(v))
+        })
+    {
+        return via(CornerEvent::End(kind), SetbackWhy::AtEnd);
+    }
     match corner.kind() {
         CornerKind::End(EndKind::OnEndFace) => {
             let event = CornerEvent::End(EndKind::OnEndFace);

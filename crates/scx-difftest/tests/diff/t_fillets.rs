@@ -638,6 +638,11 @@ fn landed(e: &InsertError) -> Land {
         None => format!("{}{detail}", e.name()),
     };
     match e {
+        // a setback with no corner to set back: the caller's argument, refused (PF1372)
+        InsertError::ViaSetback {
+            why: scx_blend::SetbackWhy::AtEnd,
+            ..
+        } => Land::Refused(format!("{}: AtEnd", e.name())),
         InsertError::ViaSetback { why, .. } => Land::Setback(format!("{why:?}")),
         InsertError::Crowded { .. } => Land::Setback(named(e)),
         _ => match e.kind() {

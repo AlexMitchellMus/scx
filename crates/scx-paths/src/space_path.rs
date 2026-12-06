@@ -521,12 +521,8 @@ impl PathSeg {
                     angle: turn,
                 }
             }
-            Segment::Circle {
-                centre,
-                radius,
-                sense,
-            } => Self::Arc {
-                a: w(scx_num::vector2d::Point2::new(centre.x + radius, centre.y)),
+            Segment::Circle { centre, sense, .. } => Self::Arc {
+                a: w(s.start()),
                 centre: w(centre),
                 axis: n * sense.sign(),
                 angle: TAU,

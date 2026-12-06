@@ -18,6 +18,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
@@ -119,6 +120,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`surface-join-ignores-second-knots-across`](#surface-join-ignores-second-knots-across): joining two surfaces whose knots across the joint differ moves the second one off itself.
 - [`deform-kept-tangent-turns-end-over`](#deform-kept-tangent-turns-end-over): moving a spline's end while asking for the tangent it already has turns the end over.
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
+- [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
 
 **Solver, boxes and queries**
 
@@ -1172,6 +1174,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: a probe of the pin's `join` on these nets; research 88, "surface port slice 3 as built".
 - Seen: current pin.
 
+### `spline-corner-side`
+
+**At a corner of a control spline (a polyline's vertex, or a knot held `degree` times), the side of the query the pin's `bspline_closest` reports follows whichever of the two spans meeting there it searched first.** Its signed distance takes the tangent of the span its best point came from. Where the two spans' tangents put the query on opposite sides, the answer flips with the order its boxes sort in. The query is then in the corner's normal cone, outside the bend: on the right of a left turn, so the distance is negative there.
+- Example: the open uniform degree-1 spline through (-5.575, -4.112) (-1.388, -9.244) (9.693, -2.215) (-0.232, -3.410) (9.615, -6.526) (-7.991, 4.233) (5.294, 0.515) (-6.714, 7.122), queried at (7.351, 1.229). The foot is the vertex (5.294, 0.515), where the line turns left by about 150 degrees. The pin gives +2.177204; the truth is -2.177204.
+- Of 3000 random splines (degrees 1 to 9, open, closed and given knots), 17 feet at corners differ in sign only; the other 2983 agree to 1e-9 with the same gradient flag.
+- scx (`scx_curve::planar_closest::bspline_closest`) reads both tangents at a corner foot and takes the side outside the bend where they disagree (`a_corner_foot_is_outside_the_bend`). Where they agree, the answer is the pin's.
+
+Evidence: a pin probe of `curve::fit_projection::bspline_closest` on those 3000 cases and research 88, "sketch2 port slice 1 as built". Current pin.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -1587,6 +1598,15 @@ Evidence: a run of the pin's `blend` on that sheet (every upstream fix) and rese
 - scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) when a crossing is held too, and keeps the pin's nearest rule otherwise (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`).
 
 Evidence: research 88, "ssi10 port slice 1 as built"; ruling 12-06 (ssi10 PF1170 c). Current pin.
+
+### `hole-round-beside-sphere-or-cone-seam-invalid`
+
+**A round of 0.5 on the top opening of a vertical hole through a ball, or on a hole crossing a cone pin, fails solidcore's own check or is refused where the surface's seam is turned near the opening.** The bodies are the pin's `blend_seam_band.rs` ones: a ball r 5 at the origin less a cylinder r 1 at x 2.5 (the round on the top opening), and a 40 x 40 x 10 plate with a cone pin (r 3 to r 2, 20 long, laid along -Y) and a vertical hole r 1 through both (the round on the opening on the cone).
+- The truth is that the seam is the surface's parameterisation: turning it leaves the solid as it was, so every placement has one volume. The pin's own builds at 21 placements of 24 (15° steps) agree to 1e-15: 495.471766534630 for the ball, 16381.612896558467 for the cone.
+- The pin, every upstream fix on (turns measured from the primitive's own placement): ball turned 15° builds 558.303619606426 and its check calls it invalid; turned 30° and 330° refused (status 1006). Cone pin turned 75° builds 16444.444749630260, invalid; 45° and 60° refused (status 1001, corner edge computation). Its tests `round_of_a_hole_through_a_{sphere,cone}_beside_its_seam_refuses_as_on_main` keep the refusals (#3459: the seam is turned on cylinders only).
+- scx builds all 11 recorded placements (the pin test cases) valid at the invariant volume (`fillets_pin_tests_count.txt`).
+
+Evidence: a pin probe of both families over 24 seam placements, research 88, "parity-rec2 slice 1 as built". Current pin; pin `303f928276` still refuses the 11 recorded placements (its re-recorded `fillets_pin_tests_pin.txt`).
 
 ## Fixed in solidcore
 

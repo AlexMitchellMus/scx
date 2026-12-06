@@ -31,6 +31,7 @@ mod point_identity;
 mod polyline;
 mod profile_extent;
 mod profiles;
+mod projection_budget;
 mod recognition;
 mod region_boolean;
 mod region_sources;

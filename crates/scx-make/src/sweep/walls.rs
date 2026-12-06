@@ -64,7 +64,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::tol::zone_for_size;
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_planar::{LoopId, Region, Segment, SegmentRef};
@@ -1051,14 +1051,26 @@ fn arc2(s: &Segment) -> Option<Arc2> {
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => Some(Arc2 {
-            centre,
-            radius,
-            from: (radius, 0.0),
-            a0: 0.0,
-            sweep: TAU,
-            sense,
+        } => Some(if seam == UnitVec2::X {
+            Arc2 {
+                centre,
+                radius,
+                from: (radius, 0.0),
+                a0: 0.0,
+                sweep: TAU,
+                sense,
+            }
+        } else {
+            Arc2 {
+                centre,
+                radius,
+                from: (radius * seam.x, radius * seam.y),
+                a0: fmath::atan2(seam.y, seam.x),
+                sweep: TAU,
+                sense,
+            }
         }),
         _ => None,
     }

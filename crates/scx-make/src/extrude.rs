@@ -30,7 +30,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -184,7 +184,7 @@ pub(crate) fn loops_of(region: &Region) -> impl Iterator<Item = (&scx_planar::Lo
 /// region runs the loop, from `given` in the order [`Region::new`] was given it (a missing
 /// entry `false`). Turned, region segment `k` is given segment `n - 1 - k`, and the one
 /// before it given segment `n - k`, which goes on it when given `n - k` joins.
-fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
+pub(crate) fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
     let at = |i: usize| given.get(i % n.max(1)).copied().unwrap_or(false);
     (0..n)
         .map(|k| if turned { at(n - k) } else { at(k) })
@@ -194,7 +194,7 @@ fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
 /// The runs of a loop of `n` segments (`joins` in loop order): each its segments' indices in
 /// loop order, a run starting at a segment that does not join the one before it. A loop
 /// whose every segment joins is one run from segment 0.
-fn runs_of(joins: &[bool], n: usize) -> Vec<Vec<usize>> {
+pub(crate) fn runs_of(joins: &[bool], n: usize) -> Vec<Vec<usize>> {
     let joined = |i: usize| joins.get(i).copied().unwrap_or(false);
     let Some(first) = (0..n).find(|&i| !joined(i)) else {
         return if n == 0 {
@@ -298,6 +298,12 @@ impl Place {
     /// The in-plane direction `(x, y)` in space.
     fn dir(&self, x: f64, y: f64) -> Vec3 {
         self.x * x + self.y * y
+    }
+
+    /// A whole circle's seam direction in space ([`Segment::Circle`]): the frame's own `x`
+    /// for the seam at angle 0, so such a circle is placed as before it had a seam.
+    pub(crate) fn seam_axis(&self, seam: UnitVec2) -> Vec3 {
+        scx_planar::seam_axis(self.x, self.y, seam)
     }
 }
 
@@ -453,20 +459,30 @@ fn joined_run(
     Ok([bot, tip])
 }
 
-/// A piece of a run at height `z` as the exact NURBS curve it is: a line as its degree-1
-/// span, an arc as the circle's rational quadratic pieces (an ellipse arc with equal axes),
-/// any other as [`general_curve`]. A whole circle is a loop of its own, never a piece.
+/// A piece of a run at height `z` as the exact NURBS curve it is ([`piece_nurbs`]).
 fn piece_curve(
     place: &Place,
     s: &Segment,
     z: f64,
     at: SegmentRef,
 ) -> Result<NurbsCurve<3>, MakeError> {
+    piece_nurbs(s, &|p| place.at(p, z).to_array(), at)
+}
+
+/// A piece of a run, its points carried by the affine `lift`, as the exact NURBS curve it
+/// is: a line as its degree-1 span, an arc as the circle's rational quadratic pieces (an
+/// ellipse arc with equal axes), any other as [`segment_nurbs`]. A whole circle is a loop of
+/// its own, never a piece ([`Unsupported::Segment`]).
+pub(crate) fn piece_nurbs<const D: usize>(
+    s: &Segment,
+    lift: &impl Fn(Point2) -> [f64; D],
+    at: SegmentRef,
+) -> Result<NurbsCurve<D>, MakeError> {
     match *s {
         Segment::Line { start, end } => {
             let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
                 .map_err(scx_curve::CurveError::Nurbs)?;
-            let pts = vec![place.at(start, z).to_array(), place.at(end, z).to_array()];
+            let pts = vec![lift(start), lift(end)];
             Ok(NurbsCurve::new(k, pts, None).map_err(scx_curve::CurveError::Nurbs)?)
         }
         Segment::Arc {
@@ -483,10 +499,10 @@ fn piece_curve(
                 end,
                 sense,
             };
-            general_curve(place, &ellipse, z, at)
+            segment_nurbs(&ellipse, lift, at)
         }
         Segment::Circle { .. } => Err(MakeError::Unsupported(Unsupported::Segment(at))),
-        _ => general_curve(place, s, z, at),
+        _ => segment_nurbs(s, lift, at),
     }
 }
 
@@ -552,9 +568,10 @@ pub(crate) fn rim(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
-            let frame = Frame::new(place.at(centre, z), place.z, place.x)
+            let frame = Frame::new(place.at(centre, z), place.z, place.seam_axis(seam))
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
             let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
             let turn = Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?;
@@ -823,8 +840,9 @@ fn wall(place: &Place, s: &Segment, lo: f64, at: SegmentRef) -> Result<Surface, 
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => cylinder(centre, place.x, radius, sense),
+        } => cylinder(centre, place.seam_axis(seam), radius, sense),
         Segment::Line { start: a, end: b } => {
             let (dx, dy) = (b.x - a.x, b.y - a.y);
             let frame = Frame::new(place.at(a, lo), place.dir(dy, -dx), place.dir(dx, dy))

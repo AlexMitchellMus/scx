@@ -64,11 +64,11 @@ fn polygon(points: &[[f64; 2]]) -> Region {
 }
 
 fn disc(c: [f64; 2], radius: f64) -> Region {
-    let segs = vec![Segment::Circle {
-        centre: Point2::new(c[0], c[1]),
+    let segs = vec![Segment::circle(
+        Point2::new(c[0], c[1]),
         radius,
-        sense: Sense::Forward,
-    }];
+        Sense::Forward,
+    )];
     Region::new(segs, Vec::new(), doc().resolution()).unwrap()
 }
 

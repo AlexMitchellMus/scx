@@ -21,6 +21,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Ellipse};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -29,9 +30,47 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{
-    Seg2, SketchImage, SketchPiece, SketchProjectionError, circle_edge, cylinder_projection,
-    has_parallel_projection, project_edge_curve, project_full_ellipse, read_in_plane,
+    Seg2, SketchImage, SketchPiece, SketchProjectionError, cylinder_projection,
+    project_full_ellipse,
 };
+
+// The budgeted reads under an unlimited budget and a clear stop (the budget's own tests are in
+// `projection_budget.rs`).
+
+fn read_in_plane(c: &Curve, e: Extent1d, t: &Frame, tol: f64) -> Option<Vec<SketchPiece>> {
+    scx_planar::read_in_plane(c, e, t, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+fn has_parallel_projection(c: &Curve, e: Extent1d, t: &Frame, tol: f64) -> bool {
+    scx_planar::has_parallel_projection(c, e, t, tol, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+}
+
+fn circle_edge(
+    c: &Curve,
+    e: Extent1d,
+    t: &Frame,
+    tol: f64,
+    max: f64,
+) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
+    scx_planar::circle_edge(c, e, t, tol, max, &mut Budget::unlimited(), &Stop::new())
+}
+
+fn end_tangent_circle(c: &Curve, e: Extent1d, t: &Frame, tol: f64) -> Option<Seg2> {
+    scx_planar::end_tangent_circle(c, e, t, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+fn project_edge_curve(
+    c: &Curve,
+    e: Extent1d,
+    t: &Frame,
+    tol: f64,
+    limit: usize,
+    max: f64,
+) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
+    let (mut b, s) = (Budget::unlimited(), Stop::new());
+    scx_planar::project_edge_curve(c, e, t, tol, limit, max, &mut b, &s)
+}
 
 const MAX: f64 = 1e6;
 
@@ -403,5 +442,161 @@ fn a_whole_ellipse_keeps_its_image_and_a_partial_one_its_spline() {
     assert_eq!(
         project_full_ellipse(&e, ext(0., TAU), &xy(0.0), 3.5),
         Err(SketchProjectionError::OutOfRange)
+    );
+}
+
+/// The pin's `a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it`
+/// (`curve::spline_projection`, `end_tangent_circle_projection`, new at 303f928276).
+#[test]
+fn a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it() {
+    // The unit quarter-circle cubic: its ends and its directions there are the circle's
+    // exactly, and between them it stands up to (9k^2 + 6k - 6)/216, 0.000273, off it. So it
+    // reads as that circle within 0.001, from no cylinder, and not within 0.00025. Three of
+    // them end to end read as three quarters of it.
+    let k = 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let error = (9.0 * k * k + 6.0 * k - 6.0) / 216.0;
+    assert!(error > 0.00025 && error < 0.000273);
+    let quarter = [[1.0, 0.0], [1.0, k], [k, 1.0], [0.0, 1.0]];
+    let turned = |quarters: u32| {
+        let mut points = Vec::new();
+        let mut knots = vec![0.0; 4];
+        for q in 0..quarters {
+            if q > 0 {
+                knots.extend([f64::from(q); 3]);
+            }
+            for (i, [x, y]) in quarter.into_iter().enumerate() {
+                if q > 0 && i == 0 {
+                    continue;
+                }
+                let [x, y] = match q % 4 {
+                    0 => [x, y],
+                    1 => [-y, x],
+                    2 => [-x, -y],
+                    _ => [y, -x],
+                };
+                points.push([x, y, 0.0]);
+            }
+        }
+        knots.extend([f64::from(quarters); 4]);
+        nurbs(3, knots, points, None)
+    };
+    let read = |c: &Curve, e: Extent1d, tol: f64| end_tangent_circle(c, e, &xy(0.0), tol);
+    for quarters in [1u32, 3] {
+        let curve = turned(quarters);
+        let e = ext(0.0, f64::from(quarters));
+        let arc = read(&curve, e, 0.001);
+        let Some(Seg2::Arc {
+            centre,
+            radius,
+            sweep,
+            ..
+        }) = arc
+        else {
+            panic!("{arc:?}")
+        };
+        assert!(centre.x.abs().max(centre.y.abs()) < 1e-12, "{arc:?}");
+        assert!((radius - 1.0).abs() < 1e-12, "{arc:?}");
+        assert!(
+            (sweep - f64::from(quarters) * FRAC_PI_2).abs() < 1e-12,
+            "{arc:?}"
+        );
+        assert!(read(&curve, e, 0.00025).is_none(), "{quarters}");
+    }
+    // A whole turn ends where it starts: one point gives no one circle. So does an exact circle
+    // stopped 0.0001 of a quarter short of a whole turn, its ends 0.00014 apart; three quarters
+    // of it read.
+    assert!(read(&turned(4), ext(0.0, 4.0), 0.001).is_none());
+    let w = FRAC_1_SQRT_2;
+    let circle = nurbs(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        vec![
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [-1.0, -1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ],
+        Some(vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0]),
+    );
+    assert!(read(&circle, ext(0.0, 3.0), 0.001).is_some());
+    assert!(read(&circle, ext(0.0, 4.0 - 1e-4), 0.001).is_none());
+    let cubic = |points: Vec<[f64; 3]>| {
+        nurbs(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            points,
+            None,
+        )
+    };
+    // Twice as wide: the circle its start gives is centred at (0.75, 0) with radius 1.25, and
+    // its end, along -x, is 0.6 off square to that circle's radius there.
+    let wide = cubic(vec![
+        [2.0, 0.0, 0.0],
+        [2.0, k, 0.0],
+        [2.0 * k, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ]);
+    assert!(read(&wide, ext(0.0, 1.0), 0.001).is_none());
+    // The quarter with its third control 0.00055 higher keeps within 0.00048 of the unit
+    // circle its start gives, but its end is 0.001 off square to that circle's radius.
+    let turned_end = cubic(vec![
+        [1.0, 0.0, 0.0],
+        [1.0, k, 0.0],
+        [k, 1.00055, 0.0],
+        [0.0, 1.0, 0.0],
+    ]);
+    assert!(read(&turned_end, ext(0.0, 1.0), 0.001).is_none());
+    // A straight curve leaves its start along its chord: no circle. One that leaves it and
+    // meets its end 1e-6 off its chord gives a circle of radius 1.5e6 that stands only 7.5e-7
+    // off the chord: the curve is as much its chord, so no radius either.
+    for points in [
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ],
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 1e-6, 0.0],
+            [2.0, 1e-6, 0.0],
+            [3.0, 0.0, 0.0],
+        ],
+    ] {
+        assert!(read(&cubic(points.to_vec()), ext(0.0, 1.0), 0.001).is_none());
+    }
+    // A quarter between two straight pieces that meet it at corners, read on the quarter's span
+    // alone: each end is read on the quarter's side of its knot.
+    let cornered = nurbs(
+        3,
+        vec![
+            0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0,
+        ],
+        vec![
+            [2.0, -1.0, 0.0],
+            [5.0 / 3.0, -2.0 / 3.0, 0.0],
+            [4.0 / 3.0, -1.0 / 3.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, k, 0.0],
+            [k, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0 / 3.0, 4.0 / 3.0, 0.0],
+            [-2.0 / 3.0, 5.0 / 3.0, 0.0],
+            [-1.0, 2.0, 0.0],
+        ],
+        None,
+    );
+    let arc = read(&cornered, ext(1.0, 2.0), 0.001);
+    let Some(Seg2::Arc { centre, radius, .. }) = arc else {
+        panic!("{arc:?}")
+    };
+    assert!(
+        centre.x.abs().max(centre.y.abs()) < 1e-12 && (radius - 1.0).abs() < 1e-12,
+        "{arc:?}"
     );
 }

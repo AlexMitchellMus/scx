@@ -2062,6 +2062,127 @@ pub fn circumcentre_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Result<ArcPoint
     })
 }
 
+/// Not upstream: why [`lines_on_circle_2d`] finds no circle the lines are chords of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LinesOnCircleRefusal {
+    /// Fewer than three lines.
+    TooFewLines,
+    /// The tolerance is negative or not finite.
+    BadTolerance,
+    /// An end is infinite or NaN.
+    NotFinite,
+    /// No circle passes through the three spread ends it is fitted to (two coincide, the
+    /// three are on one line, or the circle is beyond the doubles' range).
+    NoCircle(ArcRefusal),
+    /// An end lies further from the circle than the tolerance allows.
+    OffCircle,
+    /// A line is longer than the radius (a sixth of the circle): corners on one circle, no arc.
+    LineLongerThanRadius,
+}
+
+impl LinesOnCircleRefusal {
+    /// What the caller does next: [`ErrorKind::Refused`](crate::error::ErrorKind::Refused).
+    #[must_use]
+    pub const fn kind(&self) -> crate::error::ErrorKind {
+        crate::error::ErrorKind::Refused
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::TooFewLines => "lines_on_circle_too_few_lines",
+            Self::BadTolerance => "lines_on_circle_bad_tolerance",
+            Self::NotFinite => "lines_on_circle_not_finite",
+            Self::NoCircle(_) => "lines_on_circle_no_circle",
+            Self::OffCircle => "lines_on_circle_off_circle",
+            Self::LineLongerThanRadius => "lines_on_circle_line_longer_than_radius",
+        }
+    }
+}
+
+impl core::fmt::Display for LinesOnCircleRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooFewLines => f.write_str("fewer than three lines"),
+            Self::BadTolerance => f.write_str("the tolerance is negative or not finite"),
+            Self::NotFinite => f.write_str("an end of a line is not finite"),
+            Self::NoCircle(cause) => write!(f, "no circle through the spread ends: {cause}"),
+            Self::OffCircle => f.write_str("an end lies off the circle"),
+            Self::LineLongerThanRadius => f.write_str("a line is longer than the radius"),
+        }
+    }
+}
+
+impl std::error::Error for LinesOnCircleRefusal {}
+
+/// Not upstream (the pin's `math::lines_on_circle_2d`, called by SolidCraft through
+/// `sketch_arc::lines_on_circle`): the circle the short lines `lines` (each its two ends) are
+/// chords of, as a curve drawn as its chords is. The circle goes through three ends spread
+/// over the lines: the first end `a`, the end `b` furthest from it, and the end furthest from
+/// both, taken through [`three_point_circle_2d`] (exact where the points are ill-conditioned,
+/// with its certified bounds). Every end must lie within `tol * (1 + |a - b|)` of that circle
+/// (the pin's slack, scaled by the lines' span; the check is on the returned circle, whose
+/// rounding is within its bounds, at most `2^-42` of its size, far under any such tolerance),
+/// and no line may be longer than the radius, so that a few lines meeting at corners that lie
+/// on one circle (two lines, three sides of a rectangle) are no arc.
+///
+/// # Errors
+///
+/// [`LinesOnCircleRefusal::TooFewLines`], [`LinesOnCircleRefusal::BadTolerance`],
+/// [`LinesOnCircleRefusal::NotFinite`], [`LinesOnCircleRefusal::NoCircle`] (the cause from
+/// [`three_point_circle_2d`]), [`LinesOnCircleRefusal::OffCircle`],
+/// [`LinesOnCircleRefusal::LineLongerThanRadius`]; where the pin has `None` for each.
+pub fn lines_on_circle_2d(
+    lines: &[[[f64; 2]; 2]],
+    tol: f64,
+) -> Result<ArcCircle2, LinesOnCircleRefusal> {
+    if lines.len() < 3 {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    }
+    if !(tol.is_finite() && tol >= 0.0) {
+        return Err(LinesOnCircleRefusal::BadTolerance);
+    }
+    let ends = || lines.iter().flatten().copied();
+    if !ends().all(|[x, y]| x.is_finite() && y.is_finite()) {
+        return Err(LinesOnCircleRefusal::NotFinite);
+    }
+    let distance = |p: [f64; 2], q: [f64; 2]| length_2d(sub_2d(p, q));
+    // The last of equal maxima, as the pin's `max_by` keeps.
+    let furthest = |from: &dyn Fn([f64; 2]) -> f64| {
+        ends().fold(None, |best: Option<([f64; 2], f64)>, p| {
+            let d = from(p);
+            match best {
+                Some((_, far)) if far > d => best,
+                _ => Some((p, d)),
+            }
+        })
+    };
+    let Some(a) = ends().next() else {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    };
+    let Some((b, _)) = furthest(&|p| distance(p, a)) else {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    };
+    let Some((c, _)) = furthest(&|p| distance(p, a).min(distance(p, b))) else {
+        return Err(LinesOnCircleRefusal::TooFewLines);
+    };
+    let circle = three_point_circle_2d(a, b, c)
+        .map_err(LinesOnCircleRefusal::NoCircle)?
+        .circle;
+    let near = tol * (1.0 + distance(a, b));
+    if !near.is_finite() {
+        return Err(LinesOnCircleRefusal::NoCircle(ArcRefusal::Unrepresentable));
+    }
+    if !ends().all(|p| (distance(p, circle.centre) - circle.radius).abs() <= near) {
+        return Err(LinesOnCircleRefusal::OffCircle);
+    }
+    if !lines.iter().all(|&[p, q]| distance(p, q) <= circle.radius) {
+        return Err(LinesOnCircleRefusal::LineLongerThanRadius);
+    }
+    Ok(circle)
+}
+
 /// Not upstream: the circle through `s`, `e` and `t`: its centre, radius and the sweep
 /// (radians) of the arc from `s` to `e` that passes through `t`. Refused only for points
 /// that coincide or are on one line, both decided exactly (`orient2d`), or a circle beyond
