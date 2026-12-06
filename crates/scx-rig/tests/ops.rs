@@ -1257,3 +1257,64 @@ fn a_hole_touches_the_floor_of_a_groove_turned_about_its_own_edge() {
     assert_eq!(drilled.shells().len(), block.shells().len());
     assert_eq!(drilled.regions().len(), block.regions().len());
 }
+
+/// The pin's twisted strip (#19957; #24174, #24307, rows PF52 and PF72): a 2 mm thickened
+/// ruled loft between a 100 mm line along x at z = 0 and one along y at z = 100, intersected
+/// and joined with its copy turned about the z axis. The strip is the saddle
+/// x = (1 - t) w, y = t w, z = 100 t offset by ±1 mm along its normal, and its end faces are
+/// saddles: the turned copy's cross them along two lines through the origin and touch there
+/// (zero normal curvature along both at a quarter turn, #24174; a branch point at other
+/// angles, #24307). The pin refused both operations (end faces taken for one surface; the
+/// crossing curves split beside the branch point, the loop left open). Expected values, the
+/// pin test's numerical integrations: each strip 17215.0799 mm³, the common part 400.0143 mm³
+/// at 90°, 461.9442 mm³ at 60° and 400.0149 mm³ at 89.9°; the join is their sum less it.
+#[test]
+fn a_twisted_strip_joins_and_meets_its_turned_copy() {
+    let lines = [
+        list(&[line([50.0, 0.0, 0.0], [-50.0, 0.0, 0.0])]),
+        list(&[line([0.0, 50.0, 100.0], [0.0, -50.0, 100.0])]),
+    ];
+    let p = format!(
+        r#"{{"cap": false, "degree": 1, "sections": {}}}"#,
+        list(&lines)
+    );
+    let sheet = go("loft", &p, &[]).unwrap();
+    let strip = go(
+        "thicken",
+        r#"{"thickness": 2.0, "symmetric": true}"#,
+        &[&sheet],
+    )
+    .unwrap();
+    let one = volume(&strip);
+    assert!((one - 17215.0799).abs() < 1e-6 * one, "{one}");
+    for (turn, common) in [
+        (-FRAC_PI_2, 400.0143),
+        (-FRAC_PI_3, 461.9442),
+        ((-89.9f64).to_radians(), 400.0149),
+    ] {
+        let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+        let m = format!(
+            "{{\"matrix\": [[{c:?}, {:?}, 0.0, 0.0], [{s:?}, {c:?}, 0.0, 0.0], \
+             [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}}",
+            -s
+        );
+        let turned = go("transform", &m, &[&strip]).unwrap();
+        let other = volume(&turned);
+        assert!((one - other).abs() < 1e-6 * one, "{turn}: {one} vs {other}");
+        let met = go("boolean", r#"{"op": "intersect"}"#, &[&strip, &turned])
+            .unwrap_or_else(|e| panic!("{turn} intersect: {e:?}"));
+        let got = volume(&met);
+        assert!(
+            (got - common).abs() < 1e-5 * common,
+            "{turn}: {got} vs {common}"
+        );
+        let joined = go("boolean", r#"{"op": "union"}"#, &[&strip, &turned])
+            .unwrap_or_else(|e| panic!("{turn} union: {e:?}"));
+        let j = volume(&joined);
+        assert!(
+            (j + got - 2.0 * one).abs() < 1e-6 * one,
+            "{turn}: {j} + {got} vs {}",
+            2.0 * one
+        );
+    }
+}

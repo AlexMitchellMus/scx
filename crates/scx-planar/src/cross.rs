@@ -22,7 +22,10 @@
 //!   zeros at its ends with their exact multiplicity; otherwise it is halved;
 //! - a range whose image is within the resolution is a cluster: the crossings in it are
 //!   one meet, of multiplicity bounded by the least derivative of `F` certified one-signed
-//!   (Rolle) and of the parity of `F`'s signs at its ends;
+//!   (Rolle) and of the parity of `F`'s signs at its ends; where the cluster holds an end
+//!   of the parameter curve, `F`'s sign there lost to rounding and that end proved within
+//!   the resolution of the implicit curve, the curve's end lies on the other to rounding and
+//!   the cluster is a meet at the end, of multiplicity at most that bound;
 //! - a range on which no derivative is certified and every point is proved within the
 //!   resolution of the implicit curve is a shared stretch, an [`Overlap`].
 //!
@@ -297,7 +300,8 @@ impl From<Stopped> for CrossError {
 /// when the curves are equal there to within rounding; two curves merely closer than the
 /// resolution without meeting meet nowhere. A meet within the resolution of the second
 /// curve's end, which the arithmetic cannot place inside or outside it, is reported, its
-/// parameter clamped to the range.
+/// parameter clamped to the range; so is an end of either curve that lies on the other to
+/// rounding, which the arithmetic cannot place before or after the end.
 ///
 /// The call is symmetric: swapping `a` and `b` swaps every bracket and gives the same
 /// meets. It charges `budget` one unit for each range it examines, and polls `stop` as
@@ -1440,6 +1444,9 @@ struct Leaf {
     lo: f64,
     hi: f64,
     near: bool,
+    /// The leaf holds an end of the parameter curve (`t = 0` or `1`) where `F`'s sign is
+    /// lost to rounding, and that end is proved within the resolution of the implicit curve.
+    end_near: bool,
     b: [f64; 2],
     /// `F` at the two ends.
     first: Coef,
@@ -1824,6 +1831,7 @@ impl Job<'_> {
                     lo: p.lo,
                     hi: p.hi,
                     near: self.near(&p),
+                    end_near: self.end_near(&p),
                     b: self.b_range(&p.mem.iter().map(|m| hull(m)).collect::<Vec<_>>()),
                     first: p
                         .f
@@ -2113,6 +2121,21 @@ impl Job<'_> {
 
     /// Every point of the piece is proved within the resolution of the implicit curve's
     /// support (its line, or its whole conic).
+    /// A piece that holds an end of the parameter curve where `F`'s value there is not
+    /// signed (rounding about zero, not an exact zero): that end proved within the resolution
+    /// of the implicit curve, by [`Self::near`] on the piece's last `2^-EXTRA` at that end.
+    /// The curve's end then lies on the implicit curve to rounding, which no halving can place
+    /// before or after the end.
+    fn end_near<const N: usize>(&self, p: &Piece<N>) -> bool {
+        let unsigned = |c: Option<&Coef>| c.is_some_and(|c| c.sign.is_none());
+        let s = 1.0 / f64::from(1_u32 << EXTRA);
+        let span = p.hi - p.lo;
+        let at_lo = p.lo == 0.0 && unsigned(p.f.first());
+        let at_hi = p.hi == 1.0 && unsigned(p.f.last());
+        (at_lo && self.near(&p.restrict(0.0, s, p.lo, p.lo + span * s, EXTRA)))
+            || (at_hi && self.near(&p.restrict(1.0 - s, 1.0, p.hi - span * s, p.hi, EXTRA)))
+    }
+
     fn near<const N: usize>(&self, p: &Piece<N>) -> bool {
         let fmax = p.f.iter().map(|c| c.iv.mag()).fold(0.0_f64, f64::max);
         let dmin = p.d.iter().map(|c| c.iv.lo).fold(f64::INFINITY, f64::min);
@@ -2230,6 +2253,10 @@ impl Job<'_> {
         let s1 = last.last.sign.filter(|s| *s != 0);
         let near = run.iter().any(|l| l.near);
         let zero_end = first.first.is_zero() || last.last.is_zero();
+        // A run ending at the parameter curve's own end, `F` unsigned there and that end
+        // proved on the implicit curve to the resolution: the curves meet at the end, at most
+        // `k` times (Rolle), whichever side of it the rounding puts the root.
+        let end_near = first.end_near || last.end_near;
         let (m, exact) = if let (Some(x), Some(y)) = (s0, s1) {
             let odd = x != y;
             let m = if (k % 2 == 1) == odd {
@@ -2247,7 +2274,7 @@ impl Job<'_> {
         } else {
             // An end's sign unknown (an exact zero there, or a value the rounding hides):
             // the bound alone, when a root is known there or the curves are proved near.
-            if k == 0 || !(near || zero_end) {
+            if k == 0 || !(near || zero_end || end_near) {
                 return Err(self.undecided(lo, hi));
             }
             (k, false)

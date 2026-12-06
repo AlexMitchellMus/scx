@@ -1211,3 +1211,163 @@ fn a_drafted_cone_and_a_boss_beside_it_whose_turn_runs_past_by_rounding_do_not_m
         assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
     }
 }
+
+// ---------------------------------------------------------------- the pin's dispatch order
+
+/// The circles of `got`, each as `(z, rho, contact)` about the z axis at its middle, by `z`.
+fn circles_about_z(name: &str, got: &Closed<Intersection>) -> Vec<(f64, f64, Contact)> {
+    let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
+        panic!("{name}: {got:?}");
+    };
+    assert!(points.is_empty(), "{name}: {points:?}");
+    let mut out: Vec<_> = curves
+        .iter()
+        .map(|c| {
+            assert_eq!(class(&c.curve), Class::Circle, "{name}: {c:?}");
+            // the whole circle
+            assert!(c.span.max() - c.span.min() >= TAU - 1e-12, "{name}: {c:?}");
+            let q = c.curve.point(0.5 * (c.span.min() + c.span.max()));
+            (q.z, fmath::hypot(q.x, q.y), c.contact)
+        })
+        .collect();
+    out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    out
+}
+
+/// The pin's coaxial dispatch-order cases (#23607, row PF52, `surface/surface/p2.rs`
+/// `order_dependence_tests`): the pin sent a sphere first with a cylinder, and a cylinder,
+/// cone or sphere first with a torus, to its general intersector, while the other order took
+/// the exact circles. Here one meridian solver answers every coaxial pair in either order;
+/// each pair is checked against the truth in both orders ([`check`]) and against the pin
+/// test's circles solved by hand, each a whole circle. The pin's surface of revolution of a
+/// line is a cylinder here (a revolved line parallel to its axis has no kind of its own).
+#[test]
+fn the_pins_coaxial_pairs_take_their_circles_in_either_order() {
+    let ball = |r: f64| sphere(world(), r, Sense::Forward, TURN, ALL);
+    let tube = |r: f64| cylinder(world(), r, Sense::Forward, TURN, [-20.0, 20.0]);
+    let ring = || torus(world(), 10.0, 3.0, Sense::Forward, TURN, TURN);
+    // rho = 10 + z from z = -5 to 5
+    let funnel = cone(world(), 10.0, PI / 4.0, Sense::Forward, TURN, [-5.0, 5.0]);
+    let s5 = 5.0f64.sqrt();
+    let h = 3.0 / 2.0f64.sqrt();
+    let rho = 191.0 / 20.0;
+    let z = (100.0f64 - rho * rho).sqrt();
+    let (x, t) = (Contact::Transversal, Contact::Tangent);
+    for (name, a, b, want) in [
+        // x² + y² + z² = 25 and rho = 3: z = ±4
+        (
+            "sphere/cylinder",
+            ball(5.0),
+            tube(3.0),
+            vec![(-4.0, 3.0, x), (4.0, 3.0, x)],
+        ),
+        // (rho - 10)² + z² = 9 and rho = 12: z = ±√5
+        (
+            "torus/cylinder",
+            ring(),
+            tube(12.0),
+            vec![(-s5, 12.0, x), (s5, 12.0, x)],
+        ),
+        // and rho = 10 + z: 2z² = 9
+        (
+            "torus/cone",
+            ring(),
+            funnel,
+            vec![(-h, 10.0 - h, x), (h, 10.0 + h, x)],
+        ),
+        // and rho² + z² = 100: 20 rho - 100 = 91
+        (
+            "torus/sphere",
+            ring(),
+            ball(10.0),
+            vec![(-z, rho, x), (z, rho, x)],
+        ),
+        // touches: the sphere's equator, the torus's outer and inner equators
+        (
+            "sphere/cylinder of its radius",
+            ball(5.0),
+            tube(5.0),
+            vec![(0.0, 5.0, t)],
+        ),
+        (
+            "torus/cylinder outside",
+            ring(),
+            tube(13.0),
+            vec![(0.0, 13.0, t)],
+        ),
+        (
+            "torus/cylinder inside",
+            ring(),
+            tube(7.0),
+            vec![(0.0, 7.0, t)],
+        ),
+    ] {
+        for (order, p, q) in [("first", &a, &b), ("second", &b, &a)] {
+            let got = circles_about_z(name, &check(name, p, q, Expect::Truth));
+            assert_eq!(got.len(), want.len(), "{name}, {order}: {got:?}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g.0 - w.0).abs() <= 1e-12 * 20.0
+                        && (g.1 - w.1).abs() <= 1e-12 * 20.0
+                        && g.2 == w.2,
+                    "{name}, {order}: {got:?} against {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The pin's whole circle on a sphere across its seam (#23607, `a_whole_circle_on_a_sphere_
+/// starts_on_its_seam`): a cylinder of radius 2.655 about the line through the centre of the
+/// sphere of radius 52.5 at polar angle 0.25 in the sphere's seam plane meets the sphere in
+/// one whole circle, at polar distance asin(2.655 / 52.5) from that line, in either order.
+/// The pin started that circle on the seam (a start off it left a vertex on a face's rim when
+/// a sphere patch was thickened across its seam); here the circle's start is not asserted (a
+/// whole circle is one closed piece, cut where the faces' rims cross it; the thicken across
+/// the seam is a test gap).
+/// Checked: one transversal circle, whole, on both surfaces, in both orders.
+#[test]
+fn the_pins_whole_circle_across_a_spheres_seam_is_one_circle_in_either_order() {
+    let (r, a, polar) = (52.5f64, 2.655f64, 0.25f64);
+    let dir = v(fmath::sin(polar), 0.0, fmath::cos(polar));
+    let ball = sphere(world(), r, Sense::Forward, TURN, ALL);
+    let tube = cylinder(
+        at(p(0.0, 0.0, 0.0) + dir * (r - 20.0), dir, v(0.0, 1.0, 0.0)),
+        a,
+        Sense::Forward,
+        TURN,
+        [0.0, 40.0],
+    );
+    let alpha = fmath::asin(a / r);
+    for (order, x, y) in [
+        ("sphere first", &ball, &tube),
+        ("cylinder first", &tube, &ball),
+    ] {
+        // (the testkit's exact sections take a sphere and a cylinder only with the centre
+        // at the origin of the cylinder's frame, so the circle is checked here by hand)
+        let got = solve(x, y);
+        let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
+            panic!("{order}: {got:?}");
+        };
+        assert!(points.is_empty(), "{order}: {points:?}");
+        let [c] = curves.as_slice() else {
+            panic!("{order}: {curves:?}");
+        };
+        assert_eq!(c.contact, Contact::Transversal, "{order}");
+        assert!(c.span.max() - c.span.min() >= TAU - 1e-12, "{order}: {c:?}");
+        // every point at polar distance alpha from the cylinder's axis
+        for i in 0..16 {
+            let q = c.curve.point(c.span.min() + TAU * f64::from(i) / 16.0);
+            let off = fmath::acos((q.to_vec().dot(dir) / q.to_vec().length()).min(1.0));
+            assert!((off - alpha).abs() < 1e-12, "{order}: {q:?} at {off}");
+            // on the sphere, and at the cylinder's radius from its axis
+            assert!(
+                (q.to_vec().length() - r).abs() < 1e-12 * r,
+                "{order}: {q:?}"
+            );
+            let along = q.to_vec().dot(dir);
+            let rho = (q.to_vec() - dir * along).length();
+            assert!((rho - a).abs() < 1e-12 * r, "{order}: {q:?} at {rho}");
+        }
+    }
+}

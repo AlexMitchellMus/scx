@@ -24,8 +24,9 @@
 //! - the generator lies in one half-plane bounded by the axis (its control polygon does,
 //!   within [`PLANE`] of its size, and its weights are positive): otherwise the revolution is
 //!   not of one meridian, [`RevolvedError::OffPlane`];
-//! - an end on the axis (a pole) meets it square: a cone's apex is offset by a cap of a ball,
-//!   not by a meridian, [`RevolvedError::Apex`];
+//! - an end on the axis (a pole) meets it square, or is an apex whose offset crosses the axis
+//!   (below): an apex whose offset leaves the axis is offset by a cap of a ball, not by a
+//!   meridian, [`RevolvedError::Apex`];
 //! - `g~' = λ g'` with `λ = 1 + d t.(g'' x g') / |g'|^3` (`1 - d k`, `k` the curvature
 //!   towards `n`): the meridian offset is regular and keeps its sense exactly where `λ > 0`,
 //!   enclosed in intervals over pieces between the generator's breaks and bisected,
@@ -35,6 +36,18 @@
 //!   kept): `ρ~ = x.(g~ - O) > 0` on every piece clear of a pole, and on a piece at a pole
 //!   `ρ~' = λ ρ'` of the sign that leaves the pole (with `ρ~ = 0` at it),
 //!   [`RevolvedError::CrossesAxis`] where `ρ~` fails at a point.
+//!
+//! **An apex** (an end on the axis not square to it) whose offset moves towards the axis
+//! (`ρ~ < 0` at the end) has its offset meridian cross the axis just past the end: the
+//! revolution of the part before the crossing is a fin across the axis, outside the offset
+//! of the solid side. The meridian is cut at the crossing and the part on the generator's
+//! side kept (the pin's `SurfOfRevolution::create_offset_surface`, its WR-343 trim): the
+//! offset's `v` range is the generator's from the crossing on, the same parameter, and the
+//! crossing is the offset's pole. The crossing is the one root of `ρ~` between the apex and
+//! the first break where `ρ~ > 0`, that bracket proved monotone (`ρ~' = λ ρ'` of one sign,
+//! enclosed); the kept part is then checked as any other with its pole at the cut. On a
+//! cone the cut's pole is the offset cone's apex, `d / sin α` along the axis (`α` the half
+//! angle).
 //!
 //! Undecided after [`MAX_PIECES`] pieces is [`RevolvedError::Undecided`]. As for every local
 //! offset check, two far parts of the offset meeting are not decided here.
@@ -102,10 +115,11 @@ const DEGREE: usize = 3;
 #[non_exhaustive]
 pub struct RevolvedOffset {
     /// The offset surface, on the source's `uv`: a procedural revolution of a procedural one,
-    /// a NURBS surface of a NURBS one.
+    /// a NURBS surface of a NURBS one. Where an apex's offset crosses the axis the `v` range
+    /// is cut there (module docs, "An apex"), the parameter kept.
     pub surface: Surface,
-    /// The surface's curve at the start of `u` (the seam): the offset meridian, over the
-    /// source's `v`.
+    /// The surface's curve at the start of the turn (the seam): the offset meridian, over the
+    /// source's parameter along the generator (`v`, or `u` for a NURBS net turning along `v`).
     pub meridian: Arc<NurbsCurve<3>>,
     /// A point of the axis.
     pub origin: Point3,
@@ -125,8 +139,9 @@ pub enum RevolvedError {
     /// A conic generator of a whole turn: its direction is periodic, a fitted meridian's is
     /// not. `Unsupported`.
     Periodic,
-    /// The generator ends on the axis not square to it (a cone's apex): the offset there is a
-    /// ball's cap, not a meridian's revolution. `Unsupported`.
+    /// The generator ends on the axis not square to it (a cone's apex) and the offset leaves
+    /// the axis there: the offset there is a ball's cap, not a meridian's revolution.
+    /// `Unsupported`.
     Apex {
         /// The generator's parameter at the end.
         at: f64,
@@ -267,7 +282,8 @@ impl std::error::Error for RevolvedError {
 
 /// The offset of `surface` by `d` along its natural normal, as the revolution of its offset
 /// meridian within `within` (module docs): `None` where the surface is not a revolution (a
-/// procedural [`Revolution`], or a NURBS net read as one).
+/// procedural [`Revolution`], or a NURBS net read as one, its turn along `u` or else along
+/// `v`).
 ///
 /// The work charged is one unit per piece of the regularity checks plus the fit's.
 ///
@@ -288,17 +304,37 @@ pub fn offset_revolved(
             Definition::Revolution(r) => revolution_offset(r, d, within, budget, stop).map(Some),
             _ => Ok(None),
         },
-        Surface::Nurbs(n) => match NurbsRevolution::of(n) {
-            Some(r) => r.offset(n, d, within, budget, stop).map(Some),
-            None => Ok(None),
-        },
+        Surface::Nurbs(n) => {
+            if let Some(r) = NurbsRevolution::of(n) {
+                return r.offset(n, d, within, budget, stop).map(Some);
+            }
+            // A net whose turn runs along `v` (the pin's `swap_uv`; `derive_revolution` reads
+            // `u`, then `v`): read swapped, whose normal is the other way, so offset by `-d`,
+            // and swapped back onto the source's `uv`. A reading, exact both ways: nothing is
+            // loosened or asked again.
+            let t = n.swapped();
+            match NurbsRevolution::of(&t) {
+                Some(r) => r.offset(&t, -d, within, budget, stop).map(|o| {
+                    Some(RevolvedOffset {
+                        surface: match o.surface {
+                            Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
+                            other => other,
+                        },
+                        ..o
+                    })
+                }),
+                None => Ok(None),
+            }
+        }
         _ => Ok(None),
     }
 }
 
-/// The axis of `surface` if it is a revolution [`offset_revolved`] reads: a point of it and
-/// its direction, `u` turning right-handed about it. A NURBS net is read as one within
-/// [`RECOGNISED`] (module docs), at a cost of one pass over the net.
+/// The axis of `surface` if it is a revolution turning along `u` that [`offset_revolved`]
+/// reads: a point of it and its direction, `u` turning right-handed about it. A NURBS net is
+/// read as one within [`RECOGNISED`] (module docs), at a cost of one pass over the net; a net
+/// turning along `v` (which [`offset_revolved`] also reads, swapped) is not one here, as its
+/// callers read `v` as the generator.
 #[must_use]
 pub fn revolution_axis(surface: &Surface) -> Option<(Point3, Vec3)> {
     match surface {
@@ -388,11 +424,12 @@ pub(crate) fn revolution_offset(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RevolvedOffset, RevolvedError> {
-    let (curve, bound) = Meridian::new(r, d)?.fitted(within, budget, stop)?;
+    let meridian = Meridian::new(r, d)?;
+    let (curve, bound) = meridian.fitted(within, budget, stop)?;
     let curve = Arc::new(curve);
     let made = Revolution::new(
         &Curve::Nurbs(Arc::clone(&curve)),
-        r.profile.range,
+        meridian.range,
         r.origin,
         r.axis.as_vec(),
     )
@@ -421,6 +458,12 @@ struct Meridian<'a> {
     d: f64,
     /// The offset's point at each end that is a pole.
     poles: [Option<Point3>; 2],
+    /// The generator's range the offset keeps: the profile's, cut where the offset of an apex
+    /// crosses the axis ([`Meridian::cut_at_axis`]).
+    range: Extent1d,
+    /// How far the offset at a cut end stands off the axis (the rounding of the crossing's
+    /// root), added to the fit's bound.
+    cut_gap: f64,
     breaks: Vec<f64>,
 }
 
@@ -464,6 +507,8 @@ impl<'a> Meridian<'a> {
             t,
             d,
             poles: [None, None],
+            range,
+            cut_gap: 0.0,
             breaks,
         };
         for (k, (end, side)) in [
@@ -482,7 +527,15 @@ impl<'a> Meridian<'a> {
                 return Err(RevolvedError::NoTangent { at: end });
             }
             if dg.dot(z).abs() > SQUARE * len {
-                return Err(RevolvedError::Apex { at: end });
+                // An apex whose offset crosses the axis (the offset end's radius below zero)
+                // is cut where it crosses, the part on the generator's side kept (the pin's
+                // `SurfOfRevolution::create_offset_surface`, WR-343); one whose offset leaves
+                // the axis is a ball's cap, not a meridian's revolution.
+                if (x.dot(t.cross(dg)) * d).partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {
+                    return Err(RevolvedError::Apex { at: end });
+                }
+                m.cut_at_axis(k == 1)?;
+                continue;
             }
             let moved = g + t.cross(dg) * (d / len);
             if let Some(slot) = m.poles.get_mut(k) {
@@ -490,6 +543,100 @@ impl<'a> Meridian<'a> {
             }
         }
         Ok(m)
+    }
+
+    /// The range cut where the offset of the apex at its low end (or its `high` one) crosses
+    /// the axis, the axis point there the offset's pole (module docs, "An apex"). The crossing
+    /// is bracketed between the apex and the first break (or the other end) where the offset's
+    /// radius `ρ~` is positive, and the bracket is proved monotone, `ρ~' = λ ρ'` of the sign
+    /// leaving the apex, enclosed over pieces bisected up to [`MAX_PIECES`]: so the root is the
+    /// one crossing in the bracket and the part cut off lies wholly across the axis. The root
+    /// is found by bisection to adjacent floats (a stated precision, not a retry); what `ρ~`
+    /// is left there is [`Meridian::cut_gap`].
+    fn cut_at_axis(&mut self, high: bool) -> Result<(), RevolvedError> {
+        let range = self.range;
+        let (end, sense) = if high {
+            (range.max(), -1.0)
+        } else {
+            (range.min(), 1.0)
+        };
+        let rho = |s: f64| self.factors(s, s).1;
+        // The bracket's far side: the first break, then the other end, where `ρ~ > 0`.
+        let mut stops: Vec<f64> = self
+            .breaks
+            .iter()
+            .copied()
+            .filter(|&b| b > range.min() && b < range.max())
+            .collect();
+        stops.push(if high { range.min() } else { range.max() });
+        if high {
+            stops.sort_by(|a, b| b.total_cmp(a));
+        } else {
+            stops.sort_by(f64::total_cmp);
+        }
+        let far = stops
+            .into_iter()
+            .find(|&b| rho(b) > 0.0)
+            .ok_or(RevolvedError::CrossesAxis { at: end })?;
+        // `ρ~` rises leaving the apex over the whole bracket.
+        let (lo, hi) = if high { (far, end) } else { (end, far) };
+        let mut queue = VecDeque::from([(lo, hi)]);
+        let mut pieces = 1;
+        while let Some((a, b)) = queue.pop_front() {
+            let (lam, _, slope) = self.factors(Ivl::new(a, b), 0.5 * (a + b));
+            if lam.is_positive() && (slope * Ivl::from(sense)).is_positive() {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            if pieces >= MAX_PIECES || !(a < mid && mid < b) {
+                return Err(RevolvedError::Undecided { at: mid });
+            }
+            pieces += 1;
+            queue.push_back((a, mid));
+            queue.push_back((mid, b));
+        }
+        // Bisection to adjacent floats: `inside` keeps `ρ~ <= 0`, `outside` `ρ~ > 0`.
+        let (mut inside, mut outside) = (end, far);
+        loop {
+            let mid = 0.5 * (inside + outside);
+            if mid == inside || mid == outside {
+                break;
+            }
+            if rho(mid) > 0.0 {
+                outside = mid;
+            } else {
+                inside = mid;
+            }
+        }
+        // The cut at the side whose `ρ~` is nearer zero, the apex itself never.
+        let cut = if inside != end && rho(inside).abs() <= rho(outside).abs() {
+            inside
+        } else {
+            outside
+        };
+        let gap = rho(cut).abs();
+        self.range = if high {
+            Extent1d::new(range.min(), cut)
+        } else {
+            Extent1d::new(cut, range.max())
+        }
+        .ok_or(RevolvedError::CrossesAxis { at: cut })?;
+        self.cut_gap = gap;
+        let moved = Point3::from_array(self.offset_point(cut));
+        let z = self.x.cross(self.t);
+        let pole = self.origin + z * (moved - self.origin).dot(z);
+        if let Some(slot) = self.poles.get_mut(usize::from(high)) {
+            *slot = Some(pole);
+        }
+        Ok(())
+    }
+
+    /// The offset's point at `s`, in `f64`, read off the generator (no pole put on the axis).
+    fn offset_point(&self, s: f64) -> [f64; 3] {
+        let g = self.profile.point_on(D1::u(s), s, Approach::Above);
+        let p = g.map(|c| c.v).to_vec();
+        let n = self.t.cross(g.map(|c| c.du).to_vec());
+        (p + n * (self.d / n.length())).to_array()
     }
 
     /// The generator's point and first derivative at `s` in `f64`, the span at a break picked
@@ -501,7 +648,7 @@ impl<'a> Meridian<'a> {
 
     /// The pole the offset has at `s`, if `s` is an end on the axis.
     fn pole(&self, s: f64) -> Option<Point3> {
-        let range = self.profile.range;
+        let range = self.range;
         if s == range.min() {
             self.poles[0]
         } else if s == range.max() {
@@ -519,7 +666,7 @@ impl<'a> Meridian<'a> {
         stop: &Stop,
     ) -> Result<(NurbsCurve<3>, f64), RevolvedError> {
         self.regular(within, budget, stop)?;
-        let range = self.profile.range;
+        let range = self.range;
         let start = self.slope(range.min(), Approach::Above).1;
         let end = self.slope(range.max(), Approach::Below).1;
         let aim = FitAim {
@@ -539,7 +686,7 @@ impl<'a> Meridian<'a> {
                 ended: fitted.ended,
             });
         }
-        Ok((fitted.curve, fitted.bound))
+        Ok((fitted.curve, fitted.bound + self.cut_gap))
     }
 
     /// `λ > 0` over the range, and the offset parallels' radius positive off the poles
@@ -579,7 +726,7 @@ impl<'a> Meridian<'a> {
 
     /// The generator's range cut at its breaks: the first pieces of the checks.
     fn pieces(&self) -> VecDeque<(f64, f64)> {
-        let range = self.profile.range;
+        let range = self.range;
         let mut cuts = vec![range.min()];
         cuts.extend(
             self.breaks
@@ -633,7 +780,7 @@ impl<'a> Meridian<'a> {
     /// The radius condition on `[a, b]`: away from a pole `ρ~ > 0`; at a pole, `ρ'` leaves it
     /// (`λ > 0` holding, `ρ~' = λ ρ'` does too).
     fn radius_holds<T: Ranged + PositiveCheck>(&self, a: f64, b: f64, rho: T, slope: T) -> bool {
-        let range = self.profile.range;
+        let range = self.range;
         if a == range.min() && self.poles[0].is_some() {
             slope.positive()
         } else if b == range.max() && self.poles[1].is_some() {
@@ -656,7 +803,7 @@ impl<'a> Meridian<'a> {
             let radius = self.d.abs() / (1.0 - lam);
             return Err(RevolvedError::Fold { at: mid, radius });
         }
-        let range = self.profile.range;
+        let range = self.range;
         let at_pole = (a == range.min() && self.poles[0].is_some())
             || (b == range.max() && self.poles[1].is_some());
         if !at_pole && !self.radius_holds(a, b, rho, slope) {
@@ -704,7 +851,7 @@ impl PositiveCheck for Ivl {
 
 impl CurveFn<3> for Meridian<'_> {
     fn domain(&self) -> Extent1d {
-        self.profile.range
+        self.range
     }
 
     fn breaks(&self) -> &[f64] {
