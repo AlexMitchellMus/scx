@@ -977,9 +977,20 @@ type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
 
 /// The spine's point and derivative as series over `ts`, and the parameter itself (`t`:
 /// value `ts`, slope 1), which a law of the size is evaluated in; on `side` where `ts` is a
-/// point ([`station::spine_over`]).
-fn spine_series(spine: &Curve, ts: Ivl, side: Approach) -> SpineSer {
-    let j = station::spine_over::<K>(spine, ts, side);
+/// point ([`station::spine_over`]). On a still end's span (row `PF1246`) the derivative's
+/// series is the direction `D = C' / |t - t0|`'s ([`Blend::lead_over`]): the plane row
+/// `(o_1 - C) . D` is the same plane, read without `C'`'s rounding near the end.
+fn spine_series(blend: &Blend, ts: Ivl, side: Approach) -> SpineSer {
+    let j = station::spine_over::<K>(blend.spine(), ts, side);
+    // D and its derivatives to the same order as C''s
+    let lead: Option<[Vec3<Ivl>; K]> = blend.lead_over(ts).map(|l| {
+        let lj = l.over::<K>(ts, side);
+        let p = Vec3::new(lj.point.x, lj.point.y, lj.point.z);
+        core::array::from_fn(|k| match k.checked_sub(1) {
+            None => p,
+            Some(k1) => lj.d.get(k1).copied().unwrap_or(p),
+        })
+    });
     let fact: [f64; K] = core::array::from_fn(|k| (1..=k).map(|i| i as f64).product());
     let coef = |k: usize| -> Vec3<Ivl> {
         let d =
@@ -1000,8 +1011,20 @@ fn spine_series(spine: &Curve, ts: Ivl, side: Approach) -> SpineSer {
         }))
     };
     let point = Vec3::new(c(|v| v.x, p.x), c(|v| v.y, p.y), c(|v| v.z, p.z));
-    let d =
-        |pick: fn(Vec3<Ivl>) -> Ivl| -> Ser { Ser::of(core::array::from_fn(|k| pick(coef(k)))) };
+    let dir = |k: usize| -> Vec3<Ivl> {
+        match &lead {
+            Some(l) => {
+                let d = l
+                    .get(k)
+                    .copied()
+                    .unwrap_or_else(|| Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole()));
+                let f = Ivl::from(fact.get(k).copied().unwrap_or(f64::NAN));
+                Vec3::new(d.x / f, d.y / f, d.z / f)
+            }
+            None => coef(k),
+        }
+    };
+    let d = |pick: fn(Vec3<Ivl>) -> Ivl| -> Ser { Ser::of(core::array::from_fn(|k| pick(dir(k)))) };
     let t = core::array::from_fn(|k| match k {
         0 => ts,
         1 => Ivl::from(1.0),
@@ -1118,7 +1141,7 @@ fn station_solved(
 ) -> Option<Solved> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, side);
+    let spine = spine_series(blend, ts, side);
     let x = feet_series(blend, homes, &spine, ov, order)?;
     system_series(blend, homes, &x, &spine).map(|(_, feet)| Solved {
         x,
@@ -1142,7 +1165,7 @@ pub(super) fn feet_coefficients(
 ) -> Option<[[Ivl; K]; 4]> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, side);
+    let spine = spine_series(blend, ts, side);
     feet_series(blend, homes, &spine, ov, order)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
@@ -1153,7 +1176,7 @@ pub(super) fn feet_coefficients(
 pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
     let [a, b, c, d] = x;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, Approach::Above);
+    let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
     let (f, _) = system_series(blend, homes, &xs, &spine)?;
     Some(f.map(|s| s.at(1)))

@@ -1037,9 +1037,14 @@ impl Blend {
 
         // the span's box, its series, and the branch
         // the margin stops at a knot of the spine: past it the box would hold another piece's
-        // derivatives
-        let margin = |at: bool| if at { 0.0 } else { h * MARGIN };
-        let ts = Ivl::new(a.t() - margin(ends_at[0]), b.t() + margin(ends_at[1]));
+        // derivatives; and at a spine end with no speed (row `PF1246`): past it the plane
+        // is read square to `C'`, which is zero there
+        let still = |t: f64| self.lead_at(t).is_some_and(|l| l.t0() == t);
+        let margin = |at: bool, t: f64| if at || still(t) { 0.0 } else { h * MARGIN };
+        let ts = Ivl::new(
+            a.t() - margin(ends_at[0], a.t()),
+            b.t() + margin(ends_at[1], b.t()),
+        );
         let radius: [f64; 4] = core::array::from_fn(|i| {
             let (p, q) = (at4i(aproved, i), at4i(bproved, i));
             let m = at4(mid, i);

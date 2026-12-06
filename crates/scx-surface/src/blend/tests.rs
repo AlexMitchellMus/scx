@@ -495,3 +495,43 @@ fn a_foot_with_no_normal_names_its_support() {
         "{e:?}"
     );
 }
+
+/// A cubic spine whose first two control points are one: the blend reads its start by the
+/// direction `D = C' / |t - t0|` (row `PF1246`), with the curvature there proved finite for
+/// a cubic along one line (the x axis written `[0, 0, 1, 2]`) and infinite for one whose third
+/// point is off that line; its far end has speed and no lead.
+#[test]
+fn a_spine_still_at_its_start_is_led_and_its_turn_decided() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let w = &WEDGES[0];
+    let cubic = |p2: [f64; 3]| -> Curve {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0; 3], [0.0; 3], p2, [2.0, 0.0, 0.0]];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+    };
+    for (p2, turn) in [
+        ([1.0, 0.0, 0.0], EndTurn::Finite),
+        ([1.0, 0.0, 1.0], EndTurn::Infinite),
+    ] {
+        let base = w.blend(Size::Constant(mm(1.0)));
+        let b = Blend::new(
+            base.supports().clone(),
+            cubic(p2),
+            Size::Constant(mm(1.0)),
+            Section::Circle,
+        )
+        .unwrap();
+        let lead = b.lead_at(0.0).unwrap();
+        assert_eq!(lead.t0(), 0.0);
+        assert_eq!(lead.turn(), turn, "{p2:?}");
+        assert!(b.lead_at(0.5).is_some_and(|l| l.t0() == 0.0));
+        // D is C' over t, along it, with no rounding in its direction near the start
+        let d = lead.jet::<0>(1e-9).point - Point3::ORIGIN;
+        let c1 = b.spine().jet::<1>(0.25, Approach::Above).d[0];
+        let d4 = lead.jet::<0>(0.25).point - Point3::ORIGIN;
+        assert!((c1 * 4.0 - d4).length() < 1e-12, "{c1:?} {d4:?}");
+        assert!(d.length() > 1.0, "{d:?}");
+    }
+    let plain = WEDGES[0].blend(Size::Constant(mm(1.0)));
+    assert!(plain.lead_at(0.0).is_none());
+}

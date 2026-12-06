@@ -443,6 +443,10 @@ pub(crate) fn crossing(
                 _ => m,
             }
         }
+        // a trace stopped at the vertex itself (a spine end with no speed is not run on past
+        // it, row `PF1246`), the side nearest the edge there: the crossing is at the vertex
+        // where the rail's point there is on the edge to the reach (checked below, as any)
+        None if span == 0.0 && near.0 == 0 => start,
         None => return Err(Missed::NoCrossing),
     };
     // on the edge itself or its extension past the vertex (where the end face runs on over

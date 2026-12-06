@@ -38827,6 +38827,38 @@ sampled: none. retries: none. slow-downs: none measured. No corpus case carries 
 - Undecided, left unchanged: `fillet_geom::p2::srf_srf_intersection_with_context` (whether each caller's arc choice and candidate pick match the pin) and `p5::end_sections_fit_their_faces_with_ops` (the pin's "not judged" gates; whether the crease trim builds the same result).
 - Many missing decisions are refusals of built pin cases that scx already names (BL10, BL12, BL22b, BL29c, RailsCross, NotPlane/ConeWall, WireInFaceShell, VerticesWithinCoincidence, TouchBesideSheet). The ledger called those functions ported or replaced anyway.
 - retries: none. slow-downs: none (ledger/doc only). sampled: none. solidcore bugs: none.
+
+## blend-trace4 port slice 1 as built (12-06): PF1246, a curved edge with no speed at an end
+
+Branch `area-blend-trace4-1`. The pie's top arc written as `arc(t^2)` (a rational quartic whose first two control points are one, so `C'(t0) = 0`) rounded r 1 built as Trace Folds at `t = 1.9e-6` on main. It now builds at either still end and takes off the Pappus truth `(1 - pi/4)(pi/2)(9 + (1/6)/(1 - pi/4))`. The volume is 782.102502019721 to 1e-9, the pin's value.
+
+**Cause.** Near a still end, `C' = (t - t0) D` comes from control-point differences scaled by `t - t0`. Its direction carries their rounding, about 1e-10 at `t = 1e-6`. So every reading of the station's plane through `C'` (the plane row, the fold test `|C'|^2 - (P - C).C''`) is that rounding over `|C'|^2`.
+
+**Fix: the spine read by its direction, decided from its structure.**
+- `scx_nurbs::NurbsCurve::lead(end)` (new, lead.rs) gives `D = C' / |t - t0|` (along `C'`) on the end span as a rational Bezier of degree `2p`. The derivative's numerator `sum w_i w_j (P_i - P_j) B_i' B_j` is divided by `t - t0` in the Bernstein basis, so no nearly equal values are subtracted.
+- A still end needs its first two control points to be one point: the stored points equal bit for bit, or for a rational curve the cross-multiplied homogeneous coordinates equal.
+- `NurbsCurve::end_turn(end)` encloses `C''(t0) x C'''(t0) = 2 D x D'(t0)`. Each homogeneous control coordinate is widened one ulp (`Ivl::outward_ulp`), and the end's derivatives are carried in `Ivl` through the knot-difference recursion and Leibniz's rule.
+- `scx_surface::blend::Lead` / `EndTurn` (new, blend/lead.rs) are made once in `Blend::new`, read through `Blend::lead_at` / `lead_over`. The turn is Finite where the enclosure holds zero (zero to the data's own precision, not proved exactly zero), Infinite where it leaves zero out, and Undecided where it is not finite.
+- The blend reads `D` for `C'` in these places:
+  - station.rs `heading` / `heading_over` (the plane row in `feet_at`, `feet_from`, `solve_from`, `system_over`);
+  - `pinned_system`'s plane direction and its rate;
+  - net.rs `spine_series`'s direction series (also net/square.rs's two calls);
+  - scx-blend trace.rs `spine_turn` (`|D x D'| / |D|^2`) and `Tracer::folds` (the curvature form `1 - (P - C).K`, `K = D'_perp / (|t - t0| |D|^2)`, and at `t0` its limit `+-D''_perp / |D|^2`).
+- trace.rs refuses an Infinite end up front as `Folds` at `t0`, and an Undecided one as `Station Undecided`.
+- The trace limit is not run on past a still end: the pieces' continuation turns back along the spine.
+- rail.rs: the rail span's box margin is zero at `t0`.
+- runout.rs `crossing`: a trace stopped exactly at the vertex takes the crossing at the vertex, where the rail's point there is on the edge to the reach (the usual check).
+
+**Mapping.** pin `solidcore::blend` spine evaluation at a zero-speed end (SMLib `Evaluate` with nonzero tangents, the limiting direction) -> `scx_nurbs::NurbsCurve::lead` + `scx_surface::blend::Lead` (whole for still ends of finite curvature; ends of infinite curvature refuse as a true fold).
+
+**Tests.** Added:
+- scx-nurbs `lead::tests`: `a_still_end_leads_by_its_derivative_over_the_parameter`, `an_end_with_speed_or_degree_one_has_no_lead`, `a_still_cubic_off_its_line_turns_without_bound`, `the_end_turn_holds_zero_only_for_a_finite_curvature` (arc(t^2) holds zero, the off-line cubic leaves it out).
+- scx-surface `blend::tests::a_spine_still_at_its_start_is_led_and_its_turn_decided`.
+- scx-blend `zero_speed_spine::a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc` (plain arc, both still ends, Pappus volume, Solid).
+
+No test removed. A body-level test of the Infinite refusal is not portable now: scx-planar's Region refuses the still cubic segment (Degenerate Turns), so test-gaps.md has a line. No pin test to port: the row came from a pin probe.
+
+retries: none (the diff was checked for retry shapes; the runout arm is decided from where the trace stopped). sampled: none. solidcore bugs: none.
 ## boolean10 port slice 1 as built (12-06): PF801 Option B on the boolean's result
 
 **PF801 (ruled 12-05, revised: Option B).** The pin trims each pcurve of its boolean result to the vertex, so two uses meeting at a vertex end at one uv. scx's exact writer placed each use's own exact pcurve. At a merged vertex that records an accuracy the two ends lifted inside the vertex's ball, so the joint passed, but they stood up to `2e-8` apart in uv, and the testkit's strict `1e-9` join flagged `UvGap`.
