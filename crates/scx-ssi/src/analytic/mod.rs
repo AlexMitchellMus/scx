@@ -130,6 +130,7 @@ mod section;
 mod spindle;
 mod swept;
 mod touch;
+mod turned;
 
 pub use nodal::tangent_tee;
 use section::Order;
@@ -325,6 +326,11 @@ pub fn intersect(
     // definition matches per pair, a spindle view each only for a circle revolution.
     if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {
         return Closed::Solved(x);
+    }
+    // A sphere centred on a NURBS revolution's axis: the generator against the sphere
+    // (PF1551). perf: one definition match per pair with a sphere.
+    if let Some(x) = turned::sphere_revolution(a, ae, b, be, tol) {
+        return x;
     }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the

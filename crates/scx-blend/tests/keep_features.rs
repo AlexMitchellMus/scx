@@ -409,22 +409,30 @@ fn an_upright_boss_clear_of_a_rim_round_is_left_alone() {
 }
 
 /// A leaning boss standing partly on a rim round's band (the ring r 18.5 to 20; the boss's
-/// base r 2 about (17, 0), out to 19): the pin refuses it (`RoundIntoMaterial`); the blend as
-/// it was leaves the boss whole over the round, as the boss astride a straight round's
-/// contact line. Never an open body: a sound solid of 7 faces, the cylinder less its round
-/// plus the frustum.
+/// base r 2 about (17, 0), out to 19): the rail on the top leaves it across the boss's foot,
+/// an edge concave there, into the boss (the pin's `RoundIntoMaterial`, PF1375). Refused as the
+/// pin refuses it, naming the largest radius whose rail stays on the top: the ball touching
+/// the rim's cylinder and the top at the foot's farthest point (19, 0), radius 1, less the fit
+/// margin. At that size the round passes the boss by: a sound solid of 6 faces, the cylinder
+/// less its round plus the frustum. (Before PF1375 the round was built r 1.5 as if the boss
+/// were not there, the boss's foot left hanging over it: not the round asked.)
 #[test]
-fn a_leaning_boss_on_a_rim_round_stands_whole_over_it() {
+fn a_leaning_boss_on_a_rim_round_is_refused_naming_the_fit() {
     let b = op(
         &cylinder([0.0; 3], UP, 20.0, 10.0),
         &cone([17.0, 0.0, 10.0], 2.0, 1.0, 4.0),
         BooleanOp::Union,
     );
     let e = pick_on_rim(&b, 20.0, 10.0);
-    let out = round(&b, vec![e], 1.5).unwrap().done.body;
+    let Err(InsertError::TooLarge { edge, fits, .. }) = round(&b, vec![e], 1.5) else {
+        panic!("not refused as too large");
+    };
+    assert_eq!(edge, e);
+    assert!(fits > 0.98 && fits < 1.0, "{fits}");
+    let out = round(&b, vec![e], fits).unwrap().done.body;
     sound(&out);
-    assert_eq!(out.faces().count(), 7);
-    let r = 1.5;
+    assert_eq!(out.faces().count(), 6);
+    let r = fits;
     let centroid = 20.0 - r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
     let want = PI * 400.0 * 10.0 + frustum(2.0, 1.0, 4.0) - 2.0 * PI * centroid * spandrel(r);
     let v = volume_of(&out);

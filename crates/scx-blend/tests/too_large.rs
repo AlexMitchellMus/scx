@@ -288,3 +288,44 @@ fn rounds_ending_apart_past_an_openings_rim_name_its_length_and_build_at_it() {
     let got = vol(&built);
     assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
 }
+
+/// The pin's `a_round_running_into_a_boss_names_where_it_meets_the_boss` (#24997, PF1375): a
+/// 40 x 20 x 10 block with a boss R2, 3 tall, about (8, 2.7) on its top, whose foot comes
+/// within 0.7 of the front face at (8, 0.7, 10). The front top edge rounded 1: its rail on the
+/// top runs 1 in from the edge, so it leaves the top across the boss's foot, an edge concave
+/// there, into the boss's material (the pin's `RoundIntoMaterial`). Refused naming the
+/// largest radius whose rails stay on their faces: the ball touching the front face and the
+/// top at the foot's nearest point, radius 0.7, open, so less the fit margin; at that point of
+/// the top. At the size named the round builds, removing `(1 - pi/4) r^2` along the 40-long
+/// edge, and the boss stands whole on the top.
+#[test]
+fn a_round_running_into_a_boss_names_where_it_meets_the_boss() {
+    use std::f64::consts::PI;
+    let doc = Document::default();
+    let block = block([40.0, 20.0, 10.0]);
+    let foot = Frame::new(
+        Point3::new(8.0, 2.7, 10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = made::cylinder(&foot, mm(2.0), mm(3.0), &doc).unwrap().body;
+    let b = combine(&block, &boss, BooleanOp::Union);
+    let e = edge_at(&b, [20.0, 0.0, 10.0]);
+    let before = 8_000.0 + PI * 4.0 * 3.0;
+    assert!((vol(&b) - before).abs() <= 1e-9 * before);
+    let err = run(&b, &[round(&[e], 1.0)], &BlendOptions::default()).unwrap_err();
+    let (edge, fits) = too_large(&err);
+    assert_eq!(edge, e);
+    assert!(fits > 0.68 && fits < 0.7, "{fits}");
+    let at = site(&err).at.unwrap();
+    // the boss foot's point nearest the front face, within the search's resolution
+    assert!(
+        (at.x - 8.0).abs() < 1e-3 && (at.y - 0.7).abs() < 1e-6 && (at.z - 10.0).abs() < 1e-9,
+        "{at:?}"
+    );
+    let built = run(&b, &[round(&[e], fits)], &BlendOptions::default()).unwrap();
+    let want = before - 40.0 * (1.0 - PI / 4.0) * fits * fits;
+    let got = vol(&built);
+    assert!((got - want).abs() <= 1e-7 * want, "{got} {want}");
+}

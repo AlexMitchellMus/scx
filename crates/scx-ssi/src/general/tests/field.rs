@@ -909,6 +909,101 @@ fn a_strip_of_the_patch_in_the_plane_is_the_region() {
     }
 }
 
+/// The side wall of the feature-executive extrusions' base (row `PF1241`), as recorded: a
+/// profile along `y = 10` from `x = 42` to the corner at `(0, 10)` (a quarter arc), then down
+/// `x = 0`, extruded along `z` with `v = z` (degree 1, knot lines at `z = 0` and `z = 10`).
+fn extrusion_wall() -> Surface {
+    let profile = [
+        ([42.122934917841405, 10.0], 1.0),
+        ([25.06146745892071, 10.0], 1.0),
+        ([8.0, 10.0], 1.0),
+        ([5.0, 10.0], 1.0),
+        ([2.0, 10.0], 1.0),
+        (
+            [-1.979898987322335e-15, 10.0],
+            core::f64::consts::FRAC_1_SQRT_2,
+        ),
+        ([0.0, 8.0], 1.0),
+        ([0.0, 4.0], 1.0),
+        ([0.0, 0.0], 1.0),
+        ([0.0, -17.061467458920713], 1.0),
+        ([0.0, -34.122934917841434], 1.0),
+    ];
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for ([x, y], w) in profile {
+        for z in [-20.0, 0.0, 10.0, 30.0] {
+            points.push([x, y, z]);
+            weights.push(w);
+        }
+    }
+    let n = NurbsSurface::new(
+        KnotVector::new(
+            2,
+            vec![
+                -9.164385002728995,
+                -9.164385002728995,
+                -9.164385002728995,
+                7.897082456191729,
+                7.897082456191729,
+                10.89708245619173,
+                10.89708245619173,
+                12.42781618565209,
+                12.42781618565209,
+                16.42781618565209,
+                16.42781618565209,
+                33.489283644572815,
+                33.489283644572815,
+                33.489283644572815,
+            ],
+        )
+        .unwrap(),
+        KnotVector::new(1, vec![-20.0, -20.0, 0.0, 10.0, 30.0, 30.0]).unwrap(),
+        PointNet::new(11, 4, points).unwrap(),
+        Some(PointNet::new(11, 4, weights).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Row `PF1241` (the feature-executive extrusions' base less body): the wall's window, read
+/// from its fitted pcurves, reaches a rounding past the knot lines the body's bottom and top
+/// planes hold (`v` of `-4.4e-16` and `10 + 2.2e-13`). The window is moved onto the knot
+/// lines ([`super::super::pieces::onto_knots`]), so each is the window's rim and is traced
+/// as one, where the sliver past the knot stalled (`AlongRim`, on the wall's flat stretch
+/// along the plane's own rim `y = 10`).
+#[test]
+fn a_window_a_rounding_past_the_knot_line_the_plane_holds_traces_it_as_its_rim() {
+    let wall = (
+        extrusion_wall(),
+        rect(
+            6.897082456191693,
+            -4.440892098500649e-16,
+            16.42781618565209,
+            10.00000000000022,
+        ),
+    );
+    for z in [0.0, 10.0] {
+        let plane = (
+            Surface::Plane(Plane::new(frame(
+                [0.0, 0.0, z],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            ))),
+            rect(0.0, 0.0, 10.0, 10.0),
+        );
+        let t = trace(&[wall.clone(), plane], &mut Budget::unlimited())
+            .unwrap_or_else(|e| panic!("z {z}: {e:?}"));
+        assert!(!t.branches.is_empty(), "z {z}: {t:?}");
+        // Every branch is on the knot line: its vertices at height z.
+        for br in &t.branches {
+            for &p in br.curve.points() {
+                assert!((p3(p).z - z).abs() <= ACC, "z {z}: {p:?}");
+            }
+        }
+    }
+}
+
 // --- a patch beside the plane's extent --------------------------------------------------
 
 /// A one-span patch in the plane `z = 0` with control points `rows[i][j]` (`i` along u) and
