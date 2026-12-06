@@ -1619,6 +1619,15 @@ Evidence: a pin probe of both families over 24 seam placements, research 88, "pa
 
 Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 slice 1 as built"). Current pin.
 
+### `step-trimmed-surface-senses-ignored`
+
+**A face on a STEP `RECTANGULAR_TRIMMED_SURFACE` whose `usense` and `vsense` differ is read with its normal the wrong way round, and only the loop check turns it back.** The file is a 2 x 3 x 5 block written by scx with one face's plane wrapped in a `RECTANGULAR_TRIMMED_SURFACE` (bounds +-1000), the `ADVANCED_FACE`'s `same_sense` written against the trimmed surface.
+- The truth is ISO 10303-42: a sense that is `.F.` runs that parameter against the basis's, so with one sense false the trimmed surface's normal `S_u x S_v` is the basis's reversed; the file as written is consistent and needs no repair.
+- The pin (`topology::swept::map_surface_in` reads the basis and drops the senses) builds the block in all four sense pairs, but with (`.F.`, `.T.`) and (`.T.`, `.F.`) it reports `turned [0]` and "1 faces turned over: their loops disagree with their same_sense": a repair of a correct file, which rests on the loops deciding the side (a face whose loops do not bound a region, a band round a cylinder, has nothing to turn it back by).
+- scx (row `PF1476`) turns the face's sense by the senses (`geom::untrimmed`) and reads all four with no face turned and the block's volume and area exact (`scx-step write::a_face_on_a_rectangular_trimmed_surface_is_built_on_its_basis`).
+
+Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, "swap-audit2 slice 3 as built"). Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

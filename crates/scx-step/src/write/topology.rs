@@ -92,6 +92,10 @@ pub(crate) struct Out {
     pub edges: Vec<(EdgeId, u64, Option<f64>)>,
     /// Each `VERTEX_POINT` written and its recorded accuracy in mm, where it has one.
     pub vertices: Vec<(VertexId, u64, Option<f64>)>,
+    /// Each procedural face written as its net where the net is not proved within the
+    /// resolution over the face, with the net's gap in mm (`None` where the face's uv box
+    /// reaches past the net's domain).
+    pub loose: Vec<(FaceId, Option<f64>)>,
 }
 
 /// The state of one item (a solid or the sheets): what is written once for each entity.
@@ -374,27 +378,32 @@ impl<'a> Item<'a> {
         };
         // A procedural surface has no Part 42 form; a spindle torus's part is written as the
         // `DEGENERATE_TOROIDAL_SURFACE` it is, and any other has its NURBS net, at the same `uv`,
-        // written in its place where the net's gap over the face is within the body's
-        // resolution, the accuracy the file's context states.
+        // written in its place, as the pin writes a blend, sweep or ball face's stored form
+        // (`write::topology::as_form`). Where the net's gap is past the body's resolution (the
+        // accuracy the file's context states), or the face's uv box is not within the net's
+        // domain, the net is written all the same and the face is listed with its gap
+        // (PF1477): the write owes the certificate of that face.
         let (surface, agrees) = match face.surface() {
             Surface::Procedural(p) => {
                 if let Some(t) = spindle(face, p) {
                     t
                 } else {
-                    let over = face
+                    // the net's gap over the face; `None` where the face's uv box reaches
+                    // past the net's domain
+                    let gap = face
                         .uv_box()
                         .and_then(|uv| within(uv, p.net().domain()))
-                        .and_then(|uv| p.net_over(&uv));
-                    match over {
-                        Some((n, gap)) if gap <= self.b.resolution().zone().mm() => {
-                            let net = Surface::Nurbs(Arc::new(n.clone()));
-                            (
-                                geometry::surface(&net).map_err(unwritable)?,
-                                geometry::surface_normal_agrees(&net),
-                            )
-                        }
-                        _ => return Err(unwritable(Unwritable::Surface).into()),
+                        .and_then(|uv| p.net_over(&uv))
+                        .map(|(_, gap)| gap);
+                    if gap.is_none_or(|gap| gap > self.b.resolution().zone().mm()) {
+                        self.out.loose.push((face.id(), gap));
                     }
+                    let n = p.net();
+                    let net = Surface::Nurbs(Arc::new(n.clone()));
+                    (
+                        geometry::surface(&net).map_err(unwritable)?,
+                        geometry::surface_normal_agrees(&net),
+                    )
                 }
             }
             other => (
