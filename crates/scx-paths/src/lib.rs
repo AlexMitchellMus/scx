@@ -10,6 +10,7 @@
 //!
 //! The crate depends on core crates only, never on another feature crate (research 89).
 
+mod bend;
 mod error;
 mod helix;
 mod path_shape;
