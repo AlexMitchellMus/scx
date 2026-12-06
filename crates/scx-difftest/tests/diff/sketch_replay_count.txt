@@ -309,7 +309,7 @@ tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.0005 match-
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.001 match-truth 13 profiles, areas [0.000002, 0.000002, 0.000002, 0.000002, 0.000002, 0.000002, 0.119574, 0.119574, 0.119574, 0.119574, 0.119574, 0.119574, 3.464091]
 tests.rs::circle_touching_two_caps_corner_closes_the_regions_there match-truth 5 profiles, areas [30.823002, 127.234502, 127.234502, 660.823002, 5457.314165]
 tests.rs::circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0 match-truth 5 profiles, areas [30.823413, 127.232241, 127.233372, 660.820613, 5457.319536]
-tests.rs::circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055 differs circle halves [127.2333715070844], wanted two, one 127.2336805209291
+tests.rs::circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055 match-truth 5 profiles, areas [30.822881, 127.232241, 127.233372, 660.820613, 5457.319536]
 tests.rs::circles_tangent_equal_concentric match-truth dof 2
 tests.rs::closed_control_polygon_shares_points_including_the_closing_side unsupported curve kind missing: Spline pin=built
 tests.rs::collinear_nurbs_ranges_ignore_uniform_weight_scale unsupported feature missing: spline curves pin=built
@@ -464,4 +464,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 466, differs 2, match-pin 73, match-truth 174, refused-by-name 12, skipped-D 72, unsupported 133
+# totals 466, differs 1, match-pin 73, match-truth 175, refused-by-name 12, skipped-D 72, unsupported 133
