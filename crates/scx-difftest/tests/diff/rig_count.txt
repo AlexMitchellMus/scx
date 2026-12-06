@@ -2226,8 +2226,8 @@ sweeps/1140-loft-hollow-tube-bands-halved-and-joined built truth rig=pass
 sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 boolean built pin=built
 sweeps/1184-loft-ring-sections-keep-the-hole built truth rig=pass
 sweeps/1184-loft-ring-sections-keep-the-hole#0 loft built pin=built
-sweeps/1269-sweep-parallel-orientation-oblique-cylinder built truth rig=pass record=#0 encode_no_record_surface
-sweeps/1269-sweep-parallel-orientation-oblique-cylinder#0 sweep built pin=built record=encode_no_record_surface
+sweeps/1269-sweep-parallel-orientation-oblique-cylinder built truth rig=pass
+sweeps/1269-sweep-parallel-orientation-oblique-cylinder#0 sweep built pin=built
 sweeps/1269-sweep-twisted-square-ninety-degrees built truth rig=pass
 sweeps/1269-sweep-twisted-square-ninety-degrees#0 sweep_stations built pin=built
 sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg built truth rig=pass
