@@ -48243,3 +48243,42 @@ Tests: `keys::tests::both_directions_are_many_valued` (unit); `every_entity_foll
 (tests/write.rs: a block written, each entity's key names its written id, the key map read back
 gives one body entity per key and vertices land where they were); the closing-gaps read test
 checks every sewn edge pair is in the map. No pin function (scx-only API).
+
+## blend-pt3 slice 3 as built (12-06): PF1602, a rail leaving across a slight kink
+
+Cause: `leave.rs` `leave_fenced` reads a rail's crossing onto a NURBS face by Krawczyk's
+test on the square system (`leave/patch.rs`); where the test proves nothing it read the
+crossing across the edge's fence or the support's iso line only where the two faces are
+smooth there (`sides` gives `Smooth`), else refused `trace_undecided`. On the drafted
+ellipse (#21547, pin test
+`a_round_on_the_top_rim_of_a_drafted_ellipse_matches_its_closed_form`, row
+pt-5cba2cbe32c758ab) the drafted walls meet each other at a kink of about 1e-6 rad: not
+smooth to `sides`, and too slight for the square system to prove its near-double root.
+
+Change: where the faces are not smooth (`sides` decides them), the fence or iso line is read
+too, wherever the trace runs (not only where `seams` asks), and the crossing is not marked
+smooth (`Leave::smooth`). The fence and iso line are exact whatever the angle at the seam:
+the foot's side of the edge on the support. Certified, nothing owed. A sampled Newton
+crossing (owed `RailEnd`) was tried first and dropped: it also built a fillets-corpus case
+the pin refuses (`every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3`,
+MISSED with no truth), where the faces are tangent and neither fence nor iso line reads the
+edge.
+
+Mapping: solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops (the rail's crossing
+with the edge, sampled in the pin) -> scx_blend::leave::leave_fenced, the fence/iso read of
+a non-smooth seam. Partial (crossings the square system proves stay its; tangent faces with
+no fence or iso line still refuse).
+
+Rows: pt-5cba2cbe32c758ab unsupported trace_undecided -> built at the pin's volume
+(1017.301623), sampled only as before (the trace's own TraceContraction). pt-59fe43873425ae85
+stays unsupported trace_undecided (no fence or iso line; the sampled crossing moved it only to
+a later BL16 NotLine refusal). Fillets corpus, blend_replay and rig: see the slice report.
+
+Cost (instructions:u): pt-5cba whole difftest call 1.63G refused -> about 16.1G built, the
+pin's op 41.98G (probe 42.03G less 0.04G load).
+
+Tests: added `t_ellipse_rim::a_round_on_the_top_rim_of_a_drafted_ellipse_builds_at_the_pins_volume`
+(scx-difftest), the pin test's second case on the pin's captured input: the rim's four edges
+rounded at 0.2, solid, contract-clean, at the pin's volume within 1e-5. Removed: none.
+
+sampled: none new. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
