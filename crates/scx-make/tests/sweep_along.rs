@@ -19,7 +19,9 @@ use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceSide};
-use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, Unsupported, sweep};
+use scx_make::{
+    LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape, Unsupported, sweep,
+};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -317,4 +319,183 @@ fn any_curve_sweeps_as_a_section() {
         assert_closed(&made.body);
         assert_near(measure(&made.body).volume, want, what);
     }
+}
+
+/// SolidCraft's least crossing angle of a parallel profile, 5 degrees.
+const FIVE_DEGREES: f64 = 5.0 * PI / 180.0;
+
+fn oriented(orientation: Orientation, twist: f64) -> PathFrame {
+    PathFrame::Shaped(Shape {
+        orientation,
+        twist,
+        end_scale: 1.0,
+    })
+}
+
+/// A parallel square (half-width 5) moved along a slanted line rising 40: every section
+/// is the square in a plane `z = c`, so the volume is Cavalieri's, `100 * 40`, whichever
+/// way the profile's plane faces and however it twists about its normal (PF1044).
+#[test]
+fn a_parallel_square_along_a_slanted_line_is_the_oblique_prism() {
+    let slant = path(&[Piece::Line {
+        from: p(0.0, 0.0, 0.0),
+        to: p(10.0, 0.0, 40.0),
+    }]);
+    let parallel = Orientation::Parallel {
+        least_crossing: FIVE_DEGREES,
+    };
+    let facing_back = Frame::new(p(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
+    for (plane, twist) in [(base(), 0.0), (base(), FRAC_PI_2), (facing_back, 0.0)] {
+        let made = sweep(
+            &region(square(5.0), Vec::new()),
+            &plane,
+            &slant,
+            &oriented(parallel, twist),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let b = &made.body;
+        assert_closed(b);
+        assert_eq!(procedural_faces(b), 4);
+        assert_eq!(made.faces.walls[0][0].len(), 4);
+        assert_near(measure(b).volume, 4000.0, "volume");
+    }
+}
+
+/// A parallel square (half-width 5) in the plane `y = 0` moved 60 degrees round the bend
+/// (radius 30 about z, from `(30, 0, 0)`): the path crosses the plane at 30 degrees and more,
+/// every section is the square in a plane `y = c`, so the volume is the square's area times
+/// the rise in `y`, `100 * 30 sin 60` (Cavalieri), with a twist too.
+#[test]
+fn a_parallel_square_round_an_arc_has_cavalieri_s_volume() {
+    let arc = path(&[Piece::Arc {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        start: p(30.0, 0.0, 0.0),
+        angle: PI / 3.0,
+    }]);
+    let parallel = Orientation::Parallel {
+        least_crossing: FIVE_DEGREES,
+    };
+    for twist in [0.0, PI] {
+        let made = sweep(
+            &region(square(5.0), Vec::new()),
+            &bend_start(),
+            &arc,
+            &oriented(parallel, twist),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_closed(&made.body);
+        assert_near(
+            measure(&made.body).volume,
+            3000.0 * 3.0_f64.sqrt() / 2.0,
+            "volume",
+        );
+    }
+    // past 60 degrees the path runs along the plane by the end of a quarter turn: the
+    // least crossing is refused, named where it fails
+    let e = sweep(
+        &region(square(5.0), Vec::new()),
+        &bend_start(),
+        &bend(),
+        &oriented(parallel, 0.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
+/// A square (half-width 5) kept upright to `(0, 1, 1)` round the quarter bend: each
+/// section is the square square to the path, its centroid on it, turned in its plane, so
+/// the volume is Pappus's, `100 * 30 pi / 2` (PF1044).
+#[test]
+fn an_upright_square_round_a_bend_has_pappus_s_volume() {
+    let along = Vec3::new(0.0, 1.0, 1.0).normalized().unwrap();
+    let made = sweep(
+        &region(square(5.0), Vec::new()),
+        &bend_start(),
+        &bend(),
+        &oriented(
+            Orientation::Direction {
+                along,
+                least_sine: 1e-3,
+            },
+            0.0,
+        ),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    assert_eq!(procedural_faces(&made.body), 4);
+    assert_near(measure(&made.body).volume, 1500.0 * PI, "volume");
+    // a direction the path runs along is refused by name
+    let e = sweep(
+        &region(square(5.0), Vec::new()),
+        &bend_start(),
+        &bend(),
+        &oriented(
+            Orientation::Direction {
+                along: UnitVec3::Y,
+                least_sine: 1e-3,
+            },
+            0.0,
+        ),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::AlongDirection { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
+/// A general section under a parallel carry: an ellipse of semi-axes 4 and 3 (two halves)
+/// moved along the slanted line rising 40, its plane facing back along it: every section is
+/// the ellipse in a plane `z = c`, so the volume is `12 pi * 40` (Cavalieri). Facing back,
+/// the ellipse's walls run with its loop, as a line's or an arc's do (PF1044 with PF1045;
+/// facing forward takes the walls `any_curve_sweeps_as_a_section` builds).
+#[test]
+fn a_parallel_ellipse_facing_back_is_the_oblique_cylinder() {
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let half = |a: Point2, b: Point2| {
+        Segment::ellipse(
+            q(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(4.0, 0.0),
+            0.75,
+            [a, b],
+            Sense::Forward,
+        )
+    };
+    let ellipse = vec![
+        half(q(4.0, 0.0), q(-4.0, 0.0)),
+        half(q(-4.0, 0.0), q(4.0, 0.0)),
+    ];
+    let slant = path(&[Piece::Line {
+        from: p(0.0, 0.0, 0.0),
+        to: p(10.0, 0.0, 40.0),
+    }]);
+    let parallel = Orientation::Parallel {
+        least_crossing: FIVE_DEGREES,
+    };
+    let facing_back = Frame::new(p(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
+    let made = sweep(
+        &region(ellipse, Vec::new()),
+        &facing_back,
+        &slant,
+        &oriented(parallel, FRAC_PI_2),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    assert_near(measure(&made.body).volume, 40.0 * PI * 12.0, "volume");
 }
