@@ -17,6 +17,7 @@ use std::borrow::Cow;
 
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -124,6 +125,9 @@ pub(crate) fn restrict(
     n: &NurbsSurface<3>,
     over: &Extent2d,
 ) -> Result<NurbsSurface<3>, SurfaceError> {
+    if let Some(piece) = across(n, over) {
+        return Ok(piece);
+    }
     if let Some(piece) = turned(n, over)? {
         return Ok(piece);
     }
@@ -159,6 +163,67 @@ pub(crate) fn restrict(
         }
     }
     Ok(s.into_owned())
+}
+
+/// The restriction of a net with a period to `over` where `over` reaches across one copy's
+/// end in a periodic direction (row PF1267): a face whose pcurves run on across the seam has
+/// its box about it. The two restrictions each side of that end (each within one copy:
+/// [`turned`] or the plain one) are joined along the direction (`NurbsSurface::joined`, no
+/// knot removed), the end a knot of multiplicity the degree, the two boundary lines there
+/// averaged into one. Taken only where that average moves each piece by no more than the
+/// pin's G0 closure gap, `EFF_ZERO (1 + |P|max)` (`closure::join`: the gap within which a
+/// net's two ends are one line, so that it is periodic at all): the piece is then the net at
+/// every uv within that gap, certified by the join's bound. `None` where `over` reaches across
+/// no copy's end, or across more than one, or in both directions, or where the lines lie
+/// further apart (the other restrictions then answer or refuse as before).
+fn across(n: &NurbsSurface<3>, over: &Extent2d) -> Option<NurbsSurface<3>> {
+    let have = n.domain();
+    let ends = |axis: ParamAxis, want: Extent1d, have: Extent1d| -> Option<f64> {
+        let p = n.period(axis).filter(|p| *p > 0.0)?;
+        let a = have.min();
+        // The copy ends `a + k p` strictly inside the window: one only.
+        let k = ((want.min() - a) / p).floor() + 1.0;
+        let e = a + k * p;
+        (want.min() < e && e < want.max() && want.max() <= e + p && want.min() >= e - p)
+            .then_some(e)
+    };
+    let (wu, wv) = (over.x_interval(), over.y_interval());
+    let cut = match (
+        ends(ParamAxis::U, wu, have.x_interval()),
+        ends(ParamAxis::V, wv, have.y_interval()),
+    ) {
+        (Some(e), None) => (ParamAxis::U, e),
+        (None, Some(e)) => (ParamAxis::V, e),
+        _ => return None,
+    };
+    let (axis, e) = cut;
+    let side = |lo: f64, hi: f64| -> Option<Extent2d> {
+        let i = Extent1d::new(lo, hi)?;
+        Some(match axis {
+            ParamAxis::U => Extent2d::from_intervals(i, wv),
+            ParamAxis::V => Extent2d::from_intervals(wu, i),
+        })
+    };
+    let want = if axis == ParamAxis::U { wu } else { wv };
+    let (Some(lo), Some(hi)) = (side(want.min(), e), side(e, want.max())) else {
+        return None;
+    };
+    let (Ok(first), Ok(second)) = (restrict(n, &lo), restrict(n, &hi)) else {
+        return None;
+    };
+    // The pin's G0 closure (`closure::join`, `EFF_ZERO (1 + |P|max)`): the gap within which
+    // the net's two ends are one line, so that it carries a period at all.
+    let reach = n
+        .points()
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let closure = EFF_ZERO * (1.0 + reach);
+    match first.joined(&second, axis, 0.0) {
+        Ok(j) if j.bound <= closure => Some(j.surface),
+        _ => None,
+    }
 }
 
 /// The restriction of a net with a period to `over` where `over` lies past the domain in a

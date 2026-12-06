@@ -40317,3 +40317,21 @@ sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owe
 **Cost** (instructions:u, one pinned core, best of 3): the law test process (both cases) 71.78 G with `net_cut` against 72.63 G without (1.012x; the block's face now cuts the net at the plane itself). The pair alone: refused on main, built in about 0.04 s. The pin's op was not measured.
 
 retries: none (the change is a pairing rule decided from the crossings' places). slow-downs: the law test 1.012x (above); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none.
+
+## ssi13 slice 2 as built (2026-12-06, area-ssi13-2): a periodic net read across its seam (PF1267, PF935 rest)
+
+**Case.** boolean-finish6's loft (circles of radius 5, 4, 5 at heights 0, 5, 10; one wall net with a period in u) cut by a 9x16x12 box at `(0, -8, -1)`, `(1, 1, -1)` and `(1, -8, 4)`, and the halves united in both orders. Main refused each union `SsiPair` Unresolved size 0 at the window's corner, where a cut plane holding the wall's boundary curve meets a cap circle. The pin builds all three at 592.71381397727.
+
+**Cause.** Not the field trace: the trace closed, and `field::branch` refused the run along the plane, because it reads the net side's NURBS over the face's whole box (`Surface::to_nurbs(ne)`, for the jet bounds of the net side's cubic). The wall's box runs across the net's seam (u in `[-0.25, 0.25]`), and `to_nurbs::restrict` refused a window across a copy's end (BF6-1 read one a turn past the domain, within one copy, only).
+
+**Fix.** scx-surface `to_nurbs::across`: a window across one copy's end in one periodic direction is the two restrictions each side of that end (each within one copy, by `turned` or the plain split), joined along the direction by `NurbsSurface::joined` with no knot removed (the end a knot of multiplicity the degree). The join averages the two boundary lines; it is taken only where that moves each piece by no more than the pin's G0 closure gap `EFF_ZERO (1 + |P|max)` (`closure::join`: the gap within which a net's two ends are one line, so that it carries a period at all), certified by the join's bound. Here the seam lines differ by 2.5e-13. A window across two ends, across ends in both directions, or with lines further apart is refused as before.
+
+**After.** All three boxes' unions build in both orders, 3F, volume 592.7138139772742 to ...744 (the loft's), valid (contract). scx's 3F against the pin's 5F/9E/6V and 5F/10E/7V is BF6-1's (the two wall pieces of one net merge back into one face; the loft is 3F).
+
+**Mapping.** No pin function: SMLib reads a periodic net's window through its own periodic evaluation; `restrict` is scx's. `solidcore::surface::surface::p8::Surface::base_coincidence_check` unchanged (BF6-1).
+
+**Tests.** scx-make `loft_cut_rejoined::a_loft_cut_by_a_box_is_whole_again_when_its_halves_unite` gains the three boxes (halves add up, unions in both orders at the loft's volume, contract). scx-surface `closed_nets::a_closed_net_restricts_to_a_window_a_turn_past_its_domain_or_across_its_seam` (renamed): windows across the seam at three copies match the net within 1e-9; the old assertion that a window across the seam is refused is removed on purpose (it asserted the gap this slice closes); a window across two copies' ends is still refused. scx-surface and scx-ssi tests all pass (1330).
+
+**Cost.** Main refused these unions; the test with all five boxes runs 12.7 s. `across` answers only windows `restrict` refused on main; a caller that went round that refusal on main (e.g. by pieces) may now take the joined piece instead. The pin's op was not measured.
+
+retries: none (the join is decided up front from the window and the lines' gap). slow-downs: none added to built paths (above); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none.
