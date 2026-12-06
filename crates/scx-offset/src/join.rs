@@ -51,13 +51,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
 };
+use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -114,7 +115,8 @@ pub fn offset_faces(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    match offset_faces_by(body, asks, join, cx) {
+    let mark = cx.scratch.owed_mark();
+    let made = match offset_faces_by(body, asks, join, cx) {
         // A change of topology the join cannot follow is named, where the pin names it, by the
         // face the move closes or the side a plane passes (row `PT16`, `crate::closes`).
         Err(
@@ -133,7 +135,15 @@ pub fn offset_faces(
             Err(crate::closes::named(body, asks, found, cx).unwrap_or(e))
         }
         made => made,
-    }
+    };
+    made.map(|mut done| {
+        if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+            done.report.warnings.extend(warnings);
+            done.report.warnings.sort();
+            done.report.warnings.dedup();
+        }
+        done
+    })
 }
 
 /// [`offset_faces`] with the join's own refusals as they stand: the shell's and the thin
@@ -176,10 +186,14 @@ pub(crate) fn offset_faces_opened(
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
         Ok(None) => match joined(body, asks, open, join, cx) {
+            // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
+            // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
                 match crate::smooth::carry(body, asks, cx)? {
-                    Some(c) => gate(&c.body, cx)
-                        .map(|()| Done::new(c.body, c.changes, Report::empty(c.work))),
+                    Some(c) => gate(&c.body, cx).map(|()| {
+                        cx.scratch.owe(Owed::ScxRetry, None);
+                        Done::new(c.body, c.changes, Report::empty(c.work))
+                    }),
                     None => Err(e),
                 }
             }
@@ -204,8 +218,13 @@ pub(crate) fn offset_faces_opened(
         // revolution offset whole is read in its meridian plane, where the offset is exact
         // by construction (research 74 §97 and §99, `CO18`, `CO19`, `CO20`); any other
         // body keeps the refusal.
+        // scx's own retry (RD54, PF1221): what the section builds owes `Owed::ScxRetry`.
+        // Removal: read a solid of revolution offset whole in its section up front.
         Err(e) if sectioned(&e) => match crate::regions::by_section(body, asks, join, cx)? {
-            Some(done) => Ok(done),
+            Some(done) => {
+                cx.scratch.owe(Owed::ScxRetry, None);
+                Ok(done)
+            }
             None => Err(e),
         },
         made => made,

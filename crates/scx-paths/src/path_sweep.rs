@@ -120,7 +120,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_planar::{PlanarError, Region, Segment};
@@ -261,7 +261,8 @@ pub fn sweep_point_path(
     let zone = res.zone().mm();
     let on_start;
     let (region, plane) = match segs.first().map(PathSeg::start) {
-        Some(s) => match re_origin(region, plane, s, zone)? {
+        // the pin's `profile_at_path_start` (scx_make::re_origin)
+        Some(s) => match scx_make::re_origin(region, plane, s, zone)? {
             Some(moved) => {
                 on_start = moved;
                 (&on_start.0, &on_start.1)
@@ -367,38 +368,6 @@ pub fn sweep_point_path(
             middle,
         },
     })
-}
-
-/// The region and its plane moved so that the plane's origin is the path's `start`, when
-/// `start` lies on the plane (within `zone`) but more than `zone` from its origin: the region
-/// translated in its plane by as much the other way, every point of the profile where it
-/// was (the pin's `profile_at_path_start`, the only placement the app asks for, #1450: a
-/// sketch profile lying round the path keeps its place). `None` where nothing moves; a start
-/// off the plane is left to the placement check (`Refusal::Placement`).
-///
-/// # Errors
-///
-/// [`PathSweepCause::Cap`] where the translated loops are not a region at its resolution.
-fn re_origin(
-    region: &Region,
-    plane: &Frame,
-    start: Point3,
-    zone: f64,
-) -> Result<Option<(Region, Frame)>, PathSweepCause> {
-    let d = start - plane.origin();
-    let (a, b) = (d.dot(plane.x().as_vec()), d.dot(plane.y().as_vec()));
-    if d.dot(plane.z().as_vec()).abs() > zone || fmath::hypot(a, b) <= zone {
-        return Ok(None);
-    }
-    let by = Vec2::new(-a, -b);
-    let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
-    let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
-    let region = Region::new(moved(region.outer().segments()), holes, region.resolution())
-        .map_err(PathSweepCause::Cap)?;
-    let origin = plane.origin() + plane.x().as_vec() * a + plane.y().as_vec() * b;
-    let plane = Frame::new(origin, plane.z().as_vec(), plane.x().as_vec())
-        .ok_or(PathSweepCause::Station)?;
-    Ok(Some((region, plane)))
 }
 
 /// An open path with no corner: each loop's tube the loft through the sections, the holes'
