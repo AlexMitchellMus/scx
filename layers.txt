@@ -49,6 +49,8 @@ scx-paths
 scx-weld
 scx-fabrication
 scx-drawing
+# SolidCraft's kernel calls mapped to scx (the rig's call vocabulary): on core crates only.
+scx-rig
 
 # The feature families: libraries above, none of which may depend on another of them (R2,
 # research 89), so a user takes one family without the others.

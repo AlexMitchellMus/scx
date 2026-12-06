@@ -5,11 +5,10 @@
 //! repository needs no solidcore checkout to run its tests.
 //!
 //! What is copied is exactly what the tests read, at the paths they mirror:
-//! - `kernel_cases/`: the pin's `crates/solidcore/tests/kernel_cases`, only the case files
-//!   (`<area>/**/<case>.json`) that hold a `boolean`, `union_all` (`t_booleans`), a split
-//!   (`t_split_cases`) or, directly in `fillets/`, a blend call (`t_fillets`), and the
-//!   `.bodies.json.gz` each names. No
-//!   renders, no manifest, no READMEs.
+//! - `kernel_cases/`: the pin's `crates/solidcore/tests/kernel_cases`: every case file
+//!   (`<area>/**/<case>.json`) that traces a call, all of which `t_rig` replays (`t_booleans`,
+//!   `t_split_cases` and `t_fillets` read their own calls of them), and the
+//!   `.bodies.json.gz` each names. No renders, no manifest, no READMEs.
 //! - `step-fixtures/`: the pin's STEP fixtures `t_p21` reads (the Discord-origin ones left out).
 //! - `ops-data/`: the two `.smb` bodies of the pin's `solidcore-ops/tests/data` the recorder's
 //!   `t_slice7` call reads.
@@ -39,19 +38,6 @@ const OPS_FILES: [&str; 4] = [
     "issue_17118_wedge_cut_over_groove_rounds.bodies.json.gz",
     "atomic_seed2_b27.bodies.json.gz",
 ];
-/// The calls `t_booleans` replays.
-const BOOLEAN_OPS: [&str; 2] = ["boolean", "union_all"];
-/// The calls `t_split_cases` replays.
-const SPLIT_OPS: [&str; 2] = ["split_body", "split_body_by_sheet"];
-/// The calls `t_fillets` replays.
-const BLEND_OPS: [&str; 5] = [
-    "blend_dropping",
-    "chamfer_sides",
-    "blend_setback",
-    "blend_setback_open",
-    "fillet_variable",
-];
-
 /// One file to copy: where it is at the pin, and its path below the target.
 struct Item {
     from: PathBuf,
@@ -92,22 +78,10 @@ fn plan(pin: &Path) -> Result<Vec<Item>, String> {
         }
         let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
         let case = json::parse(&text).map_err(|e| format!("{}: {e}", f.display()))?;
-        let ops: Vec<&str> = match case.get("calls") {
-            Some(json::Value::Arr(steps)) => steps
-                .iter()
-                .filter_map(|s| match s.get("op") {
-                    Some(json::Value::Str(o)) => Some(o.as_str()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let fillets_top = rel.components().count() == 2 && rel.starts_with("fillets");
-        let used = ops
-            .iter()
-            .any(|o| BOOLEAN_OPS.contains(o) || SPLIT_OPS.contains(o))
-            || (fillets_top && ops.iter().any(|o| BLEND_OPS.contains(o)));
-        if !used {
+        // every case that traces a call: `t_rig` replays them all
+        let traced =
+            matches!(case.get("calls"), Some(json::Value::Arr(steps)) if !steps.is_empty());
+        if !traced {
             continue;
         }
         let to = Path::new("kernel_cases");

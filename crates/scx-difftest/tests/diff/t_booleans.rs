@@ -3,12 +3,12 @@
 //! the pin's `solidcore_ops::boolean` (research 81 row `PR1`), shaped as `t_fillets`.
 //!
 //! **What runs.** Every `boolean` and `union_all` step of every case, on the recorded bodies
-//! it starts from (through the case's `copy` and `tagged` steps). scx reads a record with
-//! `scx_import_sc` (the record, then `build` and `finish`); the pin reads it with
+//! it starts from (through the case's `copy` and `tagged` steps). scx reads a record and runs
+//! each call through `scx_rig`, the one mapping of SolidCraft's calls to scx; the pin reads it with
 //! `Body::from_record`, under every upstream fix, as the rig does. A step whose operand an
 //! earlier step made has no recorded body. An earlier Boolean's result is threaded through as
-//! scx's own (never the pin's); an extrusion of lines and a straight-path sweep of a line or
-//! circle profile are built with `scx_make`; any other constructor lands `unsupported` and
+//! scx's own (never the pin's); an extrusion and a straight-path sweep are built through
+//! `scx_rig` (as `scx_make` maps them); any other constructor lands `unsupported` and
 //! names it. A call whose earlier step is not built lands `unsupported earlier <how> <name>`
 //! (never `differs`). The pin side runs only on recorded operands.
 //!
@@ -56,17 +56,11 @@ use serde_json::Value as Json;
 
 use super::pin_record::tree;
 use super::{boundaries, sampled};
-use scx_boolean::{BooleanError, BooleanOp};
+use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::error::ErrorKind;
-use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
-use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
 
 #[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
@@ -260,7 +254,7 @@ impl Land {
     }
 }
 
-fn within(got: f64, want: f64, tol: &Json) -> bool {
+pub(super) fn within(got: f64, want: f64, tol: &Json) -> bool {
     let d = (got - want).abs();
     if let Some(a) = tol["abs_mm"].as_f64() {
         return d <= a;
@@ -269,7 +263,7 @@ fn within(got: f64, want: f64, tol: &Json) -> bool {
 }
 
 /// `a` and `b` agree to [`SAME`], relative to the larger (equal when both are tiny).
-fn same(a: f64, b: f64) -> bool {
+pub(super) fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= SAME * a.abs().max(b.abs()).max(1e-12)
 }
 
@@ -403,7 +397,7 @@ fn case_files() -> Vec<PathBuf> {
     paths
 }
 
-fn records(dir: &Path, case: &Json) -> serde_json::Map<String, Json> {
+pub(super) fn records(dir: &Path, case: &Json) -> serde_json::Map<String, Json> {
     let Some(name) = case["records"].as_str() else {
         return serde_json::Map::new();
     };
@@ -565,19 +559,14 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
 // ---------------------------------------------------------------------------------------
 // scx
 
+/// The record opened as `scx_rig` opens a traced record.
 fn open(record: &Json, doc: &Document) -> Result<Brep, String> {
-    let r = scx_import_sc::record::Brep::from_value(&tree(record)?)
-        .map_err(|e| format!("record: {e}"))?;
-    let built = scx_import_sc::build::build(&r, doc, &mut Budget::unlimited(), &Stop::new())
-        .map_err(|e| format!("build: {e}"))?;
-    built
-        .draft
-        .finish(doc)
-        .map(|b| b.0)
-        .map_err(|e| format!("finish: {e:?}"))
+    scx_rig::record::open(&tree(record)?, &mut PlainCx::new().cx(doc))
+        .map(|o| o.body)
+        .map_err(|l| l.why().to_owned())
 }
 
-fn scx_volume(b: &Brep) -> Result<f64, String> {
+pub(super) fn scx_volume(b: &Brep) -> Result<f64, String> {
     let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
     match scx_mass::volume(
         b,
@@ -608,167 +597,36 @@ fn scx_area(b: &Brep) -> Result<f64, String> {
     .map_err(|e| e.to_string())
 }
 
-fn landed(e: &BooleanError) -> Land {
-    let w = e.name().to_owned();
-    match e.kind() {
-        ErrorKind::Unsupported => Land::Unsupported(w),
-        ErrorKind::Refused => Land::Refused(w),
-        _ => Land::Failed(w),
+/// How `scx_rig` landed a call, as this table lands it.
+fn landed(l: scx_rig::Land) -> Land {
+    match l {
+        scx_rig::Land::Refused(w) => Land::Refused(w),
+        scx_rig::Land::Unsupported(w) => Land::Unsupported(w),
+        scx_rig::Land::Failed(w) => Land::Failed(w),
+        scx_rig::Land::Input(w) => Land::Input(w),
     }
 }
 
-fn point(j: &Json) -> Option<Point3> {
-    let a = j.as_array()?;
-    Some(Point3::new(
-        a.first()?.as_f64()?,
-        a.get(1)?.as_f64()?,
-        a.get(2)?.as_f64()?,
-    ))
+/// The traced call `op` with `params` on `bodies` (built by scx), through `scx_rig`.
+fn rig(
+    op: &str,
+    params: &Json,
+    bodies: &[Brep],
+    cx: &mut Cx<'_>,
+) -> Result<scx_rig::ops::Ran, Land> {
+    let ins: Vec<scx_rig::Operand<'_>> = bodies.iter().map(scx_rig::Operand::built).collect();
+    let params = tree(params).map_err(Land::Input)?;
+    scx_rig::ops::run(op, &params, &ins, cx).map_err(landed)
 }
 
-fn vector(j: &Json) -> Option<Vec3> {
-    point(j).map(|p| Vec3::new(p.x, p.y, p.z))
-}
-
-/// The profile's pieces in `frame`'s plane: lines, and a whole circle about the plane's normal.
-fn profile(params: &Json, frame: &Frame) -> Result<Vec<Segment>, String> {
-    let y = frame.z().as_vec().cross(frame.x().as_vec());
-    let flat = |p: Point3| {
-        let d = p - frame.origin();
-        Point2::new(d.dot(frame.x().as_vec()), d.dot(y))
+/// A Boolean's traced params.
+fn kind_params(kind: BooleanOp) -> Json {
+    let op = match kind {
+        BooleanOp::Union => "union",
+        BooleanOp::Subtract => "subtract",
+        BooleanOp::Intersect => "intersect",
     };
-    let unsup = |w: &str| Err(format!("unsupported {w}"));
-    let mut out = Vec::new();
-    for piece in params["profile"].as_array().into_iter().flatten() {
-        if let Some(l) = piece.get("line") {
-            let (Some(a), Some(b)) = (point(&l["start"]), point(&l["end"])) else {
-                return Err("input profile".into());
-            };
-            out.push(Segment::line(flat(a), flat(b)));
-        } else if let Some(a) = piece.get("arc") {
-            let whole = (a["end"].as_f64().unwrap_or(0.0)
-                - a["start"].as_f64().unwrap_or(0.0)
-                - std::f64::consts::TAU)
-                .abs()
-                < 1e-9;
-            let (Some(c), Some(n), Some(r)) = (
-                point(&a["center"]),
-                vector(&a["axis"]),
-                a["radius"].as_f64(),
-            ) else {
-                return Err("input profile".into());
-            };
-            let along = n.dot(frame.z().as_vec());
-            if !whole
-                || along.abs() < 1.0 - 1e-9
-                || (c - frame.origin()).dot(frame.z().as_vec()).abs() > 1e-9
-            {
-                return unsup("profile arc");
-            }
-            let sense = if along > 0.0 {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            };
-            out.push(Segment::circle(flat(c), r, sense));
-        } else {
-            return unsup("profile piece");
-        }
-    }
-    Ok(out)
-}
-
-fn region(segs: Vec<Segment>, doc: &Document) -> Result<Region, String> {
-    Region::new(segs, vec![], doc.resolution()).map_err(|e| format!("refused region {e:?}"))
-}
-
-fn made<X>(r: Result<scx_make::Made<X>, scx_make::MakeError>) -> Result<Brep, String> {
-    r.map(|m| m.body).map_err(|e| match e {
-        scx_make::MakeError::Unsupported(_) => format!("unsupported make {}", e.name()),
-        _ => format!("refused make {}", e.name()),
-    })
-}
-
-/// An `extrude` step: the profile's lines, or one whole circle, along `direction` by
-/// `distance`, no draft. A line profile is framed on its first line; a circle on its centre
-/// and its own reference direction.
-fn extrude_step(params: &Json, doc: &Document) -> Result<Brep, String> {
-    let first_piece = &params["profile"][0];
-    let (Some(d), Some(len)) = (vector(&params["direction"]), params["distance"].as_f64()) else {
-        return Err("unsupported extrude params".into());
-    };
-    let (origin, x) = if let Some(arc) = first_piece.get("arc") {
-        let (Some(c), Some(x)) = (point(&arc["center"]), vector(&arc["reference"])) else {
-            return Err("unsupported extrude params".into());
-        };
-        (c, x)
-    } else {
-        let line = &first_piece["line"];
-        let (Some(first), Some(end)) = (point(&line["start"]), point(&line["end"])) else {
-            return Err("unsupported extrude params".into());
-        };
-        (first, end - first)
-    };
-    if params["draft"].as_f64().unwrap_or(0.0) != 0.0 || params["cap"].as_bool() == Some(false) {
-        return Err("unsupported extrude draft or open".into());
-    }
-    let frame = Frame::new(origin, d, x).ok_or("input extrude frame")?;
-    let segs = profile(params, &frame)?;
-    made(scx_make::extrude(
-        &region(segs, doc)?,
-        &frame,
-        scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len)),
-        &mut PlainCx::new().cx(doc),
-    ))
-}
-
-/// A `sweep` step along a path of lines, perpendicular frame (`follow`).
-fn sweep_step(params: &Json, doc: &Document) -> Result<Brep, String> {
-    if params["frame"].as_str() != Some("follow") || params["cap"].as_bool() == Some(false) {
-        return Err("unsupported sweep frame or open".into());
-    }
-    let mut pieces = Vec::new();
-    for p in params["path"].as_array().into_iter().flatten() {
-        let Some(l) = p.get("line") else {
-            return Err("unsupported sweep path".into());
-        };
-        let (Some(from), Some(to)) = (point(&l["start"]), point(&l["end"])) else {
-            return Err("input path".into());
-        };
-        pieces.push(scx_make::Piece::Line { from, to });
-    }
-    let Some(&scx_make::Piece::Line { from, to }) = pieces.first() else {
-        return Err("input path".into());
-    };
-    let t = to - from;
-    let hint = if t.z.abs() < 0.9 * t.length() {
-        Vec3::Z
-    } else {
-        Vec3::X
-    };
-    let frame = Frame::new(from, t, hint).ok_or("input sweep frame")?;
-    let path = scx_make::Path::new(&pieces, doc.resolution())
-        .map_err(|e| format!("refused path {e:?}"))?;
-    let segs = profile(params, &frame)?;
-    made(scx_make::sweep(
-        &region(segs, doc)?,
-        &frame,
-        &path,
-        &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-        &mut PlainCx::new().cx(doc),
-    ))
-}
-
-fn run_op(op: &str, kind: BooleanOp, bodies: &[Brep], cx: &mut Cx<'_>) -> Result<Brep, Land> {
-    let r = match (op, bodies) {
-        ("boolean", [a, b]) => scx_boolean::boolean(a, b, kind, cx),
-        ("union_all", [first, rest @ ..]) => {
-            let rest: Vec<&Brep> = rest.iter().collect();
-            scx_boolean::boolean_all(first, &rest, kind, cx)
-        }
-        _ => return Err(Land::Input("operand count".into())),
-    };
-    r.map(|d| d.body).map_err(|e| landed(&e))
+    serde_json::json!({ "op": op })
 }
 
 /// One operand as a body. A step that did not build leaves `Err(why)` for the call to name.
@@ -778,18 +636,14 @@ fn scx_build(src: &Src, doc: &Document) -> Result<Brep, Land> {
         Land::Unsupported(w) if w.starts_with("earlier ") => Land::Unsupported(w),
         l => Land::Unsupported(format!("earlier {} {}", l.category(), l.why())),
     };
-    let step = |r: Result<Brep, String>| {
-        r.map_err(|w| match w.split_once(' ') {
-            Some(("unsupported", rest)) => Land::Unsupported(rest.to_owned()),
-            Some(("refused", rest)) => Land::Refused(rest.to_owned()),
-            Some(("input", rest)) => Land::Input(rest.to_owned()),
-            _ => Land::Input(w),
-        })
-    };
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
     match src {
         Src::Rec(r, _) => open(r, doc).map_err(Land::Input),
-        Src::Extrude(p) => step(extrude_step(p, doc)),
-        Src::Sweep(p) => step(sweep_step(p, doc)),
+        Src::Extrude(p) => rig("extrude", p, &[], &mut cx).map(|r| r.body),
+        Src::Sweep(p) => rig("sweep", p, &[], &mut cx).map(|r| r.body),
         Src::Op(key, op, kind, ins) => {
             if let Some((_, why)) = HANGS.iter().find(|(k, _)| k == key) {
                 return Err(Land::Unsupported(format!("earlier failed {why}")));
@@ -798,11 +652,9 @@ fn scx_build(src: &Src, doc: &Document) -> Result<Brep, Land> {
                 .iter()
                 .map(|i| scx_build(i, doc))
                 .collect::<Result<Vec<_>, _>>()?;
-            let settings = Settings::new().with_budget(BUDGET);
-            let mut scratch = Scratch::new();
-            let stop = Stop::new();
-            let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
-            run_op(op, *kind, &bodies, &mut cx).map_err(earlier)
+            rig(op, &kind_params(*kind), &bodies, &mut cx)
+                .map(|r| r.body)
+                .map_err(earlier)
         }
     }
 }
@@ -824,15 +676,7 @@ fn scx_run(c: &Call) -> Land {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let r = match (c.op.as_str(), bodies.as_slice()) {
-        ("boolean", [a, b]) => scx_boolean::boolean(a, b, c.kind, &mut cx),
-        ("union_all", [first, rest @ ..]) => {
-            let rest: Vec<&Brep> = rest.iter().collect();
-            scx_boolean::boolean_all(first, &rest, c.kind, &mut cx)
-        }
-        _ => return Land::Input("operand count".into()),
-    };
-    match r {
+    match rig(&c.op, &kind_params(c.kind), &bodies, &mut cx) {
         Ok(d) => {
             boundaries::look(&d.body);
             let empty = d.body.faces().next().is_none();
@@ -840,11 +684,11 @@ fn scx_run(c: &Call) -> Land {
                 empty,
                 volume: if empty { Ok(0.0) } else { scx_volume(&d.body) },
                 area: if empty { Ok(0.0) } else { scx_area(&d.body) },
-                work: d.report.work,
+                work: d.work,
                 owed: sampled::owed(&d.body),
             })
         }
-        Err(e) => landed(&e),
+        Err(l) => l,
     }
 }
 
