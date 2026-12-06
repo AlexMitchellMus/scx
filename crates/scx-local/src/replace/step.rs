@@ -205,15 +205,20 @@ impl Work<'_, '_> {
             if f0 == f1 {
                 continue;
             }
-            let old = |f: FaceId| body.face(f).and_then(|x| plane(x.surface()));
+            if !self.reads_round(f0, f1) {
+                continue;
+            }
+            let at = [curve.point(interval.min()), curve.point(interval.max())];
+            let old = |f: FaceId| body.face(f).and_then(|x| self.support(x.surface(), at));
             let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
                 continue;
             };
-            let (Some(n0), Some(n1)) = (plane(self.surface_of(f0)?), plane(self.surface_of(f1)?))
-            else {
+            let (Some(n0), Some(n1)) = (
+                self.support(self.surface_of(f0)?, at),
+                self.support(self.surface_of(f1)?, at),
+            ) else {
                 continue;
             };
-            let at = [curve.point(interval.min()), curve.point(interval.max())];
             // One plane before, two parallel planes apart after.
             if !self.one_plane(o0, o1, at) || !self.apart(n0, n1, at) {
                 continue;
@@ -391,6 +396,51 @@ impl Work<'_, '_> {
         }
         let rail = |c: &Cylinder| Circle::new(frame, c.radius(), circle.sense()).ok();
         Some(([rail(new[0])?, rail(new[1])?], RingWall::Annulus(frame)))
+    }
+
+    /// The plane a straight step reads for surface `s` along the old edge `at`: a plane's
+    /// own, or a cylinder's tangent plane along its ruling at the edge's angle about the axis
+    /// (a round tangent to a plane, PF70), its normal outward as the cylinder's. A cylinder
+    /// offset keeps its rulings' normals, so its new tangent plane there is the old one moved
+    /// along the normal, and the wall's corners on it are where the corners' lines (in the
+    /// wall's plane, along the normal) meet the moved ruling: exact. `None` for another
+    /// surface, or a cylinder whose axis does not run along the edge.
+    fn support(&self, s: &Surface, at: [Point3; 2]) -> Option<(Point3, Vec3)> {
+        match s {
+            Surface::Cylinder(c) => {
+                let (o, z) = (c.frame().origin(), *c.frame().z());
+                if z.cross(at[1] - at[0]).length() > self.tol {
+                    return None;
+                }
+                let foot = o + z * (at[0] - o).dot(z);
+                let radial = *(at[0] - foot).normalized()?;
+                Some((foot + radial * c.radius().mm(), radial * c.sense().sign()))
+            }
+            _ => plane(s),
+        }
+    }
+
+    /// Whether a step between `a` and `b` may read a cylinder by its tangent plane
+    /// ([`Self::support`]): only for a round whose radius the change makes smaller beside a
+    /// plane that stays (a round under a shell's open face, as the pin bridges it). The
+    /// smaller circle about the same axis stays clear of the plane it touched; a larger one
+    /// crosses it, and so does a plane moved in beside a cylinder that stays (a slot open at
+    /// its round end), so their edge is a section, not a step. Two planes always may.
+    fn reads_round(&self, a: FaceId, b: FaceId) -> bool {
+        let round = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Cylinder(c)) => Some(c.radius().mm()),
+            _ => None,
+        };
+        let shrinks = |f: FaceId, r: f64| match self.new.get(&f) {
+            Some(Surface::Cylinder(c)) => c.radius().mm() < r - self.tol,
+            _ => false,
+        };
+        match (round(a), round(b)) {
+            (None, None) => true,
+            (Some(r), None) => shrinks(a, r) && !self.new.contains_key(&b),
+            (None, Some(r)) => shrinks(b, r) && !self.new.contains_key(&a),
+            (Some(_), Some(_)) => false,
+        }
     }
 
     /// Whether the planes `a` and `b` are one plane over the edge `at`.

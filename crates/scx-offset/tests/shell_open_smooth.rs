@@ -25,7 +25,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
@@ -312,6 +312,58 @@ fn a_slot_open_at_its_round_end_keeps_the_round_up_to_its_inner_walls() {
         let round = on(&b, |s| matches!(s, Surface::Cylinder(_)));
         let want = 10.0 * (200.0 + 12.5 * PI) - 8.0 * (164.0 + 25.0 * asin(0.8));
         shelled(&b, &round, 1.0, want, "slot");
+    }
+}
+
+/// `b` with every face but `stay` moved in by 1 (the extended join): a shell's cavity.
+fn moved_in_but(b: &Brep, stay: &[FaceId]) -> Brep {
+    let asks: Vec<(FaceId, Length)> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !stay.contains(f))
+        .map(|f| (f, mm(-1.0)))
+        .collect();
+    with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx))
+        .unwrap()
+        .body
+}
+
+/// PF70: the slot's faces but its round end moved in by 1 (the cavity of
+/// [`a_slot_open_at_its_round_end_keeps_the_round_up_to_its_inner_walls`]). The moved side
+/// walls cut the round end that stays, so their edges with it are sections, not steps: a
+/// step there (reading the round by its tangent plane) took the whole half disc, 862.54
+/// against 895.24 for the shell.
+#[test]
+fn a_slot_moved_in_but_its_round_end_keeps_the_round_up_to_its_inner_walls() {
+    for seam in SEAMS {
+        let b = op(
+            &block([0.0, -5.0, 0.0], [20.0, 10.0, 10.0]),
+            &cylinder([20.0, 0.0, 0.0], 5.0, 10.0, seam),
+            BooleanOp::Union,
+        );
+        let round = on(&b, |s| matches!(s, Surface::Cylinder(_)));
+        let got = vol(&moved_in_but(&b, &round));
+        near(
+            got,
+            8.0 * (164.0 + 25.0 * asin(0.8)),
+            &format!("seam {seam}"),
+        );
+    }
+}
+
+/// PF70: [`rounded_block`]'s faces but its top moved in by 1 (the cavity of
+/// [`open_top`]'s shell). Past r 1 the round's offset (r - 1) is tangent to a plane apart from
+/// the top: a step wall closes it up to the top (the pin's `is_step_across_edge` and
+/// `create_step_wall`). At r 1 or under the round collapses, and the moved end wall meets the
+/// top at a sharp edge (the extended join).
+#[test]
+fn a_rounded_block_moved_in_but_its_top_steps_up_or_drops_the_round() {
+    let cut = |r: f64| r * r * (1.0 - PI / 4.0);
+    for r in [0.5, 0.999, 1.0, 1.001, 3.0] {
+        let b = rounded_block(r);
+        let got = vol(&moved_in_but(&b, &level(&b, 10.0)));
+        let q = (r - 1.0).max(0.0);
+        near(got, 8.0 * (162.0 - q - cut(q)), &format!("{r}"));
     }
 }
 

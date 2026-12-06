@@ -1470,3 +1470,48 @@ fn passing_over_end_faces_names_the_least_fit_over_every_chain() {
         assert_eq!(edge, e2, "{edges:?}");
     }
 }
+
+/// Row `BCE6-2` (test): a top edge rounded alone where the outline turns outward at its end
+/// (a reflex corner of the top face, the turn `deg`), so the top rail runs past the next top
+/// edge without meeting it. Under the pin's fillet tangency of 10 degrees the next edge runs
+/// on from the round's (the End at a smooth vertex): the round ends square at the vertex,
+/// taking `30 (4 - pi) r^2 / 4`, here with `r = 2`, `30 (4 - pi)`, as its closed form. At or
+/// over 10 degrees it is the corner End. Both volumes are the pin's (`solidcore_ops::blend`
+/// on the same prism, probe of 12-06): at 5 degrees 18367.946765474349 from
+/// 18393.698985866657, at 20 degrees 19613.167440181584 from 19637.866054197915. At exactly 10
+/// degrees the two sides of the threshold are split by rounding: the pin takes the corner
+/// End, scx the smooth one (not tested).
+#[test]
+fn a_round_ending_at_an_outward_turn_of_its_outline_matches_the_pin() {
+    for (deg, given, want) in [
+        (5.0_f64, 18393.698985866657, 18367.946765474349),
+        (20.0, 19637.866054197915, 19613.167440181584),
+    ] {
+        let drop = 30.0 * fmath::tan(deg.to_radians());
+        let body = extrude(
+            vec![
+                Segment::line(q(0.0, 0.0), q(30.0, 0.0)),
+                Segment::line(q(30.0, 0.0), q(60.0, -drop)),
+                Segment::line(q(60.0, -drop), q(60.0, 30.0)),
+                Segment::line(q(60.0, 30.0), q(0.0, 30.0)),
+                Segment::line(q(0.0, 30.0), q(0.0, 0.0)),
+            ],
+            0.0,
+            10.0,
+        );
+        let before = vol(&body);
+        assert!((before - given).abs() < 1e-9 * given, "{deg}: {before}");
+        let e = edge_through(&body, p(15.0, 0.0, 10.0));
+        let b = rounded(&body, &[e], 2.0).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        let got = vol(&b.done.body);
+        assert!((got - want).abs() < 1e-9 * want, "{deg}: {got} want {want}");
+        if deg < 10.0 {
+            let square = 30.0 * (4.0 - PI);
+            assert!(
+                (before - got - square).abs() < 1e-9,
+                "{deg}: {}",
+                before - got
+            );
+        }
+    }
+}
