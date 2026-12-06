@@ -39189,11 +39189,11 @@ sampled: none. retries: none (a route chosen by the surface's kind; no fallback)
   this route (#17892's closed-form test is already ported, `shell_round_to_hole`). None removed.
 - Pin map: `offset_executive::resolve_crossing_loops` (walls left for the merge) -> replaced by
   `scx_local::crossing::chain` (scx cuts locally; the pin's merge is its boolean).
-- retries: declared for a ruling. The chain is searched only where `meet` finds no run of the
-  two walls' own section from one crossing to the other (crossing.rs, the `let Some(path) = path
-  else` arm). It is not the same method again with looser terms: that search's outcome is what
-  says the meet leaves the walls. But it is chosen after a search, not from the topology up
-  front, so it is listed here; the pin has no such step (its merge cuts every case).
+- retries: none; the route is picked by meet's decided answer, not a retry (ruled 12-06). `meet`
+  returns a typed `Met`: `Run`, `NoRun` (the section certified and no run of it joins the
+  crossings on the walls' side) or `Undecided` (a section not certified, an end gone, a run on
+  both sides). Only `NoRun` tries the chain; `Undecided` refuses and a budget, stop or defect
+  error is passed on, as before.
 - slow-downs: the chain search runs only on lenses that were refused before; refused cases that
   reach it do one more section per chain face and two hits per chain edge before refusing. Not
   measured per case (batch case-cost).
