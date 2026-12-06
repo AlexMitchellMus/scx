@@ -39410,3 +39410,57 @@ A face that cannot be turned refuses `BuildCause::BackwardSheetFace { kind, why 
 `a_sheets_face_used_backward_and_a_face_two_shells_use_are_refused` is split, on purpose. Its backward half asserted the old refusal, which is now the build above. Its shared-face half stays as `a_face_two_shells_use_is_refused`.
 
 sampled: none. retries: none. slow-downs: a backward face now pays one surface reversal plus a pcurve image per use, where it used to be refused. Forward faces do no added work (not measured: no corpus case has a backward sheet face; batch case-cost). solidcore bugs: none.
+
+## PF1430 as built (12-06): a plane moved rigidly beside its round (swap-misc1 slice 2)
+
+Amends ruling F for this case only. The pin's `transform_face` (`solidcore_ops::offset::transform_face`)
+runs its local operation on the face alone and never reblends: the round's cylinder stays and the
+moved plane meets it again, steps away from it, or is refused `LooseTangentEdge`. scx's
+`scx_local::move_faces` refused every such move `TouchesBlend` (ruling F). It now decides a
+translation or rotation of a plane face across a ruling of an analytic cylinder it was tangent to
+up front (`motion::beside_round`):
+
+- the moved plane cuts the cylinder: the edge is a section, met as any other. The vertex on the
+  round's unchanged arc goes to the hit on the arc's own run (`replace::hit_contact` with the run;
+  a plane turned into the round cuts the arc, not the circle past it);
+- the moved plane is parallel to where it was and clear of the cylinder on its old side: the
+  replacement's step wall closes the gap (`step::reads_round` reads the round as its tangent plane
+  there);
+- clear and turned: `MoveRefusal::LooseTangentEdge { edge, gap }`, the pin's refusal, gap the
+  farther of the edge's ends from the moved plane.
+
+Everything else stays `TouchesBlend`: offsets (the pin's offset reblends), a moved face that is not
+a plane, a round that is not an analytic cylinder (a stored blend), a plane turned off the
+ruling's direction, one tangent to the cylinder again. A rigid motion that changes no face's
+surface (a plane slid in itself) is now no change, as the pin's `Ok(false)`.
+
+Pin probe (303f928276, a 20 mm block rounded r5 on one vertical edge, `transform_face` on the
+north wall): lift 2 -> 8492.699081699; lift 0.5 -> 8042.699081699; lower 1 -> 7551.823804500;
+turn -5° about the west edge -> 7624.060105397; turn +5° -> refused `LooseTangentEdge` 1.3073
+(15 sin 5°); slide in plane -> `Ok(false)`. scx matches each (closed forms where there are
+some). The same probe on a 10 mm box gave the same five outcomes.
+
+Mapping: `transform_face` (rigid, beside a cylinder round) -> `scx_local::move_faces`; the pin's
+`OffsetFailure::LooseTangentEdge` (offset_geometry_creation.rs `extend_trim_edges`) ->
+`MoveRefusal::LooseTangentEdge`. Whole for planes beside cylinder rounds; other round kinds stay
+refused (not probed).
+
+Tests: `move_faces::a_wall_moved_rigidly_beside_its_round_follows_the_pins_local_operation` (new,
+the six outcomes and an offset still refused); `a_side_moved_into_its_round_has_its_closed_form_volume`
+now builds the move through `move_faces` (it asserted `TouchesBlend`; changed on purpose).
+
+sampled: none. retries: none. slow-downs: one intersection test per torn tangent edge (closed
+form); a run test per hit in `replace::vertex` (one curve jet). solidcore bugs: none.
+
+## PF1052 as built (12-06): an offset net whose certificate fails (swap-misc1 slice 2)
+
+Parity under "Certify geometry" on, SolidCraft's default. The pin's `offset_sheet_surface` with
+`sampled = false` is `certified_offset(...)?`: a failed certificate is a refusal. Only with
+"Certify geometry" off does `sampled_offset` keep a sampled net. Pin probe (303f928276, the pin's
+`parabola` base, one span, at 2): tolerance 1e-13, certified `NotConverged`, Fast a sampled net
+(9.54e-14); 1e-12 both build; 1e-14 both refuse. scx has no Fast setting: `Offset::new` states
+the bound it certified (at 1e-13 on the same base, 0.0696, not the aim), and
+`scx_offset::certified_offset_net` refuses a net looser than its tolerance (`NotCertified`):
+parity. The Fast-mode sampling is PF1433 (unstaffed, waits on whether scx gets a Fast setting).
+
+Tests: `offset_definition::an_offset_net_states_its_certified_bound_never_a_sampled_one`.

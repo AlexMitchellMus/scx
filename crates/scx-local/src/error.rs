@@ -467,6 +467,11 @@ impl fmt::Display for MoveRefusal {
             Self::TouchesBlend { .. } => {
                 f.write_str("the move would tear faces tangent to a blend")
             }
+            Self::LooseTangentEdge { edge, gap } => write!(
+                f,
+                "the moved face no longer meets the round it was tangent to along edge {edge}: \
+                 it moved {gap:e} mm off, turned, and nothing closes the gap"
+            ),
         }
     }
 }
