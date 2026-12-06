@@ -41907,6 +41907,43 @@ sampled: none. retries: RD56, RD57 (above). slow-downs: none (0.94x the pin; cas
 **Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
 
 sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+## dc-scx3 port slice 1 as built (12-06): SH-1 pick by points, SH-2 sweep entry rules, SH-3 blend entry rules
+
+SolidCraft's smlib helpers (smlib audit SH-1..3) and its kernel `blend_smlib` pick, as public scx helpers; nothing of
+SolidCraft's feature crates is ported (12-06 direct-call ruling).
+
+- **SH-1** `scx_bodyq::pick_by_points(body, points, want, tolerance, rule, budget, stop) -> PointPicks`: the pin's ops
+  `pick::nearest` rule over `pick_at`'s candidates. A point picks the nearest face, edge or vertex within the tolerance;
+  none is `BodyqRefusal::PickNone { kind, point }`; a second as near (apart by no more than the two entities'
+  coincidence) is `PickAmbiguous { kind, point }`; the first miss ends the pick. `PointPicks` lists each entity once in
+  the order of its first point (`entities`, `first`, per point `place`): SolidCraft's `each_once`. `PickRule` serves the
+  other callers with the same code: `Tie::First` (the first of equal ones: smlib trim `nearest_within`, SolidCraft's
+  `blend_smlib::resolve`) and `smooth: Some(angle)` (edges only: an edge proved smooth by `tangent_all_along`, a seam
+  included, is passed over while an edge as near is not, `blend_smlib`'s sharp-edge preference at its half degree).
+  The tolerance rule is the pin's ops one (finite, > 0, < `MAX_PICK_TOLERANCE`), as `edge_end` has it. The rig's
+  `pick::faces` now calls it (`Tie::First`, the same choice it made from `pick_at` before; every traced tolerance in
+  the kernel cases is in range). Not ported: `blend_smlib`'s mesh polyline prefilter and 512-sample `exact_distance`
+  (`pick_at` measures the exact trimmed distance), `exact_middle` (a point for SMLib to re-pick, goes with the swap),
+  the body-size reach (`pick_tolerance`, the caller's tolerance). DC-58's map to `scx_brep::op::Miss` was wrong; the
+  misses are the two typed refusals above.
+- **SH-2** `scx_taper::span_along(frame, direction, distance)`: the capi's drafted-extrude rule, the direction square
+  to the profile within the pin's `1 - 1e-9` on the cosine (`SQUARE_COS`) and only picking the side, else
+  `TaperRefusal::Oblique { cos }`. The screw caps were already on main (dc-scx1: `Screw::MAX_TURNS` as
+  `ScrewFault::TooManyTurns`, `screw_holds_axis`); this slice's own versions were dropped at rebase. `maps_ok` was
+  already `scx_make::loft::stations::map_ok`; `corner_refused` is `TaperError`'s typed refusals.
+- **SH-3** already covered: `size_ok` by `Size` at use (finite, > 0), `law_ok`/`law_pinches` by `EdgeLaw::bspline`
+  (`LawKnots`, `Law`, `LawPinched`), `tolerance_ok`/`points_ok` by `pick_by_points`; `blend_smlib::sizes_ok` the same
+  (sizes finite and positive). SMLib input caps not ported (sizes and radii <= 1e6, `MAX_POINTS`, the 1e-6 size floor).
+  Open for the coordinator: the pin takes 2..=100 radii (degree 1: up to 99 spans), scx's `EdgeLaw` holds at most
+  `LAW_PIECES` = 8 spans (`LawPieces`).
+- Tests: scx-bodyq `pick_by_points::{a_box_s_edges_and_vertices_are_picked_by_point,
+  the_nearest_within_tolerance_is_picked_unless_two_are_equally_near, hostile_picks_are_refused}` (the pin's ops pick
+  tests), `a_blend_pick_takes_the_rim_over_the_seam_at_their_vertex`; scx-blend `law::laws_are_checked_as_the_capi_checks_them`
+  (smlib's test); scx-taper
+  `extrude::a_drafted_extrusions_direction_only_picks_its_side`. None removed. scx-rig `pick::faces` keeps its choice (the nearest, the lower id of two as near) through `pick_by_points`.
+- sampled: none. retries: none (`sharp_first` reads `OneSided` as "not smooth": an edge of one face has no smoothness to
+  prove; every other error of `tangent_all_along` propagates). slow-downs: none measured; work added only with
+  `PickRule::smooth`, one `tangent_all_along` per edge tied with the nearest. solidcore bugs: none. pin-shape: none.
 ## blend-roll6 slice 2 as built (12-06): PF1272 (#21938 open shaft flat), RD55 tag
 - `solidcore::blend::fillet_executive::session::runs_on_across_seams` (#2864) -> `scx_blend::chain::across_seam_vertices`
   (partial): every walk across seams' vertices is now kept, open ones too, as the pin keeps it. Before, a walk was
