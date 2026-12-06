@@ -42114,3 +42114,31 @@ SolidCraft's kernel crate answered a form's "least setback" itself (`blend.rs` `
 **Rig.** No rig case calls the query (a form query, not a command).
 
 sampled: none. retries: none. slow-downs: none to existing ops (new query only); `vertex_least_setback` plans the rounds (chain trace) before the closed form, more work than the app's direct read, not measured against the app. solidcore bugs: none. pin-shape: none.
+
+### kc-make1 slice 2 as built (2026-12-06): PF1368 a loft section's line of no length
+
+**Was.** A loft section holding a line whose two ends are one point (a corner drawn twice) was refused
+`LoftError::Pair { Refused(Degenerate) }`. The pin leaves it out (`Traced::without_points`, `length > 0`): it has no
+vertex of its own, and the piece before it runs over it.
+
+**Now.** `loft::section::matched` (the one entry of `loft`, `loft_connectors` and the loft points) matches each
+section without its lines of no length (`Section::without_points`): exact, a `Segment::Line` whose start equals its
+end, no tolerance. A kept segment goes on the curve before (`joins`) only where it and the dropped lines before it all
+did (the pin's `hard` where either is). A section of such lines only is kept whole, so the match still refuses it.
+`section::sources` already named a segment no piece lies on under the wall before it, as the pin does, so the
+doubled corner's wall names both segments.
+
+**Where, and why there.** At the loft's entry, not in scx-planar: a region's or a polyline's segment of no length is
+an input error there (`tests/polyline.rs a_segment_of_no_length_is_refused_not_skipped` stays), and `pair::align` on
+raw loops keeps its `Degenerate` refusal (`tests/pair.rs`); the drop is the loft's matching rule, as in the pin, which
+drops it in its section matcher, not in its profile type. Arcs, ellipse arcs and cubics whose ends meet are not
+dropped (a whole ellipse has equal ends and length); they keep their refusals.
+
+- `solidcore::sweep::loft_sections::Traced::without_points -> scx_make::loft::section::Section::without_points (whole: lines; marks are the scx joins)`
+
+**Tests.** scx-make `loft_no_length::a_segment_of_no_length_is_left_out` (ported from the pin's test of that name:
+four walls, the 8000 block, the doubled corner's wall naming segments [0, 1], in either section),
+`a_section_of_points_only_is_refused` (new). None removed.
+
+sampled: none. retries: none. slow-downs: one pass over each section's segments, and a copy of the sections, per
+match (not measured: linear in the segments, beside the quadratic match). solidcore bugs: none. pin-shape: none.

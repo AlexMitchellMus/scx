@@ -36,6 +36,7 @@ mod loft_flat;
 mod loft_handles;
 mod loft_hull;
 mod loft_leave;
+mod loft_no_length;
 mod loft_rails;
 mod loft_rails_space;
 mod loft_runs;
