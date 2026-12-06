@@ -805,10 +805,9 @@ impl fmt::Display for BooleanError {
                 }
                 SectionUnsupported::Wire => f.write_str("a wire body's section is not answered"),
                 SectionUnsupported::Mixed => {
-                    f.write_str("a body of solids and sheets both is not sectioned yet")
-                }
-                SectionUnsupported::InPlane(face) => {
-                    write!(f, "{face} lies in the plane: its section is the face")
+                    f.write_str(
+                    "a sheet face of a body of solids and sheets lies in the plane: it is not kept beside the solids' section yet",
+                )
                 }
                 SectionUnsupported::TouchBesideSheet => f.write_str(
                     "the plane crosses the solid and touches it apart from the sheet: a sheet with wires beside it is not built yet",

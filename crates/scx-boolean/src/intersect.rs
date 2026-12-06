@@ -81,6 +81,7 @@ pub(crate) fn wire(
         zone: doc.resolution().zone().mm(),
         draft: Draft::new(),
         sheet: None,
+        what: Beside::All,
         points: &found.points,
         at: BTreeMap::new(),
         verts: Vec::new(),
@@ -91,12 +92,23 @@ pub(crate) fn wire(
     w.finish(doc)
 }
 
-/// A solid's section `sheet` with what stage 4 found beside it written in (PF1304; the
-/// pin's `create_planar_section_curves` keeps touch points and tangent curves beside the
-/// crossings): each tangent section, lying edge, touch point and merged point the sheet
-/// holds on none of its vertices or edges, as [`wire`] writes them. A piece ending at a
-/// vertex of the sheet ends there and joins the sheet's shell; the others are shells of
-/// their own.
+/// What [`wire_beside`] writes beside its sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// A solid's section: its crossings are the sheet's edges, so only the tangent
+    /// sections, lying edges, touch points and merged points beside it are written.
+    Touches,
+    /// A sheet's section with faces lying in the plane (the sheet): every section, lying
+    /// edge, touch point and merged point beside them, crossings included.
+    All,
+}
+
+/// A section `sheet` with what stage 4 found beside it written in (PF1304; the pin's
+/// `create_planar_section_curves` keeps touch points and tangent curves beside the
+/// crossings): each section (with [`Beside::Touches`], each tangent section), lying edge,
+/// touch point and merged point the sheet holds on none of its vertices or edges, as
+/// [`wire`] writes them. A piece ending at a vertex of the sheet ends there and joins the
+/// sheet's shell; the others are shells of their own.
 ///
 /// # Errors
 ///
@@ -108,6 +120,7 @@ pub(crate) fn wire_beside(
     found: &Interference,
     ff: &FaceFace,
     sheet: Done<NoItems>,
+    what: Beside,
     doc: scx_brep::Document,
 ) -> Result<Done<NoItems>, BooleanError> {
     let mut w = Wire {
@@ -115,6 +128,7 @@ pub(crate) fn wire_beside(
         zone: doc.resolution().zone().mm(),
         draft: sheet.body.edit(),
         sheet: Some(&sheet.body),
+        what,
         points: &found.points,
         at: BTreeMap::new(),
         verts: Vec::new(),
@@ -163,9 +177,11 @@ struct Wire<'a> {
     /// The resolution's zone, in mm.
     zone: f64,
     draft: Draft,
-    /// With a solid's section: the sheet the wire is written beside ([`wire_beside`]); what
+    /// With a section's sheet: the sheet the wire is written beside ([`wire_beside`]); what
     /// it holds is not written again, and its vertices are reused.
     sheet: Option<&'a Brep>,
+    /// Which sections are written beside the sheet.
+    what: Beside,
     points: &'a [Point],
     /// The draft vertex of each merged point used so far.
     at: BTreeMap<usize, VertexId>,
@@ -186,9 +202,8 @@ impl Wire<'_> {
     fn write(&mut self, ff: &FaceFace) -> Result<(), BooleanError> {
         let one = Side::B.operand();
         for s in &ff.sections {
-            if self.sheet.is_some()
-                && (s.contact != Contact::Tangent || !self.beside(s.curve.point(s.t.mid())))
-            {
+            let crossing_held = self.what == Beside::Touches && s.contact != Contact::Tangent;
+            if self.sheet.is_some() && (crossing_held || !self.beside(s.curve.point(s.t.mid()))) {
                 continue;
             }
             let [fa, fb] = s.faces;
