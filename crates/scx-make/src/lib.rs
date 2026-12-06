@@ -53,6 +53,7 @@ mod radial;
 mod revolve;
 mod ruled;
 mod screw;
+mod sewn;
 mod sheet;
 mod sheet_blend;
 mod sheet_side;
@@ -105,6 +106,10 @@ pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Whi
 pub use screw::{
     LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw,
     screw_holds_axis,
+};
+pub use sewn::{
+    FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,
+    SewFault, SewSurface, SewUnsupported, SewnFaces, sew,
 };
 pub use sheet::{SheetFaces, sheet};
 pub use sheet_blend::{

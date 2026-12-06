@@ -42999,3 +42999,31 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+
+## surfacing2 slice 1 as built (12-06): KC-24, a solid sewn from face descriptions
+
+`scx_make::sew(faces, near, cx)` ports the pin's SolidCraft kernel `sew.rs` plain sew (`sew`):
+faces given as boundary loops (lines, arcs, Bézier chains) and a surface description (plane of
+the boundary, revolved line, extruded arc, ruled between two chains) close into one solid with
+the topology the descriptions give. Home: scx-make, beside `spline_body` and `polyhedron`
+(constructors with the topology known, no stitching); `scx_stitch` decides coincidence itself
+and refuses more than two fins on an edge (EdgePending::Radial), which the touching sew needs.
+
+- Front end only: welds and shares by the caller's coincidence (`near`, one Length for the
+  pin's 1e-6 key grid and its 1e-6 WELD), makes the curves and surfaces, judges closure and
+  vertex contact, then lays the faces out as a `SplineBody` and assembles them with
+  `spline_body` (one assembler, `fitted_loops` pcurves, `finish` checks). A ruled face's uses
+  take the pin's exact pcurves (`ruled_pcurve`) as stated pcurves.
+- Not ported in slice 1: the touching sew (`touching_sheets`, `edge_sheets`, `leaving`,
+  `corner_fans`, `split_vertex_fans`, `join_touching_loops`: slice 2) and cavities (the pin's
+  `assemble` flux sign and winding nesting: `spline_body` makes each piece one solid; a hollow
+  piece is refused by `finish` as inside out).
+- Not needed: `assemble`'s record path (`Parts`, canonical order, SMLib build), the record
+  tolerance (scx records at the document's resolution), `align_coaxial_frames` (#21829: an
+  SMLib quarter-grid need; scx's pcurve writer places circles on coaxial faces by periods, and
+  the pin's test is carried), `SurfSpec::Revolved::angle` (unused by the pin too).
+- Plane flatness keeps the pin's 1e-6 mm (`FLAT`), or the document's zone where that is finer.
+  The default zone is 1e-5 mm: a face 3e-6 mm out of flat would be made a plane with nothing
+  recording the deviation (no per-face accuracy), so the zone is not used as the bound.
+- Refusals are typed: `SewFault` (Refused) and `SewUnsupported` (skew revolution, askew
+  extrusion, an edge across a ruled face).
