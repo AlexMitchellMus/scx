@@ -46423,3 +46423,34 @@ Tests: added general_segments `bounds_hold_each_kind_and_are_tight_for_the_conic
 `parts_keep_their_kind_and_lie_on_the_segment`, `length_encloses_each_kind`. None removed. sampled: none.
 retries: none. slow-downs: none (new readers, no callers yet; `sub_bezier` now goes through a closure,
 same work). solidcore bugs: none. pin-shape: none.
+
+## values-map2 port slice 5 as built (12-06, area-values-map2-5): PF1591 B19, B20
+
+crates/scx-planar/src/segment_measure.rs:
+
+- `Seg2Geom::chords(tol)` -> `Segment::chord_count(tol) -> Option<f64>`, whole for line, arc, circle, cubic and
+  Bezier (the pin's bulge rule and Wang's second-difference bound). An ellipse arc uses `|major| sweep^2` as its
+  second-derivative bound. A hyperbola uses the enclosures of its second derivative over 16 pieces: the pin's conic
+  rule `2 w |a - 2 apex + b|` is not a bound for a rational curve. Both of those are proved bounds.
+- `Seg2Geom::polyline(tol)` -> `Segment::polyline(tol) -> Option<Vec<Point2>>`, whole: the pin's floors (tol at
+  least 1e-9, an arc's at least 1e-6 of its radius) and its 2 to 4096 cap (`MAX_POLYLINE_PIECES`; past the cap the
+  chords may stray more than tol, as in the pin; display and picking only).
+- `Loop2Geom::polyline` -> `Loop::polyline(tol)`, whole.
+- `Loop2Geom::centroid`, `Region2Geom::centroid` -> `Loop::centroid()`, `Region::centroid() -> Option<Point2>`,
+  partial on purpose: the pin's come from a 1e-3 polyline (sampled); scx's come from exact area moments. Each
+  segment adds the triangle from a fixed origin plus the region between its chord and it, in closed form for:
+  - arcs, circles and ellipse arcs: the affine image of a circular segment, centroid on the bisector at
+    `4 sin^3(d/2) / (3 (d - sin d))`;
+  - hyperbola arcs: the affine image of a standard segment, with share `f(w)` and centroid height
+    `(2 - 2I + 2a + 2k/3) / (2k (2 - I))`, or a 20-point Gauss-Legendre on its smooth height below w = 1.1 where
+    the closed form cancels.
+  Cubics and Beziers use Green's theorem with a Gauss-Legendre rule exact for their degree.
+- `Region2Geom::interior_point` -> `Region::interior_point() -> Option<Point2>`, partial: the same candidates
+  (the centroid, then the middles of inside spans on 15 lines across the height, from polylines at 1e-3 of the
+  region's size), but each is proved by `Region::classify` (`Inside`). `None` when none is proved; the pin falls
+  back to the centroid unchecked.
+
+Tests: added general_segments `polylines_keep_within_their_tolerance`, `centroids_follow_the_exact_area_moments`,
+`interior_points_are_classified_inside`. None removed. sampled: none (the scan's polylines only propose
+candidates; `classify` decides). retries: none. slow-downs: none (new readers, no callers yet). solidcore bugs:
+none. pin-shape: none.

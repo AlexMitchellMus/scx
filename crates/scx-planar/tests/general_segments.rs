@@ -572,3 +572,179 @@ fn length_encloses_each_kind() {
             .is_none()
     );
 }
+
+/// How far `q` is from the segment `a b`.
+fn to_chord(q: Point2, a: Point2, b: Point2) -> f64 {
+    let d = b - a;
+    let t = ((q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
+    q.distance(a + d * t)
+}
+
+/// `Segment::chord_count` and `polyline` (PF1591 B19, SolidCraft's `Seg2Geom::chords` and
+/// `polyline`): for each kind, every point of the segment between two polyline points lies
+/// within `tol` of their chord; the ends are the segment's own; a line is its two ends; a
+/// `tol` not above 0 gives none.
+#[test]
+fn polylines_keep_within_their_tolerance() {
+    let tol = 1e-3;
+    for seg in one_of_each() {
+        let pts = seg.polyline(tol);
+        assert!(pts.is_some(), "{seg:?}");
+        let Some(pts) = pts else { continue };
+        assert_eq!(pts.first(), Some(&seg.start()));
+        assert_eq!(pts.last(), Some(&seg.end()));
+        let n = pts.len() - 1;
+        if matches!(seg, Segment::Line { .. }) {
+            assert_eq!(n, 1);
+            continue;
+        }
+        assert!(
+            (2..=scx_planar::MAX_POLYLINE_PIECES).contains(&n),
+            "{seg:?}: {n}"
+        );
+        let nf = n as f64;
+        for (i, w) in pts.windows(2).enumerate() {
+            for j in 1..20 {
+                let s = (i as f64 + f64::from(j) / 20.0) / nf;
+                let gap = to_chord(seg.point_at(s), w[0], w[1]);
+                assert!(gap <= tol * (1.0 + 1e-9), "{seg:?}: chord {i} strays {gap}");
+            }
+        }
+        let count = seg.chord_count(tol).unwrap_or(f64::NAN);
+        assert!(count.is_finite() && count > 0.0, "{seg:?}");
+        assert!(seg.polyline(0.0).is_none() && seg.chord_count(f64::NAN).is_none());
+    }
+}
+
+/// The centroid of the closed polyline through dense samples of `segs` (a check, not a rule).
+fn sampled_centroid(segs: &[Segment]) -> Point2 {
+    let mut pts = Vec::new();
+    for s in segs {
+        let n = 100_000;
+        pts.extend((0..n).map(|i| s.point_at(f64::from(i) / f64::from(n))));
+    }
+    let (mut a2, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for (p, q) in pts.iter().zip(pts.iter().skip(1).chain(pts.first())) {
+        let k = p.x * q.y - q.x * p.y;
+        a2 += k;
+        cx += (p.x + q.x) * k;
+        cy += (p.y + q.y) * k;
+    }
+    p(cx / (3.0 * a2), cy / (3.0 * a2))
+}
+
+/// `Region::centroid`, `Loop::centroid`, `Loop::polyline` (PF1591 B20, B19): closed forms for
+/// a square, a half disc and a half ellipse; a square less a disc; regions closed by a cubic,
+/// a degree-5 Bezier and hyperbola arcs (a weight above and below the closed form's cut)
+/// against a dense polyline's centroid.
+#[test]
+fn centroids_follow_the_exact_area_moments() {
+    let near = |a: Point2, b: Point2, tol: f64| a.distance(b) <= tol;
+    let sq = |x0: f64, y0: f64, s: f64| {
+        let c = [p(x0, y0), p(x0 + s, y0), p(x0 + s, y0 + s), p(x0, y0 + s)];
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let r = Region::new(sq(0.0, 0.0, 2.0), vec![], res(1e-9)).unwrap();
+    assert!(r.centroid().is_some_and(|c| near(c, p(1.0, 1.0), 1e-15)));
+    assert_eq!(r.outer().polyline(1e-3).map(|v| v.len()), Some(4));
+
+    let half_disc = vec![
+        Segment::line(p(-1.0, 0.0), p(1.0, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(-1.0, 0.0), Sense::Forward),
+    ];
+    let r = Region::new(half_disc, vec![], res(1e-9)).unwrap();
+    let want = p(0.0, 4.0 / (3.0 * PI));
+    assert!(
+        r.centroid().is_some_and(|c| near(c, want, 1e-15)),
+        "{:?}",
+        r.centroid()
+    );
+    assert!(r.outer().centroid().is_some_and(|c| near(c, want, 1e-15)));
+
+    let (a, b) = (3.0, 1.5);
+    let half_ellipse = vec![
+        Segment::line(p(-a, 0.0), p(a, 0.0)),
+        Segment::ellipse(
+            p(0.0, 0.0),
+            Vec2::new(a, 0.0),
+            b / a,
+            [p(a, 0.0), p(-a, 0.0)],
+            Sense::Forward,
+        ),
+    ];
+    let r = Region::new(half_ellipse, vec![], res(1e-9)).unwrap();
+    let want = p(0.0, 4.0 * b / (3.0 * PI));
+    assert!(
+        r.centroid().is_some_and(|c| near(c, want, 1e-14)),
+        "{:?}",
+        r.centroid()
+    );
+
+    // a 4 x 4 square less the unit disc at (1.5, 1.5): (16 (2, 2) - pi (1.5, 1.5)) / (16 - pi)
+    let hole = vec![Segment::circle(p(1.5, 1.5), 1.0, Sense::Reversed)];
+    let r = Region::new(sq(0.0, 0.0, 4.0), vec![hole], res(1e-9)).unwrap();
+    let k = 1.0 / (16.0 - PI);
+    let want = p((32.0 - 1.5 * PI) * k, (32.0 - 1.5 * PI) * k);
+    assert!(
+        r.centroid().is_some_and(|c| near(c, want, 1e-14)),
+        "{:?}",
+        r.centroid()
+    );
+
+    let closed_by = |curve: Segment| vec![curve, Segment::line(curve.end(), curve.start())];
+    let curves = [
+        Some(Segment::cubic(
+            p(0.0, 0.0),
+            p(1.0, 3.0),
+            p(4.0, 2.0),
+            p(6.0, 0.0),
+        )),
+        Segment::bezier(&[
+            p(0.0, 0.0),
+            p(1.0, 2.0),
+            p(2.0, 3.0),
+            p(4.0, 3.0),
+            p(5.0, 1.0),
+            p(6.0, 0.0),
+        ]),
+        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
+        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 1.05),
+        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 40.0),
+    ];
+    for curve in curves.into_iter().flatten() {
+        let segs = closed_by(curve);
+        let r = Region::new(segs.clone(), vec![], res(1e-9)).unwrap();
+        let want = sampled_centroid(&segs);
+        let got = r.centroid();
+        assert!(
+            got.is_some_and(|c| near(c, want, 1e-8)),
+            "{curve:?}: {got:?} vs {want:?}"
+        );
+    }
+}
+
+/// `Region::interior_point` (PF1591 B20): the centroid when it is inside; otherwise a point
+/// proved inside (here a square whose centroid is in its hole).
+#[test]
+fn interior_points_are_classified_inside() {
+    let sq: Vec<Segment> = {
+        let c = [p(-2.0, -2.0), p(2.0, -2.0), p(2.0, 2.0), p(-2.0, 2.0)];
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect()
+    };
+    let r = Region::new(sq.clone(), vec![], res(1e-9)).unwrap();
+    assert!(
+        r.interior_point()
+            .is_some_and(|q| q.distance(p(0.0, 0.0)) < 1e-15)
+    );
+    let hole = vec![Segment::circle(p(0.0, 0.0), 1.0, Sense::Reversed)];
+    let r = Region::new(sq, vec![hole], res(1e-9)).unwrap();
+    let q = r.interior_point();
+    assert!(q.is_some());
+    if let Some(q) = q {
+        assert_eq!(r.classify(q).ok(), Some(Place::Inside), "{q:?}");
+    }
+}
