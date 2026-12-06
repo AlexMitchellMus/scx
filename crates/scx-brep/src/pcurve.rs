@@ -1006,12 +1006,15 @@ fn place_items(
                 // evenly: each use of the run its part, the last ending at the target.
                 let mut run = 1_u32;
                 let mut next = (k + 1) % n;
-                let target = loop {
+                // The use the run turns to: where it starts, and its middle (which side of
+                // the pole's line it leaves on).
+                let (target, ahead) = loop {
                     match (items.get(next).map(|i| &i.kind), placed.get(next)) {
-                        (_, Some(Some((_, [s, _])))) => break *s,
+                        (_, Some(Some((g, [s, _])))) => break (*s, middle(g)),
                         (Some(Kind::Curve { pc, interval, .. }), _) => {
                             let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
-                            break use_ends(pc, *interval, nx)[0];
+                            let mid = pc.point(0.5 * (interval.min() + interval.max()));
+                            break (use_ends(pc, *interval, nx)[0], Some(mid));
                         }
                         (Some(Kind::Collapsed { .. }), _) if (run as usize) < n => {
                             run += 1;
@@ -1029,17 +1032,33 @@ fn place_items(
                 let turn = match (pole, periods) {
                     (Some(ParamAxis::U), [Some(period), _]) => {
                         let sign = if side.y < start.y { -1.0 } else { 1.0 };
-                        let du = toward(target.x - start.x, period, sign) / f64::from(run);
+                        let gap = target.x - start.x;
+                        let ahead = ahead.map(|a| a.x - gap);
+                        let du = if run == 1 && unturning(gap, period, sign, side.x, ahead) {
+                            0.0
+                        } else {
+                            toward(gap, period, sign) / f64::from(run)
+                        };
                         Some(Vec2::new(du, 0.0))
                     }
                     (Some(ParamAxis::V), [_, Some(period)]) => {
                         let sign = if side.x < start.x { 1.0 } else { -1.0 };
-                        let dv = toward(target.y - start.y, period, sign) / f64::from(run);
+                        let gap = target.y - start.y;
+                        let ahead = ahead.map(|a| a.y - gap);
+                        let dv = if run == 1 && unturning(gap, period, sign, side.y, ahead) {
+                            0.0
+                        } else {
+                            toward(gap, period, sign) / f64::from(run)
+                        };
                         Some(Vec2::new(0.0, dv))
                     }
                     _ => None,
                 };
-                if let Some(turn) = turn {
+                if turn == Some(Vec2::ZERO) {
+                    // A pass of no turn: the loop leaves the pole where it arrived.
+                    at = Some((start, item.end_budget));
+                    (UseGeom::Point(start), [start, start])
+                } else if let Some(turn) = turn {
                     let end = start + turn;
                     at = Some((end, item.end_budget));
                     (
@@ -2221,14 +2240,45 @@ fn joint(
 /// `gap` moved by whole `period`s to the sign of `sign`, in `(0, period]` in size: the
 /// length of a pole segment.
 fn toward(gap: f64, period: f64, sign: f64) -> f64 {
-    let g = gap * sign;
-    let mut m = g - period * (g / period).floor();
-    // A gap a rounding short of a whole period is a whole period; one a rounding past zero
-    // is zero, and a segment of zero is the whole turn.
-    if m > period * (1.0 - 1e-12) || m < period * 1e-12 {
-        m = period;
-    }
+    let m = if meets(gap, period) {
+        // A segment of zero is the whole turn.
+        period
+    } else {
+        let g = gap * sign;
+        g - period * (g / period).floor()
+    };
     m * sign
+}
+
+/// Whether `gap` is whole periods: a gap a rounding short of a whole period is a whole
+/// period, and one a rounding past zero is zero.
+fn meets(gap: f64, period: f64) -> bool {
+    let m = gap - period * (gap / period).floor();
+    m > period * (1.0 - 1e-12) || m < period * 1e-12
+}
+
+/// Whether a pole pass whose ends meet at one angle (a `gap` of whole periods, which
+/// [`toward`] reads as the whole turn) is no turn instead: the curve the loop arrives on
+/// (its middle at `behind` along the pole's line) and the one it leaves on (its middle at
+/// `ahead`, moved onto the arrival's copy) are two curves tangent at the pole, the leaving
+/// one on the face's side (`sign`, the way the turn runs) of the arriving one. The face then
+/// lies between them in the sector the pass spans, of no angle: a boundary circle through a
+/// sphere's pole along its seam's meridian (brep-bench's napkin ring with its ball's poles
+/// on its rims), where a whole turn would wrap the face round its pole twice. A loop that
+/// goes up one side of a seam and down the other (a cap round its pole) arrives and leaves
+/// on one line, no side of it, and keeps its whole turn.
+fn unturning(gap: f64, period: f64, sign: f64, behind: f64, ahead: Option<f64>) -> bool {
+    meets(gap, period) && ahead.is_some_and(|a| (a - behind) * sign > 0.0)
+}
+
+/// The middle of a placed use's pcurve; `None` for a point.
+fn middle(geom: &UseGeom) -> Option<Point2> {
+    match geom {
+        UseGeom::Pcurve { curve, interval } => {
+            Some(curve.point(0.5 * (interval.min() + interval.max())))
+        }
+        UseGeom::Point(_) => None,
+    }
 }
 
 /// A loop that passes one pole twice (a cut ending at the pole the face's own pole use
