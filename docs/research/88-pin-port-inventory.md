@@ -46325,6 +46325,135 @@ solidcore bugs: none. pin-shape: none.
 - Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
 - Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
 - retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## values-map2 port slice 1 as built (12-06, area-values-map2-1): PF1591 scx-num primitives
+
+Research 95 §5's scx-num items, from SolidCraft's `crates/math` at the pin (no solidcore
+ledger keys: `crates/math` is app code, so `pin_fn_ledger.tsv` is not touched).
+
+- `Vec2Geom::cross`, `perp` -> `scx_num::vector2d::Vec2::{cross, perp}` (B1); the private copies
+  in scx-planar (`recognition::Vector2`'s `cross`/`perp`/`is_finite`/`angle`, `loop_offset`,
+  `placement`, `profiles`) and scx-sheetmetal (`seg::cross`, `seg::perp`, `seg::lerp`,
+  `seg::finite`) call them. Same expressions, same bits.
+- `Vec2::{X, Y}`, `Vec2::is_finite`, `Point2::is_finite` (B2); `Point2::lerp` (B3);
+  `Vec2::angle` (`fmath::atan2`) and `UnitVec2::from_angle` (`fmath::sin_cos`, `None` for an
+  angle not finite) (B4).
+- `line_point_distance`, `segment_point_distance` (+ `line_closest_point`,
+  `segment_point_angle_to_perp` and their helpers) moved whole from `scx_algo::geom::line` to
+  `scx_num::line`; scx-algo re-exports them (B6). New plane forms `line_point_distance_2d`,
+  `segment_point_distance_2d` are the space forms at z = 0 (same bits). scx-planar's
+  `join::dist_to_segment` (gone) and `cell_grid::point_segment_gap` call them (sqrt of the sum,
+  not `hypot`: last bit; a segment shorter than `EFF_ZERO` is its start). Not moved, on
+  purpose: scx-curve `proximity::segment_distance` is a certified upper bound whose rounding
+  term holds only for its own `w - along t` form; scx-nurbs `lines::distance_to_segment` is the
+  pin's `dist_pt_line_seg` (midpoint rule under `MODEL_TOL`), a different function.
+- `PlaneGeom::{to_world, dir_to_world, to_local, offset}` -> `Frame::{to_world, dir_to_world,
+  to_local, dir_to_local, offset}` (B9): local points carry a z (the height).
+- `Aabb2::overlaps` -> `Extent2d::overlaps` (B11), the pin's open test.
+- `Rigid2` moved from scx-sheetmetal to `scx_num::motion2::Rigid2` (B13); sheet metal re-exports
+  it. Its segment and outline maps became `Seg::moved` and `Outline::moved`; `shifted` is public.
+  `Rigid3` and `angle_to` stay in sheet metal for now (folding onto `Frame` + `Affine` changes
+  its 1e-9 frame check to `AXIS_TOLERANCE`; a later slice).
+- `Similarity2` -> `scx_num::motion2::Similarity2` (B14) with the optional mirror of
+  `ArcMap`: `direction_angle` (an arc's start) and `sweep` (reversed under a mirror). Segment
+  maps under it come with the scx-planar slice.
+- `Ring::{signed_area, contains, area_vector}` -> `scx_num::polygon::{signed_area, contains,
+  vector_area}` (B16), on any `Copy + Into<Point2>` slice. `scx_interchange::geometry::
+  signed_area` is now a re-export (same order, same bits); scx-planar `cell_grid::shoelace` is
+  gone (same sum). `scx_algo::geom::polygon_area` stays the pin's per-term SMLib form
+  (bit-compared in difftest t_gutil), not `vector_area · n`.
+
+Other private copies left for their owners: 2-D `cross`/`perp` in scx-mesh, scx-bodyq,
+scx-drawing, scx-frames, scx-make (loft), scx-ssi, scx-check, scx-blend, scx-surface; shoelaces in
+scx-offset `planar`, scx-brep `check/geometry`, scx-tess `cdt`.
+
+Tests: vector2d `cross_perp_angle_lerp`; frame `to_world_and_to_local_undo_each_other`,
+`offset_moves_the_origin_along_z_and_keeps_the_axes`; extent2d `overlaps_needs_shared_area`;
+line `plane_forms_are_the_space_forms_at_z_zero`; motion2 (4, incl. Rigid2's moved from sheet
+metal's develop tests unchanged); polygon `square_area_containment_and_vector_area`. None removed.
+
+sampled: none. retries: none. slow-downs: none added (moves and new methods; the replaced
+private helpers compute the same expressions, the two scx-planar segment distances trade
+`hypot` for sqrt). solidcore bugs: none. pin-shape: none.
+
+
+
+## values-map2 port slice 3 as built (12-06, area-values-map2-3): PF1591 B12 Segment::derivatives
+
+`Seg2Geom::derivatives(t, order)` and `MAX_DERIVATIVE_ORDER` (crates/math profile.rs) ->
+`scx_planar::Segment::derivatives(s, order)` and `scx_planar::MAX_DERIVATIVE_ORDER` (4), whole. One
+code path with `derivative_at`: the new `general::Param::derivs` gives the natural enclosures of
+orders 1 to 4 per kind (line: the direction, then zeros; arc, circle, ellipse: `sweep^j` times the
+axes a quarter phase further per order, the pin's arc recurrence; cubic, Bezier, hyperbola: forward
+differences of the homogeneous controls read through the quotient rule
+`x_j = (N_j - sum C(j,i) D_i x_(j-i)) / D`, the pin's conic rule taken to any degree). Each value is
+the middle of its enclosure. `None` past order 4, for a parameter not finite, or for a value not
+finite (the pin returns an empty list past order 4; scx gives `Some(vec![])` for order 0).
+
+Tests: added general_segments `derivatives_to_order_four_follow_each_kind_exactly` (closed forms of
+a line, an arc and a cubic; each kind's order 1 against `derivative_at` and each higher order
+against the central difference of the one below; the refusals). None removed. sampled: none.
+retries: none. slow-downs: none (a new reader with no caller yet). solidcore bugs: none.
+pin-shape: none.
+
+## values-map2 port slice 4 as built (12-06, area-values-map2-4): PF1591 B15, B17, B22
+
+New module crates/scx-planar/src/segment_measure.rs, on the checked `Segment`:
+
+- `Seg2Geom::bounds` -> `Segment::bounds() -> Option<Extent2d>`, partial on purpose: the pin's line and
+  arc are exact, its curves box a 1e-3 polyline (a sampled answer that can cut a bulge short). scx gives
+  a box proved to hold every kind: a conic's ends and the extremes its turn passes
+  (`EllipseArc2::bounding_box`), a cubic's, a hyperbola's and a Bezier's control points.
+- `Seg2Geom::split_at`, `part`, `split_half` (and sheet metal's `Seg::split_at`) -> `Segment::split_at(s)`,
+  `Segment::part(s0, s1)`, whole. Same kind (a circle's part is an arc), ends at `point_at`; a hyperbola's
+  piece from its homogeneous controls put back in standard form. Where the pin clamps a cut to `MIN_SPLIT`
+  (1e-9) from an end, scx refuses a cut outside (0, 1) and a conic piece whose ends round together (it
+  would read back as a whole turn). The de Casteljau step is one generic
+  `scx_profile::casteljau_part` (points or homogeneous controls); `scx_profile::sub_bezier` wraps it.
+- `Seg2Geom::length` (Gauss-Legendre 16 x 5, no bound) and sheet metal's `Seg::length(tol) -> Measure` ->
+  `Segment::length(tol) -> Option<Extent1d>`: closed forms for line, arc and circle; chord vs control
+  polygon halving (sheet metal's bounds and rounding term) for the curves, an ellipse arc by its
+  quarter-turn rational quadratics.
+
+Not moved: sheet metal's `Seg::hull`, `Seg::split_at` and `Seg::length` stay until PF1609 (coordinator
+ruling 12-06: the sheet-metal crate builds checked `Segment`s at its entry, `Seg` stays the loose input
+form); that row deletes them in favour of these.
+
+Tests: added general_segments `bounds_hold_each_kind_and_are_tight_for_the_conics`,
+`parts_keep_their_kind_and_lie_on_the_segment`, `length_encloses_each_kind`. None removed. sampled: none.
+retries: none. slow-downs: none (new readers, no callers yet; `sub_bezier` now goes through a closure,
+same work). solidcore bugs: none. pin-shape: none.
+
+## values-map2 port slice 5 as built (12-06, area-values-map2-5): PF1591 B19, B20
+
+crates/scx-planar/src/segment_measure.rs:
+
+- `Seg2Geom::chords(tol)` -> `Segment::chord_count(tol) -> Option<f64>`, whole for line, arc, circle, cubic and
+  Bezier (the pin's bulge rule and Wang's second-difference bound). An ellipse arc uses `|major| sweep^2` as its
+  second-derivative bound. A hyperbola uses the enclosures of its second derivative over 16 pieces: the pin's conic
+  rule `2 w |a - 2 apex + b|` is not a bound for a rational curve. Both of those are proved bounds.
+- `Seg2Geom::polyline(tol)` -> `Segment::polyline(tol) -> Option<Vec<Point2>>`, whole: the pin's floors (tol at
+  least 1e-9, an arc's at least 1e-6 of its radius) and its 2 to 4096 cap (`MAX_POLYLINE_PIECES`; past the cap the
+  chords may stray more than tol, as in the pin; display and picking only).
+- `Loop2Geom::polyline` -> `Loop::polyline(tol)`, whole.
+- `Loop2Geom::centroid`, `Region2Geom::centroid` -> `Loop::centroid()`, `Region::centroid() -> Option<Point2>`,
+  partial on purpose: the pin's come from a 1e-3 polyline (sampled); scx's come from exact area moments. Each
+  segment adds the triangle from a fixed origin plus the region between its chord and it, in closed form for:
+  - arcs, circles and ellipse arcs: the affine image of a circular segment, centroid on the bisector at
+    `4 sin^3(d/2) / (3 (d - sin d))`;
+  - hyperbola arcs: the affine image of a standard segment, with share `f(w)` and centroid height
+    `(2 - 2I + 2a + 2k/3) / (2k (2 - I))`, or a 20-point Gauss-Legendre on its smooth height below w = 1.1 where
+    the closed form cancels.
+  Cubics and Beziers use Green's theorem with a Gauss-Legendre rule exact for their degree.
+- `Region2Geom::interior_point` -> `Region::interior_point() -> Option<Point2>`, partial: the same candidates
+  (the centroid, then the middles of inside spans on 15 lines across the height, from polylines at 1e-3 of the
+  region's size), but each is proved by `Region::classify` (`Inside`). `None` when none is proved; the pin falls
+  back to the centroid unchecked.
+
+Tests: added general_segments `polylines_keep_within_their_tolerance`, `centroids_follow_the_exact_area_moments`,
+`interior_points_are_classified_inside`. None removed. sampled: none (the scan's polylines only propose
+candidates; `classify` decides). retries: none. slow-downs: none (new readers, no callers yet). solidcore bugs:
+none. pin-shape: none.
 ## blend-corner2 port slice 1 as built (12-06, area-blend-corner2-1)
 
 Row PF1297. Two chamfer corners the pin builds and scx refused (row `BL22b`) now take the true mitre, the half-space

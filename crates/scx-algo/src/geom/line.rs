@@ -7,7 +7,9 @@
 // length overflows is measured scaled; a segment with no answer has parameter NaN; the
 // angle to the perpendicular is in radians; out-params are tuples. Results unchanged
 // otherwise (the degrees-to-radians change is at the facade).
-//! Lines and segments: closest points, distances and plane crossings.
+//! Lines and segments: closest points, distances and plane crossings. The point-to-line and
+//! point-to-segment measures live in [`scx_num::line`] (research 95 B6) and are re-exported
+//! here.
 //!
 //! Upstream: `source/SMLib/src/SmGeomUtility.cpp`, `source/SMLib/inc/SmGeomUtility.h`.
 //!
@@ -45,87 +47,13 @@
 //! - `smgu_SegmentPointAngleDegToPerp` returns degrees; [`segment_point_angle_to_perp`]
 //!   returns radians (`|angle - π/2|`, from the same `AngleBetween`).
 
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ, HALF_PI, Point3};
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ, Point3};
 use scx_num::vector3d::Vec3;
 
-/// `d · v / |v|²`: how many `v`s `d` reaches along `v`; `None` when `v` has no direction
-/// (`|v|² < SM_EFF_ZERO_SQ`, or a component not finite). A `|v|²` past `f64`'s range is
-/// taken at `v / max |v_i|`.
-#[inline]
-fn param_along(d: Vec3, v: Vec3) -> Option<f64> {
-    let len_sq = v.length_squared();
-    // the common case first: a length in range and a finite answer (the
-    // same answer as the general path below, which takes everything else)
-    let t = d.dot(v) / len_sq;
-    if (EFF_ZERO_SQ..f64::INFINITY).contains(&len_sq) && t.is_finite() {
-        return Some(t);
-    }
-    param_along_general(d, v, len_sq)
-}
-
-/// [`param_along`] for every `|v|² = len_sq`.
-#[cold]
-#[inline(never)]
-fn param_along_general(d: Vec3, v: Vec3, len_sq: f64) -> Option<f64> {
-    // a NaN length has no direction either
-    if len_sq.is_nan() || len_sq < EFF_ZERO_SQ {
-        return None;
-    }
-    let t = if len_sq.is_finite() {
-        d.dot(v) / len_sq
-    } else {
-        let scale = v.max_dimension();
-        if !scale.is_finite() {
-            return None;
-        }
-        let w = v / scale;
-        d.dot(w) / w.length_squared() / scale
-    };
-    t.is_finite().then_some(t)
-}
-
-/// `|v|`, taken at `v / max |v_i|` when `|v|²` overflows; infinite only when `|v|` is.
-fn length(v: Vec3) -> f64 {
-    let len = v.length();
-    if len.is_finite() || !v.is_finite() {
-        return len;
-    }
-    v.length_and_unit().map_or(len, |(len, _)| len)
-}
-
-/// `v` scaled to `max |v_i| = 1` when `|v|²` overflows, else `v`: the same direction.
-fn in_range(v: Vec3) -> Vec3 {
-    let scale = v.max_dimension();
-    if v.length_squared().is_finite() || !scale.is_finite() {
-        v
-    } else {
-        v / scale
-    }
-}
-
-/// The parameter of the point of the line (`line_pnt`, `line_vec`) closest to `test_point`
-/// (`smgu_LineClosestPoint`); `None` when `line_vec` has no direction or the parameter is
-/// not finite.
-#[must_use]
-#[inline]
-pub fn line_closest_point(line_pnt: Point3, line_vec: Vec3, test_point: Point3) -> Option<f64> {
-    param_along(test_point - line_pnt, line_vec)
-}
-
-/// The distance from `test_point` to the line and the parameter of its closest point
-/// (`smgu_LinePointDistance`); `None` when `line_vec` has no direction or an answer is not
-/// finite.
-#[must_use]
-pub fn line_point_distance(
-    line_pnt: Point3,
-    line_vec: Vec3,
-    test_point: Point3,
-) -> Option<(f64, f64)> {
-    let param = param_along(test_point - line_pnt, line_vec)?;
-    let pnt = line_pnt + param * line_vec;
-    let distance = length(pnt - test_point);
-    distance.is_finite().then_some((distance, param))
-}
+pub use scx_num::line::{
+    line_closest_point, line_point_distance, line_point_distance_2d, segment_point_angle_to_perp,
+    segment_point_distance, segment_point_distance_2d,
+};
 
 /// The parameters `(t1, t2)` of the closest points of two lines
 /// (`smgu_LineLineClosestPoint`); `None` when a direction is zero or the lines are
@@ -210,64 +138,4 @@ pub fn line_plane_intersect_uv(
     let numer_t = -norm.dot(diff);
     let tuv = (numer_t / denom, numer_u / denom, numer_v / denom);
     (tuv.0.is_finite() && tuv.1.is_finite() && tuv.2.is_finite()).then_some(tuv)
-}
-
-/// The line parameter nearest `test_point`: 0 for a zero-length segment (its start), NaN
-/// when there is no answer (an input not finite, or a parameter past `f64`'s range).
-fn line_param(line_start: Point3, line_vec: Vec3, test_point: Point3) -> f64 {
-    match line_closest_point(line_start, line_vec, test_point) {
-        Some(t) => t,
-        // a point is a fine segment: its start
-        None if line_vec.is_finite() && line_vec.length_squared() < EFF_ZERO_SQ => 0.0,
-        None => f64::NAN,
-    }
-}
-
-/// The segment parameter in `[0, 1]` nearest `test_point`: [`line_param`], clamped.
-fn segment_param(line_start: Point3, line_vec: Vec3, test_point: Point3) -> f64 {
-    // `clamp` keeps a NaN, as upstream's two `if`s do.
-    line_param(line_start, line_vec, test_point).clamp(0.0, 1.0)
-}
-
-/// The distance from `test_point` to the segment and the parameter of its closest point
-/// (`smgu_SegmentPointDistance`).
-#[must_use]
-pub fn segment_point_distance(
-    line_start: Point3,
-    line_end: Point3,
-    test_point: Point3,
-) -> (f64, f64) {
-    let line_vec = line_end - line_start;
-    let param = segment_param(line_start, line_vec, test_point);
-    let found_pnt = line_start + param * line_vec;
-    (length(found_pnt - test_point), param)
-}
-
-/// How far `test_point` is from square to the segment where it is nearest it
-/// (`smgu_SegmentPointAngleDegToPerp`, in radians): `(|angle - π/2|, param)` with `angle`
-/// between the segment and the gap from its nearest end to the point. 0 when the point's
-/// foot is on the segment, the point is on it, or the angle is undefined.
-#[must_use]
-pub fn segment_point_angle_to_perp(
-    line_start: Point3,
-    line_end: Point3,
-    test_point: Point3,
-) -> (f64, f64) {
-    let line_vec = line_end - line_start;
-    let param = line_param(line_start, line_vec, test_point);
-    if (0.0..=1.0).contains(&param) {
-        return (0.0, param);
-    }
-    let param = param.clamp(0.0, 1.0);
-    let seg_cl_pnt = line_start + line_vec * param;
-    let vec_to_pnt = test_point - seg_cl_pnt;
-    // targetPoint on the segment
-    if vec_to_pnt.length_squared() < EFF_ZERO_SQ {
-        return (0.0, param);
-    }
-    // gap/segment angle (0 to pi); undefined only for a point on the line
-    let Ok(ang) = in_range(vec_to_pnt).angle_between(in_range(line_vec)) else {
-        return (0.0, param);
-    };
-    ((ang - HALF_PI).abs(), param)
 }

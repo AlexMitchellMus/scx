@@ -29,5 +29,5 @@ mod seg;
 pub use loose::{Region2, SketchPlane};
 pub use seg::{
     Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError, Seg2,
-    simple_loops, sub_bezier,
+    casteljau_part, simple_loops, sub_bezier,
 };
