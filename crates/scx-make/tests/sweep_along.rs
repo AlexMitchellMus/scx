@@ -473,11 +473,11 @@ fn a_parallel_ellipse_facing_back_is_the_oblique_cylinder() {
     assert_near(measure(&made.body).volume, 40.0 * PI * 12.0, "volume");
 }
 
-/// The plain sweep carries a profile from wherever it lies (PF1046, the pin's
-/// `sweep_along_segments`): a square (half-width 5) tilted 45 degrees about x, at the start
-/// of a line rising 40, sweeps every plane `z = c` in its shadow, `100 cos 45`, so the volume
-/// is `4000 cos 45` (Cavalieri), facing either way; the same square square to the line but
-/// 20 off it is the prism `4000`.
+/// The plain sweep carries a profile tilted at the path's start from where it lies (PF1046,
+/// the pin's `sweep_along_segments`): a square (half-width 5) tilted 45 degrees about x, at
+/// the start of a line rising 40, sweeps every plane `z = c` in its shadow, `100 cos 45`, so
+/// the volume is `4000 cos 45` (Cavalieri), facing either way; the same square square to the
+/// line but 20 off it in the start's plane is moved in it to the start, the prism `4000`.
 #[test]
 fn a_plain_profile_off_the_start_is_carried_from_where_it_lies() {
     let tilt = Vec3::new(0.0, -1.0, 1.0).normalized().unwrap().as_vec();
@@ -525,10 +525,12 @@ fn a_plain_profile_off_the_start_is_carried_from_where_it_lies() {
     );
 }
 
-/// Round an arc an oblique profile turns about the arc's axis (PF1046): a square
-/// (half-width 5) square to the quarter bend of radius 30 but centred 5 farther out has
-/// Pappus's volume `100 * 35 pi / 2`; one straddling the axis would sweep back through
-/// itself and is refused.
+/// Round an arc a profile drawn off the path in a plane through its start is moved in its
+/// plane to the start and turns about the arc's axis: a square (half-width 5) square to the
+/// quarter bend of radius 30 but centred 5 farther out has Pappus's volume
+/// `100 * 35 pi / 2`; one straddling the axis would sweep back through itself and is refused
+/// by the walls (`TightArc`; the pin's route from where it lies refused it as a crossing
+/// law, PF1046).
 #[test]
 fn a_plain_profile_off_an_arc_turns_about_its_axis() {
     let made = sweep(
@@ -550,10 +552,7 @@ fn a_plain_profile_off_an_arc_turns_about_its_axis() {
     )
     .unwrap_err();
     assert!(
-        matches!(
-            e,
-            MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
-        ),
+        matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
         "{e:?}"
     );
 }
