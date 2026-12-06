@@ -64,6 +64,7 @@ use core::f64::consts::FRAC_PI_2;
 use core::fmt;
 use std::sync::Arc;
 
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -93,7 +94,7 @@ use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Overflow,
     Plan, Rib,
 };
-use crate::{Run, TraceEnd, TraceError};
+use crate::{PlanError, Run, TraceEnd, TraceError};
 
 /// How a turn of two rounds is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2362,7 +2363,7 @@ fn held(
                 }
                 // where the rail meets the face's end: the end at the rail's distance from the edge
                 let near = point + d * (reach / side);
-                let met = curve.invert(near, Some(interval)).ok()?.foot().point;
+                let met = met_on_end(curve, interval, near)?;
                 let dir = (met - point).normalized().map_or(d, |u| *u);
                 if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
                     held.push(dir);
@@ -2386,6 +2387,16 @@ fn held(
         Some(if n.dot(out) < 0.0 { -n } else { n })
     })();
     Retried { value, retried }
+}
+
+/// Where a rail meets a face's end `curve` over `interval`, from `near`, the point at the
+/// rail's distance along the end's line out of the vertex: the end's own nearest point to
+/// `near`, as the pin's `edge_closest_point` minimises over the edge's interval, so a point
+/// past the end's far vertex meets it there, not on its curve run on (row `PF1507`). `None`
+/// where the inversion is refused.
+fn met_on_end(curve: &Curve, interval: &Extent1d, near: Point3) -> Option<Point3> {
+    let inv = curve.invert(near, Some(interval)).ok()?;
+    Some(curve.foot_within(interval, near, inv).point)
 }
 
 /// The spine parameter where `rail` crosses the plane through `at` with normal `m`, from the
@@ -3838,6 +3849,128 @@ pub fn setbacks(
         });
     }
     Ok(out)
+}
+
+/// The least setback at `corner` of `plan` (planned from `asks` on `body`): the largest of
+/// its rounds' leasts, each where the rails beside the round cross along it, so a setback
+/// asked there must reach past it ([`setbacks`] refuses one under it,
+/// [`SetbackError::TooShort`]). The same leasts [`setbacks`] gives, by the same route:
+/// beside a curved face its own (`curved`, the pin's `curved_least`), else the closed form
+/// for plane rounds on line edges ([`clearing`]; the pin's app `setback_minimum`: a rail
+/// `r tan(psi / 2)` from its edge, the rails of edges at `alpha` on a face, `d1` and `d2`
+/// from them, crossing `(d2 + d1 cos alpha) / sin alpha` along the first).
+///
+/// # Errors
+///
+/// As [`setbacks`], less the refusals of an asked or default setback: the closed form's
+/// [`SetbackError::NotLine`], [`SetbackError::NotPlanar`], [`SetbackError::FaceCorner`]
+/// and [`SetbackError::NeverClears`], and [`SetbackError::NoSize`].
+pub fn least_setback(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Result<Length, SetbackError> {
+    if let Some(least) = curved::curved_least(body, plan, asks, corner) {
+        return Ok(Length::from_mm(least.into_iter().fold(0.0, f64::max)));
+    }
+    let v = corner.vertex();
+    let blended = corner.blended();
+    let mut least = 0.0_f64;
+    for &e in blended {
+        least = least.max(clearing(body, plan, asks, blended, e, v)?.least);
+    }
+    Ok(Length::from_mm(least))
+}
+
+/// The least setback a corner of rounds of `radius` along every edge at `vertex` takes
+/// ([`least_setback`]): what a form shows before a setback fillet runs (the pin's app
+/// `fillet_least_setback`). The rounds are planned to the document's approximation.
+///
+/// # Errors
+///
+/// [`LeastSetbackError::Plan`] where the rounds are not planned;
+/// [`LeastSetbackError::NotMeet`] where `vertex` is not in the body or its rounds do not
+/// meet there as three or more (no setback corner); [`LeastSetbackError::Setback`] for
+/// [`least_setback`]'s refusals.
+pub fn vertex_least_setback(
+    body: &Brep,
+    vertex: VertexId,
+    radius: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Length, LeastSetbackError> {
+    let not_meet = LeastSetbackError::NotMeet { vertex };
+    let edges: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| e.ends().contains(&vertex))
+        .map(scx_brep::Edge::id)
+        .collect();
+    if edges.len() < 3 {
+        return Err(not_meet);
+    }
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(radius),
+        section: Section::Circle,
+    }];
+    let tolerance = cx.doc.resolution().approx();
+    let plan = crate::plan::plan(body, &asks, tolerance, &mut cx.budget(), cx.stop)
+        .map_err(LeastSetbackError::Plan)?;
+    let corner = plan
+        .corners()
+        .iter()
+        .find(|c| c.vertex() == vertex && matches!(c.kind(), CornerKind::Meet { .. }))
+        .ok_or(not_meet)?;
+    least_setback(body, &plan, &asks, corner).map_err(LeastSetbackError::Setback)
+}
+
+/// Why [`vertex_least_setback`] gives no least.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum LeastSetbackError {
+    /// The rounds along the vertex's edges are not planned.
+    Plan(PlanError),
+    /// The vertex is not in the body, or fewer than three rounds meet there.
+    NotMeet {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The corner's least is refused ([`least_setback`]).
+    Setback(SetbackError),
+}
+
+impl LeastSetbackError {
+    /// How the failure is classified.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Plan(cause) => cause.kind(),
+            Self::NotMeet { .. } => ErrorKind::Unsupported,
+            Self::Setback(cause) => cause.kind(),
+        }
+    }
+}
+
+impl fmt::Display for LeastSetbackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Plan(cause) => write!(f, "the rounds at the vertex are not planned: {cause}"),
+            Self::NotMeet { .. } => {
+                write!(f, "fewer than three rounds meet at the vertex")
+            }
+            Self::Setback(cause) => write!(f, "{cause}"),
+        }
+    }
+}
+
+impl std::error::Error for LeastSetbackError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Plan(cause) => Some(cause),
+            Self::NotMeet { .. } => None,
+            Self::Setback(cause) => Some(cause),
+        }
+    }
 }
 
 /// Round `e` at its end `v`, cleared of the edges beside it ([`clearing`]).
@@ -6358,6 +6491,27 @@ mod spokes {
         assert_eq!(split(at(scx_num::math::HALF_PI)), Some(false));
         // half a turn on: on the circle, a quarter turn past the arc's end
         assert_eq!(split(at(scx_num::math::PI)), None);
+    }
+
+    /// Row `PF1507`: a rail meets a curved face end on the end itself. A point half a turn
+    /// round the end's circle from a quarter arc meets it at the arc's nearer end, not at
+    /// the circle's own foot past it; a point beside the arc meets it at its foot.
+    #[test]
+    fn a_rail_meets_a_curved_end_on_the_end_itself() {
+        let arc =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(R), Sense::Forward).unwrap());
+        let ni = Extent1d::new(0.0, scx_num::math::HALF_PI).unwrap();
+        let at = |a: f64, r: f64| Point3::new(r * fmath::cos(a), r * fmath::sin(a), 0.0);
+        let past = met_on_end(&arc, &ni, at(0.9 * scx_num::math::PI, 1.5 * R)).unwrap();
+        assert!(
+            (past - at(scx_num::math::HALF_PI, R)).length() < 1e-12,
+            "{past:?}"
+        );
+        let beside = met_on_end(&arc, &ni, at(0.25 * scx_num::math::PI, 1.5 * R)).unwrap();
+        assert!(
+            (beside - at(0.25 * scx_num::math::PI, R)).length() < 1e-12,
+            "{beside:?}"
+        );
     }
 }
 

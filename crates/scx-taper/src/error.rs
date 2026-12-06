@@ -66,6 +66,14 @@ pub enum TaperRefusal {
         /// The radius of curvature where the fold was found.
         radius: Length,
     },
+    /// A direction not square to the profile's plane ([`span_along`](crate::span_along)):
+    /// the drafted extrusion runs along the plane's normal, and a direction only picks the
+    /// side. Also a direction of no length or with a coordinate not finite.
+    Oblique {
+        /// The cosine of the angle between the direction and the plane's normal (`NaN` for a
+        /// direction with no length or not finite).
+        cos: f64,
+    },
 }
 
 /// What this build does not make.
@@ -168,6 +176,7 @@ impl TaperError {
                 TaperRefusal::Resolution { .. } => "Resolution",
                 TaperRefusal::Span { .. } => "Span",
                 TaperRefusal::Folds { .. } => "Folds",
+                TaperRefusal::Oblique { .. } => "Oblique",
             },
             Self::Unsupported(u) => match u {
                 TaperUnsupported::GeneralCurve { .. } => "GeneralCurve",
@@ -211,6 +220,10 @@ impl fmt::Display for TaperError {
                 "the drafted wall of a segment folds at about height {} mm (radius {} mm)",
                 at.mm(),
                 radius.mm()
+            ),
+            Self::Refused(TaperRefusal::Oblique { cos }) => write!(
+                f,
+                "the direction is not square to the profile's plane (cosine {cos} with its normal)"
             ),
             Self::Refused(TaperRefusal::AngleOutOfRange { angle }) => {
                 write!(f, "taper angle {angle} rad is not within 90 degrees")

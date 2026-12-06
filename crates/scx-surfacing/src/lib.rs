@@ -17,6 +17,7 @@ mod error;
 mod exit;
 pub mod fair;
 pub mod fill;
+pub mod ruled;
 
 pub use error::{Caused, Feature, FeatureError, Stage, StepName};
 pub use exit::{Featured, exit_since};

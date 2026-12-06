@@ -21,7 +21,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{
     BlendAsk, BlendOptions, Corner, CurvedFace, FillMade, SectionForm, SetBack, SetbackError, Size,
-    SpringForm, plan, setback_fill, setback_hole, setbacks,
+    SpringForm, least_setback, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx, Scratch};
@@ -430,4 +430,26 @@ fn d_prism_blend_pass_builds_the_whole_prism() {
     .value;
     assert!((v - 2_256.112_366_400_959).abs() <= 1e-6, "{v}");
     assert_eq!(format!("{out:?}"), format!("{:?}", run()));
+}
+
+/// The least setback at the D prism's corner is the largest of the leasts [`setbacks`]
+/// gives there, at the origin and far from it (`curved_least`'s route).
+#[test]
+fn d_prism_least_setback_is_its_rounds_largest_least() {
+    for o in [0.0, 1.0e3] {
+        let prism = Prism::new(o);
+        let sets = setbacks(
+            &prism.body,
+            &prism.plan,
+            &prism.asks,
+            prism.corner(),
+            &BlendOptions::default(),
+        )
+        .unwrap();
+        let want = sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max);
+        let got = least_setback(&prism.body, &prism.plan, &prism.asks, prism.corner())
+            .unwrap()
+            .mm();
+        assert!(want > 0.0 && got == want, "at {o}: {got} != {want}");
+    }
 }

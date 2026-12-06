@@ -6362,9 +6362,59 @@ fn wall_copy(
     (gap <= tol).then(|| (Curve::Nurbs(Arc::new(copy)), gap))
 }
 
+/// The nearest to `p` of `runs` (each a curve over its domain, with a key), by its distance to
+/// the run itself, not to the curve run on past it ([`Curve::foot_within`], row `PF1507`): a
+/// run whose curve passes near `p` only beyond its ends is as far as its nearer end. One
+/// budget unit per run. A run whose inversion is refused for a cause other than the budget
+/// or the stop is left out, and the answer says so (`skipped`), for the caller to record.
+///
+/// # Errors
+///
+/// [`Halt`](crate::flat::Halt) where the budget runs out or the call is stopped.
+pub(crate) fn nearest_run<'c, T>(
+    runs: impl IntoIterator<Item = (&'c Curve, Option<Extent1d>, T)>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NearestRun<T>, crate::flat::Halt> {
+    use crate::flat::Halt;
+    let mut out = NearestRun {
+        nearest: None,
+        skipped: false,
+    };
+    for (curve, domain, key) in runs {
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        let d = match curve.invert_within(p, domain.as_ref(), budget, stop) {
+            Ok(inv) => match domain {
+                Some(d) => curve.foot_within(&d, p, inv).distance,
+                None => inv.foot().distance,
+            },
+            Err(CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(Halt::Stopped),
+            Err(_) => {
+                out.skipped = true;
+                continue;
+            }
+        };
+        if out.nearest.as_ref().is_none_or(|(m, _)| d < *m) {
+            out.nearest = Some((d, key));
+        }
+    }
+    Ok(out)
+}
+
+/// What [`nearest_run`] found.
+#[derive(Debug)]
+pub(crate) struct NearestRun<T> {
+    /// The nearest run's distance and key; `None` where no run was read.
+    pub(crate) nearest: Option<(f64, T)>,
+    /// Whether a run's inversion was refused and the run left out.
+    pub(crate) skipped: bool,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, leaves_at, projected};
+    use super::{Off, Projected, leaves_at, nearest_run, projected};
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
@@ -6460,5 +6510,54 @@ mod tests {
             matches!(refused, Err(Off::Gap(g)) if g.is_none_or(|g| g > REACH)),
             "{refused:?}"
         );
+    }
+
+    /// Row `PF1507`: the nearest run is judged by the run itself. A line run 10 to 20 along a
+    /// line through `p` is 10 away, and a quarter arc of a unit circle through `p` (its
+    /// circle's foot half a turn from the arc) is about 1.41 away; a run 1 away beside `p`
+    /// is nearer than both, though both curves pass through `p`.
+    #[test]
+    fn the_nearest_run_is_judged_over_its_domain() {
+        let ivl = |a: f64, b: f64| Extent1d::new(a, b);
+        let far = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let arc = Curve::Circle(
+            Circle::new(
+                Frame::new(Point3::new(1.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let beside = Curve::Line(Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::X).unwrap());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = nearest_run(
+            [
+                (&far, ivl(10.0, 20.0), 0),
+                (&arc, ivl(0.0, core::f64::consts::FRAC_PI_2), 1),
+                (&beside, ivl(-1.0, 1.0), 2),
+            ],
+            Point3::ORIGIN,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let (d, key) = got.nearest.unwrap();
+        assert_eq!(key, 2);
+        assert!((d - 1.0).abs() < 1e-12, "{d}");
+        assert!(!got.skipped);
+        // without the beside run, the arc's nearer end (1, 1, 0) is the nearest point
+        let got = nearest_run(
+            [
+                (&far, ivl(10.0, 20.0), 0),
+                (&arc, ivl(0.0, core::f64::consts::FRAC_PI_2), 1),
+            ],
+            Point3::ORIGIN,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let (d, key) = got.nearest.unwrap();
+        assert_eq!(key, 1);
+        assert!((d - core::f64::consts::SQRT_2).abs() < 1e-12, "{d}");
     }
 }

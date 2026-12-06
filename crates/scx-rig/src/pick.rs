@@ -8,7 +8,7 @@
 //! its index. On a body scx built itself (the whole-case chain) the record's order means
 //! nothing, so a pick is read by its place: an edge by its two ends, a vertex by its point
 //! (each within the body's coincidence zone), a face by the nearest face to its pick point
-//! within the aperture (`scx_bodyq::pick_at`).
+//! within the aperture, the first of equal ones (`scx_bodyq::pick_by_points`, `Tie::First`).
 //!
 //! A pick that names nothing lands [`Land::Input`] with the bare reason; the op's mapping puts
 //! its own name before it.
@@ -182,18 +182,27 @@ pub fn faces(sel: &Json, o: Operand<'_>, cx: &Cx<'_>) -> Result<Vec<FaceId>, Lan
         .map(|q| point(q).ok_or_else(|| Land::Input("point".into())))
         .collect::<Result<_, _>>()?;
     let aperture = num(get(sel, "tolerance")).ok_or_else(|| Land::Input("tolerance".into()))?;
-    let found = scx_bodyq::pick_at(
+    let rule = scx_bodyq::PickRule {
+        tie: scx_bodyq::Tie::First,
+        smooth: None,
+    };
+    let found = scx_bodyq::pick_by_points(
         o.body,
         &pts,
         EntityKind::Face,
         Length::from_mm(aperture),
+        rule,
         &mut cx.budget(),
         cx.stop,
     )
-    .map_err(|e| crate::landed(e.kind(), e.name()))?;
-    found
-        .iter()
-        .map(|near| match near.first().map(|p| p.entity) {
+    .map_err(|e| match e {
+        scx_bodyq::BodyqError::Refused(scx_bodyq::BodyqRefusal::PickNone { .. }) => {
+            Land::Input("no face at its point".into())
+        }
+        e => crate::landed(e.kind(), e.name()),
+    })?;
+    (0..pts.len())
+        .map(|i| match found.entity_of(i) {
             Some(Entity::Face(f)) => Ok(f),
             _ => Err(Land::Input("no face at its point".into())),
         })
