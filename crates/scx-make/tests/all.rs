@@ -10,6 +10,7 @@ mod coons_bicubic;
 mod direct_calls;
 mod drum_sleeve;
 mod editable_sheet;
+mod elbow_tube;
 mod extrude;
 mod extrude_general;
 mod extrude_runs;

@@ -224,6 +224,8 @@ fn a_frustum_top_deleted_closes_at_the_apex() {
 }
 
 #[test]
+/// Four walls that never meet, all holding the vertical lines under a top whose normal is
+/// vertical: the pin's `NotEnclosed` (its `a_box_face_is_refused_as_not_enclosed`, PF1228).
 fn a_box_top_is_refused_as_its_walls_never_meet() {
     let block = block_at([0.0; 3], [10.0; 3]);
     let top = faces_in(&block, ext([0.0, 0.0, 10.0], [10.0, 10.0, 10.0]));
@@ -232,7 +234,7 @@ fn a_box_top_is_refused_as_its_walls_never_meet() {
         err,
         LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
             faces: top,
-            why: NoClosure::NoMeet,
+            why: NoClosure::NotEnclosed,
         }))
     );
 }
@@ -248,7 +250,7 @@ fn a_prism_top_over_three_parallel_walls_is_refused() {
     assert!(matches!(
         err,
         LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
-            why: NoClosure::NoMeet,
+            why: NoClosure::NotEnclosed,
             ..
         }))
     ));

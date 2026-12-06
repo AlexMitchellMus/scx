@@ -1292,3 +1292,131 @@ fn a_folds_onset_does_not_hang_on_the_scans_stations() {
     let clear = law_round(&[2.0, 3.0, 3.0, 2.0]);
     assert_eq!(clear.balls_fold(run(0.0, 20.0), &stop).unwrap(), None);
 }
+
+/// The round where a post's cavity (radius 10 about `z`) meets its ceiling `z = 10`, rounded
+/// by 6 (PF1552's one-post shell): the ball's centre runs on the circle of radius 4 at height
+/// 4, inside the ball's own radius, so the round is a spindle torus, no analytic kind.
+fn post_rim() -> Blend {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let wall = Surface::Cylinder(
+        Cylinder::new(frame(Point3::ORIGIN, z), mm(10.0), Sense::Forward).unwrap(),
+    );
+    let ceiling = plane(Point3::new(0.0, 0.0, 10.0), z);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(0.0, 0.0, 4.0), z),
+            mm(4.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(ceiling),
+                // the ball is below the ceiling and inside the wall
+                Side::Back,
+                Curve2::Circle(Circle2::new(Frame2::WORLD, mm(4.0), Sense::Forward).unwrap()),
+            ),
+            Support::new(
+                Arc::new(wall),
+                Side::Back,
+                // the wall's u is arc length round it (radius 10), its v the height
+                Curve2::Line(Line2::new(Point2::new(0.0, 4.0), Vec2::new(10.0, 0.0)).unwrap()),
+            ),
+        ],
+        spine,
+        Size::Constant(mm(6.0)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The point of `n` at the spine parameter `t` and the section's `tau`, through its leader.
+fn led_point(n: &BlendNet, t: f64, tau: f64) -> Point3 {
+    let [x, y, z] = n.net().point([n.leader().u(t), tau], ABOVE).unwrap();
+    Point3::new(x, y, z)
+}
+
+/// Truth row (PF1552, the pin's exact round of class Circle with a revolution net): the post
+/// rim's spindle round is revolved exactly, 3 spans for three quarters of a turn (the pin's
+/// 3) and 4 for the whole turn, each within its rounding of the spindle torus; its feet at
+/// every spine parameter are the station's, through the leader map.
+#[test]
+fn a_spindle_rounds_revolution_net_is_exact() {
+    use core::f64::consts::{FRAC_PI_2, PI, TAU};
+    let b = post_rim();
+    let three = b
+        .to_nurbs_revolved(run(0.0, 1.5 * PI), 1e-9)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(three.leader(), super::Leader::Arcs(_)));
+    assert_eq!(three.spans().len(), 3);
+    let ends: Vec<f64> = three.spans().iter().map(|s| s.along().max()).collect();
+    for (got, want) in ends.iter().zip([FRAC_PI_2, PI, 1.5 * PI]) {
+        assert!((got - want).abs() <= 1e-15 * TAU, "{got} vs {want}");
+    }
+    assert_eq!(
+        three.spans().last().map(|s| s.along().max()),
+        Some(1.5 * PI)
+    );
+    let bound = three.bound().unwrap();
+    assert!(bound <= 1e-12, "{bound}");
+    let whole = b.to_nurbs_revolved(run(0.0, TAU), 1e-9).unwrap().unwrap();
+    assert_eq!(whole.spans().len(), 4);
+    for k in 0..=24 {
+        let t = 1.5 * PI * f64::from(k) / 24.0;
+        let (c, s) = (fmath::cos(t), fmath::sin(t));
+        // the station's feet are the net's ends down `v`
+        let st = super::station::solve(&b, t).unwrap();
+        for (tau, foot) in [(0.0, st.feet()[0]), (1.0, st.feet()[1])] {
+            let gap = (led_point(&three, t, tau) - foot).length();
+            assert!(gap <= 1e-9, "t {t} tau {tau}: {gap}");
+        }
+        for j in 0..=8 {
+            let p = led_point(&three, t, f64::from(j) / 8.0);
+            // in the meridian plane at `t`, on the ball about `(4, 4)` there
+            let rho = p.x * c + p.y * s;
+            let off = (p.y * c - p.x * s).abs();
+            let gap = (Vec2::new(rho - 4.0, p.z - 4.0).length() - 6.0).abs();
+            assert!(off <= 1e-12 && gap <= bound + 1e-12, "{off} {gap} at {p:?}");
+            // between the feet: below the ceiling, inside the wall
+            assert!(p.z <= 10.0 + 1e-12 && rho <= 10.0 + 1e-12, "{p:?}");
+        }
+    }
+}
+
+/// The revolution net is the class's alone: a round along a line or a bent spine between two
+/// planes has none, and a bore's rim (a ring torus) has one within its rounding of the torus.
+#[test]
+fn only_coaxial_rounds_are_revolved() {
+    assert!(
+        square(1.0, Section::Circle, x_line(1.0))
+            .to_nurbs_revolved(run(0.0, 1.0), 1e-9)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        square(1.0, Section::Circle, bent(1.0))
+            .to_nurbs_revolved(run(1.2, 1.9), 1e-9)
+            .unwrap()
+            .is_none()
+    );
+    let n = rim()
+        .to_nurbs_revolved(run(0.3, 2.0), 1e-9)
+        .unwrap()
+        .unwrap();
+    let bound = n.bound().unwrap();
+    for s in n.spans() {
+        let [lo, hi] = [s.along().min(), s.along().max()];
+        for k in 0..=6 {
+            let t = lo + (hi - lo) * f64::from(k) / 6.0;
+            for j in 0..=6 {
+                let p = led_point(&n, t, f64::from(j) / 6.0);
+                let rho = Vec2::new(p.x - 15.0, p.y - 15.0).length();
+                let gap = (Vec2::new(rho - 5.3, p.z - 9.7).length() - 0.3).abs();
+                assert!(gap <= bound + 1e-12, "{gap} > {bound}");
+            }
+        }
+    }
+}
