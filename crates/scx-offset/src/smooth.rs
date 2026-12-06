@@ -25,7 +25,10 @@
 //! cavity sides): the faces' offsets touch along the moved edge, so their section has no
 //! transverse branch to trace. [`moved_edges`] gives the join those edges' moved lines and
 //! circles, checked on both new surfaces at `SAMPLES` points, and the replacement takes
-//! them as given instead of intersecting.
+//! them as given instead of intersecting. Two closed-form faces whose offsets are one surface
+//! (the coplanar walls of a swept or extruded body's runs, row `PF1431`) touch all over and have
+//! no section either: their edge is carried the same way, as the pin's `EdgeuseOffset` mates
+//! every tangent sector and leaves the pair out of the merge's intersections.
 //!
 //! **Cost.** A body with an asked face missing, two distances or a face of another kind is
 //! turned down on one pass over its faces. Otherwise each face's closed-form offset (O(1)) and,
@@ -265,7 +268,11 @@ pub(crate) fn moved_edges(
             new.get(&fa).copied().unwrap_or(oa),
             new.get(&fb).copied().unwrap_or(ob),
         );
-        if fa == fb || (analytic(sa) && analytic(sb)) {
+        // Two closed-form faces meet by their closed form, unless their new surfaces are one
+        // surface (coplanar walls of a swept or extruded body moved alike, row `PF1431`):
+        // they touch all over and have no section, so their edge is carried as the pin's
+        // tangent sectors are (`EdgeuseOffset`, `relates_mated_offsets`).
+        if fa == fb || (analytic(sa) && analytic(sb) && !one_surface(body, fa, fb, sa, sb)) {
             continue;
         }
         let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
@@ -335,6 +342,16 @@ pub(crate) fn moved_edges(
         }
     }
     given
+}
+
+/// Whether the faces `fa` and `fb` of `body` go on one surface: `sa` and `sb` are the same point
+/// set over the two faces' boxes (only the same record without boxes).
+fn one_surface(body: &Brep, fa: FaceId, fb: FaceId, sa: &Surface, sb: &Surface) -> bool {
+    let bbox = |f: FaceId| body.face(f).and_then(scx_brep::Face::bounding_box);
+    bbox(fa).zip(bbox(fb)).map(|(x, y)| x.union(y)).map_or_else(
+        || sa == sb,
+        |o| scx_surface::same_surface(sa, sb, &o, body.resolution()),
+    )
 }
 
 /// The images of `body`'s smooth vertices under an offset moving each face of `alongs` by its
