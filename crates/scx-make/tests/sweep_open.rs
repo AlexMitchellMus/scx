@@ -14,7 +14,7 @@
     clippy::float_cmp
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -262,8 +262,84 @@ fn bad_open_sweeps_are_refused() {
         start: p3(0.0, 5.0, 5.0),
         angle: FRAC_PI_2,
     };
+    // Across a corner next to an arc piece, a chain off the corner's axis reaches the mitre
+    // plane on the arc's walls on one side and on a line on the other: the two runs' cuts
+    // are not one curve, and the corner is refused by name (KC-18 ruling, 12-06).
+    let across = chain(&[[0.0, -1.0], [0.0, 1.0]]);
     assert_eq!(
-        refused(&line10, &xy(), &[up, over, bend]),
+        refused(&across, &xy(), &[up, over, bend]),
         MakeError::Unsupported(Unsupported::CornerOnArc { corner: 1 })
     );
+}
+
+/// The arc piece `r` 5 about `-x` through `(0, 5, 0)`: from the origin going up `+z`, a
+/// quarter turn on to `(0, 5, 5)` going `+y`.
+fn quarter() -> Piece {
+    Piece::Arc {
+        centre: p3(0.0, 5.0, 0.0),
+        axis: (-Vec3::X).normalized().unwrap(),
+        start: Point3::ORIGIN,
+        angle: FRAC_PI_2,
+    }
+}
+
+/// A corner next to an arc piece where the runs meet on one curve (module `sweep::cornered`,
+/// "Sheets"): each run cut back to the mitre plane and the runs stitched into one sheet,
+/// with no edge left open on the mitre.
+///
+/// - A chain along the corner's axis lies in the mitre plane: the quarter turn's wall
+///   (Pappus: 2 times 5 pi / 2) and the line's (2 times 10), as in the application's
+///   probe (which built 3 faces, 10 of 11 edges free, area 37.91: docs/12
+///   `sheet-arc-corner-sewn-over`).
+/// - Line, corner, then an arc piece, the chain again along the corner's axis (the corner
+///   `bad_open_sweeps_are_refused` refused before KC-18 item 1): 50 + 50 + 10 times 5 pi / 2.
+/// - A chain wholly behind the mitre plane of a corner after the arc (radii 6 to 7, the
+///   leaving line skew, a right-angle turn): it reaches the plane on the leads alone, mitred
+///   as lines are: the arc's wall (1 times 6.5 pi / 2), the line's (1 times 10) and both
+///   leads' stretches to the plane, a point `r` out reaching it `r / sqrt 2` past the joint
+///   on each side (`2 r / sqrt 2` over `r` from 1 to 2: `1.5 sqrt 2`).
+#[test]
+fn corners_next_to_arcs_where_the_runs_meet() {
+    let skew = Vec3::new(1.0, 0.0, -1.0).normalized().unwrap().as_vec() * 10.0;
+    let j = p3(0.0, 5.0, 5.0);
+    let cases: [(Polycurve, Vec<Piece>, f64); 3] = [
+        (
+            chain(&[[-1.0, 0.0], [1.0, 0.0]]),
+            vec![quarter(), line(j, p3(0.0, 5.0, 15.0))],
+            2.0 * 5.0 * FRAC_PI_2 + 20.0,
+        ),
+        (
+            chain(&[[0.0, 0.0], [10.0, 0.0]]),
+            vec![
+                line(Point3::ORIGIN, p3(0.0, 0.0, 5.0)),
+                line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0)),
+                Piece::Arc {
+                    centre: p3(0.0, 10.0, 5.0),
+                    axis: (-Vec3::X).normalized().unwrap(),
+                    start: p3(0.0, 5.0, 5.0),
+                    angle: FRAC_PI_2,
+                },
+            ],
+            100.0 + 10.0 * 5.0 * FRAC_PI_2,
+        ),
+        (
+            chain(&[[0.0, -1.0], [0.0, -2.0]]),
+            vec![quarter(), line(j, j + skew)],
+            6.5 * FRAC_PI_2 + 10.0 + 1.5 * SQRT_2,
+        ),
+    ];
+    for (k, (profile, pieces, want)) in cases.iter().enumerate() {
+        let (body, faces) = swept(profile, &xy(), pieces);
+        near(area_of(&body), *want, 1e-9);
+        // one sheet, each face sharing its edges with its neighbours: the free edges are the
+        // chain's two ends' paths and the chain at the path's two ends
+        let (all, free) = edges(&body);
+        let faces_n = body.faces().len();
+        assert_eq!(
+            all - free,
+            faces_n - 1,
+            "case {k}: {all} edges, {free} free, {faces_n} faces"
+        );
+        assert_eq!(faces.walls.len(), pieces.len(), "case {k}");
+    }
 }

@@ -909,8 +909,10 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// loop, each segment at its index as given.
 ///
 /// SolidCraft sweeps each smooth run of the path on its own, extended past each corner, cuts
-/// each back at the corner's bisector plane and stitches the runs; here the mitre is built
-/// exactly in one draft, as the solid sweep's is.
+/// each back at the corner's bisector plane and stitches the runs; here the mitre between
+/// lines is built exactly in one draft, as the solid sweep's is. A corner next to an arc
+/// piece takes SolidCraft's runs (module `cornered`, "Sheets"): each run's sheet cut back to
+/// the mitre plane and the runs stitched, where the two runs meet on one curve of it.
 ///
 /// # Errors
 ///
@@ -920,9 +922,13 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   piece's axis comes within the chain's corner band: a chain does not turn in place on the
 ///   axis), [`Refusal::MitresMeet`], [`Refusal::ArcTurn`], [`Refusal::ClosedTurned`],
 ///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
-///   [`Unsupported::CornerOnArc`] (a corner next to an arc piece), [`Unsupported::Segment`]
-///   and [`Unsupported::SpindleTorus`]; a [`Defect`](crate::Defect) when the body does not
-///   finish, or [`MakeError::Full`].
+///   [`Unsupported::CornerOnArc`] (a corner next to an arc piece where the section reaches
+///   the mitre plane along the arc's walls, so the runs' cuts are not one curve),
+///   [`Unsupported::Segment`] and [`Unsupported::SpindleTorus`]; a [`Defect`](crate::Defect)
+///   when the body does not finish, or [`MakeError::Full`].
+/// - Through a corner next to an arc piece: [`Unsupported::CornerJoin`] for a cut not made,
+///   [`Unsupported::CornerSew`] for a stitch refused, [`Unsupported::CornerSeamOpen`] for a
+///   mitre edge the stitch could not join, [`Unsupported::CornerWallLost`].
 pub fn sweep_open(
     profile: &Polycurve,
     plane: &Frame,
@@ -930,6 +936,9 @@ pub fn sweep_open(
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     cx.stop.check()?;
+    if cornered::takes(path, cx.doc.resolution()) {
+        return cornered::open(profile, plane, path, cx);
+    }
     walls::build_open(profile, plane, path, *cx.doc)
 }
 

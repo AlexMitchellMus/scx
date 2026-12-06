@@ -160,12 +160,12 @@ pub(crate) fn build_open(
 
 /// What a sweep carries: a region's loops, capped on an open path, or a chain's walls alone.
 #[derive(Clone, Copy)]
-enum Profile<'a> {
+pub(super) enum Profile<'a> {
     Region(&'a Region),
     Chain(&'a Polycurve),
 }
 
-fn built(
+pub(super) fn built(
     profile: Profile<'_>,
     frame: &Frame,
     path: &Path,

@@ -29,27 +29,46 @@
 //! piece); a lead's walls are not a piece's. A wall the cuts take whole is
 //! [`Unsupported::CornerWallLost`].
 //!
+//! **Sheets** (an open chain's walls, [`sweep_open`](crate::sweep_open), KC-18; SolidCraft's
+//! `sweep_sheet` through its `cornered`). The runs, leads and cutter boxes are the solid's.
+//! Each run's sheet is trimmed by each box's face on its mitre plane
+//! ([`scx_boolean::trim`]), keeping what a point of the run's own walls picks (the chain's
+//! first segment's middle halfway along the run), and the cut runs are stitched
+//! ([`scx_stitch::stitch`]). Two runs meet on one curve of the plane only where every point
+//! of the section at the corner reaches the plane along a line or a lead on both sides; a
+//! point an arc carries to the plane lands elsewhere on each side (by about the square of
+//! its reach past the plane over the arc's radius). That is decided up front from the
+//! section's reach across the plane ([`meets`]), and a corner where it fails is
+//! [`Unsupported::CornerOnArc`] (the 12-06 ruling: never sewn over a gap; PF1536 fills the
+//! gap with planar faces as the solid's union does). SolidCraft cuts with whole planes and
+//! sews at ten times the record's tolerance, joining edges that lie apart (docs/12
+//! `sheet-arc-corner-sewn-over`). An edge the stitch leaves open on a mitre the plan proved
+//! met is [`Unsupported::CornerSeamOpen`].
+//!
 //! The mitre between an arc's run and the next is the Booleans' plane-surface curve, not a
 //! closed form: exactly as exact as the Boolean's intersection curve. What is not checked:
 //! two mitre planes of one run meeting inside its section (a run shorter than its mitres),
 //! which SolidCraft does not check either.
 
-use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all, trim};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, FaceId};
+use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Polycurve, Region, Segment};
+use scx_stitch::{StitchError, Want, stitch};
 
 use super::ends::{kept, taken};
-use super::walls::{self, SweepFaces, reach, renamed};
+use super::walls::{self, Profile, SweepFaces, reach, renamed};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Stop, frames};
 use crate::revolve::Wall;
+use crate::sheet::sheet;
 
 /// A cut corner: the joint, the arriving and the leaving unit tangents.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +76,9 @@ struct Mitre {
     at: Point3,
     from: UnitVec3,
     to: UnitVec3,
+    /// The corner's number ([`Stop::Corner`]); a closed path's closing corner is the one
+    /// after its last.
+    corner: usize,
 }
 
 impl Mitre {
@@ -122,15 +144,19 @@ fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
         return None;
     }
     let is_arc = |i: usize| matches!(joints.get(i), Some((Piece::Arc { .. }, _)));
+    let mut corners = 0;
     let before: Vec<Option<Mitre>> = joints
         .iter()
         .enumerate()
         .map(|(i, (_, c))| {
+            let corner = corners;
+            corners += usize::from(c.is_some());
             c.filter(|_| i > 0 && (is_arc(i - 1) || is_arc(i)))
                 .map(|c| Mitre {
                     at: c.at,
                     from: c.from,
                     to: c.to,
+                    corner,
                 })
         })
         .collect();
@@ -145,6 +171,7 @@ fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
                 at: ends(first).0,
                 from: t_end,
                 to: t_start,
+                corner: corners,
             })
         }
         _ => None,
@@ -203,7 +230,9 @@ impl Section<'_> {
     /// the section about the arc's axis over the stretch back to the plane moves it along
     /// each of the box's axes (#23185: an arc bending along the corner's axis). The pads
     /// are SolidCraft's: a twentieth of each span, the stretch's tenth more turn, and
-    /// 1e-3 mm.
+    /// 1e-3 mm. The box's frame (its corner on the mitre plane, `z` the cut side, `x` the
+    /// corner's axis) and its size: its face on the plane is the `x, y` rectangle of the size's
+    /// first two.
     #[allow(clippy::many_single_char_names)]
     fn cutter(
         &self,
@@ -212,8 +241,7 @@ impl Section<'_> {
         dir: Vec3,
         lead: f64,
         arc: Option<(Point3, UnitVec3, f64)>,
-        cx: &mut Cx<'_>,
-    ) -> Result<Brep, MakeError> {
+    ) -> Result<(Frame, [Length; 3]), MakeError> {
         let (normal, axis, _, _) = m.frame()?;
         let at = m.at;
         let n = if exit { normal } else { -normal };
@@ -286,7 +314,7 @@ impl Section<'_> {
             Length::from_mm(v1 - v0),
             Length::from_mm(depth),
         ];
-        Ok(block(&frame, size, cx)?.body)
+        Ok((frame, size))
     }
 }
 
@@ -417,11 +445,100 @@ pub(super) fn plain(
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    swept(Profile::Region(profile), plane, path, cx)
+}
+
+/// The open sweep's walls of the chain `profile`, placed in `plane`, along `path`, a path
+/// [`takes`] takes (module docs, "Sheets"): each run's sheet cut back to its mitre planes and
+/// the runs stitched, where every cut corner's runs meet on one curve
+/// ([`meets`]); otherwise [`Unsupported::CornerOnArc`] for the first corner where they
+/// do not.
+pub(super) fn open(
+    profile: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    swept(Profile::Chain(profile), plane, path, cx)
+}
+
+/// One run as it is swept: its given pieces, the route with its leads, the frame it starts
+/// in, its sections at its two ends and its leads' lengths.
+struct Planned {
+    /// The corners cut at its start and its end (a chain's section in the mitre plane is
+    /// not cut).
+    entry: Option<Mitre>,
+    exit: Option<Mitre>,
+    run: Run,
+    given: Vec<Piece>,
+    core: Path,
+    start: (Point3, Vec3, Vec3),
+    end: (Point3, Vec3, Vec3),
+    pre: f64,
+    post: f64,
+    t0: UnitVec3,
+    t1: UnitVec3,
+}
+
+/// Whether the two runs at the cut corner `m` meet on one curve of its mitre plane: each
+/// point of the section arriving there (`end`) reaches the plane along a line or a lead on
+/// both sides, never along an arc's walls. A point the arriving run carries past the plane
+/// before the joint (ahead along the plane's normal) reaches it on the arriving piece; one
+/// short of it (behind), on the leaving piece, since the leaving run's section is the
+/// arriving one turned through the corner and the two meet across the plane as mirror
+/// images. So an arriving arc needs the section wholly behind the plane, a leaving arc
+/// wholly ahead of it, within the zone; arcs on both sides need it on the plane, along the
+/// corner's axis. Where an arc carries a point to the plane its two runs reach it in
+/// different places, and their sheets would leave a gap there.
+fn meets(
+    m: &Mitre,
+    end: &Section<'_>,
+    arriving_arc: bool,
+    leaving_arc: bool,
+) -> Result<bool, MakeError> {
+    let (normal, ..) = m.frame()?;
+    let ahead = end.reach(m.at, normal);
+    let behind = end.reach(m.at, -normal);
+    Ok((!arriving_arc || ahead <= end.zone) && (!leaving_arc || behind <= end.zone))
+}
+
+/// Whether the section `at` lies in the mitre plane of `m`, within the zone.
+fn in_plane(m: &Mitre, at: &Section<'_>) -> Result<bool, MakeError> {
+    let (normal, ..) = m.frame()?;
+    Ok(at.reach(m.at, normal) <= at.zone && at.reach(m.at, -normal) <= at.zone)
+}
+
+/// Where face `g` of operand `k` of a stitch went.
+fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<FaceId> {
+    let o = Origin::Operand(Operand::from_raw(u32::try_from(k).ok()?), Entity::Face(g));
+    changes
+        .faces
+        .created
+        .iter()
+        .find(|(_, os)| os.contains(o))
+        .map(|(id, _)| *id)
+        .or_else(|| {
+            changes
+                .faces
+                .merged
+                .iter()
+                .find(|m| m.taken.contains(&o))
+                .map(|m| m.survivor)
+        })
+}
+
+#[allow(clippy::too_many_lines)]
+fn swept(
+    profile: Profile<'_>,
+    plane: &Frame,
+    path: &Path,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
     let Some(c) = cuts(path, res) else {
-        return walls::build(profile, plane, path, doc);
+        return walls::built(profile, plane, path, doc);
     };
     let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = pieces.len();
@@ -437,9 +554,22 @@ pub(super) fn plain(
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
-    let outer = profile.outer().segments();
+    let outer = match profile {
+        Profile::Region(r) => r.outer().segments(),
+        Profile::Chain(c) => c.segments(),
+    };
+    let section = |(origin, x, y): (Point3, Vec3, Vec3)| Section {
+        outer,
+        origin,
+        x,
+        y,
+        zone,
+    };
+    let is_arc = |i: usize| matches!(pieces.get(i), Some((Piece::Arc { .. }, _)));
 
-    let mut parts = Vec::new();
+    // Every run planned before any is built, so a corner whose runs do not meet is refused
+    // at the cost of the plan alone.
+    let mut planned = Vec::new();
     for run in runs(&c) {
         let Some(&s) = run.pieces.first() else {
             continue;
@@ -464,14 +594,6 @@ pub(super) fn plain(
             .1;
         let (a0, b1) = (ends(head).0, ends(tail).1);
         let core = path.alike(&given, res)?;
-        // the section at the run's start (on its first given piece) and at its end
-        let start = Section {
-            outer,
-            origin: a0,
-            x: px,
-            y: py,
-            zone,
-        };
         let end_turn = match run.exit {
             Some(_) => {
                 frames(&core, &[Stop::At(1.0)])
@@ -482,32 +604,82 @@ pub(super) fn plain(
             }
             None => Rotation::IDENTITY,
         };
-        let end = Section {
-            outer,
-            origin: b1,
-            x: end_turn.apply(px),
-            y: end_turn.apply(py),
-            zone,
+        let start = (a0, px, py);
+        let end = (b1, end_turn.apply(px), end_turn.apply(py));
+        if let (Profile::Chain(_), Some(m)) = (profile, run.exit) {
+            let last = run.pieces.last().copied().unwrap_or(s);
+            if !meets(&m, &section(end), is_arc(last), is_arc((last + 1) % n))? {
+                return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
+                    corner: m.corner,
+                }));
+            }
+        }
+        // A chain's section lying in a mitre plane (along the corner's axis) ends its run there
+        // as it is: no lead and no cut, its edge the neighbour's (the turn through the corner
+        // keeps the axis). A cut there would only touch the run along that edge.
+        let cut =
+            |m: Option<Mitre>, at: (Point3, Vec3, Vec3)| -> Result<Option<Mitre>, MakeError> {
+                match (profile, m) {
+                    (Profile::Chain(_), Some(m)) if in_plane(&m, &section(at))? => Ok(None),
+                    (_, m) => Ok(m),
+                }
+            };
+        let entry = cut(run.entry, start)?;
+        let exit = cut(run.exit, end)?;
+        let pre = entry.map_or(Ok(0.0), |m| section(start).lead(&m, false))?;
+        let post = exit.map_or(Ok(0.0), |m| section(end).lead(&m, true))?;
+        planned.push(Planned {
+            entry,
+            exit,
+            run,
+            given,
+            core,
+            start,
+            end,
+            pre,
+            post,
+            t0,
+            t1,
+        });
+    }
+
+    let mut parts = Vec::new();
+    for p in planned {
+        let Planned {
+            entry,
+            exit,
+            run,
+            given,
+            core,
+            start,
+            end,
+            pre,
+            post,
+            t0,
+            t1,
+        } = p;
+        let Some(&s) = run.pieces.first() else {
+            continue;
         };
-        let pre = run.entry.map_or(Ok(0.0), |m| start.lead(&m, false))?;
-        let post = run.exit.map_or(Ok(0.0), |m| end.lead(&m, true))?;
+        let (a0, px, _) = start;
+        let b1 = end.0;
         let mut route = Vec::with_capacity(given.len() + 2);
-        let lead_in = usize::from(run.entry.is_some());
-        if run.entry.is_some() {
+        let lead_in = usize::from(entry.is_some());
+        if entry.is_some() {
             route.push(Piece::Line {
                 from: a0 - t0.as_vec() * pre,
                 to: a0,
             });
         }
         route.extend_from_slice(&given);
-        if run.exit.is_some() {
+        if exit.is_some() {
             route.push(Piece::Line {
                 from: b1,
                 to: b1 + t1.as_vec() * post,
             });
         }
         let route = path.alike(&route, res)?;
-        let frame = if s == 0 && run.entry.is_none() {
+        let frame = if s == 0 && entry.is_none() {
             *plane
         } else {
             Frame::new(a0 - t0.as_vec() * pre, t0.as_vec(), px)
@@ -518,7 +690,7 @@ pub(super) fn plain(
                 .and_then(|k| run.pieces.get(k).copied())
                 .unwrap_or(s)
         };
-        let made = walls::build(profile, &frame, &route, doc).map_err(|e| renamed(e, index))?;
+        let made = walls::built(profile, &frame, &route, doc).map_err(|e| renamed(e, index))?;
         let walls: Vec<PieceWalls> = made
             .faces
             .walls
@@ -538,16 +710,57 @@ pub(super) fn plain(
             } => Some((centre, axis, angle)),
             Piece::Line { .. } | Piece::Helix { .. } => None,
         };
-        let mut blocks = Vec::with_capacity(2);
-        if let Some(m) = run.entry {
-            blocks.push(start.cutter(&m, false, -t0.as_vec(), pre, arc(head), cx)?);
+        let (Some(head), Some(tail)) = (given.first(), given.last()) else {
+            continue;
+        };
+        let mut boxes = Vec::with_capacity(2);
+        if let Some(m) = entry {
+            boxes.push(section(start).cutter(&m, false, -t0.as_vec(), pre, arc(head))?);
         }
-        if let Some(m) = run.exit {
-            blocks.push(end.cutter(&m, true, t1.as_vec(), post, arc(tail), cx)?);
+        if let Some(m) = exit {
+            boxes.push(section(end).cutter(&m, true, t1.as_vec(), post, arc(tail))?);
         }
-        let rest: Vec<&Brep> = blocks.iter().collect();
-        let done = boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
-        let map = |f: FaceId| kept(&done.body, &done.changes, f);
+        let (body, map_changes) = match profile {
+            Profile::Region(_) => {
+                let mut blocks = Vec::with_capacity(boxes.len());
+                for (frame, size) in &boxes {
+                    blocks.push(block(frame, *size, cx)?.body);
+                }
+                let rest: Vec<&Brep> = blocks.iter().collect();
+                let done =
+                    boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
+                (done.body, vec![done.changes])
+            }
+            Profile::Chain(chain) => {
+                // the sheet trimmed by each box's face on its mitre plane, keeping what a point
+                // of the run's own walls picks: the chain's middle placed halfway along the core
+                let keep = core_point(&core, chain, start)?;
+                let mut body = made.body;
+                let mut steps = Vec::with_capacity(boxes.len());
+                for (frame, size) in &boxes {
+                    let face = mitre_face(frame, size, res, cx)?;
+                    let done = trim(&body, &face, &[keep], cx).map_err(joined)?;
+                    steps.push(done.changes);
+                    body = done.body;
+                }
+                (body, steps)
+            }
+        };
+        let map = |f: FaceId| {
+            let mut at = Some(f);
+            for (k, ch) in map_changes.iter().enumerate() {
+                let b = if k + 1 == map_changes.len() {
+                    Some(&body)
+                } else {
+                    None
+                };
+                at = at.and_then(|g| match b {
+                    Some(b) => kept(b, ch, g),
+                    None => kept_in(ch, g),
+                });
+            }
+            at
+        };
         parts.push(Part {
             loose: Vec::new(),
             walls: carried(walls, &map)?,
@@ -561,23 +774,26 @@ pub(super) fn plain(
             } else {
                 None
             },
-            body: done.body,
+            body,
         });
     }
-    // neighbours first, in a balanced tree
-    while parts.len() > 1 {
-        let mut next = Vec::with_capacity(parts.len().div_ceil(2));
-        let mut it = parts.into_iter();
-        while let Some(a) = it.next() {
-            match it.next() {
-                Some(b) => next.push(unite(a, b, cx)?),
-                None => next.push(a),
+    let whole = match profile {
+        Profile::Region(_) => {
+            // neighbours first, in a balanced tree
+            while parts.len() > 1 {
+                let mut next = Vec::with_capacity(parts.len().div_ceil(2));
+                let mut it = parts.into_iter();
+                while let Some(a) = it.next() {
+                    match it.next() {
+                        Some(b) => next.push(unite(a, b, cx)?),
+                        None => next.push(a),
+                    }
+                }
+                parts = next;
             }
+            parts.pop().ok_or(MakeError::Defect(Defect::Interval))?
         }
-        parts = next;
-    }
-    let Some(whole) = parts.pop() else {
-        return Err(MakeError::Defect(Defect::Interval));
+        Profile::Chain(_) => sewn(parts, cx)?,
     };
     let mut walls: Vec<Option<Vec<Vec<Wall>>>> = vec![None; n];
     for (i, w) in whole.walls {
@@ -602,6 +818,114 @@ pub(super) fn plain(
             walls,
             basis: None,
         },
+    })
+}
+
+/// A point of a run's own walls, clear of its mitres: the chain's first segment's middle
+/// placed at the station halfway along the run's given pieces.
+fn core_point(
+    core: &Path,
+    chain: &Polycurve,
+    (_, px, py): (Point3, Vec3, Vec3),
+) -> Result<Point3, MakeError> {
+    let st = frames(core, &[Stop::At(0.5)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let st = st.first().ok_or(MakeError::Defect(Defect::Interval))?;
+    let q = chain
+        .segments()
+        .first()
+        .ok_or(MakeError::Defect(Defect::Interval))?
+        .point_at(0.5);
+    Ok(st.at + st.turn.apply(px) * q.x + st.turn.apply(py) * q.y)
+}
+
+/// The face of a cutter box (`frame`, `size`) on its mitre plane, as a sheet.
+fn mitre_face(
+    frame: &Frame,
+    size: &[Length; 3],
+    res: Resolution,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, MakeError> {
+    let (w, h) = (size[0].mm(), size[1].mm());
+    let c = [
+        Point2::new(0.0, 0.0),
+        Point2::new(w, 0.0),
+        Point2::new(w, h),
+        Point2::new(0.0, h),
+    ];
+    let outer = c
+        .iter()
+        .zip(c.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let rect = Region::new(outer, Vec::new(), res).map_err(MakeError::from)?;
+    Ok(sheet(&[rect], frame, cx)?.body)
+}
+
+/// Where face `f` of a step's input went, when the step's result is not at hand: the face
+/// it merged into, else the face made from it (as [`kept`] reads them); `f` itself when the
+/// step names no change to it.
+fn kept_in(changes: &Changes, f: FaceId) -> Option<FaceId> {
+    if let Some(m) = changes
+        .faces
+        .merged
+        .iter()
+        .find(|m| m.absorbed.contains(&f))
+    {
+        return Some(m.survivor);
+    }
+    if let Some((id, _)) = changes
+        .faces
+        .created
+        .iter()
+        .find(|(_, os)| os.contains(Origin::Face(f)))
+    {
+        return Some(*id);
+    }
+    (!changes.faces.removed.contains(&f)).then_some(f)
+}
+
+/// The cut runs of an open sweep stitched into one sheet. Their cut edges meet on their
+/// mitre planes (decided up front by [`meets`]); an edge the stitch leaves open there is a
+/// defect, never a slit left in the sheet.
+fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
+    if parts.len() == 1 {
+        return parts
+            .into_iter()
+            .next()
+            .ok_or(MakeError::Defect(Defect::Interval));
+    }
+    let sheets: Vec<&Brep> = parts.iter().map(|p| &p.body).collect();
+    let done = stitch(&sheets, Want::Sheets, cx).map_err(|e| match e {
+        StitchError::Cancelled => MakeError::Stopped(Stopped),
+        e => MakeError::Unsupported(Unsupported::CornerSew {
+            kind: e.kind(),
+            name: e.name(),
+        }),
+    })?;
+    if !done.report.left.is_empty() {
+        return Err(MakeError::Unsupported(Unsupported::CornerSeamOpen {
+            open: done.report.left.len(),
+        }));
+    }
+    let changes = &done.done.changes;
+    let body = &done.done.body;
+    let mut walls = Vec::new();
+    for (k, p) in parts.into_iter().enumerate() {
+        let map = |f: FaceId| {
+            if k == 0 {
+                kept(body, changes, f)
+            } else {
+                stitched_face(changes, k, f)
+            }
+        };
+        walls.extend(carried(p.walls, &map)?);
+    }
+    Ok(Part {
+        body: done.done.body,
+        walls,
+        start: None,
+        end: None,
+        loose: Vec::new(),
     })
 }
 

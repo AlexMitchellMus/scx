@@ -344,13 +344,18 @@ fn nurbs_cylinder() -> Surface {
     Surface::Nurbs(Arc::new(n))
 }
 
-/// The same cylinder with `u` and `v` exchanged: `u` along the axis, so the net is no
-/// revolution (`offset_revolved` reads `u` round the axis), and its normal points in.
+/// The same cylinder with `u` and `v` exchanged (`u` along the axis, its normal pointing in)
+/// and its turn raised to degree 3, the same surface exactly: the net is no revolution
+/// (`offset_revolved` reads a degree-2 turn along `u` or `v`).
 fn nurbs_cylinder_across() -> Surface {
     let Surface::Nurbs(n) = nurbs_cylinder() else {
         unreachable!()
     };
-    Surface::Nurbs(Arc::new(n.swapped()))
+    let raised = n
+        .swapped()
+        .elevate(scx_nurbs_surface::ParamAxis::V, 1)
+        .unwrap();
+    Surface::Nurbs(Arc::new(raised))
 }
 
 /// A NURBS net read as a revolution offsets to the revolution of its offset meridian over its

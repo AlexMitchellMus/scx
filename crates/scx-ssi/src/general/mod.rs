@@ -563,7 +563,7 @@ fn settled(
     if let Some(at) = untraced {
         return Err(SsiError::Untraced { at });
     }
-    if seeds.is_empty() && nodes.is_empty() && aside.is_empty() {
+    if seeds.is_empty() && nodes.is_empty() && aside.is_empty() && touch.is_empty() {
         return Ok((
             Traced {
                 touches,
@@ -616,6 +616,20 @@ fn settled(
         }
         seeds.push(Seed::found(point, uv, Site::Interior));
         m = marched(&seeds, budget)?;
+    }
+    // A proved crossing node has branches through it, which the march reaches from the
+    // seeds of the other pairs (row PF1102). One it reached by none has lost them: every
+    // pair around it was taken whole for the node, seeds on their edges too (PF72, #24307:
+    // a thickened twisted strip's end faces turned 60 degrees, whose four branches lie in
+    // the four pairs about the node). The survey's refusal there stands, as [`kept`]
+    // keeps it for a given node, never an answer without the branches.
+    // perf: SD48, where this fires the pair is surveyed again on the sampled route, and the
+    // survey's interval enclosures of nearly tangent faces cost up to 2.8x the pin's op.
+    if let Some(t) = touch.iter().find(|t| !m.reaches(t)) {
+        return Err(SsiError::Unresolved {
+            at: t.point,
+            size: Length::from_mm(t.err),
+        });
     }
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).

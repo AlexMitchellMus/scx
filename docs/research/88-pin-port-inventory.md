@@ -42844,6 +42844,73 @@ Rows moved: fillet1019_4 and _7, NotEnclosed -> TangentNeighbours (the pin's rea
 - Not done here (gaps): the B2 capture test on mend/lenient/flat-removal/`replace` corpus cases, LOD approximant
   drop, the pin's `tests/pole.rs` cone apex and closed-spline cases, `mesher/tests.rs` plan fields.
 
+## kc-make3 slice 1 as built (2026-12-06): KC-18 sheet corners next to an arc (where the runs meet)
+
+SolidCraft's `sweep_sheet` through a corner next to an arc piece (pin 303f928276, `crates/kernel/src/surfaces.rs`
+`imp::{cornered, cutting_planes, cut_back}` and `sheet_of`'s stitch) sweeps each smooth run with leads, cuts it with
+whole squares of the bisector planes (imprint, faces kept by side) and sews the runs at ten times the record's tolerance.
+scx refused such a corner by name (`Unsupported::CornerOnArc`).
+
+**Now** (ruling "KC-18 SHEET CORNER NEXT TO AN ARC", 12-06). `sweep/cornered.rs` takes a chain too: the solid route's
+runs, leads and cutter boxes (SG1-1, `walls::Profile` now shared), each run's sheet `scx_boolean::trim`med by each
+box's face on its mitre plane, keeping the region a point of the run's own walls picks (the chain's first segment's
+middle at the station halfway along the run), and the cut runs `scx_stitch::stitch`ed (`Want::Sheets`). Two runs meet
+on one curve of the plane only where every section point reaches it along a line or a lead on both sides; a point an
+arc carries to the plane lands elsewhere on each side. This is decided up front from the arriving section's reach across
+the plane (`meets`: arriving arc needs the section wholly behind, leaving arc wholly ahead, within the zone). A corner
+that fails is `CornerOnArc` and is never sewn over. A section lying in the plane (along the corner's axis) ends its run
+there with no lead and no cut (a trim would only touch the run along that edge: `DoesNotCut`). New unsupported causes:
+`CornerSew` (the stitch refused, its kind and name) and `CornerSeamOpen` (a mitre edge the stitch left open). The
+solid route is unchanged.
+
+- `surfaces.rs imp::cornered (sheet use) -> scx_make::sweep::cornered::open (partial: corners where the runs meet;
+  the others refused CornerOnArc, PF1536 fills them with planar faces)`
+- `surfaces.rs imp::{cutting_planes, cut_back} -> replaced by cornered::mitre_face + scx_boolean::trim (local box
+  face, not a whole plane: a run curling back past its own mitre plane far away keeps what lies there, as the solid's)`
+- `surfaces.rs sheet_of / stitch_joined (cornered sheets) -> replaced by scx_stitch::stitch (no tolerance raised;
+  the app's 10x sew is docs/12 sheet-arc-corner-sewn-over)`
+
+**Tests.** scx-make `sweep_open::corners_next_to_arcs_where_the_runs_meet` (new): arc then corner with the chain along
+the corner's axis (35.707963, the app's probe gives 37.909965 unsewn); line, line, corner, arc (100 + 25 pi, the corner
+`bad_open_sweeps_are_refused` refused before); a chain wholly behind the plane (10 + 6.5 pi / 2 + 1.5 sqrt 2), each to
+1e-9, `scx_check` Full clean, one sheet (shared edges = faces - 1). `bad_open_sweeps_are_refused` keeps CornerOnArc on a
+chain across the corner's axis. None removed. The app has no test of an arc corner on a sheet (test-gaps line added).
+
+Cost (instructions:u, one pinned core, best of 3, 20 calls minus 0): arc-corner case, scx `sweep_open` 0.886M per call
+vs the app's `sweep_sheet` 35.6M (0.025x). t_rig `sweeps/`: pass.
+
+sampled: none. retries: none (trim then stitch, decided up front; the region pick is not a retry). slow-downs: none
+measured; a new route no existing case reaches; the solid route does the same work as before. solidcore bugs:
+sheet-arc-corner-sewn-over. pin-shape: none.
+## ssi19 port slice 1 as built (12-06, area-ssi19-1): PF52 and PF72, the pin's SSI fixes checked on main
+
+Each pin PR's tests were checked against current main first.
+
+- #23607 (sphere or torus against a coaxial cylinder, cone, sphere or revolution in either order): already covered by design. `scx_ssi::analytic::coaxial::coaxial` solves every coaxial pair from the two meridians, so the order of the operands cannot choose the route. Ported the pin's `order_dependence_tests` as `the_pins_coaxial_pairs_take_their_circles_in_either_order` (scx-ssi tests/coaxial.rs: both orders against the truth and the pin's hand-solved circles; the revolved line is a cylinder in scx) and `the_pins_whole_circle_across_a_spheres_seam_is_one_circle_in_either_order` (the tilted cylinder through the centre of the 52.5 sphere; the circle checked by hand, since the testkit's exact sections do not take that pair). The pin's start-on-the-seam assertion is not ported: an scx whole circle is one closed piece; the thicken across the seam is a test gap.
+- #23980 (curve sweep: exactly parallel arc axis, crossings at vertices): already ported (PF25, `scx_boolean::curve_sweep`), tests `only_an_exactly_parallel_axis_gets_a_cylinder` and `a_loop_turns_one_way_unless_it_crosses_itself_or_has_no_area`.
+- #24174 (quarter-turned saddles taken for one surface): the coincidence test was ported (saddles.rs). The pin's boolean test, `a_twisted_strip_joins_its_quarter_turned_copy`, was not, and refused on main: `ssi_pair` Unresolved at (1, 0, 0) for the strips' end faces. The end faces are fitted cubic nets (thicken's side walls). The general method refuses there, and so does the tangent pass: it seeded each parallel pair at its pieces' uv middles, which on those long pieces lie 3-4 mm apart, past the pin's hundredth of the model size, so every seed was passed over. Fixed in `scx_ssi::general::tangent::answer`: a parallel pair now seeds at the feet, on both pieces, of the middle of the box the pieces share. That is the pin's node pair, a point on each surface near the other. With it, the pass finds the crossing node at the origin and the four branches at 90 and 60 degrees. Sampled as before (`Owed::TangentTrace`); no new tag.
+- #24307 / #24416 / #24789 (singular splits): SSI level already covered (c3cb063a6, `twisted_strips_cross_at_a_branch_point_their_curves_end_at`); the moved-curve unit tests stay not portable (scx moves no curve end). The boolean test (`..._through_the_end_faces_branch_point`, 60 and 89.9 degrees) refused on main like #24174, and builds with the same seeding fix.
+- #24082 (a hole touching the floor of a swept groove): `collapse_end_runs` was already replaced (no traced singular end runs in scx). Ported the pin test as the rig test `a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole`, with the groove built as a disc extruded plus a ball. The pin's sweep of the half disc (its diameter on the quarter turn's axis) is refused in scx (`tight_arc`); that is a sweep gap, row PF1530.
+
+Tests: rig `a_twisted_strip_joins_and_meets_its_turned_copy` (90, 60 and 89.9 degrees, the pin's volumes) and `a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole`; scx-ssi coaxial.rs, the two above. None removed.
+
+State at hand-back (WIP, not ready): scx-ssi's whole test program passes with the foot seeds added after the uv-middle seeds. (Replacing the uv-middle seeds broke four tangent.rs tests, so they stay.) The rig strip test passes at 90 degrees: intersect and join, at the pin's volumes. At 60 degrees the boolean now fails in `classify_seeds` (a Failed, not a refusal), which is still open. The groove test gives the pin's closed-form volume, 31236.59299099393 against 31236.592990994, but 2 shells where the pin has 1 (open: the hole touches the groove at one point).
+
+## ssi21 port slice 1 as built (12-06, area-ssi21-1): PF52 and PF72 finished, the twisted strip at 60 degrees
+
+Continues ssi19's slice 1 (above), rebased on main.
+
+- **60 degrees (`classify_seeds`).** The boolean's face pairs lost all four branches of the top end faces' crossing (the two saddles at z = 100 crossing along two lines through (0, 0, 100), where they touch: #24307's branch point). The general method answered the pair as empty with no refusal. The survey at that pair met the node on the edge between its middle pieces: every pair around it refused `Unresolved`, `touch_end` proved the crossing, and each such pair was taken whole for the node (PF1102), with the seeds on its edges. All four branches lie inside those pairs, so no seed was left and the march never ran. `scx_ssi::general::settled` now refuses `Unresolved` at a proved crossing node that no marched branch reaches (`march::Marched::reaches`), as `kept` already did for a node given from the field path. The pin's order then takes the pair to the tangent pass (sampled, `Owed::TangentTrace`, as at 90 degrees), which traces the four branches. The bottom end faces were already refused at the survey and took that route. The rig test passes at 90, 60 and 89.9 degrees, at the pin's volumes (the pin's own volumes, run on the pin: 400.01429, 461.94417, 400.01490).
+- **The groove's 2 shells.** Not a wrong result. An scx body holds one shell per side of each region: the drilled block has two regions, the solid and the unbounded outside. Shell 1 bounds the solid (region solid, the 9 faces used on their back sides, material inside, volume 31236.59299, the pin's closed form). Shell 0 is the same 9 faces used on their front sides, bounding the outside region (not solid, no finite volume; read as a closed surface it has the opposite orientation, so its signed volume is -31236.59). No face lies in only one of them, so there is no second lump and no void. The body before the hole is cut has the same two shells (scx-boolean lumps.rs, "the outside's and the block's"). The pin's "one shell" is one solid region bounded by one shell; the rig test now asserts that.
+- **Cost.** The foot seeds, scx-ssi tangent tests, instructions:u, best of 3, one core, main -> branch: trough on a floor 2.751G -> 2.782G (+1.1%), exact saddle on a floor 1.363G -> 1.392G (+2.1%), crossed troughs 12.749G -> 12.776G (+0.2%), twisted strips at a branch point 9.658G -> 9.771G (+1.2%); the cases with no trace are unchanged. The guard adds a comparison per touch end; where it fires, the pair goes on to the pin's sampled order (the fitted form, the rim curves, then the tangent pass). The rig twisted strip, boolean op alone (run less the run without the op), scx vs pin: 90 deg intersect 11.18G vs 7.32G (1.53x), union 11.18G vs 9.66G (1.16x); 60 deg intersect 15.39G vs 10.20G (1.51x), union 15.40G vs 12.35G (1.25x); 89.9 deg intersect 20.69G vs 7.40G (2.80x), union 20.70G vs 9.60G (2.16x). The time is in the survey's interval enclosures (`Ivl` products, `BoxJet`, `piece_in`) on the nearly tangent end faces. Main refused all of these.
+
+Tests: removed on purpose, rig `a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole` (ssi19's, the groove built from a disc and a ball; it proved the hole cut whole at the pin's closed-form volume, in one solid region with one shell): main now has the pin's own test with the swept groove, `a_hole_touches_the_floor_of_a_groove_turned_about_its_own_edge` (PF1530), which passes on this branch. scx-ssi's whole test program passes.
+
+retries: none added. The new refusal hands the pair to the pin's existing sampled order (`general::moved`), the route a survey refusal already takes. The foot seeds' `invert(..).ok()` skips a pair whose box middle has no foot on a piece (no second seed there); it is not a retry.
+slow-downs: the foot seeds, +0.2% to +2.1% on the tangent-pass tests (above). The rig twisted strip is over 1.5x the pin at 90 deg intersect (1.53x), 60 deg intersect (1.51x) and 89.9 deg (2.80x intersect, 2.16x union); SD48. Corpora: not measured, batch case-cost.
+sampled: no new site; the 60-degree top pair lands on `Owed::TangentTrace` (general/tangent.rs, `trace`), as the 90-degree pairs do.
+solidcore bugs: none.
+pin-shape: none.
 ## tess-plan2 port slice 4 as built (12-06): adapter notes, ledger, cone apex (WG-J)
 
 - 94 §13 gains the as-built adapter notes (accessors for the packer, `FacePlan::index`/`gap`, `PoleRule::Middle`,
@@ -42904,3 +42971,31 @@ What each use needs, and its scx counterpart (the edge's `Curve` and interval fr
   on 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4 150.06M -> 157.73M (+5.1%: the six spans now decided
   go on to visibility); on assemblies/c 59.338M -> 59.336M.
 - solidcore bugs: none. pin-shape: none.
+## shell-vase1 slice 1 as built (12-06, area-shell-vase1-1): an apex offset across the axis is cut there (PF1469 part)
+
+Rig 4567 (a revolved fit-point spline vase shelled 2 inward): its floor face is a NURBS revolution whose turn runs
+along `v` and whose generator meets the axis at an apex (slope about 3.3 degrees). Two refusals stood in front of
+the pin's result; this slice clears both for that face.
+
+- **A net turning along `v`.** `offset_revolved` read a NURBS net as a revolution only with its turn along `u`. It
+  now also reads the net swapped (`NurbsSurface::swapped`, exact), offsets by `-d` (the swapped normal is the other
+  way) and swaps the made net back onto the source's `uv` (the pin's `derive_revolution` reads `u`, then `v`).
+  Before, such a face fell to the general offset route and was refused `NoNormal` at the apex.
+- **An apex whose offset crosses the axis** (pin `SurfOfRevolution::create_offset_surface`, the WR-343 trim; whole
+  for this branch): the offset meridian is cut at its one crossing of the axis and the generator's side kept,
+  same parameter, the crossing the offset's pole (`Meridian::cut_at_axis`). The crossing is bracketed between the
+  apex and the first break where the offset radius is positive, the bracket proved monotone by enclosure
+  (`lambda > 0`, slope of one sign), and the root found by bisection to adjacent floats (a stated precision, not a
+  retry); its leftover radius is added to the bound. An apex whose offset leaves the axis is still
+  `RevolvedError::Apex` (a ball's cap, not a meridian); one offset so far that no point stays on the generator's
+  side is `CrossesAxis`.
+- Truth: on the vase floor the pole lands at `y = 2 / cos b = 2.00335` (the pin's inner face pole, 2.003349); on a
+  cone of half angle `a` at `d / sin a` along the axis.
+- Tests (`procedural/revolved/tests.rs`): `cone_apex_is_refused` is replaced on purpose by
+  `cone_apex_whose_offset_leaves_the_axis_is_refused` (same assertion, now only for the outward side),
+  `cone_apex_whose_offset_crosses_the_axis_is_cut_there` (closed form), `an_apex_offset_too_far_to_cross_once_is_refused`,
+  `a_net_turning_along_v_offsets_as_a_revolution` (swapped ball), `the_vase_floor_offset_inside_is_cut_where_it_crosses_the_axis`
+  (4567 face 3 net).
+- Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
+  through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
+  `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.

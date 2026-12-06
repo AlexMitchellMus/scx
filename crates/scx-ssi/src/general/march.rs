@@ -212,6 +212,16 @@ pub(crate) struct Marched {
     pub grazed: Vec<Touch>,
 }
 
+impl Marched {
+    /// Whether the march reached touch end `t`: a node of its branches lies within the
+    /// end's reach, as an arc arriving there makes one ([`March::touch_vert`]).
+    pub(crate) fn reaches(&self, t: &TouchEnd) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| (n.point - t.point).length() <= NEAR * t.err)
+    }
+}
+
 /// Which way a curve leaves a rim seed into the extents ([`March::inward`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Way {
