@@ -841,3 +841,257 @@ fn an_elliptic_footprint_past_the_band_takes_the_blend_as_it_is() {
         ));
     }
 }
+
+/// A 20 x 10 cylinder with a blind radial hole r `r` along +y at height `zc`, from y 17 out
+/// through the side, its top rim rounded r 3.
+fn ring_with_radial_hole(zc: f64, r: f64) -> Result<Blended, InsertError> {
+    let b = op(
+        &cylinder([0.0; 3], UP, 20.0, 10.0),
+        &cylinder([0.0, 17.0, zc], [0.0, 1.0, 0.0], r, 8.0),
+        BooleanOp::Subtract,
+    );
+    let e = pick_on_rim(&b, 20.0, 10.0);
+    round(&b, vec![e], 3.0)
+}
+
+/// A 40 x 30 x 30 block under a cylinder r 40 about the line y 15, z -20 along x, so its top
+/// is that cylinder, meeting the front (y 0) along z0 = sqrt(1375) - 20; a hole r `r` about
+/// (20, `yc`) from z 10 up through the top; the front top edge rounded r `rr`.
+fn vault_with_hole(yc: f64, r: f64, rr: f64) -> Result<Blended, InsertError> {
+    let b = op(
+        &block([0.0; 3], [40.0, 30.0, 30.0]),
+        &cylinder([-10.0, 15.0, -20.0], [1.0, 0.0, 0.0], 40.0, 60.0),
+        BooleanOp::Intersect,
+    );
+    let b = op(
+        &b,
+        &cylinder([20.0, yc, 10.0], UP, r, 30.0),
+        BooleanOp::Subtract,
+    );
+    let e = pick(&b, [20.0, 0.0, 1375f64.sqrt() - 20.0]);
+    round(&b, vec![e], rr)
+}
+
+/// The rim round r 3's surface at height `z` on the wall: its distance from the axis,
+/// 17 + sqrt(9 - (z - 7)^2) above z 7, the wall's 20 below.
+fn rim_wall_radius(z: f64) -> f64 {
+    if z <= 7.0 {
+        20.0
+    } else {
+        17.0 + (9.0 - (z - 7.0) * (z - 7.0)).max(0.0).sqrt()
+    }
+}
+
+/// The void of the radial hole r 1 about z `zc` from y 17 out to the rounded wall: over the
+/// disc x = sin t, z from zc - cos t to zc + cos t, the depth sqrt(rho(z)^2 - x^2) - 17,
+/// Simpson's rule 400 x 400 spans, the inner one split at z 7 where the wall meets the round.
+fn radial_void(zc: f64) -> f64 {
+    simpson(
+        |t| {
+            let (x, c) = (fmath::sin(t), fmath::cos(t));
+            let depth = |z: f64| {
+                let rho = rim_wall_radius(z);
+                (rho * rho - x * x).sqrt() - 17.0
+            };
+            let (lo, hi) = (zc - c, zc + c);
+            let kink = 7.0_f64.clamp(lo, hi);
+            c * (simpson(depth, lo, kink, 400) + simpson(depth, kink, hi, 400))
+        },
+        -PI / 2.0,
+        PI / 2.0,
+        400,
+    )
+}
+
+/// PF1076, a cut on a curved support: a radial hole in the wall inside the band the rim round
+/// takes there (z 7..10) is kept, its walls running on to the round, as the pin keeps it
+/// (pin probe 12323.864886827649). One sound solid of 6 faces, the same twice, the cylinder
+/// less its round less the hole's void under the round.
+#[test]
+fn a_radial_hole_in_a_rim_round_s_band_on_the_wall_is_kept() {
+    let out = ring_with_radial_hole(8.5, 1.0).unwrap().done.body;
+    sound(&out);
+    let again = ring_with_radial_hole(8.5, 1.0).unwrap().done.body;
+    assert_eq!(volume_of(&again), volume_of(&out));
+    let v = volume_of(&out);
+    println!("radial hole in the band: volume {v:.17}");
+    assert_near_closed_form(v, rim_rounded_r3() - radial_void(8.5));
+    assert_eq!(out.faces().count(), 6);
+}
+
+/// The same hole below the band (z 4..6) takes the round as it is: the cylinder less its
+/// round less the hole to the wall.
+#[test]
+fn a_radial_hole_below_a_rim_round_s_band_leaves_it() {
+    let out = ring_with_radial_hole(5.0, 1.0).unwrap().done.body;
+    sound(&out);
+    assert_near_closed_form(volume_of(&out), rim_rounded_r3() - radial_void(5.0));
+    assert_eq!(out.faces().count(), 6);
+}
+
+/// The same hole astride the contact circle (z 6.2..8.2) takes the round as it is and keeps
+/// its void wherever the round leaves the wall, as the pin (pin probe 12322.512386731265).
+#[test]
+fn a_radial_hole_astride_a_rim_round_s_contact_takes_the_round_as_it_is() {
+    let out = ring_with_radial_hole(7.2, 1.0).unwrap().done.body;
+    assert_near_closed_form(volume_of(&out), rim_rounded_r3() - radial_void(7.2));
+    assert_eq!(out.faces().count(), 6);
+}
+
+/// A radial boss on the wall inside the band is not kept (a boss's walls are continued along
+/// a plane's normal only): the blend takes it as it is and refuses it as consumed, as the pin
+/// refuses it (`WallsNotUpright`).
+#[test]
+fn a_radial_boss_in_a_rim_round_s_band_on_the_wall_is_refused() {
+    let b = op(
+        &cylinder([0.0; 3], UP, 20.0, 10.0),
+        &cylinder([0.0, 19.0, 8.5], [0.0, 1.0, 0.0], 1.0, 3.0),
+        BooleanOp::Union,
+    );
+    let e = pick_on_rim(&b, 20.0, 10.0);
+    let Err(err) = round(&b, vec![e], 3.0) else {
+        panic!("built")
+    };
+    assert!(matches!(err, InsertError::Consumed { .. }), "{err:?}");
+}
+
+/// The section of the vault's front top edge rounded r 4: the round's centre (4, zc) lies 36
+/// from the vault's axis (15, -20), its contact on the top at y 15 - 11 x 40 / 36.
+fn vault_round() -> (f64, f64) {
+    (-20.0 + 1175f64.sqrt(), 15.0 - 11.0 * 40.0 / 36.0)
+}
+
+/// The round's height over y in 0..contact.
+fn vault_round_z(y: f64) -> f64 {
+    vault_round().0 + (16.0 - (y - 4.0) * (y - 4.0)).max(0.0).sqrt()
+}
+
+/// The vault's top over y.
+fn vault_top(y: f64) -> f64 {
+    -20.0 + (1600.0 - (y - 15.0) * (y - 15.0)).sqrt()
+}
+
+/// The vault less its round r 4, by Simpson's rule: 40 x (the section under the top less the
+/// round's take), the round's own part with y = 4 - 4 cos p.
+fn vault_rounded_r4() -> f64 {
+    let (zc, contact) = vault_round();
+    let p1 = fmath::acos((4.0 - contact) / 4.0);
+    let under_round =
+        zc * contact + simpson(|p| 16.0 * fmath::sin(p) * fmath::sin(p), 0.0, p1, 2000);
+    let take = simpson(vault_top, 0.0, contact, 2000) - under_round;
+    40.0 * (simpson(vault_top, 0.0, 30.0, 2000) - take)
+}
+
+/// The void of the hole r 0.8 about (20, 1.35) from z 10 to the round over it.
+fn vault_void() -> f64 {
+    simpson(
+        |t| {
+            let c = fmath::cos(t);
+            2.0 * 0.64 * c * c * (vault_round_z(1.35 + 0.8 * fmath::sin(t)) - 10.0)
+        },
+        -PI / 2.0,
+        PI / 2.0,
+        2000,
+    )
+}
+
+/// PF1076, a cut on a curved support along a straight round: the vault's top is a cylinder
+/// about a line along its front top edge, so the round is the same in every section and its
+/// band on the top is the arc from the edge to the contact ruling. A hole there is kept, as
+/// the pin keeps it (pin probe 22776.198936147419). One sound solid of 9 faces.
+#[test]
+fn a_hole_in_a_straight_round_s_band_on_a_cylinder_is_kept() {
+    let out = vault_with_hole(1.35, 0.8, 4.0).unwrap().done.body;
+    sound(&out);
+    let v = volume_of(&out);
+    println!("vault hole in the band: volume {v:.17}");
+    assert_near_closed_form(v, vault_rounded_r4() - vault_void());
+    assert_eq!(out.faces().count(), 9);
+}
+
+/// A smooth convex loop of four polynomial cubic Bezier spans through (18, 4), (20, 2),
+/// (22, 4) and (20, 6), counter-clockwise from (18, 4), in plane coordinates about the block's
+/// top: each span a quarter turn, the loop G1 at its joints.
+fn spline_loop() -> [[[f64; 2]; 4]; 4] {
+    [
+        [[18.0, 4.0], [18.0, 3.0], [19.0, 2.0], [20.0, 2.0]],
+        [[20.0, 2.0], [21.0, 2.0], [22.0, 3.0], [22.0, 4.0]],
+        [[22.0, 4.0], [22.0, 5.0], [21.0, 6.0], [20.0, 6.0]],
+        [[20.0, 6.0], [19.0, 6.0], [18.0, 5.0], [18.0, 4.0]],
+    ]
+}
+
+/// The prism on [`spline_loop`] from z `z0`, `h` tall.
+fn spline_prism(z0: f64, h: f64) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let p = |c: [f64; 2]| Point2::new(c[0], c[1]);
+    let segs = spline_loop()
+        .into_iter()
+        .map(|[a, b, c, d]| Segment::cubic(p(a), p(b), p(c), p(d)))
+        .collect();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let mut plain = PlainCx::new();
+    scx_make::extrude(
+        &region,
+        &at([0.0, 0.0, z0], UP),
+        scx_make::Span::new(mm(0.0), mm(h)),
+        &mut plain.cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The integral over the spline loop's area of `f(y)`, by Green's theorem: the loop integral
+/// of -G(y) dx with G' = f, each span by Simpson's rule (smooth polynomials), 2000 spans.
+fn over_spline(g: impl Fn(f64) -> f64) -> f64 {
+    spline_loop()
+        .iter()
+        .map(|[a, b, c, d]| {
+            let y = |s: f64| {
+                let t = 1.0 - s;
+                t * t * t * a[1]
+                    + 3.0 * t * t * s * b[1]
+                    + 3.0 * t * s * s * c[1]
+                    + s * s * s * d[1]
+            };
+            let dx = |s: f64| {
+                let t = 1.0 - s;
+                3.0 * (t * t * (b[0] - a[0]) + 2.0 * t * s * (c[0] - b[0]) + s * s * (d[0] - c[0]))
+            };
+            simpson(|s| -g(y(s)) * dx(s), 0.0, 1.0, 2000)
+        })
+        .sum()
+}
+
+/// G(y) = the integral from 0 of the round r 8's depth below the top over y, 8 - sqrt(64 -
+/// (8 - y)^2) (w = 8 - y: the antiderivative of sqrt(64 - w^2) is w sqrt(64 - w^2) / 2 + 32
+/// asin(w / 8)).
+fn round_r8_depth_integral(y: f64) -> f64 {
+    let s = |w: f64| w * (64.0 - w * w).max(0.0).sqrt() / 2.0 + 32.0 * fmath::asin(w / 8.0);
+    8.0 * y + s(8.0 - y) - s(8.0)
+}
+
+/// PF1076, a polynomial NURBS footprint: a hole on [`spline_loop`] 6 deep from z 15 in the
+/// round r 8's band is kept, as a cylinder hole is. One sound solid, the rounded block less
+/// the hole down to the round (its area times 5 less the depth the round takes over it).
+#[test]
+fn a_spline_hole_in_the_band_is_kept() {
+    let body = op(&the_block(), &spline_prism(15.0, 6.0), BooleanOp::Subtract);
+    let (v, faces) = rounded(&body, 8.0).unwrap();
+    let area = over_spline(|y| y);
+    let taken = over_spline(round_r8_depth_integral);
+    println!("spline hole: volume {v:.17}, faces {faces}, area {area}, taken {taken}");
+    assert_near_closed_form(v, rounded_r8() - (5.0 * area - taken));
+}
+
+/// The same loop as a boss 5 tall on the top is not kept yet: the Boolean refuses the
+/// column's walls where they meet the boss's at a span joint (a singular pair of NURBS
+/// faces, tried 12-05), so the blend takes it as it is and refuses it as consumed, as before.
+#[test]
+fn a_spline_boss_in_the_band_takes_the_blend_as_it_is() {
+    let body = op(&the_block(), &spline_prism(20.0, 5.0), BooleanOp::Union);
+    let err = rounded(&body, 8.0).expect_err("refused");
+    assert!(matches!(err, InsertError::Consumed { .. }), "{err:?}");
+}

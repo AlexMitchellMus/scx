@@ -20,7 +20,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::{FRAC_PI_4, PI};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{
     BlendAsk, Blended, CornerEvent, CornerKind, CornerRoute, EndKind, GeomError, InsertError, Size,
@@ -469,7 +469,7 @@ fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
             Segment::line(q(0.0, 10.0 - c), q(0.0, 0.0)),
         ];
         let body = extrude(segs, 0.0, 10.0);
-        let mid = 0.5 * (fmath::atan2(c, x0 - 10.0) + core::f64::consts::FRAC_PI_2);
+        let mid = 0.5 * (fmath::atan2(c, x0 - 10.0) + FRAC_PI_2);
         let top = p(
             10.0 + 10.0 * fmath::cos(mid),
             -c + 10.0 * fmath::sin(mid),
@@ -1356,17 +1356,18 @@ fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
 /// The round's face is a procedural blend whose points are its net's, so its stations and
 /// leaves are read on the net, and its rail's crossing of the round's G1 seam onto the cubic
 /// wall (the round's rail edge, an iso line of the net) is read as that iso line where the
-/// seams are read. The plan settles; the End at `(17, 0, 10)`, where the arc runs on into the
-/// top front line, is still refused: its cap's spoke on the round is the plane `x = 17`'s
-/// section of the net, which the general intersector leaves unresolved (row `PF1230`, left).
+/// seams are read. The End at `(17, 0, 10)`, where the arc runs on into the top front line,
+/// is capped: its spoke on the round is the plane `x = 17`'s section of the net, traced in
+/// the round's bounded domain and kept with the branch's certificate and pcurves (row
+/// `PF1250`). The pin's counts are `[11, 24, 15]`.
 #[test]
-fn the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net() {
+fn the_front_edge_of_a_round_beside_a_cubic_wall_rounds_as_the_pin() {
     let (body, asks) = cubic_wall_block();
     let once = run(&body, &asks).unwrap().done.body;
     let h = 3.0 / 2.0_f64.sqrt();
     let front = nearest_edge(&once, p(17.0 + h, 0.0, 7.0 + h));
     let doc = Document::default();
-    for r in [1.0, 0.5] {
+    for (r, pin) in [(1.0, 1756.263867473248), (0.5, 1757.051483515603)] {
         let ask = [BlendAsk {
             edges: vec![front],
             size: Size::Radius(mm(r)),
@@ -1389,18 +1390,28 @@ fn the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net() {
             ),
             "{r}: {across:?}"
         );
-        let got = rounded(&once, &[front], r);
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::Corner {
-                    kind: CornerKind::End(EndKind::AtSmooth { .. }),
-                    ..
-                })
-            ),
-            "{r}: {:?}",
-            got.map(|b| vol(&b.done.body))
-        );
+        let got = rounded(&once, &[front], r)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"))
+            .done
+            .body;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&got, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
+        let counts = [
+            got.faces().count(),
+            got.edges().count(),
+            got.vertices().count(),
+        ];
+        assert_eq!(counts, [11, 24, 15], "{r}");
+        // each round's face stands within the approximation tolerance of the rolling ball's
+        // surface, about (pi / 2) r by the arc's 3 pi / 2 in area: the two volumes agree to
+        // twice that (scx 1756.26385 / 1757.05150; a spoke traced 100 times finer moves
+        // scx's by 1.5e-7, so the rest is the rounds' fits, the pin's and scx's)
+        let v = vol(&got);
+        let area = FRAC_PI_2 * r * 1.5 * PI;
+        let near = 2.0 * doc.resolution().approx().mm() * area;
+        assert!((v - pin).abs() <= near, "{r}: {v} vs {pin}");
     }
 }
 
@@ -1457,5 +1468,50 @@ fn passing_over_end_faces_names_the_least_fit_over_every_chain() {
         };
         assert!((fits - 0.29).abs() <= 1e-6, "{edges:?}: fits {fits}");
         assert_eq!(edge, e2, "{edges:?}");
+    }
+}
+
+/// Row `BCE6-2` (test): a top edge rounded alone where the outline turns outward at its end
+/// (a reflex corner of the top face, the turn `deg`), so the top rail runs past the next top
+/// edge without meeting it. Under the pin's fillet tangency of 10 degrees the next edge runs
+/// on from the round's (the End at a smooth vertex): the round ends square at the vertex,
+/// taking `30 (4 - pi) r^2 / 4`, here with `r = 2`, `30 (4 - pi)`, as its closed form. At or
+/// over 10 degrees it is the corner End. Both volumes are the pin's (`solidcore_ops::blend`
+/// on the same prism, probe of 12-06): at 5 degrees 18367.946765474349 from
+/// 18393.698985866657, at 20 degrees 19613.167440181584 from 19637.866054197915. At exactly 10
+/// degrees the two sides of the threshold are split by rounding: the pin takes the corner
+/// End, scx the smooth one (not tested).
+#[test]
+fn a_round_ending_at_an_outward_turn_of_its_outline_matches_the_pin() {
+    for (deg, given, want) in [
+        (5.0_f64, 18393.698985866657, 18367.946765474349),
+        (20.0, 19637.866054197915, 19613.167440181584),
+    ] {
+        let drop = 30.0 * fmath::tan(deg.to_radians());
+        let body = extrude(
+            vec![
+                Segment::line(q(0.0, 0.0), q(30.0, 0.0)),
+                Segment::line(q(30.0, 0.0), q(60.0, -drop)),
+                Segment::line(q(60.0, -drop), q(60.0, 30.0)),
+                Segment::line(q(60.0, 30.0), q(0.0, 30.0)),
+                Segment::line(q(0.0, 30.0), q(0.0, 0.0)),
+            ],
+            0.0,
+            10.0,
+        );
+        let before = vol(&body);
+        assert!((before - given).abs() < 1e-9 * given, "{deg}: {before}");
+        let e = edge_through(&body, p(15.0, 0.0, 10.0));
+        let b = rounded(&body, &[e], 2.0).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        let got = vol(&b.done.body);
+        assert!((got - want).abs() < 1e-9 * want, "{deg}: {got} want {want}");
+        if deg < 10.0 {
+            let square = 30.0 * (4.0 - PI);
+            assert!(
+                (before - got - square).abs() < 1e-9,
+                "{deg}: {}",
+                before - got
+            );
+        }
     }
 }

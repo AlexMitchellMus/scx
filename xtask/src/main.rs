@@ -71,6 +71,9 @@
 //! - `solidcore-bugs`: slugs used in code or documents with no entry in the catalogue of
 //!   solidcore's bugs (`docs/12-solidcore-bugs.md`), and entries nothing names (`bugs.rs`). Run
 //!   by hand, outside the gate.
+//! - `parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE]`: every
+//!   recorded pin case in one group (same, scx better, a gap, both refuse, ...) from the difftest
+//!   suites' count files; `--diff OLD NEW` lists the cases that moved (`parity.rs`). By hand.
 //!
 //! The manifests are read line by line, which is enough for the plain manifests this
 //! repository writes. The one dependency is `syn` (with `proc-macro2` and `quote`), for `api`,
@@ -82,6 +85,7 @@ mod corpus;
 mod display_lint;
 mod json;
 mod ledger;
+mod parity;
 mod pin_cases;
 mod pin_ledger;
 mod test_programs;
@@ -123,9 +127,10 @@ fn main() -> ExitCode {
         Some("sampled-ledger") => ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("pin-ledger") => pin_ledger::run(&root, args.get(1..).unwrap_or(&[])),
         Some("solidcore-bugs") => bugs::run(&root),
+        Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {

@@ -42,7 +42,7 @@
 //! cuts the concave one, and the corner would leave it whole. They are built in turns
 //! ([`turned_over`]).
 
-mod algebra;
+pub(crate) mod algebra;
 pub(crate) mod concave_nxn;
 mod round;
 mod tangent_sides;

@@ -58,7 +58,7 @@ pub fn run(root: &Path) -> Result<String, String> {
 }
 
 /// The slug of every entry of the catalogue, in its order.
-fn entries(text: &str) -> Vec<String> {
+pub(crate) fn entries(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.strip_prefix("### `")?.strip_suffix('`'))
         .map(str::to_owned)
@@ -66,7 +66,7 @@ fn entries(text: &str) -> Vec<String> {
 }
 
 /// The slugs a line names. A slug has at least one hyphen, so `bug: text` is not one.
-fn slugs(line: &str) -> Vec<&str> {
+pub(crate) fn slugs(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for mark in MARKS {
         for rest in line.split(mark).skip(1) {

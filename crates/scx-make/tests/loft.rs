@@ -32,7 +32,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_planar::Segment;
+use scx_planar::{Segment, SegmentKind};
 use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -730,6 +730,32 @@ fn arched(k: f64) -> Vec<Segment> {
 }
 
 const ARCHED: f64 = 4.0 + 8.0 / 3.0;
+
+/// PF1263: a section with a segment the loft does not read (a hyperbola's arc in place of the
+/// arch) is refused naming its section, its place and its kind, not as a degenerate segment.
+#[test]
+fn a_section_with_a_hyperbola_is_refused_by_kind() {
+    let p = Point2::new;
+    let mut base = arched(1.0);
+    base[2] = Segment::hyperbola(p(2.0, 0.0), p(0.0, 2.0), p(-2.0, 0.0), 2.0)
+        .unwrap_or_else(|| panic!("a hyperbola"));
+    let got = refused(
+        &[
+            Section::new(level(0.0), base),
+            Section::new(level(5.0), arched(1.0)),
+        ],
+        &Loft::new(),
+    );
+    assert_eq!(
+        got,
+        LoftError::Segment {
+            section: 0,
+            segment: 2,
+            kind: SegmentKind::Hyperbola
+        },
+        "{got}"
+    );
+}
 
 /// PF19-a3: sections with a cubic are lofted. Two equal arched sections 5 apart make the
 /// prism of volume `area × 5`; the section scaled by 2 at the top makes the frustum of

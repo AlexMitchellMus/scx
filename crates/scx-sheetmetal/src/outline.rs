@@ -4,7 +4,7 @@
 
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_planar::{LoopId, Region, Segment};
+use scx_planar::{LoopId, Region, Segment, SegmentKind};
 
 use crate::seg::{Measure, Seg, SegFault};
 
@@ -44,6 +44,9 @@ pub enum OutlineFault {
     Open,
     /// A loop whose area is not proved above or below 0: which way it runs is not known.
     Undecided,
+    /// A region's segment of a kind the sheet does not read (it reads lines, arcs and
+    /// circles); [`OutlineError::at`] is its place in the region's loop.
+    Kind(SegmentKind),
 }
 
 impl core::fmt::Display for OutlineFault {
@@ -53,6 +56,7 @@ impl core::fmt::Display for OutlineFault {
             Self::Seg(s) => write!(f, "a segment is not valid: {s}"),
             Self::Open => f.write_str("a segment does not start where the one before it ends"),
             Self::Undecided => f.write_str("which way the loop runs is not decided"),
+            Self::Kind(kind) => write!(f, "a {kind} segment is not read as a sheet's segment yet"),
         }
     }
 }
@@ -153,8 +157,11 @@ impl Outline {
 
 /// A planar segment as one or two of ours: a whole circle is two arcs, from its seam
 /// (`centre + (r, 0)`) to the point across and back.
-fn segs_of(s: &Segment) -> Vec<Seg> {
-    match *s {
+///
+/// # Errors
+/// The segment's kind, for one other than a line, an arc or a circle.
+fn segs_of(s: &Segment) -> Result<Vec<Seg>, SegmentKind> {
+    Ok(match *s {
         Segment::Line { start, end } => vec![Seg::Line { start, end }],
         Segment::Arc {
             centre,
@@ -182,20 +189,37 @@ fn segs_of(s: &Segment) -> Vec<Seg> {
             };
             vec![arc(seam, across, sense), arc(across, seam, sense)]
         }
-        // Planar's kinds are lines, arcs and circles; a later one has no segments here.
-        _ => Vec::new(),
-    }
+        _ => return Err(s.kind()),
+    })
 }
 
 impl TryFrom<&Region> for Outline {
     type Error = OutlineError;
 
     /// A planar region's loops as an outline's.
+    ///
+    /// # Errors
+    /// [`OutlineFault::Kind`] at the first segment of a kind not read, the outer loop first;
+    /// else [`Outline::new`]'s.
     fn try_from(r: &Region) -> Result<Self, OutlineError> {
-        let lp = |segments: &[Segment]| segments.iter().flat_map(segs_of).collect();
-        Self::new(
-            lp(r.outer().segments()),
-            r.holes().iter().map(|h| lp(h.segments())).collect(),
-        )
+        let lp = |in_loop: LoopId, segments: &[Segment]| {
+            let mut out = Vec::with_capacity(segments.len());
+            for (i, s) in segments.iter().enumerate() {
+                out.extend(segs_of(s).map_err(|kind| OutlineError {
+                    in_loop,
+                    at: Some(i),
+                    fault: OutlineFault::Kind(kind),
+                })?);
+            }
+            Ok(out)
+        };
+        let outer = lp(LoopId::Outer, r.outer().segments())?;
+        let holes = r
+            .holes()
+            .iter()
+            .enumerate()
+            .map(|(i, h)| lp(LoopId::Hole(i), h.segments()))
+            .collect::<Result<_, _>>()?;
+        Self::new(outer, holes)
     }
 }

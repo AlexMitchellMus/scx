@@ -26,6 +26,7 @@ use scx_nurbs::fit::CurveFn;
 use scx_planar::Segment;
 
 use crate::error::{TeethError, TeethRefusal, refused};
+use crate::mesh::Shape;
 use crate::piece::{Fillet, Flank, HubFlank};
 
 /// Which side of the middle of its tooth (or space) a curve piece is on, and so which way the
@@ -110,6 +111,8 @@ fn mirror<T: Trig>([x, y]: [T; 2]) -> [T; 2] {
 pub struct Outline {
     teeth: u32,
     tooth: Vec<Piece>,
+    /// The tooth's pieces as the gap check reads them, one per piece.
+    shapes: Vec<Shape>,
     gap: f64,
 }
 
@@ -117,7 +120,8 @@ impl Outline {
     /// An outline of `teeth` copies of `tooth`, with the proved gap at its joins.
     ///
     /// # Errors
-    /// [`TeethRefusal::Overflow`] where a piece's end or the gap is not finite.
+    /// [`TeethRefusal::Overflow`] where a piece's end or the gap is not finite;
+    /// [`TeethError::Segment`] for a segment piece other than a line, an arc or a circle.
     pub(crate) fn new(teeth: u32, tooth: Vec<Piece>) -> Result<Self, TeethError> {
         let gap = widest_gap(teeth, &tooth);
         let finite = tooth
@@ -126,7 +130,18 @@ impl Outline {
         if !finite || !gap.is_finite() {
             return Err(refused(TeethRefusal::Overflow));
         }
-        Ok(Self { teeth, tooth, gap })
+        let shapes = tooth.iter().map(Shape::of).collect::<Result<_, _>>()?;
+        Ok(Self {
+            teeth,
+            tooth,
+            shapes,
+            gap,
+        })
+    }
+
+    /// The tooth's pieces as shapes, in order.
+    pub(crate) fn shapes(&self) -> &[Shape] {
+        &self.shapes
     }
 
     /// How many teeth: how many times the tooth repeats around the axis.

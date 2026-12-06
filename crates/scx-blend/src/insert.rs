@@ -1211,6 +1211,38 @@ pub(crate) fn blend_placed(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // an asked edge whose faces are tangent inside it is cut there, the round two runs
+    // vanishing at each cut, decided from the geometry (row PF1255)
+    let Some(split) = crate::tangent_split::split(body, asks, cx)? else {
+        return blend_lawful(body, asks, opts, cx);
+    };
+    let Blended {
+        done,
+        mut made,
+        fills,
+    } = blend_lawful(&split.body, &split.asks, opts, cx)?;
+    for m in &mut made {
+        if let Some(&e) = split.back.get(&m.edge) {
+            m.edge = e;
+        }
+    }
+    let changes = split.changes.then(done.changes, &done.body, |o| o);
+    let report = reported(&done.body, done.report.work);
+    Ok(Blended {
+        done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
+}
+
+/// [`blend_placed`] on a body whose asked edges have no interior tangent point: a law cut at
+/// its breaks first.
+fn blend_lawful(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a law of several pieces is blended on its edge cut at its breaks (row PT200)
     let Some(cut) = crate::law_split::cut(body, asks, cx)? else {
         return blend_uncut(body, asks, opts, cx);
@@ -6698,7 +6730,7 @@ impl Insert<'_> {
             })
     }
 
-    fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
+    fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<corner::SpokePiece, InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
             .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at, self.res))
@@ -6918,9 +6950,12 @@ impl Insert<'_> {
                 _ => None,
             };
             let of_next = piece.as_ref().is_some_and(|p| p.2);
-            let (line, unit) = match piece {
-                Some((c, over, _)) => (c, over),
-                None => self.spoke(cap, s, at)?,
+            // a spoke traced on its support keeps the branch's pcurve there (row `PF1250`)
+            let (line, unit, traced_on) = if let Some((c, over, _)) = piece {
+                (c, over, None)
+            } else {
+                let sp = self.spoke(cap, s, at)?;
+                (sp.curve, sp.over, sp.traced)
             };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
                 let id = me.draft.add_edge(EdgeGeom::new(
@@ -6987,8 +7022,11 @@ impl Insert<'_> {
                 .clone();
             let on_host = match of_next.then(|| self.pcurve_on(s.next, host)).flatten() {
                 Some(pc) => pc,
-                None => pcurve_of(&line, &surface, unit, self.res)
-                    .map_err(|_| InsertError::Loop { face: host })?,
+                None => match traced_on.filter(|_| host == s.face) {
+                    Some(pc) => pc,
+                    None => pcurve_of(&line, &surface, unit, self.res)
+                        .map_err(|_| InsertError::Loop { face: host })?,
+                },
             };
             self.close_gap(host, id, on_host, unit)?;
             self.mend_pole(host, id, v)?;

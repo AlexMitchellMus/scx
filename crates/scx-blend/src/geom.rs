@@ -3537,8 +3537,8 @@ impl Ctx<'_> {
     /// edge toward `vertex` and reaching rail 1's along its free edge away from it (`toward`,
     /// each edge's unit tangent toward the vertex, dropped into uv), as the pin orients its
     /// side edges' tangents. The pcurve is that curve; the 3D curve its image
-    /// ([`crate::open_end::lift`]: exact on a plane, else a fit owing
-    /// [`Owed::OpenEndLift`]).
+    /// ([`crate::open_end::lift`]: exact on a plane and on an exact NURBS form, else a fit
+    /// owing [`Owed::OpenEndLift`]).
     fn open_hermite(
         &self,
         surface: &Surface,
@@ -5967,9 +5967,6 @@ fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
     fits(at.x, b.x_interval(), periods[0]) && fits(at.y, b.y_interval(), periods[1])
 }
 
-/// Rail `r`'s point at the run's end `end`.
-/// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
-/// surface the intersectors read, over its domain: the same points at the same `uv`, so a
 /// How a rib is marched where it has no closed form: the tolerance, mm, and the debt its
 /// record owes (`None`: the march's own, [`Owed::RibTrace`] or [`Owed::RibTangentEnd`]).
 #[derive(Debug, Clone, Copy)]
@@ -5978,6 +5975,8 @@ struct March {
     owed: Option<Owed>,
 }
 
+/// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
+/// surface the intersectors read, over its domain: the same points at the same `uv`, so a
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
 pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
@@ -5988,6 +5987,7 @@ pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     Some((Surface::Nurbs(Arc::new(net.clone())), d))
 }
 
+/// Rail `r`'s point at the run's end `end`.
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
