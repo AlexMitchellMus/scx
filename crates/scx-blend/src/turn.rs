@@ -931,7 +931,7 @@ pub(crate) fn net_side_turn(
         sampled: Some(Arc::new(Recorded {
             acc,
             basis: Basis::Sampled {
-                owed: Owed::SideFaceTurn,
+                owed: m.owed.unwrap_or(Owed::SideFaceTurn),
             },
         })),
     };
@@ -1258,14 +1258,12 @@ fn marched_mitre(
         ts: [[ta, sa], [tb, sb]],
         sampled: Some(Arc::new(Recorded {
             acc,
-            basis: if m.tangent_end {
-                Basis::Sampled {
-                    owed: Owed::RibTangentEnd,
-                }
-            } else {
-                Basis::Sampled {
-                    owed: Owed::RibTrace,
-                }
+            basis: Basis::Sampled {
+                owed: m.owed.unwrap_or(if m.tangent_end {
+                    Owed::RibTangentEnd
+                } else {
+                    Owed::RibTrace
+                }),
             },
         })),
     }))
@@ -2437,11 +2435,11 @@ fn march_on(
         }
     };
     let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
-    let owed = if m.tangent_end {
+    let owed = m.owed.unwrap_or(if m.tangent_end {
         Owed::RibTangentEnd
     } else {
         Owed::RibTrace
-    };
+    });
     let rec = Arc::new(Recorded {
         acc,
         basis: Basis::Sampled { owed },
@@ -2989,7 +2987,7 @@ fn exact_side_turn(
                 sampled: Some(Arc::new(Recorded {
                     acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
                     basis: Basis::Sampled {
-                        owed: Owed::SideFaceTurn,
+                        owed: m.owed.unwrap_or(Owed::SideFaceTurn),
                     },
                 })),
             }
