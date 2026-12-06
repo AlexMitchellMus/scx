@@ -90,7 +90,7 @@ pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
 pub use nary::boolean_all;
 pub use pinch::order_fins;
-pub use planar::{PlanarFaceOn, planar, planar_faces_on};
+pub use planar::{PlanarFaceOn, PlanarOp, planar, planar_faces_on};
 pub use section::{
     SectionRefusal, SectionUnsupported, face_section, plane_section_regions, section,
 };

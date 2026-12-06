@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord,
-    FaceSide, Origin, RegionId, ShellRecord, VertexId, VertexRecord,
+    FaceSide, Origin, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -54,6 +54,38 @@ use crate::geom::Side;
 
 #[cfg(test)]
 mod tests;
+
+/// The operation of a planar Boolean ([`planar`]): the three of [`BooleanOp`], and the pin's
+/// two planar-only ones (its `Boolean2d`, PF1301).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlanarOp {
+    /// What either covers.
+    Union,
+    /// What `a` covers and `b` does not.
+    Subtract,
+    /// What both cover.
+    Intersect,
+    /// What exactly one covers: one face for each region of the two differences, which are
+    /// one face where they meet along a stretch (the pin's `ExclusiveOr`, stitched).
+    ExclusiveOr,
+    /// Everything either covers, one face for each cell of the two arrangements: a cell is
+    /// where the same faces of each operand cover, and two cells meeting along a stretch
+    /// share its edge (the pin's `Merge`, which keeps every face and leaves the edges
+    /// between them unstitched: here they are one edge, the faces one shell). Lineage names
+    /// the faces of each operand covering each cell.
+    Merge,
+}
+
+impl From<BooleanOp> for PlanarOp {
+    fn from(op: BooleanOp) -> Self {
+        match op {
+            BooleanOp::Union => Self::Union,
+            BooleanOp::Subtract => Self::Subtract,
+            BooleanOp::Intersect => Self::Intersect,
+        }
+    }
+}
 
 /// The Boolean `op` of the coplanar sheets `a` and `b`, as one sheet of planar faces built
 /// from a new draft: its faces lie in the plane of `a`'s first face (of `b`'s when `a` has
@@ -90,9 +122,10 @@ mod tests;
 pub fn planar(
     a: &Brep,
     b: &Brep,
-    op: BooleanOp,
+    op: impl Into<PlanarOp>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    let op = op.into();
     let res = cx.doc.resolution();
     for (side, body) in Side::BOTH.into_iter().zip([a, b]) {
         if body.resolution() != res {
@@ -423,15 +456,17 @@ struct Built {
 /// The regions of `op` over the operands' faces.
 fn overlay(
     sides: &Pair<Vec<Piece>>,
-    op: BooleanOp,
+    op: PlanarOp,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Built>, BooleanError> {
     let op = match op {
-        BooleanOp::Union => RegionOp::Union,
-        BooleanOp::Subtract => RegionOp::Subtract,
-        BooleanOp::Intersect => RegionOp::Intersect,
+        PlanarOp::Union => RegionOp::Union,
+        PlanarOp::Subtract => RegionOp::Subtract,
+        PlanarOp::Intersect => RegionOp::Intersect,
+        PlanarOp::ExclusiveOr => RegionOp::ExclusiveOr,
+        PlanarOp::Merge => RegionOp::Merge,
     };
     let pieces = boolean_chorded(
         &regions(&sides.a),
@@ -482,12 +517,22 @@ fn sheet(
     let mut draft = Draft::new();
     let surface = Surface::Plane(Plane::new(*frame));
     let mut vertices: BTreeMap<(u64, u64), VertexId> = BTreeMap::new();
-    for b in built {
+    // A stretch two faces share (a merge's cells) is one edge, both faces one shell.
+    let component = components(built);
+    let mut shells: BTreeMap<usize, ShellId> = BTreeMap::new();
+    let mut shared: BTreeMap<Vec<u64>, (EdgeId, Sense)> = BTreeMap::new();
+    for (i, b) in built.iter().enumerate() {
         let loops = core::iter::once(b.region.outer()).chain(b.region.holes());
         let mut uses_of = Vec::new();
         for l in loops {
             let mut uses = Vec::new();
             for s in l.segments() {
+                let key = segment_key(s);
+                if let Some(&(e, sense)) = key.as_ref().and_then(|k| shared.get(k)) {
+                    // the cell across runs the stretch the other way
+                    uses.push((e, flipped(sense)));
+                    continue;
+                }
                 let (e, sense) = match *s {
                     Segment::Cubic { .. } => {
                         cubic_edge(&mut draft, &mut vertices, frame, s, cubics, zone)
@@ -504,6 +549,9 @@ fn sheet(
                 for from in sources(s, sides, zone) {
                     draft.derive(e, from).map_err(|_| defect())?;
                 }
+                if let Some(k) = key {
+                    shared.insert(k, (e, sense));
+                }
                 uses.push((e, sense));
             }
             uses_of.push(uses);
@@ -511,10 +559,18 @@ fn sheet(
         let records = draft
             .exact_loops(&surface, &uses_of, &doc)
             .map_err(|_| BooleanError::Defect(crate::error::BooleanDefect::Build))?;
-        // One shell for each face: the shell of a sheet is a connected set of faces.
-        let outside = draft
-            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
-            .map_err(|_| defect())?;
+        // One shell for each set of faces joined along edges: the shell of a sheet is a
+        // connected set of faces.
+        let c = component.get(i).copied().unwrap_or(i);
+        let outside = if let Some(&sh) = shells.get(&c) {
+            sh
+        } else {
+            let sh = draft
+                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+                .map_err(|_| defect())?;
+            shells.insert(c, sh);
+            sh
+        };
         let face = draft
             .add_face(FaceRecord::new(
                 surface.clone(),
@@ -533,6 +589,100 @@ fn sheet(
     draft
         .finish(&doc)
         .map_err(|_| BooleanError::Defect(crate::error::BooleanDefect::Build))
+}
+
+/// The other sense.
+const fn flipped(s: Sense) -> Sense {
+    match s {
+        Sense::Forward => Sense::Reversed,
+        Sense::Reversed => Sense::Forward,
+    }
+}
+
+/// A segment's key, the same for it run either way: its kind and its exact data, run from
+/// its lesser end (a circle forward). `None` for a kind the sheet builds no edge of.
+fn segment_key(s: &Segment) -> Option<Vec<u64>> {
+    let bits = |p: Point2| [p.x.to_bits(), p.y.to_bits()];
+    let (start, end) = match *s {
+        Segment::Line { start, end }
+        | Segment::Arc { start, end, .. }
+        | Segment::Cubic { start, end, .. } => (start, end),
+        Segment::Circle { .. } => (Point2::new(0.0, 0.0), Point2::new(0.0, 0.0)),
+        _ => return None,
+    };
+    let s = if bits(end) < bits(start) {
+        s.reversed()
+    } else {
+        *s
+    };
+    let mut k = Vec::with_capacity(9);
+    match s {
+        Segment::Line { start, end } => {
+            k.push(0);
+            k.extend(bits(start));
+            k.extend(bits(end));
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            k.push(1);
+            k.extend(bits(centre));
+            k.extend(bits(start));
+            k.extend(bits(end));
+            k.push(u64::from(sense == Sense::Forward));
+        }
+        Segment::Cubic { start, c1, c2, end } => {
+            k.push(2);
+            for p in [start, c1, c2, end] {
+                k.extend(bits(p));
+            }
+        }
+        Segment::Circle { centre, radius, .. } => {
+            k.push(3);
+            k.extend(bits(centre));
+            k.push(radius.to_bits());
+        }
+        _ => return None,
+    }
+    Some(k)
+}
+
+/// For each built region, the least index of the regions it is joined to through shared
+/// segments (one shell each).
+fn components(built: &[Built]) -> Vec<usize> {
+    fn root(parent: &[usize], mut i: usize) -> usize {
+        while let Some(&p) = parent.get(i) {
+            if p == i {
+                break;
+            }
+            i = p;
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..built.len()).collect();
+    let mut first: BTreeMap<Vec<u64>, usize> = BTreeMap::new();
+    for (i, b) in built.iter().enumerate() {
+        let loops = core::iter::once(b.region.outer()).chain(b.region.holes());
+        for s in loops.flat_map(scx_planar::Loop::segments) {
+            let Some(k) = segment_key(s) else { continue };
+            match first.get(&k) {
+                Some(&j) => {
+                    let (ri, rj) = (root(&parent, i), root(&parent, j));
+                    let (lo, hi) = (ri.min(rj), ri.max(rj));
+                    if let Some(p) = parent.get_mut(hi) {
+                        *p = lo;
+                    }
+                }
+                None => {
+                    first.insert(k, i);
+                }
+            }
+        }
+    }
+    (0..built.len()).map(|i| root(&parent, i)).collect()
 }
 
 /// An operand's free-form edge read as a cubic: its curve, its interval, and the cubic's
