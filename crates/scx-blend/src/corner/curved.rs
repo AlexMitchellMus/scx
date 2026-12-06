@@ -753,6 +753,19 @@ impl Claim {
     }
 }
 
+/// The least setbacks of the rounds at `corner` beside curved faces ([`Ring::least`], the
+/// pin's `curved_least`), in the order of the corner's rounds: `None` where [`curved_setbacks`]
+/// answers `Ok(None)` before its leasts (every face a plane, the corner not in this module's
+/// terms, or a crossing not found), the planar closed form answering then.
+pub(crate) fn curved_least(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<Vec<f64>> {
+    ring(body, plan, asks, corner)?.least(body.resolution().approx().mm())
+}
+
 /// The setbacks of the rounds at `corner` beside curved faces (module docs), each with its
 /// ball and rails at the setback: `Ok(None)` where every face at the corner is a plane, or
 /// the corner is not in this module's terms, or its crossings or centres are not found (the
