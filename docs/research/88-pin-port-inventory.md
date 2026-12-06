@@ -45719,3 +45719,46 @@ expected them refused Folded), the oracle finds no fold and the drum top is name
 
 retries: none (diff checked). slow-downs: none; the measured case is 3.3x cheaper; case-cost not
 run (per gate batch, by the coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## kc-make7 slice 2 as built (2026-12-06): a tilted chain at a corner next to an arc piece
+
+KC-18 (tier S). A tilted chain along a path with a corner next to an arc piece (module `sweep::cornered`) was
+refused `Placement`. `cornered::swept` now takes a chain tilted from the path ([`walls::tilted`], shared with
+`walls::Plan::new`'s oblique flag): each run is swept from its carried section in that section's own frame (so
+slice 1's tilted walls build the run, a procedural revolution on the arc), cut on the mitre plane, and stitched.
+The tilted section is turned through the corner, so the arriving and leaving sections at the joint stand
+differently to the plane. `meets` reads each side's own section: the arriving arc parts the runs where the
+arriving section reaches past the plane, the leaving arc where the leaving section reaches short of it.
+`in_plane` (a section lying in the mitre plane, left uncut) now also needs the section square to the tangent:
+only a section along the corner's axis is kept by the turn. In `gap`, the side without an arc carries every point
+to one trace along its lines and lead (the kc-make6 reflection argument), so the two cuts share the points where
+the arc's side's section crosses the plane: the stretches, heights and crossing points are taken on that section
+(`Corner::carrier`: the leaving section, its heights negated, where the arc leaves; else the arriving one as
+before). A tilted corner between two arcs is refused `CornerOnArc` (no side carries one trace). Square sections
+take the same code as before (the carrier is the arriving section; the leaving section's reach equals it).
+
+- `surfaces.rs sweep_sheet (cornered, a tilted chain) -> scx_make::sweep::cornered::swept + sweep::gap
+  (partial: the gap past a path's end and tilted corners between two arcs are refused)`. No pin ledger key.
+
+**App probe** (`TILT2`, pin 303f928276): the bent chain `(0,0)-(0,4)-(3,4)` tilted 0.1, up 5 then a quarter about
+`-x` through `(0,0,10)` (`lca`) facing the way, and its mirror `acl` facing back: 98.475827979 both, matched (six
+faces). The other two ways round, scx fills the gap as a face (five faces, 86.6095263), the app sews over it
+(four faces, 83.909998032), as at the square corner (docs/12 `sheet-arc-corner-sewn-over`, same class). The line
+chain along the corner's axis: scx `10 (5 + 5 pi / 2)` tilted or not; the app adds 110.1 past the corner (square
+too, 238.64). The chain with a half circle over its top: tilted along `lca` it reaches past the quarter's axis and
+folds (refused `Law`; square refused `TightArc`; the app builds 128.405); in the other two the gap between the
+runs' cuts runs past the path's end, which the gap filling does not take (refused `CornerOnArc`; the app builds
+105.247780361): remaining gap.
+
+**Tests.** scx-make `sweep_open::a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side` (new):
+the four bent cases (app's area to 1e-10 for the matched pair, 1e-8 for the filled pair), faces, free edges; the
+line chain against the closed form; the arched refusals. No test removed. All 269 sweep tests pass.
+
+**Cost.** Op alone, instructions:u, one pinned core: tilted `lca` 12.2M vs the app's 93.3M, back `acl` 12.4M (the
+app's mirror 93M). The gap-filled pair: back `lca` 35.1G, tilted `acl` 29.2G vs the app's 81M (about 400x; the
+stitch is 2.4 s of it, the tightened curve-curve gap search on the arriving run's fitted cut on the procedural
+revolution, as SD60's; the app sews over the gap). All were refused before. sampled: none. retries: none.
+slow-downs: the gap-filled pair, declared `// perf:` in `cornered::swept` (SD row asked for); cases that built
+before take the same path plus two closed-form section reaches per cut corner (bent square `acl` 9.3M on
+this branch). solidcore bugs: none new. pin-shape: none.

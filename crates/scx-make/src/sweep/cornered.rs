@@ -44,7 +44,11 @@
 //! PF1536, the 12-06 ruling: never sewn over a gap), as the solid's union does. SolidCraft
 //! cuts with whole planes and sews at ten times the record's tolerance, joining edges that
 //! lie apart (docs/12 `sheet-arc-corner-sewn-over`). An edge the stitch leaves open on a
-//! mitre is [`Unsupported::CornerSeamOpen`].
+//! mitre is [`Unsupported::CornerSeamOpen`]. A chain tilted from the path at its start
+//! (kc-make7, [`walls::tilted`]) is carried rigidly: each run swept tilted from its carried
+//! section, its sections at the joint on the two sides turned through the corner, so each
+//! side's reach across the plane is its own section's ([`meets`]) and the gap is taken on the
+//! arc's side ([`gap`]). A tilted solid's region is still refused [`Refusal::Placement`].
 //!
 //! The mitre between an arc's run and the next is the Booleans' plane-surface curve, not a
 //! closed form: exactly as exact as the Boolean's intersection curve. What is not checked:
@@ -496,21 +500,31 @@ struct Planned {
 /// the runs meet only where the section lies wholly behind the plane, within the zone; where
 /// an arc carries a point to the plane its two runs reach it in different places, and the
 /// gap between them is filled (module `gap`, PF1536).
+///
+/// The arriving arc carries a point of the arriving section `end` past the plane, the leaving
+/// arc one of the leaving section `start` short of it. A square section is one at the joint
+/// on both sides as far as the plane goes (its heights agree); a tilted one (kc-make7) is
+/// turned through the corner, so each side's heights are its own section's.
 fn meets(
     m: &Mitre,
     end: &Section<'_>,
+    start: &Section<'_>,
     arriving_arc: bool,
     leaving_arc: bool,
 ) -> Result<bool, MakeError> {
     let (normal, ..) = m.frame()?;
-    let ahead = end.reach(m.at, normal);
-    Ok(!(arriving_arc || leaving_arc) || ahead <= end.zone)
+    Ok((!arriving_arc || end.reach(m.at, normal) <= end.zone)
+        && (!leaving_arc || start.reach(m.at, -normal) <= start.zone))
 }
 
-/// Whether the section `at` lies in the mitre plane of `m`, within the zone.
-fn in_plane(m: &Mitre, at: &Section<'_>) -> Result<bool, MakeError> {
+/// Whether the section `at` lies in the mitre plane of `m` and square to the path's unit
+/// tangent `t` there (along the corner's axis, so the turn through the corner keeps it),
+/// within the zone.
+fn in_plane(m: &Mitre, at: &Section<'_>, t: Vec3) -> Result<bool, MakeError> {
     let (normal, ..) = m.frame()?;
-    Ok(at.reach(m.at, normal) <= at.zone && at.reach(m.at, -normal) <= at.zone)
+    Ok([normal, -normal, t, -t]
+        .iter()
+        .all(|&d| at.reach(m.at, d) <= at.zone))
 }
 
 /// Where face `g` of operand `k` of a stitch went.
@@ -555,7 +569,11 @@ fn swept(
         .ok_or(MakeError::Defect(Defect::Interval))?;
     let offset = plane.origin().distance(first.at);
     let tilt = (plane.z().as_vec() - first.tangent.as_vec()).length();
-    if !(offset <= zone && tilt <= G1_TANGENTS) {
+    // a chain tilted from the path is carried rigidly round the corners (kc-make7): each run
+    // swept tilted ([`walls::tilted`]), the gaps where its runs part filled on the arc's side
+    let tilted = matches!(profile, Profile::Chain(_))
+        && walls::tilted(plane.z().as_vec(), first.tangent.as_vec());
+    if !(offset <= zone && (tilt <= G1_TANGENTS || tilted)) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
@@ -615,22 +633,35 @@ fn swept(
         let parted = match (profile, run.exit) {
             (Profile::Chain(_), Some(m)) => {
                 let last = run.pieces.last().copied().unwrap_or(s);
-                !meets(&m, &section(end), is_arc(last), is_arc((last + 1) % n))?
+                let next = (last + 1) % n;
+                let st = stations
+                    .get(next)
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                let start = (st.at, st.turn.apply(x), st.turn.apply(y));
+                !meets(
+                    &m,
+                    &section(end),
+                    &section(start),
+                    is_arc(last),
+                    is_arc(next),
+                )?
             }
             _ => false,
         };
         // A chain's section lying in a mitre plane (along the corner's axis) ends its run there
         // as it is: no lead and no cut, its edge the neighbour's (the turn through the corner
         // keeps the axis). A cut there would only touch the run along that edge.
-        let cut =
-            |m: Option<Mitre>, at: (Point3, Vec3, Vec3)| -> Result<Option<Mitre>, MakeError> {
-                match (profile, m) {
-                    (Profile::Chain(_), Some(m)) if in_plane(&m, &section(at))? => Ok(None),
-                    (_, m) => Ok(m),
-                }
-            };
-        let entry = cut(run.entry, start)?;
-        let exit = cut(run.exit, end)?;
+        let cut = |m: Option<Mitre>,
+                   at: (Point3, Vec3, Vec3),
+                   t: UnitVec3|
+         -> Result<Option<Mitre>, MakeError> {
+            match (profile, m) {
+                (Profile::Chain(_), Some(m)) if in_plane(&m, &section(at), t.as_vec())? => Ok(None),
+                (_, m) => Ok(m),
+            }
+        };
+        let entry = cut(run.entry, start, t0)?;
+        let exit = cut(run.exit, end, t1)?;
         let pre = entry.map_or(Ok(0.0), |m| section(start).lead(&m, false))?;
         let post = exit.map_or(Ok(0.0), |m| section(end).lead(&m, true))?;
         planned.push(Planned {
@@ -702,7 +733,7 @@ fn swept(
         let Some(&s) = run.pieces.first() else {
             continue;
         };
-        let (a0, px, _) = start;
+        let (a0, px, py) = start;
         let b1 = end.0;
         let mut route = Vec::with_capacity(given.len() + 2);
         let lead_in = usize::from(entry.is_some());
@@ -723,7 +754,9 @@ fn swept(
         let frame = if s == 0 && entry.is_none() {
             *plane
         } else {
-            Frame::new(a0 - t0.as_vec() * pre, t0.as_vec(), px)
+            // a tilted run's frame is its carried section's (kc-make7)
+            let z = if tilted { px.cross(py) } else { t0.as_vec() };
+            Frame::new(a0 - t0.as_vec() * pre, z, px)
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?
         };
         let index = |k: usize| {
@@ -842,6 +875,7 @@ fn swept(
                     chain: outer,
                     arriving,
                     leaving,
+                    tilted,
                     zone,
                 };
                 let filled = gap::filled(&corner, a, b, cx)?;
@@ -858,7 +892,11 @@ fn swept(
             // run's fitted cut against the leaving run's exact one, about 1e-7 apart, is nearly
             // all of the op: the S cubic at a quarter then a line 94.3G instructions against the
             // app's 441M (214x), two S cubics 180.5G vs 956M, onto a bend 151.9G vs 561M (all
-            // refused before); SD60, docs/13
+            // refused before); SD60, docs/13. The same stitch on a tilted chain whose gap is
+            // filled (kc-make7: the arriving run's fitted cut on a procedural revolution against
+            // the leaving run's lead): the bent chain tilted 0.1, up then a quarter facing back,
+            // 35.1G instructions against the app's 81M (430x, the stitch 2.4 s of it; the app
+            // sews over the gap), its mirror 29.2G (both refused before); SD row asked for
             parts.extend(gaps.into_iter().map(|body| Part {
                 body,
                 walls: Vec::new(),
