@@ -44521,6 +44521,13 @@ Row BB2 (turn group), SD50 option (c), second step: cut faces' front pieces join
   result when more than one strip was built). slow-downs: not measured against the pin (the pin
   op is SolidCraft's kernel over SMLib); scx runs the pin's structure: one strip and one trim when
   the first strip reaches. solidcore bugs: none. pin-shape: none.
+## PF1502 ssi30 slice 2 as built (12-06, area-ssi30-2): a plane against a NURBS net on one side of it
+
+- scx-only (the pin's check has no face-pair intersection). `scx_check::cross::side::meets_on_sides_only`: for a Plane / Nurbs pair, each control's height sign over the plane is found exactly (expansions, on the surface's own homogeneous points; positive weights, clamped knots, interior multiplicity at most the degree). If every height is >= 0 (or every <= 0) and every row from some index `m <= p` to the far side (or the mirror) is wholly positive, the plane meets the surface only on that domain side, so every common point lies on the face's boundary and the pair holds no crossing. Decided in `cross::pair` before the closed-form unit is charged; exact, chosen up front.
+- Measured (check rig, same four families), main+slice 1 -> slice 2: 22186-inside-round-in-a-hexagonal-socket FacesCross Exhausted in 3 -> 2, out 4 -> 3; SsiRefused pairs unchanged (17346 16, 22186 144, 2903 44, 1207 18). Check work units: 17346 491363 -> 416227, 22186 7554319 -> 7010582, 2903 1119236 -> 1119152, 1207 equal.
+- The 2903 bucket it was aimed at (F26 floor plane against corner patches F0/F2/F4/F6, Unresolved on the whole box) is NOT settled: the patches' stored homogeneous points put the tangent row about one ulp below the floor (`w z` vs `w * 3`), so the exact signs see a negative height and the strict argument does not apply. Next: a quantitative form (heights >= -e give common points within a stated parameter reach of the side, so within the allowance of the boundary), a closed-form bound on the low rows' basis sum.
+- Tests: scx-check `a_round_leaving_a_floor_tangentially_meets_it_only_on_its_side` (2903's corner patch as exact data: decided; pressed 0.1 through the floor: not), `a_trough_touching_a_floor_inside_its_domain_is_not_decided`. Removed: none.
+- sampled: none. retries: none. slow-downs: none (one exact sign per control of each Plane/Nurbs pair; check work units lower). solidcore bugs: none. pin-shape: none.
 
 ## PF1546 ssi29/ssi33/ssi34 slice as built (12-06, area-ssi33-1): uneven piece pairs evened before the plan
 
