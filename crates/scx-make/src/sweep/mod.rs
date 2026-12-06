@@ -815,7 +815,7 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
 ///   closed path that doubles back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],
-///   [`Unsupported::Segment`] for a profile segment that is not a line, arc or circle, and
+///   [`Unsupported::Segment`] for a profile segment of a kind with no exact NURBS form, and
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
 ///   axis outside it; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].

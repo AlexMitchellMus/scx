@@ -39182,3 +39182,17 @@ Before this, `ef` measured the edge's end point again, 4e-16 from the vertex `ve
 The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-5 overhang are those steps' tests.
 
 sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.
+
+## swap threads2 slice 1 as built (12-06, area-swap-threads2-1): any curve on the plain-frame sweep (PF1045 rest)
+
+The plain sweep (`sweep::walls`, no law, mitred line pieces and arc pieces) refused an ellipse arc, a cubic, a hyperbola arc or a Bézier in the profile as `Unsupported::Segment`; the pin's path sweep (`PrimitiveCreation::curve_sweep`, SMLib's sweep) takes any profile curve. Now:
+
+- **Rims.** A general segment's edge in a section is its exact NURBS form (`extrude::segment_nurbs`, the one converter) carried by the section's placement: a station's rigid one or a mitre's stretched one, both affine, so the form is exact in either (`walls::general_rim`).
+- **Line pieces.** The wall is the ruled NURBS surface between the segment's forms in the piece's start and end sections (`extrude::ruled_net`, split out of the extrusion's `extruded_wall` with its pcurve loop `extrude::ruled_loop`; the extrusion builds the same calls, bit-identical). Both sections are affine images of the profile along the piece's direction, so every ruling is along the piece and the surface is the extrusion cut by the mitre planes; its `v = 0, 1` iso curves are the rims to the bit.
+- **Arc pieces.** The wall is the procedural revolution (`Revolution`) of the segment's form in the start section about the piece's axis, the generator reversed (`NurbsCurve::reversed`, exact) so the surface's normal is the wall's front; pcurves written out (rims as lines `v = -t`, rails as `AngleLine2` in the `Arcs::turn(1)` parameter), as the revolve's ellipse walls.
+- **Reach.** `walls::reach` (the tight-arc, mitres-meet, arc-turn and on-axis checks) read only a general segment's start; it now takes its certified extent along the direction (`extrude::general_reach`, moved out of `screw.rs` so the screw and the sweep share it), widened by the zone; a failed search reads as unbounded (refused, decided). A general segment never touches an arc piece's axis (`touch` refuses it there, `TightArc`), so no wall of one closes to a pole.
+
+Mapping: pin `PrimitiveCreation::curve_sweep` (any profile curve along lines and arcs) -> `scx_make::sweep` plain route (whole for the four general kinds; the ledger key was already `ported` to `sweep_point_path`, no ledger change). The pin's SMLib sweep has no own test of a general profile on a mitred path.
+
+Tests added: scx-make tests/sweep_any_curve.rs: `any_curve_sweeps_a_bent_rod` (ellipse, cubic, rational quadratic hyperbola, quintic Bézier along line-arc-line: wall kinds, BR8 oracle, volume against Green's-theorem area and centroid by Simpson plus Pappus, 1e-8), `any_curve_sweeps_a_mitred_corner` (the same four round a 90-degree mitre: `A (a + b - 2 cx)`), `a_general_hole_lines_a_mitred_tube` (an elliptical hole), `a_general_curve_past_an_arcs_axis_is_a_tight_arc` (a cubic bulging past the axis between vertices that would pass: `TightArc`; moved off, it builds). None removed.
+retries: none (a failed extent search is a decided refusal, not a fallback). slow-downs: existing kinds take the same code plus one `is_general` test per segment in `reach`; batch case-cost. sampled: none. solidcore bugs: none.
