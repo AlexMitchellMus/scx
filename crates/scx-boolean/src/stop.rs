@@ -197,12 +197,12 @@ impl StopError {
 
 impl fmt::Display for StopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "stop at bodies ({:?}): {}",
-            self.phase,
-            self.cause.name()
-        )?;
+        let phase = match self.phase {
+            Phase::Params => "reading the inputs",
+            Phase::Imprint => "imprinting the bodies",
+            Phase::Select => "choosing the pieces",
+        };
+        write!(f, "stop at bodies, {phase}: {}", self.cause.name())?;
         if let StopCause::Imprint { body, cause } = &self.cause {
             write!(f, " (body {body}: {cause})")?;
         }
