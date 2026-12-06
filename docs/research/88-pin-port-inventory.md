@@ -40134,6 +40134,21 @@ Finishes parity3's slice 2 (handed back as WIP).
 - Tests (scx-rig ops): `a_cube_moved_by_a_column_major_matrix_keeps_its_volume_at_its_new_place`, `a_torus_is_two_pi_squared_r_r_squared`, `a_plate_thickened_lies_on_the_side_its_sign_and_symmetry_say`, `a_cube_top_offset_out_by_two_is_twelve_tall`, `a_cube_side_drafted_about_its_floor_leans_in_going_up`, `a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces`. None removed.
 - retries: none. sampled: none. solidcore bugs: none.
 - slow-downs: no kernel code changed. `t_rig`: 145 s wall on a 24-core server (21299 skipped). Its slowest call is the new 16806 #5 shell, at 116-131 s (SD28; not on the slow list, as the rig job still finishes before the tests job).
+## boolean13 port slice 3 as built (12-06): PF1280 part A, a traced end on a pole
+
+Cases: booleans/23492-half-ball-joined-to-a-half-disc-turned-about-its-diameter #4 ([Sphere, Nurbs]) and booleans/23492-revolved-segment-joined-to-a-cylinder-on-its-end-disc #2 ([Nurbs, Cylinder]), both refused SsiPair Uncertified while the pin builds them.
+
+Cause, traced: faceface's general branch took a loose branch (certificate 1.5e-5 and 1.25e-5 against the 5e-6 bar) to the pin's sampled span test (`general::refit`, Owed::TracedSpan). The refit could not place the branch's first end: it lies on a pole (the sphere's south pole, uv (0.5, 0); the revolved NURBS surface's collapsed side at uv (0, 0)), where `S_u x S_v` vanishes, so `onto` had no normal and no uv velocity there and `hermite_spans` returned no spans.
+
+Fix: `scx_ssi::general::sampled::PoleLimit`. An end on a pole of a sphere (`Sphere::poles`) or on a collapsed side of a NURBS surface (`boundary_collapsed`) takes, in the limit along the branch (leaving the pole along the chord or the branch's tangent): the singular parameter of the iso line that leaves the pole along the branch (sphere: the azimuth, through the sphere's own foot of a point along that direction; NURBS: `pole_param_toward`), the surface's limit normal (`Sphere::normal`, `pole_normal`), and the uv velocity across the pole only. This is the pin's `StepBackFromSingularity` with `pole_singular_parameter` taken at the limit itself instead of from a point 1% of the span back. Other pole kinds (cone apex, torus, procedural revolution) are not read here and stay as before.
+
+Mapping: pin `solidcore::intersect::surface_intersector::p1::SurfaceIntersector::step_back_from_singularity_points` and `pole_singular_parameter` -> `scx_ssi::general::sampled::PoleLimit` (partial: the limit at the end of a refit span, sphere and NURBS poles; the ledger keys are the ssi area's and stay `replaced`).
+
+Rows: both cases unsupported -> built truth (rig_count, the 23492 rows only).
+
+Tests added (scx-ssi): `general::tests::pole_limit::an_end_at_a_sphere_pole_leaves_along_the_branch`, `..._at_a_nurbs_sphere_pole_leaves_along_the_branch`. None removed.
+
+sampled: the branches stay under the existing Owed::TracedSpan sampled refit (general/sampled.rs `refit`); the pole limit itself is exact. No new tag. retries: none. slow-downs: not measured, batch case-cost; the added work is one pole check per refit end and, at a pole, one foot or `pole_param_toward` plus `pole_normal`. solidcore bugs: none.
 ## swap-draft1 slice 1 as built (12-06, area-swap-draft1-1): drafted extrude through the rig (PF1400)
 
 SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` with a draft: the kernel's `sweep::extrude::extrude`, which checks the profile (one closed loop, square to the direction, its normal along it) and calls `create_taper_extrude_with_corner`. scx already had that maker, `scx_taper::extrude` (TA1-TA5: lines' planes, arcs' cones, ellipse/cubic `DraftWall`s, the three corner rules, events in stages). The gap was the rig arm, which landed `unsupported extrude draft`. scx-make gets no new maker.
