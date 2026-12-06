@@ -59,14 +59,14 @@ pub(super) enum BoundMiss {
 /// A part of a span both sides' feet are proved over: its ends' toes on each side and each
 /// foot's path.
 #[derive(Clone, Copy)]
-struct Part {
-    ends: [[Toe; 2]; 2],
-    paths: [PiecePath; 2],
+pub(super) struct Part {
+    pub(super) ends: [[Toe; 2]; 2],
+    pub(super) paths: [PiecePath; 2],
 }
 
 impl Part {
     /// The part's parameters, in order.
-    fn span(&self) -> (f64, f64) {
+    pub(super) fn span(&self) -> (f64, f64) {
         let [[a, _], [b, _]] = &self.ends;
         (a.t.min(b.t), a.t.max(b.t))
     }
@@ -182,7 +182,7 @@ impl Joint<'_> {
     }
 
     /// Both sides' feet proved over the piece between the toes `ends`, at the legs `legs`.
-    fn prove_part(&self, ends: &[[Toe; 2]; 2], legs: [f64; 2]) -> Option<Part> {
+    pub(super) fn prove_part(&self, ends: &[[Toe; 2]; 2], legs: [f64; 2]) -> Option<Part> {
         let [from, to] = ends;
         let mut paths = [None; 2];
         for (i, path) in paths.iter_mut().enumerate() {
@@ -200,7 +200,7 @@ impl Joint<'_> {
 
     /// Both sides' toes at the middle of the piece between `ends`, each from its toe at the
     /// piece's start; `None` where one is not made.
-    fn middle_toes(
+    pub(super) fn middle_toes(
         &self,
         ends: &[[Toe; 2]; 2],
         legs: [f64; 2],
@@ -344,7 +344,7 @@ impl Joint<'_> {
 }
 
 /// A model of degree 2 in the part's `τ` ([`Joint::part_bound`]).
-type Model = TmN<3>;
+pub(super) type Model = TmN<3>;
 
 /// The steps of Newton's method [`foot_over`] takes for the foot's polynomial (the pin's
 /// `TUBE_POLISH`).
@@ -355,7 +355,7 @@ const TUBE_POLISH: usize = 3;
 const TUBE_STEPS: usize = 3;
 
 /// The vector of models with the coefficients `c` (each an enclosure), no remainder.
-fn series(c: [Vec3<Ivl>; 3]) -> Vec3<Model> {
+pub(super) fn series(c: [Vec3<Ivl>; 3]) -> Vec3<Model> {
     let [a, b, d] = c;
     let one = |x: Ivl, y: Ivl, z: Ivl| Model::from_poly(&[x, y, z], Ivl::from(0.0));
     Vec3::new(one(a.x, b.x, d.x), one(a.y, b.y, d.y), one(a.z, b.z, d.z))
@@ -415,7 +415,7 @@ fn constant(v: Vec3<Ivl>) -> Vec3<Model> {
 /// range of `−Y G(P)` over the part and `C` that of `I − Y J` over the part and the box
 /// `R` with 0; `R` starts as the proved box about the path and is narrowed so
 /// [`TUBE_STEPS`] times. No existence is claimed here: the piece's proof gives it.
-fn foot_over(
+pub(super) fn foot_over(
     sup: &Support<'_>,
     path: &PiecePath,
     h: Ivl,
