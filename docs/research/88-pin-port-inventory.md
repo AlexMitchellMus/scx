@@ -42999,3 +42999,23 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+## blend-roll10 port slice 1 as built (12-06)
+
+`March::shallow_seed` (scx-ssi `general/march.rs`): the pin's `short_of_shallow_crossing`
+(`fillet_executive::session::trim_at_creases`) at the general march's rim exit. Where an arc
+leaves a surface's extent across a rim at a shallow angle `theta` and no seed lies within the
+seed coincidence of the exit, and it does not end on a curve the answer holds there, an unused
+rim seed within the last step, on the arc's line within `NEAR` coincidences and with
+`gap sin(theta) <= 2 tol` (the two tolerance tubes meet that far along the rim), is the
+arc's end. Before, the march was `Stalled` there. Found on pin #17016
+(`pt-45445d632c949c75`): the crease Boolean's net x loft-face pair stalled 2.33e-4 short of
+the corner seed. scx trims creases by one Boolean, not by classifying sheet pieces, so the
+shallow crossing the pin meets in its piece trim is met in the Boolean's march instead.
+- pin -> scx: `trim_at_creases::short_of_shallow_crossing` -> `scx_ssi::general::march::March::shallow_seed`
+  (partial: the pin's criterion, at the march exit; the crease-piece site stays covered by
+  `scx_blend::crease::crease`).
+- Test: `general::tests::a_shallow_exit_short_of_the_corner_ends_at_the_corner_seed` (a seed
+  50 coincidences past a slope-0.01 exit is taken; one past 2 tol / sin(theta) still stalls).
+- sampled: none. retries: none (a branch on the stall path, chosen from the geometry, no
+  re-ask). slow-downs: none added on a path that built before (the scan runs only where the
+  march stalled; it is linear in the seeds). pin-shape: none. solidcore bugs: none.
