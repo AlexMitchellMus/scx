@@ -175,8 +175,8 @@ pub use edge_contacts::{
 };
 pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
 pub use edge_projection::{
-    circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection, project_edges,
-    projected_edge,
+    circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection,
+    end_tangent_circle_projection, project_edges, projected_edge,
 };
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};

@@ -8,8 +8,8 @@
 
 use crate::along_common::doc;
 use scx_bodyq::{
-    circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection, project_edges,
-    projected_edge,
+    circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection,
+    end_tangent_circle_projection, project_edges, projected_edge,
 };
 use scx_brep::op::PlainCx;
 use scx_brep::{EdgeId, EdgeShape};
@@ -56,6 +56,11 @@ fn a_cylinders_edges_project_onto_cap_and_tilted_planes() {
         match curve {
             Curve::Circle(_) => {
                 rims += 1;
+                // a circle keeps its own reading
+                assert_eq!(
+                    end_tangent_circle_projection(body, id, &cap, &mut cx),
+                    Ok(None)
+                );
                 assert!(edge_has_parallel_projection(body, id, &cap, &mut cx).unwrap());
                 assert!(!edge_has_parallel_projection(body, id, &tilted, &mut cx).unwrap());
                 let read = project_edges(body, &cap, &[id], &mut cx).unwrap();
