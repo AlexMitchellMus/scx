@@ -422,6 +422,69 @@ fn a_stop_ends_it_cancelled_on_twins() {
     );
 }
 
+/// `body`'s twin with `knots` more knots, evenly spaced, inside each direction of every face:
+/// a stand-in for a fitted net (an adopted thread wall), whose spans the searches walk.
+fn dense_twin(body: &Brep, knots: usize) -> Brep {
+    let twin = twin(body, 0);
+    let swaps: Vec<(FaceId, Surface)> = twin
+        .faces()
+        .map(|f| {
+            let Surface::Nurbs(n) = f.surface() else {
+                panic!("a twin's face is NURBS")
+            };
+            let mut s = (**n).clone();
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let d = s.domain();
+                let e = match axis {
+                    ParamAxis::U => d.x_interval(),
+                    ParamAxis::V => d.y_interval(),
+                };
+                for i in 1..=knots {
+                    let t = e.min() + e.length() * i as f64 / (knots + 1) as f64;
+                    s = s.insert_knot(axis, t, 1).unwrap();
+                }
+            }
+            (f.id(), Surface::Nurbs(Arc::new(s)))
+        })
+        .collect();
+    let mut draft = twin.into_draft();
+    for (id, s) in swaps {
+        draft.face_mut(id).expect("the face").surface = s;
+    }
+    finish(draft)
+}
+
+/// On knot-dense faces every long loop of the check charges and polls the stop (PF1434):
+/// limits through the full check's work each end it `Exhausted` at that limit or leave the
+/// pairs whose share ran out undecided, and a stop
+/// raised from another thread while it runs ends it `Cancelled`.
+#[test]
+fn a_knot_dense_check_stops_on_its_budget_and_its_stop() {
+    let b = dense_twin(&poking(10.0 * ACC).0, 24);
+    let full = found(&b, Scope::Full).spent.work;
+    for limit in [full / 8, full / 4, full / 2, full - 1] {
+        let got = run(
+            &b,
+            &Settings::new().with_budget(limit),
+            &Stop::new(),
+            Scope::Full,
+        );
+        match got {
+            Err(CheckError::Exhausted { limit: l }) => assert_eq!(l, limit),
+            Err(e) => panic!("{limit}: {e:?}"),
+            // a pair whose share ran out is left undecided, never decided clean
+            Ok(f) => assert!(!f.undecided.is_empty(), "{limit}: {f:?}"),
+        }
+    }
+    let stop = Stop::new();
+    let got = std::thread::scope(|s| {
+        let stop = &stop;
+        s.spawn(move || stop.set());
+        run(&b, &Settings::new(), stop, Scope::Full)
+    });
+    assert_eq!(got.map(|_| ()), Err(CheckError::Cancelled));
+}
+
 #[test]
 #[ignore = "prints work per body for research 74 (CF4 as built)"]
 fn explore() {

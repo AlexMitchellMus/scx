@@ -118,14 +118,17 @@ fn found(
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
     // Under a turn a chain's rounds off the asked faces come off with it too (row `PF736`):
     // they are read after the faces near the asks, as they are found.
+    // Under an offset a chain's rounds off the asked faces come off with the rounds that
+    // follow them (the pin's mitred groups, row `PF1381`): read again once linked.
     let mut todo: Vec<FaceId> = near.into_iter().collect();
+    let mut again: BTreeSet<FaceId> = BTreeSet::new();
     let mut next = 0;
     loop {
-        if moves == Moves::Turned {
-            for &g in &linked {
-                if !todo.contains(&g) {
-                    todo.push(g);
-                }
+        for &g in &linked {
+            let waiting = todo.get(next..).is_some_and(|t| t.contains(&g));
+            let read = out.iter().any(|c| c.face == g);
+            if !waiting && !read && (!todo.contains(&g) || again.insert(g)) {
+                todo.push(g);
             }
         }
         let Some(&f) = todo.get(next) else { break };
@@ -432,9 +435,9 @@ fn analytic(
             }
         }
     }
-    // Under a turn a round of a chain read from another of its rounds comes off with it, on an
-    // asked face or not (row `PF736`).
-    let carried = moves == Moves::Turned && linked.contains(&f);
+    // A round of a chain read from another of its rounds comes off with it, on an asked face or
+    // not (rows `PF736` under a turn, `PF1381` under an offset).
+    let carried = linked.contains(&f);
     if !carried && !across.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
@@ -490,14 +493,12 @@ fn analytic(
                         on.insert(n.face);
                     }
                 }
-                // Under an offset each round follows an asked face. Under a turn each leans on
+                // Under an offset the rounds that follow an asked face take the rest of the
+                // chain off with them, and the chain is made again on the moved body, as the
+                // pin's mitred group comes off whole (row `PF1381`). Under a turn each leans on
                 // the flat that stays, and the whole chain comes off and is made again on the
                 // turned body, as the body turned first and rounded after (row `PF736`).
-                let follows = match moves {
-                    Moves::Offset => near.iter().any(|n| asked.contains_key(n)),
-                    Moves::Turned => stays.is_some_and(|s| near.contains(s)),
-                };
-                if !follows {
+                if moves == Moves::Turned && !stays.is_some_and(|s| near.contains(s)) {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }
                 ring &= near.iter().filter(|n| chain.faces().contains(n)).count() > 1;

@@ -62,3 +62,21 @@ fn the_run_holding_a_middle_point_takes_the_closure_at_its_other_end() {
     assert_eq!(run_holding(&square(), 0.0, 3.0, 1.5, TOL), (0.0, 3.0));
     assert_eq!(run_holding(&open_square(), 0.0, 3.0, 3.5, TOL), (0.0, 3.0));
 }
+
+#[test]
+fn the_run_holding_a_middle_point_on_a_circle_goes_on_past_its_period() {
+    // fillet_each_torii_fillet's run-on rim: one end's foot lands at the period's start (0
+    // for 2 pi), the other at 5.06, the middle between 5.06 and 2 pi.
+    let frame = Frame::new(
+        Point3::new(12.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(frame, Length::from_mm(5.83), Sense::Reversed).unwrap());
+    let tau = core::f64::consts::TAU;
+    assert_eq!(run_holding(&c, 0.0, 5.06, 5.67, TOL), (5.06, tau));
+    assert_eq!(run_holding(&c, 5.06, 0.0, 5.67, TOL), (5.06, tau));
+    assert_eq!(run_holding(&c, 1.0, 5.06, 0.5, TOL), (5.06 - tau, 1.0));
+    assert_eq!(run_holding(&c, 1.0, 5.06, 3.0, TOL), (1.0, 5.06));
+}

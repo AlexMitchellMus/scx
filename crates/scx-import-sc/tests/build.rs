@@ -480,8 +480,8 @@ fn a_frame_that_is_not_right_handed_or_not_square_is_refused() {
 
 #[test]
 fn a_label_the_kernel_refuses_is_a_name_for_its_form() {
-    // The wall of the cylinder fixture, relabelled as a cone of no angle: the form is
-    // the geometry.
+    // The wall of the cylinder fixture, relabelled as a cone of no angle: it is that
+    // cylinder exactly (PF1247).
     let rec = cylinder(2.0, 3.0);
     let mut face = rec.faces[0].clone();
     face.surface = Surface::Cone {
@@ -494,9 +494,12 @@ fn a_label_the_kernel_refuses_is_a_name_for_its_form() {
         half_angle: 0.0,
     };
     let (s, kept) = surface(&face, 1e-9).unwrap();
-    assert!(matches!(s, scx_surface::Surface::Nurbs(_)));
-    assert_eq!(kept, Kept::Form(Why::Degenerate));
-    // A torus whose tube reaches the axis likewise.
+    let scx_surface::Surface::Cylinder(c) = &s else {
+        panic!("{s:?}")
+    };
+    assert_eq!(c.radius().mm(), 2.0);
+    assert_eq!(kept, Kept::Exact);
+    // A torus whose tube reaches the axis keeps its form.
     face.surface = Surface::Torus {
         frame: Frame {
             origin: [0.0; 3],
