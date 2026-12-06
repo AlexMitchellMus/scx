@@ -160,7 +160,7 @@ fn onto(seg: &mut Segment, at_start: bool, p: Point2, allow: f64) {
 /// A polynomial NURBS edge over `interval` in the plane frame `fr`'s coordinates (an affine
 /// image, exact on its control points), read as its Bezier spans in the use's `sense`. `None`
 /// for a rational curve or one of degree above 3.
-fn nurbs_spans(
+pub fn nurbs_spans(
     n: &NurbsCurve<3>,
     interval: Extent1d,
     sense: Sense,
