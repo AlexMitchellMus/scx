@@ -41976,3 +41976,16 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
   sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
   a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
   solidcore bugs: none. pin-shape: none.
+## ssi18 slice 1 as built (12-06): G-25 P3, corner pairs decided at their vertex
+
+**Case.** Rig 1525 (shell of a box with rounds, a chamfer and a fillet): the shell's operand (record `b17`) has 16 pairs of a NURBS corner patch and a plane that share one vertex and no edge, tangent there. `scx_check::faces_cross` asked the general intersector about each pair's whole boxes; it met the contact at the vertex and refused (`SsiRefused` Unresolved, about 7e-4 from the vertex, allowance 6.4e-4). The pin's shell asks no face pair at all (check_brep Level0, no_unsure_region, volume_sign; G-25 GATE ROUTES), so this is scx's own check, decided up front.
+
+**Now** (scx-check `cross.rs` `pair`, `corner::hole`, `corner::less`). For a pair that shares vertices and no edge, each shared vertex's ball is proved before anything is intersected (`corner::local`, no branch claim: radius 64 allowances, cut to the nearest other edge). On 1525 every one is proved: the faces are tangent at the vertex and the difference of their heights is definite over the ball, so they meet only inside the inner disc (about 1.6e-4, within the allowance). A uv box about the vertex's foot on each face, of half-widths `r / 4` over certified speed bounds over the face's box, has its image inside the ball. It is taken out of every ask (at most four boxes a face): a common point with either face's parameters in its hole lies in the ball and scores at most the inner bound. A vertex whose ball is not proved leaves the asks whole, as before. Exact; no Owed.
+
+**1525 b17, Scope faces_cross, budget 2^26:** undecided 20 -> 4 (the 16 corner pairs are decided clean; the 4 left are the P2 smooth-joint pairs, still Exhausted), 33.0 s -> 19.9 s. Rig line unchanged (built truth).
+
+**P2 not landed.** All 16 smooth NURBS-vs-cylinder/cone joints on b17 have band widths over WIDEST, and the NURBS face's accuracy equals the allowance, so no band has a margin. Only 4 exhaust when asked whole; the other 12 are decided clean that way. Nothing up front separates them, so the ruled up-front AtAllowance would make 11 decided pairs undecided (and the offset gate reads an undecided pair as Exhausted). Held for a ruling (PF1483 (A) or PF1487).
+
+**Tests.** scx-check `cross::corner::tests::a_box_less_a_hole_keeps_everything_but_the_hole` (new). scx-difftest `t_rig::rig_1525_corner_pairs_are_decided_at_their_vertex` (new: the 16 corner pairs of b17 through `faces_cross_pairs`, none undecided, no finding). No pin test (the pin has no face-pair check). No test removed.
+
+sampled: none. retries: none (the holes are chosen from the proved ball before any ask). slow-downs: none measured as worse; the corner proof runs once per vertex of a vertex-only pair before the asks (b17 whole check 33.0 s -> 19.9 s); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
