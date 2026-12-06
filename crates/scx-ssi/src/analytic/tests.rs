@@ -319,8 +319,8 @@ fn coarse() -> [Accuracy; 2] {
 /// through the profile's point at the radius, an exact helix: every point at the radius to
 /// rounding, climbing one pitch a turn from the flank's height (within the net's lift
 /// bound), over the whole three turns, along `n_wall x n_cyl`; the pair swapped gives the
-/// curve run the other way. Off the axis, or with the radius past the flank, the pair is
-/// the general intersector's.
+/// curve run the other way. Off the axis the pair is the general intersector's (past the
+/// flank it meets nowhere, PF1572: `a_screw_wall_clear_of_a_coaxial_cylinder_meets_it_nowhere`).
 #[test]
 fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
@@ -374,7 +374,118 @@ fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
     }
     let [(w, we), (c, ce)] = flank_and_rod(4.2, 1e-3);
     assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
-    let [(w, we), (c, ce)] = flank_and_rod(4.6, 0.0);
+}
+
+/// A screw wall of `profile` over `[0, 2]` (a two-span polyline, knots `0, 1, 2`), three turns
+/// at pitch 1 about `z`, at a resolution of `1e-5`; and a cylinder about `z` of radius `r`
+/// and height 6 whose face turns `part` of a whole turn from its frame's `x`.
+fn polyline_and_rod(profile: [[f64; 3]; 3], r: f64, part: f64) -> [(Surface, Extent2d); 2] {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let turn = Extent1d::new(0.0, 3.0 * TAU).unwrap();
+    let m = Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        1.0,
+        turn,
+        None,
+        res,
+    )
+    .unwrap();
+    let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let net = scx_nurbs::NurbsCurve::new(knots, profile.to_vec(), None).unwrap();
+    let range = Extent1d::new(0.0, 2.0).unwrap();
+    let sweep = Sweep::new(&Curve::Nurbs(Arc::new(net)), range, m).unwrap();
+    let wall = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let we = Extent2d::from_bounds(0.0, 0.0, 3.0 * TAU, 2.0).unwrap();
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let ce = Extent2d::from_bounds(0.0, 0.0, part * TAU * r, 6.0).unwrap();
+    [(wall, we), (Surface::Cylinder(c), ce)]
+}
+
+/// PF1572: a screw wall clear of a coaxial cylinder by more than the tolerance meets it
+/// nowhere, from the profile's least and greatest distance from the axis over the face, in
+/// closed form (it was the general intersector's, which refuses a procedural face).
+#[test]
+fn a_screw_wall_clear_of_a_coaxial_cylinder_meets_it_nowhere() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for r in [4.6, 3.0, 4.401] {
+        let [(w, we), (c, ce)] = flank_and_rod(r, 0.0);
+        for (a, ae, b, be) in [(&w, &we, &c, &ce), (&c, &ce, &w, &we)] {
+            let x = intersect(a, ae, b, be, coarse(), res);
+            assert_eq!(x, Closed::Solved(Intersection::Empty), "{r}");
+        }
+    }
+}
+
+/// PF1572: the profile's end on the radius is the face's side: the wall meets the cylinder
+/// along that end's helix, over the whole three turns, as a crossing inside the flank is.
+#[test]
+fn a_screw_wall_ending_on_a_coaxial_cylinder_meets_it_along_its_side() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for r in [4.0, 4.4, 4.4 + 5e-6] {
+        let [(w, we), (c, ce)] = flank_and_rod(r, 0.0);
+        let x = intersect(&w, &we, &c, &ce, coarse(), res);
+        let x = curves(&x);
+        assert_eq!(x.len(), 1, "{r}: {x:?}");
+        assert!(
+            (x[0].span.length() - 3.0 * TAU).abs() < 1e-12,
+            "{:?}",
+            x[0].span
+        );
+        let p = x[0].curve.point(x[0].span.min() + 0.3 * x[0].span.length());
+        let rho = fmath::hypot(p.x, p.y);
+        assert!((rho - r.min(4.4)).abs() < 1e-12, "{r}: radius {rho}");
+    }
+}
+
+/// PF1572: a cylinder face short of a whole turn keeps each helix's stretch within its
+/// angles: a quarter turn of the rod at 4.2 holds three quarter-turn pieces of the helix,
+/// every point inside the quarter.
+#[test]
+fn a_part_turn_cylinder_face_keeps_the_helix_within_its_angles() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let flank = [[4.0, 0.0, 0.5], [4.2 - 0.1, 0.0, 0.5], [4.4, 0.0, 0.5]];
+    let [(w, we), (c, ce)] = polyline_and_rod(flank, 4.2, 0.25);
+    for (a, ae, b, be) in [(&w, &we, &c, &ce), (&c, &ce, &w, &we)] {
+        let x = intersect(a, ae, b, be, coarse(), res);
+        let x = curves(&x);
+        assert_eq!(x.len(), 3, "{x:?}");
+        for piece in x {
+            for i in 0..=16 {
+                let t = piece.span.min() + piece.span.length() * f64::from(i) / 16.0;
+                let p = piece.curve.point(t);
+                let angle = fmath::atan2(p.y, p.x);
+                assert!((-1e-9..=0.5 * PI + 1e-9).contains(&angle), "{angle} at {t}");
+                assert!((fmath::hypot(p.x, p.y) - 4.2).abs() < 1e-12);
+            }
+            let ends = [piece.span.min(), piece.span.max()].map(|t| piece.curve.point(t));
+            let turned = fmath::atan2(ends[1].y, ends[1].x) - fmath::atan2(ends[0].y, ends[0].x);
+            assert!((turned.abs() - 0.5 * PI).abs() < 1e-9, "{turned}");
+        }
+    }
+}
+
+/// PF1572: a profile vertex on the radius between two spans going through it is a crossing
+/// there; two spans that come to the radius and go back (a crease of the wall touching the
+/// cylinder) are the general intersector's.
+#[test]
+fn a_profile_vertex_on_the_radius_crosses_through_or_goes_the_general_way() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let through = [[3.8, 0.0, 0.5], [4.2, 0.0, 0.6], [4.6, 0.0, 0.5]];
+    let [(w, we), (c, ce)] = polyline_and_rod(through, 4.2, 1.0);
+    let x = intersect(&w, &we, &c, &ce, coarse(), res);
+    let x = curves(&x);
+    assert_eq!(x.len(), 1, "{x:?}");
+    assert_eq!(x[0].contact, super::Contact::Transversal);
+    let p = x[0].curve.point(x[0].span.min());
+    assert!((fmath::hypot(p.x, p.y) - 4.2).abs() < 1e-12);
+    let back = [[3.8, 0.0, 0.5], [4.2, 0.0, 0.6], [3.8, 0.0, 0.7]];
+    let [(w, we), (c, ce)] = polyline_and_rod(back, 4.2, 1.0);
     assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
 }
 

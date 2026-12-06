@@ -61,7 +61,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv};
-use crate::profile::Seg2;
+use scx_profile::Seg2;
 
 /// Why a piece cannot be fitted.
 #[derive(Debug, Clone, Copy, PartialEq)]

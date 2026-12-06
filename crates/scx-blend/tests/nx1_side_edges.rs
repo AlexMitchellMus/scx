@@ -40,7 +40,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -575,6 +575,56 @@ fn a_concave_round_ends_at_its_tangent_ends() {
     let want = concave_volume(|r| 2.0 - (4.0 - (10.0 - r) * (10.0 - r)).max(0.0).sqrt());
     let v = peg_blend(false, round(2.0)).unwrap();
     assert!((v - want).abs() < 1e-5, "V {v} vs {want}");
+}
+
+/// The pin's `front_gn_quadrature_volume`: the peg less the order-`n` section of radius 2 and
+/// thumbweight `w`, `(y(t), d(t))` across the front face and down from the top, swept along the
+/// front top edge up to the half disc's cylinder `(40 - x)^2 + (8 - y)^2 = 64` (composite
+/// Simpson in the section's parameter).
+fn front_gn_quadrature_volume(n: i32, w: f64) -> f64 {
+    let point = |u: f64| -> (f64, f64) {
+        let (a, b) = (fmath::powi(1.0 - u, n + 1), fmath::powi(u, n + 1));
+        let f = a / (a + b);
+        let p1 = u / (1.0 - w + w * u);
+        let p2 = u * (1.0 - w) / (1.0 - w * u);
+        ((1.0 - f) * p2 * 2.0, f * (1.0 - p1) * 2.0)
+    };
+    let h = 1e-7;
+    let removed = simpson(10_000, 0.0, 1.0, |t| {
+        let (y, d) = point(t);
+        let dy = if t <= h {
+            (point(t + h).0 - y) / h
+        } else if t >= 1.0 - h {
+            (y - point(t - h).0) / h
+        } else {
+            (point(t + h).0 - point(t - h).0) / (2.0 * h)
+        };
+        d * (40.0 - (16.0 * y - y * y).max(0.0).sqrt()) * dy
+    });
+    peg_volume() - removed
+}
+
+/// The pin's `g2_and_g3_front_round_gn_section_end_rib_and_quadrature_volumes` at the
+/// equal-area weight (its `w = 0` arm has no scx form: `Fullness` takes no thumbweight): the
+/// peg's front round of radius 2 at G2 (contact order 4 between the planes, its end rib
+/// regular) and G3 (order 5, the rib zero-speed at its tangent end), each a solid to the
+/// quadrature volume. The weights are the pin's `equal_area_thumbweight(n, pi / 2)`. The G3
+/// round refused `RibTrace Unresolved` while the end rib's stations stopped at Newton's
+/// residual: one 3e-5 off along the rail, and no station count fitted past it (row `PF1567`).
+#[test]
+fn smooth_front_rounds_end_at_their_tangent_end() {
+    for (order, n, w) in [
+        (SmoothOrder::G2, 2, -5.252_124_045_875_581e-1),
+        (SmoothOrder::G3, 3, -5.809_492_873_021_957e-1),
+    ] {
+        let section = Section::Smooth {
+            order,
+            fullness: Fullness::EqualArea,
+        };
+        let v = peg_blend(true, (Size::Radius(mm(2.0)), section)).unwrap();
+        let want = front_gn_quadrature_volume(n, w);
+        assert!((v - want).abs() < 2e-5, "{order:?}: V {v} vs {want}");
+    }
 }
 
 // ---- a variable round closing onto its vertex (`variable_radius_at_vertex`) ----
