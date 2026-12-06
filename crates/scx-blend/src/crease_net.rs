@@ -117,8 +117,8 @@ fn unit(v: Vec3) -> Option<Vec3> {
     (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
 }
 
-/// The region of `r` between the planes square to the edge through `cuts` (the module docs)
-/// and its face on the round, or the check that refuses.
+/// The region of `r` between the cut planes `cuts` (each a point and its unit normal into the
+/// region; the module docs) and its face on the round, or the check that refuses.
 ///
 /// # Errors
 ///
@@ -127,7 +127,7 @@ fn unit(v: Vec3) -> Option<Vec3> {
 /// intersection, [`CreaseError::NoRound`] where no face of the region is on the net.
 pub(crate) fn net_region(
     r: &NetRound<'_>,
-    cuts: [Point3; 2],
+    cuts: [(Point3, Vec3); 2],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Result<(Brep, FaceId), RollWhy>, CreaseError> {
@@ -157,7 +157,25 @@ pub(crate) fn net_region(
         return Ok(Err(RollWhy::Section));
     }
     let e = 0.05 * size;
-    let xc = cuts.map(|c| (c - r.start).dot(r.dir));
+    let xc = cuts.map(|(c, _)| (c - r.start).dot(r.dir));
+    // each cut plane's slope off square: how far along the edge it moves per unit off it (row
+    // PF1437: an end face not square to the edge); a plane along the edge cuts no section
+    let mut slope = [0.0; 2];
+    for (k, (_, n)) in cuts.iter().enumerate() {
+        let along = n.dot(r.dir).abs();
+        let k_slope = (*n - r.dir * n.dot(r.dir)).length() / along;
+        if !k_slope.is_finite() {
+            return Ok(Err(RollWhy::Section));
+        }
+        if let Some(s) = slope.get_mut(k) {
+            *s = k_slope;
+        }
+    }
+    // how far a point lies off the edge's line
+    let off = |p: Point3| {
+        let q = p - r.start;
+        (q - r.dir * q.dot(r.dir)).length()
+    };
     let [xc0, xc1] = xc;
     if (xc1 - xc0).partial_cmp(&e) != Some(Ordering::Greater) {
         return Ok(Err(RollWhy::Section));
@@ -193,13 +211,15 @@ pub(crate) fn net_region(
             corners: [pa, qa, c, qb, pb],
         })
     };
-    // each end's reach past its cut: the plane's corners and its circle all beyond it by `e`.
+    // each end's reach past its cut: the plane's corners and its circle all beyond it by `e`
+    // (a cut plane off square reaches farther along the edge by its slope times the distance
+    // off the edge, so each point is taken that much nearer).
     // The reach is bracketed by doubling from `2 e`, each step a closed-form check of the
     // corners and the circle (not a retry of a failed operation: no step fails, the first
     // reach past the cut is taken); at most `REACH_TRIES` steps, then `Section`. The law is
     // a polynomial read past the edge, so the reach has no closed form here.
     let mut ends = Vec::with_capacity(2);
-    for (xk, sign) in [(xc0, -1.0), (xc1, 1.0)] {
+    for ((xk, sign), tilt_k) in [(xc0, -1.0), (xc1, 1.0)].into_iter().zip(slope) {
         let mut m = 2.0 * e;
         let mut found = None;
         for _ in 0..REACH_TRIES {
@@ -217,12 +237,15 @@ pub(crate) fn net_region(
                 .max(0.0)
                 .sqrt();
             let tilt = k.abs() / c1.sqrt();
-            let arc = sign * (along - xk) - rho * tilt > e;
+            // the circle lies within its radius of its centre, and the centre within the
+            // ball's distance off the edge
+            let wide = rx / half + rho;
+            let arc = sign * (along - xk) - rho * tilt - tilt_k * wide > e;
             let beyond = arc
                 && end
                     .corners
                     .iter()
-                    .all(|p| sign * ((*p - r.start).dot(r.dir) - xk) > e);
+                    .all(|p| sign * ((*p - r.start).dot(r.dir) - xk) - tilt_k * off(*p) > e);
             if beyond {
                 found = Some(end);
                 break;
@@ -512,12 +535,14 @@ pub(crate) fn net_region(
     if ids.is_empty() {
         return Err(CreaseError::NoRound);
     }
-    // the box between the cut planes, wide of the region's section
+    // the box between the cut planes, wide of the region's section: each corner where its
+    // line along the edge meets the cut plane
     let big = 4.0 * (size * (r.law.largest() / r0).max(1.0) + e);
     let mut corners = Vec::with_capacity(8);
-    for x in [xc0, xc1] {
+    for (c, n) in cuts {
         for (sb, sw) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-            corners.push(r.start + r.dir * x + bis * (sb * big) + w * (sw * big));
+            let base = r.start + bis * (sb * big) + w * (sw * big);
+            corners.push(base + r.dir * (n.dot(c - base) / n.dot(r.dir)));
         }
     }
     let rings = oriented(

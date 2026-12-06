@@ -3548,18 +3548,8 @@ fn region(
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
     match r.taper {
         Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, grow, &cone, cuts, cx),
-        Some(t @ Taper::Net { law, .. }) => {
-            // the net's rails are curved: its chord rail is exact only at sections square to
-            // the edge, so only such cuts are taken: one whose tilt moves the section's far
-            // side (the largest section) off square by more than the resolution is refused
-            let size = t.most() * r.feet[0].length().max(r.feet[1].length());
-            let tol = cx.doc.resolution().approx().mm();
-            if cuts
-                .iter()
-                .any(|c| c.normal.cross(r.dir).length() * size > tol)
-            {
-                return Ok(Err(RollWhy::Section));
-            }
+        Some(Taper::Net { law, .. }) => {
+            // the region is cut by each end's plane, square to the edge or not (row PF1437)
             let Some(blend) = &r.blend else {
                 return Ok(Err(RollWhy::NotExact));
             };
@@ -3571,7 +3561,7 @@ fn region(
                     law,
                     blend,
                 },
-                [cuts[0].at, cuts[1].at],
+                [(cuts[0].at, cuts[0].normal), (cuts[1].at, cuts[1].normal)],
                 budget,
                 cx,
             );
