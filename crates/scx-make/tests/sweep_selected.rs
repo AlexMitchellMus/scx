@@ -1371,6 +1371,21 @@ fn top_circle(b: &Brep) -> EdgeId {
         .id()
 }
 
+/// The full check finds nothing and leaves nothing undecided (row PF1620: a revolution
+/// face's rims are certified on its definition and its crossings asked of its net). The body
+/// is the solid and the swept sheet, so its class is mixed.
+fn assert_checked_clean(b: &Brep) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+    assert_eq!(found.class, scx_check::Class::Mixed);
+}
+
 /// Row PF1180: an arc whose circle crosses the axis outside the arc (a spindle torus's
 /// outer arc) turns to the Revolution of its exact NURBS form, its own pcurve the angle
 /// line at the form's parameter: the upper half of the radius 2 circle about `(0, 0, 4)`
@@ -1391,6 +1406,7 @@ fn an_arc_whose_circle_crosses_the_axis_outside_it_turns_to_a_spindle_face() {
     assert_eq!(out.faces().len(), b.faces().len() + 1);
     close(face_areas(&out), face_areas(&b) + FRAC_PI_2 * (8.0 + PI));
     close(volume(&out), volume(&b));
+    assert_checked_clean(&out);
 }
 
 /// A spindle arc with both ends on the axis (a lemon): the cap of the radius 2 disc above
@@ -1412,6 +1428,7 @@ fn a_spindle_arc_with_its_ends_on_the_axis_turns_to_a_lemon_face() {
     let moment = 4.0 * 3.0_f64.sqrt() - 4.0 * PI / 3.0;
     close(face_areas(&out), face_areas(&b) + FRAC_PI_2 * moment);
     close(volume(&out), volume(&b));
+    assert_checked_clean(&out);
 }
 
 /// An arc whose circle crosses the axis inside the arc is refused, the pin's `RotOnCurve`:

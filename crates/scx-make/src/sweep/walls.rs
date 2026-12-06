@@ -751,7 +751,14 @@ impl Plan {
                     Ok(s) => s,
                     Err(e) => match *piece {
                         Piece::Arc { centre, axis, .. }
-                            if unfolded(chain, &place, centre, axis.as_vec(), resolution, zone) =>
+                            if unfolded(
+                                chain,
+                                (place.at, place.ex, place.ey),
+                                centre,
+                                axis.as_vec(),
+                                resolution,
+                                zone,
+                            ) =>
                         {
                             sign
                         }
@@ -1396,7 +1403,7 @@ fn nurbs_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>
 }
 
 /// Whether an arc piece about the unit `axis` through `centre` revolves the open `chain`,
-/// placed rigidly by `place`, into walls that do not fold (kc-make9, KC-18): the cases the
+/// placed rigidly at `at` with the unit `ex, ey` square, into walls that do not fold (kc-make9, KC-18): the cases the
 /// one-sign rule ([`super::along::one_way`]) refuses though the walls are embedded.
 ///
 /// A turn of less than a whole one about the axis sweeps each point round its circle, so
@@ -1414,22 +1421,22 @@ fn nurbs_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>
 /// that meeting in the plane is at least `d |n . a|` from the axis, which must pass the
 /// zone, and a plane along the axis must stand clear of it by the zone. A cubic or other
 /// general segment is not decided (`false`, the refusal kept).
-fn unfolded(
+pub(super) fn unfolded(
     chain: &[Segment],
-    place: &Place,
+    (at, ex, ey): (Point3, Vec3, Vec3),
     centre: Point3,
     axis: Vec3,
     res: Resolution,
     zone: f64,
 ) -> bool {
-    let n = place.ex.cross(place.ey);
+    let n = ex.cross(ey);
     let Some(l) = n.cross(axis).normalized() else {
         return false;
     };
     let l = l.as_vec();
     // `h` the signed distance from `F` in the plane (`g` the unit across it, in the plane)
-    let g = Vec2::new(l.dot(place.ex), l.dot(place.ey));
-    let h0 = (place.at - centre).dot(l);
+    let g = Vec2::new(l.dot(ex), l.dot(ey));
+    let h0 = (at - centre).dot(l);
     let h = |q: Point2| h0 + g.x * q.x + g.y * q.y;
     let mirror = |q: Point2| {
         let d = 2.0 * h(q);
@@ -1452,11 +1459,8 @@ fn unfolded(
     let mut near_axis = f64::INFINITY;
     // where the axis meets the plane (far off for one along it, then unused)
     let na = n.dot(axis);
-    let meets = centre + axis * (n.dot(place.at - centre) / na);
-    let axis_at = Point2::new(
-        (meets - place.at).dot(place.ex),
-        (meets - place.at).dot(place.ey),
-    );
+    let meets = centre + axis * (n.dot(at - centre) / na);
+    let axis_at = Point2::new((meets - at).dot(ex), (meets - at).dot(ey));
     for s in chain {
         match *s {
             Segment::Line { start, end } => {
@@ -1525,7 +1529,7 @@ fn unfolded(
     let clear = if na.abs() > f64::EPSILON {
         near_axis * na.abs()
     } else {
-        n.dot(place.at - centre).abs()
+        n.dot(at - centre).abs()
     };
     clear > zone
 }
@@ -2616,12 +2620,6 @@ mod tests {
     use super::*;
 
     fn decide(points: &[[f64; 2]]) -> bool {
-        let place = Place {
-            at: Point3::ORIGIN,
-            ex: Vec3::X,
-            ey: Vec3::Y,
-            rigid: true,
-        };
         let chain: Vec<Segment> = points
             .windows(2)
             .map(|w| Segment::line(Point2::new(w[0][0], w[0][1]), Point2::new(w[1][0], w[1][1])))
@@ -2630,7 +2628,7 @@ mod tests {
         let axis = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
         unfolded(
             &chain,
-            &place,
+            (Point3::ORIGIN, Vec3::X, Vec3::Y),
             Point3::new(1.0, 0.0, -1.0),
             axis,
             res,
