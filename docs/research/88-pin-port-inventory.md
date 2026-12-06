@@ -42064,6 +42064,41 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
   sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
   a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
   solidcore bugs: none. pin-shape: none.
+
+## defeature5 port slice 1 as built (12-06): PF1239, NURBS rings in the extended closure
+- `solidcore::surface::extend::sides::Surface::extended_in_turn` (B-spline path) -> `scx_surface::extend_sides`
+  (partial): each side in the pin's `BoxSide::ALL` order extended on the domain the sides before it left
+  (`extend_by_distance_at`), measured at the source's own extent along the side; a direction the source closes in
+  (`closure::closes`, the pin's scaled tolerance, sampled as `base_is_closed`) and a pole side are left, and a distance
+  below the side's least step leaves the side (`BelowLeastStep`, the pin's `Unchanged`). Not made: the pin's final
+  re-measure of every side at the face (each extension keeps the net it stands on bit for bit, so a later side does
+  not change an earlier side's length at the face), and `extended_sides_with`'s NotExact naming loop (it only names a
+  distance in the refusal). The revolution, offset and analytic arms stay with `scx_surface::extend`.
+- `solidcore::blend::feature_executive::ext_surface_rebuild`, a NURBS neighbour -> `scx_local::delete::extended::ring`
+  (partial): its ring is the surface extended Tangent by `ext` past every side (`extended_sides` with
+  `Continuity::Tangent`), made a face over the whole extended domain less the face, the source's parameters kept so the
+  face's pcurves stand; a neighbour whose new loop is built on it takes the extended surface (`Plan::wide`). Left:
+  cones, spheres, tori, procedural faces, whole-turn cylinders.
+- Moved (defeature_replay_count): single_face_box_with_large_fillet_2 and _4 unsupported NeighbourCount ->
+  unsupported Boolean SsiPair (both pin=refused, TangentNeighbours). The round's ring is cut by the 2 mm flat's plane
+  ring; the general SSI leaves the tangent contact line Unresolved where it reaches the extended sheet's rim
+  (2, -20.04, 10). PF1514 (SSI owner). Once it lands, the target is the pin's TangentNeighbours or better. No other row
+  moved (243 cases).
+- Tests: scx-surface tests/extend.rs `sides_extended_in_turn_leave_the_pole_and_meet_the_distance_at_the_face`
+  (ported from the pin's `every_side_extends_in_turn_and_closed_or_collapsed_sides_are_left`, triangle part, and
+  `sides_extended_in_turn_each_meet_the_distance_at_the_face`, Natural and Tangent),
+  `sides_extended_in_turn_leave_a_closed_direction` (the pin's full-turn cone part, on a closed NURBS tube),
+  `sides_extended_in_turn_refuse_an_analytic_kind`; the two replay rows. None removed.
+- Cost (instructions:u, one pinned core, best of 3, the whole replay case): box_with_large_fillet_2 main 0.615G ->
+  10.81G (17.6x), _4 main 0.607G -> 10.47G (17.2x). Both still refuse (pin refuses too). Main refused before any ring;
+  the branch extends the round, builds the rings and spends the rest in the general SSI on the tangent Plane x NURBS
+  pair before it refuses (profile: interval and NURBS piece evaluation in the survey). `// perf:` at the cut; PF1514
+  removes it. No built case reaches the new path (census unchanged elsewhere).
+- retries: none (BelowLeastStep leaves the side as the pin's rule decides; no other error is caught). sampled:
+  scx_surface::extend_sides closure test (`closes`, Owed::SurfaceClosure, the pin's `base_is_closed`), noted on the
+  neighbour face through `cx.scratch.owe` for each NURBS ring; no new tag. slow-downs: the two refused cases above
+  (17.6x, 17.2x main); SD41. solidcore bugs: none.
+- pin-shape: the NURBS ring keeps PS36's ring-and-cut route (no redesign).
 ## inversion2 slice 1 as built (12-06, area-inversion2-1): nearest by the run itself (PF1507)
 
 inversion1 left four sites that pick "nearest" or read a foot by the distance to the curve run on
