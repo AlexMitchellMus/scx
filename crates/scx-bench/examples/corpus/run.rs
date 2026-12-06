@@ -405,10 +405,7 @@ fn round_trip(
     let bodies: Vec<Body<'_>> = first
         .built
         .iter()
-        .map(|b| Body {
-            name: &b.name,
-            body: &b.body,
-        })
+        .map(|b| Body::new(&b.name, &b.body))
         .collect();
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(doc, settings, &mut scratch, stop, &NoTrace);

@@ -2462,10 +2462,7 @@ fn a_hyperbola_revolved_builds_its_hyperboloid_band() {
     let (settings, stop) = (Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = scx_step::write::Body {
-        name: "band",
-        body: &s.body,
-    };
+    let body = scx_step::write::Body::new("band", &s.body);
     let w = scx_step::write::write_bodies(
         "part",
         &[body],

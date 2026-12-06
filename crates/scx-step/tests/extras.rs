@@ -218,10 +218,7 @@ fn healing_leaves_a_clean_body_as_built() {
     .body;
     let w = write_bodies(
         "part",
-        &[Body {
-            name: "block",
-            body: &body,
-        }],
+        &[Body::new("block", &body)],
         &WriteOptions::default(),
         &mut cx,
     )

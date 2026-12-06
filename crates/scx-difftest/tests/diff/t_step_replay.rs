@@ -174,7 +174,7 @@ fn counts(b: &Brep) -> (usize, usize) {
 fn round_trip(bodies: &[(&str, &Brep)], want: &Want) -> Out {
     let parts: Vec<Body<'_>> = bodies
         .iter()
-        .map(|(name, body)| Body { name, body })
+        .map(|(name, body)| Body::new(name, body))
         .collect();
     let written = with_cx(|cx| write_bodies("part", &parts, &WriteOptions::default(), cx));
     let w = match written {
@@ -403,7 +403,7 @@ fn reversed_bounds(body: &Brep, want_volume: f64, n: usize) -> Out {
     let written = with_cx(|cx| {
         write_bodies(
             "part",
-            &[Body { name: "body", body }],
+            &[Body::new("body", body)],
             &WriteOptions::default(),
             cx,
         )
@@ -509,10 +509,7 @@ fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> O
     let written = with_cx(|cx| {
         write_bodies(
             "part",
-            &[Body {
-                name: "body",
-                body: &body,
-            }],
+            &[Body::new("body", &body)],
             &WriteOptions::default(),
             cx,
         )
@@ -1429,18 +1426,12 @@ fn assembly(placements: usize, distinct: bool) -> Out {
     };
     let leaf_a = Part {
         name: "leaf_a",
-        bodies: vec![Body {
-            name: "a",
-            body: &a,
-        }],
+        bodies: vec![Body::new("a", &a)],
         children: vec![],
     };
     let leaf_b = Part {
         name: "leaf_b",
-        bodies: vec![Body {
-            name: "b",
-            body: &b,
-        }],
+        bodies: vec![Body::new("b", &b)],
         children: vec![],
     };
     let children = (0..placements)
