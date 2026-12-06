@@ -42939,3 +42939,32 @@ What each use needs, and its scx counterpart (the edge's `Curve` and interval fr
 
 - **Tests:** new crates/scx-forms/src/curves/edge_forms.rs (3, every kind: line, circle both senses, ellipse, parabola, hyperbola, rational NURBS): a form sampled on its domain runs from the edge's start to its end with every station on the edge and the edge within the tolerance of the path (checked against 20001 points of the curve itself), and the reversed domain gives the path reversed; the form's homogeneous controls have positive weights, end at the edge's ends and box the edge; the swept strip has the edge, translated, along both sides (through `FormMap::from_form`). The pin has no tests of `CurveGeometry`'s hull, samples or strip beyond the intersection-leader test (`intersection_adapter_retains_leader_parameters_and_rejects_analytic_leaders`, not portable: scx has no traced-intersection kind). Removed: none.
 - No rig arm (reads, not a traced op). retries: none (diff is tests and docs). slow-downs: none (no kernel code changed). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## shell-vase1 slice 1 as built (12-06, area-shell-vase1-1): an apex offset across the axis is cut there (PF1469 part)
+
+Rig 4567 (a revolved fit-point spline vase shelled 2 inward): its floor face is a NURBS revolution whose turn runs
+along `v` and whose generator meets the axis at an apex (slope about 3.3 degrees). Two refusals stood in front of
+the pin's result; this slice clears both for that face.
+
+- **A net turning along `v`.** `offset_revolved` read a NURBS net as a revolution only with its turn along `u`. It
+  now also reads the net swapped (`NurbsSurface::swapped`, exact), offsets by `-d` (the swapped normal is the other
+  way) and swaps the made net back onto the source's `uv` (the pin's `derive_revolution` reads `u`, then `v`).
+  Before, such a face fell to the general offset route and was refused `NoNormal` at the apex.
+- **An apex whose offset crosses the axis** (pin `SurfOfRevolution::create_offset_surface`, the WR-343 trim; whole
+  for this branch): the offset meridian is cut at its one crossing of the axis and the generator's side kept,
+  same parameter, the crossing the offset's pole (`Meridian::cut_at_axis`). The crossing is bracketed between the
+  apex and the first break where the offset radius is positive, the bracket proved monotone by enclosure
+  (`lambda > 0`, slope of one sign), and the root found by bisection to adjacent floats (a stated precision, not a
+  retry); its leftover radius is added to the bound. An apex whose offset leaves the axis is still
+  `RevolvedError::Apex` (a ball's cap, not a meridian); one offset so far that no point stays on the generator's
+  side is `CrossesAxis`.
+- Truth: on the vase floor the pole lands at `y = 2 / cos b = 2.00335` (the pin's inner face pole, 2.003349); on a
+  cone of half angle `a` at `d / sin a` along the axis.
+- Tests (`procedural/revolved/tests.rs`): `cone_apex_is_refused` is replaced on purpose by
+  `cone_apex_whose_offset_leaves_the_axis_is_refused` (same assertion, now only for the outward side),
+  `cone_apex_whose_offset_crosses_the_axis_is_cut_there` (closed form), `an_apex_offset_too_far_to_cross_once_is_refused`,
+  `a_net_turning_along_v_offsets_as_a_revolution` (swapped ball), `the_vase_floor_offset_inside_is_cut_where_it_crosses_the_axis`
+  (4567 face 3 net).
+- Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
+  through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
+  `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
