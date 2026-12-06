@@ -121,8 +121,8 @@ pub use sheet_blend::{
 pub use sheet_side::{SideError, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
-    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, SplinePcurve,
-    spline_body,
+    BodyKind, CavityCause, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace,
+    SplinePcurve, spline_body,
 };
 pub use sweep::skin::{MapFault, halves, mapped, section_frame};
 pub use sweep::{

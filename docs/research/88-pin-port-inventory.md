@@ -43098,3 +43098,32 @@ own edge.
 - sampled: none. retries: none. slow-downs: the touching sew is a new entry; the plain sew's
   cost is unchanged (the sheet and fan passes run only for `sew_touching`). solidcore bugs:
   `check-passes-non-manifold-vertex` (third body added). pin-shape: none.
+
+## surfacing3 slice 2 as built (12-06): KC-24, cavities in a sewn solid
+
+A sewn (or any `spline_body`) solid of several pieces now takes a piece that faces inward as a
+cavity. Before, each piece was made one solid and a hollow's lining was refused by `finish` as
+inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` first half).
+
+- Mapping (pin `kernel/src/sew.rs` `assemble`, the closed-shell part -> scx): the flux sign of
+  each closed shell -> `scx_brep::Draft::shells_enclose` (the orientation check's own decision:
+  support plane, extreme point, then the volume quadrature; `check/orient.rs` `shell_measured`
+  is that one implementation, now shared by `finish` and the new call). The winding-number
+  nesting -> `scx_make::spline_body` `nest_cavities`: the solid pieces finished alone, one
+  point of each lining classified by `scx_bodyq::classify_point`, and the lining put in the
+  region that point lies in. Its far side becomes a void region, its near side the solid's.
+  This is whole. The pin trusts a single solid to hold every cavity; scx checks that one as
+  well. A lining in no solid is refused `SplineBodyFault::Cavity { cause: Outside }` (the
+  pin's "a cavity lies in no solid"). One touching a solid is refused with `Touching`, an
+  unanswered query with `Query`.
+- Not needed: the pin's record regions and canonical order (scx's Draft lays out regions
+  directly).
+- Test: `scx-make tests/sew.rs`
+  `a_closed_piece_facing_inward_is_a_cavity_of_the_solid_around_it`. It is the pin's test,
+  ported: volume 21, the cavity's middle in a void region. Also new: two boxes with the cavity
+  in the right one (45), and a lining beside the box refused Outside.
+- sampled: none. retries: none. slow-downs: not measured. Work added: a solid of several
+  pieces measures each piece's orientation once more before `finish` (`// perf:` at
+  `nest_cavities`). One with a cavity also finishes its solid pieces alone and classifies one
+  point per cavity. A one-piece solid does no extra work. solidcore bugs: none. pin-shape:
+  none.
