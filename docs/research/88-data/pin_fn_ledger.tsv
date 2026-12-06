@@ -21362,7 +21362,7 @@ solidcore::prism::profile::finite2	solidcore-kernel	prism/profile.rs	426	3	plana
 solidcore::prism::profile::h	solidcore-kernel	prism/profile.rs	430	3	planar	replaced	scx_planar::segment::Segment::cubic	JUDGED	PI-planar	profile segments (Seg2): cubic containment, arc build, curve on frame, even-odd containment: scx segment and profile functions
 solidcore::prism::profile::point_of	solidcore-kernel	prism/profile.rs	435	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::profile::bezier_points	solidcore-kernel	prism/profile.rs	440	7	planar	ported	scx_dxf::write::bezier_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore::prism::profile::Seg2::cubic_contains	solidcore-kernel	prism/profile.rs	454	72	planar	replaced	scx_planar::segment::Segment::cubic	MEASURED	PI-planar	profile segments (Seg2): cubic containment, arc build, curve on frame, even-odd containment: scx segment and profile functions
+solidcore::prism::profile::Seg2::cubic_contains	solidcore-kernel	prism/profile.rs	454	72	planar	ported	scx_planar::segment_piece::Segment::contains_piece	JUDGED	PF1640	PF1640: whole; the same candidates (Bernstein roots of the piece end's faster coordinate, the span's ends included) and the blossom test on all four controls within the pin's tolerance (88 "swap-gaps1 slice 1 as built")
 solidcore::prism::profile::Seg2::start	solidcore-kernel	prism/profile.rs	529	13	planar	ported	scx_profile::Seg2::start	JUDGED	R8	owner and name match
 solidcore::prism::profile::Seg2::end	solidcore-kernel	prism/profile.rs	545	13	planar	ported	scx_profile::Seg2::end	JUDGED	R8	owner and name match
 solidcore::prism::profile::Seg2::translate	solidcore-kernel	prism/profile.rs	560	24	planar	replaced	scx_planar::segment::Segment::cubic	JUDGED	PI-planar	profile segments (Seg2): cubic containment, arc build, curve on frame, even-odd containment: scx segment and profile functions
@@ -28086,7 +28086,7 @@ solidcore_ops::pick::stored_tolerance	solidcore-ops	pick.rs	321	9	ops	ported	scx
 solidcore_ops::pick::stored_face	solidcore-ops	pick.rs	342	7	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
 solidcore_ops::pick::stored_edge	solidcore-ops	pick.rs	361	7	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
 solidcore_ops::point_identity::ordered_nearby_points	solidcore-ops	point_identity.rs	13	6	ops	ported	scx_planar::point_identity::ordered_nearby_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::prism::cubic_contains	solidcore-ops	prism.rs	54	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::cubic_contains	solidcore-ops	prism.rs	54	3	ops	ported	scx_planar::segment_piece::Segment::contains_piece	JUDGED	PF1640	PF1640: the ops forwarder of Seg2::cubic_contains; callers call Segment::contains_piece
 solidcore_ops::prism::<Out as Answer>::refusal	solidcore-ops	prism.rs	69	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::regions_frame	solidcore-ops	prism.rs	75	3	ops	replaced	direct call of `plane` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::prism::op2	solidcore-ops	prism.rs	79	7	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
