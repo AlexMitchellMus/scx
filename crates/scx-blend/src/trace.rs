@@ -867,7 +867,7 @@ fn trace_links(
         m,
         joins,
         beside,
-        rolled: rolls_onto(body, chain, e, joins, beside),
+        rolled: rolls_onto(body, chain, e, joins, beside, size_of(e).scale().mm()),
         size: size_of(e),
         section,
         tol: tolerance.mm(),
@@ -1059,14 +1059,16 @@ fn trace_links(
 /// the link across may roll onto `e`'s face there (rows `PF1017`, `PF1212`), read from the
 /// topology alone: a joint the chain does not turn at, where the two links share one face,
 /// and an edge at the joint parts the link across's other face from `e`'s other face (the
-/// seam its rail would cross, the pin's `join::rolled_sides`). Whether a rail does cross it
-/// is read after the trace ([`centre::crossing_ball`]).
+/// seam its rail would cross, the pin's `join::rolled_sides`), and that seam leans toward
+/// the link across ([`leans_toward`]), so the link across's rail meets it before the joint.
+/// Whether a rail does cross it is read after the trace ([`centre::crossing_ball`]).
 fn rolls_onto(
     body: &Brep,
     chain: &Chain,
     e: EdgeId,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
+    size: f64,
 ) -> [bool; 2] {
     let faces_of = |x: EdgeId| -> Vec<FaceId> {
         body.edge(x)
@@ -1094,13 +1096,37 @@ fn rolls_onto(
         let ([off], [onto]) = (off.as_slice(), onto.as_slice()) else {
             return false;
         };
-        body.vertex(*v).is_some_and(|v| {
-            v.edges().any(|x| {
+        body.vertex(*v).is_some_and(|vertex| {
+            vertex.edges().any(|x| {
                 let fs: Vec<FaceId> = x.fins().map(|f| f.face).collect();
-                fs.len() == 2 && fs.contains(off) && fs.contains(onto)
+                fs.len() == 2
+                    && fs.contains(off)
+                    && fs.contains(onto)
+                    && leans_toward(body, x.id(), *b, *v, size)
             })
         })
     })
+}
+
+/// Whether seam `x` leaves joint `v` leaning toward link `b` across it, by more than the
+/// zone over the blend's `size` (rows `PF1212`, `PF1629`): the cosine of the angle between
+/// the two tangents leaving `v`, times `size`, passes the zone. Then `b`'s rail, standing
+/// off its edge on the face the seam bounds by about `size`, meets the seam before the
+/// joint (at that standoff times the angle's cotangent along `b`, which the cosine times the
+/// standoff bounds below), and the ball there touches the other link's face past that
+/// link's end. A seam square to the chain at the joint (the corner of a wall standing
+/// on a tangent chain, where the line of the wall's front runs on into its corner arc) is
+/// met by both rails at the joint's own section, within the zone: there is no crossing past
+/// the joint to reach, and the run keeps to its edge. A tangent that cannot be read leans
+/// toward nothing.
+fn leans_toward(body: &Brep, x: EdgeId, b: EdgeId, v: VertexId, size: f64) -> bool {
+    let (Some(seam), Some(across)) = (
+        crate::runout::leaving(body, x, v),
+        crate::runout::leaving(body, b, v),
+    ) else {
+        return false;
+    };
+    seam.dot(across) * size > body.resolution().zone().mm()
 }
 
 /// A link's joins (its edge's start vertex, then its end's, where the chain goes on there)
@@ -1441,7 +1467,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 m,
                 joins,
                 beside,
-                rolled: rolls_onto(body, chain, link.edge(), joins, beside),
+                rolled: rolls_onto(body, chain, link.edge(), joins, beside, size.scale().mm()),
                 size,
                 section,
                 tol: self.tolerance.mm(),
