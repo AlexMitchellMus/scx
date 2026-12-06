@@ -27,8 +27,9 @@ mod validation;
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::geom::Placement;
@@ -164,7 +165,7 @@ pub struct Part<'a> {
 /// An entity whose accuracy is worse than the document's resolution.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EntityAccuracy {
-    /// The written `EDGE_CURVE` or `VERTEX_POINT`.
+    /// The written `EDGE_CURVE`, `VERTEX_POINT` or `ADVANCED_FACE`.
     pub entity: u64,
     /// Its recorded accuracy, mm.
     pub accuracy: f64,
@@ -186,7 +187,8 @@ pub struct Written {
     pub edges: Vec<Vec<Vec<(EdgeId, u64)>>>,
     /// Each vertex written and its `VERTEX_POINT`, by part and body.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
-    /// The edges and vertices written whose accuracy is worse than the resolution.
+    /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
+    /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
@@ -510,6 +512,15 @@ pub fn write(
                         accuracy,
                     });
                 }
+            }
+            // A procedural face written as its net past the resolution (PF1477, the pin's
+            // `as_form`): listed with the net's gap, and the write owes its certificate.
+            for &(f, gap) in &written.loose {
+                let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
+                if let (Some(entity), Some(accuracy)) = (entity, gap) {
+                    out.accuracies.push(EntityAccuracy { entity, accuracy });
+                }
+                cx.scratch.owe(Owed::ExportNetGap, Some(Entity::Face(f)));
             }
             if let Some(v) = out.faces.get_mut(pi) {
                 v.push(written.faces);
