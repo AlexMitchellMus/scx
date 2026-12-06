@@ -6,3 +6,5 @@ runs:
   steps:
     - run: ${{ github.workspace }}/.github/scripts/pin.sh "${{ github.workspace }}/../sc-wt/scx-pin-303f928276"
       shell: bash
+    - run: ln -sfn "${{ github.workspace }}/../sc-wt/scx-pin-303f928276" "${{ github.workspace }}/.scx-pin"
+      shell: bash
