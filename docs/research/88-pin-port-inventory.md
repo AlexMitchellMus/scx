@@ -41243,3 +41243,21 @@ measured, batch case-cost. solidcore bugs: none. pin-shape: none.
 - **Rig.** 23057 square and tilted 1e-9: op #3 (first union, Cylinder x revolved Procedural) now builds; the case moves from `unsupported #3 boolean no_exact_pcurve` to `unsupported #4 boolean nurbs` (the second union, `Nurbs { operand 1, Face 0, EdgeSurface }`). Op #3 alone (the case cut to calls 0-3) is `built truth` on both: 2 pi + (4 pi / 9) 1.9579117946862417 = 9.016945889652078, the case's own closed form for the whole (the third body adds nothing). Tilted 1e-10 and minus 1e-10 are unchanged (items 2 and 3 of boolean15).
 - **Tests.** `scx-surface fit_pcurve::tests`: `a_circle_on_a_procedural_revolution_fits_within_each_aim` (part of a turn, and a whole turn from the seam, at 1e-3 and 1e-6, against the closed form), `a_generator_turned_off_a_procedural_revolution_fits_on_its_edge` (the generator at u = 0 turned 1e-9 either way: feet past the box taken on its edge), `a_procedural_net_no_nearer_than_the_aim_is_refused` (an aim at the net's bound: `ProceduralFace`, no budget spent). No pin test covers this route directly.
 - sampled: none. retries: none (the procedural route is chosen up front from the net's proof; no fallback after a refusal). slow-downs: work added only where the fitter refused before (refused faces now fit); not measured against the pin (no pin replay of kernel_cases); scx op figures in the slice report.
+## defeature4 port slice 2 as built (12-06): PF1239, a fuse carries its side face's seam
+- `solidcore::blend::feature_executive::ext_surface_rebuild` (the pin builds `extended_surface_5_flathead_screw_top` by
+  it) -> `scx_local::delete::fuse_pair` (wider, exact): a slot across a screw head whose floor stands on the head's
+  seam is a four-run cycle with the head's side on both opposite runs (`wraps`). Before, the seam's vertex inside the
+  side run refused Junction. Now the seam is carried up its line to the fused top's plane (as a collapse's
+  `meet_edge` carries one, PF645) and cuts the side's new arc there (`side_cuts`); the seam's new interval goes in
+  `plan.spokes`, its vertex in `plan.points`, its growth in the side face's reach. The exact fuse is asked before the
+  extended route, as the band is, so the whole-turn axis-only ring is not needed for this case and stays unported.
+- Moved (defeature_replay_count): extended_surface_5_flathead_screw_top unsupported Junction (pin=built) -> match-pin
+  (base and feature volumes the pin's). No other row moved; the pin-refused flathead rows keep their causes.
+- Tests: scx-local delete_gaps::a_slot_across_a_head_over_its_seam_deleted_gives_the_head (fails before),
+  a_slot_across_a_head_off_its_seam_deleted_gives_the_head; the replay row. None removed.
+- Cost (instructions:u, one pinned core): scx whole replay case 0.081G (less the empty run's 0.029G) vs the pin's op
+  alone (do_defeature, less the load) 2.095G. Work added: one hit and one foot per carried seam on a fuse; no other
+  case reaches it.
+- retries: none. sampled: none. slow-downs: none.
+- solidcore bugs: none.
+- pin-shape: none (scx's exact fuse, not the pin's ring route).
