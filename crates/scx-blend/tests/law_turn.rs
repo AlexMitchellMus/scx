@@ -218,3 +218,123 @@ fn a_zero_end_beside_two_law_rounds_at_a_corner_is_refused_by_name() {
     let err = out.unwrap_err();
     assert_eq!(err.name(), "plan_trace", "{err:?}");
 }
+
+/// The volume three rolling-ball laws `laws` (along x, y and down z from the block's corner
+/// `(0, 0, 10)`, each linear from the vertex) take from the corner when they end on one ball
+/// of radius `big` (the truth for `three_variable_laws_ending_on_one_ball_are_its_sphere`,
+/// independent of the blend): a point of the block is removed where it lies in a round's
+/// box between its edge and its rails at its own station past the ball (or in the ball's
+/// cube at the corner) and in none of the balls past the corner's stations nor the corner
+/// ball. Round `i`'s ball at `t` along its edge has centre on the spine
+/// `t e_i + r(t) (f_i + g_i)` from the vertex, `f_i`, `g_i` its supports' inward normals, radius `r(t)`; past
+/// the station `big` the squared distance less `r^2` is a quadratic in `t`, so whether any
+/// ball of the round holds a point is its least over `[big, 10]`, in closed form. Midpoint
+/// rule on cells of `h`.
+fn corner_truth(laws: &[[f64; 2]; 3], big: f64, h: f64) -> f64 {
+    // (edge direction, the supports' inward normals) for x, y and down z, from (0, 0, 10)
+    let frames: [([f64; 3], [f64; 3], [f64; 3]); 3] = [
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let reach = laws.iter().flatten().fold(big, |m, &r| m.max(r));
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let n = (10.0 / h).round() as usize;
+    let mut cells = 0usize;
+    let covered = |p: [f64; 3], i: usize| -> bool {
+        let (e, f, g) = frames[i];
+        let [a, b] = laws[i];
+        let k = (b - a) / 10.0;
+        // centre(t) = t e + (a + k t)(f + g), radius a + k t
+        let fg = [f[0] + g[0], f[1] + g[1], f[2] + g[2]];
+        let d = [e[0] + k * fg[0], e[1] + k * fg[1], e[2] + k * fg[2]];
+        let w = [p[0] - a * fg[0], p[1] - a * fg[1], p[2] - a * fg[2]];
+        // |w - t d|^2 - (a + k t)^2 = A t^2 + B t + C
+        let qa = dot(d, d) - k * k;
+        let qb = -2.0 * dot(w, d) - 2.0 * a * k;
+        let qc = dot(w, w) - a * a;
+        let q = |t: f64| (qa * t + qb) * t + qc;
+        let mut least = q(big).min(q(10.0));
+        if qa > 0.0 {
+            let t = -qb / (2.0 * qa);
+            if t > big && t < 10.0 {
+                least = least.min(q(t));
+            }
+        }
+        least < 0.0
+    };
+    for ix in 0..n {
+        let x = (ix as f64 + 0.5) * h;
+        for iy in 0..n {
+            let y = (iy as f64 + 0.5) * h;
+            if x > reach && y > reach {
+                continue;
+            }
+            for iz in 0..n {
+                let depth = (iz as f64 + 0.5) * h;
+                if (x > reach || y > reach) && depth > reach {
+                    continue;
+                }
+                // in a round's box past the ball, or the corner cube
+                let r = |i: usize, t: f64| laws[i][0] + (laws[i][1] - laws[i][0]) * t / 10.0;
+                let boxed = (x >= big && y < r(0, x) && depth < r(0, x))
+                    || (y >= big && x < r(1, y) && depth < r(1, y))
+                    || (depth >= big && x < r(2, depth) && y < r(2, depth))
+                    || (x < big && y < big && depth < big);
+                if !boxed {
+                    continue;
+                }
+                // from the vertex
+                let p = [x, y, -depth];
+                let in_corner = {
+                    let c = [big - x, big - y, big - depth];
+                    dot(c, c) < big * big
+                };
+                if in_corner || (0..3).any(|i| covered(p, i)) {
+                    continue;
+                }
+                cells += 1;
+            }
+        }
+    }
+    cells as f64 * h * h * h
+}
+
+/// Three rolling-ball laws at the block's corner that end on one ball (row `PF1244`, ruled
+/// 12-06: each round keeps the law as asked up to its trim): the laws `[1, 2]` meet a ball of
+/// radius `10/9` (`r(t) = 1 + t/10 = t`) and `[2, 1]` one of `20/11`, each cone touching its
+/// sphere along a parallel. A solid of the block's six faces, the three cones and the
+/// sphere, removing the truth ([`corner_truth`], a point quadrature of the asked laws' balls
+/// independent of the blend; its midpoint rule on cells of 0.01 mm falls short by about
+/// 4e-4 relative and converges on the blend's figure, held here to 1e-3). The pin
+/// (`prepare_variable_radius_edges`, all fixes) holds each law at its vertex value at the
+/// corner, stretches it over the trimmed round and fills the corner with a Coons patch
+/// (10 faces, removing 13.973521539 and 15.873364064;
+/// `bug:variable-law-corner-stretched-law`). Laws whose end balls differ need that patch on
+/// the asked laws, not built: still the vertex blend's refusal (the pin removes 21.668875594
+/// for `[1, 2], [1, 2], [2, 3]`).
+#[test]
+fn three_variable_laws_ending_on_one_ball_are_its_sphere() {
+    for (laws, big) in [
+        ([[1.0, 2.0]; 3], 10.0 / 9.0),
+        ([[2.0, 1.0]; 3], 20.0 / 11.0),
+    ] {
+        let (body, out) = rounded(&laws, LawRound::RollingBall);
+        let out = out.unwrap_or_else(|e| panic!("{laws:?}: {e:?}")).done.body;
+        assert_eq!(class(&out), Class::Solid, "{laws:?}");
+        assert_eq!(out.faces().count(), 10, "{laws:?}");
+        let spheres = out
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(s) if (s.radius().mm() - big).abs() < 1e-9))
+            .count();
+        assert_eq!(spheres, 1, "{laws:?}");
+        let got = removed(&body, &out);
+        let truth = corner_truth(&laws, big, 0.01);
+        assert!(
+            got >= truth && got - truth <= 1e-3 * truth,
+            "{laws:?}: removed {got}, the truth {truth}"
+        );
+    }
+    let (_, out) = rounded(&[[1.0, 2.0], [1.0, 2.0], [2.0, 3.0]], LawRound::RollingBall);
+    assert_eq!(out.unwrap_err().name(), "blend_via_setback");
+}
