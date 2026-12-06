@@ -95,7 +95,7 @@ fn write(k: &mut Kernel, b: &mut Brep, out: &Path, name: &str) {
 )]
 fn boolean_inputs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates");
+    let dir = root.join("../../../sc-wt/scx-pin-303f928276/solidcore/crates");
     let out = root.join("../scx-difftest/tests/data/boolean-inputs");
     std::fs::create_dir_all(&out).expect("output directory");
     for (name, file) in BOOLEAN_FILES {

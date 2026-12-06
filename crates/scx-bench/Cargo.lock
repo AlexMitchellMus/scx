@@ -384,12 +384,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "log"
-version = "0.4.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -582,6 +576,7 @@ name = "scx-blend"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-bodyq",
  "scx-boolean",
  "scx-brep",
  "scx-check",
@@ -689,6 +684,7 @@ dependencies = [
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
@@ -741,6 +737,7 @@ dependencies = [
  "scx-brep",
  "scx-curve",
  "scx-make",
+ "scx-mass",
  "scx-num",
  "scx-planar",
  "scx-surface",
@@ -771,6 +768,7 @@ dependencies = [
 name = "scx-offset"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-blend",
  "scx-bodyq",
  "scx-boolean",
@@ -781,6 +779,7 @@ dependencies = [
  "scx-make",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
  "scx-stitch",
  "scx-surface",
@@ -800,6 +799,8 @@ dependencies = [
  "scx-algo",
  "scx-curve",
  "scx-num",
+ "scx-nurbs",
+ "scx-surface",
 ]
 
 [[package]]
@@ -819,6 +820,7 @@ name = "scx-repair"
 version = "0.1.0"
 dependencies = [
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-make",
  "scx-num",
@@ -1040,9 +1042,7 @@ dependencies = [
 name = "solidcore-ops"
 version = "0.1.0"
 dependencies = [
- "log",
  "serde",
- "serde_json",
  "solidcore",
  "solidcore-convert",
  "solidcore-record",
