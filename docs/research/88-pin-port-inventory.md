@@ -39388,3 +39388,15 @@ Mapping:
 Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
 
 sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
+
+### swap offset 1 slice 5 as built (12-06): PF1404, collapsing rounds dropped with their mitres
+
+The pin's executive drops every face whose offset collapses (`collapsed_faces`, WR-346/464/567)
+and mates the neighbours across it. scx's `drop::collapsing` asked every edge of a dropped face
+to be tangent; two rounds meeting at a corner mitre share an edge that is not, so a box rounded
+round its bottom by no more than the wall dropped nothing and the shell was refused
+(`offset_unsupported_blend`). Now only the edges to faces that stay must be tangent; a mitre
+between two dropped rounds goes with both. Pin -> scx: `OffsetExecutive` collapsed-face drop ->
+`scx_offset::drop::collapsing`. Cases: `shell/316-shell-open-beside-a-bottom-round-smaller-than-the-wall`
+and `...-r2-as-large-as-the-wall-steps` now build their analytic truths (t_rig). Test:
+`shell_open_smooth::a_box_rounded_round_its_bottom_no_more_than_the_wall_shells_open_there_sharp_inside`.
