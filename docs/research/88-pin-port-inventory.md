@@ -38710,6 +38710,33 @@ Branch `area-sweep-surf4-1`. `scx_planar::profiles::part` (the run of a general 
 - Ledger: none (no pin function moves; PF1264 is a pin-fix row).
 - Cost: not measured by case-cost: every path a corpus case reaches does the same arithmetic as before (cubic and ellipse parts unchanged; the parabola cubic is the same expression moved into `Segment::parabola`); only a hyperbola part that computes weight 1, which no corpus case has, changes.
 - retries: none (one `unwrap_or` fallback removed). slow-downs: none (no added work). sampled: none. solidcore bugs: none.
+## PF969 as built (12-06)
+
+Branch `area-pf18-1`. The conformance coil `e3ff` (docs/12 `coil-overlapping-itself`): a rectangle from radius 5.438810721799221 to 6.438810721799221, 1.662592294022045 high, screwed two turns at pitch 0.5489166581800072. The pin builds the union of the turns at 82.521678695893, which is `pi (R^2 - r^2)(height + pitch)`. scx refused it as `Screw(Meeting(Planar(Undecided)))`.
+
+**Cause.** `scx_planar::Stack::new` cut each segment only at the copies it meets (`met`, at most the coil's whole turns: 2 here). But it counts each strand's sides over copies up to `span = min(reach, 2 met)` away (3 here, since the height spans three pitches). A side piece moved three steps then ended inside a piece of another copy, not at one of its ends. Its middle classified on the boundary, and `sides` refused it as undecided.
+
+**Fix.** Each segment is cut by every copy up to `span` away, the copies `count` asks about. Every piece moved by a step that is asked then ends where a piece of that copy ends. Same route (PF656's arrangement), and no new constant.
+
+**Mapping.** pin `sweep::screw::overlap` (the profile against its neighbours, #24205) -> `scx_planar::stack::Stack::new` (whole; the existing port, fixed). No ledger key changes.
+
+**Result.** e3ff builds at 82.52167869589312 (closed form 82.5216786958929; the same on the far side, either hand, either wall mode, and for the profile centred on its plane). scx makes 42 faces with joined walls and the pin makes 30: scx splits its walls in more pieces, and the body passes the checks.
+
+**Cost** (instructions:u, release, one pinned core, best of 3, op minus the same run without the op; main 503e671ce):
+
+| Case | Main | Branch | Pin |
+|---|---|---|---|
+| e3ff, 2 turns (built) | refused, 0.44M | 625.2M | 3628.3M at tol 1e-5 (16833M at 1e-4); branch/pin 0.17 |
+| round wires, disc r 2 at 20, pitch 1, 3 turns (built) | 151.27M, 18 faces | 170.20M (+12.5%), 20 faces | 1138.8M (PF656) |
+| pipe, pitch 1, 1.5 turns (refused `Hollow`) | 13.27M | 28.40M (2.14x) | takes no holes |
+
+Only coils whose profile spans more pitches than their whole turns take the wider cut. In scx-make `screw`, scx-paths `helix` and scx-planar `stack`, those are the two cases above (traced with a temporary print) and the new tests. The trapezoid, rectangle, square and tube cases are unchanged. No corpus case calls the meeting route (t_tess_bodies' thread is 5 turns, under its reach), so case-cost was not run.
+
+**Tests.** scx-make `screw::three_copies_over_the_height_in_two_turns_build_their_union` (e3ff at the closed form, both hands, both wall modes, two placements, on-screw and validity checks). scx-planar `stack::tests::copies_asked_beyond_those_met_cut_the_sides_they_cover` (each stack of 1 to 3 copies is one piece of area `h + (n - 1) p`). The pin has no test of this coil; none removed.
+
+- retries: none.
+- slow-downs: round wires (3 turns, built) 151.27M -> 170.20M (1.125x), and the refused hollow pipe 13.27M -> 28.40M (2.14x main): both from the extra cuts by the copies past `met`. Not corpus cases, so no SD row was needed under the 1.2x rule; recorded here for the refused case.
+- sampled: none. solidcore bugs: none new (`coil-overlapping-itself` updated: scx now builds it).
 ## sweep-surf4 port slice 2 as built (12-06): PF1203, a blend continued across its section past a foot
 Branch `area-sweep-surf4-2`. The pin's `surface::extend::blend::blend_extended` (across-t branch of `extended_by_distance_at`'s procedural-blend arm), built to the approved design (handoff sweep-surf3).
 - **Representation.** `BlendSurface` gains `across: Option<Extent1d>`, the section's `t` range past `[0, 1]` in the base net's `v`. `BlendNet` is unchanged. The net is the base net continued Natural past each foot it reaches over (`SideRows::grown` Natural, the continuation the pin's net extension makes), in the blend's own frame before the flips and placement, so `transformed`, `reversed` and the record rebuild the same net bit for bit. `BlendSurface::placed_across` makes one; `across()` reads it.
