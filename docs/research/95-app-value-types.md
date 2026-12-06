@@ -83,7 +83,7 @@ move to one shared place, not new code (§5).
 | `Vec2Geom::len` (`hypot`) | a | `Vec2::length` | `fmath::hypot`, correctly rounded (D1) |
 | `Vec2Geom::len2` | a | `Vec2::length_squared` | same bits |
 | `Vec2Geom::dist` (`hypot`) | a | `Point2::distance` | D1 |
-| `Vec2Geom::normalized` (len > 1e-9, `hypot`) | a | `Vec2::normalized -> Option<UnitVec2>` | threshold 1e-12; divides by `fmath::hypot` (D1, D3) |
+| `Vec2Geom::normalized` (len > 1e-9, `hypot`) | a | `Vec2::normalized -> Option<UnitVec2>` | threshold 1e-12; each component correctly rounded (D1, D3) |
 | `Vec2Geom::perp` | b | `UnitVec2::perp` only | B1 |
 | `Vec2Geom::angle` (`atan2`) | b | | B4 |
 | `Vec2Geom::from_angle` | b | (`Vec2::rotate` turns a vector) | B4 |
@@ -223,9 +223,12 @@ Where the app moves from the pin's maths to scx's, these results change. None is
 is the one rounding scx does instead of the pin's.
 
 - **D1. 2-D lengths use `hypot` (PF1607, 12-06).** The pin's `Vec2Geom::len`, `dist`, `normalized`
-  and `unit_above` use `f64::hypot`. scx's `Vec2::length`, `Point2::distance` and the division in
-  `Vec2::normalized` use `scx_num::fmath::hypot`: correctly rounded, with no overflow past 1e154
-  or underflow below 1e-154. The platform `hypot` the pin calls is not always correctly rounded,
+  and `unit_above` use `f64::hypot`. scx's `Vec2::length` and `Point2::distance` use
+  `scx_num::fmath::hypot`: correctly rounded, with no overflow past 1e154 or underflow below
+  1e-154. `Vec2::normalized` rounds each component of `v / |v|` correctly (one rounding from
+  hypot's double-double root, near-ties decided exactly; at any length, also past `f64::MAX`), so
+  its unit is never farther from the true direction than `x / hypot` or the pin's `x / sqrt(x*x +
+  y*y)` (which can each be up to about an ulp off). The platform `hypot` the pin calls is not always correctly rounded,
   so the two can still differ in the last bit; the pin's `Vec2Geom::length` / `distance` (`sqrt`
   of the summed squares) now differ from scx in the last bit for a share of inputs.
   `length_squared` is unchanged and is what comparisons use. Before PF1607 scx took `sqrt(x*x +
