@@ -45,8 +45,11 @@
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
 //!   is not that one turn ([`Refusal::ArcTurn`]); a closed path that brings the profile back
 //!   turned ([`Refusal::ClosedTurned`], a twist law's case); a frame not at the path's start
-//!   along its tangent ([`Refusal::Placement`], but for an open chain tilted at the start
-//!   of a path of lines, its plane not holding the tangent: kc-make6); a piece that sweeps a
+//!   along its tangent ([`Refusal::Placement`], but for an open chain tilted at the start,
+//!   its plane not holding the tangent: kc-make6 along lines, kc-make7 along arc pieces, each
+//!   arc's walls the revolutions of the segments' exact forms, and round closed paths); a
+//!   tilted chain a piece carries across its carried plane both ways, its walls folding, or
+//!   through an arc's axis ([`Refusal::Law`] crossing); a piece that sweeps a
 //!   profile vertex along an edge not provably longer than the resolution
 //!   ([`Refusal::ShortPiece`], certified by `rail_length`: a line about the resolution long,
 //!   or an arc turning a vertex that far).
@@ -70,7 +73,7 @@ use scx_num::tol::zone_for_size;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
 use scx_surface::{
     Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
@@ -596,8 +599,9 @@ struct Plan {
     /// axes starts: the one vertex it is across them, and its accuracy beyond the
     /// resolution (`turns`).
     turns: Turns,
-    /// Whether the section is tilted from the path (an open chain along lines, kc-make6): its
-    /// arcs' walls and rims are their exact rational forms ([`oblique_wall`]).
+    /// Whether the section is tilted from the path (an open chain, kc-make6 and kc-make7): its
+    /// arcs' walls and rims on line pieces are their exact rational forms ([`oblique_wall`]),
+    /// every wall on an arc piece the revolution of the segment's form ([`nurbs_rim`]).
     oblique: bool,
     /// The start's and the end's tangent.
     tangents: [Vec3; 2],
@@ -700,12 +704,14 @@ impl Plan {
         // point `q = q' + c t1` (`q'` square to `t1`) `M q - R q = -2 c t2`: the arriving
         // wall's line through `q` along `t1` reflects onto the leaving wall's line through
         // `R q` along `t2`, and the two meet on the plane. A section whose plane holds the
-        // path's direction, or along a path with an arc piece, is still refused.
-        let oblique = open
-            && tilt > G1_TANGENTS
-            && frame.z().dot(first.tangent.as_vec()).abs() > G1_TANGENTS
-            && !path.is_closed(doc.resolution())
-            && joints.iter().all(|(p, ..)| matches!(p, Piece::Line { .. }));
+        // path's direction is still refused. An arc piece turns the section about its axis
+        // (kc-make7): each wall the revolution of the segment's exact form placed there, the
+        // walls kept from folding by every piece carrying every point across the carried plane
+        // one way (`along::one_way`, as the procedural oblique walls are). Round a closed path
+        // the section closes on itself as the square one does, at a closing corner on the
+        // last line's section moved onto the mitre plane.
+        let oblique =
+            open && tilt > G1_TANGENTS && frame.z().dot(first.tangent.as_vec()).abs() > G1_TANGENTS;
         if !(offset <= zone && (tilt <= G1_TANGENTS || oblique)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
@@ -762,6 +768,17 @@ impl Plan {
             }
         }
 
+        // An oblique section's walls fold unless every piece carries every point of it across
+        // its carried plane one way, the start's (which also keeps it off every arc's axis).
+        if oblique {
+            let mut sign = 0.0;
+            for (i, (piece, f, _)) in joints.iter().enumerate() {
+                let place = Place::station(&station(i)?, x, y);
+                let hull = placed_hull(&loops, &place)?;
+                sign = super::along::one_way(piece, place.ex.cross(place.ey), &hull, sign, *f)?;
+            }
+        }
+
         // Each piece's own rigid placement at its start, its run and its tangent.
         let mut rigid = Vec::with_capacity(n);
         let mut runs = Vec::with_capacity(n);
@@ -793,20 +810,33 @@ impl Plan {
                             reach: inward,
                         })
                     };
-                    if (radius - inward).is_nan() || radius - inward < -near {
+                    // an oblique section is kept off the axis by crossing it one way (above)
+                    if !oblique && ((radius - inward).is_nan() || radius - inward < -near) {
                         return Err(tight());
                     }
-                    if radius - inward <= near && open {
+                    if !oblique && radius - inward <= near && open {
                         return Err(tight());
                     }
-                    if radius - inward <= near {
+                    if !oblique && radius - inward <= near {
                         let holes = loops.get(1..).unwrap_or_default();
                         on_axis.resize_with(i, Vec::new);
                         on_axis.push(
                             touch(outer, holes, toward, radius, near, zone).ok_or_else(tight)?,
                         );
                     }
-                    let widest = radius + reach(outer, place.coords(u), zone);
+                    // a tilted section's farthest point from the axis: at a hull point, the
+                    // distance being convex
+                    let widest = if oblique {
+                        placed_hull(&loops, &place)?
+                            .iter()
+                            .map(|&q| {
+                                let r = q - centre;
+                                (r - a * r.dot(a)).length()
+                            })
+                            .fold(0.0, f64::max)
+                    } else {
+                        radius + reach(outer, place.coords(u), zone)
+                    };
                     let whole = closed && n == 1;
                     let fits = if whole {
                         (angle - TAU).abs() * widest <= zone
@@ -890,6 +920,13 @@ impl Plan {
                         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
                     Place::mitre(s.at, &s.turn, d.as_vec(), c.stretch, x, y)
                 }
+            } else if let (0, Some(_), true) = (k, closing, oblique) {
+                // the last line's section moved along it onto the closing mitre plane
+                let (from, t) = rigid
+                    .last()
+                    .copied()
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                Place::onto(&from, t, first.at, bisector(t_end, t_start)?)
             } else if let (0, Some((axis, angle))) = (k, closing) {
                 let d = (t_start - t_end)
                     .normalized()
@@ -1047,10 +1084,10 @@ fn wall(
     at: SegmentRef,
     zone: f64,
 ) -> Result<Surface, MakeError> {
-    if oblique {
+    if let (true, Run::Line) = (oblique, run) {
         return oblique_wall(place, [from, to], t, s, at);
     }
-    if s.is_general() {
+    if s.is_general() || oblique {
         return match run {
             Run::Line => {
                 let net = ruled_net(
@@ -1059,8 +1096,11 @@ fn wall(
                 )?;
                 Ok(face_surface(Arc::new(net)))
             }
+            // A tilted section's segment (kc-make7) is in general skew to the axis: a line
+            // sweeps a hyperboloid, an arc a surface no torus; each is the exact revolution
+            // of its form in the section.
             Run::Arc { foot, axis, .. } => {
-                let generator = general_rim(place, s, at)?.reversed();
+                let generator = nurbs_rim(place, s, at)?.reversed();
                 let range = generator.domain();
                 let defect = |e: ProceduralError| {
                     MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e)))
@@ -1216,6 +1256,41 @@ fn oblique_wall(
 /// section, and on a line piece the ruled wall's iso curve to the bit.
 fn general_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>, MakeError> {
     segment_nurbs(s, &|q| place.point(q).to_array(), at)
+}
+
+/// Segment `s` placed by `place` as the exact NURBS curve it is, running its way: a line's
+/// degree-1 form over `[0, 1]`, an arc's rational quadratic pieces ([`arc_nurbs`]), any other
+/// curve's [`general_rim`]. An oblique section's rims next to an arc piece and the generator
+/// of its revolved walls (kc-make7), so each rim is the wall's iso curve to the bit.
+fn nurbs_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>, MakeError> {
+    match *s {
+        Segment::Line { start, end } => {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
+                .map_err(scx_curve::CurveError::Nurbs)?;
+            let pts = vec![place.point(start).to_array(), place.point(end).to_array()];
+            Ok(NurbsCurve::new(k, pts, None).map_err(scx_curve::CurveError::Nurbs)?)
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => arc_nurbs(centre, start, end, sense, &|q| place.point(q)),
+        _ => general_rim(place, s, at),
+    }
+}
+
+/// The hull of the profile's loops placed by `place`: each line's ends and each curve's
+/// control points (positive weights, so the curve lies in their hull).
+fn placed_hull(loops: &[Lp], place: &Place) -> Result<Vec<Point3>, MakeError> {
+    let mut hull = Vec::new();
+    for lp in loops {
+        for (i, s) in lp.segments.iter().enumerate() {
+            let c = nurbs_rim(place, s, lp.at(i))?;
+            hull.extend(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+        }
+    }
+    Ok(hull)
 }
 
 /// A profile arc's or circle's circle: counter-clockwise from `from` (the offset of its
@@ -1818,15 +1893,20 @@ impl<'p, 'd> Build<'p, 'd> {
         }
         let s = self.segment(l, i)?;
         let (va, vb) = (self.vertex(k, l, i)?, self.vertex(k, l, i + 1)?);
+        // a tilted section's arc, and its line next to an arc piece (the revolved wall's
+        // generator), as their exact NURBS forms
+        let n = self.plan.runs.len();
+        let before = match k {
+            0 if self.plan.closed => n.checked_sub(1),
+            0 => None,
+            _ => Some(k - 1),
+        };
+        let next_to_arc = self.oblique_arc(k) || before.is_some_and(|b| self.oblique_arc(b));
         let oblique_arc = match s {
-            Segment::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } if self.plan.oblique => {
-                Some(arc_nurbs(centre, start, end, sense, &|q| place.point(q))?)
+            Segment::Arc { .. } if self.plan.oblique => {
+                Some(nurbs_rim(&place, &s, self.at(l, i)?)?)
             }
+            Segment::Line { .. } if next_to_arc => Some(nurbs_rim(&place, &s, self.at(l, i)?)?),
             _ => None,
         };
         if let Some(curve) = oblique_arc {
@@ -1905,6 +1985,16 @@ impl<'p, 'd> Build<'p, 'd> {
         };
         self.rims.insert((k, l, i), e);
         Ok(e)
+    }
+
+    /// Whether piece `p` (of a closed path, `p` past the last is the first) is an arc piece
+    /// turning a tilted section, its walls revolutions.
+    fn oblique_arc(&self, p: usize) -> bool {
+        let n = self.plan.runs.len();
+        self.plan.oblique
+            && n > 0
+            && matches!(self.plan.runs.get(p % n), Some(Run::Arc { .. }))
+            && (self.plan.closed || p < n)
     }
 
     /// The edge along piece `p` from segment `i`'s start: a line, or a circle about an arc
@@ -2038,7 +2128,11 @@ impl<'p, 'd> Build<'p, 'd> {
             .get(l)
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))?;
-        if self.segment(l, i)?.is_general() {
+        // a tilted section's curve on a line piece and every segment on an arc piece: their
+        // pcurves written out (a ruled wall's rail may run against its `v`)
+        let seg = self.segment(l, i)?;
+        let tilted_curve = self.plan.oblique && !matches!(seg, Segment::Line { .. });
+        if seg.is_general() || tilted_curve || self.oblique_arc(p) {
             return self.general_wall(p, l, i, surface, sides);
         }
         let whole = self.plan.sections.len() == 1;
@@ -2130,7 +2224,7 @@ impl<'p, 'd> Build<'p, 'd> {
         let start = self.rail(p, l, i)?;
         let end = self.rail(p, l, i + 1)?;
         let (_, place) = self.section(p)?;
-        let along = general_rim(&place, &self.segment(l, i)?, self.at(l, i)?)?.domain();
+        let along = nurbs_rim(&place, &self.segment(l, i)?, self.at(l, i)?)?.domain();
         let record = match run {
             Run::Line => ruled_loop(along, [0.0, 1.0], [bottom, top], [start, end])?,
             Run::Arc { angle, .. } => {
