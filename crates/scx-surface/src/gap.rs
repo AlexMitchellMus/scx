@@ -1952,13 +1952,18 @@ impl Field for Nearest<'_> {
 
     /// `-` a lower bound on `d` over the piece: the chord bound on `q = d^2` from below,
     /// `min q >= min(q(a), q(b)) - h^2/8 sup |q''|`, and the box's distance, the larger.
-    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+    ///
+    /// Its three jet evaluations charge nothing of their own: the search bounds at most two
+    /// pieces per point it evaluates, and each point charges a unit ([`Field::at`]), so the
+    /// bounds are within a fixed multiple of the units charged (PF1434). It polls `stop`.
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, stop: &Stop) -> Result<f64, Short> {
+        stop.check().map_err(|_| Short::Stopped)?;
         Ok(self.piece(a, b))
     }
 }
 
 impl Nearest<'_> {
-    /// [`Field::over`]'s bound, which does no work to charge.
+    /// [`Field::over`]'s bound, charged there.
     fn piece(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
         let h = b - a;
         let (qi, di) = self.q(Ivl::new(a, b));
@@ -2078,9 +2083,13 @@ fn nearest_of_many(
         (a < b).then_some((a, b))
     };
     let mut runs: Vec<Vec<f64>> = Vec::new();
-    // In pre-order, the left half first, so the spans kept come in order.
+    // In pre-order, the left half first, so the spans kept come in order. Each node visited
+    // (a box test, or a leaf's spans' box tests) charges one unit and polls `stop` (PF1434):
+    // the tree of a traced curve holds up to 10^5 spans.
     let mut stack = vec![0_usize];
     while let Some(node) = stack.pop().and_then(|i| nodes.get(i)) {
+        stop.check().map_err(|_| Short::Stopped)?;
+        budget.charge(1).map_err(Short::Exhausted)?;
         let Some(held) = spans.get(node.run.clone()) else {
             continue;
         };
