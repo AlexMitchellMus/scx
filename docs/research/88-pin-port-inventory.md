@@ -46076,8 +46076,10 @@ unmeshed and no oracle fold):
 | 0.001 | 0.5 | f3/f5 refused Folded | f3/f5 refused Folded (left out by the mend; whole-plan Err without it) |
 
 Where A turned a whole-plan Err into a partial mesh: 0.001/0.5 only, compared with the strip rule
-alone. Main already refused f3/f5 per face at that point. Across every difftest group (`t_`, run
-with a trace at the drop): see the slice report.
+alone. Main already refused f3/f5 per face at that point. Across every difftest group (`t_`, 621
+tests, run with a trace at the drop), the only faces a mend took out were f3/f5 at that sweep
+point (f5 in three cut rounds, f3 in one). No other test moved from a whole-plan Err to a partial
+mesh.
 
 **Mapping.** None of the pin's functions moved: the pin has no fold check, mend or unfold.
 `strip_cuts` and the per-face mend refusal are scx's.
