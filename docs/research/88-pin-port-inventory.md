@@ -40530,3 +40530,29 @@ sampled: none new (a crease between nets may take `traced_meet`'s Sampled branch
 - retries: none. slow-downs: not measured (adapter: one `Brep::part` edit per part after the existing split; batch
   case-cost). The record round trip adds an encode, a decode and an encode per built body to t_rig (test time only).
 - sampled: none. solidcore bugs: none.
+## boolean14 port slice 3 as built (12-06, area-boolean14-3): sliver valley floors at a rim (PF1280 part A, 23492 #6/#10)
+
+Case: booleans/23492-grooved-block-less-a-half-ball-on-the-grooves-end-disc #6 and #10 ([Nurbs, Sphere], SsiPair Unresolved; the pin builds both).
+
+Cause, traced: the net side's extent starts at u 0.49999999999999745, a rounding below the knot at 0.5. The valley pieces between them give sliver floors (0.49999999999999745 to 0.4999999999999987 to 0.5) whose ends `same_line` reads as one grid line. So in `valley::chains` the end at 0.5 of the real floor found three partners (#6), or two (#10), and the floors were refused (`field.rs` `unresolved_at`).
+
+Fix: `valley::chains` drops a floor whose two ends lie on one grid line at one point (`Floor::sliver`: same axis, `same_line` across, along within both slacks; it has no length). An end whose grid line is one with the rim's bound (`same_line`, the rule that already identifies grid lines) is on the rim. With every floor dropped, the floors are still refused.
+
+Mapping: no pin function of its own (the pin's NURBS x analytic route marches from its boundary starts); scx's valley chaining read a rounding-wide square as a floor.
+
+Rows: 23492-grooved-block #6 and #10 unsupported -> built; the whole case unsupported #6 -> built truth. No other booleans/ rig row changed.
+
+Tests added (scx-ssi valley.rs): `sliver_floors_at_the_rim_are_dropped` (the 23492 ends: one chain open at both rims; slivers alone refused). None removed.
+
+sampled: none. retries: none. slow-downs: none added (one filter over the floors); the newly built Booleans' op cost against the pin not measured; corpus: not measured, batch case-cost. solidcore bugs: none.
+## planar1 port slice 2 as built (12-06): PF1441 near-tangent turns ordered by curvature (partial)
+
+**Cause.** In the pin's `two_caps_leaving_one_line_along_its_direction_each_close_a_profile` the top line, a wide cap arc (R15) and a narrow one (R9) leave (15, 15) along one direction; the narrow arc's start is joined 2e-5 along the line, which tilts its heading there by about 2.2e-6 rad. `boolean::trace` took the first clockwise turn by heading alone (ties at 1e-9), so that tilt chose the wide arc ahead of the narrow one and the region under the narrow cap and the sliver beside it were lost (2 profiles of 4, or `Arrangement(Undecided)` at tilt 1e-7).
+
+**Port.** The pin's `first_turn` / `leave_same_way` (sketch `profiles.rs`): at a vertex, of the first turns, those that leave the same way as the first (`angle <= max(1e-6, |dk| * reach * 0.5)`, reach clamped to `TANGENT_JOIN_TOL`) are ordered by curvature, the one bending most left first. scx `boolean::trace` under `Touches::Decided` (find_profiles, directed regions): `leave_same_way(angle, dk, along(a, b, zone))`, `along` the shorter chord capped at the joint's own reach at the larger radius (`contact::joint_reach`, now shared with `general::contact`), the floor scx's 1e-9 tie in place of the pin's 1e-6; the way-back test uses the same rule. `Touches::Crossings` (the boolean of regions) keeps its 1e-9 order; the stack's own corners pass zone 0 (exact). Mapping: pin `sketch::profiles::first_turn`, `leave_same_way` -> `scx_planar::boolean::trace`, `leave_same_way` (whole for the rule; the reach scaled to the zone, not the pin's fixed 1e-3).
+
+**Replay.** sketch_replay: `two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (and `#tilt_0.0000001`, `#tilt_0.000005`) and `a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile#lift_-0.000001` differs -> match-truth. Left: `circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055` (was: no region left of the circle; now: that region closes, one circle half wanted of two). Why: the tilted cap and the circle cross a second time 2.6e-4 from (15, 15), the lens between them about 1e-9 deep, so the circle's upper half is bounded by a 2.6e-4 stretch of the cap. The pin samples its curves at 1e-3 and sees one touch there; scx's certified crossings merge only meets whose image is within the resolution (1e-5). A near-tangent lens narrower than the resolution read as one touch is the remaining part of PF1441 (cross.rs clusters, not the trace).
+
+**Tests.** scx-planar `find_profiles::two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (tilts 0, 1e-7, 5e-6: four profiles, outlines closed to 1e-6, the region under the narrow cap 630 + 81 pi / 2 within 1e-3). None removed.
+
+sampled: none. retries: none. slow-downs: not measured, batch case-cost; per traced vertex the candidates are kept in a short list and read twice (the turns at a vertex are few), plus one `joint_reach` per pair compared. solidcore bugs: none.

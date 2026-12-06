@@ -184,7 +184,7 @@ pub fn find_profiles(
             .iter()
             .find_map(|&f| chord_heading(origins.get(f)?, u, at_end))
     };
-    let loops = trace(&kept, Touches::Decided, &exact)?;
+    let loops = trace(&kept, Touches::Decided, zone, &exact)?;
     let through = two_exits(&kept);
     let built = regions(
         &loops,
