@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! A crease's meet solved station by station on the exact offsets of its two faces (rows
 //! `PF1465`, `PF1511`).
 //!
