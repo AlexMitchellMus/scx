@@ -50,6 +50,24 @@ pub fn re_origin(
     }
 }
 
+/// [`re_origin`] for the chain `chain` (an open sweep's profile, [`sweep_open`](crate::sweep_open)).
+///
+/// # Errors
+///
+/// The chain's refusal of the moved segments ([`MakeError::Refused`]), or a
+/// [`Defect::PlaneFrame`].
+pub fn re_origin_chain(
+    chain: &Polycurve,
+    plane: &Frame,
+    start: Point3,
+    zone: f64,
+) -> Result<Option<(Polycurve, Frame)>, MakeError> {
+    match shift(plane, start, zone)? {
+        Some(Moved { by, plane }) => Ok(Some((moved_chain(chain, by)?, plane))),
+        None => Ok(None),
+    }
+}
+
 /// How a profile drawn in a plane is moved to sweep from the path's start
 /// ([`carried_back`], [`re_origin`]): translated in its own plane by `by` (`None`: not
 /// translated), then drawn in `plane`, every point where it was (or where the carry back put

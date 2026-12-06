@@ -246,6 +246,10 @@ pub enum JoinWhy {
     /// [`Join::Round`](crate::Join::Round): whether the edge is convex or concave is not
     /// proved, or not the same along it, so whether its offsets part is not known.
     Convexity,
+    /// [`Join::Extend`](crate::Join::Extend): the edge is a crease between two faces on
+    /// certified nets that turns tangent at an end (their moves agree there), and its meet,
+    /// solved station by station on the faces' exact offsets (row `PF1511`), does not settle.
+    Crease,
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).

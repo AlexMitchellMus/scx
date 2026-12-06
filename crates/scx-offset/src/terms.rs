@@ -635,7 +635,6 @@ fn sampled(
     // With no concave join the body is one term, the overlap of its sides. The sphere gets
     // that reading (a hole right through a cut ball); every other such body is the offset's.
     let balls = sides.iter().any(|s| matches!(s, Side::Ball { .. }));
-    let rings = sides.iter().any(|s| matches!(s, Side::Ring { .. }));
     if (pairs.is_empty() && !balls) || pairs.len() > MAX_CONCAVE {
         return Ok(None);
     }
@@ -727,19 +726,15 @@ fn sampled(
         _ => return Ok(None),
     }
     // The cavity: the kept terms with the closed sides moved by the wall, the open dropped.
-    // With a sphere or ring torus an open plane is moved out by the wall instead: every term, so the body,
-    // is inside the plane, and the cavity is the same in the body; but it stops just past
-    // the opening, not over the sphere's far pole or the torus's far half.
+    // With a sphere the cavity then runs on over the ball's far side past the opening; it is
+    // the same in the body (every term, so the body, is inside the open plane). The open
+    // plane was moved out by the wall here while the Boolean refused that union (PF763).
     let moved: Vec<Vec<Side>> = kept
         .iter()
         .map(|ids| {
             ids.iter()
-                .filter_map(|i| sides.get(*i).map(|s| (open.contains(i), s)))
-                .filter_map(|(open, s)| match s {
-                    _ if !open => Some(s.moved(-t)),
-                    Side::Plane { .. } if balls || rings => Some(s.moved(t)),
-                    _ => None,
-                })
+                .filter(|i| !open.contains(i))
+                .filter_map(|i| sides.get(*i).map(|s| s.moved(-t)))
                 .collect()
         })
         .collect();

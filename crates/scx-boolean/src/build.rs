@@ -58,6 +58,7 @@ use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
+mod handles;
 mod run_on;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -882,6 +883,15 @@ fn splice(
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
+    // A group with a handle is cut along its slits from the start, decided from its
+    // topology ([`handles`]): walked across every edge inside, it would leave no outer loop.
+    if let Some(slits) = handles::slits(m, faces) {
+        budget.charge(1)?;
+        return spliced(
+            m, faces, survivor, kept, doc, true, &slits, None, budget, stop,
+        )?
+        .map_err(refused);
+    }
     let first = spliced(
         m,
         faces,
@@ -1037,6 +1047,12 @@ fn spliced(
                     && m.draft.face(f).is_some_and(|v| *v.surface() == surface)
             });
     let mut seam_kept = false;
+    // On a sphere only: a cylinder's or cone's seam runs on along its ruling ([`run_on`]),
+    // and elsewhere the pieces between group faces go as before.
+    let through = match (cut, &surface) {
+        (None, Surface::Sphere(_)) => seam_through(m, &by_edge, &members, slits, &record),
+        _ => BTreeSet::new(),
+    };
     // The edges inside: both uses in the group, on two faces, at one place.
     let mut twin: BTreeMap<At, At> = BTreeMap::new();
     // A twin a period apart: the pieces meet across the face's seam, so the
@@ -1050,7 +1066,7 @@ fn spliced(
         };
         // Uses on two faces of the group are twins; a collapsed edge's are the pole's
         // (below).
-        if p.0 == q.0 || slits.contains(&e) {
+        if p.0 == q.0 || slits.contains(&e) || through.contains(&e) {
             continue;
         }
         let fins_inside = m
@@ -1294,6 +1310,104 @@ fn spliced(
     };
     head.rotate_right(1);
     Ok(m.draft.exact_loops(&surface, &seqs, &doc))
+}
+
+/// The seam pieces of a merged group that its faces' kept seam runs on through (PF763).
+///
+/// A seam piece between two faces of the group (its two uses a period apart) would go with
+/// the other edges inside. But where the group keeps a seam edge (one face uses it at both
+/// places: the face crosses its surface's seam) ending at one of its vertices, removing it
+/// leaves that seam ending inside the merged face, a spur no loop of the face can hold (a
+/// ball's cap below a floor joined to the ball outside a hole the cap fills: the cap's own
+/// seam runs on through the filled hole's pieces to the floor). Those pieces stay, used
+/// at both places, so the merged face's seam runs whole from its boundary or pole to its
+/// boundary, as the pin completes a merged face's seam (`complete_merged_face_seam`).
+/// A piece continues a seam of its own period only (its uses apart along the same
+/// parameter). Asked for a sphere's group only: on cylinders and tori it kept pieces the
+/// pin's merged faces do not have (coaxial sweeps refused non-manifold, the peg's blends).
+/// Decided from the group's uses before its walk; a pole ends a seam and joins none.
+fn seam_through(
+    m: &Imprint,
+    by_edge: &BTreeMap<EdgeId, Vec<At>>,
+    members: &BTreeSet<FaceId>,
+    slits: &[EdgeId],
+    record: &dyn Fn(At) -> Option<EdgeUse>,
+) -> BTreeSet<EdgeId> {
+    // The parameter two uses lie apart along (`true` for u), `None` at one place.
+    let apart = |p: At, q: At| {
+        let mid = |a: At| record(a).and_then(|u| use_mid(&u.geom));
+        mid(p)
+            .zip(mid(q))
+            .filter(|(a, b)| a.distance(*b) > SAME_UV)
+            .map(|(a, b)| (b.x - a.x).abs() >= (b.y - a.y).abs())
+    };
+    let ends = |e: EdgeId| m.draft.edge(e).map(|v| v.geometry().ends);
+    let poles: BTreeSet<VertexId> = by_edge
+        .keys()
+        .filter(|&&e| is_collapsed(m, e))
+        .filter_map(|&e| ends(e))
+        .flatten()
+        .collect();
+    // The two uses of each edge of the group used twice, but a pole's or a slit's.
+    let twice = by_edge.iter().filter_map(|(&e, at)| match at.as_slice() {
+        &[p, q] if !is_collapsed(m, e) && !slits.contains(&e) => Some((e, p, q)),
+        _ => None,
+    });
+    // The kept seams first (one face using the edge at both places): most groups keep none,
+    // and then no use's place is read.
+    let mut seam_at: BTreeSet<(VertexId, bool)> = BTreeSet::new();
+    for (e, p, q) in twice.clone().filter(|(_, p, q)| p.0 == q.0) {
+        if let (Some(along), Some(vs)) = (apart(p, q), ends(e)) {
+            seam_at.extend(
+                vs.into_iter()
+                    .filter(|v| !poles.contains(v))
+                    .map(|v| (v, along)),
+            );
+        }
+    }
+    if seam_at.is_empty() {
+        return BTreeSet::new();
+    }
+    // The pieces between two faces of the group, each read for its period only once an end
+    // of it is on a kept seam.
+    let mut across: Vec<(EdgeId, [VertexId; 2], At, At)> = Vec::new();
+    for (e, p, q) in twice.filter(|(_, p, q)| p.0 != q.0) {
+        let inside = m
+            .draft
+            .edge(e)
+            .is_some_and(|v| v.fins().all(|f| members.contains(&f.face)));
+        if let (true, Some(vs)) = (inside, ends(e)) {
+            across.push((e, vs, p, q));
+        }
+    }
+    let mut through = BTreeSet::new();
+    let mut read: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
+    loop {
+        let before = through.len();
+        for &(e, vs, p, q) in &across {
+            if through.contains(&e)
+                || !vs
+                    .iter()
+                    .any(|&v| seam_at.range((v, false)..=(v, true)).next().is_some())
+            {
+                continue;
+            }
+            let Some(along) = *read.entry(e).or_insert_with(|| apart(p, q)) else {
+                continue;
+            };
+            if vs.iter().any(|&v| seam_at.contains(&(v, along))) {
+                through.insert(e);
+                seam_at.extend(
+                    vs.into_iter()
+                        .filter(|v| !poles.contains(v))
+                        .map(|v| (v, along)),
+                );
+            }
+        }
+        if through.len() == before {
+            return through;
+        }
+    }
 }
 
 /// Joins a face's loops that pass one vertex into one loop: the face's boundary there
