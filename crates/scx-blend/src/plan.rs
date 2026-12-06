@@ -2118,6 +2118,7 @@ fn plan_body(
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
+                                    || joins_rolled_link(body, &t, k, &rolled_over, l, v)?
                                     || match beyond_end_section(body, run, l, v, budget, stop)? {
                                         // row PF1144: the End trims the rail where it meets
                                         // its side edge past the section, where no face past
@@ -3787,6 +3788,40 @@ fn rolled_back(
         Err(crate::runout::Missed::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Row `PF1495` (the pin's #15767 case 2): whether the rail of run `k` of `t` leaving at its
+/// end vertex `v` onto `l`'s face ends there because another link of the chain at `v` rolled
+/// over whole ([`crate::tangent_roll::decide`]) from this rail's face onto that same face:
+/// that link's rail lies on the face rolled onto, so the piece rolled on from the crossing
+/// joins it at `v`'s section, as on the next link's own face. The pin's rails meet there
+/// (`fillet_corner/topology/join.rs::rolled_sides`).
+fn joins_rolled_link(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    rolled: &[crate::tangent_roll::RolledOver],
+    l: &Leave,
+    v: VertexId,
+) -> Result<bool, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(false);
+    };
+    let Some(&from) = run.faces().get(l.rail()) else {
+        return Ok(false);
+    };
+    for (j, other) in t.runs().iter().enumerate() {
+        if j == k || !ends(body, other.edge())?.contains(&v) {
+            continue;
+        }
+        if rolled
+            .iter()
+            .any(|r| r.edge == other.edge() && r.off == from && r.onto == l.onto())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Row `PF997`: an end link of a chain traced past the chain's end ([`beyond_the_end`]): the

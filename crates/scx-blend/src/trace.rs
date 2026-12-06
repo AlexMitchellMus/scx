@@ -1073,7 +1073,12 @@ trait Reach {
     const SOLVED: bool = false;
     /// The answer at the first station once solved, before its feet are told against the
     /// faces, if the trace stops there.
-    fn solved(_faces: [FaceId; 2], _station: Station) -> Option<Self::Out> {
+    fn solved(_faces: [FaceId; 2], _station: Station, _blend: &Blend) -> Option<Self::Out> {
+        None
+    }
+    /// The answer where the trace stops at its first station and the ball stands still
+    /// ([`closed::still::stands`]): its section is not one of the edge's.
+    fn still() -> Option<Self::Out> {
         None
     }
 }
@@ -1115,8 +1120,15 @@ impl Reach for AtFirst {
     fn first_on() -> Option<Option<Contact>> {
         None
     }
-    fn solved(faces: [FaceId; 2], station: Station) -> Option<Option<Contact>> {
-        Some(Some(Contact { faces, station }))
+    fn still() -> Option<Option<Contact>> {
+        Some(None)
+    }
+    fn solved(faces: [FaceId; 2], station: Station, blend: &Blend) -> Option<Option<Contact>> {
+        Some(Some(Contact {
+            faces,
+            station,
+            blend: blend.clone(),
+        }))
     }
 }
 
@@ -1464,6 +1476,9 @@ pub(crate) struct Contact {
     pub(crate) faces: [FaceId; 2],
     /// The station: its feet and their parameters on each face's surface, and its bound.
     pub(crate) station: Station,
+    /// The blend it was solved on: its supports, spine and size, for the stations of a side
+    /// rolled onto the face beyond solved from it (row `PF1495`, `tangent_roll::carried`).
+    pub(crate) blend: Blend,
 }
 
 /// Where the uv point `uv` of `face`'s surface lies against the face's region, moved by
@@ -2142,6 +2157,31 @@ fn run<R: Reach>(
         .into_iter()
         .find_map(|(t, join)| join.filter(|_| first == Some(t)));
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
+    // row PF1495: a still ball has no station of the edge's; decided, as the pin's closed form
+    // decides its round before it probes a rail past a face
+    if law.is_none()
+        && tracer.past == [false; 2]
+        && R::SOLVED
+        && let Some(out) = R::still()
+    {
+        let ask = closed::Ask {
+            body,
+            rims,
+            edge: e,
+            faces: reading.faces,
+            lims,
+            tm,
+            from,
+            joins,
+            beside,
+            seeds,
+            blend: &tracer.blend,
+            tol,
+        };
+        if closed::still::stands(&ask, budget, stop)? {
+            return Ok(out);
+        }
+    }
     if law.is_none() && tracer.past == [false; 2] && !R::SOLVED {
         let ask = closed::Ask {
             body,
@@ -2650,7 +2690,7 @@ fn march_run<R: Reach>(
         });
     }
     // the contact read before it is told against the faces (row `PF996`)
-    if let Some(out) = R::solved(reading.faces, first) {
+    if let Some(out) = R::solved(reading.faces, first, &tracer.blend) {
         return Ok(out);
     }
     if let Some(face) = feet_off(tracer, reading, &first, reach)? {

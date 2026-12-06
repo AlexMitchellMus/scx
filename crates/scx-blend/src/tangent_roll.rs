@@ -39,16 +39,19 @@
 //! only part way along (row `PF1157`) is not rolled here: the trace starts where its feet
 //! are on their faces (`trace::rolls_across`, `end_on_faces`), and where its rail crosses
 //! `T` the roll-on piece carries it on `B` to the run's end (the plan's `onto_ends`), the
-//! pin's recovery after the trace (`Recovery::segments`). The pin tries the face's tangent edges in order until
-//! one carries the ball; here an edge with an end at the asked edge's ends (a side edge,
-//! which never carries it) is not a candidate, and of the rest the one nearest the contact
-//! is taken.
+//! pin's recovery after the trace (`Recovery::segments`). As the pin does, every smooth edge
+//! of `F` but the asked edge is a candidate, and the first whose face beyond carries the ball
+//! at every section ([`carried`], the pin's `carried`: the section solved with that side on
+//! the face beyond, its contact on that face) is taken; the candidates are tried nearest the
+//! contact first (the pin: in the face's edge order). Two sides rolled must carry the ball
+//! together too.
 //!
 //! A chamfer of fixed offsets rolls over the same way (the pin's #3465): its section joins
 //! the feet of the point a fixed offset from each face, so that point rolls on the face
 //! beyond as the ball's centre does, at that side's offset.
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide};
+use scx_curve::CurveError;
 use scx_curve::arcs::Arcs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -56,12 +59,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Blend, Section, Side, Station, Support};
 use scx_surface::patch::Patch;
+use std::sync::Arc;
 
 use crate::chain::curve_of;
 use crate::plan::{Character, character};
@@ -144,13 +149,15 @@ pub(crate) fn decide(
     let Some(edge) = body.edge(e) else {
         return Ok(out);
     };
-    let ends = [edge.start().id(), edge.end().id()];
     let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
     let r = size.scale().mm();
-    // each face's smooth edges away from `e`, with the face beyond
+    // each face's smooth edges other than `e`, with the face beyond: the pin's candidates
+    // (`sides_wholly_off`, which skips only the asked edge; row PF1495, its #15767 case 2: the
+    // top's contact circle with the foot round starts at the rounded edge's end W). Which of
+    // them carries the ball is decided by its sections on the face beyond ([`carried`])
     let mut candidates: Vec<Vec<(EdgeId, FaceId)>> = Vec::with_capacity(2);
     for &f in &faces {
-        let mut found = Vec::new();
+        let mut found: Vec<(EdgeId, FaceId)> = Vec::new();
         let Some(face) = body.face(f) else {
             candidates.push(found);
             continue;
@@ -159,7 +166,7 @@ pub(crate) fn decide(
             let Some(xe) = body.edge(x) else {
                 continue;
             };
-            if x == e || ends.contains(&xe.start().id()) || ends.contains(&xe.end().id()) {
+            if x == e {
                 continue;
             }
             let beyond: Vec<FaceId> = xe.fins().map(|fin| fin.face).filter(|g| *g != f).collect();
@@ -189,6 +196,8 @@ pub(crate) fn decide(
     let Some(contact) = read.value else {
         return Ok(out);
     };
+    // the sides rolled here, for the joint trial below
+    let mut here: Vec<RolledOver> = Vec::new();
     for (k, f) in contact.faces.iter().enumerate() {
         let Some(found) = faces
             .iter()
@@ -209,87 +218,337 @@ pub(crate) fn decide(
         {
             continue;
         }
-        // the smooth edge nearest the contact, by its distance to the edge itself (PF1507)
-        let mut runs = Vec::with_capacity(found.len());
+        // the candidates nearest the contact first (the pin tries them in the face's edge
+        // order; the first carried is the same edge wherever one is)
+        let mut near: Vec<(f64, EdgeId, FaceId)> = Vec::with_capacity(found.len());
         for &(x, b) in found {
             let (curve, [a, z]) = curve_of(body, x).map_err(read_err)?;
-            runs.push((curve, Extent1d::new(a, z), (x, b)));
+            budget.charge(1)?;
+            // by its distance to the edge itself, not its curve run on (PF1507)
+            let domain = Extent1d::new(a, z);
+            let d = match curve.invert_within(foot, domain.as_ref(), budget, stop) {
+                Ok(inv) => match domain {
+                    Some(d) => curve.foot_within(&d, foot, inv).distance,
+                    None => inv.foot().distance,
+                },
+                Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(PlanError::Stopped),
+                // the pin's own skip of a candidate whose test fails (RD15)
+                Err(_) => {
+                    out.retried = Some(Owed::PinRetry);
+                    continue;
+                }
+            };
+            near.push((d, x, b));
         }
-        let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
-            Ok(n) => n,
-            Err(crate::flat::Halt::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(crate::flat::Halt::Stopped) => return Err(PlanError::Stopped),
-        };
-        // the pin's own skip of a candidate whose test fails (RD15)
-        if nearest.skipped {
-            out.retried = Some(Owed::PinRetry);
-        }
-        let Some((_, (far, onto))) = nearest.nearest else {
-            continue;
-        };
-        // the ball's side of the face beyond's surface: the side it is on of the face it
-        // rolls off, turned where the two surfaces face the material oppositely
-        let (Some(beyond), Some(n)) = (body.face(onto), face.surface().normal(uv, ABOVE)) else {
-            continue;
-        };
-        let along = (contact.station.centre() - foot).dot(n.as_vec());
-        let solid_front = |x: scx_brep::Face<'_>| x.shell(FaceSide::Front).region().is_solid();
-        let flip = solid_front(face) != solid_front(beyond);
-        // a round's offset is its radius; a chamfer's is that side's, the centre's distance
-        // from its foot (its sizes turned into offsets at the edge's wedge)
-        let offset = if chamfer {
-            (contact.station.centre() - foot).length()
-        } else {
-            r
-        };
-        let d = if (along > 0.0) == flip {
-            -offset
-        } else {
-            offset
-        };
-        let Some(uv_box) = beyond.uv_box() else {
-            continue;
-        };
-        let surface = crate::geom::exact_net(beyond.surface())
-            .map_or_else(|| beyond.surface().clone(), |(net, _)| net);
-        let side = RolledOver {
-            edge: e,
-            off: *f,
-            onto,
-            far,
-        };
-        if !offset_unfolded(&surface, d, uv_box, budget, stop)? {
-            out.folded.push(side);
-            continue;
-        }
-        // row `PF1157`: the whole length rolls only where the contact is off `F` at every
-        // section along the edge (the pin's `sides_wholly_off`); part way along, the trace
-        // starts where the feet are on their faces and swaps the support where the rail
-        // crosses `T` (`trace::rolls_across`, the roll-on pieces: the pin's recovery). A face
-        // beyond that cannot carry the ball is folded either way (row `PF1143`: the round is
-        // refused past its fit).
-        // a prismatic pair proves it in closed form (the pin's lone-straight closed form,
-        // `tangent_rollover_supports`), and a revolved pair the same way about its axis (the
-        // pin samples it); elsewhere the pin's sections decide it, sampled
-        let proved = match prismatic_off(body, e, &contact, k, face, tolerance, budget, stop)? {
-            Some(off) => Some(off),
-            None => revolved_off(body, e, &contact, k, face, tolerance, budget, stop)?,
-        };
-        let (off, sampled) = if let Some(off) = proved {
-            (off, false)
-        } else {
-            let along = off_all_along(body, e, size, section, tolerance, *f, budget, stop)?;
-            out.retried = out.retried.or(along.retried);
-            (along.value, true)
-        };
-        if off {
-            out.rolled.push(side);
-            if sampled {
-                out.sampled.push(side);
+        near.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // the first candidate whose offset by the ball does not fold over its face beyond (the
+        // pin's `offset_proved_regular`, asked first here as it is cheaper) and whose face
+        // beyond carries the ball at every section (the pin's `carried`); one that folds is
+        // kept to name the refusal where none rolls
+        let mut folded: Option<RolledOver> = None;
+        let mut rolled: Option<RolledOver> = None;
+        // whether the contact is off `F` all along (`Some`, sampled or proved), once asked
+        let mut wholly: Option<Option<bool>> = None;
+        let mut sampled = false;
+        for (_, far, onto) in near {
+            let side = RolledOver {
+                edge: e,
+                off: *f,
+                onto,
+                far,
+            };
+            // the ball's side of the face beyond's surface: the side it is on of the face it
+            // rolls off, turned where the two surfaces face the material oppositely
+            let (Some(beyond), Some(n)) = (body.face(onto), face.surface().normal(uv, ABOVE))
+            else {
+                continue;
+            };
+            let along = (contact.station.centre() - foot).dot(n.as_vec());
+            let solid_front = |x: scx_brep::Face<'_>| x.shell(FaceSide::Front).region().is_solid();
+            let flip = solid_front(face) != solid_front(beyond);
+            // a round's offset is its radius; a chamfer's is that side's, the centre's
+            // distance from its foot (its sizes turned into offsets at the edge's wedge)
+            let offset = if chamfer {
+                (contact.station.centre() - foot).length()
+            } else {
+                r
+            };
+            let d = if (along > 0.0) == flip {
+                -offset
+            } else {
+                offset
+            };
+            let Some(uv_box) = beyond.uv_box() else {
+                continue;
+            };
+            let surface = crate::geom::exact_net(beyond.surface())
+                .map_or_else(|| beyond.surface().clone(), |(net, _)| net);
+            // a face beyond that cannot carry the ball is folded (row `PF1143`: the round is
+            // refused past its fit)
+            if !offset_unfolded(&surface, d, uv_box, budget, stop)? {
+                folded = folded.or(Some(side));
+                continue;
             }
+            // asked once, for the first candidate whose offset does not fold
+            let off = if let Some(off) = wholly {
+                off
+            } else {
+                let off = wholly_off(
+                    body, e, size, section, tolerance, &contact, k, face, budget, stop,
+                )?;
+                out.retried = out.retried.or(off.retried);
+                *wholly.insert(off.value)
+            };
+            let Some(was_sampled) = off else {
+                break;
+            };
+            sampled = was_sampled;
+            let trial = carried(body, &contact, tolerance, &[side], budget, stop)?;
+            out.retried = out.retried.or(trial.retried);
+            if trial.value {
+                rolled = Some(side);
+                break;
+            }
+        }
+        match (rolled, folded) {
+            (Some(side), _) => {
+                out.rolled.push(side);
+                here.push(side);
+                if sampled {
+                    out.sampled.push(side);
+                }
+            }
+            (None, Some(side)) => out.folded.push(side),
+            (None, None) => {}
+        }
+    }
+    // both sides rolled: they must carry the ball together too, else neither rolls (the
+    // pin's `rails_wholly_past`, its joint `carried`)
+    if here.len() == 2 {
+        let both = carried(body, &contact, tolerance, &here, budget, stop)?;
+        out.retried = out.retried.or(both.retried);
+        if !both.value {
+            out.rolled.retain(|s| !here.contains(s));
+            out.sampled.retain(|s| !here.contains(s));
         }
     }
     Ok(out)
+}
+
+/// Row `PF1157`: whether the contact (foot `k` of `contact`, on `face`) is off `face` at every
+/// section along edge `e` (the pin's `sides_wholly_off`): `Some(sampled)` where it is, `None`
+/// where not. Only then does the whole length roll; part way along, the trace starts where the
+/// feet are on their faces and swaps the support where the rail crosses `T`
+/// (`trace::rolls_across`, the roll-on pieces: the pin's recovery). A prismatic pair proves it
+/// in closed form (the pin's lone-straight closed form, `tangent_rollover_supports`), and a
+/// revolved pair the same way about its axis (the pin samples it); elsewhere the pin's
+/// sections decide it, sampled ([`off_all_along`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)] // `decide`'s reads, the contact and the face
+fn wholly_off(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    contact: &crate::trace::Contact,
+    k: usize,
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<Option<bool>>, PlanError> {
+    let proved = match prismatic_off(body, e, contact, k, face, tolerance, budget, stop)? {
+        Some(off) => Some(off),
+        None => revolved_off(body, e, contact, k, face, tolerance, budget, stop)?,
+    };
+    if let Some(off) = proved {
+        return Ok(Retried::clean(off.then_some(false)));
+    }
+    let along = off_all_along(body, e, size, section, tolerance, face.id(), budget, stop)?;
+    Ok(Retried {
+        value: along.value.then_some(true),
+        retried: along.retried,
+    })
+}
+
+/// Whether the faces beyond carry the ball rolled on them on the sides `rolled` names, at
+/// every one of the pin's sections along the edge (the ends and [`SAMPLES`] - 1 points
+/// between): each section solved on `contact`'s blend with each such side's support on its
+/// face beyond's surface (its side turned where the two faces' material lies on opposite
+/// sides of their surfaces; the pin's `roll_solver_surface`), the middle's seeded on that
+/// surface at its point nearest `contact`'s centre and each next one from the one before (the
+/// pin's `sections`), and each such side's contact lies on that face ([`on_face`]). A section
+/// not solved is not carried (the pin's failed trial, `probe`). The pin's `carried` and
+/// `carried_rolled`; the fold of the face beyond's offset is [`offset_unfolded`], asked by
+/// [`decide`]. That the contact stays on the face between the sections is sampled
+/// ([`ROLL_BASIS`]), as for [`off_all_along`].
+///
+/// perf: up to [`SAMPLES`] + 1 station solves per candidate tried, as the pin's trial does;
+/// asked only for a side off its face at the middle whose candidate passes the fold and
+/// wholly-off tests (row `PF1495`).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn carried(
+    body: &Brep,
+    contact: &crate::trace::Contact,
+    tolerance: Length,
+    rolled: &[RolledOver],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let not = Retried::clean(false);
+    let Some(&RolledOver { edge: e, .. }) = rolled.first() else {
+        return Ok(not);
+    };
+    let Ok((_, [a, z])) = curve_of(body, e) else {
+        return Ok(not);
+    };
+    let solid_front = |x: scx_brep::Face<'_>| x.shell(FaceSide::Front).region().is_solid();
+    let mut supports = contact.blend.supports().clone();
+    let mut seeds = contact.station.uv();
+    // each rolled side's place among the station's feet, and its face beyond
+    let mut sides = Vec::with_capacity(rolled.len());
+    for side in rolled {
+        let (Some(k), Some(off), Some(beyond)) = (
+            contact.faces.iter().position(|g| *g == side.off),
+            body.face(side.off),
+            body.face(side.onto),
+        ) else {
+            return Ok(not);
+        };
+        let (Some(support), Some(seed)) = (supports.get_mut(k), seeds.get_mut(k)) else {
+            return Ok(not);
+        };
+        let surface = crate::geom::exact_net(beyond.surface())
+            .map_or_else(|| beyond.surface().clone(), |(net, _)| net);
+        budget.charge(1)?;
+        *seed = match surface.invert(contact.station.centre(), None, None, budget, stop) {
+            Ok(i) => i.into_foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            // no seed on the face beyond: no section there, as the pin's failed trial
+            Err(_) => return Ok(not),
+        };
+        let turned = match (solid_front(off) != solid_front(beyond), support.side()) {
+            (false, s) => s,
+            (true, Side::Front) => Side::Back,
+            (true, Side::Back) => Side::Front,
+        };
+        let Some(rail) = crate::closed::constant2(*seed) else {
+            return Ok(not);
+        };
+        *support = Support::new(Arc::new(surface), turned, rail);
+        sides.push((k, beyond));
+    }
+    let Ok(blend) = Blend::new(
+        supports,
+        contact.blend.spine().clone(),
+        contact.blend.size(),
+        contact.blend.section(),
+    ) else {
+        return Ok(not);
+    };
+    let tol = tolerance.mm();
+    let on = |station: &Station, budget: &mut Budget| -> Result<bool, PlanError> {
+        for &(k, face) in &sides {
+            let (Some(&uv), Some(&foot)) = (station.uv().get(k), station.feet().get(k)) else {
+                return Ok(false);
+            };
+            if !on_face(body, face, uv, foot, station.bound() + tol, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    // a section not solved is not carried: the pin's own swallow (`ball_section_at` finding
+    // none in its trial, RD11), so the answer owes PinRetry
+    let unsolved = Retried {
+        value: false,
+        retried: Some(Owed::PinRetry),
+    };
+    budget.charge(1)?;
+    let Ok(middle) = blend.station_from(contact.station.t(), seeds) else {
+        return Ok(unsolved);
+    };
+    if !on(&middle, budget)? {
+        return Ok(not);
+    }
+    // the sections either way from the middle, each solved from the one before
+    let ts: Vec<f64> = (0..=SAMPLES)
+        .filter(|&i| 2 * i != SAMPLES)
+        .map(|i| a + (z - a) * f64::from(i) / f64::from(SAMPLES))
+        .collect();
+    let (low, high) = ts.split_at(ts.len() / 2);
+    for run in [high.to_vec(), low.iter().rev().copied().collect::<Vec<_>>()] {
+        let mut seed = middle.uv();
+        for t in run {
+            budget.charge(1)?;
+            if stop.check().is_err() {
+                return Err(PlanError::Stopped);
+            }
+            let Ok(station) = blend.station_from(t, seed) else {
+                return Ok(unsolved);
+            };
+            if !on(&station, budget)? {
+                return Ok(not);
+            }
+            seed = station.uv();
+        }
+    }
+    Ok(Retried::clean(true))
+}
+
+/// Whether a contact at `uv` (its point `foot`) of `face`'s surface lies on `face`: inside its
+/// region, or within `grow` (the station's certified bound and the tolerance) of one of its
+/// edges, as the pin classifies a point within its tolerance (`classify`, where a point on
+/// the boundary is not off). A point the region cannot tell counts as on.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn on_face(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    uv: Point2,
+    foot: Point3,
+    grow: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    match crate::trace::side_on(face, uv, None) {
+        Ok(UvSide::Outside) => {}
+        Ok(_) => return Ok(true),
+        Err(_) => return Ok(false),
+    }
+    for x in face.uses().map(|u| u.edge().id()) {
+        let Ok((curve, [a, z])) = curve_of(body, x) else {
+            continue;
+        };
+        budget.charge(1)?;
+        let domain = Extent1d::new(a, z);
+        match curve.invert_within(foot, domain.as_ref(), budget, stop) {
+            Ok(inv)
+                if match domain {
+                    Some(d) => curve.foot_within(&d, foot, inv).distance,
+                    None => inv.foot().distance,
+                } <= grow =>
+            {
+                return Ok(true);
+            }
+            Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(PlanError::Stopped),
+            // farther off, or an edge whose distance is not read: it does not hold the point
+            // on the face
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
 }
 
 /// The intervals the edge is cut into to tell where the ball's contacts lie, its section
@@ -692,7 +951,7 @@ fn revolved_off(
 fn plane_turned_off(
     face: scx_brep::Face<'_>,
     foot: Point3,
-    uv: scx_num::vector2d::Point2,
+    uv: Point2,
     grow: f64,
     o: Point3,
     axis: Vec3,
@@ -945,7 +1204,7 @@ struct Open {
 
 /// [`offset_unfolded`]'s test on the box `[ua, ub] x [va, vb]` (the pin's `unfolded_on`).
 fn unfolded_on(surface: &Surface, d: f64, [ua, ub, va, vb]: [f64; 4]) -> Unfolded {
-    let mid = scx_num::vector2d::Point2::new(0.5 * (ua + ub), 0.5 * (va + vb));
+    let mid = Point2::new(0.5 * (ua + ub), 0.5 * (va + vb));
     let (Some(patch), Ok(u), Ok(v)) = (
         Patch::at_from(surface, mid, ABOVE),
         Ok::<_, ()>(Ivl::new(ua, ub)),
