@@ -41501,6 +41501,33 @@ solidcore bugs: none. pin-shape: none.
 - solidcore bugs: none.
 - pin-shape: the disc keeps PS36's ring-and-cut route (no redesign).
 
+## dc-scx2 slice 2 as built (12-06): DC-27, outline piece tidy (WG-B)
+- Ruling (coordinator 12-06): the tidy works on any planar pieces (SolidCraft's doc/project.rs mixes kernel images with
+  its own fitted pieces), so it lives in scx-planar, not scx-hlr; every "same circle" and "shared end" is the caller's
+  coincidence.
+- `solidcore::eval::outline::pieces::round_conics` -> `scx_planar::tidy::round_conics(Vec<Segment>, coincide)`: whole.
+- `pieces::meet_at_shared_ends` -> `scx_planar::tidy::meet_at_shared_ends(Vec<Segment>, gap) -> Vec<Segment>`: whole.
+- `pieces::near` -> `scx_planar::tidy::near(&Segment, Point2, tol, &mut Budget) -> Result<bool, Exhausted>`: line,
+  arc and circle exact; ellipse arc, cubic and Bezier by bisection of the parameter under a speed bound (one budget
+  unit per point); a hyperbola's arc halved inside its control triangle (one unit per half). The pin samples chords (256 for a conic, 1024 for an
+  ellipse, with 1e-5 of the size as slack) and never holds a spline: scx decides more cases and exactly, not by
+  sampling.
+- `pieces::conic_spans`, `pieces::flat_conic`: not needed (scx_hlr images are exact conic arcs, an edge-on conic
+  imaged as its line). `pieces::drop_coincident` was already `scx_hlr::outline::drop_coincident`.
+- Serves SolidCraft's `crates/doc/src/project.rs` (`closed_by_silhouettes` and the body outline along a sketch normal),
+  which called `solidcore_ops::outline::{tidy_stretch, tidy_silhouette, near, meet_at_shared_ends}`; the adapter maps
+  scx_hlr `Curve2` conics through `Segment::conic` first.
+- Tests (scx-planar lib, `tidy::tests`): the pin's `four_quarter_conics_of_a_circle_are_the_circle`,
+  `a_tiny_arc_whose_ends_meet_stays_an_arc`, `a_quarter_conic_is_a_counter_clockwise_arc_and_lies_on_it`,
+  `ends_within_the_gap_meet_at_the_first` ported; new `arcs_join_only_on_one_circle_one_way`,
+  `near_decides_ellipses_and_cubics`. The pin's `a_rational_spline_with_double_knots_is_its_conic_spans` and
+  `a_conic_seen_edge_on_is_the_line_it_covers` are not portable (functions not needed);
+  `lines_on_one_line_and_repeated_pieces_are_drawn_once` and `arcs_over_opposite_parts_of_a_circle_are_both_kept` test
+  drop_coincident (already in scx-hlr). None removed.
+- Cost: no kernel op on existing paths; new helpers only.
+- retries: none. sampled: none (near is a bounded exact decision, not a sample). slow-downs: none.
+- solidcore bugs: none recorded (the pin's near misses points on a spline by design; scx decides them).
+- pin-shape: none.
 ## swap-misc5 slice 1 as built (12-06): the peg's chamfer corner, built front first on purpose (PF1480)
 
 **Ruled.** 12-06 PF1480 CHAMFER CORNER TOGETHER: `fillets/report-peg-front-and-concave-chamfers-together-d2` chamfers the peg's front edge and the concave arc it turns over into, by 2, in one call. The pin fills the corner with a 3 x 2 Mixed patch (9383.373306226; SolidCraft's rig measured 9383.4507); in turn it gives 9374.142832688 front first and 9393.032555629 arc first. scx builds front first (PM1-5), 9374.142833, the pin's own sequential answer and the closed form of that solid (9374.14282 by an independent quadrature). "Together" has no unique truth, so scx keeps its answer: docs/12 `chamfer-corner-together-fill`.
