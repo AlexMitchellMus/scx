@@ -47701,6 +47701,40 @@ none. pin-shape: none.
 **Cost** (instructions:u, best of 3, op only): kept hole under law 7 -> 9: scx 10.19G vs pin 0.568G (17.9x; main refused at 0.305G), nearly all in the cut path's Boolean R0 ∩ B (SD91, `// perf: SD91`); kept boss: scx 0.694G vs pin 1.833G (0.38x); law band short of the hole (refused/left on both): main 0.4249G -> branch 0.4256G (+0.18%, one contact read).
 
 retries: none (a law whose band cannot be read is not kept, and the blend reads the same law and gives its own answer; not a retry). slow-downs: SD91. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rails1 port slice 1 as built (12-06, PF1288)
+
+Branch `area-blend-rails1-1`. The concave N x N corner's side on its plane face `T` (`mixed::concave_nxn::corner`) is now
+the pin's rail-rail interpolation (`calc_rail_rail_interpolation`, on a plane `interpolate_endpts_and_tangents` in 3D):
+the circular arc where the rails' tangent lines meet as far from both ends, the parabola otherwise, the cubic Hermite
+where they meet behind an end, the line where both rails run along the chord. Before, the side was always the parabola
+through the tangent lines' meeting, which is the pin's only for unequal distances with the meeting ahead of both ends.
+The rails are oriented toward `V` (the pin's incoming rail), so a meeting behind an end is seen. The curve comes from
+`open_end::interpolant` (the open end's port of the same pin function, refactored to return Bezier points), so there is
+one implementation. The side's transversal field is `T`'s normal crossed with the numerator of the side's derivative
+(the hodograph, or for the rational arc `2m (P1 - P0)`, `P2 - P0`, `2m (P2 - P1)`), square to the side, so the exact
+G1 fill still holds for the arc and the Hermite. The pin-fill branch (`PT67h`) takes the same side in `T`'s chart.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers` -> `mixed::concave_nxn::corner` (partial:
+  Linear for a chamfer `K`, curved `T`, and the WR-300 replacement are left; the ease and the 4x2 non-Mate case are not
+  needed: `set_corner_ease` has no caller, the 4x2 corner is not ported by ruling, 04 row 112).
+- `fillet_geom::p1::interpolate_endpts_and_tangents` -> `open_end::interpolant` (whole; `uv_curve` wraps it).
+- `fillet_geom::p2::g2_rail_rail_curve` -> not needed (eased corners only).
+- `fillet_corner::p1::FilletCorner::test_rail_rail_interpolation_curve` -> not ported yet: on every `box_diff_cyl`
+  row the corner vertex lies on the side's concave side (measured with the pin's test on the side), so the
+  replacement does not run there; it can run where `K` is much larger than `A` and `B`.
+- `fillet_geom::p1::create_cubic_rail_rail_interpolant` -> not ported, held for a ruling: the pin builds degree 2 from
+  five points with knots `0 0 0 0 .5 1 1 1 1`, so its first basis function is zero and the curve starts at the second
+  control point, not at the start vertex, and misses the rails' crossing; its end tangents are the uv curve's unscaled
+  derivative.
+
+Rows: `box_diff_cyl` (six replay rows) unchanged (built truth, r1.0 sampled MixedCorner); none of them is symmetric or
+has a meeting behind an end, so their sides are the same parabolas. Tests: two unit tests in `mixed::concave_nxn`
+(the interpolant's arc, parabola, Hermite and parallel cases, the field square to the side; the rational uv side).
+No pin test covers the interpolant at a concave N x N corner (the pin's goldens test `test_rail_rail_interpolation_curve`
+on generated models only). Sampled: none new. Retries: none. Slow-downs: none (the same closed-form side; one
+interpolant call replaces one line meeting).
 ## blend-session8 port slice 2 as built (12-06): PF1076 polynomial NURBS bosses
 
 **Gap.** A boss whose footprint has a polynomial NURBS edge (a spline boss) took the blend as it is and refused `Consumed`: its column's walls met the boss's tangentially at a span joint and the Boolean refused the pair (PF1282). B18-1 fixed that pair.
