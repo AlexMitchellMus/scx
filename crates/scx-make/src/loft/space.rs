@@ -221,6 +221,7 @@ fn tube(
         points: Points {
             rows: [None, None],
             columns: [None, None],
+            inner: Vec::new(),
         },
         flat: None,
     }

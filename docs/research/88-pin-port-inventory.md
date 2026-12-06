@@ -38792,6 +38792,10 @@ Branch `area-sweep-surf4-2`. The pin's `surface::extend::blend::blend_extended` 
 None removed.
 
 sampled: none added. The pair of one net is closed form, and the plane against the wall builds through the field path, not a sampled one. retries: none. slow-downs: see the slice report's case-cost. solidcore bugs: none.
+### Ledger rest 1 port slice 2 as built (12-05): PF946
+- `solidcore_ops::sweep::loft_sheet -> scx_make::loft::sheet::loft_sheet` (whole for this case). Where every section passes through one point at a joint of its curves, the sheet is no longer refused (`SectionsMeet`): the joint's parameter joins the grid's columns and the walls on either side are written as faces meeting only at that vertex. This matches the pin, which builds 2 faces / 6 edges / 5 vertices for two sections and 4 / 10 / 7 for three at degree 1. A point that is not a joint (inside a wall, or at an end of only some sections) is still `SectionsMeet`.
+- The body touching itself at a vertex with no shared edge is the CF1 form the contract admits under `Contacts::Refused`/`Radial`. `scx_check::check` reports it as one finding, `VertexNotManifold { pieces: 2 }` at the point, as it does for the washer outset in `offset_round`. No new rule or exemption.
+- tests: `loft_sheet::sections_meeting_at_a_joint_split_the_sheet` (new; it takes over the vee `SectionsMeet` assertion, now a built case): the pin's counts, areas 25 and 25 + 2·tri, the trace, and exactly the one finding. sampled: none. retries: none. slow-downs: none measured; the extra columns appear only where sections meet at a joint (previously a refusal). solidcore bugs: none.
 
 ## ledger audit 1 as built (12-06, area-ledger-audit1-1): do "ported"/"replaced" blend and boolean rows hold?
 - Method: the 80 largest `ported`/`replaced` rows (60 blend, 20 boolean; 230 to 1126 pin lines). Each pin function's result-changing decisions (branches, refusals, routes) were listed and looked for in scx, from the ledger target first, then by search. Read-only; no code moved.
