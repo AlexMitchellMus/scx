@@ -530,12 +530,12 @@ fn selected(
             .collect();
         cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
     }
-    join_edges(ops, &mut m, doc)?;
+    join_edges(ops, &mut m, doc, budget, stop)?;
     vertices(&mut m);
     stop.check()?;
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
     // passing one vertex are one loop there already.
-    one_loop(&mut m, &mut kept)?;
+    one_loop(&mut m, &mut kept, budget, stop)?;
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()
@@ -1302,10 +1302,18 @@ fn spliced(
 /// vertex's loop (one collapsed use) is left as it is. Two loops that meet at the vertex
 /// only in space, a gap in uv that whole periods do not close, are two faces: the other
 /// loop, with the holes inside it, goes to a new face on the surface, kept as `f` was.
-fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), BooleanError> {
+/// Each look at a face's loops charges `budget` a unit and polls `stop` (row `PF1443`).
+fn one_loop(
+    m: &mut Imprint,
+    kept: &mut BTreeMap<FaceId, Kept>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
     let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         loop {
+            budget.charge(1)?;
+            stop.check()?;
             let view = m.draft.face(f).ok_or_else(defect)?;
             let mut on: Vec<(VertexId, usize, usize)> = Vec::new();
             for (l, lp) in view.loops().enumerate() {
@@ -1502,10 +1510,21 @@ fn vertices(m: &mut Imprint) {
 /// each use about once rather than `n` times (PF34: a helix wall's joins made the union
 /// quadratic in the turns), and a joined top, with edges up to a zone off it and so without
 /// an exact pcurve, still loses the vertices on its straight runs (PF605).
-fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), BooleanError> {
+///
+/// Each join scans every edge's ends: a unit of `budget` and a poll of `stop` a join (row
+/// `PF1443`).
+fn join_edges(
+    ops: Operands<'_>,
+    m: &mut Imprint,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
     let mut kept = BTreeSet::new();
     let mut uses: BTreeMap<FaceId, KeptUses> = BTreeMap::new();
     loop {
+        budget.charge(1)?;
+        stop.check()?;
         let mut ends: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
         for e in m.draft.edges() {
             for v in e.ends() {

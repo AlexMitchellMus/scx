@@ -1,5 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! Closed loops and regions: an outer loop with holes, validated once when built.
+//! Closed loops and regions: an outer loop with holes, validated once when built; and
+//! polycurves, the segments of one open or closed run end to end ([`Polycurve`]), validated as a
+//! loop is.
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::certified::Verdict;
@@ -68,10 +70,89 @@ pub struct Region {
     holes_reversed: Vec<bool>,
 }
 
-/// A loop being checked: its id and its segments.
+/// A loop being checked: its id and its segments, and whether it is an open chain (no joint
+/// from its last segment back to its first).
 struct Pending {
     id: LoopId,
     segments: Vec<Segment>,
+    open: bool,
+}
+
+/// A chain of segments end to end, open or closed, validated as [`Region::new`] validates a
+/// loop: the profile of an open (uncapped) extrusion, whose walls make a sheet. Its segments
+/// keep the order and direction they were given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polycurve {
+    segments: Vec<Segment>,
+    closed: bool,
+    resolution: Resolution,
+}
+
+impl Polycurve {
+    /// The chain of `segments`, in order, at resolution `res`. It is closed when its last
+    /// segment is proved to end within `res` of where its first starts (a whole circle is
+    /// closed), else open.
+    ///
+    /// The checks are [`Region::new`]'s on one loop, in its order, with the joints of an
+    /// open chain those between consecutive segments only: finite coordinates in range, not
+    /// empty, a whole circle alone; each joint within `res`, then made exact
+    /// ([`PlanarError::Open`] names a joint that misses); a general segment proved a line or
+    /// an arc taken as one; no degenerate segment; no two segments crossing or touching
+    /// away from a shared joint (an open chain's end within the resolution of another
+    /// segment touches it).
+    ///
+    /// # Errors
+    ///
+    /// [`PlanarError::NotFinite`], [`PlanarError::OutOfRange`], [`PlanarError::Empty`],
+    /// [`PlanarError::CircleWithOthers`], [`PlanarError::Open`],
+    /// [`PlanarError::Degenerate`], [`PlanarError::Crossing`], [`PlanarError::Touching`],
+    /// each with the loop [`LoopId::Outer`].
+    pub fn new(segments: Vec<Segment>, res: Resolution) -> Result<Self, PlanarError> {
+        let r = res.zone().mm();
+        let mut l = Pending {
+            id: LoopId::Outer,
+            segments,
+            open: false,
+        };
+        check_numbers(&l)?;
+        l.open = match (l.segments.first(), l.segments.last()) {
+            (Some(Segment::Circle { .. }), _) => false,
+            (Some(first), Some(last)) => {
+                let gap2 = IP::exact(last.end()).sub(IP::exact(first.start())).norm2();
+                greater(gap2, Iv::exact(r).sq()) != Verdict::No
+            }
+            _ => true,
+        };
+        close(&mut l, r)?;
+        exact_forms(&mut l, r);
+        check_degenerate(&l, r)?;
+        let loops = [l];
+        check_contacts(&loops, r)?;
+        let [l] = loops;
+        Ok(Self {
+            segments: l.segments,
+            closed: !l.open,
+            resolution: res,
+        })
+    }
+
+    /// Its segments in order, each joint exact.
+    #[must_use]
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// Whether its last segment ends where its first starts.
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The resolution it was built at.
+    #[must_use]
+    pub const fn resolution(&self) -> Resolution {
+        self.resolution
+    }
 }
 
 impl Region {
@@ -105,10 +186,12 @@ impl Region {
         let mut loops: Vec<Pending> = core::iter::once(Pending {
             id: LoopId::Outer,
             segments: outer,
+            open: false,
         })
         .chain(holes.into_iter().enumerate().map(|(i, segments)| Pending {
             id: LoopId::Hole(i),
             segments,
+            open: false,
         }))
         .collect();
         let r = res.zone().mm();
@@ -289,10 +372,13 @@ fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
     let n = l.segments.len();
     let res2 = Iv::exact(res).sq();
     let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
+    // An open chain has no joint from its last segment back to its first.
+    let joints = if l.open { n.saturating_sub(1) } else { n };
     for (j, (seg, next)) in l
         .segments
         .iter_mut()
         .zip(starts.iter().cycle().skip(1))
+        .take(joints)
         .enumerate()
     {
         let gap2 = IP::exact(seg.end()).sub(IP::exact(*next)).norm2();
@@ -390,10 +476,12 @@ pub fn touching_pairs(
     let mut loops: Vec<Pending> = core::iter::once(Pending {
         id: LoopId::Outer,
         segments: outer,
+        open: false,
     })
     .chain(holes.into_iter().enumerate().map(|(i, segments)| Pending {
         id: LoopId::Hole(i),
         segments,
+        open: false,
     }))
     .collect();
     let r = res.zone().mm();
@@ -482,15 +570,17 @@ fn shared_joints(
     if ra.in_loop != rb.in_loop {
         return Vec::new();
     }
-    let n = loops
-        .iter()
-        .find(|l| l.id == ra.in_loop)
-        .map_or(0, |l| l.segments.len());
+    let Some(l) = loops.iter().find(|l| l.id == ra.in_loop) else {
+        return Vec::new();
+    };
+    let n = l.segments.len();
+    // `i` ends where `j` starts: the next one, and in a closed loop the first after the last.
+    let follows = |i: usize, j: usize| i + 1 == j || (!l.open && (i + 1) % n == j);
     let mut joints = Vec::new();
-    if (ra.segment + 1) % n == rb.segment {
+    if follows(ra.segment, rb.segment) {
         joints.push(ga.end());
     }
-    if (rb.segment + 1) % n == ra.segment && !joints.contains(&gb.end()) {
+    if follows(rb.segment, ra.segment) && !joints.contains(&gb.end()) {
         joints.push(gb.end());
     }
     joints

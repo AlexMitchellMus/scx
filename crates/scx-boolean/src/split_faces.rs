@@ -58,6 +58,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -307,7 +308,7 @@ pub fn split_faces(
     // 2. Where two tools' sections cross on a face.
     let cuts = crossed(body, &held, cuts, &mut points, coin, &mut budget, cx)?;
     // 3. What cuts nothing.
-    let (cuts, short) = pruned(cuts, &points);
+    let (cuts, short) = pruned(cuts, &points, &mut budget, cx.stop)?;
     if cuts.is_empty() {
         if let Some((tool, face)) = short {
             return Err(refused(SplitRefusal::ToolStopsShort { tool, face }));
@@ -586,8 +587,8 @@ fn on_cut(
     d: &Cut,
     p: Point3,
     coin: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BooleanError> {
     let u = param(d, p, budget, stop)?.clamp(d.t.min(), d.t.max());
     Ok([u, d.t.min(), d.t.max()]
@@ -611,8 +612,8 @@ fn closed(
     c: &Cut,
     d: &Cut,
     coin: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Meet<Point3>>, BooleanError> {
     for (x, y) in [(c, d), (d, c)] {
         let Some((o, n)) = tool_plane(held, y) else {
@@ -650,8 +651,8 @@ fn same_stretch(
     c: &Cut,
     d: &Cut,
     coin: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BooleanError> {
     let ends = match (c.ends, d.ends) {
         (Some([a, b]), Some([x, y])) => (a == x && b == y) || (a == y && b == x),
@@ -692,12 +693,7 @@ fn atoms(c: &Cut, k: usize, frame: &Frame) -> Option<Vec<Atom>> {
 /// The parameter of `c`'s curve at `p`, inside its span's turn for a closed conic; a NURBS
 /// curve's by the certified search over its span (PF1248: the analytic inversion refuses a
 /// NURBS curve of degree 2 or more, and a crossing must not be dropped for it).
-fn param(
-    c: &Cut,
-    p: Point3,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
-) -> Result<f64, BooleanError> {
+fn param(c: &Cut, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<f64, BooleanError> {
     let domain = matches!(c.curve, Curve::Nurbs(_)).then_some(&c.t);
     let at = c
         .curve
@@ -723,7 +719,7 @@ fn crossed(
     mut cuts: Vec<Cut>,
     points: &mut Vec<Point>,
     coin: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Cut>, BooleanError> {
     let mut by_face: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
@@ -887,7 +883,7 @@ fn planar_meets(
     d: &Cut,
     j: usize,
     frame: Option<&Frame>,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Meet<Point3>>, BooleanError> {
     let res = cx.doc.resolution();
@@ -934,7 +930,7 @@ fn uv_meets(
     c: &Cut,
     d: &Cut,
     coin: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Meet<Point3>>, BooleanError> {
     let surface = view.surface();
@@ -973,8 +969,8 @@ fn pcurve_of(
     c: &Cut,
     surface: &Surface,
     res: scx_num::units::Resolution,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Curve2>, BooleanError> {
     if let Some(p) = &c.pcurve {
         return Ok(Some(p.clone()));
@@ -995,11 +991,26 @@ fn inside_only(p: &Point) -> bool {
     p.on[0].iter().all(|o| matches!(o, On::Face { .. }))
 }
 
+/// The cuts [`pruned`] keeps, and the first it dropped, by tool then face.
+type Pruned = (Vec<Cut>, Option<(usize, FaceId)>);
+
 /// The cuts with every one that ends inside its face, reached by no other cut there,
-/// dropped until none is left; and the first dropped, by tool then face.
-fn pruned(mut cuts: Vec<Cut>, points: &[Point]) -> (Vec<Cut>, Option<(usize, FaceId)>) {
+/// dropped until none is left; and the first dropped, by tool then face. Each round scans
+/// every cut: a unit of `budget` and a poll of `stop` a round (row `PF1443`).
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+fn pruned(
+    mut cuts: Vec<Cut>,
+    points: &[Point],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Pruned, BooleanError> {
     let mut short: Option<(usize, FaceId)> = None;
     loop {
+        budget.charge(1)?;
+        stop.check()?;
         let mut degree: BTreeMap<usize, usize> = BTreeMap::new();
         for c in &cuts {
             for e in c.ends.into_iter().flatten() {
@@ -1023,7 +1034,7 @@ fn pruned(mut cuts: Vec<Cut>, points: &[Point]) -> (Vec<Cut>, Option<(usize, Fac
         }
         cuts = kept;
         if cuts.len() == before {
-            return (cuts, short);
+            return Ok((cuts, short));
         }
     }
 }
@@ -1049,4 +1060,29 @@ fn compact(points: Vec<Point>, mut cuts: Vec<Cut>) -> (Vec<Point>, Vec<Cut>) {
         }
     }
     (kept, cuts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pruning charges a unit a round and polls the stop (PF1443): no cuts end in one round,
+    /// so one unit; none left ends it `Exhausted`, a set stop `Cancelled`.
+    #[test]
+    fn pruning_charges_a_round_and_stops() {
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let (cuts, short) = pruned(Vec::new(), &[], &mut all, &stop).unwrap();
+        assert!(cuts.is_empty() && short.is_none());
+        assert_eq!(all.used(), 1);
+        assert!(matches!(
+            pruned(Vec::new(), &[], &mut Budget::new(0), &stop),
+            Err(BooleanError::Exhausted { .. })
+        ));
+        stop.set();
+        assert!(matches!(
+            pruned(Vec::new(), &[], &mut Budget::unlimited(), &stop),
+            Err(BooleanError::Cancelled)
+        ));
+    }
 }

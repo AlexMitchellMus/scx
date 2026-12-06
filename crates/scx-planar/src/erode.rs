@@ -89,7 +89,7 @@ pub struct Eroded {
 }
 
 /// What is left of `regions` with their narrow parts worn away: the common part of
-/// [`eroding_copies`], by region Booleans at `res` (exact; an ellipse arc or a cubic is read off chords, and the answer's `basis` says so). Never empty when a part is wider
+/// [`eroding_copies`], by region Booleans at `res` (exact; a cubic or a Bézier is read off chords, and the answer's `basis` says so). Never empty when a part is wider
 /// than `width`; empty when every part is a straight strip no wider than about 0.92 `width`,
 /// and for no regions.
 ///

@@ -192,10 +192,12 @@ fn a_hole_of_an_operand_is_named_by_its_loop() {
     );
 }
 
-/// An ellipse arc is cut as chords and put back: whole where the answer keeps all of it,
-/// a part where a square cuts it.
+/// An ellipse arc is an exact atom (PF1378): a square over the upper half cuts the lower arc
+/// at `y = -1`; the answer's ellipse runs from one cut to the other through the whole upper
+/// arc (one curve, joined where nothing else meets, as a circle's arcs are), so it lies on
+/// both operand arcs and is all of neither.
 #[test]
-fn an_ellipse_arc_is_whole_or_part_through_the_chords() {
+fn an_ellipse_arc_is_whole_or_part_on_the_exact_ellipse() {
     let (ea, eb) = (4.0, 2.0);
     let major = Vec2::new(ea, 0.0);
     let half = |from: Point2, to: Point2| {
@@ -207,23 +209,24 @@ fn an_ellipse_arc_is_whole_or_part_through_the_chords() {
         res(),
     )
     .unwrap();
-    // A square over the upper half only: the upper arc is whole, the lower one is cut.
     let out = run(&[&e], &[&rect(-5.0, -1.0, 5.0, 3.0)], RegionOp::Intersect);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].basis, None);
     let s = out[0].sources.as_ref().unwrap();
-    assert!(s.outer.contains(&vec![src(A, 0, Outer, 0, true)]), "{s:?}");
     assert!(
-        s.outer
-            .iter()
-            .flatten()
-            .any(|x| *x == src(A, 0, Outer, 1, false)),
+        s.outer.contains(&vec![
+            src(A, 0, Outer, 0, false),
+            src(A, 0, Outer, 1, false)
+        ]),
         "{s:?}"
     );
-    assert!(
-        !s.outer
-            .iter()
-            .flatten()
-            .any(|x| *x == src(A, 0, Outer, 1, true))
-    );
+    assert!(s.outer.contains(&vec![src(B, 0, Outer, 0, false)]), "{s:?}");
+    // the area: the ellipse above y = -1, pi a b less the cap below it,
+    // a b (acos(y/b) - (y/b) sqrt(1 - (y/b)^2)) at y/b = 1/2
+    let cap = ea * eb * (core::f64::consts::FRAC_PI_3 - 0.5 * 0.75_f64.sqrt());
+    let truth = core::f64::consts::PI * ea * eb - cap;
+    let area = out[0].region.area();
+    assert!((area - truth).abs() <= 1e-9 * truth, "{area} {truth}");
 }
 
 // The pin's `planar_regions_boolean_with_history` tests (solidcore-ops tests/prism.rs).

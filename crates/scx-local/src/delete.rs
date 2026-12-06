@@ -111,6 +111,7 @@ use crate::replace::{
 };
 pub(crate) use held::Held;
 
+mod extended;
 mod flat;
 mod held;
 mod lens;
@@ -142,6 +143,10 @@ pub enum NoClosure {
     /// it. However far they run on, the neighbours never enclose the gap ([`prism`], PF1245,
     /// the pin's `open_piece_limit` `NotEnclosed`).
     NotEnclosed,
+    /// The neighbours extended round the gap leave a piece open off it, and two of them meet
+    /// there within the parallel angle ([`scx_num::consts::PARALLEL_ANGLE_DEG`]) all along an
+    /// edge: they meet only tangentially (the pin's `open_piece_limit` `TangentNeighbours`).
+    TangentNeighbours,
 }
 
 /// Why a deletion is refused: the input asks for a gap that cannot be closed.
@@ -456,7 +461,7 @@ pub(crate) fn delete_by(
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
-    let made = plan(&mut work, &gone, reach, strict, rebuild)
+    let made = plan(&mut work, &gone, reach, strict, rebuild, cx)
         .map_err(lift)
         .and_then(|plan| match apply(body, &gone, &plan, cx) {
             Ok(made) => {
@@ -749,6 +754,7 @@ fn plan(
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
     rebuild: Rebuild,
+    cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
     let bounds = bounds(work, gone)?;
@@ -777,9 +783,9 @@ fn plan(
         let held = work.held;
         let caps = plan.caps.len();
         let added = if rebuild == Rebuild::PlanarCap {
-            capped(work, &faces, cycles, (reach, strict), &mut plan)?
+            capped(work, &faces, cycles, (reach, strict), &mut plan, cx)?
         } else {
-            close(work, &faces, cycles, (reach, strict), &mut plan)?
+            close(work, &faces, cycles, (reach, strict), &mut plan, cx)?
         };
         let cap = plan.caps.len() > caps;
         let mut hull = *nth(&added.parts, 0)?;
@@ -1017,10 +1023,16 @@ fn clears(
     Ok(Some(rests))
 }
 
-/// Whether plane face `f` of `made` is shown to bound a region: its edges are lines and
-/// circles, and no loop crosses or touches itself or another.
+/// Whether plane face `f` of `made` is shown to bound a region: its edges are lines, circles,
+/// ellipse arcs and polynomial NURBS edges of degree at most 3 (read by their Bezier spans,
+/// [`crate::loops::plane_region_loops`]: a recorded body's straight edges are often such
+/// curves), and no loop crosses or touches itself or another.
 fn bounds_region(made: &Brep, f: FaceId) -> bool {
-    let Some(mut loops) = made.face(f).and_then(crate::loops::plane_loops) else {
+    let tol = made.resolution().xsect().mm();
+    let Some(mut loops) = made
+        .face(f)
+        .and_then(|face| crate::loops::plane_region_loops(face, tol))
+    else {
         return false;
     };
     if loops.is_empty() {
@@ -1603,6 +1615,7 @@ fn capped(
     cycles: &[Vec<Bound>],
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
+    cx: &mut Cx<'_>,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
@@ -1684,10 +1697,10 @@ fn capped(
         });
     }
     let Some(mut cover) = cover else {
-        return close(work, faces, cycles, given, plan);
+        return close(work, faces, cycles, given, plan, cx);
     };
     if !own.is_empty() {
-        for p in close(work, faces, &own, given, plan)?.parts {
+        for p in close(work, faces, &own, given, plan, cx)?.parts {
             cover = cover.union(p);
         }
     }
@@ -1702,6 +1715,7 @@ fn close(
     cycles: &[Vec<Bound>],
     (reach, strict): (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
+    cx: &mut Cx<'_>,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
     let whole = |c: &[Bound]| -> bool {
@@ -1826,6 +1840,14 @@ fn close(
                     why: NoClosure::Unbounded,
                 }
                 .into());
+            }
+            // Five or more planes round one cycle, each along one run of it: the pin's
+            // extended-surface rebuild (`ext_surface_rebuild`, [`extended`]), decided here
+            // from the topology and the surfaces' kinds alone.
+            if count >= 5
+                && let Some(patch) = extended::close(work, faces, c, plan, cx)?
+            {
+                return Ok(Reach::whole(patch));
             }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             if count == 1 {

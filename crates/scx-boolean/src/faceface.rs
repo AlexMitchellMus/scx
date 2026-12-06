@@ -2345,8 +2345,11 @@ impl Found {
             });
         }
         // Join at each seam or pole node met by exactly one arc's end and another's (or
-        // the same arc's) start, in node order.
+        // the same arc's) start, in node order. Each node scans the arcs: a unit and a stop
+        // poll a node (PF1443).
         for k in 0..t.nodes.len() {
+            budget.charge(1)?;
+            stop.check()?;
             let at_end: Vec<usize> = (0..arcs.len())
                 .filter(|&i| arcs.get(i).is_some_and(|a| a.ends[1] == Some(k)))
                 .collect();
@@ -2395,7 +2398,14 @@ impl Found {
         // boundary has no edge there (a seam a Boolean dropped). In space it is one curve,
         // joined as at a seam node; its pcurves join where they meet in uv a whole number
         // of periods apart (75 §13.85d).
-        while let Some((i, j, shift)) = rim_join(&arcs, seams, tol.mm()) {
+        // Each search for a pair scans the arcs twice over: a unit and a stop poll a search
+        // (PF1443).
+        loop {
+            budget.charge(1)?;
+            stop.check()?;
+            let Some((i, j, shift)) = rim_join(&arcs, seams, tol.mm()) else {
+                break;
+            };
             let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
                 break;
             };

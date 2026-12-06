@@ -11,6 +11,7 @@ mod editable_sheet;
 mod extrude;
 mod extrude_general;
 mod extrude_runs;
+mod extrude_sheet;
 mod face;
 mod face_nurbs;
 mod flat_nurbs_beside_plane;
