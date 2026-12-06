@@ -43776,3 +43776,31 @@ instructions:u, one pinned core, best of 3, 11 calls minus 1; scx's test build a
 is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn-over`): the skin through the stations
 and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD row asked).
 solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.
+
+## surfacing5 slice 2 as built (12-06): the law extension (KC-23 rest)
+
+- New `scx_surfacing::law::law_extend(body, edges, angle, distance, cx) -> Done<NoItems>`:
+  a sheet's boundary edges extended `distance` along rulings leaning `angle` degrees off the
+  face (the pin's `law_extend` in `surface_extend.rs`). It builds the strip with
+  `ruled::ruled_strip_close` (`Rulings::Angle`, tolerance `far_tolerance(size, distance)`,
+  size the diagonal of the vertex box, 1 if empty), stitches body and strip as sheets with
+  `scx_stitch::stitch`, and refuses (`LawRefusal::NotSewn`) unless every face is kept and the
+  extended edges are the only ones joined (the pin's `sewn_to`).
+- Refusals as the pin's: distance not finite, not > 0 or over 1e6 (`Distance`); angle by
+  `ruled_strip::ruling_angle` (`Angle`); no edges; an edge between two faces
+  (`NotBoundary`); an edge of a hole (`HoleEdge`). Strip and stitch failures pass through
+  typed (`LawError::Strip`, `LawError::Stitch`); warnings are settled into the report.
+- Mapping: pin `law_extend`, `law_rulings`, `law_strip`, `sewn_to`, `picked_edges` ->
+  `scx_surfacing::law` (whole). The up-to modes (`law_up_to`, `law_up_to_body`,
+  `keeps_far_edge`, `noted`, `kept_refusal`, `reached_body`) are not ported in this slice.
+- Rig: no arm. No traced SolidCraft call reaches the law extension or ruled strips (no SMLib
+  trace op is a ruled or law op; rig_count has no such case), so no vocabulary was invented.
+- Tests (`scx-surfacing tests/law.rs`, new): `a_law_extension_off_a_plane` (area 150 at 0
+  and +-30 degrees, far edge heights), `a_law_extension_off_a_cylinder` (125 pi at 0, the
+  cone quarter at 30 degrees, the straight side as a plane), `law_extensions_refused`
+  (angles, distances, the fold at -60 degrees over 15 but not 5, a solid's edge, a hole's
+  edge). Areas are exact to 1e-9 where the pin meshes to 1e-3. No tests removed.
+- Note: at 0 degrees the cylinder's top strip comes back as an exact NURBS piece, not a
+  `Surface::Cylinder` (only leaning strips are recognised as cones); exact, so not a gap.
+- sampled: none. retries: none. slow-downs: none (new op; strip + stitch each run once).
+  solidcore bugs: none. pin-shape: none.
