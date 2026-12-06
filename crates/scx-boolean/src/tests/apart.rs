@@ -166,3 +166,41 @@ fn a_sphere_touching_a_cylinder_touches_it_at_one_point() {
         assert!(t.at.distance(pt([h, h, 5.0])) < 1e-12, "{gap}: {:?}", t.at);
     }
 }
+
+/// PF1657: a pair whose coincidence reach is no accuracy is refused as unbounded, never read
+/// at the accuracies it was given. A unit block's faces at accuracy `f64::MAX`, beside an
+/// operand of one point at 5e306: the rounding of copies there (about 1.8e292) is past half a
+/// unit in the last place of `f64::MAX`, so the reach is infinite. At the faces' own
+/// accuracies the reach is finite and the pair is read.
+#[test]
+fn a_coincidence_reach_past_every_accuracy_is_refused_unbounded() {
+    use scx_brep::{Draft, RegionId, ShellRecord, VertexRecord};
+    use scx_num::units::Accuracy;
+
+    let doc = Document::default();
+    let b = block(&frame([0.0; 3], Z, X), [mm(1.0); 3], &doc).unwrap();
+    let far = {
+        let mut d = Draft::new();
+        let v = d
+            .add_vertex(VertexRecord::new(pt([5e306, 0.0, 0.0])))
+            .unwrap();
+        let mut sh = ShellRecord::new(RegionId::OUTSIDE);
+        sh.lone_vertices.push(v);
+        d.add_shell(sh).unwrap();
+        d.finish(&doc)
+            .map_err(|u| format!("{:?}", u.cause))
+            .unwrap()
+            .0
+    };
+    let body = &b.body;
+    let ops = Operands { a: body, b: &far };
+    let [f0, f1] = [b.faces.bottom, b.faces.top].map(|f| body.face(f).unwrap());
+    let [u0, u1] = [f0.uv_box().unwrap(), f1.uv_box().unwrap()];
+    let huge = Accuracy::new(Length::from_mm(f64::MAX));
+    assert!(ops.coincidence(huge, huge).is_infinite());
+    let got = ops.closed_form([f0.surface(), f1.surface()], [&u0, &u1], huge, huge);
+    assert_eq!(got.err(), Some(crate::imprint::unbounded()));
+    assert!(ops.coincidence(None, None).is_finite());
+    let got = ops.closed_form([f0.surface(), f1.surface()], [&u0, &u1], None, None);
+    assert!(got.is_ok(), "{got:?}");
+}

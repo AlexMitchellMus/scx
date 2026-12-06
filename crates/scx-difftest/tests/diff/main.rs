@@ -71,6 +71,7 @@ pub mod t_nurbs_surface_match;
 pub mod t_nurbs_surface_seam;
 pub mod t_ode;
 pub mod t_offset;
+pub mod t_offset_inputs;
 pub mod t_offset_replay;
 pub mod t_open_conic;
 pub mod t_p21;

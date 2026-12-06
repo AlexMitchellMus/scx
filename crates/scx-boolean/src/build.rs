@@ -738,7 +738,7 @@ fn merge(
                     } else {
                         stop.check()?;
                         budget.charge(1)?;
-                        let on = coincide(ops, k0, k1);
+                        let on = coincide(ops, k0, k1)?;
                         same_surface.insert(key, on);
                         on
                     }
@@ -787,22 +787,26 @@ fn merge(
 }
 
 /// Whether the surfaces of two kept faces' operand faces coincide over their uv boxes.
-fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> bool {
+///
+/// # Errors
+///
+/// [`Operands::closed_form`]'s: a coincidence reach that is no accuracy (PF1657).
+fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError> {
     let (Some(f0), Some(f1)) = (ops.of(k0.side).face(k0.of), ops.of(k1.side).face(k1.of)) else {
-        return false;
+        return Ok(false);
     };
     let (Some(u0), Some(u1)) = (f0.uv_box(), f1.uv_box()) else {
-        return false;
+        return Ok(false);
     };
-    matches!(
+    Ok(matches!(
         ops.closed_form(
             [f0.surface(), f1.surface()],
             [&u0, &u1],
             f0.accuracy(),
             f1.accuracy()
-        ),
+        )?,
         Closed::Solved(Intersection::Coincident(_))
-    )
+    ))
 }
 
 /// Whether the loops of the flat NURBS face `f` can be written on `plane`, without the

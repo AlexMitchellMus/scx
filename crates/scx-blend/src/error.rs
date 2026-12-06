@@ -5,6 +5,7 @@ use core::fmt;
 
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::budget::{Exhausted, Stopped};
+use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_surface::ProceduralError;
@@ -95,6 +96,23 @@ pub enum TraceError {
         offset: f64,
         /// The largest offset the face takes there (`1 / k`), millimetres.
         fits: f64,
+        /// Where the face's curvature was read in `f64` at stations (the pin's focal test),
+        /// what is owed ([`Owed::BallNotEnclosed`]); `None` where the face's radius is its
+        /// definition's (a sphere, cylinder or torus).
+        sampled: Option<Owed>,
+    },
+    /// The rolling ball of constant radius `radius` folds over itself along the edge: at a
+    /// station of the pin's scan (`ball_is_regular`, row `PF1292`) a point of its section is
+    /// not progressive, `|c'|^2 - (p - c) . c'' <= 0`, so its touch circles move back and the
+    /// balls' envelope folds on itself. `fits` is the largest radius regular along the edge
+    /// (`None`: no smaller ball is regular there either).
+    BallFolds {
+        /// The edge.
+        edge: EdgeId,
+        /// The ball's radius, millimetres.
+        radius: f64,
+        /// The largest radius that is regular along the edge, millimetres.
+        fits: Option<f64>,
     },
     /// A ball as wide as face `face` (a cylinder or torus of the ball's radius, the ball inside
     /// it) stands still along the edge, and at an end of the edge that no other asked edge
@@ -349,6 +367,7 @@ impl TraceError {
             | Self::Smooth { .. }
             | Self::StartsOutside { .. }
             | Self::TooTight { .. }
+            | Self::BallFolds { .. }
             | Self::OffsetCollapses { .. }
             | Self::RollsPastEnd { .. }
             | Self::RailBelowResolution { .. }
@@ -380,6 +399,28 @@ impl TraceError {
         }
     }
 
+    /// The basis of a refusal read by the pin's sampled method, as the pin reads it, in
+    /// `f64` at stations along the edge (the pin's `ball_is_regular`, row `PF1292`):
+    /// - [`TraceError::TooTight`], a face's focal margin read at a station, owes
+    ///   [`Owed::BallNotEnclosed`] (its `sampled`; a face's radius read from its definition
+    ///   is exact);
+    /// - [`TraceError::BallFolds`], a constant ball's progress, owes [`Owed::BallsFold`].
+    ///
+    /// `None` for any other cause.
+    #[must_use]
+    pub const fn basis(&self) -> Option<Basis> {
+        match self {
+            Self::TooTight {
+                sampled: Some(owed),
+                ..
+            } => Some(Basis::Sampled { owed: *owed }),
+            Self::BallFolds { .. } => Some(Basis::Sampled {
+                owed: Owed::BallsFold,
+            }),
+            _ => None,
+        }
+    }
+
     /// A stable name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -397,6 +438,7 @@ impl TraceError {
             Self::NoFoot { .. } => "trace_no_foot",
             Self::StartsOutside { .. } => "trace_starts_outside",
             Self::TooTight { .. } => "trace_too_tight",
+            Self::BallFolds { .. } => "trace_ball_folds",
             Self::OffsetCollapses { .. } => "trace_offset_collapses",
             Self::RollsPastEnd { .. } => "trace_rolls_past_end",
             Self::RailBelowResolution { .. } => "trace_rail_below_resolution",
@@ -457,6 +499,17 @@ impl fmt::Display for TraceError {
                 "the face curves tighter than the offset {offset} off it at the edge: \
                  an offset below {fits} fits"
             ),
+            Self::BallFolds { radius, fits, .. } => {
+                write!(
+                    f,
+                    "the rolling ball of radius {radius} folds over itself along the edge \
+                     (its touch circles move back)"
+                )?;
+                match fits {
+                    Some(fits) => write!(f, ": a radius below {fits} fits"),
+                    None => write!(f, ": no smaller ball fits there either"),
+                }
+            }
             Self::OffsetCollapses { fits, .. } => write!(
                 f,
                 "the ball is as wide as a face it rolls on: its centre does not move along \

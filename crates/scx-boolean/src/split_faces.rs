@@ -134,6 +134,8 @@ struct Cut {
     /// so a traced cut's edge records what its section did; `None` and zero for a closed
     /// form's curve and a tool's own edge.
     pcurve: Option<Curve2>,
+    /// The pcurve's gap where a closed form gave it ([`Section`]'s `gaps`).
+    gap: Option<Length>,
     stated: Option<Stated>,
     sampled: Option<Arc<Recorded>>,
     near: Length,
@@ -243,6 +245,7 @@ pub fn split_faces(
                 None => None,
             };
             let [pcurve, _] = s.pcurves;
+            let [gap, _] = s.gaps;
             cuts.push(Cut {
                 tool: i,
                 face,
@@ -253,6 +256,7 @@ pub fn split_faces(
                 contact: s.contact,
                 ends,
                 pcurve,
+                gap,
                 stated: s.stated,
                 sampled: s.sampled,
                 near: s.near,
@@ -298,6 +302,7 @@ pub fn split_faces(
                     contact: Contact::Transversal,
                     ends: Some(ends),
                     pcurve: None,
+                    gap: None,
                     stated: None,
                     sampled: None,
                     near: Length::ZERO,
@@ -343,6 +348,7 @@ pub fn split_faces(
                 pcurves: [c.pcurve.clone(), None],
                 sampled: c.sampled.clone(),
                 stated: c.stated,
+                gaps: [c.gap, None],
                 near: c.near,
             })
             .collect(),

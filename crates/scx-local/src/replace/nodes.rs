@@ -10,7 +10,6 @@
 use std::sync::Arc;
 
 use scx_curve::Curve;
-use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::analytic::IntersectionCurve;
@@ -35,15 +34,11 @@ pub(super) fn through(
             let (curve, ends) = one;
             joined.retain(|c| ![&a, &b].iter().any(|p| is(&p.curve, c)));
             joined.push(Arc::clone(&curve));
+            let span = curve.domain();
             arcs.insert(
                 i,
                 (
-                    IntersectionCurve {
-                        span: curve.domain(),
-                        curve: Curve::Nurbs(curve),
-                        contact: a.contact,
-                        near: Length::ZERO,
-                    },
+                    IntersectionCurve::new(Curve::Nurbs(curve), span, a.contact),
                     ends,
                 ),
             );
@@ -132,12 +127,8 @@ mod tests {
     fn arc(p: [f64; 3], q: [f64; 3], start: End, end: End) -> (IntersectionCurve, Ends) {
         let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let n = Arc::new(NurbsCurve::new(knots, vec![p, q], None).unwrap());
-        let c = IntersectionCurve {
-            span: n.domain(),
-            curve: Curve::Nurbs(n),
-            contact: Contact::Transversal,
-            near: Length::ZERO,
-        };
+        let span = n.domain();
+        let c = IntersectionCurve::new(Curve::Nurbs(n), span, Contact::Transversal);
         (c, Ends::Open { start, end })
     }
 
