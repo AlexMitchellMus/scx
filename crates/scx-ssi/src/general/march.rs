@@ -1403,6 +1403,19 @@ impl March<'_, '_> {
         }
     }
 
+    /// Whether `st`, an exit across surface `k`'s `axis`, is also on another extent edge the
+    /// curve only touches there ([`Self::touches`]): a corner the curve leaves by grazing one
+    /// rim and crossing the other.
+    fn touched_corner(&self, st: &State, k: usize, axis: usize) -> bool {
+        (0..2)
+            .flat_map(|j| (0..2).map(move |ax| (j, ax)))
+            .filter(|&e| e != (k, axis))
+            .any(|(j, ax)| {
+                self.on_edge(st, j, ax)
+                    .is_some_and(|low| self.touches(st, j, ax, low))
+            })
+    }
+
     /// [`Self::on_edge`], for an edge the curve crosses at `st`: `None` also where it only
     /// touches it ([`Self::touches`]).
     fn crossed_edge(&self, st: &State, k: usize, axis: usize) -> Option<bool> {
@@ -2278,6 +2291,22 @@ impl March<'_, '_> {
                             });
                             return Ok(runs);
                         }
+                        // An exit at a corner whose other rim the curve touches there: the
+                        // survey's root on the touched rim is a tangent one, placed along it
+                        // only to about the square root of the coincidence, so no seed need be
+                        // at the corner. The arc ends at the corner itself (row PF1545).
+                        if self.touched_corner(&next, k, axis) {
+                            let rim =
+                                self.rim_of(&next)
+                                    .unwrap_or(if k == 0 { Rim::A } else { Rim::B });
+                            verts.push(Self::vert(&next, &nfr, sign));
+                            runs.push(Run {
+                                verts,
+                                start: run_start,
+                                end: Cut::Rim(rim),
+                            });
+                            return Ok(runs);
+                        }
                         // A shallow exit short of a corner (the pin's
                         // `short_of_shallow_crossing`): the arc ends at the corner seed.
                         let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
@@ -2399,6 +2428,7 @@ impl March<'_, '_> {
                 Some((k, axis, at, guess))
             }
             None => match self.correct(pred, Fix::Plane { x0, n: dir }) {
+                Corr::Left { k, axis, at, .. } if touched(k, axis, at) => None,
                 Corr::Done(q) => {
                     let q = *q;
                     let nfr = frame(&q)?;
@@ -2416,7 +2446,6 @@ impl March<'_, '_> {
                     }
                     return Some(self.short_of(&q, &nfr, sign).unwrap_or((q, None)));
                 }
-                Corr::Left { k, axis, at, .. } if touched(k, axis, at) => None,
                 Corr::Left { k, axis, at, uv } => Some((k, axis, at, uv)),
                 Corr::Failed => None,
             },

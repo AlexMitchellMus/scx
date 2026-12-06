@@ -45012,7 +45012,12 @@ RAIL SEED ON THE TRUE ROOT ruling is met by the seeds as found.
   `inward` skips a touched edge (it bounds neither way), so the corner's way in is the transversal rim's;
   a step's chord crossing a touched edge, or a corrector iterate leaving across one, is no exit
   (`first_edge` skips it; the iterate rejects the step, which the march halves as it does any rejected
-  step).
+  step). Putting the iterate back on the edge and iterating on was tried and refused: on #17016 the
+  march then stalls 1.2e-5 short of face 8's corner.
+- An exit at a corner whose other rim the curve touches there ends the arc at the corner even with no
+  seed at it (`touched_corner`): the survey's root on the touched rim is a tangent root, placed along
+  that rim only to about the square root of the coincidence (scx-check `faces_cross_shared`: the seed
+  was 1.15e-4 from the corner, gap 3.3e-9, and is now inside, so the arc from it runs on to the corner).
 - Result on #17016: both creases march corner to corner, one branch each, `ToIntersection` 9.26e-6 and
   1.83e-5, on-surface ~5e-8, owing nothing (face 8 was Stalled, face 12 Stalled/0 branches).
 - pin -> scx: the pin's SMLib marcher (`surface_intersector::p1` start points, tangent-type boundary
@@ -45022,16 +45027,15 @@ RAIL SEED ON THE TRUE ROOT ruling is met by the seeds as found.
   (NURBS plane x NURBS cylinder, a half circle that touches the plane's rim y=0 at its corner on the
   cylinder's rim: one certified branch corner to top), `a_seed_beside_a_touched_rim_is_inside_not_on_the_rim`
   (a seed within the rim coincidence but 64 reaches from the touch is passed, not an end). Both fail on
-  main (no branch / stall), pass now. No tests removed.
+  main (no branch / stall), pass now. No tests removed. Count re-blessed: defeature replay
+  `fillet_group_torii_fillet_b_rb23` features `unsupported_0_Boolean:Unsupported:SsiPair` -> `match`.
 - Cost (instructions:u, one pinned core, best of 3, main -> branch): a_general_pair_is_marched_onto_its_curve
   1,047.32M -> 1,047.36M; swapping_the_operands_gives_the_same_points 2,081.23M -> 2,081.19M;
   a_curve_through_a_nets_pole_is_traced_to_it 525,702.03M -> 525,702.03M (the second order is only
-  computed for seeds within a rim coincidence and chords that cross an edge). #17016s face 8/12 pairs were
-- Cost (instructions:u, one pinned core, best of 3, main -> branch): a_general_pair_is_marched_onto_its_curve
-  1,047.32M -> 1,047.36M; swapping_the_operands_gives_the_same_points 2,081.23M -> 2,081.19M;
-  a_curve_through_a_nets_pole_is_traced_to_it 525,702.03M -> 525,702.03M (the second order is only
-  computed for seeds within a rim coincidence and chords that cross an edge). #17016's face 8/12 pairs were
-  refused (Stalled) and now build.
+  computed for seeds within a rim coincidence and chords that cross an edge). With the corner exit:
+  1,047.36M, 2,081.30M, 525,702.02M (+0.004% at most; it runs only at an exit with no seed, where the
+  march stalled before). #17016's face 8/12 pairs were refused (Stalled)
+  and now build.
 - sampled: none. retries: none (the rejected step is the march's own step halving, chosen before any
   solve from the second order; no re-ask). slow-downs: none measured (above). pin-shape: none.
   solidcore bugs: none.
