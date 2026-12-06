@@ -8,6 +8,7 @@ mod closed_form;
 mod closed_solids;
 mod coons_bicubic;
 mod direct_calls;
+mod drum_sleeve;
 mod editable_sheet;
 mod extrude;
 mod extrude_general;

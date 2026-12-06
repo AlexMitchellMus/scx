@@ -26,6 +26,7 @@ use scx_bodyq::{BodyqError, face_surface};
 use scx_brep::{Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -236,8 +237,9 @@ impl Readings {
 /// The overlap of two surfaces that are one in the faces' own uv, vertex for vertex. A
 /// corner of a flat net's box that the net does not reach (its image need not fill the box)
 /// moves to the net's nearest point, so every vertex lies on both faces' surfaces, over their
-/// uv boxes. `None` where a net goes half way round a cylinder or more (a polygon across its
-/// seam is not one in its uv), or where a vertex is not on both.
+/// uv boxes. Where one side is a net that goes half way round a cylinder or more, its polygon
+/// is walked into the net's uv by [`round_pieces`], and a piece across the net's seam is cut
+/// there. `None` where both sides are such nets, or where a vertex is not on both.
 fn own_uv(
     faces: [Face<'_>; 2],
     [a, b]: [&Sided<'_>; 2],
@@ -247,7 +249,7 @@ fn own_uv(
     stop: &Stop,
 ) -> Result<Option<Vec<Overlap>>, BooleanError> {
     if !(a.open && b.open) {
-        return Ok(None);
+        return round_pieces(faces, [a, b], pieces, reach, budget, stop);
     }
     let flat = matches!(
         (a.surface, b.surface),
@@ -273,6 +275,235 @@ fn own_uv(
         out.push(own);
     }
     Ok(Some(out))
+}
+
+/// [`own_uv`] where a side is a net read as a cylinder over half a turn or more: each side
+/// that is its own surface keeps its polygon, each read side takes [`round_uv`]'s.
+fn round_pieces(
+    faces: [Face<'_>; 2],
+    sides: [&Sided<'_>; 2],
+    pieces: &[Overlap],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Overlap>>, BooleanError> {
+    let [a, b] = sides;
+    // Two nets read round their seams are the general intersector's, as before.
+    if a.read && b.read {
+        return Ok(None);
+    }
+    let read = usize::from(!a.read);
+    let mut out = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        // A sliver where the two seams fall a rounding apart is no region of either face.
+        if sides
+            .iter()
+            .zip([&piece.on_a, &piece.on_b])
+            .any(|(s, poly)| s.read && sliver(poly, reach))
+        {
+            continue;
+        }
+        let mut own = [piece.on_a.clone(), piece.on_b.clone()];
+        for (k, (side, face)) in [Side::A, Side::B].into_iter().zip(faces).enumerate() {
+            let (Some(s), Some(poly)) = (sides.get(k), own.get_mut(k)) else {
+                return Ok(None);
+            };
+            if !s.read {
+                continue;
+            }
+            match round_uv(face, side, s.surface, poly, reach, budget, stop)? {
+                Some(walked) => *poly = walked,
+                None => return Ok(None),
+            }
+        }
+        // A piece that runs over the read face's seam is cut there, on both faces.
+        match across_seam(faces, read, own, budget, stop)? {
+            Some(cut) => out.extend(cut),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The walked piece `own` (each side's polygon in its face's uv, `read` the side walked), as
+/// pieces each inside both faces' uv boxes: itself where the read side's polygon lies in its
+/// box along its periodic `u`; otherwise, for a rectangle in both uvs with two sides along
+/// `v` (a band of a revolution, the coincident pieces a coaxial pair gives), the two pieces it
+/// is cut into on the line where the read face's box ends, the far one moved back a period,
+/// each line's ends placed on the other face by their feet. `None` for any other shape.
+fn across_seam(
+    faces: [Face<'_>; 2],
+    read: usize,
+    own: [Vec<Point2>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Overlap>>, BooleanError> {
+    let pack = |own: [Vec<Point2>; 2]| {
+        let [on_a, on_b] = own;
+        Overlap { on_a, on_b }
+    };
+    let other = 1 - read;
+    let (Some(&face), Some(&far)) = (faces.get(read), faces.get(other)) else {
+        return Ok(None);
+    };
+    let (Some(uv_box), Some(w)) = (face.uv_box(), own.get(read)) else {
+        return Ok(None);
+    };
+    let ParamDomain::Periodic { period, .. } = face.surface().domain().u else {
+        return Ok(Some(vec![pack(own)]));
+    };
+    let (lo, hi) = (uv_box.evaluate(0.0, 0.0).x, uv_box.evaluate(1.0, 1.0).x);
+    let tol = 1e-9 * period;
+    let Some(hull) = Extent2d::hull(w.iter().copied()) else {
+        return Ok(None);
+    };
+    let (h0, h1) = (hull.evaluate(0.0, 0.0).x, hull.evaluate(1.0, 1.0).x);
+    if h0 >= lo - tol && h1 <= hi + tol {
+        return Ok(Some(vec![pack(own)]));
+    }
+    // The seam the polygon runs over, and the period its far part moves back by.
+    let (seam, back) = if h1 > hi + tol {
+        (hi, -period)
+    } else {
+        (lo, period)
+    };
+    let (&[w0, w1, w2, w3], Some(o)) = (w.as_slice(), own.get(other)) else {
+        return Ok(None);
+    };
+    let &[o0, o1, o2, o3] = o.as_slice() else {
+        return Ok(None);
+    };
+    let flat = |a: f64, b: f64| (a - b).abs() <= tol;
+    if !(flat(w0.x, w3.x) && flat(w1.x, w2.x) && flat(w0.y, w1.y) && flat(w2.y, w3.y))
+        || (seam - w0.x) * (seam - w1.x) >= 0.0
+    {
+        return Ok(None);
+    }
+    let side = if other == 0 { Side::A } else { Side::B };
+    let mut on_far = |v: f64| -> Result<Point2, BooleanError> {
+        let p = face.surface().point(Point2::new(seam, v));
+        Ok(surface_foot(far, side, p, budget, stop)?.0)
+    };
+    let (ob, ot) = (on_far(w0.y)?, on_far(w3.y)?);
+    let (sb, st) = (Point2::new(seam, w0.y), Point2::new(seam, w3.y));
+    let shift = |p: Point2| Point2::new(p.x + back, p.y);
+    // which corners are past the seam: 1 and 2, or 0 and 3
+    let past_one = (w1.x - seam) * back < 0.0;
+    let (near, past) = if past_one {
+        (
+            [vec![o0, ob, ot, o3], vec![w0, sb, st, w3]],
+            [
+                vec![ob, o1, o2, ot],
+                vec![shift(sb), shift(w1), shift(w2), shift(st)],
+            ],
+        )
+    } else {
+        (
+            [vec![ob, o1, o2, ot], vec![sb, w1, w2, st]],
+            [
+                vec![o0, ob, ot, o3],
+                vec![shift(w0), shift(sb), shift(st), shift(w3)],
+            ],
+        )
+    };
+    let order = |[o, w]: [Vec<Point2>; 2]| {
+        if read == 1 {
+            pack([o, w])
+        } else {
+            pack([w, o])
+        }
+    };
+    Ok(Some(vec![order(near), order(past)]))
+}
+
+/// Whether `poly`, in the uv of a surface read (whose uv is length along it: a plane's or a
+/// cylinder's), is narrower than `reach` across: its area under `reach` times half its
+/// perimeter.
+fn sliver(poly: &[Point2], reach: f64) -> bool {
+    let n = poly.len();
+    let (mut twice, mut round) = (0.0, 0.0);
+    for (i, &p) in poly.iter().enumerate() {
+        let q = poly.get((i + 1) % n.max(1)).copied().unwrap_or(p);
+        twice += p.x * q.y - q.x * p.y;
+        round += (q - p).length();
+    }
+    0.5 * twice.abs() < reach * 0.5 * round
+}
+
+/// The steps each side of a polygon is walked in by [`round_uv`]: a side's run round the
+/// surface read is at most a whole turn, so a step is at most a sixteenth of one, well inside
+/// the half period a nearest-copy step can tell apart.
+const WALK_STEPS: u32 = 16;
+
+/// `poly`, a polygon in the uv of `read` (the surface `face`'s net is read as), in the net's
+/// own uv: each vertex's foot on the face, the copy of each periodic coordinate taken from
+/// the feet of points walked along the sides before it (each step the copy nearest the last),
+/// and the polygon then moved by whole periods so its centre lies in the face's uv box. A
+/// band all the way round comes out as one period's rectangle in the net's uv, its two ends on
+/// one seam line. `None` where a point walked is farther than `reach` from the face or the
+/// walk does not come back to its start (the polygon winds round the seam).
+fn round_uv(
+    face: Face<'_>,
+    side: Side,
+    read: &Surface,
+    poly: &[Point2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Point2>>, BooleanError> {
+    let dom = face.surface().domain();
+    let period = |d: ParamDomain| match d {
+        ParamDomain::Periodic { period, .. } => Some(period),
+        _ => None,
+    };
+    let (pu, pv) = (period(dom.u), period(dom.v));
+    let near = |x: f64, last: f64, p: Option<f64>| match p {
+        Some(p) => x + ((last - x) / p).round() * p,
+        None => x,
+    };
+    let Some(&first) = poly.first() else {
+        return Ok(None);
+    };
+    let mut foot = |q: Point2| -> Result<Option<Point2>, BooleanError> {
+        let (uv, _, d) = surface_foot(face, side, read.point(q), budget, stop)?;
+        Ok((d <= reach).then_some(uv))
+    };
+    let Some(mut last) = foot(first)? else {
+        return Ok(None);
+    };
+    let start = last;
+    let mut out = Vec::with_capacity(poly.len());
+    for (i, &q0) in poly.iter().enumerate() {
+        out.push(last);
+        let q1 = poly.get(i + 1).copied().unwrap_or(first);
+        for k in 1..=WALK_STEPS {
+            let t = f64::from(k) / f64::from(WALK_STEPS);
+            let Some(uv) = foot(q0 + (q1 - q0) * t)? else {
+                return Ok(None);
+            };
+            last = Point2::new(near(uv.x, last.x, pu), near(uv.y, last.y, pv));
+        }
+    }
+    // Back at the start: a walk that came back a period away wound round the seam.
+    let back = |a: f64, b: f64, p: Option<f64>| p.is_none_or(|p| (a - b).abs() < 0.5 * p);
+    if !(back(last.x, start.x, pu) && back(last.y, start.y, pv)) {
+        return Ok(None);
+    }
+    let Some(uv_box) = face.uv_box() else {
+        return Ok(None);
+    };
+    let Some(hull) = Extent2d::hull(out.iter().copied()) else {
+        return Ok(None);
+    };
+    let (c, h) = (uv_box.mid(), hull.mid());
+    let shift =
+        |want: f64, at: f64, p: Option<f64>| p.map_or(0.0, |p| ((want - at) / p).round() * p);
+    let d = Point2::new(shift(c.x, h.x, pu), shift(c.y, h.y, pv));
+    let moved: Vec<Point2> = out
+        .into_iter()
+        .map(|p| Point2::new(p.x + d.x, p.y + d.y))
+        .collect();
+    Ok(Some(moved))
 }
 
 /// The uv on each face's surface, over its uv box, of a point within `reach` of both: `p`, or
