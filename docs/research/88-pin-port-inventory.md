@@ -43926,3 +43926,61 @@ brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 
 - **Tests:** scx-boolean tests/half_balls.rs (new; fails on main with the intersector's refusal). Removed: none.
 - Mapping: the pin's coincident-surface route for this pair (`surface::surface::p8::balls_agree` deciding one surface, then `TopologyIntersector::merge_coincident_surfaces` merging the unmated edges) -> `scx_boolean::faceface::same_sphere` (the decision and the region's points) + the existing coincident-pair stages (lying edges, class On, merge). Partial: spheres only (tori and cones in other frames are still the closed forms' `revolved`, which needs a common axis). sampled: none. retries: none. slow-downs: up to 128 lattice points (a uv containment test and a closed-form inversion each) per sphere pair whose centres and radii agree; none for any other pair.
 - **Pole passes a hair off the pole (fix to ssi27-1, whose CI failed only the fillet pin tests pt-9997c6b98a5b2763#0 and pt-e38c67c35421a03d#0, refused at record open):** a great circle passing ~1e-5 from a sphere's pole swings round it in u, so the whole half's enclosure straddled the meridian. `beside_meridian` now encloses the half in pieces, halving a straddling piece, and gives no side to a piece whose surface box lies within the reach (zone plus both budgets) of the pole, where the pass is one point; at most 256 enclosures per half (`BESIDE_PIECES`), else `PoleTurnUndecided` as before. Both records open again; t_fillets pin tests pass locally.
+## tess-shape1 port slice 1 as built (12-06): PF727, the narrow rule
+
+**What.** The pin's narrow rule in its shaping (`solidcore_tess::mesher::shape::narrower_than` and
+its use in `shape`, #17669) is in `scx_tess::shape::points`. A triangle sharper than the angle,
+of the loops' points alone (the edges' points as gathered), with at most one side on an edge
+segment (not a crease's or a pole ring's side), and lower than the chord over its longest side,
+lies where the face is narrower than the chord. The edge segments its circumcentre encroaches on
+are not cut, and the face is named `ShapeLimit::Narrow`. An ear of one curve (two sides on the
+edge, its height that curve's sag) is cut as before. The chord reaches `points` from `refine`.
+
+**Mapping.** `solidcore_tess::mesher::shape::narrower_than -> scx_tess::shape::narrower_than +
+EdgeSides::sliver (whole)`. The pin keeps the boundary as the first nodes of its mesh; scx marks
+the loops' points from `Points::loops`, and its edge sides as the segments that are neither a
+crease's nor a ring side's.
+
+**16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12.** The round's top rail grazes the
+boss's rim: its two ends on the drum's top are two vertices 4.5e-7 apart. Each round face ends at
+the boss wall in a 4 degree corner, and each boss wall (faces 3 and 5) has a cusp where the
+round's end curve meets the drum's top tangentially. Shaped at 0.02 of the diagonal with 0.2 and
+at 0.005 with 0.35:
+
+| | main b736364c0 | branch |
+|---|---|---|
+| plan | refused whole: `f5: two boundary points coincide` | built, faces 3 and 5 left out (`Duplicate`) |
+| longest edge polyline | (cut past 2,000 points before refusing, pf7 12-05) | 427 and 440 points (408 unshaped) |
+| round faces 6 and 7 | | named `Narrow` |
+
+**Faces 3 and 5 (open).** Not planar: they are the boss's cylinder walls. Their `Duplicate` is not
+two boundary points. In the cusp strip, narrower than the chord's sag, every triangle stands on
+the surface, and two triangles across a side fold. `unfold` (PF725) halves sides inside the strip;
+the triangulation keeps a side it has halved (the middle is within rounding of the side, or the
+flips in space bring the side back), the next pass halves it again, and the second copy of its
+middle is a duplicate point. No point inside fixes it: between the two edges' polylines, a strip
+triangle whose base is a chord of one edge stands with its normal one way, and one on a chord of
+the other edge the other way, wherever the chord's sag exceeds the strip's width. Near a cusp the
+width shrinks as the square of the distance, as the sag does, so cutting the edges never ends
+either. A mesh with no fold there needs the two edges' points matched along the cusp, or the
+standing slivers under the chord accepted as the narrow rule accepts them. Sent to the
+coordinator for a ruling; the test pins both faces as left out.
+
+**Tests.** Pin test `a_sliver_narrower_than_the_chord_is_not_split_without_end_on_the_mesh_path`:
+not portable as it is (the pin's frozen SolidCraft fixture is not in scx). An scx form, a
+half-annulus 1e-4 wide and 1 mm high at chord 0.01 with the default angle, still exhausts a
+budget of 20M units when shaped (292 triangles unshaped), so it is not landed: a line in
+coord/test-gaps.md. New:
+`t_fillets::deviation::a_round_grazing_a_boss_is_not_cut_without_end` (16654#12, both specs).
+Unit tests of `points` run at a chord below their triangles' heights. Changed on purpose:
+`t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` (PF919's tee). On main
+every face held 0.2 rad; with the narrow rule, faces 3 (0.11 rad) and 7 (0.1863) at 0.005 and
+face 5 (0.1167) at 0.02 are left sharper, each named Narrow. solidcore's sharpest there is
+0.117 rad, so face 3 at 0.005 is 0.007 rad sharper than the pin's. This trade needs the
+coordinator's ruling. Removed: none.
+
+- sampled: none. retries: none (no fallback; a narrow triangle is decided up front from its
+  corners and the chord). slow-downs: not measured (the one case it is for went from refused
+  to built, so there is no like-for-like count). Work added: per shaping round, the face's
+  edge sides sorted once (only when a triangle is sharper than the angle) and one height test
+  per sharp triangle. solidcore bugs: none. pin-shape: none.
