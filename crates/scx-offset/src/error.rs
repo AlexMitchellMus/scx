@@ -246,9 +246,6 @@ pub enum JoinWhy {
     /// [`Join::Round`](crate::Join::Round): whether the edge is convex or concave is not
     /// proved, or not the same along it, so whether its offsets part is not known.
     Convexity,
-    /// The two faces' offsets meet tangent along the edge (a blend on its support): the meet
-    /// is the old edge carried along the common normal, not built (research 75 `SM6b`).
-    Tangent,
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
