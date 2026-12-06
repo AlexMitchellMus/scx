@@ -1681,7 +1681,7 @@ fn strip_fit(body: &Brep, asks: &[BlendAsk], rounds: &[Round]) -> Option<f64> {
 }
 
 /// The body's separate solids.
-fn solids(body: &Brep) -> usize {
+pub(crate) fn solids(body: &Brep) -> usize {
     body.regions().filter(|r| r.is_solid()).count()
 }
 
