@@ -898,6 +898,7 @@ dependencies = [
 name = "scx-taper"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",

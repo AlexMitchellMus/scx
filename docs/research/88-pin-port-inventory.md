@@ -42772,6 +42772,22 @@ SolidCraft's welds (doc `weld_edge`, `weld_spot`, `weld_fusion`, `weld_projectio
 - **Cost.** `a_twisted_square_keeps_its_bore_a_cylinder`, instructions:u, one core, best of 3: main's sweep alone
   68.90 G (procedural hole wall); this slice's sweep + volume + check 1.59 G.
 - sampled: none. retries: none. slow-downs: none (faster where it applies). solidcore bugs: none. pin-shape: none.
+
+## sweep-gaps2 port slice 3 as built (12-06, area-sweep-gaps2-3): a tapered extrusion with a straight foot (KC-4 part 2)
+
+- **What.** `scx_taper::extrude_footed(region, frame, span, taper, foot, cx)`: straight walls for `foot`, then walls
+  sloping from the knee at `atan(d tan(a) / (d - f))`, so the end cap lands where the plain taper over the whole span
+  puts it. Built as SolidCraft builds it: the foot's prism (`scx_make::extrude`), the sloped part (`extrude`), one
+  union Boolean across the knee; every face traced to its role (`FootedFaces`, walls `[loop][seg] = [foot, slope]`).
+  A foot not strictly inside the span is refused (`FootedError::Foot`). scx-taper now depends on scx-boolean (layers
+  order already allows it).
+- **Mapping.** app `smlib_sweeps::extrude` foot branch (791-826) -> `scx_taper::footed` (whole, the union route; the
+  rig arm for the app's footed extrude is not wired: the rig has no foot param yet).
+- **Tests.** New scx-taper tests/footed.rs: `a_footed_square_taper_is_a_prism_under_a_frustum` (volume prism + frustum
+  to 1e-9, 10 faces, foot walls square planes), `a_foot_reaching_the_end_is_refused`.
+- sampled: none. retries: none. slow-downs: none (new op; one Boolean as the app). solidcore bugs: none.
+  pin-shape: union of two solids across the knee (the app's shape); the scx-idiom alternative is one staged taper
+  build with a zero-draft first stage (scx-taper `plan` stages), which would skip the Boolean and its face tracing.
 ## dc-scx6 slice 2 as built (12-06, area-dc-scx6-2): PF1531, SolidCraft's non-display uses of EvalSurface
 
 SolidCraft uses solidcore's display evaluator `EvalSurface` (`solidcore_tess`, from kernel `eval::plan`) as a general exact evaluator in four places outside the display path (coord review 94, M1). Each needs only what `scx_surface::Surface` already gives, in the face's own uv, so this row builds no second evaluator form and waits on nothing from tess-plan2's `form.rs`. One helper was missing and is added: `Surface::chart_parameters`.
