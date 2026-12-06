@@ -1067,7 +1067,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
 }
 
 /// [`run_all`] with the pin's answers from the record `file` of recorder `name`.
-fn run_all_in(cs: &[Call], name: &str, file: &str) -> Vec<Row> {
+fn run_all_in(cs: &[Call], name: &'static str, file: &str) -> Vec<Row> {
     let pins = Pins::open(name, file, &PIN_DRIVERS);
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
@@ -1082,7 +1082,7 @@ fn run_all_in(cs: &[Call], name: &str, file: &str) -> Vec<Row> {
                         let Some(c) = cs.get(i) else { break };
                         let key = format!("{}#{}", c.case, c.index);
                         live(&format!("start {key}"));
-                        boundaries::enter("fillets", &key);
+                        boundaries::enter(name, &key);
                         let scx = match HANGS.iter().find(|(k, _)| *k == key) {
                             Some((_, why)) => Land::Failed((*why).to_owned()),
                             None => guarded(|| scx_run(c)),
