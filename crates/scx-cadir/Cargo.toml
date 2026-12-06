@@ -25,6 +25,7 @@ scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }
 scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
 scx-p21 = { path = "../scx-p21" }
 scx-step = { path = "../scx-step" }
 scx-stitch = { path = "../scx-stitch" }
@@ -36,4 +37,5 @@ workspace = true
 [dev-dependencies]
 scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }

@@ -163,6 +163,10 @@ pub struct BoundSpec {
     pub uses: Vec<(EdgeId, Sense)>,
     /// Whether the source marks it the outer bound.
     pub outer: bool,
+    /// Each use's pcurve as the source states it exactly on the face's surface, over its
+    /// edge's parameter, by index in `uses`; empty (or `None`) where it states none. Taken only
+    /// where the exact writer has no closed form, in place of a fit (PF1649, PF1577 ruling A).
+    pub pcurves: Vec<Option<Curve2>>,
 }
 
 /// A face as the source gives it.
@@ -235,6 +239,10 @@ struct FaceIn {
     /// The vertices of its point bounds: each must be a pole of the surface, which the seam
     /// pass ([`seam`]) takes into the loop it adds there.
     points: Vec<VertexId>,
+    /// The pcurves the source gives, by edge and the use's sense as given ([`BoundSpec`]),
+    /// each with the edge's curve it was given over: taken only while the edge still runs
+    /// that curve (a pcurve is over its edge's parameter).
+    given: Vec<(EdgeId, Sense, Curve2, Curve)>,
     id: Option<FaceId>,
 }
 
@@ -379,6 +387,14 @@ impl<'a> Assembler<'a> {
         self.edge_at
             .get(&key)
             .map(|&(e, flipped)| (e, along(!flipped)))
+    }
+
+    /// The curve `edge` runs now; `None` for a collapsed edge or one not made.
+    pub fn edge_curve(&self, edge: EdgeId) -> Option<Curve> {
+        match self.draft.edge(edge)?.shape()? {
+            EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+            EdgeShape::Collapsed => None,
+        }
     }
 
     /// Points of the edge: its curve's middle, then its ends.
@@ -755,9 +771,19 @@ impl<'a> Assembler<'a> {
         } = spec;
         let mut outer = None;
         let mut loops = Vec::with_capacity(bounds.len());
+        let mut given = Vec::new();
         for b in bounds {
             if b.outer && outer.is_none() {
                 outer = Some(loops.len());
+            }
+            for (&(e, s), p) in b.uses.iter().zip(b.pcurves) {
+                let curve = self.draft.edge(e).and_then(|v| match v.shape() {
+                    Some(EdgeShape::Curve { curve, .. }) => Some(curve.clone()),
+                    _ => None,
+                });
+                if let (Some(p), Some(c)) = (p, curve) {
+                    given.push((e, s, p, c));
+                }
             }
             loops.push(b.uses);
         }
@@ -775,6 +801,7 @@ impl<'a> Assembler<'a> {
             marked: outer.is_some(),
             loops,
             points,
+            given,
             id: None,
         });
         if self.join.is_some() {
@@ -993,6 +1020,8 @@ impl<'a> Assembler<'a> {
             if let Some(s) = continued {
                 if let Some(f) = self.faces.get_mut(fi) {
                     f.surface = s;
+                    // The source's pcurves are in the surface's uv as given.
+                    f.given.clear();
                 }
                 self.notes.push(Note::PatchContinued {
                     face: self.faces.get(fi).map_or(0, |f| f.entity),
@@ -1157,7 +1186,7 @@ impl<'a> Assembler<'a> {
                 face.loops.iter().map(|l| reversed(l)).collect()
             };
             let written = if fitting {
-                let given = Self::givens(draft, doc, &face.surface, &about, fit);
+                let given = Self::givens(draft, doc, face, &about, fit);
                 draft.fitted_loops_proved(
                     &face.surface,
                     &about,
@@ -1240,10 +1269,11 @@ impl<'a> Assembler<'a> {
     fn givens(
         draft: &Draft,
         doc: Document,
-        surface: &Surface,
+        face: &FaceIn,
         about: &[Vec<(EdgeId, Sense)>],
         fit: &mut Fit<'_>,
     ) -> Vec<Given> {
+        let surface = &face.surface;
         let res = doc.resolution();
         let zone = res.zone().mm();
         let mut out: Vec<Given> = Vec::new();
@@ -1263,6 +1293,27 @@ impl<'a> Assembler<'a> {
                     | PcurveError::NotOnSurface { .. },
                 ) => {}
                 _ => continue,
+            }
+            // The source's own pcurve first, as given (PF1649): `about` runs the face's loops
+            // about its natural normal, the source's senses turned where the face is not.
+            let source = if face.natural {
+                sense
+            } else {
+                sense.reversed()
+            };
+            if let Some((_, _, pcurve, _)) = face
+                .given
+                .iter()
+                .find(|(ge, gs, _, gc)| *ge == e && *gs == source && gc == curve)
+            {
+                out.push(Given {
+                    edge: e,
+                    sense,
+                    pcurve: pcurve.clone(),
+                    interval: *interval,
+                    bound: None,
+                });
+                continue;
             }
             if let Surface::Nurbs(_) = surface
                 && let Some(pcurve) = uv_line(surface, curve, *interval, sense, zone, fit)

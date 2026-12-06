@@ -6,6 +6,12 @@
 //! reader's to prove, never silent), and a kind scx does not read is `Other` with its name, so
 //! the reader refuses it by name. Lengths and points are in the model's unit, angles in radians,
 //! directions need not be unit length (the reader normalises and refuses a zero one).
+//!
+//! A [`Pcurve`] is a curve in a surface carrier's own parameters (STEP's chart of it: a
+//! cylinder's angle in radians and height, a sphere's longitude and latitude), over the
+//! parameter of the 3-D curve of the edge it images.
+
+use crate::model::Sense;
 
 /// A right-handed frame: an origin, its z axis and its x axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,4 +225,62 @@ pub struct NurbsSurface {
     pub u_periodic: bool,
     /// Whether the source states it periodic in v.
     pub v_periodic: bool,
+}
+
+/// A coedge's image in its face's surface carrier's parameters (a pcurve): a curve in the
+/// carrier's own chart (STEP's: a plane's `(u, v)` along its frame's x and y, a cylinder's or
+/// a cone's angle in radians and height, a sphere's longitude and latitude, a torus's two
+/// angles, a NURBS surface's knot parameters), run over the parameter of its edge's 3-D curve:
+/// at the edge's parameter `t` the surface at the pcurve's point is the curve's point at `t`.
+/// It is the same curve whichever way the coedge runs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pcurve {
+    /// The line `origin + t direction`.
+    Line {
+        /// Its point at `t = 0`.
+        origin: [f64; 2],
+        /// Its velocity.
+        direction: [f64; 2],
+    },
+    /// The circle `centre + radius (cos t x + s sin t y)`, `y` the x axis turned a quarter
+    /// counter-clockwise and `s` the sense's sign (counter-clockwise when forward).
+    Circle {
+        /// Its centre.
+        centre: [f64; 2],
+        /// Where its parameter is zero, from the centre; the reader refuses a zero one.
+        x: [f64; 2],
+        /// Its radius.
+        radius: f64,
+        /// Counter-clockwise or clockwise.
+        sense: Sense,
+    },
+    /// The ellipse `centre + major cos t x + s minor sin t y`, as [`Pcurve::Circle`].
+    Ellipse {
+        /// Its centre.
+        centre: [f64; 2],
+        /// Its major axis's direction; the reader refuses a zero one.
+        x: [f64; 2],
+        /// The semi-axis along `x`.
+        major: f64,
+        /// The semi-axis across it.
+        minor: f64,
+        /// Counter-clockwise or clockwise.
+        sense: Sense,
+    },
+    /// A NURBS curve in the chart.
+    Nurbs(NurbsPcurve),
+}
+
+/// A NURBS curve in a surface's chart: degree, full knot vector, `(u, v)` control points and
+/// their weights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NurbsPcurve {
+    /// The degree.
+    pub degree: u32,
+    /// The knot vector, each knot repeated by its multiplicity (`points + degree + 1` of them).
+    pub knots: Vec<f64>,
+    /// The control points.
+    pub points: Vec<[f64; 2]>,
+    /// One weight per control point, or `None` for a polynomial curve.
+    pub weights: Option<Vec<f64>>,
 }

@@ -1161,6 +1161,8 @@ impl Assembler<'_> {
                 && let Some(g) = self.faces.get_mut(fi)
             {
                 g.surface = moved;
+                // The source's pcurves are in the surface's uv as given.
+                g.given.clear();
             }
         }
         let Some(f) = self.faces.get(fi) else {
@@ -1198,6 +1200,7 @@ impl Assembler<'_> {
             if let Some(g) = self.faces.get_mut(fi) {
                 g.surface = swapped;
                 g.natural = !g.natural;
+                g.given.clear();
             }
             return self.seam_face(fi, work);
         }
@@ -1242,6 +1245,7 @@ impl Assembler<'_> {
                     && let Some(f) = self.faces.get_mut(fi)
                 {
                     f.surface = seated;
+                    f.given.clear();
                     return self.seam_face(fi, work);
                 }
                 // A torus face that is the outside of its loops: the torus less what they

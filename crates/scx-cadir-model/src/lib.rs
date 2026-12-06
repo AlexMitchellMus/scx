@@ -21,7 +21,8 @@ pub mod key;
 pub mod model;
 
 pub use geometry::{
-    Curve, CurveCarrier, Frame, NurbsCurve, NurbsSurface, Placement, Surface, SurfaceCarrier,
+    Curve, CurveCarrier, Frame, NurbsCurve, NurbsPcurve, NurbsSurface, Pcurve, Placement, Surface,
+    SurfaceCarrier,
 };
 pub use key::Kind;
 pub use model::{
