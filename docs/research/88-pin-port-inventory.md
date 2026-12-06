@@ -39323,6 +39323,18 @@ retries: none (a failed extent search is a decided refusal, not a fallback). slo
 
 Ledger: `build_setback_fill` partial -> ported. sampled: none. retries: none. solidcore bugs: none.
 
+## swap threads2 slice 2 as built (12-06, area-swap-threads2-2): a screw profile curve touching the axis at an end (PF1045 rest)
+
+The pin's screw takes a profile curve touching the axis only at an end (its `refuse_crossing` refuses only a profile reaching past the axis on both sides); scx refused any general curve reaching the axis (`ScrewFault::Axis`). Now `screw::touches_at_an_end` takes an ellipse arc, a cubic, a hyperbola arc or a Bézier when an end is on the axis (within the resolution) and every other control point of its exact NURBS form (`segment_nurbs`) is more than the resolution off the axis on the profile's side: the curve is a positive-weight convex combination of them, so it touches only at that end. Decided on the form, not sampled. Its end is snapped onto the axis as a line's or an arc's (`snapped` now moves a general segment's ends, keeping its inner control points or its ellipse), its wall starts on the axis (`start_on_axis`), and `axis_runs` counts a general segment's start on the axis.
+
+A bound, not the exact touch: a curve reaching the axis tangent to it at its end (the control point beside that end also on the axis) is refused (`Axis`) where the pin takes it. Recorded here; no case known to need it.
+
+The newer pin (303f928276) keeps the crossing-only rule; its `reaches_past` now answers `Undecided` when its piece bound runs out and refuses (`AxisSideUndecided`) where 08ddd4cd09 read that as not reaching. scx's certified extent has no such bound.
+
+Mapping: pin `sweep::screw::reaches_past` -> `scx_make::extrude::general_reach` (replaced; the end-touch partial now closed but for the tangent touch; ledger note updated).
+
+Tests added: `screw::a_general_curve_touching_the_axis_at_an_end_builds` (a cubic dome on a line along the axis and a quartic Bézier from a lone vertex on it, Pappus volume and edges on the screw, both wall forms; a cubic tangent to the axis at its end refused `Axis`). None removed.
+retries: none. slow-downs: none on existing paths (the new arm runs only for a general segment reaching the axis, refused before). sampled: none. solidcore bugs: none.
 ## blend-pt1 slice 1 as built (12-06): PF1370, PF1374
 
 **PF1370** (13 pin-test cases from `the_square_tube_alone_still_chamfers`, `a_one_shell_sheet_with_an_arc_rim_chamfers` and `a_corner_of_a_two_shell_sheet_chamfers_beside_a_closed_rim`, core#3429). These were listed as GAP-INVALID, `Broken(FaceNotBounding face 0)`. The fault was in the harness, not the kernel. The fillets replay (`t_fillets::scx_run`) held every built body to the solid contract, so a blended sheet, which bounds no material by definition, was refused. The replay now judges by its input. An input with no solid region is checked by `scx_check::check` at `Scope::Full`, and its blend must come out a Sheet that checks clean, as the pin's own tests check it at `check_brep` level 2. A solid input still goes through the contract. All 13 now land as built and clean. `scx-blend/tests/sheet_tube.rs` asserts the clean sheet check on every chamfer, and ports the arc-rim test (the open chain whose arc is r 40, chamfers of 2, 5, 9 and 20, the pin's bevel and area closed forms).
