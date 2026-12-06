@@ -175,6 +175,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-every-face-empty-base`](#pin-every-face-empty-base): taking every face of a body off gives an empty body in solidcore and a refusal in scx.
 - [`tangent-strip-removal-refused`](#tangent-strip-removal-refused): removing a flat strip beside a large round is refused, though the round runs on to close it.
 - [`hemisphere-thickened-by-its-radius`](#hemisphere-thickened-by-its-radius): a half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.
+- [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 
 **Suspected**
 
@@ -1487,6 +1488,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `draft-out-floating-boss-touches`
 
 **A cylinder's side drafted out under a floating boss leaves two pieces that touch over a face, which is no solid.** The part is a cylinder r 20 x 60 with its top edge rounded r 2, and a boss r 2.4 x 4.8 standing on the top's plane at rho 21 or 22.3. The boss already floats in the input: the round lies 0.09 under its foot at rho 18.6. Drafting the side out 3 degrees makes the top's radius 23.14, and the drafted top's flat runs to rho 21.04, under the boss's foot. solidcore returns the drafted cylinder and the boss as two pieces sharing that face (87822.857883312, 7 faces). The truth is one piece, with the boss fused onto the top (same volume). Leaning in, the flat ends at rho 14.96 and two separate pieces is the truth; both kernels build that. scx refuses the out case (`DraftRefusal::BreaksThrough`). Building the fused body is PF1254 (post-parity). Evidence: `crates/scx-offset/tests/draft_standing.rs` (`a_boss_over_the_side_itself_stays_while_the_side_drafts_in`); research 88, "offset-finish6 slice 2 as built"; row PF737. Current pin.
+
+### `chamfer-corner-together-fill`
+
+**A peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.** The rig case `fillets/report-peg-front-and-concave-chamfers-together-d2` chamfers by 2, in one call, a peg's convex front edge and the concave arc it turns over into. At pin 303f928276 solidcore fills the corner with a 3 x 2 Mixed patch: 9383.373306226, its own check clean (SolidCraft's rig measured 9383.4507; the pin's own test of the case asserts no volume). The same pin chamfering the two edges in turn gives 9374.142832688 front edge first and 9393.032555629 arc first. scx builds the front edge first and the arc on what it leaves: 9374.142833, the pin's own sequential answer and the closed form of that solid (the plane bevel and the cone bevel cut by the front bevel's plane, integrated apart from both kernels: 9374.14282). solidcore's patch keeps about 9.3 mm³ of the concave bevel above the front bevel's plane (the body less the front bevel and the uncut concave bevel is 9383.455). Chamfering "together" has no unique truth, so neither answer is wrong; scx's is one the pin itself gives. The rig line lands `built allowed PF1480` (`t_rig`'s `ALLOWED`). Evidence: `crates/scx-blend/tests/rails_cross.rs`, `the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time`; research 88, "swap-misc5 slice 1 as built"; ruled 12-06 (PF1480). Seen at pin 303f928276.
 
 ## Suspected
 

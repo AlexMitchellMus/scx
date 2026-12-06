@@ -82,6 +82,7 @@ mod segment;
 mod sketch_projection;
 pub mod spline;
 mod stack;
+pub mod tidy;
 mod transform;
 mod winding;
 pub mod wire3d;

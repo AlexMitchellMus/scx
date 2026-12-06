@@ -1588,6 +1588,15 @@ pub fn pin_run(plan: &Plan) -> Result<(f64, f64), String> {
 fn pin_run_inner(plan: &Plan) -> Result<(f64, f64), String> {
     ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .map_err(perr)?;
+    let body = pin_plan(plan)?;
+    let v = body.volume(super::ACCURACY).map_err(perr)?;
+    let a = body.area(super::ACCURACY).map_err(perr)?;
+    Ok((v, a))
+}
+
+/// The plan's solid built by the pin (its Boolean and blend steps in turn); the caller sets
+/// the session's fixes.
+pub fn pin_plan(plan: &Plan) -> Result<ops::Body, String> {
     let mut body = pin_solid(&plan.base)?;
     for st in &plan.steps {
         match st {
@@ -1605,7 +1614,5 @@ fn pin_run_inner(plan: &Plan) -> Result<(f64, f64), String> {
             St::Blend { asks, facet } => pin_blend(&body, asks, *facet)?,
         }
     }
-    let v = body.volume(super::ACCURACY).map_err(perr)?;
-    let a = body.area(super::ACCURACY).map_err(perr)?;
-    Ok((v, a))
+    Ok(body)
 }

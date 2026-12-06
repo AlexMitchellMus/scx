@@ -17,6 +17,8 @@
 //!     the total equals the rig's measured volume at 1e-6; `built unchecked`: nothing to judge
 //!     by (neither a closed form nor a rig volume, or `bodies untraced`: the design holds more
 //!     bodies than the case's results, copies a pattern placed without a traced call);
+//!   - `built allowed <PF row>`: no closed form, off the rig's volume on purpose (ruled, a
+//!     docs/12 entry), and equal to the volume scx is held to instead (`ALLOWED`);
 //!   - `differs truth <rel>` / `differs rig <rel>`: built, and off the closed form (or the
 //!     rig's volume) by the relative error shown (its power of ten);
 //!   - `<category> [truth] #<i> <op> <why>`: the first call that did not build, scx's
@@ -358,6 +360,9 @@ fn run_case(key: &str, path: &Path) -> Lines {
                     (Some(want), _) if within(v, want, &e["tolerance"]) => "built truth".to_owned(),
                     (Some(want), _) => format!("differs truth {}", bucket(rel(v, want))),
                     (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
+                    (None, Some(_)) if let Some(row) = allowed(key, v) => {
+                        format!("built allowed {row}")
+                    }
                     (None, Some(pin)) => format!("differs rig {}", bucket(rel(v, pin))),
                     (None, None) => "built unchecked".to_owned(),
                 }
@@ -369,6 +374,37 @@ fn run_case(key: &str, path: &Path) -> Lines {
         .unwrap_or_default();
     lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}{record}")));
     lines
+}
+
+/// A rig line whose volume differs from SolidCraft's on purpose (ruled): scx is held to its
+/// own `volume`, checked apart from scx and the pin, and the line lands `built allowed <row>`
+/// (ranked with built truth). Each is described in `docs/12-solidcore-bugs.md` under the slug
+/// its comment names; `row` is its PF row.
+struct Allowed {
+    case: &'static str,
+    volume: f64,
+    row: &'static str,
+}
+
+/// The rig's allowed differences. The peg's front edge and concave arc chamfered by 2 in one
+/// call: SolidCraft's pin fills the corner with one patch (9383.37), scx chamfers the front
+/// edge first and the arc on what it leaves, which is the pin's own answer for the two edges
+/// chamfered in turn and the closed form of that solid, 9374.142833 (plane bevel and cone
+/// bevel cut by the front bevel's plane, integrated apart from both kernels; scx-blend
+/// `rails_cross`). Ruled 12-06 (PF1480): "together" has no unique truth.
+/// `bug:chamfer-corner-together-fill`.
+const ALLOWED: &[Allowed] = &[Allowed {
+    case: "fillets/report-peg-front-and-concave-chamfers-together-d2",
+    volume: 9374.142833,
+    row: "PF1480",
+}];
+
+/// The PF row allowing case `key` to build volume `v`, where one does.
+fn allowed(key: &str, v: f64) -> Option<&'static str> {
+    ALLOWED
+        .iter()
+        .find(|a| a.case == key && same(v, a.volume))
+        .map(|a| a.row)
 }
 
 /// The rank of a line's landing (higher is further on).
