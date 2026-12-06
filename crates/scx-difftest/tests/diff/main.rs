@@ -61,6 +61,7 @@ pub mod t_local;
 pub mod t_mass;
 pub mod t_math;
 pub mod t_mesh;
+pub mod t_mirrored_ring;
 pub mod t_nurbs;
 pub mod t_nurbs_surface;
 pub mod t_nurbs_surface_edit;
