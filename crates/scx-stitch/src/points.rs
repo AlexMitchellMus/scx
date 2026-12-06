@@ -6,7 +6,8 @@
 //!    largest coincidence, so each pair within coincidence (`max` of the two reaches) lies
 //!    in neighbouring cells. Each vertex is tested against the vertices of the 27 cells
 //!    round it with a larger index: candidate pairs in O(V) on spread-out input.
-//! 2. **Clearance.** A pair of one sheet is `Refused`, the lowest by sheet then ids.
+//! 2. **Clearance.** A pair of one sheet is `Refused`, the lowest by sheet then ids. Each
+//!    sheet's own pass ([`identify_own`]) has made such pairs one vertex before this runs.
 //! 3. **Components** of "within coincidence", fixed before any merge, numbered by their
 //!    lowest vertex (sheet, then id).
 //! 4. **One vertex per sheet.** A component with at most one vertex of each sheet is one
@@ -92,6 +93,60 @@ pub(crate) fn identify(
         settle(items, members, &mut out)?;
     }
     Ok(out)
+}
+
+/// The groups of one sheet's own `items` (every item of one operand, in id order) with two
+/// or more members, by their lowest member: the sheet's own pass (the 12-06 PF1467 ruling,
+/// the pin's `StitchFaces`, which glues coincident vertices whatever face or sheet they lie
+/// on). Each component of "within coincidence" is one vertex, its record kept as step 4's
+/// (the smallest reach, then the lowest point). [`chained_own`] checks them.
+pub(crate) fn identify_own(
+    items: &[Item],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Group>, StitchError> {
+    let pairs = pairs(items, budget, stop)?;
+    let mut sets = Sets::new(items.len());
+    for &(i, j) in &pairs {
+        sets.join(i, j);
+    }
+    let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..items.len() {
+        if sets.size(i) > 1 {
+            comps.entry(sets.root(i)).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for members in comps.into_values() {
+        stop.check()?;
+        let kept = members
+            .iter()
+            .copied()
+            .min_by(|&i, &j| keep_order(items, i, j))
+            .unwrap_or_default();
+        out.push(Group { members, kept });
+    }
+    Ok(out)
+}
+
+/// [`StitchUnsupported::Chain`] for an own group (of [`identify_own`]) with a member beyond
+/// coincidence of its kept one, as step 5's chains: the lowest such group's kept vertex and
+/// that member.
+pub(crate) fn chained_own(items: &[Item], groups: &[Group]) -> Result<(), StitchError> {
+    for g in groups {
+        let Some(k) = items.get(g.kept) else {
+            continue;
+        };
+        let far = g.members.iter().copied().find(|&m| {
+            items
+                .get(m)
+                .is_some_and(|it| it.point.distance(k.point) > coincidence(it, k))
+        });
+        if let Some(m) = far {
+            return Err(chain(items, k.operand, &[g.kept, m]));
+        }
+    }
+    Ok(())
 }
 
 fn same_sheet(items: &[Item], i: usize, j: usize) -> bool {

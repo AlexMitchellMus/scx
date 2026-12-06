@@ -41075,3 +41075,46 @@ that measure, independent of how the arc is stored, at the cost of differing fro
 sampled: none. retries: none. slow-downs: none expected (the twin arc is one to four spans, the
 quarter grid one to five; the comb's loft makes 20 walls instead of 24; not measured, batch
 case-cost). solidcore bugs: none.
+## stitch-self1 port slice 1 as built (12-06): PF1467, a sheet's own pass
+
+The rig case surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring stitches one
+plane sheet, the ring r 10..15 cut along one line: two coincident vertex pairs and two
+coincident open line edges. scx-stitch refused it (`vertices_within_coincidence`): identification
+refused any vertex pair of one sheet, and the edge stage paired only edges of two sheets. The pin
+(`heal/stitch/p2.rs` `do_stitching_body`) glues every coincident vertex pair whatever face or
+sheet it is on, and `glue_edges_at_vertex` then glues the edges with the same glued ends, so the
+cut becomes one seam the face uses twice (3 edges, 2 vertices).
+
+Built, per the 12-06 PF1467 SELF-SEW ruling: `scx_stitch::own::own`, each sheet's own pass, run
+before the between-sheet stages. `points::identify_own` makes each component of one sheet's
+"within coincidence" one vertex (kept by the merged-points rule: smallest reach, lowest point;
+a member beyond the kept one's coincidence is `Chain`, as step 5). The stitch's own `Build` then
+runs in an own mode: the members merged in place onto the first (`Build::fold`: edge ends moved,
+`Draft::merge_vertex`), the accuracy grown as for any group, and the edge stage's joins with two
+open edges of the sheet as candidates (no cuts). Sheet 0's pass is composed into the result's
+changes, as its slivers are; another sheet's pass keeps the ids it does not merge, and its
+merges are carried onto the report in the result's ids. The one-vertex-per-sheet rule stays for
+the between-sheet stage.
+
+Not ported: the pin's squeeze (`glue_or_squeeze`: a common edge shorter than twice the pair's
+distance is collapsed). An own pair joined by an edge whose midpoint path is shorter than twice
+their distance is still refused `VerticesWithinCoincidence` (`own::short`), decided up front.
+
+Mapping:
+- `heal::stitch::p2::Stitch::do_stitching_body` -> `scx_stitch::own::own` + `points::identify_own` (within one sheet: whole for glue; the squeeze as below)
+- `heal::stitch::p2::glue_or_squeeze` -> `scx_stitch::own::short` (partial: glue only; squeeze refused typed)
+- `heal::stitch::p2::Stitch::glue_edges_at_vertex` -> the edge stage's join (`edges::candidates` own mode), already ported for two sheets
+
+Tests (scx-stitch `sew`): `a_ring_cut_along_a_line_is_sewn_into_one_face_with_a_seam` (cut closed
+exactly, within coincidence, and within the rig case's gap 3.12e-4 through `sew_within`: one face,
+3 edges, 2 vertices, the seam used twice, two free circles, area pi (225 - 100) closed form,
+`scx_check::check` Stitched clean); `a_ring_cut_wider_than_coincidence_is_left_open`;
+`each_sheets_own_cut_is_sewn_and_named_in_the_result` (two rings, the second sheet's merges named
+under operand 1 in the result's ids). `one_sheets_vertices_within_coincidence_are_refused` (a
+vertex of reach 1 on the unit quad) still refuses: its pairs share unit edges (the squeeze case).
+No pin test covers `StitchFaces` within one face (coord/test-gaps.md line).
+
+sampled: none. retries: none (the own pass is decided up front from the sheet's own pairs; no
+fallback). slow-downs: one more vertex-pair grid per sheet (O(V), the same `pairs` as
+identification) on every stitch; the own Build runs only where a sheet has an own pair.
+solidcore bugs: none.

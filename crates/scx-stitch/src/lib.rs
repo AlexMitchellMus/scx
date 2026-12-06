@@ -5,6 +5,9 @@
 //! sheet copied in, and the vertices of different sheets that lie within coincidence
 //! identified as one vertex, by 04's merged-points row as its step-4 amendment rules (each
 //! sheet's own clearance refused per operand; a chain anchored to its sheet's vertices).
+//! Before that, each sheet's own pass (the 12-06 PF1467 ruling, the pin's `StitchFaces`
+//! within one face) makes its own vertices within coincidence of each other one vertex, and
+//! its own coincident open edges with the same ends one seam its faces use twice.
 //!
 //! The edge stage then cuts each edge at the other sheets' vertices within coincidence of
 //! its inside, and joins each pair of edges of two sheets with the same ends whose
@@ -27,6 +30,7 @@ mod edges;
 mod error;
 mod merge;
 mod orient;
+mod own;
 mod points;
 mod rebase;
 mod report;
