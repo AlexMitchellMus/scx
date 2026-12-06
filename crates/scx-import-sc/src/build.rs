@@ -100,6 +100,29 @@ pub fn surface(face: &record::Face, allowance_mm: f64) -> Result<(Surface, Kept)
         .map_err(|c| BuildError::at(Site::Body, c))
 }
 
+/// The bound a record stores for an offset face whose definition is `definition` and whose net
+/// (its form, the face's `nurbs`) is `net` (pin `blend_definition::offset_bound`, which
+/// SolidCraft calls when it moves a record's numbers itself): the bound this reader proves on
+/// these very numbers ([`surface`]'s offset, [`scx_surface::Offset::from_net`]), so a record
+/// moved outside the kernel, its numbers moved by the mover's own rounding, reads back as
+/// stored. It is the definition's stated bound where the moved numbers prove within it, and
+/// the proof's own, tighter than any point surely past, where they do not; the pin re-proves
+/// from scratch in both cases. Either way the reader takes it.
+///
+/// # Errors
+///
+/// [`BuildError`] at [`Site::Body`]: [`BuildCause::Structure`] for a net that is no spline,
+/// [`BuildCause::Offset`] for a definition its net is surely not within (the stated bound
+/// broken by a point surely past it), a net past the base's domain, or a fold; and the
+/// causes of making the base and the net from their numbers.
+pub fn offset_bound(
+    definition: &record::blend::OffsetDefinitionRecord,
+    net: &record::Surface,
+) -> Result<f64, BuildError> {
+    geom::offset_bound(definition, net, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|c| BuildError::at(Site::Body, c))
+}
+
 /// Where each record entity went: the id of the entity at each record position.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Index {

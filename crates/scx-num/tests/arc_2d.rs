@@ -453,3 +453,103 @@ fn a_direction_is_square_to_a_radius_when_across_it() {
         Err(ArcRefusal::NoDirection)
     );
 }
+
+/// The pin's `short_lines_on_a_circle_give_its_centre_and_radius` (kernel math.rs): chords of a
+/// circle give its centre and radius, in any order; an end off the circle by just under the
+/// slack still fits and by just over does not; an ellipse, corners on one circle, two lines, a
+/// bad tolerance and an end that is not finite give no circle, each with its cause.
+#[test]
+fn short_lines_on_a_circle_give_its_centre_and_radius() {
+    use scx_num::fmath::sin_cos;
+    use scx_num::math::{LinesOnCircleRefusal as R, lines_on_circle_2d};
+    let centre = [127.0, 183.0];
+    let lines = |at: &dyn Fn(f64) -> [f64; 2], from: f64, to: f64, n: usize| {
+        let t = |i: usize| from + (to - from) * i as f64 / n as f64;
+        (0..n).map(|i| [at(t(i)), at(t(i + 1))]).collect::<Vec<_>>()
+    };
+    let ellipse = |rx: f64, ry: f64| {
+        move |t: f64| {
+            let (s, c) = sin_cos(t);
+            [centre[0] + rx * c, centre[1] + ry * s]
+        }
+    };
+    let circle = |r: f64| ellipse(r, r);
+    let distance = |p: [f64; 2], q: [f64; 2]| scx_num::fmath::hypot(p[0] - q[0], p[1] - q[1]);
+    let mut reordered = lines(&circle(2.0), 0.0, PI, 40);
+    reordered.reverse();
+    reordered.swap(3, 17);
+    for (path, r) in [
+        (lines(&circle(2.0), FRAC_PI_2, PI, 1000), 2.0),
+        (lines(&circle(2.0), 0.0, TAU, 64), 2.0),
+        (lines(&circle(500.0), 0.0, 0.1, 50), 500.0),
+        (lines(&circle(2.0), 0.0, FRAC_PI_2, 3), 2.0),
+        (reordered, 2.0),
+    ] {
+        let found = lines_on_circle_2d(&path, 1e-6);
+        assert!(
+            found.is_ok_and(|c| distance(c.centre, centre) < 1e-6 && (c.radius - r).abs() < 1e-6),
+            "{found:?} for {} lines of radius {r}",
+            path.len()
+        );
+    }
+    // The slack is `tol` times one more than the span from the first end to the one furthest
+    // from it: 1e-6 * (1 + 2 sqrt 2), about 3.83e-6, for a quarter of radius 2.
+    for (by, fits) in [(3.7e-6, true), (3.9e-6, false)] {
+        let mut path = lines(&circle(2.0), 0.0, FRAC_PI_2, 100);
+        let (s, c) = sin_cos(FRAC_PI_2 * 0.2);
+        path[20][0] = [centre[0] + (2.0 + by) * c, centre[1] + (2.0 + by) * s];
+        let got = lines_on_circle_2d(&path, 1e-6);
+        assert_eq!(got.is_ok(), fits, "pushed out by {by}");
+        if !fits {
+            assert_eq!(got, Err(R::OffCircle));
+        }
+    }
+    let corners = |at: &[[f64; 2]]| at.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>();
+    let quarter = lines(&circle(2.0), 0.0, FRAC_PI_2, 100);
+    let mut bad_end = quarter.clone();
+    bad_end[50][1][0] = f64::NAN;
+    for (path, tol, why) in [
+        (
+            lines(&ellipse(2.0, 1.9), 0.0, FRAC_PI_2, 100),
+            1e-6,
+            R::OffCircle,
+        ),
+        (
+            corners(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]),
+            1e-6,
+            R::TooFewLines,
+        ),
+        (
+            corners(&[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]]),
+            1e-6,
+            R::LineLongerThanRadius,
+        ),
+        (
+            corners(&[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+            ]),
+            1e-6,
+            R::LineLongerThanRadius,
+        ),
+        (lines(&circle(2.0), 0.0, FRAC_PI_2, 2), 1e-6, R::TooFewLines),
+        (quarter.clone(), f64::NAN, R::BadTolerance),
+        (quarter, -1e-6, R::BadTolerance),
+        (bad_end, 1e-6, R::NotFinite),
+    ] {
+        assert_eq!(
+            lines_on_circle_2d(&path, tol),
+            Err(why),
+            "{path:?} within {tol}"
+        );
+    }
+    // Every line's ends on one line: no circle through the spread ends, decided exactly.
+    let straight = corners(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+    assert_eq!(
+        lines_on_circle_2d(&straight, 1e-6),
+        Err(R::NoCircle(ArcRefusal::Collinear))
+    );
+}
