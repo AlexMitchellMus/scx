@@ -776,6 +776,8 @@ pub(crate) struct Points {
     pub(crate) across: Vec<([u32; 2], Vec3)>,
     /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
     pub(crate) unshaped: Option<f64>,
+    /// What limited the face's shaping, each once, in the order met ([`crate::ShapeLimit`]).
+    pub(crate) limits: Vec<crate::ShapeLimit>,
     /// The pole points of the face [`refine`] last meshed whose net refused its limit normal,
     /// each with the `uv` of its corners there and the net's reason (the pin's
     /// `averaged_poles`).
@@ -986,7 +988,13 @@ impl Points {
         self.creases.clear();
         self.sided = false;
         self.unshaped = None;
+        self.limits.clear();
         self.averaged.clear();
+    }
+
+    /// Notes `why` as a limit of the face's shaping, once.
+    pub(crate) fn limit(&mut self, why: crate::ShapeLimit) {
+        crate::stats::note(&mut self.limits, why);
     }
 
     /// Names the pole point `at` (a corner at `uv`) as one whose net refused its limit normal.
@@ -1457,12 +1465,16 @@ pub(crate) fn refine(
                 s.push(g, surface.point(g), None, false);
             }
         }
-        if let Some(min) = shaping
-            && shaped < crate::shape::ROUNDS
-            && shape_round(s, &tris, min, scale, zone, surface, budget).map_err(failed)?
-        {
-            shaped += 1;
-            continue;
+        if let Some(min) = shaping {
+            if shaped < crate::shape::ROUNDS {
+                if shape_round(s, &tris, min, scale, zone, surface, budget).map_err(failed)? {
+                    shaped += 1;
+                    continue;
+                }
+            } else {
+                // The rounds ran out: named if the face is left sharper ([`unshaped`]).
+                s.limit(crate::ShapeLimit::Points);
+            }
         }
         // A triangle that folds back on another face's may lean at a corner alone.
         if !s.across.is_empty() {
@@ -1948,7 +1960,10 @@ fn shape_round(
 #[cold]
 #[inline(never)]
 fn unshaped(s: &mut Points, tris: &[[u32; 3]], min: f64, zone: f64) -> Option<()> {
-    let sharpest = crate::shape::sharpest(s, tris, zone)?;
+    let (sharpest, corner) = crate::shape::sharpest_named(s, tris, min, zone)?;
+    if corner {
+        s.limit(crate::ShapeLimit::Corner);
+    }
     s.unshaped = (sharpest < min).then_some(sharpest);
     Some(())
 }
