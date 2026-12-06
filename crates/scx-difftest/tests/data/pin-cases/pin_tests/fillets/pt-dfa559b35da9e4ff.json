@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 13
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          0.3
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-dfa559b35da9e4ff",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/face_surface_eval.rs::a_bore_rims_round_is_its_torus"
+  ],
+  "records": "bodies/98b9bf13f5c5c6f8.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

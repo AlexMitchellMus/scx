@@ -986,3 +986,144 @@ pt-c54583aa0387168a%230 7a7272cbc42a6bf6 built ok 40d64afd36883198 ok
 pt-c5548ccee51562e5%230 221ad2a577b15773 refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%200.49
 pt-c5a26794e356e226%230 6de612b5546c3ca7 built ok 40df492f2eb19359 ok
 pt-c5f674e03bde3778%230 abec5a1c71937588 built ok 40b9ccec003cc212 ok
+pt-c6f42624d71a60fb%230 1a2864cb621e9614 built ok 40b504b6f22faa9d ok
+pt-c6f8883763eb7373%230 9ddb095b5cad5cec built ok 40b504c82577d118 ok
+pt-c716dcd61cbb66cb%230 c1341f15103d0a44 refused solidcore%20failed%20%28status%201006%29
+pt-c733b4cbbd481001%230 654c7ec9863b7f88 built ok 413a8c4f6a0502a0 ok
+pt-c78a8344d1176513%230 b116b3755b405923 built ok 40f27878a978ad3f ok
+pt-c7cfdc933da8c55a%230 53d73f6debb51f70 built ok 4105f6a679df487f ok
+pt-c7f587c8da3a92a1%230 2b448abbf49049a3 built ok 40b4eb000c957b48 ok
+pt-c85faa39f168d07f%230 7570be8df483cd06 built ok 40a18c570dbcf918 ok
+pt-c8cc2c6dcd552538%230 d0dbd2b6b6293ef7 built ok 40c9a33333333332 ok
+pt-c8db41ba7a233935%230 591969c7fb62b250 built ok 40c9692aaaaaaaaa ok
+pt-c8ed1b8440df61ef%230 ddf46e57dcba4235 built ok 40b504af9f722203 ok
+pt-c90a76fe1f0165aa%230 3df4bd4c49e261ce built ok 4190739cbc1de943 ok
+pt-c93da39137535d56%230 94fd219a848040f4 built ok 40e73e9ee605f75f ok
+pt-c963274792443a41%230 5bbeb6d83e164eee built ok 40c1fa823b81f8c3 ok
+pt-c963c78f00cba679%230 905263b0da4dc055 built ok 40fcf67751cb4e45 ok
+pt-c968874193b59312%230 c570ce3dd75c60c7 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.9774168909669765
+pt-c979ed39f5585afa%230 524718be45705f89 built ok 40be6fa32846ff52 ok
+pt-c9a25d9669541fed%230 056e0122ce108db7 built ok 413647b095fafd60 ok
+pt-c9c94538b4d7ba91%230 a4075cfd01dc9d27 built ok 40393267bba4a375 ok
+pt-c9cbaf3224433027%230 8312688b890cfe3a built ok 40ebf2363d66c017 ok
+pt-c9e9f690e6dfb9cd%230 8455b454fb14dce3 built ok 40e6acb23456bf24 ok
+pt-ca38a2c0144620a3%230 0ebd83542fa019fc built ok 40e842eb90733625 ok
+pt-ca9ad4a87bffbd11%230 88c7a31092f88590 built ok 40d9213f4e17f0de ok
+pt-cabe2b7d441d15f8%230 4decec2d4da1e5f6 built ok 40fcf6808a5c7ee9 ok
+pt-cae1d9b024e8a619%230 ab02c738177cb2fa built ok 4036d1913242e17c ok
+pt-cae2bede86a327e9%230 5d5905f148edcd86 built ok 40c93a9585d6aac8 ok
+pt-caf7afd35c7aa2e8%230 80dd9f4c959c8d3f built ok 41ec7f3c2b1417f8 ok
+pt-cb0ae3e71d87648a%230 5230aa34831ee77c built ok 40393267bba4a376 ok
+pt-cb5c8a1236d6917d%230 c6f8eb2a28ee3009 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%202.9900000000000015
+pt-cba5a1f8d10e227f%230 25acc14e8a366802 built ok 403b23168652831c ok
+pt-cbbcafbd2e9380ed%230 67cbe7625cf882cd built ok 40beaaaaaaaaaaa8 ok
+pt-cce90082c15a47bc%230 21cba9bd8c059369 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet%20at%20%2816.000%2c%200.000%2c%200.000%29:%20two%20rounds%20side%20by%20side%20round%20a%20vertex%20of%20four%20edges%20would%20meet%20in%20a%20step%20there%2c%20a%20corner%20that%20is%20not%20built%20yet%3b%20round%20only%20one%20of%20the%20two%20edges
+pt-ccf81da09620ba8c%230 26993376c22e47c6 built ok 40d731e2681eaa50 ok
+pt-cd513b8a984db868%230 8d2a4291016aec9a built ok 40b5c2f0766545b7 ok
+pt-cd531aaa56ba42dc%230 b5f9cb73a9642dfd built ok 40b504e0b6b9a757 ok
+pt-cd7e3bdbf56db433%230 f91acaae1b2f74d9 refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%200.19140522729779952
+pt-cde26c13863d290b%230 a8dfaf11257b82fc built ok 40d3bbb2d96fd32a ok
+pt-ce16c25c151dcbb2%230 8a6a9d1e87a654c3 built ok 418db35f01aae9c7 ok
+pt-ce828417523d4a26%230 e3196067d7f6084c built ok 403b2e6ecdbd1e84 ok
+pt-ce9214c310907398%230 dc5ab303c1aa1567 built ok 40df5652726ee483 ok
+pt-cea35836e499d522%230 9b0db4b801240c85 built ok 409336da42b28af0 ok
+pt-cea9daea290576ae%230 d613cf4bfb57621e built ok 40b4fafbc1634c41 ok
+pt-ceaf418d4d0d2a75%230 fde46e6039c04f66 built ok 40b4eafe867ae92c ok
+pt-ceca70cc14310bd5%230 f38717ac5fba1a6b built ok 40dee58bae5ba03f ok
+pt-ced17184575dec60%230 bc672354a46dc192 built ok 4092ba94d0507dc7 ok
+pt-cf22f1d1e0285d7d%230 4b3b3e9291d899cb built ok 40e9961bb6f3ed37 ok
+pt-cf40112f4980d717%230 c66cc7298a3526f8 built ok 41ec7dfc87bdec1a ok
+pt-cf4c586a424c6c69%230 849bf13031ed7413 built ok 40e9975eb5e9a63f ok
+pt-cf738cf7be887bc0%230 0f55879ca5b26b25 built ok 40bdd00d35e95f0d ok
+pt-cfb64d5c84409ec7%230 0d9de27fa6f4f42f refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%200.6251576204063222
+pt-cfb80c78465a0405%230 2406cabcdb93b235 refused invalid%20argument
+pt-cfb9c07afbaf53af%230 64850a5e7b0d2078 built ok 40ebee5eaac779d0 ok
+pt-d00449d9290113b0%230 1fa1647ce74b8eb2 built ok 40d0ecdc68c4e278 ok
+pt-d0832451a16aa550%230 968a8a7884c77975 built ok 40ebf2363d66c017 ok
+pt-d09793dc91925ffa%230 119f4c0b73b4c599 built ok 410618419d7d99a8 ok
+pt-d0c484a103b90942%230 590898e7d654b407 built ok 40f79f3ebb2e0c39 ok
+pt-d0cda3c22e875c24%230 faa62d98310e7ebb built ok 40d731ef4ed91d90 ok
+pt-d0e0c87458044017%230 e2ea590d8e6cfea6 built ok 40d252c67b4b5558 ok
+pt-d0e1b7ce2716bd81%230 4c9b9c072d04228f built ok 40e73e97e5ed1494 ok
+pt-d11edbbf1ddcf7c1%230 dbf928d665342446 built ok 40df7cba00166d4c ok
+pt-d1386a2eda5c16e4%230 a6618668013efe24 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.5
+pt-d13c7b5f65269629%230 82a1324dd4a801b3 built ok 40c9af0000000000 ok
+pt-d1e303158a2be415%230 b8cb587ce7f33d8b built ok 40dcc084a9de46cc ok
+pt-d221362d6cce685d%230 53d213c7090147d7 built ok 40c03a26faa88389 ok
+pt-d239ea2ed5e93983%230 5d0ba72104623233 built ok 4124848aeaa0e921 ok
+pt-d247d4ffe9d756e9%230 50ac36a9ac7dcec4 built ok 40f261cc334a56f8 ok
+pt-d2a3be4979db0d0c%230 5773b8e4b4879dce built ok 40fcf67e3c1a1298 ok
+pt-d2ac03ddd1e5476d%230 5aeedea6f3c2b4fd built ok 40fda505e397d2ba ok
+pt-d2b2604bcc07dba2%230 85c2e1523b554977 built ok 40b504aaa894a39a ok
+pt-d2c8784184fdaed1%230 0b685feaaa398ee5 built ok 40dedbdd6fbc8b1e ok
+pt-d30e6338096b58f7%230 37237410d62b06b0 refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%202.9900000000000575
+pt-d3245f0460c846b5%230 6d3b25d5dcf90b87 built ok 40b4eb003eeb64e5 ok
+pt-d35549516be9439c%230 aea118d7651e2509 built ok 40e2479d52bc09fe ok
+pt-d35a8916bd957438%230 75a08477b2df867c built ok 40f7a2c6682057f2 ok
+pt-d3a1be8c33422976%230 60b586b1fe03a223 built ok 40c22809cdd4aafb ok
+pt-d3b3d23462c1f8bf%230 303dc7a86fa14175 built ok 40c03a26faa88388 ok
+pt-d41b6662e219d8e2%230 7f7ac4be7eb0c704 built ok 40b568e19bf80813 ok
+pt-d47556ba8637743b%230 72473fe706c271cb built ok 40fcf682d8b2f65b ok
+pt-d490d2d2a975f2e7%230 f367ede8cc7c633d refused the%20setback%20at%20vertex%207%20does%20not%20fit:%20below%209.98999999999996%20fits
+pt-d493c21795ba0b64%230 b3ba10cc86a20f65 built ok 40d0287521b1177c ok
+pt-d5d9932650037cde%230 7e53ef1e85e0e9e6 built ok 40c9345000000000 ok
+pt-d5da46607a697618%230 c3ffbdf08854746b built ok 40c03a26faa8838c ok
+pt-d5fc488fc3d2d2ba%230 42e26c867f47303b built ok 409cbf97615ebc36 ok
+pt-d64685953a8c0f13%230 d4267955a0d47022 built ok 410618e8eaa44f42 ok
+pt-d6dd43addec00565%230 df4f13ca05473858 built ok 4081d00000000000 ok
+pt-d73f95d060f02de2%230 86247adf13c52d15 built ok 40b4eb05a71d5645 ok
+pt-d8519af106e4f42a%230 453e4669bd258622 built ok 40c969a6847dab60 ok
+pt-d853243122275145%230 d98178a6d9ff1b5f built ok 40b46935d8c0cc90 ok
+pt-d87d10212735939a%230 8815a1b8d2a0dc35 refused too%20large:%20the%20largest%20Radius%20that%20fits%20is%200.09959186771484382
+pt-d88753dbbf7caffe%230 63f8beef398e49fc built ok 4092aa534141f72d ok
+pt-d88e0117a474d491%230 20eb7f1267643af2 built ok 40c93a9585d6aac8 ok
+pt-d8daa340e55448a7%230 67cb7553b3def824 built ok 40a017caa67fc2b3 ok
+pt-d8e5a94180013d9e%230 0fd0608deea53ea8 built ok 40393267bba4a375 ok
+pt-d8e6e3fca69b323a%230 707ac9532f2ef0a3 built ok 40d92040bcb4011c ok
+pt-d9f318c1503888b6%230 6df1220c0c1b0bf8 built ok 40fcf6799fd17416 ok
+pt-da065d23e5b038c4%230 448647de612c4c7f built ok 40c74d75ecb4a688 ok
+pt-da3b7aaf39a738e9%230 ec872549cdeb7b4b built ok 40cf16a0da460082 ok
+pt-da999b44b9727544%230 c4069a5705905b88 built ok 40dcbd261aab12e9 ok
+pt-da9de2e449bbad24%230 b1275f7c0518d5c7 refused not%20supported%20yet:%20a%20convex%20and%20a%20concave%20round%20meeting%20at%20a%20vertex%20of%20four%20edges%20are%20not%20supported%20unless%20one%20continues%20the%20other%20across%20a%20tangent%20seam:%20they%20lie%20on%20opposite%20sides%20of%20their%20faces%20there%20and%20have%20no%20crossing%20to%20mitre%20on%2c%20at%20any%20size%20%28%2310876%29
+pt-dac8e16cfc442338%230 836e1a5676cb4928 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20corner%20was%20refused%20at%20its%20vertex%20%28the%20error%20info%20says%20why%29
+pt-daec788bc5e06180%230 698c9bcd50e61840 built ok 40c949b7f5f9aea5 ok
+pt-daf8c40a600b7af0%230 b8cc294f49837eeb built ok 4036dce979ad7ce4 ok
+pt-db056f451b9d90a0%230 2cc20c243bca39f8 built ok 40b6098c01e21a6d ok
+pt-db462a795e612b94%230 347826bb1cc924d5 built ok 409e7da9e8a554e1 ok
+pt-db47e1c653b1a124%230 92eb6b5e9c103fef built ok 40393267bba4a375 ok
+pt-db652d229c288211%230 cf75055ffc94087c built ok 410995daef6332e0 ok
+pt-db7a80b7a5230a07%230 04a67e76a1e849a8 built ok 413a8c4f6a05029e ok
+pt-dba5ec92a9d85b16%230 c23c1da2ca2e525c built ok 403b1b369883d0ed ok
+pt-dbbcbf50eb9b986d%230 f7a5a243655705b4 built ok 40d028897fa9578a ok
+pt-dbf76a4ab1529fb0%230 98cd4322890e8f64 built ok 40c9342256175aaa ok
+pt-dc456489be4d7775%230 080adc13f2ef2409 built ok 401966dcff4b3bae ok
+pt-dc4fbf6d8e5269d0%230 e3bdc488a5c2d6f0 built ok 40a639dab9c1e499 ok
+pt-dd2509279d9afb58%230 56057efab10c1351 input from_record:%20not%20supported%20yet:%20an%20edge%20tolerance%20over%20the%20kernel%27s%20limit
+pt-dd664f6edc73deac%230 cd69fd20e461457b built ok 40b9f9023a35934c ok
+pt-dd86a8aef79ebcde%230 200558abd45aba8f built ok 40a1d2660d1a8b9c ok
+pt-dd9a4aa8d2e12e49%230 cc920d06e7c5196d built ok 40d50a0ad683beaf ok
+pt-dda09923c6723a7a%230 19926e9d3b0b41bf built ok 40e842eb862a0730 ok
+pt-ddb247074bc5cbb3%230 68460ea1d7a1265d built ok 40c03a26faa88389 ok
+pt-de25af541bbaecc7%230 cfd50c916400aabc refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%205
+pt-dea359910674a723%230 3b2f0763ae634e38 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.5
+pt-dec9f075fd166dbd%230 fd84d22a25be2110 built ok 40ed3415939fed3f ok
+pt-ded741b979b07c15%230 dba5ed00fae6a9ae built ok 40ceb688678df55d ok
+pt-deebe8fe20c8e1a8%230 8f432293fe3535d5 built ok 40e30a41208fd46a ok
+pt-df526fda97704212%230 f08ad99279e7fde6 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Corner%20Error:%20Corner%20Edge%20Computation%20Failure
+pt-dfa559b35da9e4ff%230 f04e16f4542db7fd built ok 40c00afe53cb4d86 ok
+pt-dfc5fee3327b92cf%230 8a66ceacf36cd2a9 refused too%20large:%20the%20largest%20Distance%20that%20fits%20is%200.4999999994500115
+pt-dfd727c7575a85af%230 2c7d002e03c54d04 built ok 40f7abcc71afc1d2 ok
+pt-dfe3d4bd6d18734c%230 0278341ee3a72d47 built ok 40393267bba4a374 ok
+pt-dfe4e2ef922ed06a%230 0c1127abbbc0d3c3 built ok 0000000000000000 ok
+pt-dffb54cb73344feb%230 2de0165178909363 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Corner%20Error:%20Corner%20Edge%20Computation%20Failure
+pt-e010a8b3bcc3226f%230 4b63ba5b9b579e32 built ok 40c54c438f60a28b ok
+pt-e036767140b19322%230 0233635b7cf12096 built ok 40c967a6301b4557 ok
+pt-e095f0c01a1147be%230 883f5e76f4801ba6 built ok 40a4b37414969045 ok
+pt-e0bcbdd14827bf3b%230 eb7e858547aefcec built ok 4092aad6ff7d51c8 ok
+pt-e0ffa4b14a2c26ba%230 cbcf5efcd1308adf built ok 40c3c1eaddbd79bf ok
+pt-e130c16c31c93eac%230 cbc5bb7b4f8c71f2 built ok 4035256511282957 ok
+pt-e15921a07c7efb80%230 ca47ea7549c3ac5d built ok 40d9213f4e17f0de ok
+pt-e180e8398c069174%230 1ca790eba6b23f16 built ok 40ebf2363d66c017 ok
+pt-e18c3f0d9f55233a%230 4d3d605e9febc01e built ok 40b7563f6e7bffa9 ok
+pt-e24d1e00339c1a86%230 d876009c9d631732 built ok 4035358fb9d0020d ok
+pt-e2620cd77c5156b6%230 a6f85e37bf58bcec built ok 40fd0319c67c046a ok
