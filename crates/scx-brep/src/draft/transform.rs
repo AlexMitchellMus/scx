@@ -30,10 +30,15 @@
 //!   an edge or a vertex, and on a use whose pcurve the map carried exactly (kept, or mapped
 //!   by the `UvMap`), stays certified with its bound times the scale, and is kept at any
 //!   size, as the identity keeps it (row PF1628: the record says the edge is a fit, which
-//!   routes the blend's trace, so a turned body routes as the unmoved one). The map's own
-//!   rounding of the coordinates is taken as the curve and surface edits take it (within
-//!   [`SIMILAR`]), not added to the bound. Under any other map, and for a pcurve made again,
-//!   the certificate read other geometry, so it is kept as `Unproven`, scaled.
+//!   routes the blend's trace, so a turned body routes as the unmoved one). The kept bound
+//!   also takes the map's own arithmetic (row PF1662, [`Rounding`]): the edits build each
+//!   image as a similarity once the map is one to [`SIMILAR`], and round the coordinates they
+//!   map, so the image of a point `x` is within `lin |x| + base` of `A x + t`. That is added
+//!   to the bound at the entity's reach (its farthest point from the origin, plus the origin
+//!   of the frame its kind is built on), and the bound's own scale is taken from above. A
+//!   certified use on a procedural face, whose definition's frames this does not reach, is
+//!   kept as `Unproven`. Under any other map, and for a pcurve made again, the certificate
+//!   read other geometry, so it is kept as `Unproven`, scaled.
 //!
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
@@ -60,10 +65,10 @@ use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
-    AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle2, Curve2, CurveError, Ellipse2,
+    AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle2, Curve, Curve2, CurveError, Ellipse2,
     Hyperbola2, Line2, ParamShift,
 };
-use scx_num::cert::{Basis, Cert, Recorded};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -236,6 +241,116 @@ fn stretch(a: &Affine) -> (f64, bool) {
     }
 }
 
+/// The unit roundoff.
+const UNIT: f64 = f64::EPSILON / 2.0;
+
+/// `γ_n = n u / (1 - n u)`, the relative error of an `n`-term inner product in floating
+/// point (Higham, *Accuracy and Stability of Numerical Algorithms*, §3.1).
+fn gamma(n: f64) -> f64 {
+    n * UNIT / (1.0 - n * UNIT)
+}
+
+/// What a similarity's edits add to a kept certificate (row PF1662, module docs, Accuracy):
+/// the image of a point `x` they build is within `lin |x| + base` of the exact `A x + t`, and
+/// a distance grows by at most `scale`.
+///
+/// - **Rounding.** Each mapped coordinate is a four-term inner product, `t_i + Σ a_ij x_j`,
+///   so it is within `γ_4 (|t_i| + Σ |a_ij| |x_j|)`, and the point within
+///   `γ_4 (|t| + |A|_F |x|)`. The stretch an edit scales a size by (a square root of a dot
+///   product) and that product are within the same `γ_4 |A|_F` per unit of size.
+/// - **Similarity.** An edit builds a similarity image (a circle stays a circle, a cylinder a
+///   cylinder) once its frame axes' images are square and of one length to [`SIMILAR`]
+///   (`|p·p - q·q| <= S (p·p + q·q)`, `|p·q| <= S (p·p + q·q)`): their lengths are then
+///   within `S k` of their mean `k` and their cosines within `2 S`, so the frame it builds by
+///   Gram-Schmidt has its axes within `S k`, `3 S k` and `5 S k` of their images, and the
+///   linear part is within `√35 S k < 6 S k` of the similarity built. That is `6 S k` per unit
+///   of distance from the frame's origin, and 0 where the columns are square and of one length
+///   exactly (a quarter turn, a power-of-two scale, a mirror in a world plane).
+/// - **Scale.** The largest stretch is within `3 S` of `k` for such a map (the Gram matrix's
+///   eigenvalues, Gershgorin), and `k` is within `S` of the scale used where it is snapped to
+///   one, so `grow (1 + 6 S)` bounds it; `grow (1 + γ_4)` where the columns are exact.
+struct Rounding {
+    lin: f64,
+    base: f64,
+    scale: f64,
+}
+
+impl Rounding {
+    fn new(a: &Affine, grow: f64) -> Self {
+        let axes = [a.x_axis(), a.y_axis(), a.z_axis()];
+        let exact = axes.iter().enumerate().all(|(i, p)| {
+            axes.iter()
+                .skip(i + 1)
+                .all(|q| p.dot(*q) == 0.0 && p.dot(*p) == q.dot(*q))
+        });
+        let norm = axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt() * (1.0 + gamma(4.0));
+        let (drift, spread) = if exact {
+            (0.0, gamma(4.0))
+        } else {
+            (6.0 * SIMILAR * grow, 6.0 * SIMILAR)
+        };
+        Self {
+            lin: drift + gamma(4.0) * norm,
+            base: gamma(4.0) * a.translation_part().length() * (1.0 + gamma(4.0)),
+            scale: grow * (1.0 + spread),
+        }
+    }
+
+    /// A kept bound `b` after the map, at an entity whose reach is `reach`: rounded up.
+    fn kept(&self, b: f64, reach: f64) -> f64 {
+        (b * self.scale + self.lin * reach + self.base) * (1.0 + gamma(3.0))
+    }
+}
+
+/// An edge's reach ([`curve_reach`] over its interval); `None` for a collapsed edge, which
+/// has no curve.
+fn edge_reach(g: &crate::record::EdgeGeom) -> Option<f64> {
+    match &g.shape {
+        EdgeShape::Curve { curve, interval } => Some(curve_reach(curve, *interval)),
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// How far the geometry a curve's image is built from reaches over `over`: its farthest
+/// point from the origin there (a NURBS curve's control hull there, whose points the map
+/// rounds), plus the origin of the frame a line or conic is built on, `|x - o| <= |x| + |o|`.
+fn curve_reach(curve: &Curve, over: Extent1d) -> f64 {
+    let b = curve.enclose_over(over.min(), over.max());
+    let (x, y, z) = (b.x.mag(), b.y.mag(), b.z.mag());
+    let far = (x * x + y * y + z * z).sqrt();
+    let origin = match curve {
+        Curve::Line(l) => l.origin().to_vec().length(),
+        Curve::Circle(c) => c.frame().origin().to_vec().length(),
+        Curve::Ellipse(c) => c.frame().origin().to_vec().length(),
+        Curve::Parabola(c) => c.frame().origin().to_vec().length(),
+        Curve::Hyperbola(c) => c.frame().origin().to_vec().length(),
+        _ => 0.0,
+    };
+    (far + origin) * (1.0 + gamma(4.0))
+}
+
+/// How far the geometry a surface's image is built from reaches about points `near` from the
+/// origin: `near` plus the origin of an analytic kind's frame, or a NURBS surface's farthest
+/// control point. `None` for a procedural surface, whose definition's frames are not read here.
+fn surface_reach(surface: &Surface, near: f64) -> Option<f64> {
+    let origin = |f: &scx_num::frame::Frame| f.origin().to_vec().length();
+    let r = match surface {
+        Surface::Plane(s) => near + origin(s.frame()),
+        Surface::Cylinder(s) => near + origin(s.frame()),
+        Surface::Cone(s) => near + origin(s.frame()),
+        Surface::Sphere(s) => near + origin(s.frame()),
+        Surface::Torus(s) => near + origin(s.frame()),
+        Surface::Nurbs(n) => n
+            .points()
+            .points()
+            .iter()
+            .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
+            .fold(near, f64::max),
+        _ => return None,
+    };
+    Some(r * (1.0 + gamma(4.0)))
+}
+
 /// The sign of the linear part's determinant, for a map proved regular.
 fn mirrors(a: &Affine) -> bool {
     let (x, y, z): (Vec3, Vec3, Vec3) = (a.x_axis(), a.y_axis(), a.z_axis());
@@ -250,10 +365,14 @@ struct Bounds {
     zone: Length,
     /// `None`'s image where the map stretches: one record shared by every entity.
     widened_zone: Option<Arc<Recorded>>,
+    /// What the map's arithmetic adds to a kept certificate.
+    rounding: Rounding,
 }
 
 impl Bounds {
-    fn new((grow, similar): (f64, bool), zone: Length) -> Option<Self> {
+    fn new(a: &Affine, zone: Length) -> Option<Self> {
+        let (grow, similar) = stretch(a);
+        let rounding = Rounding::new(a, grow);
         let widened = zone * grow;
         let widened_zone = if grow > 1.0 {
             Some(Arc::new(Recorded {
@@ -268,6 +387,7 @@ impl Bounds {
             similar,
             zone,
             widened_zone,
+            rounding,
         })
     }
 
@@ -275,8 +395,13 @@ impl Bounds {
     /// carried exactly, `None` where the map changed it and took it within the resolution
     /// (never for a Sampled record: dropping it would read as a bound; never for a certificate
     /// a similarity keeps: the identity keeps it at any size, module docs).
-    fn map(&self, rec: Option<&Arc<Recorded>>, entity: Entity) -> Result<Option<Arc<Recorded>>> {
-        let image = self.map_use(rec, entity, Carried::Exact)?;
+    fn map(
+        &self,
+        rec: Option<&Arc<Recorded>>,
+        entity: Entity,
+        reach: impl FnOnce() -> Option<f64>,
+    ) -> Result<Option<Arc<Recorded>>> {
+        let image = self.map_use(rec, entity, Carried::Exact, reach)?;
         let changed =
             rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
         Ok(image.filter(|r| {
@@ -289,31 +414,39 @@ impl Bounds {
 
     /// A use's bound after the map, kept at any size: a use's `None` says its pcurve is exact
     /// (01 §2.1). A certificate stays one under a similarity where `carried` is
-    /// [`Carried::Exact`] (module docs). `Overflow` naming `entity` where the scaled bound is
-    /// not finite.
+    /// [`Carried::Exact`] and `reach` gives the entity's reach (module docs): its bound then
+    /// takes the map's arithmetic ([`Rounding::kept`]). `reach` is read only for such a
+    /// certificate. `Overflow` naming `entity` where the scaled bound is not finite.
     fn map_use(
         &self,
         rec: Option<&Arc<Recorded>>,
         entity: Entity,
         carried: Carried,
+        reach: impl FnOnce() -> Option<f64>,
     ) -> Result<Option<Arc<Recorded>>> {
         let Some(rec) = rec else {
             return Ok(self.widened_zone.clone());
         };
-        let keeps_cert = self.similar && carried == Carried::Exact;
         let certified = matches!(rec.basis, Basis::Certified(_));
-        if self.grow == 1.0 && (!certified || keeps_cert) {
+        let kept_at = if self.similar && carried == Carried::Exact && certified {
+            reach()
+        } else {
+            None
+        };
+        if self.grow == 1.0 && !certified {
             return Ok(Some(Arc::clone(rec)));
         }
-        let acc = rec.acc.length() * self.grow;
-        let scaled = |mut c: Cert| {
-            c.bound = c.bound * self.grow;
-            c
-        };
-        let basis = match rec.basis {
-            Basis::Certified(c) if keeps_cert => Basis::Certified(scaled(c)),
-            Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(scaled(c)),
-            b => b,
+        let (acc, basis) = match (rec.basis, kept_at) {
+            (Basis::Certified(mut c), Some(at)) => {
+                c.bound = Length::from_mm(self.rounding.kept(c.bound.mm(), at));
+                let acc = self.rounding.kept(rec.acc.length().mm(), at);
+                (Length::from_mm(acc), Basis::Certified(c))
+            }
+            (Basis::Certified(mut c) | Basis::Unproven(mut c), _) => {
+                c.bound = c.bound * self.grow;
+                (rec.acc.length() * self.grow, Basis::Unproven(c))
+            }
+            (b, _) => (rec.acc.length() * self.grow, b),
         };
         let acc = Accuracy::new(acc).ok_or(TransformError::Overflow { entity })?;
         Ok(Some(Arc::new(Recorded { acc, basis })))
@@ -363,7 +496,7 @@ impl Draft {
         }
         let mirror = mirrors(a);
         let zone = doc.resolution().zone();
-        let bounds = Bounds::new(stretch(a), zone).ok_or(TransformError::MapNotFinite)?;
+        let bounds = Bounds::new(a, zone).ok_or(TransformError::MapNotFinite)?;
 
         // Make every new record first: nothing is written unless all are made.
         let vertices = self
@@ -376,7 +509,17 @@ impl Draft {
                 if !point.is_finite() {
                     return Err(overflow());
                 }
-                let accuracy = bounds.map(v.accuracy.as_ref(), id.into())?;
+                // A vertex's claim reads its point and the ends of its edges' curves.
+                let reach = || {
+                    let point = v.point.to_vec().length() * (1.0 + gamma(4.0));
+                    let edges = self.t.edges.iter().filter(|(_, g)| g.ends.contains(&id));
+                    Some(
+                        edges
+                            .filter_map(|(_, g)| edge_reach(g))
+                            .fold(point, f64::max),
+                    )
+                };
+                let accuracy = bounds.map(v.accuracy.as_ref(), id.into(), reach)?;
                 Ok((id, point, accuracy))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -396,7 +539,9 @@ impl Draft {
                     }
                     EdgeShape::Collapsed => (EdgeShape::Collapsed, ParamShift::NONE),
                 };
-                let accuracy = bounds.map(g.accuracy.as_ref(), id.into())?;
+                // A collapsed edge has no curve to build: nothing of it is rounded.
+                let reach = || Some(edge_reach(g).unwrap_or(0.0));
+                let accuracy = bounds.map(g.accuracy.as_ref(), id.into(), reach)?;
                 Ok(EdgeImage {
                     id,
                     shape,
@@ -447,6 +592,7 @@ impl Draft {
                                     u.bound.as_ref(),
                                     u.edge.into(),
                                     Carried::Remade,
+                                    || None,
                                 )?;
                                 // The pcurve is made to the larger of the use's and
                                 // the edge's bounds: either can part it from the surface.
@@ -465,7 +611,26 @@ impl Draft {
                                 };
                                 let bound = match carried {
                                     Carried::Exact => {
-                                        bounds.map_use(u.bound.as_ref(), u.edge.into(), carried)?
+                                        // The use's claim reads the edge's curve and the
+                                        // face's surface near it: both images' reach.
+                                        // A pole's use reads the surface at its point.
+                                        let reach = || {
+                                            let near = match &u.geom {
+                                                UseGeom::Point(p) => {
+                                                    f.surface.point(*p).to_vec().length()
+                                                }
+                                                UseGeom::Pcurve { .. } => {
+                                                    edge_reach(self.t.edges.get(u.edge)?)?
+                                                }
+                                            };
+                                            surface_reach(&f.surface, near)
+                                        };
+                                        bounds.map_use(
+                                            u.bound.as_ref(),
+                                            u.edge.into(),
+                                            carried,
+                                            reach,
+                                        )?
                                     }
                                     Carried::Remade => remade,
                                 };

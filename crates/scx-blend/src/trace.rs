@@ -38,6 +38,7 @@ use crate::retried::Retried;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
+mod ball_regular;
 mod centre;
 mod neighbour;
 mod past_end;
@@ -867,6 +868,7 @@ fn trace_links(
         m,
         joins,
         beside,
+        rolled: rolls_onto(body, chain, e, joins, beside, size_of(e).scale().mm()),
         size: size_of(e),
         section,
         tol: tolerance.mm(),
@@ -1054,6 +1056,80 @@ fn trace_links(
     })
 }
 
+/// Per join of link `e` of `chain` (`joins` and the links across them, `beside`), whether
+/// the link across may roll onto `e`'s face there (rows `PF1017`, `PF1212`), read from the
+/// topology alone: a joint the chain does not turn at, where the two links share one face,
+/// and an edge at the joint parts the link across's other face from `e`'s other face (the
+/// seam its rail would cross, the pin's `join::rolled_sides`), and that seam leans toward
+/// the link across ([`leans_toward`]), so the link across's rail meets it before the joint.
+/// Whether a rail does cross it is read after the trace ([`centre::crossing_ball`]).
+fn rolls_onto(
+    body: &Brep,
+    chain: &Chain,
+    e: EdgeId,
+    joins: [Option<VertexId>; 2],
+    beside: [Option<EdgeId>; 2],
+    size: f64,
+) -> [bool; 2] {
+    let faces_of = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let mine = faces_of(e);
+    [0, 1].map(|j| {
+        let (Some(Some(v)), Some(Some(b))) = (joins.get(j), beside.get(j)) else {
+            return false;
+        };
+        if chain.turns_at(*v) || *b == e {
+            return false;
+        }
+        let theirs = faces_of(*b);
+        let off: Vec<FaceId> = theirs
+            .iter()
+            .copied()
+            .filter(|f| !mine.contains(f))
+            .collect();
+        let onto: Vec<FaceId> = mine
+            .iter()
+            .copied()
+            .filter(|f| !theirs.contains(f))
+            .collect();
+        let ([off], [onto]) = (off.as_slice(), onto.as_slice()) else {
+            return false;
+        };
+        body.vertex(*v).is_some_and(|vertex| {
+            vertex.edges().any(|x| {
+                let fs: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+                fs.len() == 2
+                    && fs.contains(off)
+                    && fs.contains(onto)
+                    && leans_toward(body, x.id(), *b, *v, size)
+            })
+        })
+    })
+}
+
+/// Whether seam `x` leaves joint `v` leaning toward link `b` across it, by more than the
+/// zone over the blend's `size` (rows `PF1212`, `PF1629`): the cosine of the angle between
+/// the two tangents leaving `v`, times `size`, passes the zone. Then `b`'s rail, standing
+/// off its edge on the face the seam bounds by about `size`, meets the seam before the
+/// joint (at that standoff times the angle's cotangent along `b`, which the cosine times the
+/// standoff bounds below), and the ball there touches the other link's face past that
+/// link's end. A seam square to the chain at the joint (the corner of a wall standing
+/// on a tangent chain, where the line of the wall's front runs on into its corner arc) is
+/// met by both rails at the joint's own section, within the zone: there is no crossing past
+/// the joint to reach, and the run keeps to its edge. A tangent that cannot be read leans
+/// toward nothing.
+fn leans_toward(body: &Brep, x: EdgeId, b: EdgeId, v: VertexId, size: f64) -> bool {
+    let (Some(seam), Some(across)) = (
+        crate::runout::leaving(body, x, v),
+        crate::runout::leaving(body, b, v),
+    ) else {
+        return false;
+    };
+    seam.dot(across) * size > body.resolution().zone().mm()
+}
+
 /// A link's joins (its edge's start vertex, then its end's, where the chain goes on there)
 /// and the links across them, the run's start side first.
 type Context = ([Option<VertexId>; 2], [Option<EdgeId>; 2]);
@@ -1110,6 +1186,9 @@ trait Reach {
     fn owing(out: Self::Out, _owed: Owed) -> Self::Out {
         out
     }
+    /// Whether the ball is judged along the edge before the trace ([`ball_regular`], the
+    /// pin's `refuse_irregular_balls`, row `PF1292`): only a whole run is.
+    const JUDGES: bool = false;
     /// Whether the trace stops at its first station once solved ([`Self::solved`]), so the
     /// closed-form run, which tells its feet against the faces as it goes, is not tried.
     const SOLVED: bool = false;
@@ -1130,6 +1209,7 @@ struct Whole;
 
 impl Reach for Whole {
     type Out = Run;
+    const JUDGES: bool = true;
     fn ran(run: Run) -> Run {
         run
     }
@@ -1193,6 +1273,9 @@ struct LinkAsk<'a, 'b> {
     past: &'a [FaceId],
     neighbours: bool,
     centred: bool,
+    /// Per join, whether the link across may roll onto this link's face there
+    /// ([`rolls_onto`]).
+    rolled: [bool; 2],
     /// Where the march past each open end stops when nothing else runs it on
     /// ([`traced_past_to`]).
     to: [Option<f64>; 2],
@@ -1222,6 +1305,7 @@ impl LinkAsk<'_, '_> {
             self.past,
             self.neighbours,
             self.centred,
+            self.rolled,
             [on[0].or(self.to[0]), on[1].or(self.to[1])],
             budget,
             self.stop,
@@ -1388,6 +1472,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 m,
                 joins,
                 beside,
+                rolled: rolls_onto(body, chain, link.edge(), joins, beside, size.scale().mm()),
                 size,
                 section,
                 tol: self.tolerance.mm(),
@@ -1849,6 +1934,7 @@ fn run<R: Reach>(
     past: &[FaceId],
     neighbours: bool,
     centred: bool,
+    rolls: [bool; 2],
     on: [Option<f64>; 2],
     budget: &mut Budget,
     stop: &Stop,
@@ -2252,6 +2338,32 @@ fn run<R: Reach>(
             return Ok(out);
         }
     }
+    // the ball judged along the edge before any run (row `PF1292`, the pin's
+    // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`)
+    if R::JUDGES {
+        match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
+            None => {}
+            Some(ball_regular::Irregular::NotEnclosed { face, offset, fits }) => {
+                return Err(TraceError::TooTight {
+                    edge: e,
+                    face: {
+                        let [f0, f1] = reading.faces;
+                        if face == 1 { f1 } else { f0 }
+                    },
+                    offset,
+                    fits,
+                    sampled: Some(Owed::BallNotEnclosed),
+                });
+            }
+            Some(ball_regular::Irregular::Folds { radius, fits }) => {
+                return Err(TraceError::BallFolds {
+                    edge: e,
+                    radius,
+                    fits,
+                });
+            }
+        }
+    }
     if law.is_none() && tracer.past == [false; 2] && !R::SOLVED {
         let ask = closed::Ask {
             body,
@@ -2365,13 +2477,29 @@ fn run<R: Reach>(
     // by the reach, or as far as a run past an open end was asked to run on (row `PT10b`,
     // `lims`): a run-out rail on the centre curve may cross its support's edge farther out
     // than the fit's continuation did
-    let past = [(start_join, ta, lims[0]), (end_join, tb, lims[1])].map(|(j, t, l)| {
-        if j.is_some() {
-            0.0
-        } else {
+    //
+    // At a join where the link across may roll onto this link's face over the seam at the
+    // joint ([`rolls_onto`], rows `PF1017`, `PF1212`), the centre curve is marched on past
+    // the join by the reach too, the run still ending where it is asked to: the section of
+    // this link's spine that holds the other's ball at its crossing may lie past the join
+    // ([`closed::still::held`]), and the run is then traced again to it, one section both
+    // links reach, as the pin's Join extends the next link's face back to the rolled rail's
+    // ball. Without it a fitted spline's spine ends at the join, holds no such section, and
+    // the plan builds the roll-on's piece as a face of its own on this link's supports.
+    // perf: the extension marches the centre curve up to the reach further at such joins
+    // only (one more fit's worth of centres; PF1212).
+    let past = [
+        (start_join, ta, lims[0], rolls[0]),
+        (end_join, tb, lims[1], rolls[1]),
+    ]
+    .map(|(j, t, l, rolls)| {
+        if j.is_none() || rolls {
             reach.max((l - t).abs() * speed(t))
+        } else {
+            0.0
         }
     });
+    let asked_lims = lims;
     let on_centre = |lims: Option<[f64; 2]>,
                      from: Option<(f64, [Point2; 2])>,
                      budget: &mut Budget|
@@ -2390,7 +2518,13 @@ fn run<R: Reach>(
             stop,
         )
         .ok()?;
-        let lims = lims.unwrap_or(centres.lims);
+        let mut lims = lims.unwrap_or(centres.lims);
+        // the spine runs on past a rolled-onto join; the run ends where it was asked to
+        for (((l, asked), j), rolls) in lims.iter_mut().zip(asked_lims).zip(joins).zip(rolls) {
+            if j.is_some() && rolls {
+                *l = asked;
+            }
+        }
         let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
         let on = Tracer { blend, ..tracer };
         // the middle station on the spine with a foot off its face: from an end's section
@@ -2573,11 +2707,12 @@ fn first_station(
             // (the pin's `ball_wider_than_a_face_along_the_edge`)
             let refused =
                 match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size, section) {
-                    Some((face, offset, fits)) => TraceError::TooTight {
+                    Some((face, offset, fits, sampled)) => TraceError::TooTight {
                         edge: e,
                         face,
                         offset,
                         fits,
+                        sampled,
                     },
                     None => TraceError::Station { edge: e, cause },
                 };
@@ -2756,6 +2891,7 @@ fn march_run<R: Reach>(
                 face: *face,
                 offset,
                 fits: 1.0 / kk,
+                sampled: Some(Owed::BallNotEnclosed),
             });
         }
     }
@@ -3601,12 +3737,12 @@ fn wider_than_a_face(
     on_edge: [Point2; 2],
     size: &DefSize,
     section: &Section,
-) -> Option<(FaceId, f64, f64)> {
+) -> Option<(FaceId, f64, f64, Option<Owed>)> {
     let (DefSize::Constant(r), Section::Circle) = (size, section) else {
         return None;
     };
     let r = r.mm();
-    let mut least: Option<(FaceId, f64, f64)> = None;
+    let mut least: Option<(FaceId, f64, f64, Option<Owed>)> = None;
     for (((s, uv), at), face) in tracer
         .blend
         .supports()
@@ -3627,8 +3763,8 @@ fn wider_than_a_face(
             // read where no ball was found to judge): curving tighter than the offset, no ball
             // of that radius touches it there without cutting into it
             let k = curvature_toward(surface, at, off);
-            if 1.0 - r * k < -FOCAL && least.is_none_or(|(_, _, w)| 1.0 / k < w) {
-                least = Some((face, r, 1.0 / k));
+            if 1.0 - r * k < -FOCAL && least.is_none_or(|(_, _, w, _)| 1.0 / k < w) {
+                least = Some((face, r, 1.0 / k, Some(Owed::BallNotEnclosed)));
             }
             continue;
         };
@@ -3639,8 +3775,8 @@ fn wider_than_a_face(
         }
         // how far the ball's centre lies toward the face's centre: past it by more than the
         // tolerance where wider
-        if off.dot(to) / gap - radius > tracer.tol && least.is_none_or(|(_, _, w)| radius < w) {
-            least = Some((face, r, radius));
+        if off.dot(to) / gap - radius > tracer.tol && least.is_none_or(|(_, _, w, _)| radius < w) {
+            least = Some((face, r, radius, None));
         }
     }
     least

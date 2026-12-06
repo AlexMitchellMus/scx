@@ -189,7 +189,8 @@ impl Readings {
             [a.over, b.over],
             Some(wide[0]),
             Some(wide[1]),
-        ) else {
+        )?
+        else {
             return Ok(None);
         };
         let met = match met {

@@ -2427,11 +2427,12 @@ mod tests {
     /// is 10 away, farther than a piece 1 away beside it.
     #[test]
     fn the_nearest_piece_is_judged_over_its_span() {
-        let piece = |origin: Point3, span: [f64; 2]| IntersectionCurve {
-            curve: Curve::Line(Line::new(origin, Vec3::X).unwrap()),
-            span: Extent1d::new(span[0], span[1]).unwrap(),
-            contact: Contact::Transversal,
-            near: Length::ZERO,
+        let piece = |origin: Point3, span: [f64; 2]| {
+            IntersectionCurve::new(
+                Curve::Line(Line::new(origin, Vec3::X).unwrap()),
+                Extent1d::new(span[0], span[1]).unwrap(),
+                Contact::Transversal,
+            )
         };
         let far = piece(Point3::ORIGIN, [10.0, 20.0]);
         let beside = piece(Point3::new(0.0, 1.0, 0.0), [-1.0, 1.0]);

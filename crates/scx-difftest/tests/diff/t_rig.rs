@@ -650,10 +650,15 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
 /// face) is not a side of its box; PF1603 bands them along the pcurve (a tube of boxes), so
 /// they are asked as nets too: three are decided, and the NURBS bar face against the first
 /// round is refused `Unresolved` by the intersector near the edge's end.
-/// PF1582: the two rounds' faces (F9, F11) record bounds on other edges (4.9e-6, 4.4e-6
-/// against the allowance 1e-5), and their band along the joint they share reads each face's
-/// accuracy on that edge (its pcurve images lie within 3.3e-13 of it), so the pair stays
-/// banded and is not refused as procedural.
+/// PF1212: the round's two links meet through the join (one net face, F9, where the roll-on
+/// piece was a face of its own), so F9 meets the straight round's cylinder (F10) on an exact
+/// quarter circle given as a rational arc. Its pcurve on the cylinder is the chart of that
+/// arc, whose enclosure over the whole quarter turn is unbounded, so the cylinder's uv box
+/// runs past the edge's ends; the band there is cut to the pieces' reach (PF1629) and the
+/// pair is decided, not refused as procedural.
+/// The two refused pairs left are the bar top plane (F1) and the NURBS bar face (F2) against
+/// F9, `Unresolved` near the corner where the straight bar edge comes in: the tube's end run
+/// there drops and is asked whole (the corner class, row PF1653).
 #[test]
 fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
     let (found, refused) = round_then_cross(
@@ -662,22 +667,24 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
         3,
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
-    assert_eq!(refused.len(), 1, "{:?}", found.undecided);
+    assert_eq!(refused.len(), 2, "{:?}", found.undecided);
     assert!(
         refused
             .iter()
             .all(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. })),
         "{refused:?}"
     );
+    // Every refused pair is a bar face against the merged net face: the pair across the
+    // merged joint (F9, F10) is decided.
     assert!(
-        !found.undecided.iter().any(|u| matches!(
+        found.undecided.iter().all(|u| matches!(
             u,
-            scx_check::Undecided::SsiRefused { a, b, .. } if a.index() == 9 && b.index() == 11
+            scx_check::Undecided::SsiRefused { a, b, .. }
+                if a.index() <= 2 && b.index() == 9
         )),
         "{:?}",
         found.undecided
     );
-    // The rest: one pair at the allowance (as on main).
     assert_eq!(found.undecided.len(), 2, "{:?}", found.undecided);
 }
 

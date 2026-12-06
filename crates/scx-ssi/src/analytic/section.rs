@@ -92,6 +92,12 @@ pub(super) fn section(
     {
         return Closed::Solved(answer);
     }
+    if let Surface::Procedural(q) = s
+        && let Some(answer) = super::screw_plane::section(q, se, plane, pe, tol, order)
+    {
+        // A screw sweep of a line: its section on the net in closed form (PF1572, PF1577).
+        return Closed::Solved(answer);
+    }
     if let Surface::Nurbs(n) = s
         && let Some(answer) = extruded::ruled(n, se, plane, pe, tol, order)
     {

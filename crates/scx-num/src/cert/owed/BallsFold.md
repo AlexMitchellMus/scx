@@ -1,7 +1,13 @@
-A varying rolling ball's fold (row `PF1092`, the pin's `ball_is_regular`, refused
-`BallsFold`; `scx_surface::blend::Blend::balls_fold`): the touch circles' arc progress
-`|c'|^2 - r'^2 - r r'' - (p - c) . c''` read by the pin's closed form in `f64` at the 32
-stations of its scan, and at a span the certified spans leave unproved after 24 halvings.
-A regular round is certified; only the refusal, and the radius it names, is sampled.
-Owed: the progress enclosed at that station (an upper bound not above zero), and the
-onset radius enclosed.
+A rolling ball's fold, for a varying or a constant radius (the pin's `ball_is_regular`).
+- Varying radius: row `PF1092`, refused `BallsFold`, `scx_surface::blend::Blend::balls_fold`.
+  The touch circles' arc progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` is read by the pin's
+  closed form in `f64` at the 32 stations of its scan, and at any span the certified spans
+  leave unproved after 24 halvings. A regular round is certified there.
+- Constant radius: row `PF1292`, refused `TraceError::BallFolds`,
+  `scx_blend::trace::ball_regular`. The same progress is read at the scan's 32 stations or at
+  its golden-section least between them, and the size named comes from bisecting the radius.
+  A ball the scan finds regular is not claimed regular by the scan.
+
+In both, only the refusal and the radius it names are sampled.
+Owed: the progress enclosed at that station (an upper bound not above zero), and the named
+radius enclosed.

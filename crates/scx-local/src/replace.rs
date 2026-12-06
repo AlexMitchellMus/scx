@@ -661,13 +661,22 @@ fn replace_parting(
         ) => e,
         other => return other,
     };
+    // Owed::ScxRetry (PF1652): scx's own fallback, not the pin's. The replacement refused at
+    // walls that touch along an edge (`NonManifold`, four fins at an edge) or a gap that does
+    // not close runs again with every touch parted ([`crate::part`]); the pin decides its
+    // parting up front (`split_moved_face_pinches` / `split_kept_face_pinches`, ported in
+    // [`touches_parting`]). Owed where the parted rerun's result is taken; removing it means
+    // deciding the edge touches up front too (PF1652).
     let Some(parted) = crate::part::part(body, &new, None, cx) else {
         return Err(refused);
     };
     match replace_parted(body, parted, with, known, cx) {
         Err(e @ (LocalError::Refused(_) | LocalError::Stopped)) => Err(e),
         Err(_) => Err(refused),
-        held => held,
+        held => {
+            cx.scratch.owe(Owed::ScxRetry, None);
+            held
+        }
     }
 }
 
@@ -733,11 +742,115 @@ fn touches_parting(
             &mut budget,
             cx.stop,
         )? == Pinch::Parts
+            || kept_touch_parts(body, v, new, res, &mut budget, cx.stop)?
         {
             parting.insert(v);
         }
     }
     Ok(parting)
+}
+
+/// Whether a face the replacement keeps touches itself at `v` (its loops pass `v` twice, not at
+/// a seam's end) where the replacement moves one side's corner off the vertex and leaves the
+/// other's on it: a replaced face across exactly one side moves off `v` past the coincidence
+/// reach of the vertex's accuracy (the pin's `split_kept_face_pinches` with its local operation's
+/// `parts`, the pin's `moves(..) > tolerance` read as `within_coincidence_tol`, PF1179). A side of
+/// the touch runs from one pass through `v` to the next; the faces across it are those across
+/// its first and last use. A boss's wall moved in beside a notch's corner (a plate's underside
+/// whose outline touches itself there): the boss's corner leaves the notch's, and one vertex on
+/// the notch's walls, which stay, cannot stand for both.
+fn kept_touch_parts(
+    body: &Brep,
+    v: VertexId,
+    new: &BTreeMap<FaceId, Surface>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+    let acc = vx.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
+    let old = vx.point();
+    let size = old.x.abs().max(old.y.abs()).max(old.z.abs());
+    // A face passing `v` twice uses its edges there four times (counting a closed edge's two
+    // ends): only those faces' loops are walked.
+    let mut fins_at: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for e in vx.edges() {
+        // A closed edge at `v` is used leaving and arriving there.
+        let ends = if e.ends() == [v, v] { 2 } else { 1 };
+        for f in e.fins() {
+            *fins_at.entry(f.face).or_default() += ends;
+        }
+    }
+    for (&g, _) in fins_at
+        .iter()
+        .filter(|&(g, &n)| n >= 4 && !new.contains_key(g))
+    {
+        let Some(face) = body.face(g) else {
+            continue;
+        };
+        // Each pass through `v`: the use leaving it and the use of the same loop arriving
+        // before it, as (loop, position).
+        let mut passes: Vec<(usize, usize, usize)> = Vec::new();
+        let mut seam = false;
+        for lp in face.loops() {
+            let n = lp.len();
+            let uses: Vec<_> = lp.uses().collect();
+            for (i, u) in uses.iter().enumerate() {
+                if u.start().id() == v {
+                    passes.push((lp.index(), i, (i + n - 1) % n));
+                }
+            }
+            let at: Vec<EdgeId> = uses
+                .iter()
+                .filter(|u| u.start().id() == v || u.end().id() == v)
+                .map(|u| u.record().edge)
+                .collect();
+            seam |= at
+                .iter()
+                .enumerate()
+                .any(|(i, e)| at.iter().skip(i + 1).any(|x| x == e));
+        }
+        // Only a touch of two passes is read (the pin cuts one pinch at a time; a vertex passed
+        // three times or more is left to the refused-then-parted route).
+        let [(la, a_out, a_in), (lb, b_out, b_in)] = passes[..] else {
+            continue;
+        };
+        if seam {
+            continue;
+        }
+        // One loop through `v` twice: one side runs a_out .. b_in, the other b_out .. a_in.
+        // Two loops: each loop is a side, leaving at its pass and arriving just before it.
+        let sides = if la == lb {
+            [[(la, a_out), (la, b_in)], [(la, b_out), (la, a_in)]]
+        } else {
+            [[(la, a_out), (la, a_in)], [(lb, b_out), (lb, b_in)]]
+        };
+        let mut moves = [false; 2];
+        for (side, moving) in sides.iter().zip(&mut moves) {
+            for &(l, i) in side {
+                let Some(u) = face.loops().nth(l).and_then(|lp| lp.uses().nth(i)) else {
+                    continue;
+                };
+                let e = body
+                    .edge(u.record().edge)
+                    .ok_or_else(|| absent(u.record().edge.into()))?;
+                for h in e.fins().map(|f| f.face).filter(|&h| h != g) {
+                    let Some(s) = new.get(&h) else {
+                        continue;
+                    };
+                    if *moving {
+                        continue;
+                    }
+                    let d = s.invert(old, None, None, budget, stop)?.foot().distance;
+                    *moving = !within_coincidence_tol(res, d, acc, Accuracy::ZERO, size);
+                }
+            }
+        }
+        if moves[0] != moves[1] {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How a replaced face's loops stand at a vertex ([`pinch_at`]).
@@ -2363,12 +2476,8 @@ impl Work<'_, '_> {
                 {
                     let fit = Arc::new(fit);
                     sampled.curves.push((Arc::clone(&fit), dev));
-                    let piece = IntersectionCurve {
-                        span: fit.domain(),
-                        curve: Curve::Nurbs(fit),
-                        contact,
-                        near: Length::ZERO,
-                    };
+                    let span = fit.domain();
+                    let piece = IntersectionCurve::new(Curve::Nurbs(fit), span, contact);
                     pieces.push((piece, b.ends));
                     continue;
                 }
@@ -2378,12 +2487,7 @@ impl Work<'_, '_> {
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
                 return Err(SsiError::Uncertified { at });
             }
-            let piece = IntersectionCurve {
-                curve: Curve::Nurbs(b.curve),
-                span,
-                contact,
-                near: Length::ZERO,
-            };
+            let piece = IntersectionCurve::new(Curve::Nurbs(b.curve), span, contact);
             pieces.push((piece, b.ends));
         }
         let (pieces, joined) = nodes::through(pieces, &t.nodes);
