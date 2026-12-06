@@ -41044,3 +41044,39 @@ that measure, independent of how the arc is stored, at the cost of differing fro
 sampled: none. retries: none. slow-downs: none expected (the twin arc is one to four spans, the
 quarter grid one to five; the comb's loft makes 20 walls instead of 24; not measured, batch
 case-cost). solidcore bugs: none.
+## defeature4 port slice 1 as built (12-06): PF1239, neighbours on one surface and a piece's plane clearance
+- `solidcore::blend::feature_executive::ext_surface_rebuild` -> `scx_local::delete::extended::close` (partial, wider):
+  neighbours on one surface share one ring, the surface over their uv boxes together with each face's own loop a
+  hole of it (the pin extends each and merges the copies, `piecewise_merge`). Taken where the surfaces share one
+  parameterisation (frames agree within the zone, so the copied pcurves stand), the faces share no vertex and a
+  cylinder's faces together leave part of the turn open; else the cycle is not taken (cause kept). Where one kept
+  piece of a ring holds two runs' gaps, the first run's new boundary crosses the other's gap uses backwards (kept as
+  edges, `plan.kept`) and the two neighbours fuse (`plan.fuse`), as the corner pair closure does.
+- `solidcore::blend::feature_executive::validate_patch` -> `scx_local::delete::flat_apart` (new, with `net_apart`):
+  the extended closure's reach is its kept pieces one by one (split zones, as a band's), and carries the pieces
+  themselves; a plane face the box gate names is cleared when every kept piece and every deleted face, boxed in the
+  plane's own frame (`Held::of` that face), lies wholly on one side of it beyond the tolerance. The gate's boxes are
+  held in the deleted faces' frame, so a piece turned against it (fillet1019_6: a drafted wall's piece ending 0.023
+  above the bottom face) boxed larger than it is.
+- `scx_local::loops::plane_region_loops` (scx, region check only): a polynomial NURBS edge's first and last Bezier
+  spans end at the use's vertices where the curve ends within the edge's or that vertex's recorded accuracy of
+  them, as a line or an arc is read between its vertices (fillet1019_6's new fitted edge ends 1.48e-4 off its vertex,
+  edge accuracy 1.53e-4, vertex 3.27e-4; before, `bounds_region` read the loop open and refused MixedLoops). Also
+  reached by `extend.rs`'s region check (more loops close; no scx-local test moved).
+- Moved (defeature_replay_count): fillet_group_torii_fillet_b_rb23 unsupported NeighbourCount (pin=built) ->
+  match-pin (base volume the pin's); single_face_fillet1019_6 unsupported MeetsOtherFaces (pin=built) -> match-pin,
+  base the pin's to 9.4e-10, feature body 114.1385725 vs the pin's 114.1383557 (`features_differ_0_2e-6`): scx's
+  feature body is exactly its base less the input (59428.7774264 - 59314.6388539), while the pin's is 2.7e-4 below its
+  own base less the input (59428.7774824 - 59314.6388539 = 114.1386285), as `bug:fillet1019-feature-body-volume-low`.
+  No other row moved; t_rig unchanged.
+- Tests: the two replay rows; scx-local loops::a_span_end_moves_onto_its_vertex_only_within_the_allowance. None
+  removed.
+- Cost (instructions:u, one pinned core, best of 3): scx whole replay case (op, volumes, feature body, judging; less
+  the empty run's 0.03G) torii_b_rb23 3.73G, fillet1019_6 5.09G vs the pin's op alone (do_defeature, less the load)
+  50.0G and 35.3G. Work added: one shared ring per surface group (fewer rings than before, on cycles that refused
+  before); `flat_apart` boxes each kept piece once per plane the gate still names; the region check moves two span
+  ends. No built case reaches the new paths except the two above.
+- retries: none. sampled: none. slow-downs: none measured; batch case-cost by the coordinator.
+- solidcore bugs: fillet1019_6 is a second case of `bug:fillet1019-feature-body-volume-low` (the pin's feature body
+  2.7e-4 below its own base less the input).
+- pin-shape: the shared ring per surface keeps PS36's ring-and-cut route (no redesign).
