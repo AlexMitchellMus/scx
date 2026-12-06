@@ -43226,3 +43226,12 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 - Tried first: the 19692 cut ball with seven holes under Join::Round (closed form 2395827666.8991585; the pin's rounded offset refuses it, status 1001). scx ran more than 18 min with the unlimited test budget, in the Round offset's tube insertion (scx_blend room -> scx_check faces_cross -> scx_ssi general loops survey), so it was dropped as a test and reported.
 - Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
 - sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
+
+### thread-record2 slice 2 as built (12-06)
+
+- Why 06-threads/001 kept three refused runs after slice 1: each run starts at a seam node made by `field::seam_cut`, which placed the cut by interpolating along the step. On the analytic side the cut's seam coordinate came out 8.7e-19, not 0, so `march`'s exact seam test (`on_seam`) missed it, the end stayed the chord point, and `March::branch` refused the first span (about 4e-6 off the seam) as `Uncertified`.
+- Change: `seam_cut` puts the cut's seam coordinate on the extent edge exactly (the edge the step crosses, and the other edge for the continuing piece); the other coordinate is still interpolated. No pin function (scx proof machinery); ledger none.
+- Rows: 10 more booleans rows from `built sampled owed=ScxRetry` to `built truth+pin`: ladder/06-threads 001, 003, 004, 008, 015, 020; threads 1250, 2038-cut-threaded-stud, 2209-m44x1.5-flange-hub, 2406.
+- 06-threads/001: record 3.29 MB -> 2.54 MB, largest edge 1883 -> 211 knots. Op (instructions:u, best of 3, op only): 13.45G main -> 11.88G (0.883x; pin 28.31G). 4726 (27.06G) and 002 (16.95G) are as in slice 1.
+- Tests: the slice 1 field test, the seam_band and pin_move_pm1_5c tests, and all of scx-ssi and scx-local pass (764 tests); t_rig threads passes. None added and none removed: the booleans rows above are the test for this slice.
+- retries: none added; the dense cubic (Owed::ScxRetry) runs on 10 fewer cases. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
