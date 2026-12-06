@@ -21,6 +21,7 @@ mod fitted_pcurves;
 mod given;
 mod grazing_cap;
 mod hair_through;
+mod half_tori;
 mod horn;
 mod imprint;
 mod imprint_curves;
