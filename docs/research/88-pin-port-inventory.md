@@ -42405,6 +42405,20 @@ SolidCraft's kernel crate offset a sketch loop itself (`build.rs` `offset_loop`,
 **Rig.** No rig case reaches the call (the weld-gap trim's cases are not in the rig).
 
 sampled: none (the app's sampled meet is replaced by a proved crossing). retries: none; the swallowed-line rounds are the app's event update (each round removes at least one line, at most as many rounds as lines), not a retry; index defaults (`unwrap_or` on in-range `get`) are not fallbacks. slow-downs: new op; one cubic's certified offset fit costs about 2.0G instructions outward and 0.9G inward (whole test, one core) against the app's 16-sample fit (not measured, far smaller): `// perf:` at the call, SD row asked. solidcore bugs: none. pin-shape: none.
+
+## boolean20 port slice 1 as built (12-06)
+
+**PF902.** The chamfer of the block's upright edge at (0, 0) by 5, with a pocket (2.5, 2.5)-(6.5, 6.5) from z 5 up: the crease trim subtracts the corner prism x + y < 5, whose slanted face the pocket's upright edge (2.5, 2.5, 5..10) touches along its length. That face's first inside point fell on the edge, `point_class` gave up on a point on an edge or vertex of the other operand, and the Boolean stopped at `Defect(Classify { operand: 1 })`. A point on the other operand's boundary says nothing of the side a piece lies on: the pin's `classify_remaining` (boolean/merge/p4.rs) asks a face's edges in turn and takes the next on such a point (#6472). scx now does the same with the piece's further inside points (`across`, which already did so for a point on a face of the other): `point_class` goes to `across` on an edge or vertex, and `across` passes over a point on any boundary entity. The subtraction builds (12 faces, 3795 = 4000 - 80 - 125) and the chamfer is refused as `RollWhy::Blocked`, as at every other pocket depth; the true result is non-manifold (docs/12 `pocket-corner-on-chamfer-line-non-manifold`, where the pin builds a body with the edge loose in the chamfer face).
+
+Mapping: `solidcore::boolean::merge::p4::classify_remaining -> scx_boolean::classify::{point_class, across}` (whole for this rule; the ledger note records it).
+
+**PF956.** Test gap only: `faceface::seams` is reached from the unit tests (`pub(crate)`). `tests/seams.rs`: `a_seam_off_the_box_rim_keeps_the_period` (the made torus, boxes on and half a turn off each seam, and short of a turn) and `a_torus_with_one_seam_keeps_the_other_period` (the torus's half kept by x > 0, which holds only its latitude seam).
+
+**Tests.** Added `scx-boolean/tests/pocket_on_cutter.rs` `a_cutter_face_touched_along_a_pocket_edge_is_placed` (fails on main with the defect; from 6 as the control). Changed `scx-blend/tests/end_section.rs` `a_chamfer_that_opens_a_pocket_is_refused`: the half-deep pocket moves from the `InsertError::Crease` assertion into the `Blocked` loop (on purpose: the refusal now has the cause the other depths have). Rig: booleans/ and fillets/ lines identical to rig_count.
+
+**Cost.** The chamfer alone, `instructions:u`, one core, best of 3, less setup: main 81.22M (refused `Crease`), branch 82.53M (refused `Blocked`): +1.6%, the trim's Boolean now finishing before the roll check refuses. No other case reaches the new path (rig unchanged).
+
+sampled: none. retries: `classify.rs` `across`: inside points asked in turn until one is in a region, as the pin's `classify_remaining` edge loop (a point on the other's boundary is not an answer; existing loop, now also entered from an edge or vertex hit); declared, not tagged (a choice among candidate points by a decided answer, as `by_middles`), for the coordinator's ruling. slow-downs: the PF902 chamfer +1.6% over main (refused both sides); corpora not measured (batch case-cost). solidcore bugs: `pocket-corner-on-chamfer-line-non-manifold` (existing; scx line updated). pin-shape: none.
 ## kc-make2 slice 1 as built (2026-12-06): KC-20 open loft sections in planes and in space together
 
 SolidCraft's Surface Loft through 3D sketch curves (pin 303f928276, `crates/kernel/src/surfaces.rs`
