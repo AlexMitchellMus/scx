@@ -48072,3 +48072,9 @@ slow-downs: refused calls ask the carry-on's plan: +4.06G over fillets_pin_tests
 none measurable on the fillets corpus or blend_replay; case-cost per gate batch (coordinator).
 sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
 bugs: none. pin-shape: none.
+
+## PF1632 check16 slice 1 as built (12-06, area-check16-1): a pad that grows no accuracy refuses the pair
+
+- scx-only (no ledger key; from the CK14-1 vet). `scx-check` `cross::pair` grew each face's accuracy as asked by its net's `Procedural::bound` with `Accuracy::new(..).unwrap_or(acc)`: where the sum is not an accuracy (not finite, or negative) the widening was dropped and the pair asked at the ungrown accuracy, a missing value read as zero. Now `cross::grown` returns both grown accuracies or the first operand whose sum is not one, and the pair is refused `Undecided::SsiRefused { cause: SsiError::Procedural { operand } }`, the refusal the face's procedural surface gets when it is not asked as its net. No case changes: `as_asked` pads only finite bounds, so the only trigger is an overflowing sum (a defect elsewhere).
+- Tests: unit `cross::tests::a_bound_that_grows_no_accuracy_names_its_face` (finite pads grow; an overflowing sum, NaN, infinite and negative pads name their operand). Removed: none. Test gap: no body carries a revolution whose bound overflows the sum, so the pair-level refusal is covered through `grown` only.
+- sampled: none. retries: none (the fallback removed was a swallowed refusal; nothing replaces it). slow-downs: none (one comparison a pair). solidcore bugs: none. pin-shape: none.
