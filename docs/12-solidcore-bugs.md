@@ -65,6 +65,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
+- [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
 
 **Wrong intersections, projections and sections**
 
@@ -733,6 +734,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx (`scx_make::sweep_solid`, the turn route, row PF1560) builds it, `Class::Solid`, volume 1609.8818635 to 1e-7 of the truth (`scx-make sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth`).
 
 Evidence: a pin probe at the current pin `303f928276`.
+
+### `sheet-sweep-mitre-past-line-end`
+
+**SolidCraft's open sheet sweep gives an unsewn sheet of seven faces where a corner's mitre plane passes the far end of the next line inside the section, though the line's walls turn inside out there.**
+
+- Input: `sweep_sheet` of the arched chain, (0, 0)-(0, 4) then a half circle over the top through (1.5, 5.5) to (3, 4), on the plane through the origin with x along x and y along (0, -1, 0.1) / sqrt 1.01 (tilted 0.1 from the path, facing back). The path: up to (0, 0, 5), a corner, over to (0, -5, 5), then a quarter about x through (0, -5, 0) on, tangent to the line.
+- The truth: the chain is carried rigidly, turned a quarter about x at the corner. A chain point at `y` along the frame (its x part aside) lies `y / m` below the line `over` and `0.1 y / m` on along it from the line's start (`m = sqrt 1.01`). The corner's mitre plane meets that point's line `0.9 y / m` on from the carried section, and the square end plane, where the quarter starts tangent, `5 - 0.1 y / m` along. The line's wall between them is `5 - y / m` long: negative for `y > 5 m = 5.025`. The arched chain reaches `y = 5.5`, so the line's walls turn inside out for the points past `5.025`, and the walls of the runs on either side cross: no embedded sheet exists (closed form). The bent chain (0, 0)-(0, 4)-(3, 4) on the same path stays clear (`y` at most 4) and the application builds it right: 6 faces, 10 free edges, 53.931618336, the truth by closed form.
+- The application gives 7 faces and 22 edges, 14 of them free, area 47.725664647 (less than the bent chain's, whose section is shorter).
+- scx (`scx_make::sweep_open`) refuses it `Refusal::MitresMeet`, as it refuses the bent chain on the closed square path facing back, where the application gives no faces either (`scx-make sweep_open::a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved`).
+
+Evidence: a probe of the application's `sweep_sheet` at pin `303f928276` (research 88, "kc-make10 slice 1 as built").
 
 ## Wrong intersections, projections and sections
 
