@@ -1919,10 +1919,14 @@ impl<'p, 'd> Build<'p, 'd> {
             return Ok(Wall::Face(self.asm.face_between(surface, &loops, sides)?));
         }
         // A vertex on an arc piece's axis has no rail: the wall closes to it. On a horn
-        // torus or a sphere (an arc centred on the axis ending on it, PF1530) that vertex is
-        // the surface's pole, which the face's loop passes by a collapsed edge of its own (as
-        // the revolve's).
-        let pole = matches!(surface, Surface::Torus(_) | Surface::Sphere(_));
+        // torus or a sphere (an arc centred on the axis ending on it, PF1530), or a cone (a
+        // slanted line ending on the axis, its apex: the pin's #24715, a polygon corner on a
+        // turn's axis) that vertex is the surface's pole, which the face's loop passes by a
+        // collapsed edge of its own (as the revolve's).
+        let pole = matches!(
+            surface,
+            Surface::Torus(_) | Surface::Sphere(_) | Surface::Cone(_)
+        );
         let mut uses = Vec::with_capacity(4);
         uses.push(self.rim(p, l, i)?);
         if !self.on_axis(p, l, i + 1) {

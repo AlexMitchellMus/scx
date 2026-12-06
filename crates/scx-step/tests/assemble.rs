@@ -286,3 +286,99 @@ fn a_closed_edge_on_a_spline_that_runs_on_past_a_full_turn_is_the_turn_between_i
         );
     }
 }
+
+/// The pin's `a_thin_ring_with_one_long_outer_arc_is_not_turned_over` (#24696): a flat C-shaped
+/// ring thinner than the sag of the chords that sample its long outer arc: arcs of radius 8.7187
+/// and 8.6866 over 323 degrees, the outer one edge and the inner one four. A polygon of the loop
+/// runs the other way round; the loop as written runs counter-clockwise about the plane's
+/// normal, so the face keeps its side. scx decides the side on the exact pcurves (the face
+/// record's certified boundary), never on chords.
+#[test]
+fn a_thin_ring_with_one_long_outer_arc_is_not_turned_over() {
+    use scx_curve::Circle;
+    use scx_num::units::Length;
+    let (inner, outer) = (8.6866, 8.7187);
+    let (from, to) = (108.4_f64.to_radians(), 431.6_f64.to_radians());
+    let at =
+        |r: f64, a: f64| Point3::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a), 0.0);
+    let z = Frame::new(
+        Point3::ORIGIN,
+        Point3::new(0.0, 0.0, 1.0) - Point3::ORIGIN,
+        Point3::new(1.0, 0.0, 0.0) - Point3::ORIGIN,
+    )
+    .unwrap();
+    let circle =
+        |r: f64| Curve::Circle(Circle::new(z, Length::from_mm(r), Sense::Forward).unwrap());
+    run(|doc, cx| {
+        let shells = vec![ShellSpec {
+            entity: 300,
+            role: ShellRole::Outer,
+            reversed: false,
+        }];
+        let mut asm = Assembler::new(doc, SolidOrSheet::Sheet, Uncertainty::Absent, shells, None);
+        let mut budget = cx.budget();
+        let o0 = asm.add_vertex(1, at(outer, from)).unwrap();
+        let o1 = asm.add_vertex(2, at(outer, to)).unwrap();
+        let angles: Vec<f64> = (0..=4)
+            .map(|k| from + (to - from) * f64::from(k) / 4.0)
+            .collect();
+        let on_inner: Vec<_> = (0..=4)
+            .map(|k| asm.add_vertex(10 + k as u64, at(inner, angles[k])).unwrap())
+            .collect();
+        let mut add = |asm: &mut Assembler<'_>, key: u64, curve: Curve, start, end| {
+            let spec = EdgeSpec {
+                entity: key,
+                curve_entity: 100 + key,
+                curve,
+                start,
+                end,
+                same_sense: true,
+            };
+            asm.add_edge(spec, &mut budget, cx.stop).unwrap()
+        };
+        let line = |a: Point3, b: Point3| Curve::Line(Line::new(a, b - a).unwrap());
+        let mut uses = vec![add(&mut asm, 1, circle(outer), o0, o1)];
+        uses.push(add(
+            &mut asm,
+            2,
+            line(at(outer, to), at(inner, to)),
+            o1,
+            on_inner[4],
+        ));
+        for k in (0..4).rev() {
+            let (e, s) = add(
+                &mut asm,
+                3 + k as u64,
+                circle(inner),
+                on_inner[k],
+                on_inner[k + 1],
+            );
+            uses.push((e, s.reversed()));
+        }
+        uses.push(add(
+            &mut asm,
+            7,
+            line(at(inner, from), at(outer, from)),
+            on_inner[0],
+            o0,
+        ));
+        asm.add_face(FaceSpec {
+            entity: 200,
+            shell: 0,
+            surface: Surface::Plane(Plane::new(z)),
+            natural: true,
+            bounds: vec![BoundSpec { uses, outer: true }],
+            points: Vec::new(),
+        });
+        let (body, parts) = asm.finish(cx).unwrap();
+        assert_eq!(body.faces().count(), 1);
+        assert!(
+            !parts
+                .notes
+                .iter()
+                .any(|n| matches!(n, Note::TurnedFace { .. })),
+            "the face keeps its side: {:?}",
+            parts.notes
+        );
+    });
+}

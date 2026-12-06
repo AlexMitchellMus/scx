@@ -4330,11 +4330,125 @@ fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
     try_built(&w.file_in(&[model], 1e-3, false)).unwrap_or_else(|e| panic!("{a:?} {b:?}: {e:?}"))
 }
 
+/// The pin's `an_edge_tolerance_raised_over_its_pcurve_gap_passes_the_record_check` (#21916,
+/// solidcore#3388): the bilinear patch (10 u, 10 v, u v) mm bounded by its four sides, each a
+/// straight quadratic spline whose middle point is a quarter along (so it runs at an uneven
+/// pace, which no closed form at a steady pace lifts onto), the first split at its middle so the
+/// loop has five uses, in a file stating 1e-5 mm. The pin's stand-in kernel made each pcurve
+/// 1e-3 mm off and its 1.5 margin left the record check's zone (half the tolerance) short of
+/// the gap; scx writes or fits every pcurve itself and records the certified bound the check
+/// compares against whole, so the sheet reads with no finding and every raise, if any, holds
+/// its gap.
+#[test]
+fn an_edge_tolerance_raised_over_its_pcurve_gap_passes_the_record_check() {
+    let mut w = W::default();
+    let points: [V; 5] = [
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 1.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let vs: Vec<u64> = points.iter().map(|&p| w.vertex(p)).collect();
+    let mut uses = Vec::new();
+    for k in 0..5 {
+        let next = (k + 1) % 5;
+        let [p, q] = [points[k], points[next]];
+        let quarter: V = std::array::from_fn(|i| p[i] + 0.25 * (q[i] - p[i]));
+        let ids = [w.pt(p), w.pt(quarter), w.pt(q)];
+        let side = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            list(&ids)
+        ));
+        let e = w.add(format!(
+            "EDGE_CURVE('',#{},#{},#{side},.T.)",
+            vs[k], vs[next]
+        ));
+        uses.push(w.oe(e, true));
+    }
+    let net = [points[0], points[4], points[2], points[3]].map(|p| w.pt(p));
+    let patch = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{},#{}),(#{},#{})),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        net[0], net[1], net[2], net[3]
+    ));
+    let bound = w.bound(&uses, true, true);
+    let face = w.face(&[bound], patch, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    let s = try_built(&w.file_in(&[model], 1e-5, false)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert!(
+        s.findings.undecided.is_empty(),
+        "{:?}",
+        s.findings.undecided
+    );
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&s)[2..], [1, 5, 5]);
+    for r in &s.raised {
+        assert!(r.after >= r.before, "{r:?}");
+    }
+    // The patch's area: the integral of |S_u x S_v| = |(10, 0, v) x (0, 10, u)| over the unit
+    // square, against the read sheet's.
+    let want = (0..400)
+        .flat_map(|i| (0..400).map(move |j| ((i as f64 + 0.5) / 400.0, (j as f64 + 0.5) / 400.0)))
+        .map(|(u, v)| (100.0 * u * u + 100.0 * v * v + 1e4).sqrt() / 1.6e5)
+        .sum::<f64>();
+    assert!(
+        (sheet_area(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        sheet_area(&s)
+    );
+}
+
+/// The pin's `a_rim_written_as_two_edges_between_two_vertices_at_its_splines_seam_keeps_its_faces`
+/// (#25024, its `cylinder_rim_two_edges_at_spline_seam.step`, tests/data): a cylinder of radius
+/// 10 about z from z = 0 up to the plane z = 20 + x / 2, whose upper rim (an ellipse, a closed
+/// rational cubic spline) is two edges between two vertices 1.1 µm and 3.3 µm before the
+/// spline's seam, in a file stating 0.01 mm: one from the nearer through the seam and round to
+/// the farther, one the 2.2 µm between them. It reads whole: the plane cuts the cylinder at a
+/// mean height of 20, so its volume is `pi 10^2 20`.
+#[test]
+fn a_rim_written_as_two_edges_between_two_vertices_at_its_splines_seam_keeps_its_faces() {
+    let t = include_str!("data/cylinder_rim_two_edges_at_spline_seam.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s)[2], 3);
+    let want = PI * 10.0 * 10.0 * 20.0;
+    assert!(
+        (vol(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
+
+/// The pin's `a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall` (#25024, its
+/// `tube_patch_shorter_than_its_face.step`, tests/data): a tube from z = -0.005 to z = 10.005
+/// whose section is the square of side 20 with each corner rounded by the parabola touching its
+/// two sides at their middles (a closed quadratic B-spline), in a file stating 1 µm. Its wall is
+/// a spline patch closed round the tube from z = 0 to z = 10 only: the face is 5 µm longer than
+/// the patch at each end. It reads whole, the patch continued to its rims. The section is
+/// `400 - 4 (50 / 3) = 1000 / 3`, the volume that times 10.01.
+#[test]
+fn a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall() {
+    let t = include_str!("data/tube_patch_shorter_than_its_face.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s)[2], 3);
+    let want = 1000.0 / 3.0 * 10.01;
+    assert!(
+        (vol(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
+
 /// Pin `an_edge_round_a_closed_spline_between_two_vertices_at_its_seam_is_the_whole_curve`:
 /// an edge from a vertex 0.2 µm before the closing point round to one 0.8 µm before it (the
-/// 0.6 µm between them a second edge) is the whole curve, its two vertices at the closing
-/// point, told from the edge's pieces' certified lengths. It was taken for the 0.2 µm from
-/// its start to the closing point, and the sheet was refused. Pin
+/// 0.6 µm between them a second edge) is the rest of the curve, told from the edge's pieces'
+/// certified lengths. It was taken for the 0.2 µm from its start to the closing point, and the
+/// sheet was refused. The pin takes it for the whole curve, both its vertices at the closing
+/// point; scx restarts the curve at the first vertex and runs it round to the second, so
+/// neither stands off its edge and the check finds no two vertices one (PF94). Pin
 /// `a_short_edge_across_a_closed_splines_seam_is_that_edge_not_the_whole_curve`: an edge from
 /// 0.5 µm before the closing point to 0.5 µm after it is those 1 µm, on the curve restarted at
 /// its start, and the rest of the curve the second edge. Both read as the square, area 100.
@@ -4342,6 +4456,8 @@ fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
 fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths() {
     let round = square_on_a_closed_spline([0.0, 2e-4, 0.0], [0.0, 8e-4, 0.0]);
     assert_eq!(round.kind, SolidOrSheet::Sheet);
+    assert!(round.findings.is_clean(), "{:?}", round.findings.list);
+    assert!(round.raised.is_empty(), "{:?}", round.raised);
     assert_eq!(counts(&round)[2..], [1, 2, 2]);
     assert!(
         (sheet_area(&round) - 100.0).abs() <= 1e-9 * 100.0,
