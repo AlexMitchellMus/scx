@@ -48079,6 +48079,50 @@ slow-downs: refused calls ask the carry-on's plan: +4.06G over fillets_pin_tests
 none measurable on the fillets corpus or blend_replay; case-cost per gate batch (coordinator).
 sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
 bugs: none. pin-shape: none.
+
+## blend-pt3 slice 2 as built (12-06): PF1602, line and circle rails run on to their mitre
+
+Cause: `turn.rs` `end_exact` (the plane mitre of row BL54d and the exact mitre) cut each
+round's rails at the mitre with `rail_foot`, which is bounded to the rail's traced run. On
+the ring with a tab (SolidCraft #21749, pin test
+`rounds_meeting_a_tangent_chain_at_a_tab_corner_build`, rows pt-ada47aa355502601 and
+pt-dc4fbf6d8e5269d0) the straight round's rail shared with the arc's round is traced 3 r
+past the corner (WR-609's reach), while the rounds' crossing over the top plane lies about
+4.7 r past it, so the turn failed `blend_corner_solve` (Apart).
+
+Change: a closed-form line or circle rail (`exact_runs_on`) is footed on its whole curve
+(`curve_foot`) and run on, or cut, to the mitre (`run_on_to`, its pcurve on the support
+re-made over the new run; a circle's parameter taken modulo its period from the fixed end).
+Other rails keep `rail_foot` and `trim`.
+
+Mapping: solidcore::blend::fillet_geom::p4::calc_nx2_vert_fillet_x_fillet (the rounds'
+whole surfaces intersected, `srf_srf_intersection`) -> scx_blend::turn::end_exact with
+exact_runs_on / run_on_to. Partial (closed-form rails only, which the pin's exact rounds
+are).
+
+Rows: pt-ada47aa355502601 and pt-dc4fbf6d8e5269d0 failed -> built, exact, at the pin's
+volume (2841.111068 / 2844.927198). pt-361358f15e4c5b73, pt-4423cd428a5090fa and
+pt-4d76d55c0caaf9ae (pin=refused) failed blend_corner_solve -> refused
+blend_breaks_through, as the pin refuses. Fillets corpus, blend_replay and rig: no count
+change.
+
+Cost (instructions:u, whole difftest call incl. load, scx; pin op = probe op - load):
+
+| row | scx before (refused) | scx after (built) | pin op |
+|---|---|---|---|
+| ada4 | 0.767G | 1.201G | 1.337G |
+| dc4f | 0.575G | 0.972G | 2.029G |
+
+Suites: pin tests +4.79G (12.1019T -> 12.1067T), fillets corpus +0.13G, blend_replay
++0.06G.
+
+Tests: added `tab_ring_mitre::rounds_meeting_a_tangent_chain_at_a_tab_corner_build`
+(scx-blend), the pin's test ported: the ring with a tab rounded at 1.4 and 1.45, solid,
+contract-clean, at 0.45.0's volumes within 1e-4 and under the closed-form bound. Removed:
+none.
+
+sampled: none (exact rails, exact feet). retries: none. slow-downs: none (the run-on is one
+foot on the whole curve in place of one on the run). solidcore bugs: none. pin-shape: none.
 ## blend-session9 port slice 2 as built (12-06): PF1076 widening bosses
 
 **Gap.** A boss in a band whose faces leave its footprint's column (a cone widening away from the face, walls leaning out or overhanging) took the blend as it is and refused `Consumed`. The pin keeps it within its fillet's angular tolerance: its walls continued down from the footprint, the boss whole above (probed at 303f928276: block 40 x 30 x 20, `fillet_edges` r 8 on the front top edge, cone r 2 at its foot about (20, 4) on the top, 5 tall: top r 2.5 23545.182453612, top r 3 23564.817407697, both 11 faces, check clean; top r 4.5 refused `KeptFeatureNotBuilt(WallsNotUpright)`).
