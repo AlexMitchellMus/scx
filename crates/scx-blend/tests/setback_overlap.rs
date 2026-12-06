@@ -233,3 +233,72 @@ fn setbacks_asked_at_both_ends_that_overlap_are_refused() {
     );
     run(&body, &edges, asks(30.0, 30.0 - 2.0 * margin)).unwrap();
 }
+
+/// A 10 x 10 x `h` box's three edges at the origin rounded unequally (`radii` along x, y and
+/// up the short edge) with no setback asked: the corner is set back by the rule.
+fn unequal(h: f64, radii: [f64; 3]) -> (Brep, EdgeId, Result<Blended, InsertError>) {
+    let body = block([10.0, 10.0, h]);
+    let short = edge_at(&body, p(0.0, 0.0, 0.5 * h));
+    let [rx, ry, rz] = radii;
+    let asks = [
+        (p(5.0, 0.0, 0.0), rx),
+        (p(0.0, 5.0, 0.0), ry),
+        (p(0.0, 0.0, 0.5 * h), rz),
+    ]
+    .map(|(q, r)| BlendAsk {
+        edges: vec![edge_at(&body, q)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    });
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = blend_with(&body, &asks, &BlendOptions::default(), &mut cx);
+    (body, short, r)
+}
+
+/// Row `PF1286` (the pin's `set_backs` with no setback asked): the rule's default up the
+/// short edge (radius 1, so 1.5) is held to the edge's room less a quarter of its radius, as
+/// the pin holds it, and the corner builds; past the room it was refused naming the room.
+/// The pin builds `h` 1.5 and 1.3 (volumes 147.599793019505 and 127.653846211108; the fills
+/// differ by about 1e-5 of that) and refuses 1.2 (no convex fill), as scx does.
+#[test]
+fn a_default_setback_longer_than_its_room_is_held_to_it() {
+    for (h, pin) in [(1.5, 147.599_793_019_505), (1.3, 127.653_846_211_108)] {
+        let (_, _, r) = unequal(h, [0.6, 0.8, 1.0]);
+        let body = r.unwrap().done.body;
+        assert_eq!(body.faces().count(), 15);
+        let v = vol(&body);
+        assert!(((v - pin) / pin).abs() < 2e-5, "{h}: {v} vs {pin}");
+    }
+    assert!(unequal(1.2, [0.6, 0.8, 1.0]).2.is_err());
+}
+
+/// The same corner with the short edge's radius the least (0.6): the rounds beside it
+/// (1 and 0.8) cross past its room at `h` 1.1 and 1.0, and the corner is refused naming the
+/// room (the edge's length less the margin, its far end unblended), never built past the
+/// edge's end. The pin refuses both the same way ("the rounds beside an edge at a setback
+/// corner cross past the room on that edge") and builds 3.
+#[test]
+fn a_default_setback_past_its_room_is_refused_naming_the_room() {
+    for h in [1.1, 1.0] {
+        let (body, short, r) = unequal(h, [1.0, 0.8, 0.6]);
+        let margin = 1000.0 * body.resolution().zone().mm();
+        let room = largest(r, short);
+        assert!((room - (h - margin)).abs() < 1e-12, "{h}: {room}");
+    }
+    let (_, _, r) = unequal(3.0, [1.0, 0.8, 0.6]);
+    assert_eq!(r.unwrap().done.body.faces().count(), 15);
+}
+
+fn vol(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}

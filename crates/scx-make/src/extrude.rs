@@ -673,6 +673,22 @@ pub(crate) fn segment_nurbs<const D: usize>(
     Ok(NurbsCurve::new(k, pts, weights).map_err(scx_curve::CurveError::Nurbs)?)
 }
 
+/// The reach of an ellipse arc, a cubic, a hyperbola arc or a Bézier along `u` (the least and
+/// greatest `u . p`), widened to enclose it: its exact NURBS form carried onto the line along
+/// `u` ([`segment_nurbs`]) and its extent found by the certified search of
+/// [`Curve2::extent_over`] within `tol`, each side then moved out by `tol` (the pin's
+/// `reaches_past` decides on the same Bézier hulls). `None` where the search fails.
+pub(crate) fn general_reach(s: &Segment, u: Vec2, tol: f64) -> Option<(f64, f64)> {
+    let at = SegmentRef {
+        in_loop: LoopId::Outer,
+        segment: 0,
+    };
+    let c = segment_nurbs(s, &|p: Point2| [u.x * p.x + u.y * p.y, 0.0], at).ok()?;
+    let d = c.domain();
+    let e = Curve2::Nurbs(Arc::new(c)).extent_over(d.min(), d.max(), tol)?;
+    Some((e.min().x - tol, e.max().x + tol))
+}
+
 /// The wall of an ellipse arc or a cubic between `[lo, hi]`: the linear extrusion of its
 /// curve, with the face's one loop written with its pcurves. `rims` are the uses along the
 /// segment at the bottom and the top (each forward along its NURBS edge), `seams` the
@@ -694,21 +710,31 @@ fn general_wall(
 }
 
 /// The wall between `[lo, hi]` whose rims are `bot` at `lo` and `tip` at `hi` (one curve on
-/// one knot vector, `tip` `bot` moved up): the linear extrusion of the curve, with the face's
-/// one loop written with its pcurves. `rims` are the uses along the curve at the bottom and
-/// the top (each forward along its NURBS edge), `seams` the uprights at the curve's start and
-/// end as the uses from bottom to top.
+/// one knot vector, `tip` `bot` moved up): the linear extrusion of the curve
+/// ([`ruled_net`]), with the face's one loop written with its pcurves ([`ruled_loop`]).
 fn extruded_wall(
     asm: &mut Assembly<'_>,
     [bot, tip]: [NurbsCurve<3>; 2],
     [lo, hi]: [f64; 2],
-    [bottom, top]: [(EdgeId, Sense); 2],
-    [start, end]: [(EdgeId, Sense); 2],
+    rims: [(EdgeId, Sense); 2],
+    seams: [(EdgeId, Sense); 2],
 ) -> Result<FaceId, MakeError> {
     let along = bot.domain();
-    let (u0, u1) = (along.min(), along.max());
-    // The ruled net: row `i` the control point `i` at the bottom then at the top, the same
-    // numbers as the rims', so the surface's `v = lo, hi` iso curves are the rims to the bit.
+    let surface = ruled_net([&bot, &tip], [lo, hi])?;
+    let record = ruled_loop(along, [lo, hi], rims, seams)?;
+    asm.face_records(face_surface(Arc::new(surface)), vec![record])
+}
+
+/// The ruled surface from `bot` at `v = lo` to `tip` at `v = hi`, two curves on one knot
+/// vector with the same weights (`tip` an affine image of `bot`, as a moved or mitred
+/// section is): row `i` the control point `i` of `bot` then of `tip`, the same numbers as
+/// the rims', so the surface's `v = lo, hi` iso curves are the rims to the bit. Where `tip`
+/// is `bot` carried along one direction (an extrusion, or a sweep's line piece between two
+/// mitres), every ruling is along it and the surface is that cylinder over the curve.
+pub(crate) fn ruled_net(
+    [bot, tip]: [&NurbsCurve<3>; 2],
+    [lo, hi]: [f64; 2],
+) -> Result<NurbsSurface<3>, MakeError> {
     let rows = bot.points().len();
     let mut points = Vec::with_capacity(2 * rows);
     for (p, q) in bot.points().iter().zip(tip.points()) {
@@ -724,7 +750,21 @@ fn extruded_wall(
     };
     let v = KnotVector::new(1, vec![lo, lo, hi, hi]).map_err(scx_curve::CurveError::Nurbs)?;
     let net = Net::new(rows, 2, points).map_err(nurbs)?;
-    let surface = NurbsSurface::new(bot.knot_vector().clone(), v, net, weights).map_err(nurbs)?;
+    Ok(NurbsSurface::new(bot.knot_vector().clone(), v, net, weights).map_err(nurbs)?)
+}
+
+/// The one loop of a [`ruled_net`] wall over `along x [lo, hi]`, with its pcurves. `rims`
+/// are the uses along the curve at the bottom and the top (each forward along its NURBS
+/// edge, the rim curve's own parameter the surface's `u`), `seams` the straight uprights at
+/// the curve's start and end as the uses from bottom to top (each a line edge over `[0, 1]`
+/// from its lower vertex id to its higher, as [`Assembly::line`] makes them).
+pub(crate) fn ruled_loop(
+    along: Extent1d,
+    [lo, hi]: [f64; 2],
+    [bottom, top]: [(EdgeId, Sense); 2],
+    [start, end]: [(EdgeId, Sense); 2],
+) -> Result<LoopRecord, MakeError> {
+    let (u0, u1) = (along.min(), along.max());
     let pcurve = |e: EdgeId, sense: Sense, from: Point2, dir: Vec2, interval: Extent1d| {
         Ok::<_, MakeError>(EdgeUse::new(
             e,
@@ -754,7 +794,7 @@ fn extruded_wall(
         pcurve(top.0, top.1.reversed(), Point2::new(0.0, hi), flat, along)?,
         seam(start, u0, start.1.reversed())?,
     ];
-    asm.face_records(face_surface(Arc::new(surface)), vec![LoopRecord::new(uses)])
+    Ok(LoopRecord::new(uses))
 }
 
 /// The wall surface of `s`, its front away from the solid: right of the direction of

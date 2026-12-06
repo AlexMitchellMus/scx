@@ -18089,3 +18089,60 @@ None of the 26 commits is a fix: no function the pin already had changes its bod
 - The 51 new kernel functions are `unmapped` for the PI scan.
 - `prism-annulus` volume's ulp move at the same source text (above): not chased further. If a later pin move shifts it again, look for an order that depends on layout (an address or a hash) in the mass integrator's walk.
 - PM1-8 is complete: the pin is solidcore's main at 08ddd4cd09.
+
+## repin1 as built (12-06)
+
+**What.** The comparison pin moves from solidcore 08ddd4cd09 to 303f928276 (#26977), SolidCraft's main on 12-05, whose `solidcore/` tree (ea95152c8c) is the public mirror tangency-labs/solidcore at 9876b8cab8. 08ddd4cd09 is on main's first-parent line, so the range is plain: 230 first-parent commits touch `solidcore/` (229 PRs; #26921 was merged twice). The crate list is unchanged. The restructure follow-up revert in this range (#25669, #25695) takes SolidCraft's smlib adapter (`solidcore_ops::isolated`) back out to the app's own crates.
+
+**What moved in scx.** The pin edits are PM1-8d's: the recorder's and bench's `PIN`/`PIN_TREE` and manifests, the difftest's `PIN`, the CI pin script with its mirror commit 9876b8cab8 (tree ea95152c8c), the CI paths, the pin-case NOTICEs and 02's description of the CI pin. The source citations `(pin 08ddd4cd09, ...)` in crate headers name the pin a port was made at and stay. Of the copied kernel sources, `krawczyk.rs` and `spatial.rs` are unchanged; `tangent_edge.rs` changed, and the bench and recorder read it from the new pin. `sync-pin-cases --pin` copied the two new fillets cases of #25857 (17600, mitred at a four-edge corner, r 0.3 and default) and two STEP fixtures (#25698's cone walls). The eleven new shell cases are not in a recorded suite. Both lock files drop `log`, which the pin's ops crate no longer uses. The recorder built against the new pin with no source change: no API it calls was renamed.
+
+**What the pin's answers did.** Re-recorded with `--all` at 303f928276:
+- 41 of the 43 answer files are byte-identical but for the header's pin line.
+- booleans: 16 built cases keep their answer and drift in the last bits of volume or area (at most about 1e-11 relative): the 17167 seam touch, 4505 coil, 2357 ring, 16654 tube joint, report-round-branch-tube, 11673 mitre (two), three ladder threads, 3156 revolve, and the 2038, 20691, 2193 and 2209 threads. scx already matches them inside the comparison's tolerance.
+- fillets: the four new 17600 rows, built; 13 built cases drift by up to about 1e-10 relative in volume (the report-peg and report-fillet-concave-arc families, cov-junction-boss-tilt-40, every-block-cylinder-crease-concave-arc-r2, report-fillet-edge-tangent-at-one-end); 21937's chamfer refusal still refuses, with its largest fitting distance moved from 0.95977911 to 0.95979055 (1.2e-5 relative, the bound search's last step); cov-fillet-g2-corner-beside-a-cylinder's refusal drops its edge position from the message. All match scx as the comparison reads them.
+- p21: the two new STEP fixtures read.
+- slice: torus-horn. #26883 builds the horn torus with its pole on the seam, so its one face's seam edge runs pole to pole and the pole is a pinch where two fans of the face meet. The checker counted the pinch as one vertex, an odd characteristic of 1, and refused to name a genus. It now counts the cut surface (a vertex once per fan) and adds back one cycle per extra fan (`2V - fans - E + F`), which gives genus 1 as truth has it; every other slice answer is unchanged. The pin got better here (a checked-valid body), not worse.
+- fillets_pin_tests (parity-rec1's 1,269 captured pin-test calls, recorded at 08ddd4cd09 and re-recorded here): 12 built calls drift in the last bits; 5 refusals that read "a step of the fillet executive failed" are now named `corner_edges_not_computed` (#26660); 2 now refuse as too large with the radius that fits, 0.644 (#25824); one too-large refusal (`blend_crossing.rs` a_round_ending_at_a_crease_is_not_refused_over_rounds_it_never_reaches, the call on edges 15 and 22) now names 0.0327 as the largest radius that fits where it named 0.5. All still compare clean against scx. The capture crate now builds against 303f928276 too; its existing cases keep their 08ddd4cd09 source line, since they are the inputs that pin's tests made.
+No case's answer moved from built to refused or the other way; no PF row comes from the re-record.
+
+**Gate.** `cargo xtask diff` at 303f928276: 617 run, all pass once the slice checker counts pinches (before that, torus-horn alone failed). The fillets count needed no bless.
+
+**Upstream changes in this range, by kind** (titles' wording; the PF rows come from triage):
+- fixes and behaviour changes 110 (Fillet 25, Shell 16, Offset 8, Draft 7, Chamfer 7, Delete Face 6, Booleans 6, Sweep/Loft/Extrude 8, other 27); 55 read "builds where it refused";
+- new API or features 20: weld-bead corner joins (#26921), welds between parts (#26382, #26408, #25533), swept volume (#25942, #25948, #25960), closed-sheet thicken (#26164), a curve family on one knot vector (#26743), the certified development (#25787), a separate setback per face (#26150), unequal chamfer distances (#25564), a turn per edge in precedence groups (#25510), dome with history (#25889), the horn torus (#26883), a hole start that snaps (#24092);
+- speed 27, of which 6 are Certify Geometry off modes (#25785, #25788, #25794, #26413, #26512, #26622), not needed in scx by the #25181 ruling (PM1-8a);
+- refusal naming and typed errors 17; STEP import and export 23; app-facing (drawings, hidden lines, display and mesh export, sketch, measure, 3D printing) 25; tests and infrastructure 8.
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 14,597 to 15,053. 14,234 keep their path and name (99 with edited bodies). None moved or was renamed inside `solidcore/`. 363 left: 299 with the smlib adapter to SolidCraft's crates, 40 with mesh reconstruction to `feature-mesh-fit` and `feature-holes`, and 24 whose behaviour changed (refusal tests replaced by builds: #26921 x5, #26204 x3, #25564, #25412, #25783, #26496, #26565; #24737's keep-edge section rewrite x5 and its rollover test; #25787's chart x2; #26181's goldens format x3). 818 are new, 512 of them calling a kernel operation: fillet and chamfer 183, development 95, weld 45, Boolean 41, shell 33, sweep, loft, extrude and revolve 31, offset and thicken 28, STEP 21, split 18, draft 12, swept volume 5. They are the recording input for the parity table's source 2.
+
+**Open.** The ledger move (repin1-2). The recheck of PF1040-1052 and PF1268-1280 and the new SolidCraft calls (repin1-3).
+
+## repin1-3: the PF rows and SolidCraft's new calls at 303f928276 (12-06)
+
+A first read against the new pin, by which pin functions changed between 08ddd4cd09 and 303f928276 and the titles of the PRs that changed them. Rows marked "still" have pin code that did not change, so their evidence stands as written.
+
+**PF1040-1052.**
+- PF1040 (backward sheet faces turned on load), PF1042 (one wall over a joined run), PF1043 (circle seam at its start), PF1044 (controlled sweep), PF1045 (any curve as a screw or sweep profile), PF1046 (oblique profile), PF1048 (loft wall-to-source map), PF1052 (uncertified NURBS offset net): still. `backward_sheet_faces`, `join_profile_pieces`, `Loop2::circle_from`, `sweep_controlled`, `screw_sweep_with`, `segments::*`, `MatchedSection` and the `srf_offset` rows are unchanged.
+- PF1041 (profile segment kinds): still; `Seg2` is unchanged. #26596 now reads a profile piece too short to show its bend as its curve, not a line; a port of PF1041 takes that rule too.
+- PF1047: done (BM7-1), unaffected.
+- PF1049 (multi-face sheet thicken): still, and wider. The pin adds `thicken_closed` (#26164), closed sheets thickened inward, outward or both ways; scx's `scx_offset::thicken` takes closed sheets, but the symmetric mode is unchecked against the pin.
+- PF1050 (offset beside sweep or blend faces): still. `replace_implicit_offsets` changed only for #25785, a Certify Geometry off mode (not needed).
+- PF1051 (shell of a hollow body): still unproven. The shell's own rules did not change; `shell_with` changed for speed (#25854) and the seam placement for #25653, #25686, #26003 and #26137, so a shell next to a seam builds in more cases at the new pin.
+
+**PF1268-1280.**
+- PF1268 (a turn per edge in precedence groups): now pin code (`EdgeTurn`, `blend_with_turns`, #25510), no longer newer than the pin.
+- PF1269 (reblend), PF1274 (NURBS profile segment), PF1276 (free-form path piece), PF1279 (tangent joins on curved faces): still; the pin code is unchanged.
+- PF1270 (imported screw sweeps): still; #26152 adds a refusal of full-circle sweeps whose profile crosses the centre.
+- PF1271 (overflow's removed edges): still; `overflow_first` changed for #25510, #26215 and #26370, so a port takes the new version.
+- PF1272 (roll refusals): changed. #24737, #26028, #26154, #26159 and #26637 change where rounds roll, so each RollWhy needs its pin behaviour read at the new pin.
+- PF1273 (revolve options): still; the revolve code has 13 new functions to check when it is staffed.
+- PF1275 (law sweeps): still; #26112 and #26337 change how exact sweep walls are certified, #24894, #26109 and #26764 the loft.
+- PF1277 (offsets that change topology on curved faces): changed. #25990, #26575 and #26597 build more offset-face cases.
+- PF1278 (shell RimSplits): changed. #25412, #25822, #26668, #26798 and #26858 build more shells.
+- PF1280 (NURBS intersections): changed. #25488, #25724, #25832, #25837, #26342 and #26443 change the Booleans on spline faces and far from the origin.
+
+**SolidCraft's calls new at 303f928276.** All are kernel logic behind the ops glue; none is SolidCraft code that only moved into ops.
+- scx has it: `thicken_closed` (`scx_offset::thicken`; symmetric mode unchecked), `swept_volume` (`scx_make::sweep_solid::sweep_solid` with a Motion), `dome_with_history` (`scx_local::dome` with its Changes), `silhouettes_on` (`scx_hlr::silhouette`).
+- gap: `EdgeTurn` and `blend_with_turns` (PF1268; scx_blend has one TurnChoice per call), the offset's recorded bound (`offset_bound`), `opposed_segment_splits`, `lines_on_circle`, `refine_circle`. `polar_boxes_built` is a test aid, not ported.
+- partial: `fillet_two_distances` (scx has unequal distances for chamfers only); `plane_face_survives` and `rolled_off_other_face` (scx_blend's carried faces exist, the predicates are not exposed); `same_revolution`; the weld bead angle helpers (scx_weld has beads, not the helpers); the delete-face cylinder and circle helpers (scx_bodyq cylinder_wall and round_joint, scx_algo's three-plane meet, scx_sketch arc_through, scx_local's extend rebuild); the development's charts, `flatten_curves` and `FlatEdge` (scx_sheetmetal and scx_curve charts); `seg_spans`; the projection `*_within` calls and the NET_WORK budget (scx_bodyq::edge_projection, no spline net or budget; SolidCraft's heaviest new use); body queries (TrimmedFace, boundary samples and v spans are missing); `bspline_closest`; `loop_distance`, `segment_crossings`, `segment_point`; `reduce_to_points`.
+- not applicable: `CORNER_EDGES_NOT_COMPUTED` (a refusal name; scx's typed refusal covers it), `run_declining`.
