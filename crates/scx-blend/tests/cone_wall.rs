@@ -151,36 +151,13 @@ fn a_round_too_large_for_the_cone_wall_is_refused_where_its_centres_fold() {
 fn smaller_rounds_on_the_cone_wall_keep_their_answers() {
     let doc = Document::default();
     let (body, edge, _) = wedge(doc);
-    // r 1 stays within the cone's face, and r 1.5 and 1.8 leave it partway over its far side
-    // edge (r 1.8's centres folding back in the reach past the edge's start): all build
-    // (their volumes: `rounds_on_the_cone_wall_take_the_quadrature_s_volume`)
-    for r in [1.0, 1.5, 1.8] {
+    // r 1 stays within the cone's face, and r 1.5, 1.8 and 2 leave it partway over its far
+    // side edge (r 1.8's and r 2's centres folding back in the reach past the edge's start):
+    // all build (their volumes: `rounds_on_the_cone_wall_take_the_quadrature_s_volume` and
+    // `radius_two_rounds_touch_the_bottom_edge_once_and_take_the_quadrature_s_volume`)
+    for r in [1.0, 1.5, 1.8, 2.0] {
         round(doc, &body, edge, r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
     }
-    // r 2 leaves the cone partway too, its centres folding within the reach past the
-    // edge's start; its region's Boolean meets a NURBS edge it does not read yet, so the
-    // crease's refusal stands, naming the fold
-    let EdgeShape::Curve { interval, .. } = body.edge(edge).unwrap().shape() else {
-        panic!("the ruling has a curve");
-    };
-    let (t0, t1) = (interval.min(), interval.max());
-    let r = 2.0;
-    let got = round(doc, &body, edge, r).unwrap_err();
-    let InsertError::Unrolled { overflow, why } = &got else {
-        panic!("r {r}: {got:?}");
-    };
-    assert!(
-        matches!(**overflow, Overflow::Leaves { .. }),
-        "r {r}: {got:?}"
-    );
-    let RollWhy::ConeWall {
-        cause: Some(WallCause::Folds { t, .. }),
-        ..
-    } = *why
-    else {
-        panic!("r {r}: {got:?}");
-    };
-    assert!(((t - t0) / (t1 - t0) - fold(r)).abs() < 1e-9, "r {r}: {t}");
 }
 
 /// The body less the round of radius `r` on the trapezoid turned `turn`, its volume, after
@@ -233,6 +210,43 @@ fn rounds_on_the_cone_wall_take_the_quadrature_s_volume() {
         assert!(
             (v - truth).abs() < 1e-7,
             "turn {turn} r {r}: {v} against {truth}"
+        );
+    }
+}
+
+/// The rounds whose Boolean `B \ W` cuts across the round's Blend face: its new edges there
+/// take a pcurve fitted on the face's exact net (PF1217). Volumes from the same quadrature;
+/// the pin builds both.
+#[test]
+fn rounds_cut_across_their_blend_face_take_the_quadrature_s_volume() {
+    for (turn, r, truth) in [
+        (0.2, 1.2, 53.834_856_549_726),
+        (0.3, 1.5, 79.840_188_673_045),
+    ] {
+        let v = rounded_volume(turn, r);
+        assert!(
+            (v - truth).abs() < 1e-7,
+            "turn {turn} r {r}: {v} against {truth}"
+        );
+    }
+}
+
+/// The radius 2 rounds, whose `W` meets the body's bottom edge at its corner, where the cap's
+/// arc is tangent to that edge: the edge's tangent hit inside the stretch the two share is
+/// the corner's own touch (PF1229), and the round builds at the quadrature's volume. The pin
+/// builds all four.
+#[test]
+fn radius_two_rounds_touch_the_bottom_edge_once_and_take_the_quadrature_s_volume() {
+    for (turn, truth) in [
+        (0.2, 44.251_632_009_625),
+        (0.3, 71.993_652_206_145),
+        (0.4, 100.739_468_883_027),
+        (0.6, 158.953_939_370_177),
+    ] {
+        let v = rounded_volume(turn, 2.0);
+        assert!(
+            (v - truth).abs() < 1e-7,
+            "turn {turn} r 2: {v} against {truth}"
         );
     }
 }

@@ -55,6 +55,9 @@ pub enum NoItems {}
 ///   would cut one entity of the other operand twice within its coincidence; and
 ///   [`BooleanRefusal::ChainContactUnplaced`] where such a chain has a contact on a face of
 ///   the other operand whose surface every vertex of the chain is proved off.
+/// - [`BooleanRefusal::TouchUndecided`] where a tangent hit of two edges lies within
+///   coincidence of a vertex touch along the piece between them and the angle between the
+///   edges is proved nonzero at neither point (PF1229).
 /// - [`BooleanRefusal::ThinnerThanResolution`] where the result would lose a solid thinner
 ///   than the resolution between two faces meeting tangentially within coincidence, or
 ///   close such a wall along a tangent line into an edge of four fins (`PF506`).
