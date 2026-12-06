@@ -17,6 +17,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 
 use crate::analytic::Contact;
@@ -200,6 +201,7 @@ fn onto(
     surfaces: [&Surface; 2],
     tol: f64,
     chord: Option<Vec3>,
+    side: Approach,
 ) -> Option<Ends3> {
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
@@ -267,8 +269,29 @@ fn onto(
         settled = None;
     }
     let (m, [(au, av), (bu, bv)]) = settled?;
-    let (na, nb) = (au.cross(av).normalized()?, bu.cross(bv).normalized()?);
-    let (na, nb) = (Vec3::from(na), Vec3::from(nb));
+    // PF1280: an end on a surface's pole (a sphere's, a NURBS surface's collapsed side)
+    // takes that surface's singular parameter, normal and uv velocity in the limit along
+    // the branch (the pin's `StepBackFromSingularity` with `pole_singular_parameter`):
+    // the partials there are degenerate and give neither.
+    let leaving = {
+        let d = chord.unwrap_or(n);
+        if side == Approach::Below { -d } else { d }
+    };
+    let [sa, sb] = surfaces;
+    let poles = [
+        PoleLimit::of(sa, uv[0], leaving),
+        PoleLimit::of(sb, uv[1], leaving),
+    ];
+    for (q, p) in uv.iter_mut().zip(&poles) {
+        if let Some(p) = p {
+            *q = p.uv;
+        }
+    }
+    let normal = |p: &Option<PoleLimit>, su: Vec3, sv: Vec3| match p {
+        Some(p) => Some(p.normal),
+        None => su.cross(sv).normalized().map(Vec3::from),
+    };
+    let (na, nb) = (normal(&poles[0], au, av)?, normal(&poles[1], bu, bv)?);
     let cross = na.cross(nb);
     // The direction the normals' line must keep to: the chord's where one is given.
     let toward = chord.and_then(Vec3::normalized).map_or(n, Vec3::from);
@@ -315,16 +338,126 @@ fn onto(
         uv: (
             Jet {
                 at: uv[0].to_array(),
-                d1: velocity(au, av)?,
+                d1: poles[0]
+                    .as_ref()
+                    .map_or_else(|| velocity(au, av), |p| p.velocity(t))?,
             },
             Jet {
                 at: uv[1].to_array(),
-                d1: velocity(bu, bv)?,
+                d1: poles[1]
+                    .as_ref()
+                    .map_or_else(|| velocity(bu, bv), |p| p.velocity(t))?,
             },
         ),
         tangent,
         near,
     })
+}
+
+/// An end on a pole of a surface: the point's parameters there in the limit along the
+/// branch, as the pin's `StepBackFromSingularity` takes them (the singular parameter by
+/// `pole_singular_parameter`, `FindDegenParamForDirection`), here at the limit itself rather
+/// than a step back: the parameter along the collapsed iso line whose crossing iso line
+/// leaves the pole along the branch, the surface's limit normal there, and the partial
+/// across the pole at that parameter, the one that does not vanish.
+pub(super) struct PoleLimit {
+    /// The point's parameters, the singular one replaced by the limit's.
+    pub(super) uv: Point2,
+    /// The limit normal.
+    pub(super) normal: Vec3,
+    /// Which parameter is singular (runs along the collapsed iso line).
+    singular: ParamAxis,
+    /// The partial across the pole, along the other parameter.
+    pub(super) across: Vec3,
+}
+
+impl PoleLimit {
+    /// The limit at `uv` of `s` where `uv` lies on one of its poles and a branch leaves it
+    /// along `leaving`; `None` off a pole, on a kind of pole not read here (a cone's apex,
+    /// a torus's or a procedural surface's), or where the limit cannot be taken.
+    pub(super) fn of(s: &Surface, uv: Point2, leaving: Vec3) -> Option<Self> {
+        let d = Vec3::from(leaving.normalized()?);
+        match s {
+            Surface::Sphere(k) => {
+                let pole = k.poles().into_iter().find(|p| p.v == uv.y)?;
+                let at = |u: f64| Point2::new(u, pole.v);
+                let across = |q: Point2| s.jet::<1>(q, [Approach::Above; 2]).get(0, 1);
+                // The meridian leaving the pole along `d` is the one through the point the
+                // tangent `d` points at: a surface of revolution's nearest point keeps the
+                // azimuth. The partial across the pole sets the scale.
+                let scale = across(uv)?.length();
+                let foot = k.invert(pole.point + d * scale, None);
+                let u = foot.foot().at.x;
+                // The period's image nearest the point's own parameter (its side of the seam).
+                let u = u + (uv.x - u).round();
+                let q = at(u);
+                Some(Self {
+                    uv: q,
+                    normal: Vec3::from(k.normal(q)),
+                    singular: ParamAxis::U,
+                    across: across(q)?,
+                })
+            }
+            Surface::Nurbs(n) => {
+                let dom = n.domain();
+                let (lo, hi) = (dom.min(), dom.max());
+                let side = Boundary::ALL.into_iter().find(|&b| {
+                    let on = match b {
+                        Boundary::UMin => uv.x == lo.x,
+                        Boundary::UMax => uv.x == hi.x,
+                        Boundary::VMin => uv.y == lo.y,
+                        Boundary::VMax => uv.y == hi.y,
+                    };
+                    on && n.boundary_collapsed(b, 0.0).unwrap_or(false)
+                })?;
+                let (singular, near, into) = match side {
+                    Boundary::UMin => (ParamAxis::V, uv.y, [1.0, 0.0]),
+                    Boundary::UMax => (ParamAxis::V, uv.y, [-1.0, 0.0]),
+                    Boundary::VMin => (ParamAxis::U, uv.x, [0.0, 1.0]),
+                    Boundary::VMax => (ParamAxis::U, uv.x, [0.0, -1.0]),
+                };
+                let param = n
+                    .pole_param_toward(side, [d.x, d.y, d.z], near, 0.0)
+                    .ok()?
+                    .param;
+                let q = match singular {
+                    ParamAxis::U => Point2::new(param, uv.y),
+                    ParamAxis::V => Point2::new(uv.x, param),
+                };
+                let normal = n.pole_normal([q.x, q.y], into, 0.0).ok()?.normal;
+                let toward = |x: f64| {
+                    if x < 0.0 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    }
+                };
+                let jet = s.jet::<1>(q, [toward(into[0]), toward(into[1])]);
+                let across = match singular {
+                    ParamAxis::U => jet.get(0, 1)?,
+                    ParamAxis::V => jet.get(1, 0)?,
+                };
+                Some(Self {
+                    uv: q,
+                    normal: Vec3::new(normal[0], normal[1], normal[2]),
+                    singular,
+                    across,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The uv velocity that gives the 3D velocity `t` at the pole: along the parameter
+    /// across it only (the singular one stays at the limit's).
+    pub(super) fn velocity(&self, t: Vec3) -> Option<[f64; 2]> {
+        let a = self.across.dot(self.across);
+        let r = t.dot(self.across) / a;
+        (a > 0.0 && r.is_finite()).then_some(match self.singular {
+            ParamAxis::U => [0.0, r],
+            ParamAxis::V => [r, 0.0],
+        })
+    }
 }
 
 /// A point where two surfaces touch, as [`touching`] places it.
@@ -500,7 +633,7 @@ fn hermite_spans(
     let d = curve.domain();
     let (lo, hi) = (d.min(), d.max());
     let solved = |t: f64, side: Approach| {
-        ends_at(curve, uv, t, side).and_then(|e| onto(e, contact, surfaces, tol, None))
+        ends_at(curve, uv, t, side).and_then(|e| onto(e, contact, surfaces, tol, None, side))
     };
     // An end of the branch at a tangent node (an end placed where the surfaces touch or
     // nearly do, or one whose span is within the tolerance, a piece inside the node's
@@ -512,7 +645,7 @@ fn hermite_spans(
     let at_chord = |e: &Ends3, side: Approach, from: &Ends3, to: &Ends3| {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let c = v(to.space.at) - v(from.space.at);
-        ends_at(curve, uv, e.t, side).and_then(|f| onto(f, contact, surfaces, tol, Some(c)))
+        ends_at(curve, uv, e.t, side).and_then(|f| onto(f, contact, surfaces, tol, Some(c), side))
     };
     let Some(mut last) = solved(lo, Approach::Above) else {
         return Ok(None);

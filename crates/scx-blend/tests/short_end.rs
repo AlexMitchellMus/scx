@@ -646,10 +646,13 @@ fn bossed(at: &At, s: f64, drop: f64, k: f64, lo: [f64; 2], hi: [f64; 2]) -> Bre
 
 /// A short rail and a boss on one body: the blend ends on the upright's end plane alone at the
 /// one end, and at the other runs up to a boss clear of it. Where the boss stands over the
-/// end section, the round's solid is right or the end is refused as crowded.
+/// end section, the crease trim caps the short end on the upright's end plane alone (row
+/// PF1436) and the boss stays whole over the corner cut off: the blend takes its plain prism,
+/// as the pin's does (each built valid at that volume). A boss wholly on the corner cut off
+/// would be left loose, and is refused (the pin drops it, docs/12
+/// `boss-on-chamfered-corner-dropped`).
 #[test]
 fn a_short_rail_at_one_end_and_a_boss_at_the_other() {
-    let mut over = [0; 2];
     for at in [At::world(), At::turned()] {
         for (s, k, rounded) in [0.02, 0.25, 0.6]
             .into_iter()
@@ -669,27 +672,21 @@ fn a_short_rail_at_one_end_and_a_boss_at_the_other() {
                 let e = at.edge(&b, [s, 0.25], 4.0, 1, k);
                 match blended(&b, &[e], d, rounded) {
                     Ok(o) => {
-                        assert!(matches!(name, "past" | "over"), "{what}: built");
-                        over[0] += usize::from(name == "over");
+                        assert_ne!(name, "only", "{what}: built");
                         let take = at.section(s, 4.0, d, rounded) * at.length(s, 4.0);
                         assert_solid(&o, vol(&b) - take, &what);
                     }
                     Err(x) => {
-                        assert_ne!(name, "past", "{what}: {x:?}");
-                        over[1] += usize::from(name == "over");
-                        let InsertError::EndFaces { cause, .. } = x else {
+                        assert_eq!(name, "only", "{what}: {x:?}");
+                        let InsertError::Unrolled { why, .. } = x else {
                             panic!("{what}: {x:?}");
                         };
-                        let InsertError::Unrolled { why, .. } = *cause else {
-                            panic!("{what}: {cause:?}");
-                        };
-                        assert!(matches!(why, RollWhy::Crowded { .. }), "{what}: {why:?}");
+                        assert!(matches!(why, RollWhy::Loose { .. }), "{what}: {why:?}");
                     }
                 }
             }
         }
     }
-    assert_eq!(over, [12, 12]);
 }
 
 /// The cap on the wall's plane is part of the wall (row PF934): after the chamfer no edge lies

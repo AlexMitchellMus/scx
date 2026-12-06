@@ -131,17 +131,17 @@ fn a_sphere_less_a_box_corner_is_seven_eighths() {
 #[test]
 fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
-        go("stitch", "{}", &[]).err(),
-        Some(Land::Unsupported("op stitch".into()))
+        go("extend_sheet", "{}", &[]).err(),
+        Some(Land::Unsupported("op extend_sheet".into()))
     );
     assert_eq!(
         go(
             "extrude",
-            r#"{"draft": 0.1, "direction": [0.0, 0.0, 1.0], "distance": 1.0}"#,
+            r#"{"cap": false, "direction": [0.0, 0.0, 1.0], "distance": 1.0}"#,
             &[]
         )
         .err(),
-        Some(Land::Unsupported("extrude draft".into()))
+        Some(Land::Unsupported("extrude open".into()))
     );
 }
 
@@ -174,6 +174,16 @@ fn a_cube_shelled_open_at_its_top_face_picked_by_a_point_is_its_wall() {
         "points": [[5.0, 5.0, 10.0]], "tolerance": 0.1}, "thickness": -1}"#;
     let b = go("shell", p, &[&c]).unwrap();
     close(volume(&b), 1000.0 - 8.0 * 8.0 * 9.0);
+}
+
+#[test]
+fn a_closed_cube_stitched_stays_the_cube() {
+    let b = go("stitch", r#"{"tolerance": 0.0002}"#, &[&cube()]).unwrap();
+    close(volume(&b), 1000.0);
+    assert_eq!(
+        go("stitch", "{}", &[&cube()]).err(),
+        Some(Land::Input("stitch: tolerance".into()))
+    );
 }
 
 #[test]
@@ -210,6 +220,123 @@ fn json_text_reads_as_the_record_tree_reads_it() {
     assert!(parse(r#"{"a": 1, "a": 2}"#).is_err());
     assert!(parse("[1, 2").is_err());
     assert!(parse("1 2").is_err());
+}
+
+fn drafted(profile: &[String], distance: f64, draft: f64, corner: &str) -> String {
+    format!(
+        r#"{{"cap": true, "corner": "{corner}", "direction": [0.0, 0.0, 1.0],
+        "distance": {distance:?}, "draft": {draft:?}, "profile": {}}}"#,
+        list(profile)
+    )
+}
+
+/// The square of side `s` drafted `h` high with its sides moving `t` per unit height (inward
+/// for `t > 0`), sharp corners: `int_0^h (s - 2 t z)^2 dz`.
+fn square_frustum(s: f64, h: f64, t: f64) -> f64 {
+    s * s * h - 2.0 * s * t * h * h + 4.0 / 3.0 * t * t * h * h * h
+}
+
+#[test]
+fn a_square_drafted_inward_is_its_frustum_for_every_corner_rule() {
+    let th = 5f64.to_radians();
+    for corner in ["curvature", "tangent", "round"] {
+        let b = go(
+            "extrude",
+            &drafted(&square(0.0, 10.0, 0.0), 5.0, th, corner),
+            &[],
+        )
+        .unwrap();
+        close(
+            volume(&b),
+            square_frustum(10.0, 5.0, scx_num::fmath::tan(th)),
+        );
+    }
+}
+
+#[test]
+fn a_square_drafted_outward_keeps_or_rounds_its_corners_by_the_rule() {
+    let (th, s, h) = (-5f64.to_radians(), 10.0, 5.0);
+    let t = scx_num::fmath::tan(th.abs());
+    for corner in ["curvature", "tangent"] {
+        let b = go(
+            "extrude",
+            &drafted(&square(0.0, s, 0.0), h, th, corner),
+            &[],
+        )
+        .unwrap();
+        close(volume(&b), square_frustum(s, h, -t));
+    }
+    // round: the section at z is the square grown by d = t z with quarter circles at the
+    // corners, area s^2 + 4 s d + pi d^2
+    let b = go(
+        "extrude",
+        &drafted(&square(0.0, s, 0.0), h, th, "round"),
+        &[],
+    )
+    .unwrap();
+    close(
+        volume(&b),
+        s * s * h + 2.0 * s * t * h * h + PI * t * t * h * h * h / 3.0,
+    );
+}
+
+#[test]
+fn a_circle_drafted_inward_is_its_cone_frustum() {
+    let (r, h, th) = (6.0, 4.0, 10f64.to_radians());
+    let c = r#"{"arc": {"center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 6.0,
+        "reference": [1.0, 0.0, 0.0], "start": 0.0, "end": 6.283185307179586}}"#;
+    let b = go(
+        "extrude",
+        &drafted(&[c.to_owned()], h, th, "curvature"),
+        &[],
+    )
+    .unwrap();
+    let r1 = r - h * scx_num::fmath::tan(th);
+    close(volume(&b), PI * h * (r * r + r * r1 + r1 * r1) / 3.0);
+}
+
+#[test]
+fn a_drafted_profile_of_two_loops_is_refused_as_the_pin_refuses_it() {
+    let mut p = square(0.0, 10.0, 0.0);
+    p.extend(square(20.0, 10.0, 0.0));
+    let e = go("extrude", &drafted(&p, 5.0, 0.1, "curvature"), &[]).unwrap_err();
+    assert_eq!(
+        e,
+        Land::Refused("extrude_draft_profile_not_one_loop".into())
+    );
+    let e = go(
+        "extrude",
+        &drafted(&square(0.0, 10.0, 0.0), -5.0, 0.1, "curvature"),
+        &[],
+    );
+    assert!(matches!(e, Err(Land::Input(_))), "{e:?}");
+    let e = go(
+        "extrude",
+        &drafted(&square(0.0, 10.0, 0.0), 5.0, 0.1, "bevel"),
+        &[],
+    );
+    assert!(matches!(e, Err(Land::Input(_))), "{e:?}");
+}
+
+/// The pin's `extrude_draft_wall_closes` and `extrude_draft_ridge_on_far_end`: a 20 x 2 strip
+/// leaning in so its long walls meet at or before the far end closes along its ridge, the
+/// hip roof `V = b^2 (3a - b) / 12 t`. The pin refuses the ridge exactly at the far end
+/// (`WallCloses`); scx builds it, the same solid at that height (research 78 §5).
+#[test]
+fn a_strip_drafted_until_its_long_walls_meet_is_its_hip_roof() {
+    let strip = [
+        line([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
+        line([20.0, 0.0, 0.0], [20.0, 2.0, 0.0]),
+        line([20.0, 2.0, 0.0], [0.0, 2.0, 0.0]),
+        line([0.0, 2.0, 0.0], [0.0, 0.0, 0.0]),
+    ];
+    let roof = |t: f64| 4.0 * (3.0 * 20.0 - 2.0) / (12.0 * t);
+    let th = 10f64.to_radians();
+    let b = go("extrude", &drafted(&strip, 10.0, th, "curvature"), &[]).unwrap();
+    close(volume(&b), roof(scx_num::fmath::tan(th)));
+    let th = scx_num::fmath::atan(0.1);
+    let b = go("extrude", &drafted(&strip, 10.0, th, "curvature"), &[]).unwrap();
+    close(volume(&b), roof(scx_num::fmath::tan(th)));
 }
 
 fn circle(r: f64, z: f64) -> String {
@@ -335,6 +462,168 @@ fn rational_circles_lofted_are_their_frustum() {
         volume(&go("loft", &p, &[]).unwrap()),
         PI * 20.0 / 3.0 * (25.0 + 50.0 + 100.0),
     );
+}
+/// The 10 x 10 square sheet in the plane z = 0, its normal +z.
+fn plate() -> Brep {
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let p = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let outer = (0..4)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(outer, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    scx_make::sheet(&[region], &frame, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The body's lowest z, to the box's padding.
+fn low(b: &Brep, want: f64) {
+    let z = b.bounding_box().unwrap().min().z;
+    assert!((z - want).abs() < 1e-4, "lowest z {z} against {want}");
+}
+
+#[test]
+fn a_cube_moved_by_a_column_major_matrix_keeps_its_volume_at_its_new_place() {
+    // the pin's matrix: columns 0-2 the axes' images, column 3 the translation
+    let p = r#"{"matrix": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 3.0, 1.0]]}"#;
+    let b = go("transform", p, &[&cube()]).unwrap();
+    close(volume(&b), 1000.0);
+    low(&b, 3.0);
+    let projective = r#"{"matrix": [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}"#;
+    assert!(matches!(
+        go("transform", projective, &[&cube()]),
+        Err(Land::Input(_))
+    ));
+}
+
+#[test]
+fn a_torus_is_two_pi_squared_r_r_squared() {
+    let p = r#"{"center": [1.0, 2.0, 3.0], "major_radius": 5.0, "minor_radius": 1.0}"#;
+    let b = go("make_torus", p, &[]).unwrap();
+    close(volume(&b), 2.0 * PI * PI * 5.0);
+    low(&b, 2.0);
+}
+
+#[test]
+fn a_plate_thickened_lies_on_the_side_its_sign_and_symmetry_say() {
+    let s = plate();
+    let up = go(
+        "thicken",
+        r#"{"thickness": 2.0, "symmetric": false}"#,
+        &[&s],
+    )
+    .unwrap();
+    close(volume(&up), 200.0);
+    low(&up, 0.0);
+    let down = go(
+        "thicken",
+        r#"{"thickness": -2.0, "symmetric": false}"#,
+        &[&s],
+    )
+    .unwrap();
+    close(volume(&down), 200.0);
+    low(&down, -2.0);
+    let both = go("thicken", r#"{"thickness": 2.0, "symmetric": true}"#, &[&s]).unwrap();
+    close(volume(&both), 200.0);
+    low(&both, -1.0);
+}
+
+#[test]
+fn a_cube_top_offset_out_by_two_is_twelve_tall() {
+    let p = r#"{"distance": 2.0, "faces": {"kind": "face", "picked": [{"at": [], "index": 99}],
+        "points": [[5.0, 5.0, 10.0]], "tolerance": 0.1}}"#;
+    close(volume(&go("offset_faces", p, &[&cube()]).unwrap()), 1200.0);
+}
+
+#[test]
+fn a_cube_side_drafted_about_its_floor_leans_in_going_up() {
+    // the x = 10 side about z = 0, pull +z: the top loses the triangle 10 tan(a) x 10 / 2
+    let a: f64 = 0.1;
+    let p = format!(
+        r#"{{"angle": {a:?}, "faces": {{"kind": "face", "picked": [{{"at": [], "index": 99}}],
+        "points": [[10.0, 5.0, 5.0]], "tolerance": 0.1}}, "neutral_normal": [0.0, 0.0, 1.0],
+        "neutral_origin": [0.0, 0.0, 0.0], "pull": [0.0, 0.0, 1.0]}}"#
+    );
+    let b = go("draft", &p, &[&cube()]).unwrap();
+    close(
+        volume(&b),
+        1000.0 - 10.0 * 10.0 * scx_num::fmath::tan(a) * 10.0 / 2.0,
+    );
+}
+
+#[test]
+fn a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces() {
+    // two cubes side by side: the union's faces on one plane merge into six
+    let left = cube();
+    let right = go(
+        "transform",
+        r#"{"matrix": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0], [10.0, 0.0, 0.0, 1.0]]}"#,
+        &[&left],
+    )
+    .unwrap();
+    let u = go("union_all", "{}", &[&left, &right]).unwrap();
+    let m = go(
+        "merge_faces",
+        r#"{"keep": {"kind": "edge", "picked": []}}"#,
+        &[&u],
+    )
+    .unwrap();
+    close(volume(&m), 2000.0);
+    assert_eq!(m.faces().count(), 6);
+}
+
+/// A traced NURBS piece: `points` are `[x, y, z, w]`, the point in space and its weight.
+fn nurbs(degree: usize, knots: &[f64], points: &[[f64; 4]]) -> String {
+    format!(r#"{{"nurbs": {{"degree": {degree}, "knots": {knots:?}, "points": {points:?}}}}}"#)
+}
+
+#[test]
+fn a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall() {
+    let p = [
+        [0.0, 0.0, 0.0, 1.0],
+        [10.0, 0.0, 0.0, 1.0],
+        [10.0, 10.0, 0.0, 1.0],
+        [0.0, 10.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let k = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+    let b = go("extrude", &extrude(&[nurbs(1, &k, &p)], 5.0), &[]).unwrap();
+    close(volume(&b), 500.0);
+    // the four spans are one curve: one wall and the two caps
+    assert_eq!(b.faces().count(), 3);
+}
+
+#[test]
+fn a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder() {
+    // the points are where they are in space (not w times them), as the pin traces them
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = nurbs(
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[
+            [3.0, 0.0, 0.0, 1.0],
+            [3.0, 3.0, 0.0, h],
+            [0.0, 3.0, 0.0, 1.0],
+        ],
+    );
+    let p = [
+        arc,
+        line([0.0, 3.0, 0.0], [0.0, 0.0, 0.0]),
+        line([0.0, 0.0, 0.0], [3.0, 0.0, 0.0]),
+    ];
+    let b = go("extrude", &extrude(&p, 4.0), &[]).unwrap();
+    close(volume(&b), PI * 9.0 / 4.0 * 4.0);
 }
 
 /// `split_faces` on the cube as if opened from a record, its faces in id order; the index of

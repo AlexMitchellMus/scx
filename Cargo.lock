@@ -772,7 +772,9 @@ dependencies = [
  "scx-nurbs",
  "scx-offset",
  "scx-planar",
+ "scx-stitch",
  "scx-surface",
+ "scx-taper",
 ]
 
 [[package]]

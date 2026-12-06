@@ -508,6 +508,7 @@ mod apart;
 mod field;
 mod interior;
 mod leave_found;
+mod pole_limit;
 mod region;
 mod rim_curves;
 mod rim_point;

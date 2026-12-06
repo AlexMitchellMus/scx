@@ -439,6 +439,18 @@ pub(crate) fn surface(
             half_angle,
         } => {
             let fr = frame(fr)?;
+            // A cone of no angle is the cylinder of its radius about the same frame, exactly
+            // (PF1247): the kernel's cone refuses the angle, its cylinder takes the numbers.
+            if *half_angle == 0.0 {
+                let make = |sense| {
+                    Cylinder::new(on(fr, sense), mm(*radius_at_origin), sense)
+                        .map(Surface::Cylinder)
+                };
+                return match natural(f, make) {
+                    Ok(c) => exact(c),
+                    Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
+                };
+            }
             let make = |sense| {
                 Cone::new(on(fr, sense), mm(*radius_at_origin), *half_angle, sense)
                     .map(Surface::Cone)

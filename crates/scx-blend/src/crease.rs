@@ -2324,7 +2324,13 @@ fn end_cut(
     let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
     es.sort_unstable();
     es.dedup();
-    if es.len() != 3 {
+    // an end on two end faces at a vertex of four edges, cut by one of them alone (row
+    // PF1436, [`short_face`]); any other vertex of more than three edges is crowded
+    let short = es.len() == 4
+        && r.turned.is_none()
+        && r.taper.is_none()
+        && plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace));
+    if es.len() != 3 && !short {
         return Err(RollWhy::Crowded { vertex: v });
     }
     let at = vx.point();
@@ -2365,8 +2371,18 @@ fn end_cut(
                 .collect();
             theirs.sort_unstable();
             theirs.dedup();
-            let [g] = theirs.as_slice() else {
-                return Err(RollWhy::Corner { vertex: v });
+            let g = match theirs.as_slice() {
+                [g] if !short => g,
+                // the round is capped on the plane of the face it ends on alone, through the
+                // body under the other face: its rail on the support away from that face
+                // meets the plane inside its own face
+                [f0, f1] if short => {
+                    return short_face(body, r, v, at, [*f0, *f1], tol)
+                        .and_then(|(g, n)| plane_cap(r, v, at, g, n))
+                        .ok_or(RollWhy::Crowded { vertex: v });
+                }
+                _ if short => return Err(RollWhy::Crowded { vertex: v }),
+                _ => return Err(RollWhy::Corner { vertex: v }),
             };
             let p = match body.face(*g).map(scx_brep::Face::surface) {
                 Some(Surface::Plane(p)) => Some(p),
@@ -2423,6 +2439,52 @@ fn end_cut(
         // cliff overflow ([`section_cut`])
         Some(CornerKind::End(EndKind::AtSmooth { .. })) => Ok(section_cut(r, v, at)),
         Some(_) => Err(RollWhy::Corner { vertex: v }),
+    }
+}
+
+/// Of the two planar end faces `faces` at the straight round `r`'s end vertex `v` (at `at`; a
+/// vertex of four edges, the two faces sharing an edge there), the one whose plane both
+/// rails reach first coming along the edge towards `v`, more than `tol` before the other's
+/// (row PF1436). The round then ends on that face alone: the rail that leaves onto the
+/// other face is cut back to its plane, and the cut, between points of the rails before the
+/// other plane and the vertex on it, stays on the near side of that plane, so the edge the
+/// two faces share never meets the round between its rails. This is the straight-line form
+/// of the insert's short rail (row `PF820`, `geom.rs` `short`; the pin's cliff overflow,
+/// `fillet_cliff_overflow.rs`), which the crease trim meets where a boss on the far end face
+/// sends the round there (an [`Overflow::End`]). The face and its plane's normal; `None`
+/// where neither plane is reached first by both rails, or a rail runs along a plane.
+fn short_face(
+    body: &Brep,
+    r: &Round,
+    v: VertexId,
+    at: Point3,
+    faces: [FaceId; 2],
+    tol: f64,
+) -> Option<(FaceId, Vec3)> {
+    let (d, _, _) = at_end(r, v);
+    let normals = faces.map(|f| match body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
+        _ => None,
+    });
+    let [Some(n0), Some(n1)] = normals else {
+        return None;
+    };
+    // how far back from `v` along the edge rail `k` meets the plane of normal `n` through `at`
+    let back = |k: usize, n: Vec3| -> Option<f64> {
+        let (o, rd) = r.rail(k);
+        let den = n.dot(rd);
+        (den.abs() > 1e-9).then(|| (o + rd * (n.dot(at - o) / den) - at).dot(d))
+    };
+    let mut first = [true; 2];
+    for k in 0..2 {
+        let (b0, b1) = (back(k, n0)?, back(k, n1)?);
+        first[0] &= b0 > b1 + tol;
+        first[1] &= b1 > b0 + tol;
+    }
+    match first {
+        [true, false] => Some((faces[0], n0)),
+        [false, true] => Some((faces[1], n1)),
+        _ => None,
     }
 }
 
@@ -3486,18 +3548,8 @@ fn region(
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
     match r.taper {
         Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, grow, &cone, cuts, cx),
-        Some(t @ Taper::Net { law, .. }) => {
-            // the net's rails are curved: its chord rail is exact only at sections square to
-            // the edge, so only such cuts are taken: one whose tilt moves the section's far
-            // side (the largest section) off square by more than the resolution is refused
-            let size = t.most() * r.feet[0].length().max(r.feet[1].length());
-            let tol = cx.doc.resolution().approx().mm();
-            if cuts
-                .iter()
-                .any(|c| c.normal.cross(r.dir).length() * size > tol)
-            {
-                return Ok(Err(RollWhy::Section));
-            }
+        Some(Taper::Net { law, .. }) => {
+            // the region is cut by each end's plane, square to the edge or not (row PF1437)
             let Some(blend) = &r.blend else {
                 return Ok(Err(RollWhy::NotExact));
             };
@@ -3509,7 +3561,7 @@ fn region(
                     law,
                     blend,
                 },
-                [cuts[0].at, cuts[1].at],
+                [(cuts[0].at, cuts[0].normal), (cuts[1].at, cuts[1].normal)],
                 budget,
                 cx,
             );

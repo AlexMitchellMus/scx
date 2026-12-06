@@ -7,10 +7,12 @@
 //! of its ends and middle (unit weights), an arc is cut into equal arcs of at most a quarter
 //! turn, each the conic of its ends and the meeting point of their tangents, of weight the
 //! cosine of half its turn (The NURBS Book §7.5); an ellipse arc likewise, as the affine image
-//! of a circular arc. When a piece of any section is a cubic every section is of degree 3, a
-//! triple knot at each span's end: a cubic is itself, and lines and conic spans are raised
-//! (task PF19-a3). Each piece starts where the one before ends, the last ending at the
-//! first's start, bit for bit.
+//! of a circular arc, and a hyperbola arc is one conic span of weight `cosh` of half its
+//! hyperbolic turn. When a piece of any section is a Bézier every section is of the highest
+//! Bézier's degree, a knot of that multiplicity at each span's end: a Bézier of that degree is
+//! itself, and lines, conic spans and lower Béziers are raised (task PF19-a3; degrees past 3,
+//! swap seg2). Each piece starts where the one before ends, the last ending at the first's
+//! start, bit for bit.
 
 use core::f64::consts::FRAC_PI_2;
 
@@ -25,7 +27,7 @@ use super::runs::{RunSection, moved, section_runs, whole};
 use super::section::{Piece, Placed};
 
 /// The sections as compatible curves: of degree 1 when every piece is a line, else the
-/// rational quadratics, or cubics when a piece is a cubic. Given an `apex`, the last section is then collapsed onto it (task
+/// rational quadratics, or of the highest Bézier's degree when a piece is one. Given an `apex`, the last section is then collapsed onto it (task
 /// `CO32b`, the pin's `loft_to_point_through`): the last curve with every control point on the
 /// apex, its knots and weights kept, so a skin's row there is the point and each wall's
 /// rulings run straight to it where the skin is of degree 1 across.
@@ -87,18 +89,10 @@ fn plain(placed: &[Placed]) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     let lines = placed
         .iter()
         .all(|p| p.pieces.iter().all(|q| matches!(q, Piece::Line { .. })));
-    let cubics = placed.iter().any(|p| {
-        p.pieces.iter().any(|q| {
-            matches!(
-                q,
-                Piece::Free {
-                    f: Free::Cubic { .. },
-                    ..
-                }
-            )
-        })
-    });
-    let degree = if cubics { 3 } else { 2 };
+    let degree = placed
+        .iter()
+        .flat_map(|p| p.pieces.iter().map(piece_degree))
+        .fold(2, usize::max);
     placed
         .iter()
         .map(|p| {
@@ -124,21 +118,23 @@ fn tip(
 /// The open section `p` as one curve, piece `j` over `[j, j + 1]`, written as [`curves`]
 /// writes a closed one.
 pub(super) fn open(p: &Placed) -> Result<NurbsCurve<3>, LoftError> {
-    let cubic = |q: &Piece| {
-        matches!(
-            q,
-            Piece::Free {
-                f: Free::Cubic { .. },
-                ..
-            }
-        )
-    };
     if p.pieces.iter().all(|q| matches!(q, Piece::Line { .. })) {
         linear(p, Ends::Apart)
-    } else if p.pieces.iter().any(cubic) {
-        rational(p, 3, Ends::Apart)
     } else {
-        rational(p, 2, Ends::Apart)
+        rational(
+            p,
+            p.pieces.iter().map(piece_degree).fold(2, usize::max),
+            Ends::Apart,
+        )
+    }
+}
+
+/// The degree of a piece's exact form: a line 1, a circular or conic arc 2, a Bézier its own.
+fn piece_degree(q: &Piece) -> usize {
+    match *q {
+        Piece::Line { .. } => 1,
+        Piece::Arc { .. } => 2,
+        Piece::Free { ref f, .. } => f.degree(),
     }
 }
 
@@ -198,14 +194,15 @@ fn linear(p: &Placed, ends: Ends) -> Result<NurbsCurve<3>, LoftError> {
     Ok(NurbsCurve::new(KnotVector::new(1, knots)?, points, None)?)
 }
 
-/// The section as a rational curve of `degree` 2 or 3 (3 when a piece of any section is a
-/// cubic): each piece's Bézier spans, a knot of multiplicity `degree` at each span's end.
-/// At degree 3 a line is its cubic of its ends and thirds, and a conic span `P0, P1, P2` of
-/// middle weight `w` is raised to `P0, (P0 + 2w P1) / (1 + 2w), (2w P1 + P2) / (1 + 2w), P2`
-/// of weights `1, (1 + 2w) / 3, (1 + 2w) / 3, 1` (The NURBS Book §5.5).
+/// The section as a rational curve of `degree` 2 or more (the highest Bézier's degree when a
+/// piece of any section is one): each piece's Bézier spans, a knot of multiplicity `degree` at
+/// each span's end. At degree 3 a line is its cubic of its ends and thirds, and a conic span
+/// `P0, P1, P2` of middle weight `w` is raised to `P0, (P0 + 2w P1) / (1 + 2w),
+/// (2w P1 + P2) / (1 + 2w), P2` of weights `1, (1 + 2w) / 3, (1 + 2w) / 3, 1` (The NURBS
+/// Book §5.5); past 3, every span of a lower degree is raised by `Spans::raised`.
 fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, LoftError> {
     let mut b = Spans {
-        cubic: degree == 3,
+        degree,
         knots: vec![0.0; degree + 1],
         points: Vec::new(),
         weights: Vec::new(),
@@ -221,10 +218,10 @@ fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, Loft
         match *piece {
             Piece::Line { a, b: end } => {
                 let d = end - a;
-                if b.cubic {
-                    b.polynomial(p, &[a, a + d / 3.0, a + d * (2.0 / 3.0)], j + 1.0);
-                } else {
-                    b.polynomial(p, &[a, a + d * 0.5], j + 1.0);
+                match b.degree {
+                    2 => b.polynomial(p, &[a, a + d * 0.5], j + 1.0),
+                    3 => b.polynomial(p, &[a, a + d / 3.0, a + d * (2.0 / 3.0)], j + 1.0),
+                    _ => b.raised(p, &[(a, 1.0), (end, 1.0)], j + 1.0)?,
                 }
             }
             Piece::Arc {
@@ -245,14 +242,14 @@ fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, Loft
                     let t0 = from + step * k as f64;
                     let start = if k == 0 { a } else { at(c, r, t0) };
                     // The span's end is needed only to raise it to degree 3.
-                    let end = if !b.cubic || k + 1 == count {
+                    let end = if b.degree == 2 || k + 1 == count {
                         next
                     } else {
                         at(c, r, t0 + step)
                     };
                     let (s, co) = fmath::sin_cos(t0 + half);
                     let apex = Point2::new(c.x + r / w * co, c.y + r / w * s);
-                    b.conic(p, [start, apex, end], w, span_end(j, k, m));
+                    b.conic(p, [start, apex, end], w, span_end(j, k, m))?;
                 }
             }
             Piece::Free {
@@ -280,22 +277,51 @@ fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, Loft
                     } else {
                         Free::ellipse_at(c, u, v, t0)
                     };
-                    let end = if !b.cubic || k + 1 == count {
+                    let end = if b.degree == 2 || k + 1 == count {
                         next
                     } else {
                         Free::ellipse_at(c, u, v, t0 + step)
                     };
                     let (s, co) = fmath::sin_cos(t0 + half);
                     let apex = c + (u * co + v * s) / w;
-                    b.conic(p, [start, apex, end], w, span_end(j, k, m));
+                    b.conic(p, [start, apex, end], w, span_end(j, k, m))?;
                 }
             }
             Piece::Free {
-                f: Free::Cubic { p: [_, p1, p2, _] },
+                f:
+                    Free::Hyperbola {
+                        c,
+                        u,
+                        v,
+                        from,
+                        sweep,
+                    },
                 a,
                 ..
             } => {
-                b.polynomial(p, &[a, p1, p2], j + 1.0);
+                // One conic span: the arc's rational quadratic, of weight `cosh` of half its
+                // hyperbolic turn (any turn is one span: the weight only grows).
+                let (apex, w) = Free::hyperbola_span(c, u, v, from, sweep);
+                b.conic(p, [a, apex, next], w, j + 1.0)?;
+            }
+            Piece::Free {
+                f: Free::Bezier(k),
+                a,
+                ..
+            } => {
+                // The span of the Bézier's controls, its first put at `a`; raised to the
+                // section's degree when that is higher.
+                let mut q = k.points().iter().map(|&q| (q, 1.0)).collect::<Vec<_>>();
+                if let Some(first) = q.first_mut() {
+                    first.0 = a;
+                }
+                if q.len() == b.degree + 1 {
+                    let inner = q.len().saturating_sub(1);
+                    let head: Vec<Point2> = q.iter().take(inner).map(|&(q, _)| q).collect();
+                    b.polynomial(p, &head, j + 1.0);
+                } else {
+                    b.raised(p, &q, j + 1.0)?;
+                }
             }
         }
     }
@@ -321,7 +347,7 @@ fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, Loft
 /// A section's spans as they are laid down: each span's control points but its last (the
 /// next span's first), their weights, and its end knot `degree` times.
 struct Spans {
-    cubic: bool,
+    degree: usize,
     knots: Vec<f64>,
     points: Vec<[f64; 3]>,
     weights: Vec<f64>,
@@ -335,10 +361,35 @@ impl Spans {
         self.knots.extend(q.iter().map(|_| u));
     }
 
+    /// The rational span of the control points and weights `q`, ending at knot `u`, raised to
+    /// the section's degree (`scx_nurbs::bezier::elevate` on its homogeneous points): its
+    /// control points but the last.
+    fn raised(&mut self, p: &Placed, q: &[(Point2, f64)], u: f64) -> Result<(), LoftError> {
+        let homogeneous: Vec<[f64; 3]> = q.iter().map(|&(c, w)| [c.x * w, c.y * w, w]).collect();
+        let times = (self.degree + 1).saturating_sub(q.len());
+        let up = scx_nurbs::bezier::elevate(&homogeneous, times)?;
+        let inner = up.len().saturating_sub(1);
+        for &[x, y, w] in up.iter().take(inner) {
+            self.points.push(xyz(p.world(Point2::new(x / w, y / w))));
+            self.weights.push(w);
+            self.knots.push(u);
+        }
+        Ok(())
+    }
+
     /// The conic span `[start, apex, end]` of middle weight `w` ending at knot `u`, raised to
-    /// degree 3 when the section is.
-    fn conic(&mut self, p: &Placed, [start, apex, end]: [Point2; 3], w: f64, u: f64) {
-        if self.cubic {
+    /// the section's degree when that is higher.
+    fn conic(
+        &mut self,
+        p: &Placed,
+        [start, apex, end]: [Point2; 3],
+        w: f64,
+        u: f64,
+    ) -> Result<(), LoftError> {
+        if self.degree > 3 {
+            return self.raised(p, &[(start, 1.0), (apex, w), (end, 1.0)], u);
+        }
+        if self.degree == 3 {
             let k = 1.0 + 2.0 * w;
             let lean =
                 |q: Point2| Point2::new((q.x + 2.0 * w * apex.x) / k, (q.y + 2.0 * w * apex.y) / k);
@@ -351,6 +402,7 @@ impl Spans {
             self.weights.extend([1.0, w]);
             self.knots.extend([u; 2]);
         }
+        Ok(())
     }
 }
 
