@@ -1449,7 +1449,7 @@ fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_it
 ///   application's `140.175888621` (facing the way too).
 ///
 /// (Up 5, a quarter about `x` through `(0, -5, 5)`, then along `-y`, facing back builds the
-/// application's `109.608579391` too, left out for its cost: SD row asked.)
+/// application's `109.608579391` too, left out for its cost: SD93.)
 #[test]
 fn a_tilted_chain_along_a_smooth_path_carried_both_ways_by_an_arc_is_revolved() {
     let arched = Polycurve::new(

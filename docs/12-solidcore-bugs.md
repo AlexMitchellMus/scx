@@ -1797,6 +1797,14 @@ Evidence: the pin's `arc_build` and its own sweep table (`solidcore-sweep` `pris
 
 Evidence: the pin's sweep table and `the_profile_check_holds_the_building_kernels_zone_tolerance` (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 5 as built").
 
+### `wr300-cubic-degree-two`
+
+**The pin's WR-300 replacement of a concave N x N corner's rail-rail side does not start at its vertex or pass through the rails' crossing.** `create_cubic_rail_rail_interpolant` (`fillet_geom/p1.rs`) builds a degree-2 B-spline from the five points `s`, `s + l1 t1`, `X`, `e + l2 t2`, `e` with knot multiplicities 4, 1, 4 at 0, 0.5, 1. `create_canonical` keeps the first `n + p + 2 = 8` knots, `0 0 0 0 .5 1 1 1`, so the first basis function is zero everywhere: the curve starts at `s + l1 t1`, not at the start vertex `s`, and at its knot it is the middle of `X` and `e + l2 t2`, not `X`. The arms `l t` use the uv curve's derivative as it comes, not a unit tangent, so their length scales with that curve's parametrisation. The pin's caller (`calc_rail_rail_interpolation_with_solvers`) lifts this curve and makes it the edge between the two corner vertices, so the edge misses one of its vertices.
+- The truth: the edge has to reach both of its vertices. The function is named and documented as a cubic with a 0.3 bulge toward the rails' crossing. The cubic over the same five points and knots starts at `s`, ends at `e`, and is tangent to both rails there.
+- scx (row `PF1288`, blend-rails1 slice 2, ruled 12-06): `mixed::concave_nxn::wr300_cubic` builds that cubic, with unit rail tangents. It is used where the pin's test (`test_rail_rail_interpolation_curve`) fires: the corner vertex lies on the convex side of the side. `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rails` holds it on `box_diff_cyl`'s body with its concave end arcs rounded 1.0 over the other edges' 0.1: the body is a solid with no findings, and each corner side reaches its vertices tangent to the rails.
+
+Evidence: the pin's source at the current pin, read with `create_canonical`'s knot handling (`b_spline_curve/p1.rs`). No pin probe has been run (research 88, "blend-rails1 port slice 2 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
