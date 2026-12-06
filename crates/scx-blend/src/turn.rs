@@ -3285,7 +3285,10 @@ pub(crate) fn stepped_mitre(
     // the cut, its route chosen up front from the side face: a plane's section with the
     // analytic chamfer in closed form; a curved face's marched, as the pin intersects the
     // chamfer with the face's own surface (`curved_split_end_support`), so no closed form is
-    // tried first and nothing falls back
+    // tried first and nothing falls back.
+    // perf: a kept net (two nets, row `PF1192` a) is cut by marching on its widened net: the
+    // tilted stepped_chamfers op is 1.80G instructions against the pin's 0.37G (4.9x; the
+    // analytic + net pair is 0.80G against 0.33G); no corpus case reaches it (12-06)
     let (cut, cut_over, cut_marched) = if fe.exact.is_some() && matches!(side, Surface::Plane(_)) {
         let (cut, over) = climbing_on([chamfer, (&side, uv)], [q, own], reach, res)
             .ok_or_else(|| apart(q, own))?;
