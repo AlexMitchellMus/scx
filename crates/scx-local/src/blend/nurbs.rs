@@ -43,7 +43,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Aim, seam_angle};
 use scx_surface::{Surface, SurfaceError};
 
@@ -522,8 +522,12 @@ fn hermite(a: &[[f64; 3]; 4], b: &[[f64; 3]; 4], degree: u8) -> Result<NurbsCurv
 /// (`scx_surface::seam_angle`) over their exact NURBS images. An analytic face's image is
 /// taken over its box; where the kind is closed (a turned face), the edge is read in two
 /// halves, each over an image a turn wide centred on the half, so no image's own seam lies
-/// on the piece it is read along. Not proved (undecided within the budget, or no bound to be
-/// had) is not tangent, as the pin skips an edge its test rejects.
+/// on the piece it is read along. A NURBS face closed across a direction (a round all the
+/// way round a boss, row `PF1448`) is read the same way: in two halves, each over the net
+/// with its seam moved opposite the half ([`reseamed`]); with its seam on the piece, the
+/// feet at the seam end are one or the other side of it, and no bound closes. Not proved
+/// (undecided within the budget, or no bound to be had) is not tangent, as the pin skips an
+/// edge its test rejects. A route by the faces' kinds, decided before any proof: no retry.
 ///
 /// # Errors
 ///
@@ -550,9 +554,10 @@ pub(super) fn tangent(
         };
         sides.push((face.surface(), one_turn(face.surface(), over)));
     }
-    let closed = sides
-        .iter()
-        .any(|(s, _)| !matches!(s, Surface::Nurbs(_)) && periodic(s));
+    let closed = sides.iter().any(|(s, _)| match s {
+        Surface::Nurbs(n) => !closed_axes(n).is_empty(),
+        other => periodic(other),
+    });
     let pieces = if closed {
         let mid = interval.mid();
         vec![
@@ -570,7 +575,12 @@ pub(super) fn tangent(
         let mut images = Vec::with_capacity(2);
         for (s, over) in &sides {
             let image = match s {
-                Surface::Nurbs(n) => (**n).clone(),
+                Surface::Nurbs(n) => {
+                    let Some(image) = reseamed(n, at, budget, stop)? else {
+                        return Ok(false);
+                    };
+                    image
+                }
                 other => {
                     let Some(window) = centred(other, *over, at, budget, stop)? else {
                         return Ok(false);
@@ -603,6 +613,74 @@ pub(super) fn tangent(
 fn periodic(s: &Surface) -> bool {
     let d = s.domain();
     matches!(d.u, ParamDomain::Periodic { .. }) || matches!(d.v, ParamDomain::Periodic { .. })
+}
+
+/// The directions `n` is closed across: its period, or [`NurbsSurface::with_period`]'s proof.
+fn closed_axes(n: &NurbsSurface<3>) -> Vec<ParamAxis> {
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .filter(|&a| n.period(a).is_some() || n.clone().with_period(a).is_ok())
+        .collect()
+}
+
+/// `n` with its seam across each direction it is closed in moved opposite the foot of `at`
+/// ([`NurbsSurface::seam_moved`], the same point set), as [`centred`] holds an analytic face
+/// to the turn centred on `at`: to the middle of the knot span holding the point half a turn
+/// away, so a piece of a curve on it within a quarter turn of `at` either way meets no seam
+/// where the net's spans are under half a turn (a rational circle's quarters). `n` as it is where it is closed in no direction; a
+/// direction whose seam is a crease keeps it (a crease is part of the shape, and the edge
+/// across it is no rail's piece). `None` where the foot cannot be had.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`].
+fn reseamed(
+    n: &Arc<NurbsSurface<3>>,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NurbsSurface<3>>, LocalError> {
+    let axes = closed_axes(n);
+    let mut out = (**n).clone();
+    if axes.is_empty() {
+        return Ok(Some(out));
+    }
+    let s = Surface::Nurbs(Arc::clone(n));
+    let Ok(inv) = s.invert(at, None, None, budget, stop) else {
+        if stop.check().is_err() {
+            return Err(LocalError::Stopped);
+        }
+        return Ok(None);
+    };
+    let uv = inv.foot().at;
+    for axis in axes {
+        let (lo, hi) = out.knot_vector(axis).ends();
+        let half = 0.5 * (hi - lo);
+        let c = match axis {
+            ParamAxis::U => uv.x,
+            ParamAxis::V => uv.y,
+        };
+        let t = if c - lo < half { c + half } else { c - half };
+        // the seam goes in the middle of the knot span holding `t`, away from every knot:
+        // a cut within rounding of a knot leaves the two, once the new domain's length is
+        // made exact, as one knot past the net's degree
+        let knots = out.knot_vector(axis).knots();
+        let below = knots.iter().copied().filter(|&k| k <= t).fold(lo, f64::max);
+        let above = knots.iter().copied().filter(|&k| k > t).fold(hi, f64::min);
+        let t = 0.5 * (below + above);
+        if t <= lo || t >= hi {
+            continue;
+        }
+        match out.seam_moved(axis, t) {
+            Ok(moved) => out = moved,
+            // a crease stays the seam (doc above)
+            Err(NurbsSurfaceError::SeamCrease { .. }) => {}
+            // the seam cannot be moved to an exact period: no image to read the edge on,
+            // not tangent, as where the foot cannot be had
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(out))
 }
 
 /// `over` with each periodic direction of `s` put as the turn centred on the foot of `at`

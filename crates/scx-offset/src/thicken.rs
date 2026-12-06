@@ -32,10 +32,16 @@
 //! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
 //! low layer (modified, not created).
 //!
-//! **Not built** (research 74 §91 Open): a sheet of spline faces on more than one surface, or
-//! on a spline and another kind; a spline face's smooth edge or seam off its iso lines; a crease
-//! whose offsets have no closed-form meet (the general intersector's traced curve, `PF1049`
-//! open), or that is sharp over part of its length only;
+//! Spline faces may be on several surfaces, or beside faces of other kinds (row `PF715`): each
+//! surface's faces are proved clear of themselves swept (`crate::sweep`) and the built solid is
+//! checked for faces crossing, as any sheet not on one surface is. A crease between a spline
+//! face and another is met on their nets by the general intersector, its image's pcurves
+//! fitted.
+//!
+//! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
+//! net (the convex side of a crease beside a spline face: the net is not extended); a spline
+//! face's smooth edge or seam off its iso lines; a crease sharp over part of its length only
+//! (the hood corner's, smooth at its ends);
 //! a crease ending at a vertex that is not met by a plane, or a closed crease; [`Join::Round`]; a layer whose topology changes
 //! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
 //! of revolution, which is read in a meridian half-plane instead
@@ -46,8 +52,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, LoopRecord,
-    Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, Given,
+    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -229,8 +235,8 @@ pub fn thicken(
     } else {
         (0.0, lo)
     };
-    if let Some(spline) = read.spline {
-        read.sweep(sheet_body, spline, [lo, hi], &mut budget, stop)?;
+    for group in &read.splines {
+        read.sweep(sheet_body, group, [lo, hi], &mut budget, stop)?;
     }
     let mut draft = sheet_body.edit();
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
@@ -258,7 +264,14 @@ pub fn thicken(
         Moved::Whole(done) => return Ok(*done),
     };
     if kept != 0.0 {
-        kept_layer.write_over(&mut draft, &read.faces, cx, &mut budget)?;
+        kept_layer.write_over(
+            &mut draft,
+            sheet_body,
+            &read.faces,
+            &read.kinds,
+            cx,
+            &mut budget,
+        )?;
     }
     let work = build(
         &mut draft,
@@ -276,7 +289,7 @@ pub fn thicken(
     // A single plane face's prism cannot cross itself and a spline sheet's is proved not to
     // before it is built; any other result is checked for faces passing through each other
     // (a concave fold thickened past its room).
-    if !read.single_plane && read.spline.is_none() {
+    if !read.single_plane && !read.one_surface {
         gate(&made, cx)?;
     }
     let mut report = Report::empty(work);
@@ -374,8 +387,12 @@ struct Read {
     /// The wall plane through a rim vertex where sharp edges end inside one wall.
     walls_at: BTreeMap<VertexId, Surface>,
     single_plane: bool,
-    /// The first face, where the sheet is on one spline surface.
-    spline: Option<FaceId>,
+    /// The spline faces, one group per surface (row `PF715`: the pin's shell executive
+    /// thickens a sheet of spline faces on several surfaces, or beside other kinds).
+    splines: Vec<Vec<FaceId>>,
+    /// Every face is on one spline surface: its sweep, proved one to one, leaves no pair of
+    /// faces to check for crossing.
+    one_surface: bool,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -445,15 +462,17 @@ fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
     })
 }
 
-/// The first face of a sheet on one spline surface; `None` where no face is on a spline.
-fn one_spline(body: &Brep) -> Result<Option<FaceId>, OffsetError> {
-    let Some(spline) = body.faces().find(|f| is_spline(f.surface())) else {
-        return Ok(None);
-    };
-    if body.faces().any(|f| f.surface() != spline.surface()) {
-        return Err(sheet(SheetWhy::Mixed { face: spline.id() }));
+/// The sheet's spline faces, one group per surface in face order: the faces of a group share
+/// its uv, so its sweep is proved over one box (`Read::sweep`).
+fn spline_groups(body: &Brep) -> Vec<Vec<FaceId>> {
+    let mut groups: Vec<(&Surface, Vec<FaceId>)> = Vec::new();
+    for f in body.faces().filter(|f| is_spline(f.surface())) {
+        match groups.iter_mut().find(|(s, _)| *s == f.surface()) {
+            Some((_, g)) => g.push(f.id()),
+            None => groups.push((f.surface(), vec![f.id()])),
+        }
     }
-    Ok(Some(spline.id()))
+    groups.into_iter().map(|(_, g)| g).collect()
 }
 
 impl Read {
@@ -464,7 +483,8 @@ impl Read {
             && body
                 .faces()
                 .all(|f| matches!(f.surface(), Surface::Plane(_)));
-        let spline = one_spline(body)?;
+        let splines = spline_groups(body);
+        let one_surface = matches!(splines.as_slice(), [g] if g.len() == faces.len());
         // The up direction at every vertex, on each face round it.
         let mut ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>> = BTreeMap::new();
         for v in body.vertices() {
@@ -526,13 +546,15 @@ impl Read {
                 _ => return Err(bad()),
             };
             // An edge of a spline face: the face its image is on, and every refusal of its
-            // layer that the sheet alone decides, before an offset is fitted.
+            // layer that the sheet alone decides, before an offset is fitted. A crease's
+            // image is its faces' offsets' meet, on their nets (`Read::layer`).
             let kind = match (kind, image) {
-                (Kind::Crease(_), Some(_)) => return Err(sheet(SheetWhy::Crease { edge: id })),
                 (kind @ (Kind::Rim(_) | Kind::Smooth(_)), Some(image)) => {
+                    // A rim's image is cut where a crease ending at its vertex meets its
+                    // wall (`Read::layer`); a smooth edge's is not.
                     for v in e.ends() {
                         let round = ups.get(&v).ok_or_else(defect)?;
-                        if one_up(round).is_none() {
+                        if matches!(kind, Kind::Smooth(_)) && one_up(round).is_none() {
                             return Err(sheet(SheetWhy::Corner { vertex: v }));
                         }
                     }
@@ -564,34 +586,46 @@ impl Read {
             chains: Vec::new(),
             walls_at: BTreeMap::new(),
             single_plane,
-            spline,
+            splines,
+            one_surface,
         };
         read.chains(body, budget, stop)?;
         Ok(read)
     }
 
-    /// The sheet on the one spline surface of `first` does not meet itself swept along its up
-    /// side over `span` (`crate::sweep`).
+    /// The faces of `group`, on one spline surface, do not meet themselves swept along their
+    /// up side over `span` (`crate::sweep`). Faces on other surfaces are checked against them
+    /// on the built solid (`gate`).
     fn sweep(
         &self,
         body: &Brep,
-        first: FaceId,
+        group: &[FaceId],
         [lo, hi]: [f64; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), OffsetError> {
+        let first = *group.first().ok_or_else(defect)?;
         let no_net = || sheet(SheetWhy::Net { face: first });
         let surface = body.face(first).ok_or_else(defect)?.surface();
-        let over = body
-            .faces()
-            .map(scx_brep::Face::uv_extent)
-            .reduce(|a, b| Some(a?.union(b?)))
-            .flatten()
+        let mut over: Option<scx_num::extent2d::Extent2d> = None;
+        for &f in group {
+            let b = body
+                .face(f)
+                .ok_or_else(defect)?
+                .uv_extent()
+                .ok_or_else(no_net)?;
+            over = Some(over.map_or(b, |o| o.union(b)));
+        }
+        let over = over
             .and_then(|b| clamped(b, &surface.domain()))
             .ok_or_else(no_net)?;
         let net = surface.to_nurbs(&over).map_err(|_| no_net())?;
+        // An edge closes the surface where both its uses are on the group's faces.
         let mut closed = [false; 2];
         for e in body.edges() {
+            if !e.fins().all(|fin| group.contains(&fin.face)) {
+                continue;
+            }
             match spline_rim::closes(e) {
                 Some(ParamAxis::U) => closed[0] = true,
                 Some(ParamAxis::V) => closed[1] = true,
@@ -608,7 +642,7 @@ impl Read {
         }
         Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
-                faces: self.faces.clone(),
+                faces: group.to_vec(),
             },
         ))
     }
@@ -985,6 +1019,9 @@ impl Read {
                     if let Some(b) = image.bound {
                         bounds.insert(id, b);
                     }
+                    if !(points.contains_key(&a) && points.contains_key(&b)) {
+                        refit.push(id);
+                    }
                     EdgeShape::Curve {
                         curve: image.curve,
                         interval: *interval,
@@ -1061,8 +1098,14 @@ impl Read {
             let Some(EdgeShape::Curve { curve, interval }) = edges.get_mut(&id) else {
                 return Err(defect());
             };
-            let ta = curve_foot(curve, pa, budget, stop)?.map(|(t, _)| t);
-            let tb = curve_foot(curve, pb, budget, stop)?.map(|(t, _)| t);
+            // A NURBS image ends inside its domain: an end past it (an offset that would
+            // have to be extended to meet it) has no foot on the curve.
+            let reach = |f: Option<(f64, f64)>| {
+                f.filter(|&(_, d)| !matches!(curve, Curve::Nurbs(_)) || d <= zone)
+                    .map(|(t, _)| t)
+            };
+            let ta = reach(curve_foot(curve, pa, budget, stop)?);
+            let tb = reach(curve_foot(curve, pb, budget, stop)?);
             let (Some(ta), Some(tb)) = (ta, tb) else {
                 return Err(sheet(SheetWhy::Corner { vertex: a }));
             };
@@ -1604,6 +1647,13 @@ fn held_fits(
     }
 }
 
+/// Whether the face has a crease's use.
+fn creased(face: scx_brep::Face<'_>, kinds: &BTreeMap<EdgeId, Kind>) -> bool {
+    face.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .any(|u| matches!(kinds.get(&u.edge().id()), Some(Kind::Crease(_))))
+}
+
 /// `t` moved by whole turns to lie nearest `to`.
 fn nearest_turn(t: f64, to: f64) -> f64 {
     let turn = core::f64::consts::TAU;
@@ -1664,7 +1714,9 @@ impl Layer {
     fn write_over(
         &self,
         draft: &mut Draft,
+        body: &Brep,
         faces: &[FaceId],
+        kinds: &BTreeMap<EdgeId, Kind>,
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<(), OffsetError> {
@@ -1684,11 +1736,25 @@ impl Layer {
         for &f in faces {
             // A spline face's net is on the source's uv: its pcurves are the source's, each
             // use of a fitted image recording the fit's gap.
-            if self.faces.get(&f).is_some_and(is_spline) {
+            if let Some(surface) = self.faces.get(&f).filter(|s| is_spline(s)) {
+                let face = body.face(f).ok_or_else(defect)?;
+                if creased(face, kinds) {
+                    let loops = self.spline_loops(draft, face, surface, kinds, Some, cx, budget)?;
+                    draft.face_mut(f).ok_or_else(defect)?.loops = loops;
+                    continue;
+                }
                 let rec = draft.face_mut(f).ok_or_else(defect)?;
                 for u in rec.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
                     if let Some(b) = self.bounds.get(&u.edge) {
                         u.bound = Some(Arc::clone(b));
+                    }
+                    // A rim cut short where a crease meets its wall runs over part of it.
+                    if let (
+                        UseGeom::Pcurve { interval, .. },
+                        Some(EdgeShape::Curve { interval: here, .. }),
+                    ) = (&mut u.geom, self.edges.get(&u.edge))
+                    {
+                        *interval = *here;
                     }
                 }
                 continue;
@@ -1701,6 +1767,86 @@ impl Layer {
             held_fits(&fitted, |e| e)?;
         }
         Ok(())
+    }
+
+    /// The loops of the spline face `face` on this layer's net `surface`, its edges named by
+    /// `id`. The net is on the source's uv: each use keeps the source's pcurve over its edge's
+    /// interval here (a rim cut short where a crease meets its wall runs over part of it), with
+    /// the gap of a fitted image. A crease's image is its offsets' meet, off the source's uv:
+    /// a face with one has its loops written by the fitting writer, the other uses given
+    /// (row `PF715`).
+    #[allow(clippy::too_many_arguments)]
+    fn spline_loops(
+        &self,
+        draft: &Draft,
+        face: scx_brep::Face<'_>,
+        surface: &Surface,
+        kinds: &BTreeMap<EdgeId, Kind>,
+        id: impl Fn(EdgeId) -> Option<EdgeId>,
+        cx: &Cx<'_>,
+        budget: &mut Budget,
+    ) -> Result<Vec<LoopRecord>, OffsetError> {
+        let crease = |e: EdgeId| matches!(kinds.get(&e), Some(Kind::Crease(_)));
+        let geom = |e: EdgeId, g: &UseGeom| match (g, self.edges.get(&e)) {
+            (UseGeom::Pcurve { curve, .. }, Some(EdgeShape::Curve { interval, .. })) => {
+                UseGeom::Pcurve {
+                    curve: curve.clone(),
+                    interval: *interval,
+                }
+            }
+            _ => g.clone(),
+        };
+        if !creased(face, kinds) {
+            return face
+                .loops()
+                .map(|lp| {
+                    lp.uses()
+                        .map(|u| {
+                            let e = u.edge().id();
+                            let mut used = EdgeUse::new(id(e)?, u.sense(), geom(e, u.geom()));
+                            used.bound = self.bounds.get(&e).cloned();
+                            Some(used)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .map(LoopRecord::new)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(defect);
+        }
+        let mut given = Vec::new();
+        let mut loops = Vec::new();
+        for lp in face.loops() {
+            let mut uses = Vec::new();
+            for u in lp.uses() {
+                let e = u.edge().id();
+                let to = id(e).ok_or_else(defect)?;
+                uses.push((to, u.sense()));
+                if crease(e) {
+                    continue;
+                }
+                if let UseGeom::Pcurve { curve, interval } = geom(e, u.geom()) {
+                    given.push(Given {
+                        edge: to,
+                        sense: u.sense(),
+                        pcurve: curve,
+                        interval,
+                        bound: self.bounds.get(&e).cloned(),
+                    });
+                }
+            }
+            loops.push(uses);
+        }
+        let (records, fitted) = draft
+            .fitted_loops(surface, &loops, &given, cx.doc, budget, cx.stop)
+            .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
+        held_fits(&fitted, |n| {
+            face.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(|u| u.edge().id())
+                .find(|&e| id(e) == Some(n))
+                .unwrap_or(n)
+        })?;
+        Ok(records)
     }
 
     fn point(&self, v: VertexId) -> Result<Point3, OffsetError> {
@@ -1831,21 +1977,15 @@ fn build(
         let sigma = sigma_of(&read.sigma, f)?;
         let surface = new.faces.get(&f).ok_or_else(defect)?.clone();
         let records = if is_spline(&surface) {
-            // The net is on the source's uv: each use keeps its pcurve.
-            face.loops()
-                .map(|lp| {
-                    lp.uses()
-                        .map(|u| {
-                            let id = u.edge().id();
-                            let mut used = EdgeUse::new(*ne.get(&id)?, u.sense(), u.geom().clone());
-                            used.bound = new.bounds.get(&id).cloned();
-                            Some(used)
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .map(LoopRecord::new)
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(defect)?
+            new.spline_loops(
+                draft,
+                face,
+                &surface,
+                &read.kinds,
+                |e| ne.get(&e).copied(),
+                cx,
+                budget,
+            )?
         } else {
             let loops: Vec<Vec<(EdgeId, Sense)>> = face
                 .loops()

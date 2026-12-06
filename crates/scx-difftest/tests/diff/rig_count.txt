@@ -2065,7 +2065,7 @@ shell/316-shell-open-beside-a-bottom-round-smaller-than-the-wall built truth rig
 shell/316-shell-open-beside-a-bottom-round-smaller-than-the-wall#3 shell built pin=built
 shell/3283-offset-face-cylinder-wall built truth rig=pass
 shell/3283-offset-face-cylinder-wall#3 offset_faces built pin=built
-shell/3468-offset-face-boss-wall-next-to-fillet differs truth 1e-2 rig=pass
+shell/3468-offset-face-boss-wall-next-to-fillet built truth rig=pass
 shell/3468-offset-face-boss-wall-next-to-fillet#3 offset_faces built pin=built
 shell/3506-split-body-then-shell-both-halves built truth rig=pass
 shell/3506-split-body-then-shell-both-halves#3 shell built pin=built
