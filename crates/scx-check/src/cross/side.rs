@@ -55,9 +55,9 @@ fn on_sides(plane: &Plane, n: &NurbsSurface<3>) -> bool {
                     return false;
                 }
                 let mut h = Expansion::default();
-                for k in 0..3 {
-                    let d = Expansion::of(q[k]).sub(&Expansion::of(w).mul(&Expansion::of(o[k])));
-                    h = h.add(&d.mul(&Expansion::of(z[k])));
+                for ((&qk, &ok), &zk) in q.iter().zip(&o).zip(&z) {
+                    let d = Expansion::of(qk).sub(&Expansion::of(w).mul(&Expansion::of(ok)));
+                    h = h.add(&d.mul(&Expansion::of(zk)));
                 }
                 sign.push(h.sign());
             }
@@ -65,8 +65,8 @@ fn on_sides(plane: &Plane, n: &NurbsSurface<3>) -> bool {
         _ => {
             for q in pts.rows().flatten() {
                 let mut h = Expansion::default();
-                for k in 0..3 {
-                    h = h.add(&Expansion::difference(q[k], o[k]).mul(&Expansion::of(z[k])));
+                for ((&qk, &ok), &zk) in q.iter().zip(&o).zip(&z) {
+                    h = h.add(&Expansion::difference(qk, ok).mul(&Expansion::of(zk)));
                 }
                 sign.push(h.sign());
             }
