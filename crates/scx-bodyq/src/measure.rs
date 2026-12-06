@@ -24,6 +24,8 @@
 //! body's coincidence and a face's ([`coincidence`]), as [`classify_point`] puts a point on
 //! the boundary.
 
+use std::sync::Arc;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
@@ -33,6 +35,7 @@ use scx_surface::{Surface, recognize};
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
+use crate::face_pair::OutwardPlane;
 use crate::geom::{ABOVE, coincidence, face_foot};
 use crate::reach::{finite_point, unit3};
 use crate::reads::faces_at;
@@ -466,16 +469,14 @@ pub fn face_plane_normal(
     let f = body.face(face).ok_or_else(|| no_face(face))?;
     let planar = match f.surface() {
         Surface::Plane(_) => true,
-        s @ Surface::Nurbs(_) => match f.uv_box() {
-            Some(over) => recognize(
-                s,
-                &over,
-                f.accuracy().unwrap_or(scx_num::units::Accuracy::ZERO),
-                budget,
-                stop,
-            )
-            .map_err(|e| BodyqError::of_surface(e, face))?
-            .is_some_and(|r| matches!(r.surface, Surface::Plane(_))),
+        s @ Surface::Nurbs(_) => flat_over(body, f, s, budget, stop)?,
+        // A revolution, extrusion or blend (SolidCraft's revolved and blend records): its
+        // exact NURBS image over the face, in the same uv, recognized as a NURBS surface is
+        // (KC-6, SolidCraft's `sketch_plane_of_face` asks the pin's `IsPlanar` of these too).
+        // A procedural surface whose net is a fit (a sweep, an offset or in-volume image) is
+        // not planar.
+        Surface::Procedural(_) => match crate::iso_line::exact_image(f)? {
+            Some(net) => flat_over(body, f, &Surface::Nurbs(Arc::new(net)), budget, stop)?,
             None => false,
         },
         _ => false,
@@ -501,6 +502,63 @@ pub fn face_plane_normal(
     Ok(f.surface()
         .normal(foot.uv, ABOVE)
         .map(|n| n.as_vec() * sign))
+}
+
+/// Whether `surface` (the face's own, or its exact net) is recognized as a plane over the
+/// face's uv box within the face's accuracy, the body's resolution where none is recorded (the
+/// pin's `IsPlanar` at the face's tolerance).
+fn flat_over(
+    body: &Brep,
+    f: scx_brep::Face<'_>,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let Some(over) = f.uv_box() else {
+        return Ok(false);
+    };
+    // A face with no recorded accuracy is within the body's resolution.
+    let accuracy = match f.accuracy() {
+        Some(a) => a,
+        None => scx_num::units::Accuracy::new(body.resolution().zone())
+            .unwrap_or(scx_num::units::Accuracy::ZERO),
+    };
+    Ok(recognize(surface, &over, accuracy, budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, f.id()))?
+        .is_some_and(|r| matches!(r.surface, Surface::Plane(_))))
+}
+
+/// The plane a sketch on face `face` lies in when the face is flat: a point of the face (the
+/// vertex its first edge use starts at) and its unit normal out
+/// of its material ([`face_plane_normal`]); `None` for a face that is not flat. A flat
+/// revolution or extrusion (a disc revolved about its axis) is a sketch plane as a plane is
+/// (row KC-6, SolidCraft's `Body::sketch_plane_of_face`, which asks the pin's ops
+/// `face_plane_normal` of a blend or revolved face and takes its first vertex).
+///
+/// # Errors
+///
+/// Those of [`face_plane_normal`].
+pub fn face_sketch_plane(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OutwardPlane>, BodyqError> {
+    let Some(normal) = face_plane_normal(body, face, budget, stop)? else {
+        return Ok(None);
+    };
+    let f = body.face(face).ok_or_else(|| no_face(face))?;
+    let point = f
+        .uses()
+        .next()
+        .map(|u| u.start().point())
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(face),
+        }))?;
+    Ok(Some(OutwardPlane {
+        point,
+        outward: normal,
+    }))
 }
 
 /// The tilt below which a planar face's normal is taken for parallel to a direction (the
