@@ -467,7 +467,7 @@ enum Shape {
     },
     /// The Bezier of the first `n` of these control points in `(rho, h)`, with these weights
     /// (all 1 for a polynomial one: a cubic or a [`Segment::Bezier`]; the middle one a
-    /// [`Segment::Hyperbola`]'s for that conic), from the first to the last: a generator
+    /// [`Segment::Conic`]'s for that conic), from the first to the last: a generator
     /// whose parameter runs `[0, 1]` along the piece, none of its inner control points on
     /// the axis.
     Bezier {
@@ -1006,7 +1006,7 @@ fn reach_x(s: &Segment) -> Option<(f64, f64)> {
         }
         // The control polygon's hull holds the curve (a hyperbola's weight is positive).
         Segment::Cubic { start, c1, c2, end } => Some(hull_x(&[start, c1, c2, end])),
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => Some(hull_x(&[start, apex, end])),
         Segment::Bezier(ref b) => Some(hull_x(b.controls())),
@@ -1238,7 +1238,7 @@ fn pieces_of(
         Segment::Cubic { start, c1, c2, end } => {
             bezier_piece(&[start, c1, c2, end], &[1.0; 4], &rh, at, out)?;
         }
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,

@@ -637,7 +637,7 @@ pub(crate) fn with_ends(s: &Segment, a: Option<Point2>, b: Option<Point2>) -> Se
         Segment::Line { start, end }
         | Segment::Arc { start, end, .. }
         | Segment::Ellipse { start, end, .. }
-        | Segment::Hyperbola { start, end, .. }
+        | Segment::Conic { start, end, .. }
         | Segment::Cubic { start, end, .. } => {
             *start = a.unwrap_or(*start);
             *end = b.unwrap_or(*end);

@@ -3123,6 +3123,18 @@ pub(crate) fn cap_by(
         .map(scx_brep::Edge::id)
         .filter(|&x| x != e && Some(x) != seam)
         .collect();
+    // a run on a centre spine (rows `PF1087`, `PF1144`): its station at the vertex's parameter
+    // is the centre curve's normal plane there, not the plane square to the edge, so a rail
+    // ends where it crosses that plane, found even where its foot at the vertex's parameter
+    // lies within the tolerance of it, as the pin finds an End's rail ends on its plane once
+    // the round is made (`c2_trace_to_edge_ends`, row `PF1568`)
+    // (a centre spine whose plane there is the edge's, a roll-on piece's to the End, holds
+    // its feet as the edge's own does)
+    let spine = run.blend().spine();
+    let centre = spine != curve
+        && spine
+            .tangent_dir(t, side)
+            .is_none_or(|d| Vec3::from(d).cross(out).length() > FLUSH);
     let mut spokes = Vec::with_capacity(2);
     for (s, face) in run.blend().supports().iter().zip(run.faces()) {
         let rail = |t: f64| s.surface().point(s.rail().point(t));
@@ -3130,7 +3142,7 @@ pub(crate) fn cap_by(
             // on the plane square to the edge, where the round's section at the vertex leans
             // off it (a cylinder that runs on at a slant, row PF973), the rail's crossing of
             // it, the spine run at its rate there; a foot the plane holds stays at the vertex
-            None if (rail(t) - point).dot(out).abs() <= tol => t,
+            None if !centre && (rail(t) - point).dot(out).abs() <= tol => t,
             None => station_on(rail, (point, out), t, rate, tol).or_else(|| {
                 // Retry, declared (RD50, PF1205; scx's own, [`Owed::ScxRetry`]): where the
                 // moves do not settle, the crossing in the run's spans (row PF1087)

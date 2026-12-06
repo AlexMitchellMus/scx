@@ -752,7 +752,7 @@ fn hull(seg: &Segment) -> Option<Vec<Point2>> {
         Segment::Line { start, end } => Some(vec![start, end]),
         Segment::Cubic { start, c1, c2, end } => Some(vec![start, c1, c2, end]),
         // a hyperbola arc's weight is positive, so it lies in its control triangle
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => Some(vec![start, apex, end]),
         Segment::Bezier(b) => Some(b.controls().to_vec()),
@@ -943,7 +943,7 @@ fn seg_box(seg: &Segment, pad: f64) -> [f64; 4] {
             ..
         } => round(centre, major.length() * ratio.max(1.0)),
         Segment::Cubic { start, c1, c2, end } => pts(&[start, c1, c2, end]),
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => pts(&[start, apex, end]),
         Segment::Bezier(b) => pts(b.controls()),

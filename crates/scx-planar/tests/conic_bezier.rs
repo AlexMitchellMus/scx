@@ -3,7 +3,7 @@
 //! (area-sweep-surf3 slice 2): the pin's `prism::read::free_form`, which reads a rational
 //! quadratic span of any middle weight as its `Seg2::Conic` and a polynomial span up to its
 //! `MAX_BEZIER_DEGREE` as its `Seg2::Bezier`. scx reads a middle weight past 1 as
-//! [`Segment::Hyperbola`], a weight of 1 as the parabola's [`Segment::Cubic`], and a span of
+//! [`Segment::Conic`], a weight of 1 as the parabola's [`Segment::Cubic`], and a span of
 //! degree 4 or more as [`Segment::Bezier`]; regions bounded by them have their exact area.
 //! The pin has no test for these reads.
 
@@ -106,7 +106,7 @@ fn a_rational_quadratic_past_weight_one_reads_as_its_hyperbola_arc() {
     let s = read(&c).expect("a hyperbola's arc");
     assert_eq!(
         s,
-        Segment::Hyperbola {
+        Segment::Conic {
             start: p(3., 0.),
             apex: p(3., 1.),
             end: p(0., 1.),
@@ -122,7 +122,7 @@ fn a_rational_quadratic_past_weight_one_reads_as_its_hyperbola_arc() {
     assert!(r.point_at(0.3).distance(s.point_at(0.7)) < 1e-12);
     // a weight at or below 1 is no hyperbola
     assert_eq!(
-        Segment::hyperbola(p(0., 0.), p(1., 1.), p(2., 0.), 1.0),
+        Segment::rational(p(0., 0.), p(1., 1.), p(2., 0.), 1.0),
         None
     );
 }
@@ -151,7 +151,7 @@ fn a_region_bounded_by_a_hyperbola_arc_has_its_exact_area() {
             Some(vec![1., w, 1.]),
         );
         let s = read(&c).unwrap();
-        assert!(matches!(s, Segment::Hyperbola { .. }), "{s:?}");
+        assert!(matches!(s, Segment::Conic { .. }), "{s:?}");
         let outer = vec![
             s,
             Segment::line(p(0., 1.), p(0., 0.)),

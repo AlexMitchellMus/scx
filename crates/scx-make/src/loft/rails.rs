@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn a_closest_point_u_on_a_hyperbola_is_the_curves_own_parameter() {
         use super::super::free::Free;
-        let seg = scx_planar::Segment::hyperbola(
+        let seg = scx_planar::Segment::rational(
             Point2::new(2.0, 0.0),
             Point2::new(0.0, 2.0),
             Point2::new(-2.0, 0.0),
