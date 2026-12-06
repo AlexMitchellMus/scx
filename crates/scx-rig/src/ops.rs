@@ -34,6 +34,7 @@ pub const MAPPED: &[&str] = &[
     "boolean_tagged",
     "union_all",
     "blend_dropping",
+    "stitch",
     "blend_setback",
     "blend_setback_open",
     "chamfer_sides",
@@ -84,6 +85,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "union_all" => union_all(&bodies(inputs), cx),
         _ if crate::blend::OPS.contains(&op) => blend(op, params, inputs, cx),
         "shell" => shell(params, inputs, cx),
+        "stitch" => stitch(params, inputs, cx),
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
 }
@@ -340,6 +342,21 @@ fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<
         .map(|b| Ran {
             body: b.done.body,
             work: b.done.report.work,
+        })
+        .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `stitch`: [`scx_stitch::sew_within`] the call's `tolerance`, closed where the joins close
+/// it ([`scx_stitch::Want::Closed`]: the pin orients a closed result, and leaves a sheet open).
+fn stitch(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let [o] = inputs else {
+        return Err(input("stitch", "one operand"));
+    };
+    let t = num(get(p, "tolerance")).ok_or_else(|| input("stitch", "tolerance"))?;
+    scx_stitch::sew_within(o.body, Length::from_mm(t), scx_stitch::Want::Closed, cx)
+        .map(|s| Ran {
+            body: s.done.body,
+            work: s.done.report.work,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }

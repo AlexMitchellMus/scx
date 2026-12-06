@@ -39861,3 +39861,35 @@ sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-
 B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
 
 Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
+
+## parity3 slice 1 as built (12-06): scx-rig, the rig suite and its parity rows
+
+SolidCraft's kernel rig (the pin's `crates/solidcore/tests/kernel_cases`, exported from SolidCraft at solidcraft 7b0906b9 / solidcore 8ddce901) is now the swap bar's measuring tool in scx.
+
+- **scx-rig** (new library crate, layered above the core crates, std only): the one mapping of SolidCraft's call vocabulary to scx. `ops::run(op, params, operands, cx)` with one doc line per mapping naming the scx call: `extrude`, `revolve`, `sweep` (straight path), `loft` (`scx_make::loft::loft`, degree = sections - 1 up to 3), `make_sphere`, `boolean`/`boolean_tagged`, `union_all`, `blend_dropping`, `blend_setback(_open)`, `chamfer_sides`, `fillet_variable` (`scx_blend::blend_with` of `blend::asks`), `shell` (`scx_offset::shell`, `Join::Extend`). Any other op lands `unsupported op <name>`; a parameter not mapped lands `unsupported <op> <what>`.
+  - `pick`: a traced selection read on an `Operand`: by record index on a body opened from the traced record, by place on a body scx built (an edge by its two ends, a vertex by its point, within the body's zone; a face by the nearest face within the pick aperture, `scx_bodyq::pick_at`). A place naming none or several is an input landing, never a guess.
+  - `json`: the traced JSON read into scx-import-sc's value tree (libraries take no serde), with `get`/`num`/`nums`.
+  - `t_booleans` (extrude/sweep operands, the Boolean itself) and `t_fillets` (record open, picks, blend/setback/chamfer/variable asks) now call scx-rig: one implementation per behaviour. Counts unchanged but one wording (`unsupported extrude draft or open` -> `unsupported extrude draft`).
+- **Cases**: `cargo xtask sync-pin-cases` now copies every traced case (1006 of the pin's 1258; the other 252 trace no call), 332 cases (5.35 MB with their bodies) more than before. Rerunnable on the re-pin as before.
+- **t_rig** (`rig_count.txt`, `SCX_BLESS_RIG`): a whole-case line per case on scx's own chain, judged by `expected` (truth) and SolidCraft's `rig.status` (pin side `rig@8ddce901`), and a per-call line for every call on the pin's recorded operands. `xtask parity-table` reads it (rig per-call rows only where no other suite holds the call).
+- Tests added: scx-rig `tests/ops.rs` (blend picked by place, shell open face picked by point, loft frustum and degree refusal, JSON reader), parity `a_rig_case_lands_by_the_rig_run_and_the_truth`. None removed.
+- retries: none (checked the diff: the `unwrap_or` reads are parameter defaults and pick lookups; no fallback after a refusal).
+- slow-downs: none in kernel code (no kernel code changed). t_rig is a new test: 1291 s wall locally at 8 jobs; on CI the difftest job ran 397 s (t_rig 358 s of it, its slowest test; parity4 slice 1 moves it to jobs of its own).
+- sampled: none.
+- solidcore bugs: none.
+
+## parity4 slice 1 as built (12-06): rig stitch arm, whole-design judging, the rig's own CI job
+
+Finishes parity3's slice 2 (handed back as WIP).
+
+- **stitch** -> `scx_stitch::sew_within` at the call's `tolerance`, `Want::Closed` (whole). Before, `unsupported op stitch` on 39 cases.
+- **Whole-design judging** in `t_rig`: the volumes of every result body (made by a call, or an operand left as recorded) are summed against the case's design volume. A design with more bodies than results (copies a pattern placed without a traced call) is `built unchecked bodies untraced`, not a false `differs`.
+- **Slow lines**: a case of 20 s or more, and a call of 10 s or more, is named on stderr.
+- **Slow list** (`rig_slow.txt`, ruling 12-06 RIG SLOW CASES): `t_rig` skips a listed case unless `SCX_RIG_SLOW=1` and keeps its blessed rows on a bless; `SCX_RIG_ONLY` still runs a listed case it names. On it: shell/21299 (SD27).
+- **CI**: `t_rig` leaves the `difftest` job for a `rig` job of its own, which mounts `difftest`'s build disk read-only. The gate's same-tree check asks for it. Splitting it into parts would not help: its CPU is about 1300 s, and one call (`shell/21299-shell-tapered-box-with-rounded-corners-and-loop#9`, the shell of a 35-face drafted rounded box) takes 394-477 s by itself. docs/02-testing.md 8.2 records this.
+- **Blessed on main 8b4f7eb82**, with B10-4 and SO1-3 reverted there. No row is worse. 91 whole-case rows and 39 per-call rows are better: 38 cases pass their stitch call (37 build; one, cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring, refuses vertices_within_coincidence), 36 `built unchecked` are now `built truth`/`built rig`, 10 `differs truth 1e0` are now `bodies untraced`, and 7 others move up. The two 17600 fillet-rim cases from the re-pin are new rows (unsupported #12 blend_dropping blend_via_setback; calls 0-9 built). Whole-case totals, 1008 cases: built truth 702, built rig 126, built unchecked 21, differs rig 2, refused truth 15, other refusals 12, unsupported 115, input 14, failed 1.
+- The gate-494 bisect, for the record: 19699 draft-cylinder #0 `boolean_tagged` built -> failed near_without_boundary at 90ef09dd7 (B10-4). 316 r2-4 `#3 shell` built -> unsupported offset_unsupported_blend at be31c54ee (SO1-3). Both were reverted on main.
+- Tests: scx-rig `a_closed_cube_stitched_stays_the_cube`. `an_op_with_no_scx_mapping_names_itself` now uses `extend_sheet`, since stitch is mapped. None removed.
+- retries: none. The diff's `or_else` reads the rig's body count where the case states none; it is not a fallback after a refusal.
+- slow-downs: no kernel code changed. `t_rig`: 410 s wall and 1297 s user CPU on a 24-core server, set by the shell/21299 call above (scx's own time; the pin's was not measured; the case is small).
+- sampled: none. solidcore bugs: none.

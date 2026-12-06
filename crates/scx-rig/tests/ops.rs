@@ -131,8 +131,8 @@ fn a_sphere_less_a_box_corner_is_seven_eighths() {
 #[test]
 fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
-        go("stitch", "{}", &[]).err(),
-        Some(Land::Unsupported("op stitch".into()))
+        go("extend_sheet", "{}", &[]).err(),
+        Some(Land::Unsupported("op extend_sheet".into()))
     );
     assert_eq!(
         go(
@@ -174,6 +174,16 @@ fn a_cube_shelled_open_at_its_top_face_picked_by_a_point_is_its_wall() {
         "points": [[5.0, 5.0, 10.0]], "tolerance": 0.1}, "thickness": -1}"#;
     let b = go("shell", p, &[&c]).unwrap();
     close(volume(&b), 1000.0 - 8.0 * 8.0 * 9.0);
+}
+
+#[test]
+fn a_closed_cube_stitched_stays_the_cube() {
+    let b = go("stitch", r#"{"tolerance": 0.0002}"#, &[&cube()]).unwrap();
+    close(volume(&b), 1000.0);
+    assert_eq!(
+        go("stitch", "{}", &[&cube()]).err(),
+        Some(Land::Input("stitch: tolerance".into()))
+    );
 }
 
 #[test]
