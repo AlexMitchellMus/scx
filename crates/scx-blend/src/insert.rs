@@ -3268,9 +3268,12 @@ fn blend_metered(
 /// meets them it is blended as one blend with them; here the second pass is a blend of its
 /// own on the lead's body, so an asked edge that runs from a lead edge's vertex and is not
 /// taken whole is refused, [`InsertError::Unrolled`] with [`RollWhy::Interacts`] naming its chain,
-/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too). And the pin
-/// takes a round mitred to a lead round at a face's concave corner first with it; here that
-/// pair is split. Both are row `PF1271`'s rest.
+/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too); row
+/// `PF1271`'s rest.
+///
+/// A round mitred to a lead round at a face's concave corner goes first with it, through
+/// every pair ([`mitred_asks`], row `PF1438`, the pin's `coupled`); where that takes every ask,
+/// the asks go together.
 ///
 /// # Errors
 ///
@@ -3281,7 +3284,7 @@ fn overflow_first(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    budget: &Budget,
+    budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
     let lead_of = |i: usize| {
         plan.overflows().iter().any(|o| match *o {
@@ -3289,7 +3292,29 @@ fn overflow_first(
             _ => false,
         })
     };
-    let (lead, rest): (Vec<usize>, Vec<usize>) = (0..asks.len()).partition(|&i| lead_of(i));
+    let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
+    if !first.contains(&true) || !first.contains(&false) {
+        return Ok(None);
+    }
+    // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
+    // first with it, through every pair
+    let pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &(a, b) in &pairs {
+            if first.get(a) != first.get(b) {
+                for i in [a, b] {
+                    if let Some(flag) = first.get_mut(i) {
+                        *flag = true;
+                    }
+                }
+                grew = true;
+            }
+        }
+    }
+    let (lead, rest): (Vec<usize>, Vec<usize>) =
+        (0..asks.len()).partition(|&i| first.get(i).copied().unwrap_or(false));
     if lead.is_empty() || rest.is_empty() {
         return Ok(None);
     }
@@ -3411,6 +3436,59 @@ fn overflow_first(
         removed,
         ..Blended::new(Done::new(body, changes, report), made, fills)
     }))
+}
+
+/// The pairs of asks (their indices in `asks`) whose rounds are mitred at a face's concave
+/// corner: the fork's mitred pairs (tangency-labs/smlib `9ba2b12`, the pin's `mitred_edges`, an
+/// Nx2 corner whose `IsMitre` is set by the mixed-convexity mitre, WR-642). Here a
+/// [`CornerKind::Turn`] of two asks whose sharp edges all bend the other way from the two
+/// rounds, read from the plan before anything is built.
+///
+/// Not the pin's: a corner set to bevel, whose mitre the pin pairs too, and the pin's
+/// `overflow_end_pairs` (an overflowing round's end section running off its end face past a
+/// side run's far vertex, paired with the asked edge there on the rail's face), which the pin
+/// reads from its classified rails and scx finds only once the ends are built
+/// ([`crate::end_fits`]). Both are row `PF1438`'s rest.
+///
+/// # Errors
+///
+/// [`crate::plan::character`]'s, reading a sharp edge.
+fn mitred_asks(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, PlanError> {
+    let mut pairs = Vec::new();
+    for c in plan.corners() {
+        let (CornerKind::Turn, [a, b]) = (c.kind(), c.blended()) else {
+            continue;
+        };
+        let (Some(pa), Some(pb)) = (corner::planned_of(plan, *a), corner::planned_of(plan, *b))
+        else {
+            continue;
+        };
+        if pa.ask() == pb.ask() || pa.bend() != pb.bend() {
+            continue;
+        }
+        let size = asks.get(pa.ask()).map_or(0.0, |x| x.size.scale().mm());
+        let mut sharp = 0;
+        let mut mixed = true;
+        for &o in c.others() {
+            match crate::plan::character(body, o, size, budget, stop)? {
+                crate::plan::Character::Smooth => {}
+                crate::plan::Character::Sharp(bend) => {
+                    sharp += 1;
+                    mixed &= bend != pa.bend();
+                }
+            }
+        }
+        if mixed && sharp > 0 {
+            pairs.push((pa.ask(), pb.ask()));
+        }
+    }
+    Ok(pairs)
 }
 
 /// `asks` blended on `edited`, which `first` made of the body they were asked on, with the
@@ -5084,6 +5162,13 @@ struct NewVertex {
 /// there with the end it re-ends (0 or 1) and that end's new parameter.
 type RidgeEnd = (VertexId, Point3, Vec<(EdgeId, usize, f64)>);
 
+/// One unit of `budget` charged and `stop` polled: a turn of a loop whose own work charges
+/// nothing else (row `PF1443`).
+pub(crate) fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    Ok(budget.charge(1)?)
+}
+
 /// An edge with its pcurve on a face, over its interval.
 type OnFace = (EdgeId, Curve2, Extent1d);
 
@@ -5303,6 +5388,7 @@ impl Insert<'_> {
         for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
             for (r, f) in got.iter().enumerate() {
+                spend(budget, self.stop)?;
                 let mut pair = [None, None];
                 for (k, (slot, end)) in pair.iter_mut().zip(f.ends()).enumerate() {
                     // a round that vanishes at its vertex (research 80 `BL52d`): its rails
@@ -5615,15 +5701,15 @@ impl Insert<'_> {
         let mut spoke_faces = Vec::new();
         let mut spoke_edges = Vec::new();
         for s in &spokes {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             self.add_spoke(s, &mut spoke_faces, &mut spoke_edges, budget)?;
         }
         for c in &crests {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
         }
         for (v, tb, cut) in &turned {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             let cap = self.cap_turned_back(*v, tb, cut)?;
             spoke_edges.push(cap);
             spoke_faces.extend([tb.support, tb.end_face]);
@@ -5706,7 +5792,7 @@ impl Insert<'_> {
                     .find(|c| c.edge == e)
                     .ok_or(InsertError::Rib { vertex: v })?,
             };
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             self.add_cap(
                 cap,
                 rib,
@@ -5731,7 +5817,7 @@ impl Insert<'_> {
             for (run, ((f, blend), (rail, rib))) in
                 got.iter().zip(blends).zip(rail.iter().zip(rib)).enumerate()
             {
-                budget.charge(1)?;
+                spend(budget, self.stop)?;
                 let chains = [0, 1].map(|k| {
                     mitred
                         .iter()
@@ -5766,7 +5852,7 @@ impl Insert<'_> {
         // each lens past a chain's end (row PF997), its sides the run before's
         let mut lens_edges = Vec::with_capacity(lenses.len());
         for l in &lenses {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             let (chain, run) = l.at;
             let before = ids
                 .get(chain)
@@ -5835,7 +5921,7 @@ impl Insert<'_> {
             self.close_gap_with(face, &pieces)?;
         }
         for (cf, contacts) in extra.iter().zip(&made_contacts) {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             touched.extend(cf.contacts.iter().map(|c| c.face));
             contact_edges.extend(contacts.iter().map(|c| c.0));
             self.add_corner_face(cf, contacts, all, &ids)?;
@@ -7165,6 +7251,7 @@ impl Insert<'_> {
         // the wall the cap is built into, once its spoke there is found
         let mut into = None;
         for s in &cap.spokes {
+            spend(budget, self.stop)?;
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
             // the rail now ends on its far vertex, and bounds the cap beside its other face
             if s.kind == SpokeKind::Whole {

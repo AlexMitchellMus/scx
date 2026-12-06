@@ -974,6 +974,7 @@ fn bodyq(e: BodyqError, side: Side, f: FaceId) -> BooleanError {
             BooleanError::Unsupported(BooleanUnsupported::Nurbs {
                 operand: side.other().operand(),
                 at,
+                site: crate::error::NurbsSite::Classify,
             })
         }
         BodyqError::Unsupported(BodyqUnsupported::NonManifold { at }) => {

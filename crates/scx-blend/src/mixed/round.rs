@@ -28,7 +28,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_make::PatchSide;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -442,12 +442,18 @@ fn span(
 /// chord to it, and a last span under a tenth of the one before is merged into it where
 /// the merged span holds. The pieces are cubic Hermite in the round's parameters on that
 /// parameter, normalised to `[0, 1]`; also the largest span distance.
+///
+/// Each step tried (a refined point and its span's seven samples) charges one unit of
+/// `budget` and polls `stop` (PF1442): up to 5000 points, each after up to about 70
+/// shortenings.
 fn trace_pin(
     s: &Srf,
     g: &dyn Fn(Point3) -> f64,
     ends: [[f64; 2]; 2],
     tol: f64,
-) -> Result<(Crv, f64), MixedError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Crv, f64), Halted> {
     let miss = step(MixedStep::Trimline);
     let top = *s.vb.last().ok_or(miss)?;
     let [a, b] = ends;
@@ -458,7 +464,7 @@ fn trace_pin(
     let mut h = 100.0 * tol;
     // one step of length `h` from `prev`: the point, whether its span holds, its
     // distance and turn, and whether the step was clipped at the far rail
-    let attempt = |prev: &Tp, h: f64| -> Result<Tried, MixedError> {
+    let step_of = |prev: &Tp, h: f64| -> Result<Tried, MixedError> {
         let mut h = h;
         let mut clipped = false;
         if prev.rate[1] > 0.0 && prev.uv[1] + prev.rate[1] * h > top {
@@ -483,10 +489,15 @@ fn trace_pin(
         let (ok, dev, turn) = span(s, g, prev, &n, tol)?;
         Ok(Some((n, ok, dev, turn, clipped)))
     };
+    let mut attempt = |prev: &Tp, h: f64| -> Result<Tried, Halted> {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(Halted::Exhausted)?;
+        Ok(step_of(prev, h)?)
+    };
     let mut done = false;
     while !done {
         if pts.len() > 5000 {
-            return Err(miss);
+            return Err(miss.into());
         }
         let prev = *pts.last().ok_or(miss)?;
         let mut got = attempt(&prev, h)?;
@@ -494,13 +505,13 @@ fn trace_pin(
         while !matches!(got, Some((_, true, ..))) {
             h /= 1.5;
             if h < 1e-13 {
-                return Err(miss);
+                return Err(miss.into());
             }
             decreased = true;
             got = attempt(&prev, h)?;
         }
         let Some((mut next, _, mut dev, turn, mut clipped)) = got else {
-            return Err(miss);
+            return Err(miss.into());
         };
         if !clipped && !decreased && dev < tol / 8.0 && turn < TURN / 4.0 {
             let mut last = next.s;
@@ -525,7 +536,7 @@ fn trace_pin(
                 h /= 1.5;
                 match attempt(&prev, h)? {
                     Some((n, true, d, _, c)) => (next, dev, clipped) = (n, d, c),
-                    _ => return Err(miss),
+                    _ => return Err(miss.into()),
                 }
             }
         }
@@ -548,12 +559,12 @@ fn trace_pin(
     }
     let total = pts.last().ok_or(miss)?.s;
     if total.is_nan() || total <= 0.0 {
-        return Err(miss);
+        return Err(miss.into());
     }
     let mut c = Crv::default();
     for w in pts.windows(2) {
         let [p0, p1] = w else {
-            return Err(miss);
+            return Err(miss.into());
         };
         let h = p1.s - p0.s;
         let seg = vec![
@@ -703,18 +714,38 @@ fn concave_centre(body: &Brep, plan: &Plan, m: &MixedVertices) -> Result<Point3,
     }
 }
 
-/// The rounded Mixed corner at `vertex` (module docs), within `tolerance`.
+/// Why [`rounded`] stops: a cause of the corner's, or the budget or the stop (PF1442).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Halted {
+    /// The corner is not made: its cause.
+    Refused(MixedError),
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The stop was set.
+    Stopped,
+}
+
+impl From<MixedError> for Halted {
+    fn from(e: MixedError) -> Self {
+        Self::Refused(e)
+    }
+}
+
+/// The rounded Mixed corner at `vertex` (module docs), within `tolerance`; the trimlines'
+/// traces charge `budget` and poll `stop`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn rounded(
     body: &Brep,
     plan: &Plan,
     vertex: scx_brep::VertexId,
     tolerance: Length,
-) -> Result<Rounded, MixedError> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rounded, Halted> {
     let mut m = mixed_vertices(body, plan, vertex, tolerance)?;
     let tol = tolerance.mm();
     let Some(Surface::Plane(plane)) = super::surface(body, m.top) else {
-        return Err(MixedError::NoPlaneTop);
+        return Err(MixedError::NoPlaneTop.into());
     };
     let normal = plane.frame().z().as_vec();
     let [e1, e2] = m.blends;
@@ -731,13 +762,13 @@ pub(crate) fn rounded(
     let o = concave_centre(body, plan, &m)?;
 
     // the trimlines
-    let one =
-        |edge: EdgeId, other: &super::Rails, to: Point3| -> Result<(Crv, Crv, f64), MixedError> {
+    let mut one =
+        |edge: EdgeId, other: &super::Rails, to: Point3| -> Result<(Crv, Crv, f64), Halted> {
             let srf = round_patch(plan, edge, sx, to)?;
             let g = swept(&other.top.0, normal, other.edge)?;
             let top = *srf.vb.last().ok_or(step(MixedStep::Table))?;
             let ends = [[root_u(&srf, &g, 0.0)?, 0.0], [root_u(&srf, &g, top)?, top]];
-            let (mut pc, gap) = trace_pin(&srf, &g, ends, tol)?;
+            let (mut pc, gap) = trace_pin(&srf, &g, ends, tol, budget, stop)?;
             let cut = algebra::compose(&srf, &pc).map_err(step)?;
             pc = algebra::refine(&pc, &cut.brk).map_err(step)?;
             let mut c = algebra::compose(&srf, &pc).map_err(step)?;
@@ -831,7 +862,7 @@ pub(crate) fn rounded(
         let r2 = es[1].dot(d);
         let det = 1.0 - d12 * d12;
         if det.is_nan() || det.abs() <= f64::EPSILON {
-            return Err(step(MixedStep::TrimlineAlongConvexEdge));
+            return Err(step(MixedStep::TrimlineAlongConvexEdge).into());
         }
         let lambda = (r1 - r2 * d12) / det;
         let (ii11, ii22, ii12) = (ks[0], ks[1], lambda * ks[0]);
@@ -846,7 +877,7 @@ pub(crate) fn rounded(
             }
         }
         if k_best <= 0.0 {
-            return Err(step(MixedStep::NoAsymptoticDirection));
+            return Err(step(MixedStep::NoAsymptoticDirection).into());
         }
         let miss = MixedError::InflectionTangentsMiss;
         let dir_x = (es[0] + es[1] * k_best).normalized().ok_or(miss)?.as_vec();
@@ -858,13 +889,13 @@ pub(crate) fn rounded(
         let a12 = dir_x.dot(dir_v);
         let det = 1.0 - a12 * a12;
         if det.is_nan() || det.abs() <= f64::EPSILON {
-            return Err(step(MixedStep::InflectionTangentsParallel));
+            return Err(step(MixedStep::InflectionTangentsParallel).into());
         }
         let (b1, b2) = (dir_x.dot(dd), dir_v.dot(dd));
         let s = (b1 - b2 * a12) / det;
         let t = (b2 - a12 * b1) / det;
         if s.is_nan() || s <= 0.0 || t.is_nan() || t <= 0.0 {
-            return Err(miss);
+            return Err(miss.into());
         }
         let si = sx + dir_x * s;
         let w = fmath::cos(0.5 * fmath::acos(a12.clamp(-1.0, 1.0)));
@@ -1064,7 +1095,7 @@ pub(crate) fn rounded(
         algebra::twists(&mut sides, &[eq], size, false).map_err(step)?;
     }
     if k_rate.is_nan() || k_rate <= 0.0 {
-        return Err(step(MixedStep::TangentPlaneTurns));
+        return Err(step(MixedStep::TangentPlaneTurns).into());
     }
     for i in [2, 4] {
         let s = sides.get_mut(i).ok_or(step(MixedStep::Table))?;
@@ -1081,7 +1112,7 @@ pub(crate) fn rounded(
     for f in 0..2 {
         let o = 4 * f;
         let Some([s0, s1, s2, s3]) = sides.get(o..o + 4) else {
-            return Err(step(MixedStep::Table));
+            return Err(step(MixedStep::Table).into());
         };
         let mut srf = algebra::coons(s0, s1, s2, s3).map_err(step)?;
         let p0 = algebra::project(algebra::eval(&s0.c, 0.0).map_err(step)?);
@@ -1119,4 +1150,44 @@ pub(crate) fn rounded(
         upper,
         gap,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The unit square in `z = 0` as one bilinear patch, `(u, v) -> (u, v, 0)`.
+    fn square() -> Srf {
+        let q = |x: f64, y: f64| [x, y, 0.0, 1.0];
+        Srf {
+            du: 1,
+            dv: 1,
+            ub: vec![0.0, 1.0],
+            vb: vec![0.0, 1.0],
+            p: vec![vec![q(0.0, 0.0), q(0.0, 1.0), q(1.0, 0.0), q(1.0, 1.0)]],
+        }
+    }
+
+    /// The trace charges a unit a step tried and polls the stop (PF1442): across the square
+    /// along `x = 0.5` it spends some units, a limit below them ends it `Exhausted`, and a
+    /// set stop ends it `Stopped` before any step.
+    #[test]
+    fn the_trimline_trace_charges_and_stops() {
+        let s = square();
+        let g = |p: Point3| p.x - 0.5;
+        let ends = [[0.5, 0.0], [0.5, 1.0]];
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let got = trace_pin(&s, &g, ends, 1e-6, &mut all, &stop);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(all.used() >= 2, "{}", all.used());
+        let mut short = Budget::new(all.used() - 1);
+        let got = trace_pin(&s, &g, ends, 1e-6, &mut short, &stop);
+        assert!(matches!(got, Err(Halted::Exhausted(_))), "{got:?}");
+        stop.set();
+        let mut fresh = Budget::unlimited();
+        let got = trace_pin(&s, &g, ends, 1e-6, &mut fresh, &stop);
+        assert!(matches!(got, Err(Halted::Stopped)), "{got:?}");
+        assert_eq!(fresh.used(), 0);
+    }
 }

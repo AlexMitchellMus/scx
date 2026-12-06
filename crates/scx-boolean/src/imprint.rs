@@ -1300,7 +1300,13 @@ impl Build<'_> {
             )
         };
         let operand = side.operand();
-        let refuse = |at| BooleanError::Unsupported(BooleanUnsupported::Nurbs { operand, at });
+        let refuse = |at| {
+            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                operand,
+                at,
+                site: crate::error::NurbsSite::Imprint,
+            })
+        };
         if let Some(u) = rec.loops.iter().flat_map(|l| &l.uses).find(|u| {
             self.ops
                 .of(side)
@@ -1722,7 +1728,9 @@ impl Build<'_> {
             budget.charge(1)?;
             Ok(surface
                 .invert(q, None, None, budget, stop)
-                .map_err(|e| BooleanError::of_surface(e, operand, f))?
+                .map_err(|e| {
+                    BooleanError::of_surface(e, operand, f, crate::error::NurbsSite::SurfaceFoot)
+                })?
                 .into_foot()
                 .at)
         };

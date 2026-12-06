@@ -278,9 +278,15 @@ pub(crate) fn of_edge_face(
             BooleanError::Unsupported(BooleanUnsupported::Nurbs {
                 operand: side.operand(),
                 at: scx_brep::Entity::Edge(e),
+                site: crate::error::NurbsSite::EdgeSurface,
             })
         }
-        (x, _) => BooleanError::of_surface(x, side.other().operand(), f),
+        (x, _) => BooleanError::of_surface(
+            x,
+            side.other().operand(),
+            f,
+            crate::error::NurbsSite::EdgeSurface,
+        ),
     }
 }
 

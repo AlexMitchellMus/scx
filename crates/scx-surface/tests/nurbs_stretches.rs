@@ -380,3 +380,88 @@ fn a_curve_over_one_parameter_line_is_decided() {
         }
     }
 }
+
+/// The full turn about the line `x = 2, y = 0.6` (along z) of the arc of the circle about
+/// `(2, 0, 0)` of radius 1 in the plane `x = 2` that runs from `(2, 0.6, -0.8)` the long way
+/// round to `(2, 0.6, 0.8)`: both ends on the axis, so the net closes across `u` (its first
+/// and last rows the same numbers) and its `v` sides are poles. The shape of the SolidCraft
+/// 23057 circle-round-a-bend revolve.
+fn spindle() -> NurbsSurface<3> {
+    let (h0, sweep) = (fmath::atan2(-0.8, 0.6), TAU - 2.0 * fmath::atan2(0.8, 0.6));
+    let half = sweep / 6.0;
+    let w = fmath::cos(half);
+    // the profile in (y, z), three spans of equal angle, decreasing from h0
+    let mut profile = Vec::new();
+    for k in 0..7 {
+        let a = h0 - half * k as f64;
+        let r = if k % 2 == 1 { 1.0 / w } else { 1.0 };
+        profile.push((
+            [2.0, r * fmath::cos(a), r * fmath::sin(a)],
+            if k % 2 == 1 { w } else { 1.0 },
+        ));
+    }
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..9 {
+        let turn = FRAC_PI_2 * 0.5 * i as f64;
+        let s = if i % 2 == 1 { 1.0 / FRAC_1_SQRT_2 } else { 1.0 };
+        for &(p, pw) in &profile {
+            let (dx, dy) = (p[0] - 2.0, p[1] - 0.6);
+            let (c, sn) = (fmath::cos(turn), fmath::sin(turn));
+            points.push([
+                2.0 + s * (c * dx - sn * dy),
+                0.6 + s * (sn * dx + c * dy),
+                p[2],
+            ]);
+            weights.push(pw * if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 });
+        }
+    }
+    let ku = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let kv = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+    NurbsSurface::new(
+        KnotVector::new(2, ku).unwrap(),
+        KnotVector::new(2, kv).unwrap(),
+        Net::new(9, 7, points).unwrap(),
+        Some(Net::new(9, 7, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+/// PF1280: a circle lying along the first side (`u = 0`) of a net closed across `u`, asked
+/// over a clip from that side, is dropped by the global foot onto the last side (`u = 1`, the
+/// same points): the coincidence check reads the foot across the seam on the clip's side, so
+/// the circle's stretch along the profile arc is found (Sampled) instead of left undecided.
+#[test]
+fn a_circle_along_the_seam_side_of_a_closed_net_lies_on_it() {
+    let n = spindle();
+    let s = Surface::from(n);
+    let around = Frame::from_axes(
+        Point3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let circle = Curve::from(Circle::new(around, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let ce = Extent1d::new(0.0, TAU).unwrap();
+    let clip = Extent2d::from_bounds(0.0, 0.0, 0.22, 3.0).unwrap();
+    let (hits, sampled) = intersect_curve_ranged(
+        &circle,
+        &ce,
+        &s,
+        &clip,
+        Resolution::new(Length::from_mm(1e-5)).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(sampled);
+    // the circle's point at t is (2, -sin t, cos t): on the arc from t = pi + atan(3/4)
+    // down through 0 and round to 2 pi - atan(3/4)
+    let a = fmath::atan2(0.6, 0.8);
+    let [CurveSurfaceHit::Overlap { t }] = hits[..] else {
+        panic!("{hits:?}");
+    };
+    assert!((t.min() - (TAU - a)).abs() < 1e-4, "{t:?}");
+    assert!((t.max() - (TAU + PI + a)).abs() < 1e-4, "{t:?}");
+}

@@ -283,6 +283,7 @@ fn query(e: BodyqError) -> BooleanError {
             BooleanError::Unsupported(BooleanUnsupported::Nurbs {
                 operand: Operand::from_raw(0),
                 at,
+                site: crate::error::NurbsSite::Trim,
             })
         }
         e => BooleanError::Defect(BooleanDefect::Query(e)),

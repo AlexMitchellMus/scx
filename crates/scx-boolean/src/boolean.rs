@@ -297,13 +297,16 @@ impl Interference {
     /// does for the later stages).
     pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
         match (e, self.feet.first().or_else(|| self.ranged.first())) {
-            (BooleanError::Defect(_), Some(&(side, edge))) => crate::geom::nurbs_at(edge, side),
+            (BooleanError::Defect(_), Some(&(side, edge))) => {
+                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot)
+            }
             // the work past a sampled range is not bounded by what the stages read of it:
             // the call is refused at that edge, as it was before the range answered
-            (BooleanError::Exhausted { .. }, _) if !self.ranged.is_empty() => self
-                .ranged
-                .first()
-                .map_or(e, |&(side, edge)| crate::geom::nurbs_at(edge, side)),
+            (BooleanError::Exhausted { .. }, _) if !self.ranged.is_empty() => {
+                self.ranged.first().map_or(e, |&(side, edge)| {
+                    crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::Ranged)
+                })
+            }
             (e, _) => e,
         }
     }
