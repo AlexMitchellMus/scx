@@ -29,6 +29,7 @@ use scx_brep::op::{Cx, Event};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -37,12 +38,12 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{CrossError, crossings};
-use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
+use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as};
 
 use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::Faces;
-use crate::project::{Lens, NoImage, Piece, meet, pieces};
+use crate::project::{Lens, NoImage, Piece, chorded, finer, meet, segment_gap};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
 use crate::tolerance::{ROUNDING, Tolerances};
@@ -60,6 +61,8 @@ pub struct Drawing {
     /// The budget's exhaustion, when it ran out while spans were classified: the spans not
     /// yet classified are [`Visibility::Uncertain`].
     pub exhausted: Option<Exhausted>,
+    /// The proofs the drawing owes: [`Owed::SplineChords`] when a spline was drawn as chords.
+    pub owed: Vec<Owed>,
 }
 
 /// One drawn curve, cut into spans.
@@ -218,6 +221,11 @@ impl Scene<'_> {
             bodies: self.bodies().iter().map(|(b, _)| *b).collect(),
             lenses,
             reach,
+            chord: CHORD
+                * self
+                    .bounds()
+                    .map_or(1.0, |b| b.size().length().max(1e-6))
+                    .max(1.0),
             res: finest(self.bodies()),
             items: Vec::new(),
             outlines: Vec::new(),
@@ -234,9 +242,28 @@ impl Scene<'_> {
         work.piercings()?;
         cx.trace.event(Event::Phase("hlr.visibility"));
         let (spans, exhausted) = work.classify(cx)?;
-        Ok(work.drawing(spans, exhausted))
+        let chords = work
+            .items
+            .iter()
+            .any(|i| i.pieces.iter().any(|p| p.sag > 0.0));
+        if chords {
+            cx.scratch.owe(Owed::SplineChords, None);
+        }
+        let mut drawing = work.drawing(spans, exhausted);
+        if chords {
+            drawing.owed.push(Owed::SplineChords);
+        }
+        Ok(drawing)
     }
 }
+
+/// A spline's chord target as a fraction of the scene's size (the pin's `screen_samples`,
+/// `1e-7 * scale`).
+const CHORD: f64 = 1e-7;
+
+/// The finer chords a chord is cut into where it misses another but the curves may not (the
+/// pin's `sub(track, i, 16)`).
+const SUB_CHORDS: usize = 16;
 
 /// The finest resolution of the scene's bodies: crossings closer than it are one meet.
 /// Element `i` of `v`: the indices are the work's own, so a miss is a defect.
@@ -316,6 +343,9 @@ struct Work<'a, 'b> {
     lenses: Vec<Lens>,
     /// The scene's largest distance from the world's origin: the size of its coordinates.
     reach: f64,
+    /// How far a spline's chords may lie from it on the screen: 1e-7 of the scene's size,
+    /// at least 1e-7 mm (the pin's `screen_samples` target).
+    chord: f64,
     res: Resolution,
     items: Vec<Item>,
     outlines: Vec<Outline>,
@@ -446,7 +476,7 @@ impl<'a> Work<'a, '_> {
                     accuracy: 0.0,
                 };
                 if let Some(c) = as_curve {
-                    image(&mut item, c, &lens);
+                    image(&mut item, c, &lens, self.chord);
                 } else {
                     self.outline_of_face(i, &lens, body, face);
                     item.pending = item
@@ -497,7 +527,7 @@ impl<'a> Work<'a, '_> {
                 pending: Vec::new(),
                 accuracy: e.accuracy().map_or(0.0, |r| r.acc.length().mm()),
             };
-            if !image(&mut item, curve.clone(), lens) {
+            if !image(&mut item, curve.clone(), lens, self.chord) {
                 // An edge with no exact image is an outline not known for its faces.
                 if let Some(f) = around.first()
                     && let Some(b) = e.bounding_box()
@@ -604,9 +634,79 @@ impl<'a> Work<'a, '_> {
         pairs.sort_unstable();
         for ((i, k), (j, l)) in pairs {
             self.stop.check()?;
-            let pa = at(&at(&self.items, i)?.pieces, k)?;
-            let pb = at(&at(&self.items, j)?.pieces, l)?;
-            match crossings(&pa.image, &pb.image, self.res, self.budget, self.stop) {
+            let pa = at(&at(&self.items, i)?.pieces, k)?.clone();
+            let pb = at(&at(&self.items, j)?.pieces, l)?.clone();
+            let first = crossings(&pa.image, &pb.image, self.res, self.budget, self.stop);
+            for (pa, pb, got) in self.refined(i, pa, j, pb, first, pad)? {
+                self.take_crossings(i, &pa, j, &pb, got, pad)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pin's sub-chord refinement (`hlr.rs` crossing search, [`Owed::SplineChords`]):
+    /// where a chord misses the other piece but the curves lie within their sags of each
+    /// other, the two curves' crossings may lie between the chords; each chorded piece is
+    /// cut into 16 finer chords of its exact curve and those are crossed instead.
+    #[allow(clippy::type_complexity)]
+    fn refined(
+        &mut self,
+        i: usize,
+        pa: Piece,
+        j: usize,
+        pb: Piece,
+        first: Result<scx_planar::Crossings, CrossError>,
+        pad: f64,
+    ) -> Result<Vec<(Piece, Piece, Result<scx_planar::Crossings, CrossError>)>, HlrError> {
+        let missed = matches!(&first, Ok(f) if f.meets.is_empty() && f.overlaps.is_empty());
+        let reach = pa.sag + pb.sag;
+        let ends = |p: &Piece| match p.image {
+            scx_planar::Curve2::Line { start, end } => Some((start, end)),
+            _ => None,
+        };
+        let near = match (ends(&pa), ends(&pb)) {
+            (Some((a0, a1)), Some((b0, b1))) => segment_gap(a0, a1, b0, b1) <= reach + pad,
+            // an exact conic beside a chord: its box decides
+            _ => meet(&pa.bounds, &pb.bounds, reach + pad),
+        };
+        if !(missed && reach > 0.0 && near) {
+            return Ok(vec![(pa, pb, first)]);
+        }
+        let fine = |n: usize, p: &Piece, w: &Self| -> Result<Vec<Piece>, HlrError> {
+            let item = at(&w.items, n)?;
+            Ok(match &item.curve {
+                Some(c) => finer(c, p, at(&w.lenses, item.body)?, SUB_CHORDS),
+                None => vec![p.clone()],
+            })
+        };
+        let (fa, fb) = (fine(i, &pa, self)?, fine(j, &pb, self)?);
+        let mut out = Vec::new();
+        for x in &fa {
+            for y in &fb {
+                if !meet(&x.bounds, &y.bounds, pad) {
+                    continue;
+                }
+                self.stop.check()?;
+                let got = crossings(&x.image, &y.image, self.res, self.budget, self.stop);
+                out.push((x.clone(), y.clone(), got));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Cuts the curves `i` and `j` where the meets and overlaps of their pieces `pa` and `pb`
+    /// say, or marks the pieces pending on the crossing's failure.
+    fn take_crossings(
+        &mut self,
+        i: usize,
+        pa: &Piece,
+        j: usize,
+        pb: &Piece,
+        got: Result<scx_planar::Crossings, CrossError>,
+        pad: f64,
+    ) -> Result<(), HlrError> {
+        {
+            match got {
                 Ok(found) => {
                     let (ma, mb) = (pa.map, pb.map);
                     let mut ca = Vec::new();
@@ -743,10 +843,14 @@ impl<'a> Work<'a, '_> {
                         let Some(uv) = face.uv_box() else {
                             continue;
                         };
+                        // a procedural face is read through its net, as the Boolean reads it
+                        // (`scx_surface::read_as`); an extra cut within its gap changes nothing
+                        let (surface, _) =
+                            read_as(face.surface(), &uv, body.resolution().zone().mm());
                         match intersect_curve(
                             &moved,
                             &ext,
-                            face.surface(),
+                            &surface,
                             &uv,
                             body.resolution(),
                             self.budget,
@@ -869,7 +973,8 @@ impl<'a> Work<'a, '_> {
                 }
                 self.stop.check()?;
                 self.budget.charge(1)?;
-                match self.ray(world, reach, c, occ)? {
+                let on = self.lies_on(at(spans, s)?.item, occ)?;
+                match self.ray(world, reach, c, occ, on)? {
                     Ray::Miss => {}
                     Ray::Hit(t) => {
                         let sp = at_mut(spans, s)?;
@@ -911,14 +1016,30 @@ impl<'a> Work<'a, '_> {
         Ok(())
     }
 
+    /// Whether item `n` lies on `occ`'s face: an edge of it, or one of its silhouettes.
+    fn lies_on(&self, n: usize, occ: &Occluder<'_>) -> Result<bool, HlrError> {
+        let item = at(&self.items, n)?;
+        if item.body != occ.body {
+            return Ok(false);
+        }
+        let id = occ.face.id();
+        Ok(match item.source {
+            Source::Edge(e) => at(&self.bodies, item.body)?
+                .edge(e)
+                .is_some_and(|edge| edge.fins().any(|f| f.face == id)),
+            Source::Silhouette { face, .. } => face == id,
+        })
+    }
+
     /// The ray from the world point `world` towards the eye, over `(c, reach]`, against
-    /// `occ`.
+    /// `occ`; `on` when the point lies on the face (an edge or silhouette of it).
     fn ray(
         &mut self,
         world: Point3,
         reach: f64,
         c: f64,
         occ: &Occluder<'_>,
+        on: bool,
     ) -> Result<Ray, HlrError> {
         let lens = at(&self.lenses, occ.body)?;
         let face = occ.face;
@@ -934,10 +1055,24 @@ impl<'a> Work<'a, '_> {
         };
         let ext = span(0.0, reach)?;
         let res = at(&self.bodies, occ.body)?.resolution();
+        // a procedural face is read through its net (`scx_surface::read_as`); a hit within the
+        // net's gap of the point is the point's own
+        let (surface, gap) = read_as(face.surface(), &uv, res.zone().mm());
+        let c = c + gap;
+        // A point on a face that is an extrusion along the sight: the ray lies in the surface
+        // (the pin's curves lying on an edge-on face), so it is judged along the face at once
+        // rather than searched for as an overlap of a line and a net.
+        if on && let Some(e) = extruded_along(&surface, dir) {
+            let c = c + e;
+            if reach <= c {
+                return Ok(Ray::Miss);
+            }
+            return self.along(face, res, q, dir, [c, reach], c, &uv);
+        }
         let hits = match intersect_curve(
             &Curve::Line(line),
             &ext,
-            face.surface(),
+            &surface,
             &uv,
             res,
             self.budget,
@@ -1021,7 +1156,7 @@ impl<'a> Work<'a, '_> {
         let inv = surface
             .invert(q, None, Some(uv), self.budget, self.stop)
             .map_err(|e| HlrError::surface(id, e))?;
-        let Some(n) = analytic_normal(surface, inv.foot().at) else {
+        let Some(n) = surface.normal(inv.foot().at, [scx_nurbs::Approach::Above; 2]) else {
             return Ok(Ray::Unplaced);
         };
         // The plane through the ray square to the surface's tangent plane along it (for a
@@ -1262,6 +1397,7 @@ impl<'a> Work<'a, '_> {
             lines,
             unsupported: self.unsupported,
             exhausted,
+            owed: Vec::new(),
         }
     }
 }
@@ -1270,9 +1406,9 @@ impl<'a> Work<'a, '_> {
 /// Corput sequence), so the points spread evenly and none repeats.
 /// Sets `item`'s curve and image pieces; false (and the ranges pending) when it has no
 /// exact image. A curve seen end on is a point and has neither.
-fn image(item: &mut Item, curve: Curve, lens: &Lens) -> bool {
+fn image(item: &mut Item, curve: Curve, lens: &Lens, chord: f64) -> bool {
     for r in &item.ranges {
-        match pieces(&curve, r[0], r[1], lens) {
+        match chorded(&curve, r[0], r[1], lens, chord) {
             Ok(mut p) => item.pieces.append(&mut p),
             Err(NoImage::Point) => {}
             Err(NoImage::Pending) => {
@@ -1304,6 +1440,59 @@ fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64) {
         near = near.min(d);
     }
     (bounds, near)
+}
+
+/// How far a NURBS surface lies from an extrusion along `dir`, when its net is one: in one
+/// parametric direction every column of control points is the first column moved by the same
+/// amounts along `dir`, with the same weights (then the surface is `P(u) + dir A(v)`, and a
+/// net off it by `e` puts the surface within `e` of it, the net's points being weighted
+/// averages). `None` when it is not one to within its own size's rounding.
+fn extruded_along(surface: &Surface, dir: Vec3) -> Option<f64> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    let d = dir.normalized()?.as_vec();
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let weights = n.weights();
+    if weights.is_some_and(|w| w.points().iter().any(|&w| w <= 0.0)) {
+        return None;
+    }
+    let size = net
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()))
+        .max(1.0);
+    let most = 1e-9 * size;
+    let p = |i: usize, j: usize| net.get(i, j).map(|q| Vec3::new(q[0], q[1], q[2]));
+    let w = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
+    // `along_cols`: the moved copies are the columns (index j); else the rows.
+    let gap = |along_cols: bool| -> Option<f64> {
+        let (outer, inner) = if along_cols {
+            (rows, cols)
+        } else {
+            (cols, rows)
+        };
+        let at = |k: usize, m: usize| if along_cols { (k, m) } else { (m, k) };
+        let mut worst = 0.0_f64;
+        for m in 1..inner {
+            let (i0, j0) = at(0, 0);
+            let (i1, j1) = at(0, m);
+            let a = (p(i1, j1)? - p(i0, j0)?).dot(d);
+            for k in 0..outer {
+                let (ia, ja) = at(k, 0);
+                let (ib, jb) = at(k, m);
+                if w(ia, ja)? != w(ib, jb)? {
+                    return None;
+                }
+                let r = p(ib, jb)? - p(ia, ja)? - d * a;
+                worst = worst.max(r.length());
+            }
+        }
+        (inner > 1 && worst <= most).then_some(worst)
+    };
+    gap(true).or_else(|| gap(false))
 }
 
 fn probe(k: u32) -> f64 {
@@ -1370,16 +1559,32 @@ fn transfer(curve: &Curve, from: &Lens, to: &Lens) -> Option<Curve> {
         Curve::Ellipse(e) => Curve::Ellipse(
             scx_curve::Ellipse::new(frame(e.frame())?, e.semi_x(), e.semi_y(), e.sense()).ok()?,
         ),
+        // a NURBS curve's control points move with it, its parameter unchanged
+        Curve::Nurbs(_) => {
+            let o = point(Point3::new(0.0, 0.0, 0.0));
+            let axis = |v: Vec3| vec(v);
+            let map = scx_num::math::Affine::from_axes(
+                axis(Vec3::new(1.0, 0.0, 0.0)),
+                axis(Vec3::new(0.0, 1.0, 0.0)),
+                axis(Vec3::new(0.0, 0.0, 1.0)),
+                o,
+            );
+            curve.transformed(&map).ok()?.0
+        }
         _ => return None,
     })
 }
 
-/// A box holding `curve` over `t`: a line's ends, or a conic's whole frame square.
+/// A box holding `curve` over `t`: a line's ends, a conic's whole frame square, or a NURBS
+/// curve's control points (its hull holds it).
 fn curve_box(curve: &Curve, t: [f64; 2]) -> Option<scx_num::extent3d::Extent3d> {
     match curve {
         Curve::Line(l) => scx_num::extent3d::Extent3d::hull([l.point(t[0]), l.point(t[1])]),
         Curve::Circle(c) => square(c.frame(), c.radius().mm(), c.radius().mm()),
         Curve::Ellipse(e) => square(e.frame(), e.semi_x().mm(), e.semi_y().mm()),
+        Curve::Nurbs(n) => scx_num::extent3d::Extent3d::hull(
+            n.points().iter().map(|p| Point3::new(p[0], p[1], p[2])),
+        ),
         _ => None,
     }
 }

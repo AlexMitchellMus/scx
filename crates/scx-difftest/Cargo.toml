@@ -37,6 +37,8 @@ scx-import-sc = { path = "../scx-import-sc" }
 scx-rig = { path = "../scx-rig" }
 scx-planar = { path = "../scx-planar" }
 scx-drawing = { path = "../scx-drawing" }
+# Hidden lines on the rig's recorded bodies (`t_hlr`).
+scx-hlr = { path = "../scx-hlr" }
 scx-record = { path = "../scx-record" }
 scx-bodyq = { path = "../scx-bodyq" }
 # The mass properties against the pin's (`t_mass`).
