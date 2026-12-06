@@ -20,8 +20,10 @@
 //!   volume) where the test states no closed form;
 //! - `refused-by-name`: scx refuses by a stable error name where the pin refuses;
 //! - `differs`: built a wrong body, built where the pin refuses, or refused where the pin builds;
-//! - `unsupported`: scx names the cause unsupported, or the case's input or option cannot be
-//!   built here (`not-replayed-...`: the pin's native file or an internal API, with the reason).
+//! - `unsupported`: scx names the cause unsupported (ending ` pin=refused` or ` pin=built`: what
+//!   the pin's test or recorded call does, for the parity table), or the case's input or option
+//!   cannot be built here (`not-replayed-...`: the pin's native file or an internal API, with
+//!   the reason).
 //!
 //! **The gate.** The test fails when any line differs from the committed file.
 //! `SCX_BLESS_DEFEATURE_REPLAY=1` rewrites it; `SCX_DEFEATURE_REPLAY_ONLY=text` runs the cases
@@ -191,7 +193,12 @@ fn judge(r: Result<Brep, LocalError>, w: &Want) -> Out {
         Err(e) => {
             let name = err_name(&e);
             match e.kind() {
-                ErrorKind::Unsupported => Out::Unsupported(name),
+                // what the pin's test expects, so the parity table tells a refusal both
+                // share from one where the pin builds
+                ErrorKind::Unsupported => Out::Unsupported(format!(
+                    "{name} pin={}",
+                    if w.refuses { "refused" } else { "built" }
+                )),
                 ErrorKind::Refused if w.refuses => Out::Refused(name),
                 ErrorKind::Refused => Out::Differs(format!("refused_{name}")),
                 _ => Out::Differs(format!("error_{name}")),
@@ -2797,7 +2804,11 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
         ));
     }
     let want = if let Some(v) = truth {
-        Want::vol(v).note("truth_volume")
+        // the truth's volume, and whether the pin's call refused (a refusal both share)
+        Want {
+            refuses,
+            ..Want::vol(v).note("truth_volume")
+        }
     } else if refuses {
         Want::refuses()
     } else if open != 0 {

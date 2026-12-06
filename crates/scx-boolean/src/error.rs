@@ -122,6 +122,19 @@ pub enum BooleanRefusal {
         /// The other operand's face it lies within coincidence of.
         against: FaceId,
     },
+    /// A tangent hit of `edge` with an edge of this operand that ends at `vertex`, `edge`
+    /// already touching `vertex`, the piece between them within coincidence of `edge`, and
+    /// the angle between the two edges proved nonzero neither at the vertex nor at the hit:
+    /// both may be tangent, so whether the hit is the vertex's own touch (one point) or a
+    /// tangency of its own (two) is not decided (PF1229).
+    TouchUndecided {
+        /// The operand of the vertex.
+        operand: Operand,
+        /// The vertex.
+        vertex: VertexId,
+        /// The other operand's edge.
+        edge: EdgeId,
+    },
     /// A [`merge`](crate::merge) of no operands: there are no cells to select.
     NoOperands,
     /// A [`merge`](crate::merge) of more operands than a [`Membership`](crate::Membership)
@@ -462,7 +475,8 @@ impl BooleanError {
                 | BooleanRefusal::OtherDocument { operand }
                 | BooleanRefusal::NotCoplanarSheet { operand, .. }
                 | BooleanRefusal::BadProfile { operand, .. }
-                | BooleanRefusal::ThinWall { operand, .. },
+                | BooleanRefusal::ThinWall { operand, .. }
+                | BooleanRefusal::TouchUndecided { operand, .. },
             )
             | Self::Unsupported(
                 BooleanUnsupported::Nurbs { operand, .. }
@@ -513,6 +527,7 @@ impl BooleanError {
                 "vertices_within_coincidence"
             }
             Self::Refused(BooleanRefusal::ChainCutTwice { .. }) => "chain_cut_twice",
+            Self::Refused(BooleanRefusal::TouchUndecided { .. }) => "touch_undecided",
             Self::Refused(BooleanRefusal::ChainContactUnplaced { .. }) => "chain_contact_unplaced",
             Self::Refused(BooleanRefusal::OtherDocument { .. }) => "other_document",
             Self::Refused(BooleanRefusal::NotCoplanarSheet { .. }) => "not_coplanar_sheet",
@@ -635,6 +650,14 @@ impl fmt::Display for BooleanError {
             Self::Refused(BooleanRefusal::ChainCutTwice { operand, at }) => {
                 write!(f, "{operand}: {at}: cut twice within coincidence by a split chain")
             }
+            Self::Refused(BooleanRefusal::TouchUndecided {
+                operand,
+                vertex,
+                edge,
+            }) => write!(
+                f,
+                "{operand}: {vertex}: a tangent hit of the other operand's {edge} beside it is not decided as its touch or apart"
+            ),
             Self::Refused(BooleanRefusal::ChainContactUnplaced { operand, at }) => {
                 write!(f, "{operand}: {at}: no vertex of a split chain lies on its surface")
             }

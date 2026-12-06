@@ -4,7 +4,7 @@
 //! ([`super::flat::Flat`], PF808).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
@@ -70,6 +70,7 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
         sampled: None,
         noded: Vec::new(),
         held: Held::WORLD,
+        open: BTreeSet::new(),
     };
     let curve = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
     let period = curve.domain().period().unwrap();

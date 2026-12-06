@@ -367,7 +367,11 @@ pub enum Why {
     Blend,
     /// A screw-swept wall held as its definition: the pin builds the face on its net too and
     /// keeps the definition as a label no evaluation reads (`convert::brep::to_kernel`,
-    /// `adopt_sweeps`).
+    /// `adopt_sweeps`). Building the face on the definition instead (PF1270, 12-06) was
+    /// measured and not taken: SolidCraft's threads are made within a ten-thousandth of the
+    /// pitch, so their nets stand up to 1.2e-4 (M10x1.5) off the definition with the edges
+    /// on the nets, past the zone; and where the net is fine enough, opening and Booleans
+    /// on the definition cost 16 to 44 times the net's for the same volumes (88, "PF1270").
     Sweep,
     /// The record has only a spline.
     Spline,

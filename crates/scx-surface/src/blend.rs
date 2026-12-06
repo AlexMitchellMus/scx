@@ -66,6 +66,7 @@ pub use rail::{
     JointEnd, KnotCrossing, KnotLine, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
     RailSweep, rail_curve, rail_curve_closed,
 };
+pub(crate) use section::order_of;
 
 mod breaks;
 mod close;
