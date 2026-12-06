@@ -381,6 +381,27 @@ directly** (adapter note): a field-name change in `pack()`, much smaller than ve
   (m9). scx's `Unshaped` gains `limits: Vec<ShapeLimit>` for the variants scx's `shape.rs` can stop on. A variant
   scx cannot reach is left out, with a line saying why.
 
+**As built (WGJ-2/3, 12-06), for the adapter:**
+
+- `PlanSurface::Nurbs` holds the net (`Arc<NurbsSurface<3>>`) and `closed`; the packer reads `degree()`,
+  `knots()` (whole vectors, `count + degree + 1`), `count()` and `homogeneous()` (`[x w, y w, z w, w]`, `u`
+  fastest) where it read the pin's fields. A test checks those arrays against an f64 port of the shader's
+  `nurbs`. `PlanSurface::Plane { origin, du, dv }` is the pin's.
+- `FacePlan` adds `index` (each node's mesh index) and `gap`; `surface: None` faces carry `normals` and every
+  node fixed, as the pin's.
+- `PoleRule` adds `Middle` (no limit points: the mesh's normal at the triangle's middle). The adapter treats it as
+  `Averaged`: the body goes to the CPU. `Limit { along }` is a `ParamAxis` (`U` reads 0, `V` 1).
+- A split first-order pole copy is drawn on the GPU only where the shader's twin agrees with the mesh within
+  `SHADER_AGREEMENT` (1e-3); otherwise it is a `PoleNode` and `validate_plan` sends the body to the CPU, as
+  today.
+- `TessPlan::transformed` takes a reflection as `Mesh::transformed` does (triangles turned round, `flip`
+  toggled); the pin refused it, and SolidCraft's caller checks before calling, so nothing changes there.
+- `node_mesh()` returns `NodeMesh { positions, normals, triangles, face_of }` in scx types: the adapter converts
+  to the app's `Mesh` (positions and normals per vertex, `tri_face` from `face_of.index()`), and its edges from
+  `edges()`/`edge_faces()`.
+- `PlanStats.unformed`, `approximated`, `sampled_forms`: the adapter counts `unformed` (bodies losing the GPU
+  path) and may log `sampled_forms` (drawn under `Owed::DisplayNet`).
+
 ## 14. Pin tests to port
 
 | Pin test | Plan |

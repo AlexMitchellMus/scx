@@ -42844,6 +42844,17 @@ Rows moved: fillet1019_4 and _7, NotEnclosed -> TangentNeighbours (the pin's rea
 - Not done here (gaps): the B2 capture test on mend/lenient/flat-removal/`replace` corpus cases, LOD approximant
   drop, the pin's `tests/pole.rs` cone apex and closed-spline cases, `mesher/tests.rs` plan fields.
 
+## tess-plan2 port slice 4 as built (12-06): adapter notes, ledger, cone apex (WG-J)
+
+- 94 §13 gains the as-built adapter notes (accessors for the packer, `FacePlan::index`/`gap`, `PoleRule::Middle`,
+  the twin bound, reflections in `transformed`, `NodeMesh` conversion, the new stats).
+- Ledger: `mesher::poles::Face::into_eval` replaced by `form_of`; `kernel_form` not-needed (one surface type).
+  Pin `lib.rs::a_plans_surfaces_are_built_and_read_through_this_crate`: covered by `tests/display_plan.rs`, which
+  reads every plan type through `scx_tess`.
+- Test: `a_cone_apex_is_split_per_triangle` (plan side of the pin's `a_cone_apex_has_the_limit_normal_of_each_of_its_triangles`).
+- Perf: emission's node lookup is by mesh index (a per-body array and a chain among a seam's or pole's few
+  nodes at one index) instead of a map keyed per corner; same numbering. `display_plan` over `plan`, op-only
+  `instructions:u`, chord 0.01: block +13%, cylinder +5%, frustum +6%, sphere +10%, torus +7% (from +8-24%).
 ## dc-scx7 slice 1 as built (12-06, area-dc-scx7-1): PF1534, SolidCraft's non-display uses of EvalCurve
 
 SolidCraft's kernel `eval_geometry::CurveGeometry` (one per edge of `face_geometry`'s loops and of `edge_geometry`) carries the pin's display curve `EvalCurve` (`solidcore_tess`, from kernel `eval::plan`: `{degree, knots, ctrl}`, homogeneous `[wx, wy, wz, w]`) beside an `ExactCurve` and the edge's oriented interval. `EvalCurve` is only a data carrier there: nothing evaluates it but the display packer (viewport-gpu `push_curve`, tess-plan2's). Every use maps onto `scx_curve::Curve` over the edge's interval and its NURBS form `Curve::nurbs_form(interval) -> NurbsForm { curve, map }`, all already in scx, so this row adds no code: tests that hold the composition to each kind's own curve, and the mapping below.
