@@ -1071,3 +1071,35 @@ fn a_block_touching_the_inner_wall_unites_in_either_order() {
         }
     }
 }
+
+/// Blocks a hair and a quarter above the start face of the 0.75-turn thread (`PF802`), cut to
+/// end at the thread's rim `x = 6`. Shell placement once refused them,
+/// `Unsupported(Mass(ProceduralGap))`: the sign of a shell with a screw wall read its net only
+/// when the net was exact. The sign now reads a certified net, padded by its bound, so they
+/// build. The bodies share no volume: `V = 0.75 * 11 pi + (6 - x)`, whichever comes first.
+#[test]
+fn blocks_above_the_start_face_of_a_three_quarter_turn_are_united() {
+    let turns = 0.75;
+    let wound = thread(Walls::Pieces, turns);
+    for z in [0.01, 0.25] {
+        for y in [0.0, 0.5, 1.0] {
+            for x in [4.0, 4.5, 5.0] {
+                let grown = block(
+                    &frame([x, y, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                    [6.0 - x, 1.0, 1.0].map(Length::from_mm),
+                    &mut PlainCx::new().cx(&Document::default()),
+                )
+                .unwrap()
+                .body;
+                for (what, a, b) in [
+                    ("thread first", &wound, &grown),
+                    ("block first", &grown, &wound),
+                ] {
+                    let got = run(a, b, BooleanOp::Union);
+                    let what = format!("x {x}, y {y}, z {z}, {what}");
+                    assert_cut(&what, &got, turns * 11.0 * PI + (6.0 - x));
+                }
+            }
+        }
+    }
+}

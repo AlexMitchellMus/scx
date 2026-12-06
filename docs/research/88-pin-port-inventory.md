@@ -49161,3 +49161,13 @@ boolean44's slice 2 (WIP f296ba216) rebased onto main, finished, plus PF1657.
   (PF1652). slow-downs: +0.17% on the touching-pins test (kept-face walk at every touch vertex);
   corpora not measured (batch case-cost). sampled: none. solidcore bugs: none (the pin's refusal is
   a missing route, not a wrong answer). pin-shape: none.
+
+### PF802 as built (2026-12-06)
+
+PF745's study left five runs of a block above the start face of the 0.75-turn thread (z = 0.01 and 0.25) refused `Unsupported(Mass(ProceduralGap))` by shell placement (`scx_boolean::pinch::nest`, `volume_sign`). The source was the shell sign, which then read a procedural face only through an exact net. io4 slice 3 (927c0e66b) made the sign read a certified net and pad the enclosure by its bound (`scx_mass::enclose::net_pad`), and that already settles these runs: no code change here.
+
+**Checked on main 448a5eb6e.** 480 runs: the 0.75-turn thread united with a block at x in {3, 4, 4.5, 5, 5.5, 5.9}, y from -1 to 1.5, z in {0.01, 0.25}, sized to end at the rim and 2 long, both operand orders. All build, none is flagged by the body check at the zone, and every volume is the closed form `0.75 * 11 pi + block` within 1e-9, relative. The pin builds all of them (PF745's study).
+
+**Tests.** `scx-make/tests/screw_boolean.rs`, `blocks_above_the_start_face_of_a_three_quarter_turn_are_united` (36 runs: x 4, 4.5, 5; y 0, 0.5, 1; both z; both orders). No test is removed.
+
+sampled: none. retries: none. slow-downs: none added (no code change). pin-shape: none. solidcore bugs: none.
