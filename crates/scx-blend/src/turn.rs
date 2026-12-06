@@ -473,7 +473,9 @@ fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
         .ok_or(CornerError::Faces)
 }
 
-/// The foot of `p` on `rail` within its run, and its distance.
+/// The foot of `p` on `rail` within its run, and its distance: a foot past the run's ends
+/// (or a turn round) is the nearer end's ([`Curve::foot_within`], row `PF1492`), so the
+/// distance is the gap to the rail as it runs, the one its trim ([`trim`]) leaves.
 fn rail_foot(
     rail: &FaceRail,
     p: Point3,
@@ -481,7 +483,10 @@ fn rail_foot(
     stop: &Stop,
 ) -> Result<(f64, f64), CornerError> {
     match rail.curve.invert_within(p, Some(&rail.over), budget, stop) {
-        Ok(Inversion::Inside(f) | Inversion::Outside(f)) => Ok((f.at, f.distance)),
+        Ok(i) => {
+            let f = rail.curve.foot_within(&rail.over, p, i);
+            Ok((f.at, f.distance))
+        }
         Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
         Err(CurveError::Stopped) => Err(CornerError::Stopped),
         Err(_) => Err(CornerError::Shape),

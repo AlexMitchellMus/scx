@@ -2063,6 +2063,15 @@ fn close(
             Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into()),
         },
+        // A collapse whose new edge's surfaces meet tangent (each pair parallel or touching)
+        // has no exact closure: the pin's extended-surface rebuild, as above
+        // (extended_surface_8_LShape_II: a slot's two floors parallel, its walls tangent).
+        Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::TangentMeet {
+            edge,
+        }))) => match extended::close(work, faces, c, plan, cx)? {
+            Some(reach) => Ok(reach),
+            None => Err(DeleteUnsupported::TangentMeet { edge }.into()),
+        },
         r => r.map(Reach::whole),
     }
 }

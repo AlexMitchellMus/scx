@@ -1068,3 +1068,54 @@ fn a_split_tool_short_of_the_body_or_a_sheet_face_on_a_built_sheet_is_not_mapped
         ))
     );
 }
+
+/// The calls of rig case sweeps/23057 (a unit circle swept 2 along x, then the part of the
+/// disc short of the bend's axis revolved 80 deg about it), the profile planes tilted by
+/// `tilt` rad: the cylinder and the revolve, as the trace gives them.
+fn bend_tighter_than_the_profile(tilt: f64) -> (Brep, Brep) {
+    let tip = |c: [f64; 3]| {
+        format!(
+            r#""axis": [-1.0, {:?}, 0.0], "center": {c:?}, "radius": 1.0, "reference": [{:?}, -1.0, 0.0]"#,
+            -tilt, tilt
+        )
+    };
+    let sweep = format!(
+        r#"{{"cap": true, "frame": "follow",
+        "path": [{{"line": {{"start": [0.0, 0.0, 0.0], "end": [2.0, 0.0, 0.0]}}}}],
+        "profile": [{{"arc": {{{}, "start": 0.0, "end": {TAU:?}}}}}]}}"#,
+        tip([0.0; 3])
+    );
+    // the chord on the bend's axis, as the trace writes it: x shifted by the tilt at y 0.6
+    let x = 2.0 - 0.6 * tilt;
+    let (half, c) = (2.214_297_435_588_181_3, [2.0, 0.0, 0.0]);
+    let revolve = format!(
+        r#"{{"angle": 1.3962634015956294, "cap": true, "direction": [0.0, 0.0, 1.0],
+        "origin": [2.0, 0.6, 0.0], "profile": [
+        {{"arc": {{{a}, "start": {lo:?}, "end": 0.0}}}},
+        {{"arc": {{{a}, "start": 0.0, "end": {half:?}}}}},
+        {{"line": {{"start": [{x:?}, 0.6, 0.8], "end": [{x:?}, 0.6, -0.8]}}}}]}}"#,
+        a = tip(c),
+        lo = -half,
+    );
+    (
+        go("sweep", &sweep, &[]).unwrap(),
+        go("revolve", &revolve, &[]).unwrap(),
+    )
+}
+
+/// rig sweeps/23057 tilted 1e-10, call #3 (PF1217): the cylinder joined to the revolve that
+/// carries its end on round the bend. Their walls touch along the shared profile circle, and
+/// a section piece runs into the revolve's pole (where the profile arc meets the bend's axis):
+/// every sample of it lies within the pole vertex's ball, where the uv test cannot tell and
+/// no edge's foot is inside its interval; the piece is on the boundary there, as the pin's
+/// point classification gives the vertex. Before, the join refused (`UndecidedSpan` behind
+/// `Nurbs { AfterFoot }`). The volume is the case's closed form: the cylinder, 2 pi, and the
+/// revolve by Pappus (the last call adds nothing to it).
+#[test]
+fn a_cylinder_joined_to_its_tilted_bend_runs_into_the_pole_on_the_boundary() {
+    let (cylinder, bend) = bend_tighter_than_the_profile(1e-10);
+    let b = go("boolean", r#"{"op": "union"}"#, &[&cylinder, &bend]).unwrap();
+    let v = volume(&b);
+    let want = 9.016_945_889_652_078;
+    assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
+}
