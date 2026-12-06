@@ -2,7 +2,10 @@
 //! Truth tests for [`scx_surfacing::law::law_extend`] (KC-23): the law extension of a sheet's
 //! boundary edges, ported from the pin's SolidCraft kernel `surface_extend.rs` tests
 //! (`a_law_extension_at_zero_is_the_natural_one`, `a_law_extension_on_a_plane_at_30_degrees`,
-//! `a_law_extension_off_a_cylinder`, `law_extensions_refused` by a distance). Every expected
+//! `a_law_extension_off_a_cylinder`, `law_extensions_refused`), and of
+//! [`scx_surfacing::law::law_up_to`] (`a_law_extension_up_to_a_face`,
+//! `a_law_extension_up_to_sketch_curves`, `a_law_extension_up_to_a_target_short_of_a_fold_or_far_out`,
+//! `a_law_extension_up_to_a_target_short_of_its_corners_meeting`). Every expected
 //! value is a closed form (a rectangle's area, a cylinder's or a cone frustum's lateral area).
 
 #![allow(
@@ -14,6 +17,7 @@
 
 use std::f64::consts::{FRAC_PI_4, PI};
 
+use scx_boolean::Tool;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, area};
@@ -22,10 +26,11 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
+use scx_surface::Plane;
 use scx_surface::Surface;
-use scx_surfacing::law::{LawError, LawRefusal, law_extend};
+use scx_surfacing::law::{LawError, LawRefusal, law_extend, law_up_to};
 use scx_surfacing::ruled::{StripError, StripRefusal};
 use scx_testkit::bodies::made::block;
 
@@ -297,4 +302,301 @@ fn law_extensions_refused() {
         law(&holed, &[hole], 0.0, 1.0).unwrap_err(),
         LawError::Refused(LawRefusal::HoleEdge(hole))
     );
+}
+
+/// The plane through `o` with normal `n`.
+fn plane(o: Point3, n: Vec3) -> Surface {
+    let hint = if n.x.abs() < 0.9 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    Surface::Plane(Plane::new(Frame::new(o, n, hint).unwrap()))
+}
+
+fn up_to(b: &Brep, edges: &[EdgeId], deg: f64, tool: Tool<'_>) -> Result<Brep, LawError> {
+    with_cx(|cx| law_up_to(b, edges, deg.to_radians(), tool, cx)).map(|done| done.body)
+}
+
+fn up_to_plane(b: &Brep, edges: &[EdgeId], deg: f64, o: Point3, n: Vec3) -> Result<Brep, LawError> {
+    let s = plane(o, n);
+    up_to(b, edges, deg, Tool::Surface(&s))
+}
+
+/// The pin's `a_law_extension_up_to_a_face`: the square's edge x = 10 up to the plane x = 17
+/// at 0 degrees, 100 + 10 x 7 = 170; up to z = 2 at 30 degrees, rulings 4 long, 140, reaching
+/// x = 10 + 4 cos 30; up to the face x = 13 of a box (its surface, the plane x = 13), 130;
+/// the slanted plane x - 3z = 5 crosses the square too (along x = 5) but only the strip is
+/// cut: at 30 degrees it meets it t = 5 / (1.5 - cos 30) out, 100 + 10 t, the square whole.
+#[test]
+fn a_law_extension_up_to_a_face() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let out = up_to_plane(&s, &e, 0.0, p(17.0, 0.0, 0.0), x).unwrap();
+    assert!(rel(area_of(&out), 170.0) < 1e-9, "{}", area_of(&out));
+    assert!((vertex_box(&out).1.x - 17.0).abs() < 1e-9);
+    assert_eq!((out.faces().len(), out.edges().len()), (2, 7));
+    let out = up_to_plane(&s, &e, 30.0, p(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    assert!(rel(area_of(&out), 140.0) < 1e-9, "{}", area_of(&out));
+    let (_, hi) = vertex_box(&out);
+    let reach = 10.0 + 4.0 * fmath::cos(30f64.to_radians());
+    assert!(
+        (hi.z - 2.0).abs() < 1e-9 && (hi.x - reach).abs() < 1e-9,
+        "{hi:?}"
+    );
+    let wall = block(
+        &Frame::new(p(13.0, -5.0, -5.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap(),
+        [mm(7.0), mm(20.0), mm(10.0)],
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let face = wall
+        .faces()
+        .find(|f| matches!(&f.record().surface, Surface::Plane(pl) if (pl.frame().origin().x - 13.0).abs() < 1e-12 && pl.frame().z().x.abs() > 0.5))
+        .unwrap();
+    let out = up_to(&s, &e, 0.0, Tool::Surface(&face.record().surface)).unwrap();
+    assert!(rel(area_of(&out), 130.0) < 1e-9, "{}", area_of(&out));
+    let out = up_to_plane(&s, &e, 30.0, p(5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, -3.0)).unwrap();
+    let t = 5.0 / (1.5 - fmath::cos(30f64.to_radians()));
+    assert!(
+        rel(area_of(&out), 100.0 + 10.0 * t) < 1e-9,
+        "{} vs {}",
+        area_of(&out),
+        100.0 + 10.0 * t
+    );
+    assert!(vertex_box(&out).0.x.abs() < 1e-9);
+}
+
+/// The pin's `a_law_extension_up_to_sketch_curves`: a sketch line at x = 17 on the square's
+/// plane, cutting along the sketch's normal, is the sheet x = 17 it sweeps (built here, y -5..15,
+/// z -20..20). At 0 degrees the strip runs to x = 17, 170; at 30 degrees it meets the sheet
+/// 7 / cos 30 out along its rulings, 100 + 10 x 7 / cos 30, the square whole.
+#[test]
+fn a_law_extension_up_to_sketch_curves() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let d = Document::default();
+    let r = Region::new(
+        polygon(&[(-5.0, -20.0), (15.0, -20.0), (15.0, 20.0), (-5.0, 20.0)]),
+        Vec::new(),
+        d.resolution(),
+    )
+    .unwrap();
+    // The frame's x is world y and its y world z: the sheet lies in x = 17.
+    let at = Frame::new(
+        p(17.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let swept = with_cx(|cx| scx_make::sheet(&[r], &at, cx)).unwrap().body;
+    let facing = swept.faces().next().unwrap().id();
+    let tool = Tool::Sheet {
+        sheet: &swept,
+        facing,
+    };
+    let out = up_to(&s, &e, 0.0, tool).unwrap();
+    assert!(rel(area_of(&out), 170.0) < 1e-9, "{}", area_of(&out));
+    let out = up_to(&s, &e, 30.0, tool).unwrap();
+    let want = 100.0 + 10.0 * 7.0 / fmath::cos(30f64.to_radians());
+    assert!(
+        rel(area_of(&out), want) < 1e-9,
+        "{} vs {want}",
+        area_of(&out)
+    );
+    assert_eq!(out.faces().len(), 2);
+    assert!(vertex_box(&out).0.x.abs() < 1e-9);
+    // Sketch curves over only half the edge (y -5..5) leave part of the strip they never
+    // meet: refused as a miss.
+    let r = Region::new(
+        polygon(&[(-5.0, -20.0), (5.0, -20.0), (5.0, 20.0), (-5.0, 20.0)]),
+        Vec::new(),
+        d.resolution(),
+    )
+    .unwrap();
+    let half = with_cx(|cx| scx_make::sheet(&[r], &at, cx)).unwrap().body;
+    let facing = half.faces().next().unwrap().id();
+    assert_eq!(
+        up_to(
+            &s,
+            &e,
+            0.0,
+            Tool::Sheet {
+                sheet: &half,
+                facing
+            }
+        )
+        .unwrap_err(),
+        LawError::Refused(LawRefusal::Missed)
+    );
+}
+
+/// The pin's `a_law_extension_up_to_a_target_short_of_a_fold_or_far_out`: the quarter
+/// cylinder's top arc leaning 60 degrees in folds 10 / sin 60 = 11.547 out (its rulings meet on
+/// the axis); up to z = 22 the rulings are 2 / cos 60 = 4 long, a quarter of the cone frustum
+/// from radius 10 to 10 - 4 sin 60 with slant 4, pi/4 (20 - 2 sqrt 3) 4 more: pi (120 - 2 sqrt 3)
+/// (scx's exact area; the pin meshes to 1e-3). Up to z = 26 (rulings 12 long, past the fold)
+/// it is refused as a fold. The square at 0 degrees up to x = 500 (far out, short of the long
+/// strip's 50 sizes): 10 x 500 = 5000.
+#[test]
+fn a_law_extension_up_to_a_target_short_of_a_fold_or_far_out() {
+    let c = quarter_cylinder();
+    let top = [edge_at(
+        &c,
+        p(
+            10.0 * fmath::cos(FRAC_PI_4),
+            10.0 * fmath::sin(FRAC_PI_4),
+            20.0,
+        ),
+    )];
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let out = up_to_plane(&c, &top, -60.0, p(0.0, 0.0, 22.0), z).unwrap();
+    let want = PI * (120.0 - 2.0 * 3f64.sqrt());
+    assert!(
+        rel(area_of(&out), want) < 1e-9,
+        "{} vs {want}",
+        area_of(&out)
+    );
+    assert!(
+        (vertex_box(&out).1.z - 22.0).abs() < 1e-9,
+        "{:?}",
+        vertex_box(&out)
+    );
+    assert_eq!(
+        up_to_plane(&c, &top, -60.0, p(0.0, 0.0, 26.0), z).unwrap_err(),
+        LawError::Refused(LawRefusal::FoldsBefore)
+    );
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let out = up_to_plane(&s, &e, 0.0, p(500.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    assert!(rel(area_of(&out), 5000.0) < 1e-9, "{}", area_of(&out));
+    assert!((vertex_box(&out).1.x - 500.0).abs() < 1e-9);
+}
+
+/// The pin's `a_law_extension_up_to_a_target_short_of_its_corners_meeting`: the square with
+/// the notch [2, 10] x (4, 6) cut out, its three notch edges extended at 30 degrees into the
+/// notch. A strip 1.5 long has its corners cut the short strip (on x = 2) away. Up to the
+/// plane z = 0.5 the rulings are 1 long, short of that, so the long strip is shortened as a
+/// folding one is and the target is reached: each strip loses c = cos 30 / 2 per mitred
+/// corner, 84 + (8 + 2 + 8) - 4c = 102 - 2 cos 30. Up to z = 0.7 (rulings 1.4 long, past the
+/// corners meeting) it is refused as a fold.
+#[test]
+fn a_law_extension_up_to_a_target_short_of_its_corners_meeting() {
+    let d = Document::default();
+    let r = Region::new(
+        polygon(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 4.0),
+            (2.0, 4.0),
+            (2.0, 6.0),
+            (10.0, 6.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ]),
+        Vec::new(),
+        d.resolution(),
+    )
+    .unwrap();
+    let notched = with_cx(|cx| scx_make::sheet(&[r], &Frame::WORLD, cx))
+        .unwrap()
+        .body;
+    let e = [p(6.0, 4.0, 0.0), p(2.0, 5.0, 0.0), p(6.0, 6.0, 0.0)].map(|q| edge_at(&notched, q));
+    assert!(matches!(
+        law(&notched, &e, 30.0, 1.5),
+        Err(LawError::Strip(StripError::Refused(
+            StripRefusal::CutAway { .. }
+        )))
+    ));
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let out = up_to_plane(&notched, &e, 30.0, p(0.0, 0.0, 0.5), z).unwrap();
+    let want = 102.0 - 2.0 * fmath::cos(30f64.to_radians());
+    assert!(
+        rel(area_of(&out), want) < 1e-9,
+        "{} vs {want}",
+        area_of(&out)
+    );
+    assert!((vertex_box(&out).1.z - 0.5).abs() < 1e-9);
+    assert_eq!(
+        up_to_plane(&notched, &e, 30.0, p(0.0, 0.0, 0.7), z).unwrap_err(),
+        LawError::Refused(LawRefusal::FoldsBefore)
+    );
+}
+
+/// The pin's `law_extensions_refused` up to a target: a plane behind the edge, and one level
+/// with the strip (never crossing it), are missed; a bad angle and no edges are refused before
+/// any strip is built.
+#[test]
+fn law_extensions_up_to_refused() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    assert_eq!(
+        up_to_plane(&s, &e, 0.0, p(-5.0, 0.0, 0.0), x).unwrap_err(),
+        LawError::Refused(LawRefusal::Missed)
+    );
+    assert_eq!(
+        up_to_plane(&s, &e, 0.0, p(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, 1.0)).unwrap_err(),
+        LawError::Refused(LawRefusal::Missed)
+    );
+    assert!(matches!(
+        up_to_plane(&s, &e, 90.0, p(17.0, 0.0, 0.0), x),
+        Err(LawError::Refused(LawRefusal::Angle(_)))
+    ));
+    assert_eq!(
+        up_to_plane(&s, &[], 0.0, p(17.0, 0.0, 0.0), x).unwrap_err(),
+        LawError::Refused(LawRefusal::NoEdges)
+    );
+}
+
+/// Whether `b` records the pin's retry (`Owed::PinRetry`) on some entity.
+fn retried(b: &Brep) -> bool {
+    let kind = scx_brep::op::WarningKind::Sampled {
+        owed: scx_num::cert::Owed::PinRetry,
+    };
+    scx_brep::op::sampled_warnings(b)
+        .iter()
+        .any(|w| w.kind == kind)
+}
+
+/// The pin's length search (RD62) is recorded on the result only where it ran more than one
+/// strip: the plane x = 17 cuts the first, 500 mm strip (no retry); up to z = 0.5 the notch's
+/// long strip has its corners cut a strip away and shorter ones are built (the retry).
+#[test]
+fn a_law_extension_up_to_records_the_pins_length_search() {
+    let s = square();
+    let e = [edge_at(&s, p(10.0, 5.0, 0.0))];
+    let out = up_to_plane(&s, &e, 0.0, p(17.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    assert!(!retried(&out));
+    let d = Document::default();
+    let r = Region::new(
+        polygon(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 4.0),
+            (2.0, 4.0),
+            (2.0, 6.0),
+            (10.0, 6.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ]),
+        Vec::new(),
+        d.resolution(),
+    )
+    .unwrap();
+    let notched = with_cx(|cx| scx_make::sheet(&[r], &Frame::WORLD, cx))
+        .unwrap()
+        .body;
+    let e = [p(6.0, 4.0, 0.0), p(2.0, 5.0, 0.0), p(6.0, 6.0, 0.0)].map(|q| edge_at(&notched, q));
+    let out = up_to_plane(
+        &notched,
+        &e,
+        30.0,
+        p(0.0, 0.0, 0.5),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    assert!(retried(&out));
 }

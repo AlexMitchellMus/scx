@@ -13,9 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::blend::{Recognised, identify, remove};
-use scx_local::{
-    DeleteRefusal, DeleteUnsupported, Feature, LocalCause, LocalError, LocalRefusal, defeature,
-};
+use scx_local::{DeleteRefusal, Feature, LocalError, LocalRefusal, NoClosure, defeature};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::hypot;
@@ -252,16 +250,18 @@ fn a_boss_root_ring_round_comes_off_to_the_cube_and_boss() {
     // The pin's `defeature_imprint_without_vertex_sector.rs` (`single_face_defillet_2`): the
     // cube's top, bounded by its square and the round's outer rail (the circle of radius 0.7
     // at `z = 2`). Its walls run on past it and never close its gap; the pin's joined patch
-    // leaves the hole open and it refuses (`NotEnclosed`, WR-656). scx builds nothing either:
-    // a gap of two cycles that no band closes is not taken (`MixedLoops`).
+    // leaves the hole open and it refuses (`NotEnclosed`, WR-656). scx refuses the same: no
+    // band closes the two cycles, and the square's cycle, one loop of the deleted plane under
+    // vertical walls, never closes (PF1228).
     let top = faces_on(out, |s| match s {
         Surface::Plane(pl) => (pl.frame().origin().z - 2.0).abs() < 1e-9,
         _ => false,
     });
     assert_eq!(top.len(), 1);
     match extended(out, top[0]) {
-        Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::MixedLoops {
+        Err(LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
             faces,
+            why: NoClosure::NotEnclosed,
         }))) => assert_eq!(faces, top),
         other => panic!("{other:?}"),
     }

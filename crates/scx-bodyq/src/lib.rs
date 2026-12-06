@@ -196,8 +196,8 @@ pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
 pub use iso_line::{IsoGridLine, IsoPiece, MAX_ISO_COUNT, iso_grid, iso_pieces, iso_through};
 pub use joint::{
-    Convexity, FrameMoved, Leaving, Missing, Turn, convex_at, convex_mid, frame_moved, joint_turn,
-    leaving, pose_moved, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, Turn, convex_at, convex_at_param, convex_mid,
+    frame_moved, joint_turn, leaving, pose_moved, turn_at,
 };
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
