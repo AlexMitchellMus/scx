@@ -129,6 +129,8 @@ tags! {
         Offset = 9, "offset";
         Revolution = 10, "revolution";
         BlendAcross = 11, "blend_across";
+        DraftWall = 12, "draft_wall";
+        Extrusion = 13, "extrusion";
     }
 }
 
@@ -978,6 +980,16 @@ impl Record for Surface {
                     w.line();
                     crate::revolution::put_face(w, p)
                 }
+                Definition::DraftWall(_) => {
+                    w.tag(SurfaceKind::DraftWall);
+                    w.line();
+                    crate::draft::put_face(w, p)
+                }
+                Definition::Extrusion(_) => {
+                    w.tag(SurfaceKind::Extrusion);
+                    w.line();
+                    crate::extrusion::put_face(w, p)
+                }
                 _ => Err(no_record(w, SurfaceKind::RECORD)),
             },
             _ => Err(no_record(w, SurfaceKind::RECORD)),
@@ -1053,6 +1065,14 @@ impl Record for Surface {
             SurfaceKind::Revolution => {
                 r.line();
                 crate::revolution::take_face(r, at)
+            }
+            SurfaceKind::DraftWall => {
+                r.line();
+                crate::draft::take_face(r, at)
+            }
+            SurfaceKind::Extrusion => {
+                r.line();
+                crate::extrusion::take_face(r, at)
             }
         }
     }

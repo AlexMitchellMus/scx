@@ -725,6 +725,53 @@ pub enum Generator {
 }
 
 impl Profile {
+    /// The generator a definition states ([`Generator`]) over `range` in the definition's own
+    /// parameter (whole quarter arcs `k / 4` for a conic): the profile a record states,
+    /// rebuilt to the bit.
+    fn of_generator(generator: &Generator, range: Extent1d) -> Result<Self, ProceduralError> {
+        let (min, max) = (range.min(), range.max());
+        let bad = ProceduralError::Range { min, max };
+        if !(min.is_finite() && max.is_finite()) || min >= max {
+            return Err(bad);
+        }
+        let shape = match generator {
+            Generator::Line { origin, direction } => {
+                if !(origin.is_finite() && direction.is_finite()) {
+                    return Err(ProceduralError::NotFinite);
+                }
+                if direction.length() == 0.0 {
+                    return Err(ProceduralError::ZeroDirection);
+                }
+                Shape::Closed(Closed::Line {
+                    o: *origin,
+                    d: *direction,
+                })
+            }
+            Generator::Conic { origin, a, b } => {
+                if !(origin.is_finite() && a.is_finite() && b.is_finite()) {
+                    return Err(ProceduralError::NotFinite);
+                }
+                let (k0, k1) = (4.0 * min, 4.0 * max);
+                let whole = k0.fract() == 0.0 && k1.fract() == 0.0 && k0.abs() < 1e9;
+                if !whole || !(1.0..=4.0).contains(&(k1 - k0)) {
+                    return Err(bad);
+                }
+                Shape::Closed(Closed::Conic {
+                    o: *origin,
+                    a: *a,
+                    b: *b,
+                })
+            }
+            Generator::Nurbs(n) => {
+                if !n.domain().are_same(&range) {
+                    return Err(bad);
+                }
+                Shape::Nurbs(Arc::clone(n))
+            }
+        };
+        Ok(Self { shape, range })
+    }
+
     fn generator(&self) -> Generator {
         match &self.shape {
             Shape::Closed(Closed::Line { o, d }) => Generator::Line {
@@ -819,8 +866,36 @@ impl Revolution {
             return Err(ProceduralError::NotFinite);
         }
         let axis = axis.normalized().ok_or(ProceduralError::ZeroDirection)?;
+        Self::checked(Profile::new(generator, range)?, origin, axis)
+    }
+
+    /// The revolution of a generator stated as its definition holds it
+    /// ([`Revolution::generator`]), over `range` in the definition's own `v`
+    /// ([`Revolution::range`]: whole quarter arcs `k / 4` for a conic), about the line
+    /// through `origin` along the unit `axis`: the definition a record states, rebuilt to the
+    /// bit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Revolution::new`]; [`ProceduralError::NotFinite`] for a generator or origin that
+    /// is not finite, [`ProceduralError::ZeroDirection`] for a line's zero direction, and
+    /// [`ProceduralError::Range`] for a conic's range that is not 1 to 4 whole quarter arcs.
+    pub fn from_generator(
+        generator: &Generator,
+        range: Extent1d,
+        origin: Point3,
+        axis: UnitVec3,
+    ) -> Result<Self, ProceduralError> {
+        if !origin.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        Self::checked(Profile::of_generator(generator, range)?, origin, axis)
+    }
+
+    /// The revolution of `profile`, refused where every control point is on the axis.
+    fn checked(profile: Profile, origin: Point3, axis: UnitVec3) -> Result<Self, ProceduralError> {
         let r = Self {
-            profile: Profile::new(generator, range)?,
+            profile,
             origin,
             axis,
         };
@@ -935,6 +1010,31 @@ impl Extrusion {
         along: Vec3,
         v: Extent1d,
     ) -> Result<Self, ProceduralError> {
+        Self::checked(Profile::new(generator, range)?, along, v)
+    }
+
+    /// The extrusion of a generator stated as its definition holds it
+    /// ([`Extrusion::generator`]), over `range` in the definition's own `u`
+    /// ([`Extrusion::range`]: whole quarter arcs `k / 4` for a conic), along `along` for `v`
+    /// in `v`: the definition a record states, rebuilt to the bit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Extrusion::new`]; [`ProceduralError::NotFinite`] for a generator that is not
+    /// finite, and [`ProceduralError::Range`] for a conic's range that is not 1 to 4 whole
+    /// quarter arcs.
+    pub fn from_generator(
+        generator: &Generator,
+        range: Extent1d,
+        along: Vec3,
+        v: Extent1d,
+    ) -> Result<Self, ProceduralError> {
+        Self::checked(Profile::of_generator(generator, range)?, along, v)
+    }
+
+    /// The extrusion of `profile` along `along` over `v`, both checked, refused where the
+    /// generator lies along `along`.
+    fn checked(profile: Profile, along: Vec3, v: Extent1d) -> Result<Self, ProceduralError> {
         if !along.is_finite() {
             return Err(ProceduralError::NotFinite);
         }
@@ -946,7 +1046,6 @@ impl Extrusion {
         if len == 0.0 {
             return Err(ProceduralError::ZeroDirection);
         }
-        let profile = Profile::new(generator, range)?;
         let flat = match profile.shape {
             Shape::Closed(Closed::Line { d, .. }) => {
                 d.cross(along).length() <= FLAT * d.length() * len
@@ -1075,47 +1174,7 @@ impl Sweep {
         range: Extent1d,
         motion: impl Into<Motion>,
     ) -> Result<Self, ProceduralError> {
-        let (min, max) = (range.min(), range.max());
-        let bad = ProceduralError::Range { min, max };
-        if !(min.is_finite() && max.is_finite()) || min >= max {
-            return Err(bad);
-        }
-        let shape = match generator {
-            Generator::Line { origin, direction } => {
-                if !(origin.is_finite() && direction.is_finite()) {
-                    return Err(ProceduralError::NotFinite);
-                }
-                if direction.length() == 0.0 {
-                    return Err(ProceduralError::ZeroDirection);
-                }
-                Shape::Closed(Closed::Line {
-                    o: *origin,
-                    d: *direction,
-                })
-            }
-            Generator::Conic { origin, a, b } => {
-                if !(origin.is_finite() && a.is_finite() && b.is_finite()) {
-                    return Err(ProceduralError::NotFinite);
-                }
-                let (k0, k1) = (4.0 * min, 4.0 * max);
-                let whole = k0.fract() == 0.0 && k1.fract() == 0.0 && k0.abs() < 1e9;
-                if !whole || !(1.0..=4.0).contains(&(k1 - k0)) {
-                    return Err(bad);
-                }
-                Shape::Closed(Closed::Conic {
-                    o: *origin,
-                    a: *a,
-                    b: *b,
-                })
-            }
-            Generator::Nurbs(n) => {
-                if !n.domain().are_same(&range) {
-                    return Err(bad);
-                }
-                Shape::Nurbs(Arc::clone(n))
-            }
-        };
-        Self::checked(Profile { shape, range }, motion.into())
+        Self::checked(Profile::of_generator(generator, range)?, motion.into())
     }
 
     /// The sweep of `profile` by `motion`, its screw checked.

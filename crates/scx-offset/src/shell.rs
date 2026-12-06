@@ -176,7 +176,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// is refused as well. A face kept whose seam ended on a feature keeps its turned seam. That
 /// second try is the pin's own retry (`shell_brep_simple_reporting`, `Clearance::Features`
 /// after `Clearance::Holes`), taken here only where a seam may cause the refusal; a shell it
-/// builds owes [`Owed::PinRetry`], recorded on the result (RD51, PF1259).
+/// builds owes [`Owed::PinRetry`], recorded on the result (RD51, PF1259). A shell built by a
+/// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -213,7 +214,7 @@ pub fn shell(
     };
     let refusal = match on(crate::seams::clear(body, cx), cx) {
         Err(e) if seam_may_cause(body, &e, |_| true) => e,
-        done => return done,
+        done => return done.map(|done| owing(done, cx, mark)),
     };
     let Some(cleared) = crate::seams::clear_features(body, cx)
         .filter(|c| seam_may_cause(body, &refusal, |f| c.moved_end(f)))
@@ -225,16 +226,36 @@ pub fn shell(
     match on(Some(cleared), cx) {
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
         Err(_) => Err(refusal),
-        Ok(mut done) => {
+        Ok(done) => {
             cx.scratch.owe(Owed::PinRetry, None);
-            if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-                done.report.warnings.extend(warnings);
-                done.report.warnings.sort();
-                done.report.warnings.dedup();
-            }
-            Ok(done)
+            Ok(owing(done, cx, mark))
         }
     }
+}
+
+/// `done` with the retries noted since `mark` recorded on its body, and its warnings of
+/// those a body could not hold.
+fn owing(mut done: Done<Shelled>, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Done<Shelled> {
+    if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+        done.report.warnings.extend(warnings);
+        done.report.warnings.sort();
+        done.report.warnings.dedup();
+    }
+    done
+}
+
+/// `made` noted as scx's own retry where it built ([`Owed::ScxRetry`], RD54, PF1221): a
+/// route [`hollow`] took after the faces' offset refused, or the Boolean after the direct
+/// writer's faces passed through each other. Removal (RD54): choose the route up front,
+/// from the body and the wall, before any offset runs.
+fn fell_back(
+    made: Result<Done<Shelled>, OffsetError>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    if made.is_ok() {
+        cx.scratch.owe(Owed::ScxRetry, None);
+    }
+    made
 }
 
 /// `body` with the open faces that meet on one stored sphere merged into one, and the changes
@@ -392,13 +413,14 @@ pub(crate) fn hollow(
             } else {
                 None
             };
-            return match route {
+            let made = match route {
                 Some(done) => Ok(done),
                 None => by_features(body, &opened, thickness, join, e, cx),
             };
+            return fell_back(made, cx);
         }
         Err(e) if reshapes(&e) => {
-            return match by_regions(
+            let made = match by_regions(
                 body,
                 &opened,
                 t,
@@ -426,6 +448,7 @@ pub(crate) fn hollow(
                     },
                 },
             };
+            return fell_back(made, cx);
         }
         // A face's surface collapses (a round turned inside out): a body that is the
         // intersection of its faces' sides, its rounds read by their support lines, drops
@@ -450,7 +473,7 @@ pub(crate) fn hollow(
                     None => shell_without_consumed(body, &opened, thickness, cx)?,
                 },
             };
-            return done.ok_or_else(|| wall(e, thickness));
+            return fell_back(done.ok_or_else(|| wall(e, thickness)), cx);
         }
         Err(e) => return Err(wall(e, thickness)),
     };
@@ -487,7 +510,9 @@ pub(crate) fn hollow(
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
-        Err(e) if e.changes_topology() => by_boolean(body, &other, &opened, t, work, cx),
+        Err(e) if e.changes_topology() => {
+            fell_back(by_boolean(body, &other, &opened, t, work, cx), cx)
+        }
         Err(e) => Err(e),
     }
 }
@@ -1298,21 +1323,33 @@ pub fn offset_sheet(
     match pair(body) {
         // The seams of the wrapping faces turned clear of their loops first, and turned
         // back after where the offset kept the face (research 80 `SE1b`).
-        Ok(_) => match crate::seams::clear(body, cx) {
-            None => {
-                let asks: Vec<(FaceId, Length)> =
-                    body.faces().map(|f| (f.id(), distance)).collect();
-                let done = offset_faces_by(body, &asks, join, cx)?;
-                crate::apex::capped(body, &asks, join, done, cx)
-            }
-            Some(cleared) => {
-                let asks: Vec<(FaceId, Length)> =
-                    cleared.body.faces().map(|f| (f.id(), distance)).collect();
-                let done = offset_faces_by(&cleared.body, &asks, join, cx)?;
-                let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
-                Ok(crate::seams::back(cleared, done, cx))
-            }
-        },
+        Ok(_) => {
+            let mark = cx.scratch.owed_mark();
+            let made = match crate::seams::clear(body, cx) {
+                None => {
+                    let asks: Vec<(FaceId, Length)> =
+                        body.faces().map(|f| (f.id(), distance)).collect();
+                    let done = offset_faces_by(body, &asks, join, cx)?;
+                    crate::apex::capped(body, &asks, join, done, cx)
+                }
+                Some(cleared) => {
+                    let asks: Vec<(FaceId, Length)> =
+                        cleared.body.faces().map(|f| (f.id(), distance)).collect();
+                    let done = offset_faces_by(&cleared.body, &asks, join, cx)?;
+                    let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
+                    Ok(crate::seams::back(cleared, done, cx))
+                }
+            };
+            // The join's retries (RD54) recorded on the result.
+            made.map(|mut done| {
+                if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+                    done.report.warnings.extend(warnings);
+                    done.report.warnings.sort();
+                    done.report.warnings.dedup();
+                }
+                done
+            })
+        }
         Err(OffsetError::NotSolid) => {
             let d = distance.mm();
             if !d.is_finite() {

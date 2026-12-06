@@ -94,6 +94,18 @@ fn shelled(
     with_cx(|cx| shell(b, open, mm(t), Join::Extend, cx))
 }
 
+/// Whether `b` owes scx's own retry (`Owed::ScxRetry`, RD54, PF1221).
+fn owes_retry(b: &Brep) -> bool {
+    scx_brep::op::sampled_warnings(b).iter().any(|w| {
+        matches!(
+            w.kind,
+            scx_brep::op::WarningKind::Sampled {
+                owed: scx_num::cert::Owed::ScxRetry
+            }
+        )
+    })
+}
+
 fn thick(b: &Brep, how: Thicken) -> Result<scx_brep::op::Done<scx_offset::Thickened>, OffsetError> {
     with_cx(|cx| thicken(b, how, Join::Extend, cx))
 }
@@ -170,6 +182,8 @@ fn a_block_shells_to_its_closed_forms() {
     let (a, b, c) = (30.0, 20.0, 10.0);
     let m = block(a, b, c);
     let top = [m.faces.top];
+    // The faces' offset builds the cavity on its first read: no retry is owed (RD54).
+    assert!(!owes_retry(&shelled(&m.body, &top, -2.0).unwrap().body));
     for t in [2.0, 1.0, 3.5] {
         // Inward, open at the top: the cavity loses t on the four sides and the bottom.
         held(
@@ -919,6 +933,9 @@ fn a_ball_whose_wall_seals_its_opening() {
         || shelled(&b, &top, -1.0).unwrap().body,
         500.0 * PI / 3.0 - PI * 0.25 * 14.5 / 3.0 - 256.0 * PI / 3.0,
     );
+    // The faces' offset changes the topology and the plane reading builds the shell after it:
+    // scx's own retry, owed (RD54, PF1221).
+    assert!(owes_retry(&shelled(&b, &top, -1.0).unwrap().body));
 }
 
 #[test]
