@@ -510,6 +510,7 @@ mod interior;
 mod leave_found;
 mod region;
 mod rim_curves;
+mod rim_graze;
 mod rim_point;
 mod rims;
 mod saddles;

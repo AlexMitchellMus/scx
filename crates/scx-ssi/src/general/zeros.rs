@@ -1728,12 +1728,19 @@ impl<R: Rules> Cell<'_, R> {
         }
         let mut events: Vec<Crossing> = bottom.into_iter().chain(top).collect();
         events.sort_by(|x, y| x.along.total_cmp(&y.along));
-        // Two crossings of bottom and top at one place: not a graph that the sweep can
-        // read.
-        if events
-            .windows(2)
-            .any(|w| matches!(w, [x, y] if y.along - x.along <= 0.0 && x.key.horizontal == y.key.horizontal && x.key.line != y.key.line))
-        {
+        // Two crossings of bottom and top at one place where the sweep would pair one of
+        // them with a crossing before them: which one the order gives is not read from the
+        // places, so not a graph that the sweep can read. Where the sweep pairs the two with
+        // each other (an even count before them, the left edge's crossing counted), they
+        // are one arc's ends whatever their order: an arc the graph runs along within the
+        // window its crossings are taken at an edge's end in (row PF1214: a crossing that
+        // runs tangent to the rim of the traced extent, both its crossings taken at the
+        // rim's corners).
+        let before = left.len();
+        if events.windows(2).enumerate().any(|(i, w)| {
+            (before + i) % 2 == 1
+                && matches!(w, [x, y] if y.along - x.along <= 0.0 && x.key.horizontal == y.key.horizontal && x.key.line != y.key.line)
+        }) {
             return None;
         }
         let mut pairs = Vec::new();

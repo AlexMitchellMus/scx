@@ -40158,3 +40158,21 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
   - One row is lower. fillets/19684 now gets past its extrude, and its #7 `blend_dropping` lands as input: "several edges at its place". The pin has no result for it (rig=none).
 - Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
 - retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
+
+## ssi13 slice 1 as built (2026-12-06, area-ssi13-1): a crossing tangent to the traced box's rim (PF1214)
+
+**Case.** blend-exec9's curved `RollingBall` law past a cliff: the plane `y = 0` (the 10x20x30 block's side face) against the law net, over the round face's uv box `[-0.2265, u1] x [0, 1]`. The box's `u` min is where the face's crossing with the plane turns along the spine, so the crossing runs tangent to the box's `u` rim near the corner `(0.576, 0, 29.425)`. Main refused `Unresolved` there (size 8.1e-6), which blend-exec9 worked round in scx-blend `crease::net_cut` (the cut moved a twentieth of the section past the bounding end face).
+
+**Cause.** In the field path's trace, the squares next to the rim are graph cells (`g_t` strictly signed), and the crossing runs within the coincidence of the rim along them, so both of a square's crossings (bottom and top edge) are taken at the edge's rim end: the same place. `Cell::square_arcs` refused any two bottom/top crossings at one place ("not a graph the sweep can read"), the square split, and the split went on to the floor.
+
+**Fix.** scx-ssi `zeros::Cell::square_arcs`: two crossings at one place are refused only where the sweep would pair one of them with a crossing before them (an odd count before them, the left edge's crossing counted), where the order the sort gives them decides the pairing. Where the sweep pairs them with each other they are one arc's two ends whatever their order. The graph property (one root per column) puts every arc on its own `sigma` interval, so this is the only case a tie decides. The arc is the chord between its two ends, with the ends' bounds as before; the branch is then proved as any other (`march::through`).
+
+**Workaround removed.** scx-blend `crease::net_cut` is gone: the region's cut is the end face as given. `law::a_curved_law_past_a_cliff_is_its_net_cut_by_the_block` passes with it removed (it fails with it removed on main's scx-ssi: checked with both toggled in one build).
+
+**Mapping.** No pin function: the field path's sweep is scx's own trace (research 73 §4.5); the pin marches this pair.
+
+**Tests.** Added scx-ssi `general::tests::rim_graze::a_plane_crossing_a_net_tangent_to_its_box_s_rim_is_traced` (the law net cut at its C0 knot, from `pf1214_net.txt`; every branch on the plane and the net within the resolution, one through the rim touch; main: `Unresolved`). None removed. scx-ssi's tests all pass (14 programs).
+
+**Cost** (instructions:u, one pinned core, best of 3): the law test process (both cases) 71.78 G with `net_cut` against 72.63 G without (1.012x; the block's face now cuts the net at the plane itself). The pair alone: refused on main, built in about 0.04 s. The pin's op was not measured.
+
+retries: none (the change is a pairing rule decided from the crossings' places). slow-downs: the law test 1.012x (above); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none.
