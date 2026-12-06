@@ -34,8 +34,8 @@ use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, CornerKind, CornerRoute, EdgeLaw,
-    InsertError, SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with, classify,
-    plan, setbacks,
+    InsertError, LeastSetbackError, SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend,
+    blend_with, classify, least_setback, plan, setbacks, vertex_least_setback,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -915,5 +915,80 @@ fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled() {
         let out = run(&body, &asks).unwrap();
         sound(&out.done.body);
         assert_eq!(out.fills.len(), 1);
+    }
+}
+
+/// The vertex at `q`.
+fn vertex_id(body: &Brep, q: Point3) -> scx_brep::VertexId {
+    body.vertices()
+        .find(|v| (v.point() - q).length() < 1e-9)
+        .map(scx_brep::Vertex::id)
+        .unwrap()
+}
+
+fn vertex_least(body: &Brep, q: Point3, r: f64) -> Result<f64, LeastSetbackError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    vertex_least_setback(body, vertex_id(body, q), mm(r), &mut cx).map(Length::mm)
+}
+
+/// The pin app's least setback (`fillet_least_setback`'s test): rounds of 5 at a box corner,
+/// their rails 5 from each edge and square on each face, cross 5 along every edge; the least
+/// is the largest [`setbacks`] gives there.
+#[test]
+fn the_least_setback_at_a_box_corner_is_the_radius() {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let body = made::block(&frame, [mm(60.0), mm(40.0), mm(20.0)], &doc)
+        .unwrap()
+        .body;
+    // the frame's x is the block's first side: find the far corner by its coordinates
+    let far = body
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .fold(p(0.0, 0.0, 0.0), |a, b| {
+            if b.x + b.y + b.z > a.x + a.y + a.z {
+                b
+            } else {
+                a
+            }
+        });
+    close(vertex_least(&body, far, 5.0).unwrap(), 5.0);
+    let r = 1.0;
+    let body = block();
+    let asks = [ask(corner_edges(&body).to_vec(), r)];
+    let plan = planned(&body, &asks);
+    let corner = plan
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    let least = least_setback(&body, &plan, &asks, corner).unwrap().mm();
+    let sets = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+    close(least, sets.iter().map(|s| s.least.mm()).fold(0.0, f64::max));
+    close(least, r);
+}
+
+/// At the prism's 60° corner the upright round's rail lies `r tan 60°` from its edge (its
+/// faces' normals 120° apart) and the top rounds' rails `r` from theirs, crossing on the top
+/// face `(r + r cos 60°) / sin 60° = √3 r` along each top edge: the pin app's closed form.
+#[test]
+fn the_least_setback_at_a_60_degree_prism_corner_is_the_closed_form() {
+    let body = prism();
+    for r in [0.5, 1.0, 2.0] {
+        let (a, s) = (
+            scx_num::fmath::cos(60_f64.to_radians()),
+            scx_num::fmath::sin(60_f64.to_radians()),
+        );
+        let top = (r + r * a) / s;
+        let upright = r * scx_num::fmath::tan(60_f64.to_radians());
+        let want = top.max(upright).max(r);
+        close(vertex_least(&body, p(15.0, H, 10.0), r).unwrap(), want);
     }
 }

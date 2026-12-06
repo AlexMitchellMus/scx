@@ -42034,3 +42034,17 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
   sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
   a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
   solidcore bugs: none. pin-shape: none.
+## kc-misc1 port slice 1 as built (12-06): KC-15, the least corner setback query
+
+SolidCraft's kernel crate answered a form's "least setback" itself (`blend.rs` `fillet_least_setback`, `corner_vertex`, `setback_minimum`: a rail `r tan(psi/2)` from its edge, the rails of edges at `alpha` on a face, `d1` and `d2` from them, crossing `(d2 + d1 cos alpha) / sin alpha` along the first edge). scx already computed the same leasts privately inside `setbacks` (planar `clearing`, curved `Ring::least`); this slice exposes one public query over them rather than a second copy.
+
+- app `blend.rs::setback_minimum` -> scx-blend `corner.rs::least_setback(body, plan, asks, corner)` (whole: the largest of the corner's rounds' leasts, by the same route `setbacks` takes: `corner/curved.rs::curved_least` beside a curved face, else `clearing` per round; scx's `clearing` is the variable-rail generalisation of the app's constant-rail formula).
+- app `blend.rs::fillet_least_setback` -> scx-blend `corner.rs::vertex_least_setback(body, vertex, radius, cx)` (whole: rounds of `radius` on every edge at the vertex, planned to the document's approximation, the corner's `least_setback`). Typed refusals `LeastSetbackError::{Plan, NotMeet, Setback}` where the app answered `None`.
+- app `blend.rs::corner_vertex` -> not needed in scx: picking a vertex by a point (the app's `size * 0.05 + 1e-3` reach) is the adapter's pick, as every other vertex argument; the query takes the `VertexId`.
+- Differs from the app (more answered, not less): a corner with a curved face or edge gets the curved least (`curved_least`, the pin's `curved_least`) where the app answered `None` ("left to SMLib").
+
+**Tests.** `tests/corner.rs` `the_least_setback_at_a_box_corner_is_the_radius` (ported from the app's `fillet_setback_tests.rs` tail: a 60x40x20 box corner, r 5 -> 5; also `least_setback` equals the largest `setbacks` least on the 10 block); `the_least_setback_at_a_60_degree_prism_corner_is_the_closed_form` (new: `sqrt(3) r` at the prism's 60 degree corner, r 0.5, 1, 2, the app's formula as truth); `tests/curved_setback.rs` `d_prism_least_setback_is_its_rounds_largest_least` (new: the curved route, at the origin and 1e3 off). Not portable: the app's `None` at a point with no vertex near (the pick is the adapter's). No test removed.
+
+**Rig.** No rig case calls the query (a form query, not a command).
+
+sampled: none. retries: none. slow-downs: none to existing ops (new query only); `vertex_least_setback` plans the rounds (chain trace) before the closed form, more work than the app's direct read, not measured against the app. solidcore bugs: none. pin-shape: none.
