@@ -45584,3 +45584,45 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 - Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
 - Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
 - sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.
+## check7 port slice 2 as built (12-06)
+
+PF1552 by the 12-06 "exact rational rounds, amended" ruling (R1), after check6 slice 1. `Blend::to_nurbs` now takes
+the revolution net (`Blend::to_nurbs_revolved`) for a round in the circle class, chosen up front in `nurbs` for the
+certified exact fit with no rail joint in the run: `Blend::revolves(along)` decides it from the definition and the
+run (the class, a section not of half a turn, a run within one turn of the arcs map); a section of half a turn or a
+run past a turn is no revolution net and keeps the Hermite net (decided, not a fallback). The sampled fit
+(`to_nurbs_sampled`) and the Reduce/Taper fits keep the Hermite net. A revolution net refuses a tangent close
+(`BlendNet::closed`): its stations are one section turned, so its supports never close.
+
+Every reader of the net at a spine parameter goes through `BlendNet::leader()`:
+- scx-blend geom.rs `on_net`: on a revolution net the rail is its foot on the net turned about the axis,
+  `closed::rigid` (the spine's coaxial `Curve::Circle` copy, by the spine's own parameter, exact; the net's row at
+  `v` is the same circle by the arcs parameter), its pcurve on the blend `Curve2::AngleLine` (`u = arcs.parameter(t)`,
+  `v` constant); the end ribs are the net's iso at `u(t)`; `oriented` probes at `u(along.mid())`; `cut_span` maps the
+  cuts' `u` box back to `t`.
+- scx-blend crease_net.rs (straight law spines, never revolved; mapped for one rule), scx-make sheet_blend
+  fillet.rs (`t = leader.t(mid.x)` for the support normal).
+- scx-surface procedural/blend.rs `extended`: the wider `u` run mapped back to `t` before `BlendNet::edited`.
+- scx-offset surface.rs (blend face offset by its definition): `uv` at `leader.u(t)`; `Blend::offset` keeps the
+  spine, a constant radius and coaxial supports, so the moved round is in the class exactly when this one is, and
+  f and f' share one map (`UvMap::IDENTITY`). Where this net is led by the spine but the moved blend's certified
+  exact net would revolve (a sampled original), the face takes `Definition::Offset` (decided up front, as the
+  `across` case). scx-offset blends.rs/drop.rs and scx-local blend.rs read only the definition: unchanged.
+- scx-record: a revolution net's face is the new kind `blend_revolved` (FORMAT_VERSION 12): the `blend_net`
+  fields, then the run in spine parameters, then the `across` range if any. `NetParts::revolved` carries the run;
+  `BlendNet::from_parts` builds the revolution net again over it and requires the stored net to the bit, every
+  span claimed certified. Earlier versions' class nets were Hermite nets and still read back as such; a version 1/2
+  `blend` record of a class round rebuilds as its revolution net.
+
+- mapping: pin `blend::fillet_solver::p4::c3_try_analytic` -> `Blend::to_nurbs` choosing `to_nurbs_revolved`
+  (partial: circle class only; conic spines are rational.rs's row); `procedural_blend::exact::ExactRound::create`
+  -> same (partial); the pin's leader map reads -> `BlendNet::leader` at each site above (whole for the sites listed).
+- tests: added `the_class_takes_its_revolution_net_and_reads_back` (post rim: `to_nurbs` gives 3 spans led by the
+  arcs map, reads back to the bit, its Hermite parts refused, sampled stays Hermite). Changed on purpose (the rim
+  and the post's round are now revolution nets): `the_bound_is_at_least_the_sampled_distance` takes the rim's chord
+  for its torus case; `a_span_between_two_branches_is_not_proved` shows the branches on the round's chord (the round
+  itself now asserted revolved); scx-record `rim_parts` uses the rim's chord (Hermite-only claims: sampled, closing,
+  unproven), `a_blend_face_without_its_net_is_rebuilt` expects `blend_revolved`, and
+  `a_blend_face_round_trips_as_its_net` asserts the exact rim net is revolved. None removed.
+- sampled: none. retries: none (the up-front route choices above are decided from the definition and the run).
+- pin-shape: none.
