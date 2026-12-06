@@ -39388,3 +39388,16 @@ Mapping:
 Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
 
 sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
+## swap offset2 port slice 1 as built (12-06, area-swap-offset2-1): curved creases in thicken (PF1049 part), thicken_closed checked
+
+The pin thickens a sheet through its general shell executive, which meets every pair of moved neighbours with its surface intersector. scx's hand-built `thicken` made a crease's image only where both faces are planes (`plane_meet`) and refused every other crease with `SheetWhy::Crease`.
+
+- **Crease meet.** A crease between faces not both planes now takes the closed-form curve (line, circle or ellipse) where the two faces' offsets meet (`crease_meet`, through `scx_ssi::analytic::intersect`). The intersection is looked for over each face's uv box and the crease's ends moved up, half as large again on each side. The piece nearest both moved-up ends is kept and turned to run as the source edge does. Pairs with no closed form (a traced meet) still refuse with `Crease`.
+- **Crease ends.** `corner` now crosses a circle or ellipse image with the wall plane or a third face's offset plane in closed form (`conic_on_plane`), as well as a line. The refit loop reads a conic's ends in the turn nearest the image's interval.
+- **thicken_closed (pin #26164, new in pin 303f928276).** scx has no separate entry. One-sided is `shell(body, &[], t, Join::Extend)`, and symmetric is `offset_sheet(t/2)` then `shell(-t)`. The pin's sphere, cube and torus cases give the pin's volumes, areas and counts. One difference: at a wall exactly as thick as the room inside, a ball or a cube comes back as the solid with no cavity, where the pin refuses. The torus refuses there as in the pin. This is recorded in test-gaps, not asserted.
+
+Mapping: pin `solidcore_ops::offset::thicken` (shell executive on a sheet) -> `scx_offset::thicken::thicken`. It is partial: curved creases with closed-form meets are built. Not built yet: traced meets, creases sharp over only part of their length (#15282's hood corner, also Mixed PF715), and closed creases. Pin `thicken_closed` -> `scx_offset::shell` / `offset_sheet` (whole, apart from the exact-room difference).
+
+Tests added (scx-offset): `thicken_creases::a_floor_creased_into_a_quarter_cylinder_thickens_inside_its_corner`, `..._outside_its_corner`, `a_half_disc_creased_into_its_standing_half_cylinder_thickens_each_way`. These check closed-form volumes, `Solid`, and equal bytes on a second run. `thicken_closed::{a_ball,a_cube,a_torus}_thickens_closed_out_in_and_both_ways`, `a_closed_thicken_past_the_room_inside_is_refused` and `a_hollow_body_is_not_thickened_closed_again` are ported from the pin. No tests removed.
+
+sampled: none. retries: none. slow-downs: none on existing cases. A crease between planes takes `plane_meet` as before. Only a curved crease, which was refused before, calls the analytic intersector once.

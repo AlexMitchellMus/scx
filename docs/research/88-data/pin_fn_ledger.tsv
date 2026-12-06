@@ -1174,7 +1174,7 @@ solidcore::offset::offset_executive::closed_thicken::single_closed_shell	solidco
 solidcore::offset::offset_executive::closed_thicken::orient_closed_sheet_outward	solidcore-offset	offset/offset_executive/closed_thicken.rs	74	24	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::offset::offset_executive::closed_thicken::replace_implicit_offsets_simple	solidcore-offset	offset/offset_executive/closed_thicken.rs	101	22	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::offset::offset_executive::closed_thicken::make_edges_exact_simple	solidcore-offset	offset/offset_executive/closed_thicken.rs	125	22	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::offset::offset_executive::closed_thicken::thicken_closed_symmetric	solidcore-offset	offset/offset_executive/closed_thicken.rs	156	59	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::offset::offset_executive::closed_thicken::thicken_closed_symmetric	solidcore-offset	offset/offset_executive/closed_thicken.rs	156	59	offset	partial	scx_offset::shell::offset_sheet	JUDGED	PI-ops	closed thicken: shell(body, no open face, t) one-sided; offset_sheet(t/2) then shell(-t) symmetric (pin tests held, swap-offset2 12-06); differs at a wall exactly the room inside (ball/cube give the solid back, pin refuses); new at pin 303f928276 (repin1)
 solidcore::offset::offset_executive::covered_recess::missing	solidcore-offset	offset/offset_executive/covered_recess.rs	105	3	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::offset::offset_executive::covered_recess::edges_across	solidcore-offset	offset/offset_executive/covered_recess.rs	110	11	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::offset::offset_executive::covered_recess::edges_with	solidcore-offset	offset/offset_executive/covered_recess.rs	123	6	offset	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1543,7 +1543,7 @@ solidcore_ops::measure::plane_normal	solidcore-ops	measure.rs	2772	24	ops	unmapp
 solidcore_ops::offset::room_of_proved	solidcore-ops	offset.rs	492	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::offset::room_answer	solidcore-ops	offset.rs	502	9	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::offset::replace_keeping	solidcore-ops	offset.rs	514	12	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::offset::thicken_closed	solidcore-ops	offset.rs	783	50	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::offset::thicken_closed	solidcore-ops	offset.rs	783	50	ops	partial	scx_offset::shell::shell	JUDGED	PI-ops	closed thicken: shell(body, no open face, t) one-sided; offset_sheet(t/2) then shell(-t) symmetric (pin tests held, swap-offset2 12-06); differs at a wall exactly the room inside (ball/cube give the solid back, pin refuses); new at pin 303f928276 (repin1)
 solidcore_ops::prism::segment_point	solidcore-ops	prism.rs	775	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::prism::segment_crossings	solidcore-ops	prism.rs	918	6	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::prism::loop_distance	solidcore-ops	prism.rs	930	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -28028,7 +28028,7 @@ solidcore_ops::offset::room	solidcore-ops	offset.rs	485	3	ops	ported	scx_offset:
 solidcore_ops::offset::replace	solidcore-ops	offset.rs	473	8	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces; stale at pin 303f928276 (repin1): gone from the pin
 solidcore_ops::offset::shell	solidcore-ops	offset.rs	549	3	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
 solidcore_ops::offset::offset_faces	solidcore-ops	offset.rs	621	41	ops	ported	scx_offset::join::offset_faces	JUDGED	R8	distinct name elsewhere in scx; body changed at pin 303f928276 (repin1, speed, naming or layout only): #25854
-solidcore_ops::offset::thicken	solidcore-ops	offset.rs	746	27	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
+solidcore_ops::offset::thicken	solidcore-ops	offset.rs	746	27	ops	partial	scx_offset::thicken::thicken	JUDGED	PI-ops	thicken via the shell executive: scx_offset::thicken. Multi-face sheets creased between faces not both planes built where the offsets meet in closed form (PF1049 slice 1, 12-06); left: traced (NURBS) crease meets, creases sharp over part of their length (pin #15282 hood corner), closed creases, Mixed spline sheets (PF715)
 solidcore_ops::offset::offset_sheet	solidcore-ops	offset.rs	841	12	ops	ported	scx_offset::shell::offset_sheet	JUDGED	R8	distinct name elsewhere in scx; body changed at pin 303f928276 (repin1, speed, naming or layout only): #25854
 solidcore_ops::offset::mark_moved	solidcore-ops	offset.rs	903	9	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
 solidcore_ops::offset::moved_faces	solidcore-ops	offset.rs	915	17	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
