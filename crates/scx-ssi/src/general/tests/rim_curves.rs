@@ -611,3 +611,44 @@ fn a_crossing_that_runs_into_a_side_ends_at_a_node_that_cuts_it() {
         }
     }
 }
+
+/// Row PF1544: `runs_through` charges every box it halves and polls the stop, so a curve
+/// whose boxes stay near the region (here a line through a single point, asked with no
+/// slack: each halving keeps the one box about the point until the parameter runs out)
+/// ends on the budget or the stop instead of running unbudgeted.
+#[test]
+fn runs_through_ends_on_the_budget_and_the_stop() {
+    let line = scx_curve::Curve::Line(
+        scx_curve::Line::through(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap(),
+    );
+    let at = scx_num::extent3d::Extent3d::from_bounds(
+        1.0 / 3.0,
+        1.0 / 3.0,
+        1.0 / 3.0,
+        1.0 / 3.0,
+        1.0 / 3.0,
+        1.0 / 3.0,
+    )
+    .unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let ask = |budget: &mut Budget, stop: &Stop| {
+        super::super::rim_curves::runs_through(&line, over, &at, 0.0, budget, stop)
+    };
+    let mut budget = Budget::unlimited();
+    assert!(ask(&mut budget, &Stop::new()).unwrap());
+    let boxes = budget.used();
+    assert!(boxes > 2, "{boxes}");
+    // away from the line: not met
+    let off = scx_num::extent3d::Extent3d::from_bounds(2.0, 0.0, 0.0, 3.0, 0.0, 0.0).unwrap();
+    let mut b = Budget::unlimited();
+    assert!(
+        !super::super::rim_curves::runs_through(&line, over, &off, 0.0, &mut b, &Stop::new())
+            .unwrap()
+    );
+    let out = ask(&mut Budget::new(boxes - 1), &Stop::new());
+    assert!(matches!(out, Err(SsiError::Budget(_))), "{out:?}");
+    let stop = Stop::new();
+    stop.set();
+    let out = ask(&mut Budget::unlimited(), &stop);
+    assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
+}

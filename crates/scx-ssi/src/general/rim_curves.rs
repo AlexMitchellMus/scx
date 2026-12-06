@@ -286,16 +286,22 @@ impl Pair<'_> {
         if lines.len() != traced.branches.len() {
             return Err(Cut::Undecided);
         }
-        let met = |pair: &PiecePair, flat: bool| {
+        let met = |pair: &PiecePair, flat: bool, budget: &mut Budget, stop: &Stop| {
             let at = pair.region();
-            touches.iter().any(|t| at.contains_point(t.point, tol))
-                || stretches
-                    .iter()
-                    .any(|s| runs_through(&s.curve, s.over, &at, tol))
-                || lines
-                    .iter()
-                    .any(|(c, over)| runs_through(c, *over, &at, tol))
-                || region.is_some_and(|r| !flat || r.is_shared(pair))
+            if touches.iter().any(|t| at.contains_point(t.point, tol)) {
+                return Ok(true);
+            }
+            for s in stretches {
+                if runs_through(&s.curve, s.over, &at, tol, budget, stop)? {
+                    return Ok(true);
+                }
+            }
+            for (c, over) in &lines {
+                if runs_through(c, *over, &at, tol, budget, stop)? {
+                    return Ok(true);
+                }
+            }
+            Ok(region.is_some_and(|r| !flat || r.is_shared(pair)))
         };
         survey
             .candidates_mut()
@@ -600,25 +606,41 @@ pub(super) fn on_branch(
 
 /// Whether `curve` over `over` comes within `tol` of `region`, by its boxes, halved until one
 /// near it is no larger than the region.
-pub(super) fn runs_through(curve: &Curve, over: Extent1d, region: &Extent3d, tol: f64) -> bool {
+///
+/// Charges one unit per box (row PF1544: a curve lying along a surface it touches keeps
+/// many boxes near a long region, and the halving ran for minutes unbudgeted).
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn runs_through(
+    curve: &Curve,
+    over: Extent1d,
+    region: &Extent3d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
     let size = region.max_length().max(tol);
     let mut stack = vec![(over.min(), over.max())];
     while let Some((a, b)) = stack.pop() {
+        budget.charge(1)?;
+        stop.check()?;
         let p = curve.enclose_over(a, b);
         let Some(bbox) = Extent3d::hull([
             Point3::new(p.x.lo, p.y.lo, p.z.lo),
             Point3::new(p.x.hi, p.y.hi, p.z.hi),
         ]) else {
-            return true;
+            return Ok(true);
         };
         if bbox.are_disjoint(region, tol) {
             continue;
         }
         let m = 0.5 * (a + b);
         if bbox.max_length() <= size || !(a < m && m < b) {
-            return true;
+            return Ok(true);
         }
         stack.extend([(m, b), (a, m)]);
     }
-    false
+    Ok(false)
 }
