@@ -954,7 +954,7 @@ solidcore::surface::procedural_blend::exact::ExactRound::circle_chord_distance	s
 solidcore::surface::procedural_blend::BlendDefinition::stored_offsets	solidcore-kernel	surface/procedural_blend.rs	2225	6	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::procedural_sweep::path::span_anchor	solidcore-kernel	surface/procedural_sweep/path.rs	1333	6	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::procedural_sweep::path::shifted_largest	solidcore-kernel	surface/procedural_sweep/path.rs	1342	13	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::surface::surface::assert_valid::net_doubles_back	solidcore-kernel	surface/surface/assert_valid.rs	851	21	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::surface::surface::assert_valid::net_doubles_back	solidcore-kernel	surface/surface/assert_valid.rs	851	21	surface	ported	scx_surface::health::nurbs_health	JUDGED	AS-surface	check10 slice 1 (PF1532): test 5 as the pin, plus beyond-pin: a flagged net is cleared where scx_nurbs_surface certify_unfolded proves the surface turns back nowhere (docs/12 check-folds-from-closed-net)
 solidcore::surface::surface::assert_valid::fails_net_fold_test	solidcore-kernel	surface/surface/assert_valid.rs	882	21	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::surface::exact_pieces::point_at_trim	solidcore-kernel	surface/surface/exact_pieces.rs	1943	41	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::surface::surface::p1::Surface::certified_hull	solidcore-kernel	surface/surface/p1.rs	2244	9	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)

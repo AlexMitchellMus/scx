@@ -36,6 +36,17 @@ fn measures(b: &Brep) -> (f64, f64) {
     (m.volume, m.area)
 }
 
+/// The body passes the full check as one solid, with no finding (PF1532: the walls' nets
+/// turn back where their rational corner rows reach past the path's radius of curvature,
+/// and the check proves the walls themselves do not).
+fn clean(b: &Brep) {
+    let d = Document::default();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let report = scx_check::check(b, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Solid);
+}
+
 fn near(got: f64, want: f64, what: &str) {
     assert!(
         (got - want).abs() <= 1e-7 * want.abs(),
@@ -101,6 +112,7 @@ fn a_fat_pipe_round_a_planar_cubic_holds_its_area_per_length() {
     let (v, a) = measures(&b);
     near(v, PI * 400.0 * 52.0, "volume");
     near(a, 2880.0 * PI, "area");
+    clean(&b);
 }
 
 #[test]
@@ -119,6 +131,7 @@ fn a_pipe_along_a_twisted_cubic_holds_its_area_per_length() {
     let (v, a) = measures(&b);
     near(v, 2560.0 * PI, "volume");
     near(a, 768.0 * PI, "area");
+    clean(&b);
 }
 
 #[test]
@@ -146,4 +159,5 @@ fn a_square_bar_along_a_planar_cubic_keeps_its_sides_upright() {
     let (v, a) = measures(&b);
     near(v, 400.0 * 40.0, "volume");
     near(a, 4000.0, "area");
+    clean(&b);
 }

@@ -123,6 +123,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`deform-kept-tangent-turns-end-over`](#deform-kept-tangent-turns-end-over): moving a spline's end while asking for the tangent it already has turns the end over.
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 - [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
+- [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
 
 **Solver, boxes and queries**
 
@@ -1213,6 +1214,12 @@ Evidence: a pin probe at the current pin `303f928276`.
 - scx (`scx_curve::planar_closest::bspline_closest`) reads both tangents at a corner foot and takes the side outside the bend where they disagree (`a_corner_foot_is_outside_the_bend`). Where they agree, the answer is the pin's.
 
 Evidence: a pin probe of `curve::fit_projection::bspline_closest` on those 3000 cases and research 88, "sketch2 port slice 1 as built". Current pin.
+
+### `check-folds-from-closed-net`
+
+**The surface check (`SmBSplineSurface` test 5) calls a spline surface folded wherever its control net turns back by more than 170 degrees and the surface closes in either direction, or an interior control line zigzags; it never asks the surface.** A net is not its surface. (1) A sleeve of the unit cylinder: a rational circle along U (closed), lifted along V by the cubic Bezier of the heights 0, 2, 1, 3. Every line along V turns back 180 degrees at its middle steps, yet `dz/dv = 3 (6 v^2 - 6 v + 2) > 0`, so the sleeve rises everywhere and does not fold. solidcore: `net_doubles_back` is true, since the net turns back and is closed (`closed_row || closed_col` skips its refinement), so test 5 fails. (2) The pipe of radius 8 along the twisted cubic of brep-bench `spline/pipe-on-twisted-cubic` (`scx_paths::sweep_point_path`, the pin's curve sweep): the rational circle's corner rows lie `8 sqrt 2 = 11.3` from the path, past its least radius of curvature 10.28, so they turn back; the wall, 8 from the path, does not. Its volume and area are the closed forms to 1e-7 (2560 pi, 768 pi). (3) The flat bicubic sheet whose every U line has the controls 0, 2, 1.5, 3 (`x' = 3 (2 - 5 t + 4.5 t^2) > 0`): the pin keeps the flag because the zigzag is on interior lines. Truth: (1) and (3) from their closed derivatives, (2) from Pappus and the path's curvature. scx (row `PF1532`): a net test 5 flags is cleared where `NurbsSurface::certify_unfolded` proves the surface turns back nowhere (its normal vanishes nowhere, Bernstein bounds per patch, and it does not reverse across a `C0` knot line or a seam). A surface that does fold keeps the flag: the sleeve over heights 0, 3, -2, 1 (`S_v = 0` at v = 1/4, 3/4) and a sheet reversing across a `C0` knot (`scx-surface health::tests`). The pin's sweep itself was not probed (it lives in the app's kernel crate); (1) and (3) are its check's own code read on surfaces it takes as they are.
+
+Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 
 ## Solver, boxes and queries
 

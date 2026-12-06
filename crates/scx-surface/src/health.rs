@@ -15,7 +15,7 @@
 //! | [`Flaw::SidesOverlap`] | the two sides of an open direction run together over a stretch within the section tolerance, proved (base test 6) | neither of the above |
 //! | [`Flaw::InternalPole`] | the active control points of a patch side at an interior knot coincide (test 2) | not a point or curve |
 //! | [`Flaw::DegenerateRow`] | an interior control row or column is point sized (test 3) | no pole |
-//! | [`Flaw::Folds`] | a control line turns back by more than 170 degrees, and knot refinement does not show the net monotone (test 5, "a planar control net that doubles back on itself") | no pole or row |
+//! | [`Flaw::Folds`] | a control line turns back by more than 170 degrees, and neither knot refinement shows the net monotone nor [`NurbsSurface::certify_unfolded`] proves the surface turns back nowhere (test 5, "a planar control net that doubles back on itself") | no pole or row |
 //!
 //! Test 1 of the pin (a knot repeated more than the degree) is the constructor's refusal
 //! here: [`NurbsSurface::new`] takes no such knots, so the test cannot fail. Base test 0
@@ -31,6 +31,16 @@
 //! The verdict is the pin's: tolerance and turn-angle tests on the control net and on
 //! samples, with no proof that a flagged surface does cross itself or that a passing one
 //! does not. [`Health::basis`] is [`Basis::Sampled`], owed [`Owed::SurfaceHealth`].
+//!
+//! One step goes past the pin (PF1532): a net that test 5 reads as folding is cleared where
+//! the surface is proved to turn back nowhere ([`NurbsSurface::certify_unfolded`]: its
+//! normal vanishes nowhere and it does not reverse across a `C0` line or a seam). A control
+//! net is not its surface: the off-surface corner rows of a rational circle swept round a
+//! bend tighter than their reach (`r sqrt 2`) turn back while the wall, short of the bend
+//! by its radius `r`, does not. The pin keeps the flag on any closed net and on interior
+//! zigzags its refinement does not straighten; a surface that does fold has a cusp, where
+//! the normal vanishes, or reverses across a line, so the proof fails there and the flag
+//! stays. The verdict as a whole stays [`Basis::Sampled`]: the other tests are the pin's.
 
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, gamma};
@@ -40,7 +50,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::closure::{Tol, closes};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
 /// tolerance here - this one is just made up").
@@ -169,7 +179,8 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
         let closed_u = closes(s, ParamAxis::U, Tol::Within(NET_TOL));
         let closed_v = closes(s, ParamAxis::V, Tol::Within(NET_TOL));
         let folds = grid_folds(&net, closed_v, closed_u)
-            && (closed_u || closed_v || !certify_monotone(s, &net));
+            && (closed_u || closed_v || !certify_monotone(s, &net))
+            && !certify_unfolded(s, closed_u, closed_v);
         if folds {
             flaws.push(Flaw::Folds);
         }
@@ -496,6 +507,22 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
             let col: Vec<Point3> = net.iter().filter_map(|r| r.get(j).copied()).collect();
             advances(&col)
         })
+}
+
+/// Whether `s` is proved to turn back nowhere ([`NurbsSurface::certify_unfolded`]), the
+/// seams of the directions it closes in (`closed_u`, `closed_v`) included. Not proved,
+/// including where the proof cannot form a patch (an error), the net's verdict stands: this
+/// only clears a flag test 5 raised, never raises one.
+// perf: runs only on a net test 5 flags; the twisted-cubic pipe wall (9 x 1131 net, 4512
+// patches) costs 4,754M instructions more than main's flag (check 1,373M -> 6,127M), mostly
+// the per-patch `X'^4` forms of `certify_regular` (PF1532, declared slow-down).
+fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool {
+    let seams: Vec<ParamAxis> = [(ParamAxis::U, closed_u), (ParamAxis::V, closed_v)]
+        .into_iter()
+        .filter_map(|(a, closed)| closed.then_some(a))
+        .collect();
+    s.certify_unfolded(&seams)
+        .is_ok_and(|r| r == Regularity::Regular)
 }
 
 /// Whether knot refinement shows the net of `s` monotone after all: a high-degree control

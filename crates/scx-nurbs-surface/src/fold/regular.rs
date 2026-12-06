@@ -387,41 +387,28 @@ impl NurbsSurface<3> {
     ///
     /// Those of [`NurbsSurface::bernstein_over`].
     pub fn certify_regular(&self) -> Result<Regularity> {
-        let spans = |axis| -> Vec<f64> {
-            self.knot_vector(axis)
-                .breakpoints()
-                .map(|(k, _)| k)
-                .collect()
-        };
-        let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
+        self.regular_over(&self.bernstein_patches()?)
+    }
+
+    /// [`Self::certify_regular`] over `patches`, the surface's [`Self::bernstein_patches`].
+    fn regular_over(&self, patches: &[(Extent2d, BernsteinForm<3>)]) -> Result<Regularity> {
         let poles = self.pole_factors();
         let mut stack: Vec<(f64, Forms)> = Vec::new();
-        for u in us.windows(2) {
-            for v in vs.windows(2) {
-                let (&[u0, u1], &[v0, v1]) = (u, v) else {
-                    continue;
-                };
-                let Some(b) = Extent2d::from_bounds(u0, v0, u1, v1) else {
-                    continue;
-                };
-                if !(u0 < u1 && v0 < v1) {
-                    continue;
-                }
-                let on_band = |p: &&PoleFactor| match p.across() {
-                    ParamAxis::U => p.band() == (u0, u1),
-                    ParamAxis::V => p.band() == (v0, v1),
-                };
-                let forms = if let Some(p) = poles.iter().find(on_band) {
-                    Forms::new_pole(&p.factor().bernstein_over(&b)?, p)
-                } else {
-                    let form = self.bernstein_over(&b)?;
-                    Forms::new(form.coordinates(), form.weight())
-                };
-                let Some(forms) = forms else {
-                    return Ok(Regularity::NotCertified);
-                };
-                stack.push((forms.middle(), forms));
-            }
+        for (b, form) in patches {
+            let (u0, u1, v0, v1) = (b.x_min(), b.x_max(), b.y_min(), b.y_max());
+            let on_band = |p: &&PoleFactor| match p.across() {
+                ParamAxis::U => p.band() == (u0, u1),
+                ParamAxis::V => p.band() == (v0, v1),
+            };
+            let forms = if let Some(p) = poles.iter().find(on_band) {
+                Forms::new_pole(&p.factor().bernstein_over(b)?, p)
+            } else {
+                Forms::new(form.coordinates(), form.weight())
+            };
+            let Some(forms) = forms else {
+                return Ok(Regularity::NotCertified);
+            };
+            stack.push((forms.middle(), forms));
         }
         let mut examined = 0usize;
         while let Some((_, forms)) = stack.pop() {
@@ -521,6 +508,177 @@ impl NurbsSurface<3> {
                 .collect();
             quarters.sort_by(|a, b| b.0.total_cmp(&a.0));
             stack.extend(quarters);
+        }
+        Ok(Regularity::Regular)
+    }
+}
+
+/// The most halvings of a join's line whose dot product its coefficients do not decide
+/// ([`NurbsSurface::certify_unfolded`]).
+const MAX_JOIN_SPLITS: usize = 6;
+
+/// The reduced partial across `axis` of the patch with homogeneous numerators `p` and weight
+/// `w`: `P_a`, or `w P_a - w_a P` for a rational patch (`w^2 S_a`, a positive multiple of
+/// the partial wherever the weight is not zero). In the patch's own frame (`own_frame`),
+/// which leaves it unchanged: `w (P - c w)_a - w_a (P - c w) = w P_a - w_a P`.
+fn reduced_partial(p: &[Bernstein2], w: Option<&Bernstein2>, axis: ParamAxis) -> Option<Bounded3> {
+    let (p, w) = own_frame(p, w)?;
+    let along = |f: &Bounded3| match axis {
+        ParamAxis::U => f.deriv_u(),
+        ParamAxis::V => f.deriv_v(),
+    };
+    match w {
+        None => Some(along(&p)),
+        Some(w) => {
+            let wa = match axis {
+                ParamAxis::U => w.deriv_u(),
+                ParamAxis::V => w.deriv_v(),
+            };
+            along(&p)
+                .mul_each(&w)
+                .ok()?
+                .sub(&p.mul_each(&wa).ok()?)
+                .ok()
+        }
+    }
+}
+
+/// The side `high` (else low) across `axis` of the form `f`: its last (first) row of
+/// coefficients across `axis`, the restriction of `f` to that side, with `f`'s bound.
+fn side(f: &Bounded, axis: ParamAxis, high: bool) -> Option<Bounded> {
+    let (du, dv) = f.f.degrees();
+    let c = f.f.coefficients();
+    let (rows, cols) = (du + 1, dv + 1);
+    let (coefficients, degrees): (Vec<f64>, _) = match axis {
+        ParamAxis::U => {
+            let i = if high { du } else { 0 };
+            (c.get(i * cols..(i + 1) * cols)?.to_vec(), (0, dv))
+        }
+        ParamAxis::V => {
+            let j = if high { dv } else { 0 };
+            (
+                (0..rows)
+                    .map(|i| c.get(i * cols + j).copied())
+                    .collect::<Option<_>>()?,
+                (du, 0),
+            )
+        }
+    };
+    let f2 = Bernstein2::new(degrees.0, degrees.1, coefficients).ok()?;
+    Some(Bounded { f: f2, err: f.err })
+}
+
+/// Whether the form `d`, of degree 0 in one parameter, is above its bound on the whole line:
+/// every coefficient less the bound positive, halving the line where not, at most
+/// [`MAX_JOIN_SPLITS`] times along each branch.
+fn positive_on_line(d: &Bounded) -> bool {
+    let mut stack = vec![(d.clone(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        if !d.is_finite() {
+            return false;
+        }
+        if positive(d.f.min_coefficient() - d.err) {
+            continue;
+        }
+        // a coefficient's bound below 0 at a line's middle: the exact form is below 0 there
+        if depth >= MAX_JOIN_SPLITS || d.f.eval(0.5, 0.5) + d.err < 0.0 {
+            return false;
+        }
+        let (du, _) = d.f.degrees();
+        let halves = if du == 0 {
+            [(Half::Lower, Half::Lower), (Half::Lower, Half::Upper)]
+        } else {
+            [(Half::Lower, Half::Lower), (Half::Upper, Half::Lower)]
+        };
+        stack.extend(halves.map(|(u, v)| (d.quarter(u, v), depth + 1)));
+    }
+    true
+}
+
+impl NurbsSurface<3> {
+    /// Whether the surface turns back nowhere: its normal vanishes nowhere
+    /// ([`Self::certify_regular`], so no control line of it reverses through a cusp inside a
+    /// patch), and across each line where it may be only `C0` its two one-sided partials
+    /// across the line make an acute angle (it does not turn back across the line). Those
+    /// lines are the interior knots of multiplicity at least the degree, and the seam of
+    /// each direction in `seams` (a direction in which the surface closes: its last span
+    /// meets its first). The angle is proved as every Bernstein coefficient of the
+    /// dot product of the two reduced partials (`w P_a - w_a P`, a positive multiple of
+    /// `S_a`) along the line, less its running error bound, above 0; a line not proved is
+    /// halved, at most `MAX_JOIN_SPLITS` times. [`Regularity::NotCertified`] where any of
+    /// this is not proved, or a weight is not positive.
+    ///
+    /// This certifies what `SmBSplineSurface` test 5 reads off the net ("a planar control
+    /// net that doubles back on itself"): a control net may turn back where the surface does
+    /// not, as the off-surface corner rows of a rational circle swept round a bend tighter
+    /// than their reach do (PF1532).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsSurface::bernstein_over`].
+    pub fn certify_unfolded(&self, seams: &[ParamAxis]) -> Result<Regularity> {
+        let patches = self.bernstein_patches()?;
+        if self.regular_over(&patches)? != Regularity::Regular {
+            return Ok(Regularity::NotCertified);
+        }
+        // the spans along each direction, as `bernstein_patches` orders its boxes (U-major)
+        let spans = |axis: ParamAxis| -> Vec<(f64, usize)> {
+            let breaks: Vec<(f64, usize)> = self.knot_vector(axis).breakpoints().collect();
+            breaks
+                .windows(2)
+                .filter_map(|w| match *w {
+                    [(a, _), (b, m)] if a < b => Some((b, m)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // each span's upper end and that end's multiplicity
+        let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
+        if patches.len() != us.len() * vs.len() {
+            return Ok(Regularity::NotCertified);
+        }
+        let form = |iu: usize, iv: usize| patches.get(iu * vs.len() + iv).map(|(_, f)| f);
+        for (axis, along, count_across) in
+            [(ParamAxis::U, &us, vs.len()), (ParamAxis::V, &vs, us.len())]
+        {
+            let degree = self.degree(axis);
+            let n = along.len();
+            // each join: the span below the line and the span above it
+            let mut joins: Vec<(usize, usize)> = along
+                .iter()
+                .enumerate()
+                .take(n.saturating_sub(1))
+                .filter(|&(_, &(_, m))| m >= degree)
+                .map(|(i, _)| (i, i + 1))
+                .collect();
+            if seams.contains(&axis) && n > 0 {
+                joins.push((n - 1, 0));
+            }
+            for &(lo, hi) in &joins {
+                for k in 0..count_across {
+                    let pair = match axis {
+                        ParamAxis::U => (form(lo, k), form(hi, k)),
+                        ParamAxis::V => (form(k, lo), form(k, hi)),
+                    };
+                    let (Some(below), Some(above)) = pair else {
+                        return Ok(Regularity::NotCertified);
+                    };
+                    let edge = |form: &BernsteinForm<3>, high: bool| -> Option<Bounded3> {
+                        let d = reduced_partial(form.coordinates(), form.weight(), axis)?;
+                        Some(Poly3::new(
+                            side(&d.x, axis, high)?,
+                            side(&d.y, axis, high)?,
+                            side(&d.z, axis, high)?,
+                        ))
+                    };
+                    let dot = edge(below, true)
+                        .zip(edge(above, false))
+                        .and_then(|(b, a)| b.dot(&a).ok());
+                    if !dot.is_some_and(|d| positive_on_line(&d)) {
+                        return Ok(Regularity::NotCertified);
+                    }
+                }
+            }
         }
         Ok(Regularity::Regular)
     }
