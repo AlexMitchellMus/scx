@@ -47416,3 +47416,28 @@ decide the piece exactly. One path, no fallback chain.
     refused at `1e-9` from the axis's meeting with the plane; refused through it.
   - `sweep_open` (updated): the three cases build against truth and the application; square still `TightArc`.
   - `sweep_open` (changed): the facing-back `[up, over, on]` arched case now expects `MitresMeet`.
+
+## kc-make9 slice 4 as built (2026-12-06): PF1626, the procedural oblique route decided exactly
+
+PF1626 (tier P). Before this slice, the procedural oblique walls (`along::crosses_one_way`: a smooth path with no
+corner next to the arc) kept the one-sign rule alone. Now, where an arc piece fails it, `walls::unfolded` decides
+the piece exactly, the same test as slice 3. It runs only for an open chain whose placement at the piece is rigid:
+the plane's axes are carried orthonormal within `1e-12`. A plain oblique sweep has no twist or scale, so this
+always holds; anything else keeps the refusal. `unfolded` now takes the placement as `(at, ex, ey)`, so both
+routes share it.
+
+- **Built now** (all were `Law` `Crossing` before):
+  - The arched chain round one quarter facing back: `22.800062710`, truth `22.80006270976` (the generator's speed
+    about the axis along the chain times the turn), the application's `22.800062710`.
+  - Up, a quarter, along `-y`, facing back: the application's `109.608579391`, exactly.
+  - A quarter then a quarter back, both ways: the application's `140.175888621`, exactly.
+- **Cost** (op only, instructions, against the pin):
+  - One quarter: 23.35G against 117.7M (198x).
+  - Line, quarter, line: 90.14G against 197.2M (457x).
+  - Two quarters: 69.10G against 277.0M (249x).
+
+  This is the oblique walls' certified fit (as SD25), not the test, which is about 38k. It is declared in a
+  `// perf:` comment, and an SD row has been asked for.
+- **Tests.** `sweep_open::a_tilted_chain_along_a_smooth_path_carried_both_ways_by_an_arc_is_revolved` (new): the
+  quarter against truth and the two quarters against the application, 20.6 s locally. The line-quarter-line case
+  is left out of the test for its cost.
