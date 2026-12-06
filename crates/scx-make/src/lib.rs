@@ -123,7 +123,8 @@ pub use sweep::skin::{MapFault, halves, mapped, section_frame};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
     Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, fractions, has_walls,
-    placement_at, placement_at_corner, placements, profile_reach, re_origin, sweep, sweep_path,
+    placement_at, placement_at_corner, placements, profile_reach, re_origin, sweep, sweep_open,
+    sweep_path,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};
