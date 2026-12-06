@@ -44124,7 +44124,7 @@ order-1 arm, `s = t (lin + (1 - lin) t)`, is not ported).
 
 - `tangent_end_rib::section_contact_order -> scx_blend::rib_march::contact_order` (whole)
 - `tangent_end_rib::gn_section_contact_order -> scx_blend::rib_march::contact_order` (whole; pin-shape: decided from the supports' kinds, not the station's jets)
-- `tangent_end_rib::tangent_end_rib_with -> scx_blend::rib_march::from_tangent_end` (partial: the rib cut short at `stop`, PF1287a, needs the Roll-over seam cap; the order-1 `sigma_lin` arm)
+- `tangent_end_rib::tangent_end_rib_with -> scx_blend::rib_march::from_tangent_end` (partial: the order-1 `sigma_lin` arm. The rib cut short at `stop`, PF1287a, is not needed: only the pin seam cap calls it, from `roll_over_seam_end`, and scx builds that End by the ledge route, `rollover::ledge::ledges` (fcorner10-1), with no seam cap)
 
 **No case moves.** The fillets rig (957 lines) is unchanged. The peg's G3 front round (the
 pin's `g2_and_g3_front_round_gn_section_end_rib_and_quadrature_volumes`, n = 3) still refuses:
