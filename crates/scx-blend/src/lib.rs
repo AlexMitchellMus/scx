@@ -160,6 +160,7 @@ pub use corner::{
     TurnKind, classify, least_setback, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
+pub use end_face::EndFaceStep;
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, TooShortWhy, g1_scale, setback_fill};
 pub use fit::FIT_BASIS;

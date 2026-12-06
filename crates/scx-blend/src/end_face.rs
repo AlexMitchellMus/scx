@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::CurveError;
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
-use scx_surface::{Surface, SurfaceError, pcurve_of};
+use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve, pcurve_of};
 
 use crate::corner::{At, CornerError};
 use crate::plan::Character;
@@ -107,11 +108,15 @@ pub enum EndFaceStep {
     /// A round's rail on its other face does not end on its side edge
     /// (`EndFaceMitreRailMissesSideEdge`).
     RailMissesSideEdge,
+    /// A round's rail on its other face meets the other round, at their crossing nearest the
+    /// vertex, inside that face (`EndFaceMitreCreaseLeavesRound`): the crease crosses that
+    /// rail there and leaves the round before it reaches the end face.
+    CreaseLeavesRound,
     /// No point common to both rounds and the end face is found
     /// (`EndFaceMitreCreaseEndNotFound`): not found is not a decision about the rounds.
     CreaseEndNotFound,
-    /// The common point is not on the vertex's side of the mitre's start
-    /// (`EndFaceMitreCreaseEndOffEndFace`).
+    /// The common point is not inside the end face, not strictly inside both rounds or not
+    /// on the vertex's side of the mitre's start (`EndFaceMitreCreaseEndOffEndFace`).
     CreaseEndOffEndFace,
 }
 
@@ -121,6 +126,7 @@ impl core::fmt::Display for EndFaceStep {
             Self::RailsDoNotCross => "the rounds' rails on their shared face do not cross",
             Self::SideEdgeOtherConvexity => "a side edge is of the other convexity",
             Self::RailMissesSideEdge => "a round's rail does not end on its side edge",
+            Self::CreaseLeavesRound => "the rounds' crease leaves a round before the end face",
             Self::CreaseEndNotFound => "the rounds' crease is not found to meet the end face",
             Self::CreaseEndOffEndFace => "the rounds' crease meets the end face off the corner",
         })
@@ -164,6 +170,105 @@ fn off_surface(
         Err(SurfaceError::Stopped) => Err(CornerError::Stopped),
         Err(_) => Err(CornerError::Shape),
     }
+}
+
+/// The query's error as the corner's: stopped and out of budget as themselves, any other
+/// a refusal of the corner (the pin's `?`).
+fn of_bodyq(cause: scx_bodyq::BodyqError) -> CornerError {
+    match cause {
+        scx_bodyq::BodyqError::Cancelled => CornerError::Stopped,
+        scx_bodyq::BodyqError::Exhausted { limit } => CornerError::Exhausted(Exhausted { limit }),
+        _ => CornerError::Shape,
+    }
+}
+
+/// Whether `p` lies inside face `face`, off its boundary (the pin's `inside_face`,
+/// [`scx_bodyq::face_interior`]).
+fn inside_face(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    scx_bodyq::face_interior(body, face, p, budget, stop).map_err(of_bodyq)
+}
+
+/// The round `f`'s surface over its own patch, the pin's round surface over its natural
+/// domain: where the round is exact, across it from rail to rail (each rail of an exact round
+/// is a line of its parameters, so its across parameter is the one its run keeps; the box of
+/// the rails' ends there) and along it over the run continued on past the rails' ends as
+/// [`crate::turn::face_box`] continues it (the pin's rounds run on past the vertex); else its
+/// net over the net's domain.
+fn patch(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
+    if f.exact.is_none() {
+        return crate::turn::net_of(f);
+    }
+    let ends: Vec<[scx_num::vector2d::Point2; 2]> = f
+        .rails
+        .iter()
+        .map(|r| [r.over.min(), r.over.max()].map(|t| r.on_blend.point(t)))
+        .collect();
+    let hull = Extent2d::hull(ends.iter().flatten().copied()).ok_or(CornerError::Shape)?;
+    let run_on = crate::turn::face_box(f).ok_or(CornerError::Shape)?;
+    // the parameter each rail's run moves least in is the across one
+    let (du, dv) = ends.iter().fold((0.0_f64, 0.0_f64), |(du, dv), [a, b]| {
+        (du.max((b.x - a.x).abs()), dv.max((b.y - a.y).abs()))
+    });
+    let d = if du <= dv {
+        Extent2d::from_intervals(hull.x_interval(), run_on.y_interval())
+    } else {
+        Extent2d::from_intervals(run_on.x_interval(), hull.y_interval())
+    };
+    Ok((f.surface.clone(), d))
+}
+
+/// Whether `uv` lies strictly inside `d` (the pin's `strictly_inside`).
+fn strictly_inside(d: &Extent2d, uv: scx_num::vector2d::Point2) -> bool {
+    let (u, v) = (d.x_interval(), d.y_interval());
+    uv.x > u.min() && uv.x < u.max() && uv.y > v.min() && uv.y < v.max()
+}
+
+/// Whether `p` lies strictly inside the patch `(s, d)`: its foot on `s` over `d`, which a
+/// point past `d` has on `d`'s side.
+fn in_patch(
+    (s, d): &(Surface, Extent2d),
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    match s.invert(p, None, Some(d), budget, stop) {
+        Ok(i) => Ok(strictly_inside(d, i.into_foot().at)),
+        Err(SurfaceError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Shape),
+    }
+}
+
+/// Where `rail` crosses the patch `(s, d)` nearest `near`: the pin's `rail_crossing_nearest`
+/// (`fillet_geom::p4`), every crossing of the rail over its run with the surface over its
+/// patch, the one nearest `near`; an overlap counts by its nearer end.
+fn crossing_nearest(
+    rail: &FaceRail,
+    (s, d): &(Surface, Extent2d),
+    near: Point3,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CornerError> {
+    let hits = match intersect_curve(&rail.curve, &rail.over, s, d, res, budget, stop) {
+        Ok(h) => h,
+        Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
+        Err(_) => return Err(CornerError::Shape),
+    };
+    let points = hits.into_iter().flat_map(|h| match h {
+        CurveSurfaceHit::Point { point, .. } => [Some(point), None],
+        CurveSurfaceHit::Overlap { t } => [t.min(), t.max()].map(|t| Some(rail.curve.point(t))),
+    });
+    Ok(points
+        .flatten()
+        .min_by(|a, b| (*a - near).length().total_cmp(&(*b - near).length())))
 }
 
 /// The end `k` of `rail`.
@@ -270,7 +375,9 @@ fn character(
 ///
 /// [`CornerError::EndFace`] with the pin's step where the corner is not this mitre: rails on
 /// T that do not cross within `reach`, a side edge of the other convexity, a rail end off its
-/// side edge or F, no common point, or one not on the vertex's side of P;
+/// side edge or F, a round's rail on its wall crossing the other round inside the wall, no
+/// common point, or one off F, not strictly inside both rounds or not on the vertex's side
+/// of P;
 /// [`CornerError::Apart`] where a cut's ends miss it or its march finds none;
 /// [`CornerError::Trace`] where the march finds no crease; [`CornerError::Faces`],
 /// [`CornerError::Shape`], [`CornerError::Trim`], [`CornerError::Pcurve`],
@@ -346,6 +453,17 @@ pub(crate) fn mitre(
             return Err(refused(EndFaceStep::SideEdgeOtherConvexity));
         }
     }
+    // the crease is on both rounds: where one's rail on its wall meets the other round
+    // inside that wall, the crease crosses that rail there, before F (the pin's
+    // `place_crease_end`)
+    let (pa, pb) = (patch(fa)?, patch(fb)?);
+    for (wall_rail, other) in [(&wa, &pb), (&wb, &pa)] {
+        if let Some(at) = crossing_nearest(wall_rail, other, vertex, res, budget, stop)?
+            && inside_face(body, wall_rail.face, at, budget, stop)?
+        {
+            return Err(refused(EndFaceStep::CreaseLeavesRound));
+        }
+    }
     // Q: the common point of both rounds and F nearest the vertex, on its side of P
     let three = [
         crate::turn::queried(fa)?,
@@ -357,7 +475,12 @@ pub(crate) fn mitre(
         Err(e @ (CornerError::Exhausted(_) | CornerError::Stopped)) => return Err(e),
         Err(_) => return Err(refused(EndFaceStep::CreaseEndNotFound)),
     };
-    if (q - p).dot(vertex - p).partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+    // strictly inside both rounds, on the vertex's side of P, and inside F
+    if !in_patch(&pa, q, budget, stop)?
+        || !in_patch(&pb, q, budget, stop)?
+        || (q - p).dot(vertex - p).partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+        || !inside_face(body, ring.end, q, budget, stop)?
+    {
         return Err(refused(EndFaceStep::CreaseEndOffEndFace));
     }
     // the crease, from Q to P where the rounds touch on T
