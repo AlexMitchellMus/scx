@@ -1174,7 +1174,8 @@ impl March<'_, '_> {
     /// no longer than the resolution; the certificate bounds each either way. A third that
     /// will not solve leaves its span uncut, as the step bound sized it: the measure only
     /// adds vertices, and a span it cannot read is proved as it stands (a refusal here sent
-    /// the branch to the field path's dense fallback, bulge 48.05 and 2708 #3).
+    /// the branch to the field path's dense fallback, bulge 48.05 and 2708 #3). A third cut in
+    /// is oriented along the arc there.
     fn through_thirds(
         &mut self,
         a: Vert,
@@ -1204,13 +1205,12 @@ impl March<'_, '_> {
             // Measured solved to the share of the coincidence it is measured against, on its
             // plane and onto both surfaces, so the corrector's own stop does not read as the
             // arc's error.
-            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol, FIT * self.tol)
-            else {
+            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol, FIT * self.tol) else {
                 return Ok(Some(Vec::new()));
             };
             off = off.max((st.p - x0).length());
             if let Some(v) = solved.get_mut(k) {
-                *v = Some((st.uv, fix));
+                *v = Some((st.uv, fix, Vec3::from(d)));
             }
         }
         if off <= FIT * self.tol || off >= before {
@@ -1224,7 +1224,7 @@ impl March<'_, '_> {
         // then ran out of work, pf87 edge 12).
         let mut at = [a; 2];
         for (v, third) in at.iter_mut().zip(solved) {
-            let Some((uv, fix)) = third else {
+            let Some((uv, fix, along)) = third else {
                 return Ok(Some(Vec::new()));
             };
             let Corr::Done(st) = self.correct_to(uv, fix, FIT * self.tol, 0.0) else {
@@ -1233,7 +1233,13 @@ impl March<'_, '_> {
             let Some(fr) = frame(&st) else {
                 return Ok(Some(Vec::new()));
             };
-            let sign = if fr.t.dot(a.t) >= 0.0 { 1.0 } else { -1.0 };
+            // Oriented along the arc at its third, the normal of the plane it was solved on,
+            // not along `a`'s tangent: where the curve turns past a right angle between `a`
+            // and the third, `a`'s tangent read it backwards, and the arc from it then looped
+            // back onto `a`, so each cut put a third at `a` again and the span was cut down
+            // to rounding (a cut ball shelled, pf44: 1734 vertices on one branch, spans down
+            // to 7e-12, against 330 so oriented; the shell's check then ran for hours).
+            let sign = if fr.t.dot(along) >= 0.0 { 1.0 } else { -1.0 };
             *v = Self::vert(&st, &fr, sign);
         }
         let [p, q] = at;
