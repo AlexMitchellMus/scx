@@ -1110,6 +1110,16 @@ fn blend_asked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a swept turn is a ball's: every ask a circular round, decided before anything is read
+    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer)
+    if opts.turn == crate::TurnChoice::Swept
+        && let Some(ask) = asks.iter().position(|a| {
+            a.section != scx_surface::blend::Section::Circle
+                || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
+        })
+    {
+        return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
+    }
     // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
     // before anything reads it (row `PF1211`)
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;

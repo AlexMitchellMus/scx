@@ -44142,3 +44142,33 @@ once per insert; no other added work.
 
 sampled: none new. retries: none. slow-downs: none (one convexity read per interior leave).
 solidcore bugs: none. pin-shape: none.
+
+## blend-wrong1 port slice 2 as built (12-06, area-blend-wrong1-2): PF1376 swept chamfer, PF1367 run-on reference
+
+PF1376, ruled on merit: a swept turn (`TurnChoice::Swept`) is the rolling ball's turn, a
+round's construction; a chord section has no swept turn, so building a mitre answers a turn
+that was not asked. Refused by name, as the pin refuses it (`Error::Argument`, from
+`blend_impl_in`'s `any_swept(..) && kind != Blend::Round`): `PlanError::SweptNotRound { ask }`
+(kind Refused, `plan_swept_not_round`), checked at the head of `insert::blend_asked` before
+anything is read. Mapping: pin `solidcore_ops::blend::any_swept` (with the argument check)
+-> the head of `scx_blend::insert::blend_asked` (whole). Taken from the blend-pt1 WIP.
+
+PF1367, which side is right: the reference. Since 34744e712 (PF1170 (a), 12-05) the lobed
+disc's run-on closed form takes the trapezoid's last step past the dip off; an independent
+integral of the same quantity (20-point Gauss-Legendre over 2000 pieces in `s`, `t = 1 - s^2`,
+end found by bisection) agrees with it to under 3e-10 on 47, 48, 48.5, 49 and 49.5 (before
+that fix the reference overstated the 49.5 run-on by 1.7e-7 a side). The 1.17e-6 gap is gone
+on main: scx removes 2.2e-7 (49.5), 2.1e-7 (49), 1.9e-7 (48.5) and 1.6e-7 (47) more than the
+reference, stable over accuracies 1e-10 to 1e-13 (scx's volume bounds there about 1.4e-8),
+inside the 1e-6 bound, which stays. The common ~2e-7 excess is scx's (beyond its volume bound,
+the reference now bounded): it lies within the sampled run-out (`RailEnd`) surfaces past the
+vertices, so it is owed with their certification (tier L), not a new row.
+
+Tests: added `swept_turn::a_swept_turn_is_for_rounds_only` (a chamfer and a chord round asked
+swept are refused by name) and `t_blend_replay::the_lobe_run_on_reference_agrees_with_a_gauss_legendre_integral`
+(the reference bounded to 1e-9). Moved: `pt-a8921c73b81b8ce2` built -> refused
+`plan_swept_not_round` (pin refused); `pt-2c4d3a792d9f75db` unsupported (turn refused) ->
+refused `plan_swept_not_round` (pin refused). None removed.
+
+sampled: none new. retries: none. slow-downs: none (one scan of the asks). solidcore bugs:
+none. pin-shape: none.
