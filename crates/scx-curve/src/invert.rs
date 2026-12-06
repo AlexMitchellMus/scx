@@ -385,6 +385,33 @@ impl Curve {
             other => other.invert(p, domain),
         }
     }
+
+    /// The foot of `p` on the piece of this curve over `domain`, from `inversion`, its
+    /// inversion over that domain ([`Curve::invert_within`]): an [`Inversion::Inside`] foot
+    /// as it is; an [`Inversion::Outside`] one (an analytic kind's nearest point is its own,
+    /// past the piece's ends or a turn round) is replaced by the nearer of the piece's two
+    /// ends, so a foot past an edge's end never counts as on the edge (row `PF1492`). On a
+    /// line or circle that end is the piece's nearest point (the distance grows away from
+    /// the foot along it, up to half a turn); on another kind it bounds the piece's least
+    /// distance from above. Two evaluations for an outside foot, none for an inside one.
+    #[must_use]
+    pub fn foot_within(&self, domain: &Extent1d, p: Point3, inversion: Inversion) -> Foot {
+        match inversion {
+            Inversion::Inside(f) => f,
+            Inversion::Outside(_) => {
+                let end = |at: f64| {
+                    let point = self.point(at);
+                    Foot {
+                        at,
+                        point,
+                        distance: (point - p).length(),
+                    }
+                };
+                let (a, b) = (end(domain.min()), end(domain.max()));
+                if b.distance < a.distance { b } else { a }
+            }
+        }
+    }
 }
 
 impl Curve2 {
@@ -1565,5 +1592,43 @@ mod tests {
                 h2.closest(q2)
             );
         }
+    }
+
+    /// Row `PF1492`: a foot past a piece's end, or a turn round from it, is replaced by the
+    /// nearer end; an inside foot is kept.
+    #[test]
+    fn foot_within_takes_the_nearer_end_for_an_outside_foot() {
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let arc = Curve::Circle(Circle::new(world, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let quarter = Extent1d::new(0.0, HALF_PI).unwrap();
+        // on the circle half a turn on: its own foot is there, distance 0, but the arc's
+        // nearest point is its end at a quarter turn, sqrt 2 away
+        let q = Point3::new(-1.0, 0.0, 0.0);
+        let i = arc.invert(q, Some(&quarter)).unwrap();
+        assert!(!i.is_inside() && i.foot().distance < 1e-12);
+        let f = arc.foot_within(&quarter, q, i);
+        assert_eq!(f.at, HALF_PI);
+        assert!((f.distance - 2f64.sqrt()).abs() < 1e-12);
+        // a turn round, just below the arc's start: the start itself is the answer
+        let q = Point3::new(1.0, -1e-3, 0.0);
+        let i = arc.invert(q, Some(&quarter)).unwrap();
+        assert!(!i.is_inside() && i.foot().at > PI);
+        let f = arc.foot_within(&quarter, q, i);
+        assert_eq!(f.at, 0.0);
+        assert!((f.distance - 1e-3).abs() < 1e-15);
+        // inside: the foot as it is
+        let q = Point3::new(2.0, 2.0, 0.0);
+        let i = arc.invert(q, Some(&quarter)).unwrap();
+        assert!(i.is_inside());
+        assert_eq!(arc.foot_within(&quarter, q, i), *i.foot());
+        // a line past its end: the end, at its true distance
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let q = Point3::new(3.0, 1.0, 0.0);
+        let i = line.invert(q, Some(&unit)).unwrap();
+        assert!(!i.is_inside() && (i.foot().distance - 1.0).abs() < 1e-15);
+        let f = line.foot_within(&unit, q, i);
+        assert_eq!(f.at, 1.0);
+        assert!((f.distance - 5f64.sqrt()).abs() < 1e-15);
     }
 }

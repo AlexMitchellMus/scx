@@ -41255,6 +41255,44 @@ measured, batch case-cost. solidcore bugs: none. pin-shape: none.
 - **Tests.** `scx-surface fit_pcurve::tests`: `a_circle_on_a_procedural_revolution_fits_within_each_aim` (part of a turn, and a whole turn from the seam, at 1e-3 and 1e-6, against the closed form), `a_generator_turned_off_a_procedural_revolution_fits_on_its_edge` (the generator at u = 0 turned 1e-9 either way: feet past the box taken on its edge), `a_procedural_net_no_nearer_than_the_aim_is_refused` (an aim at the net's bound: `ProceduralFace`, no budget spent). No pin test covers this route directly.
 - sampled: none. retries: none (the procedural route is chosen up front from the net's proof; no fallback after a refusal). slow-downs: work added only where the fitter refused before (refused faces now fit); not measured against the pin (no pin replay of kernel_cases); scx op figures in the slice report.
 
+
+## inversion1 slice 1 as built (12-06, area-inversion1-1): a foot past an edge's end is not on it (PF1492)
+
+The correctness audit (swap-blend3) found sites that invert a point over a bounded domain and read
+the foot's distance or parameter without asking whether it was `Inside`. An analytic curve's
+`Outside` foot is its own nearest point, past the piece's end or a turn round, so a point near the
+circle or line run on past an edge counted as on the edge. One helper now answers for every site:
+`scx_curve::Curve::foot_within(domain, p, inversion)` (an inside foot as it is; an outside one
+replaced by the nearer end; exact on lines and circles, an upper bound on other kinds). It replaces
+swap-blend3's `closed.rs edge_distance` (closed.rs `on_join_edge`, closed/still.rs `on_rim` now call it).
+
+Sites:
+- scx-blend corner.rs `curved_in_plane`: wrong before. An arc in the cap's plane that stops short of
+  the rail's foot on its circle was `Some(true)` (Split, "runs on past the foot"); now `None` (it
+  misses the foot). Test `corner::spokes::curved_in_plane_reads_the_foot_on_the_edge`.
+- scx-blend insert.rs `piece_of_next` (curved branch, now the free fn `curved_piece`): wrong before.
+  A point on the circle past the arc's end gave a piece running past the edge; now `None`. Test
+  `insert::tests::a_curved_piece_ends_at_the_arc_s_start_not_a_turn_on`. The line branch is safe:
+  Split is only chosen where the line runs on past the foot, and a line has no wrap.
+- scx-blend turn.rs `rail_foot`: the distance gates (`d <= reach`, Apart) read the gap to the
+  infinite curve, while `trim` clamps the rail to its run; now the foot is on the run, so the gap
+  is the one the trim leaves. A start foot that wrapped a turn round is now the start (callers that
+  ran it through `in_run` already got there). Instrumented over the full t_rig run: 3 outside feet,
+  all within 1.5e-14 of a run end (one a circle start wrapped to 2 pi); no line moved.
+- scx-local extend.rs `mated` (now the free fn `nearest_piece`): wrong before where a piece's line
+  passes nearer the edge's middle than the right piece. Test
+  `extend::tests::the_nearest_piece_is_judged_over_its_span`.
+
+Same pattern found elsewhere, not changed in this slice: scx-blend tangent_roll.rs ~219 (nearest
+smooth edge by unclamped distance), trace.rs ~2550 (nearest edge of a face by unclamped
+distance), corner.rs ~2365 (the end's `met` point read past the edge), scx-local delete.rs ~3676
+(nearest old run by unclamped distance). Safe: fit.rs ~223/~293 (checks `t` against the interval),
+insert.rs ~8853 (needs `at == end`), insert.rs ~9091 (NURBS, always inside); scx-local `Work::foot_on`
+sites invert over the whole curve on purpose; scx-offset sites invert surfaces over no domain.
+
+t_rig: full run, no line moved. sampled: none. retries: none. slow-downs: two curve evaluations per
+outside foot (3 in the whole rig run); not measured, batch case-cost. pin-shape: none.
+solidcore bugs: none (scx-only reading of its own `Inversion`).
 ## swap-thicken5 slice 1 as built (12-06, area-swap-thicken5-1): PF1465, loft-sheet creases tangent at their ends
 
 Carries swap-thicken4's station meet (handoff `area-swap-thicken4`): a crease between two spline faces whose up sides agree at both ends (`Read::tangent_ended`) is met on the offsets of the faces' surfaces extended ruled (`extended_offset`, from `extended_base`), station by station in the plane across the source crease (`station_meet`), Sampled under `Owed::CreaseStations` (153). The pin's route, `MateEdges` marching the extended offsets' intersection (#17486), is the route not taken: scx's general intersector does not resolve offsets crossing at under a tenth of a degree and tangent at both ends (ruled 12-06, "PF1465 ROUTE, follow-up").

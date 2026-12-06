@@ -643,8 +643,16 @@ fn on_rim(
             continue;
         };
         budget.charge(1)?;
-        match curve.invert_within(p, Extent1d::new(a, b).as_ref(), budget, stop) {
-            Ok(inv) if super::edge_distance(curve, [a, b], p, &inv) <= ask.tol => return Ok(true),
+        let domain = Extent1d::new(a, b);
+        match curve.invert_within(p, domain.as_ref(), budget, stop) {
+            Ok(inv)
+                if domain.map_or_else(
+                    || inv.foot().distance,
+                    |d| curve.foot_within(&d, p, inv).distance,
+                ) <= ask.tol =>
+            {
+                return Ok(true);
+            }
             Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
             Err(CurveError::Stopped) => return Err(TraceError::Stopped),
             Ok(_) | Err(_) => {}
