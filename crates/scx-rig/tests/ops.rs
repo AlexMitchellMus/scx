@@ -1553,50 +1553,65 @@ fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_noise() {
     }
 }
 
-/// The pin's other seeds of the same test: each point of cut 3's sketch moved by up to
-/// 3e-9 mm. Each builds as seed 0 does ([`a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_
-/// noise`]): 7 faces, 15 edges and 10 vertices, the tools' volumes removed to 1e-9.
-///
-/// Open (PF1622): either tool's first cut refuses `no_exact_pcurve` on the tool's
-/// procedural spindle face (a new loop there needs a fitted pcurve), and some orders
-/// refuse `ssi_pair`.
+/// One of the pin's noisy seeds of the same test, in `order`: each point of cut 3's sketch
+/// moved by up to `noise` mm. It builds as seed 0 does
+/// ([`a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_noise`]): 7 faces, 15 edges and 10
+/// vertices, the tools' volumes removed to 1e-9.
+fn cusp_noisy(block: &CuspBlock, seed: u32, noise: f64, order: [usize; 2]) {
+    let whole = volume(&block.body);
+    let tools = cusp_tools(block, seed, noise);
+    let expected = whole - tools.iter().map(volume).sum::<f64>();
+    let body = cusp_cut(block, &tools, order)
+        .unwrap_or_else(|e| panic!("seed {seed}, tools {order:?}: {e:?}"));
+    assert_eq!(
+        (
+            body.faces().len(),
+            body.edges().len(),
+            body.vertices().len()
+        ),
+        (7, 15, 10),
+        "seed {seed}, tools {order:?}"
+    );
+    let got = volume(&body);
+    assert!(
+        (got - expected).abs() <= 1e-9 * whole,
+        "seed {seed}, tools {order:?}: {got} vs {expected}"
+    );
+}
+
+/// The pin's noisy seeds that build today ([`cusp_noisy`]): seed 22 in both orders and seed
+/// 12 with the second tool first. The procedural spindle's rims and generator pcurves are
+/// certified against its definition (PF1620), so no seed refuses `no_exact_pcurve` (PF1622).
 #[test]
-#[ignore = "Open PF1622: cut 3 refuses no_exact_pcurve on the tool's procedural spindle face"]
+fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding() {
+    let block = cusp_block();
+    cusp_noisy(&block, 22, 5e-10, [1, 0]);
+    cusp_noisy(&block, 22, 5e-10, [0, 1]);
+    cusp_noisy(&block, 12, 5e-10, [1, 0]);
+}
+
+/// The pin's other noisy seeds and orders ([`cusp_noisy`]).
+///
+/// Open: each refuses `thinner_than_resolution` (7, 8, 4 both ways; 12, 2 and 3 one way;
+/// 28, 33 and 32 one way) or `ssi_pair` (14 both ways; 28, 33, 2, 32 and 3 the other way).
+#[test]
+#[ignore = "Open: the other noisy seeds refuse thinner_than_resolution or ssi_pair"]
 fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
     let block = cusp_block();
-    let whole = volume(&block.body);
-    for (seed, noise) in [
-        (7, 5e-10),
-        (12, 5e-10),
-        (22, 5e-10),
-        (8, 1e-9),
-        (28, 1e-9),
-        (33, 1e-9),
-        (2, 5e-10),
-        (32, 5e-10),
-        (3, 1e-9),
-        (4, 3e-9),
-        (14, 3e-9),
+    for (seed, noise, orders) in [
+        (7, 5e-10, &[[1usize, 0], [0, 1]][..]),
+        (12, 5e-10, &[[0, 1]][..]),
+        (8, 1e-9, &[[1, 0], [0, 1]][..]),
+        (28, 1e-9, &[[1, 0], [0, 1]][..]),
+        (33, 1e-9, &[[1, 0], [0, 1]][..]),
+        (2, 5e-10, &[[1, 0], [0, 1]][..]),
+        (32, 5e-10, &[[1, 0], [0, 1]][..]),
+        (3, 1e-9, &[[1, 0], [0, 1]][..]),
+        (4, 3e-9, &[[1, 0], [0, 1]][..]),
+        (14, 3e-9, &[[1, 0], [0, 1]][..]),
     ] {
-        let tools = cusp_tools(&block, seed, noise);
-        let expected = whole - tools.iter().map(volume).sum::<f64>();
-        for order in [[1usize, 0], [0, 1]] {
-            let body = cusp_cut(&block, &tools, order)
-                .unwrap_or_else(|e| panic!("seed {seed}, tools {order:?}: {e:?}"));
-            assert_eq!(
-                (
-                    body.faces().len(),
-                    body.edges().len(),
-                    body.vertices().len()
-                ),
-                (7, 15, 10),
-                "seed {seed}, tools {order:?}"
-            );
-            let got = volume(&body);
-            assert!(
-                (got - expected).abs() <= 1e-9 * whole,
-                "seed {seed}, tools {order:?}: {got} vs {expected}"
-            );
+        for &order in orders {
+            cusp_noisy(&block, seed, noise, order);
         }
     }
 }

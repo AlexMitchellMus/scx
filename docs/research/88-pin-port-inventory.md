@@ -48111,3 +48111,82 @@ Cost (instructions:u, one pinned core, best of 3, the op alone: the run with `sh
 | ball, d = 2 | refused | 2423.7M built | 32.2M built |
 
 retries: none. slow-downs: none (the ball cases are 75-88 times cheaper; the new read is one closed-form test per round face with its material outside that is a lens). sampled: none. solidcore bugs: none. pin-shape: none.
+## kc-make10 slice 1 as built (12-06): KC-18 rest, the corner between two arcs' truth, the unsewn sheet past a line's end
+
+Test and docs only; no kernel change, no ledger keys.
+
+- **Truth for the corner between two arcs** (`scx-make sweep_open::between_arcs_truth`, from the `sweep::gap` module's description, not its code). Each run's walls are trimmed on the mitre plane: a point of the arriving section standing past the plane at the joint reaches it along the first arc (its turn to the plane in closed form, `k + P cos t + Q sin t = 0`), else the whole arc and its lead; a point of the leaving section standing short of it is carried from it along the second arc, else the whole arc and its lead back. An arc wall's area is the turn times `|(x (q - c)) x q'|` integrated along the chain, a lead's its length times `|q' x t|` (Simpson in 4000 steps per segment, each segment on one side of the plane throughout, checked). The gap faces have no area at this corner: the two sections stand on opposite sides of the plane at every point, and where both arcs carry a point their images coincide (the second quarter mirrors the first in the plane); the truth asserts both. A sampled scan (kc-make10 probe, not in the test) found no wall crossing the plane inside its kept turn, by 0.040 at least.
+- **Values** (truth; the application's; scx): bent facing the way 137.7355251649, 137.735525165, 137.735524964; arched facing the way 181.1732918996, 181.173292034, 181.173291562; down facing the way 87.4276916255, 87.427691626 (scx at the truth); down facing back 137.7355251649 (the bent chain mirrored); arched facing back 107.8012381880, 107.801238184, 107.801238462 (2.6e-9 relative, as close as the cases facing the way: the Boolean's recorded accuracy of the cuts on the procedural revolutions). The test now holds scx to the truth at 1e-8 relative and the truth to the application at 1e-9 (the application's arched case facing the way is 7.4e-10 off the truth). The down chain facing back's face count (four) is now asserted too.
+- **The test's comment corrected.** It said the bent and arched chains facing the way reach the plane on both leads, and the downward chain on both arcs. It is the other way round: the arriving section stands past the plane, so both arcs carry every point (four faces, arc walls only); the downward chain stands short, so both leads carry every point to one trace (eight faces, an arc wall and a lead per segment and run). No gap face is built in any of these five cases.
+- **The arched chain up, over and a quarter on, facing back** (scx `MitresMeet`, the application 7 faces, 22 edges, 14 free, area 47.725664647, kc-make10 probe at 303f928276): the corner's mitre plane passes the line's far end inside the section. A point `y` along the chain lies `y / m` below the line and `0.1 y / m` on; its wall on the line runs from the mitre `0.9 y / m` on to the square end `5 - 0.1 y / m` on: `5 - y / m` long, negative past `y = 5.025`, and the arched chain reaches 5.5. The walls turn inside out, so no embedded sheet exists; refusing is right. New docs/12 entry `sheet-sweep-mitre-past-line-end`.
+- KC-18: nothing left in the kc-make9 hand-off except the slow-downs already under SD87/PF1623/SD93 (tier L).
+
+retries: none (test/doc only). slow-downs: none (no kernel change; the test adds the truth's 5 x 2 x 4001 evaluations, microseconds). sampled: none. solidcore bugs: `sheet-sweep-mitre-past-line-end` (new). pin-shape: none.
+## PF1632 check16 slice 1 as built (12-06, area-check16-1): a pad that grows no accuracy refuses the pair
+
+- scx-only (no ledger key; from the CK14-1 vet). `scx-check` `cross::pair` grew each face's accuracy as asked by its net's `Procedural::bound` with `Accuracy::new(..).unwrap_or(acc)`: where the sum is not an accuracy (not finite, or negative) the widening was dropped and the pair asked at the ungrown accuracy, a missing value read as zero. Now `cross::grown` returns both grown accuracies or the first operand whose sum is not one, and the pair is refused `Undecided::SsiRefused { cause: SsiError::Procedural { operand } }`, the refusal the face's procedural surface gets when it is not asked as its net. No case changes: `as_asked` pads only finite bounds, so the only trigger is an overflowing sum (a defect elsewhere).
+- Tests: unit `cross::tests::a_bound_that_grows_no_accuracy_names_its_face` (finite pads grow; an overflowing sum, NaN, infinite and negative pads name their operand). Removed: none. Test gap: no body carries a revolution whose bound overflows the sum, so the pair-level refusal is covered through `grown` only.
+- sampled: none. retries: none (the fallback removed was a swallowed refusal; nothing replaces it). slow-downs: none (one comparison a pair). solidcore bugs: none. pin-shape: none.
+## cusp1 port slice 2 as built (12-06, area-cusp1-2): PF1622 closed by CK14-1, cusp_block noisy seeds re-read
+
+- Cause found before CK14-1: the spindle's pcurves were already written in closed form (meridians' AngleLine for the cut-2 torus meridian lying 6e-10 off the tool's generator, rims' AngleLine along u); pcurve_edge_gap read the procedural face through its net, and an enclosure outside the net's box (a generator overshoot of 1.27e-11 in v where the edge's merged ends run 2.4e-11 rad past the generator; a rim written a whole period up in u) was unbounded, so the writer refused PastReach, mapped to `no_exact_pcurve`. CK14-1 (PF1620 slice 1) certifies both shapes against the definition: on main 06d496324 no seed refuses `no_exact_pcurve`. No code change in this slice.
+- Main now: seed 22 both orders and seed 12 (second tool first) build at 7/15/10, volume within 2.6e-12 relative of the tools' closed sum. The rest refuse `thinner_than_resolution` (7, 8, 4 both ways; 12, 2, 3, 28, 33, 32 one way) or `ssi_pair` (14 both ways; 28, 33, 2, 32, 3 the other way): new rows for the coordinator.
+- Tests: `a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding` (new, runs: 22 both, 12 [1, 0]); `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` keeps the remaining seeds and orders, ignored with the new causes. None removed.
+- Mapping: none. retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-pt3 slice 2 as built (12-06): PF1602, line and circle rails run on to their mitre
+
+Cause: `turn.rs` `end_exact` (the plane mitre of row BL54d and the exact mitre) cut each
+round's rails at the mitre with `rail_foot`, which is bounded to the rail's traced run. On
+the ring with a tab (SolidCraft #21749, pin test
+`rounds_meeting_a_tangent_chain_at_a_tab_corner_build`, rows pt-ada47aa355502601 and
+pt-dc4fbf6d8e5269d0) the straight round's rail shared with the arc's round is traced 3 r
+past the corner (WR-609's reach), while the rounds' crossing over the top plane lies about
+4.7 r past it, so the turn failed `blend_corner_solve` (Apart).
+
+Change: a closed-form line or circle rail (`exact_runs_on`) is footed on its whole curve
+(`curve_foot`) and run on, or cut, to the mitre (`run_on_to`, its pcurve on the support
+re-made over the new run; a circle's parameter taken modulo its period from the fixed end).
+Other rails keep `rail_foot` and `trim`.
+
+Mapping: solidcore::blend::fillet_geom::p4::calc_nx2_vert_fillet_x_fillet (the rounds'
+whole surfaces intersected, `srf_srf_intersection`) -> scx_blend::turn::end_exact with
+exact_runs_on / run_on_to. Partial (closed-form rails only, which the pin's exact rounds
+are).
+
+Rows: pt-ada47aa355502601 and pt-dc4fbf6d8e5269d0 failed -> built, exact, at the pin's
+volume (2841.111068 / 2844.927198). pt-361358f15e4c5b73, pt-4423cd428a5090fa and
+pt-4d76d55c0caaf9ae (pin=refused) failed blend_corner_solve -> refused
+blend_breaks_through, as the pin refuses. Fillets corpus, blend_replay and rig: no count
+change.
+
+Cost (instructions:u, whole difftest call incl. load, scx; pin op = probe op - load):
+
+| row | scx before (refused) | scx after (built) | pin op |
+|---|---|---|---|
+| ada4 | 0.767G | 1.201G | 1.337G |
+| dc4f | 0.575G | 0.972G | 2.029G |
+
+Suites: pin tests +4.79G (12.1019T -> 12.1067T), fillets corpus +0.13G, blend_replay
++0.06G.
+
+Tests: added `tab_ring_mitre::rounds_meeting_a_tangent_chain_at_a_tab_corner_build`
+(scx-blend), the pin's test ported: the ring with a tab rounded at 1.4 and 1.45, solid,
+contract-clean, at 0.45.0's volumes within 1e-4 and under the closed-form bound. Removed:
+none.
+
+sampled: none (exact rails, exact feet). retries: none. slow-downs: none (the run-on is one
+foot on the whole curve in place of one on the run). solidcore bugs: none. pin-shape: none.
+## blend-session9 port slice 2 as built (12-06): PF1076 widening bosses
+
+**Gap.** A boss in a band whose faces leave its footprint's column (a cone widening away from the face, walls leaning out or overhanging) took the blend as it is and refused `Consumed`. The pin keeps it within its fillet's angular tolerance: its walls continued down from the footprint, the boss whole above (probed at 303f928276: block 40 x 30 x 20, `fillet_edges` r 8 on the front top edge, cone r 2 at its foot about (20, 4) on the top, 5 tall: top r 2.5 23545.182453612, top r 3 23564.817407697, both 11 faces, check clean; top r 4.5 refused `KeptFeatureNotBuilt(WallsNotUpright)`).
+
+**Route.** `feature` keeps such a boss when its faces' boxes lie on its side of the support's plane (no lower than the footprint's own grown box, and a zone): `Column::over` is the rectangle in the footprint's frame holding the boss's faces' boxes, grown by its own size each way. In `blend_kept` its column is the footprint extruded from below the reaching rounds up to the plane, joined (one Boolean union of two extrusions) to that rectangle's prism from the plane to past the body; then `R ∪ (B ∩ C)` as for every kept boss. The `OtherRound` guard reads the joined column's box. A boss reaching below its support's plane still takes the blend as it is. Mapping: pin `keep_features::upright` and `FilletSession::not_upright` -> scx `keep_features::feature` (`inside_column`, else `Column::over`; the pin's refusal past its angular tolerance is a tolerance cap, not ported: Brett 12-05); pin `FilletSession::keep_features_on` partial (left: laws on rims or curved supports).
+
+**Truth.** The closed form: the block less its round r 8, plus the frustum, plus the column between the top and the round under the footprint (`column_under_footprint`). Kept to 1e-9 for tops 2.5, 3 and 4.5. The pin's two built volumes match the same closed form (its column wall in two faces: 11 vs 10).
+
+**Tests** (`tests/keep_features.rs`): added `a_widening_boss_is_kept_whole_on_its_footprint_s_column` (tops 2.5, 3, 4.5: closed form, 10 faces). None removed. The pin has no widening keep_features test; none to port.
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host): widening boss top 3: scx 0.224G vs pin 1.462G (0.15x; main refused `Consumed` at 0.0026G). The added work is one Boolean union of two extrusions per widening boss.
+
+retries: none. slow-downs: none measured over the pin (0.15x); added work is one union of two extrusions per widening boss, only for bosses main refused. sampled: none. solidcore bugs: none. pin-shape: none.

@@ -510,10 +510,19 @@ fn pair(
         let [(net_a, pad_a), (net_b, pad_b)] = [as_asked(a.surface()), as_asked(b.surface())];
         let nets = [net_a, net_b];
         // A revolution's net is within its bound of the face's surface (module doc,
-        // "Revolution faces"): each face's accuracy as asked carries it.
-        let asked_accs = [(accs[0], pad_a), (accs[1], pad_b)].map(|(acc, pad)| {
-            Accuracy::new(Length::from_mm(acc.length().mm() + pad)).unwrap_or(acc)
-        });
+        // "Revolution faces"): each face's accuracy as asked carries it. A face whose
+        // grown accuracy is no accuracy is refused as its surface would be (PF1632).
+        let asked_accs = match grown(accs, [pad_a, pad_b]) {
+            Ok(asked) => asked,
+            Err(operand) => {
+                out.undecided.push(Undecided::SsiRefused {
+                    a: ia,
+                    b: ib,
+                    cause: SsiError::Procedural { operand },
+                });
+                return Ok(());
+            }
+        };
         // Wide strips only beside a slow parting, where the faces part too slowly for the
         // search to separate them at the narrow strip's rim (module doc).
         let wide = accs.map(|acc| {
@@ -896,6 +905,21 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
             _ => (Cow::Borrowed(s), 0.0),
         },
         _ => (Cow::Borrowed(s), 0.0),
+    }
+}
+
+/// Each face's accuracy grown by its asked net's bound from its surface (module doc,
+/// "Revolution faces"), or the first operand (0 or 1) whose grown accuracy is not one (the
+/// sum is not finite): that face cannot be asked as its net, so the pair is refused as the
+/// procedural surface itself is ([`SsiError::Procedural`]), never asked at the ungrown
+/// accuracy (row PF1632).
+fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
+    let [a, b] = [(accs[0], pads[0]), (accs[1], pads[1])]
+        .map(|(acc, pad)| Accuracy::new(Length::from_mm(acc.length().mm() + pad)));
+    match (a, b) {
+        (Some(a), Some(b)) => Ok([a, b]),
+        (None, _) => Err(0),
+        (_, None) => Err(1),
     }
 }
 
@@ -2518,6 +2542,28 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// PF1632: a face's accuracy grown by its net's bound is either an accuracy or the pair
+    /// is refused naming that face; it never falls back to the ungrown accuracy.
+    #[test]
+    fn a_bound_that_grows_no_accuracy_names_its_face() {
+        let Some(acc) = Accuracy::new(Length::from_mm(1e-6)) else {
+            panic!("1e-6 mm is an accuracy")
+        };
+        let mm = |a: Accuracy| a.length().mm();
+        let Ok([a, b]) = grown([acc, acc], [0.0, 2e-6]) else {
+            panic!("finite bounds grow accuracies")
+        };
+        assert_eq!((mm(a), mm(b)), (1e-6, 1e-6 + 2e-6));
+        // A finite bound whose sum overflows, and bounds that are not lengths at all.
+        let Some(big) = Accuracy::new(Length::from_mm(f64::MAX)) else {
+            panic!("the largest finite length is an accuracy")
+        };
+        assert_eq!(grown([acc, big], [0.0, f64::MAX]), Err(1));
+        assert_eq!(grown([acc, acc], [f64::NAN, 0.0]), Err(0));
+        assert_eq!(grown([acc, acc], [f64::INFINITY, f64::NAN]), Err(0));
+        assert_eq!(grown([acc, acc], [-1.0, 0.0]), Err(0));
+    }
 
     /// A full cylinder's box encloses its loops outward, past the period by the rounding: the
     /// box the intersector is asked over is one its NURBS form takes (#24728's shells).
