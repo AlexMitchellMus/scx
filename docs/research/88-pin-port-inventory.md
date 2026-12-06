@@ -44559,3 +44559,37 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+## blend-port3 port slice 1 as built (12-06, area-blend-port3-1): PF1287 order-1 transverse arm
+- What: the pin's `transverse_start` (tangent_end_rib.rs 227-319, #24070) now has both arms in
+  `scx_blend::rib_march::transverse_start` (it was `transverse_knee`, the round arm only),
+  returning `Option<Slant { sigma_lin, adaptive }>` (None for the pin's `NONE`). The chamfer
+  arm (contact order 1): where the section's rate `c1` and the rail's second rate `h_aa` do not
+  bend with the rail's crossing rate `h_a`, the section is taken at `s = t (lin + (1 - lin) t)`,
+  `lin = 2 |h_a| / (sqrt(h_a^2 - 2 h_aa c1) + |h_a|)`, which makes the discriminant of the rib's
+  `alpha(s)` a square, so the rib has no knee in `t`; only the spans off the rib are halved where
+  `h_aa` bends it (`curved`); the other end's rate is `(2 - lin) d_sigma`. Not for a zero-speed
+  rib (odd order past 1), as in the pin.
+- Reach: scx decides a tangent end by the blend touching the end surface within a thousandth of
+  a radian (the pin by the vertex). So the arm runs where a chamfer meets its end surface at a
+  slant within that angle; a chamfer crossing a face tangent to its support is a transverse
+  crossing and is marched by `between` (unchanged: `ribs_at_a_shallow_transverse_crossing_are_built`).
+  The pin's `regular_at_start` is not needed: scx certifies a tangent-end rib by geom's
+  `on_surfaces`, not by per-span bounds.
+- Mapping: pin `tangent_end_rib::transverse_start` -> `scx_blend::rib_march::transverse_start`
+  (whole); `TransverseStart` -> `rib_march::Slant` (whole, `regular_at_start` not needed: above);
+  `tangent_end_rib_with` stays partial (the arm's use ported; standoff and span certificates are
+  scx's own routes).
+- Tests: `a_chamfer_rib_crossing_its_end_at_a_slant_is_built_from_its_tangent_end` (new: a flat
+  section through (10, 0, 0) at e = 4e-4, d = 2e-4 to the cylinder r 10; 10 control points within
+  5e-7 of both closed forms at 2001 points; with the arm turned off the same rib needs 130
+  points, past the test's 128). `a_tangent_end_rib_follows_a_round_that_crosses_its_end_at_a_shallow_angle`
+  and `a_touching_round_has_no_knee` now ask `transverse_start` at order 2. The pin's
+  `a_chamfer_rib_at_a_shallow_transverse_crossing_certifies_cleanly` is already covered by
+  `ribs_at_a_shallow_transverse_crossing_are_built` (scx marches those). No tests removed.
+- Rig: fillets 919 lines identical to rig_count (SCX_RIG_ONLY=fillets/).
+- Cost: two surface jets at the tangent end for order 1 (as order 2 already did); the new case
+  builds 9 spans instead of 129. No corpus case reaches the order-1 arm (rig unchanged).
+- sampled: none new (the rib's record is unchanged: on_surfaces or Owed::RibTangentEnd).
+  retries: none. slow-downs: none measured; not measured on the corpus (batch case-cost).
+  solidcore bugs: none. pin-shape: none.
