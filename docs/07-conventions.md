@@ -601,7 +601,8 @@ types are a shared vocabulary as well as kernel inputs.
    check or a tolerance is a separate type built from these, never a change to them.
 2. **Loose data takes any value.** The loose profile and plane types hold whatever a sketch, file
    or plugin gives, losslessly (a whole circle keeps its seam angle, a Bézier its degree). The
-   kernel refuses bad values when it uses them, with a typed error; making loose data never fails.
+   kernel refuses bad values when it uses them, with a typed error; making loose data never fails,
+   except where the value cannot be held at all (a Bézier past `MAX_BEZIER_DEGREE`).
 3. **No serde.** No scx library crate implements `Serialize` or `Deserialize` or has a serde feature
    (the unpublished difftest and pin-record crates may read pin data with it). Wire and file formats
    belong to the app; scx's own persisted form is `scx_record`.
