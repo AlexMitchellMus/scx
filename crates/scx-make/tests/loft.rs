@@ -1011,3 +1011,81 @@ fn a_plane_through_a_lofts_nurbs_wall_cuts_its_circle() {
         }
     }
 }
+
+/// The pin's `a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid`
+/// (#24630, solidcore#3457): sections on the planes x = 0, 100, 200 and 300, each in the
+/// sketch frame (y, z): a circle of radius 40, an upright ellipse (half axes 25 across, 80
+/// up), a flat slot (arc centres at y = -50 and 50, width 70) and a small upright ellipse (10
+/// across, 30 up), each ellipse as four conic quarters. The pin's net turned back on itself
+/// along the sections and SMLib refused it (`Bad NonMonotonic CPts`); here, as in the pin, the
+/// net is refined across the sections and the walls are cut where the skin creases: a valid
+/// closed solid of the pin's 8 faces, 18 edges and 12 vertices, its volume between the frusta
+/// of the sections' areas' bounds.
+#[test]
+fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
+    let v = Point2::new;
+    let plane = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let ellipse = |up: f64, across: f64| {
+        let q = [v(0.0, up), v(-across, 0.0), v(0.0, -up), v(across, 0.0)];
+        (0..4)
+            .map(|i| {
+                let (a, b) = (q[i], q[(i + 1) % 4]);
+                Segment::conic(
+                    a,
+                    v(a.x + b.x, a.y + b.y),
+                    b,
+                    core::f64::consts::FRAC_1_SQRT_2,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let slot = vec![
+        Segment::line(v(-50.0, -35.0), v(50.0, -35.0)),
+        Segment::arc(v(50.0, 0.0), v(50.0, -35.0), v(50.0, 35.0), Sense::Forward),
+        Segment::line(v(50.0, 35.0), v(-50.0, 35.0)),
+        Segment::arc(
+            v(-50.0, 0.0),
+            v(-50.0, 35.0),
+            v(-50.0, -35.0),
+            Sense::Forward,
+        ),
+    ];
+    let sections = [
+        Section::new(plane(0.0), circle(40.0)),
+        Section::new(plane(100.0), ellipse(80.0, 25.0)),
+        Section::new(plane(200.0), slot),
+        Section::new(plane(300.0), ellipse(30.0, 10.0)),
+    ];
+    let m = made(&sections, &Loft::new());
+    assert_valid(&m.body);
+    let d = Document::default();
+    let report = scx_check::check(
+        &m.body,
+        &mut PlainCx::new().cx(&d),
+        scx_check::Scope::Import,
+    )
+    .unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Solid);
+    let got = measure(&m.body).volume;
+    // each section's area: pi 40^2, pi 25 80, 100 70 + pi 35^2, pi 10 30; the skin lies
+    // between the least and the greatest over the 300 long span
+    let areas = [PI * 1600.0, PI * 2000.0, 7000.0 + PI * 1225.0, PI * 300.0];
+    let (lo, hi) = areas
+        .iter()
+        .fold((f64::MAX, 0.0_f64), |(l, h), &a| (l.min(a), h.max(a)));
+    assert!(got > 300.0 * lo && got < 300.0 * hi, "volume {got}");
+    // the pin's counts: the walls over the slot's half circles are cut at their middles, where
+    // the skin creases (the slot's conic joint against the ellipses' smooth quarters)
+    assert_eq!(
+        [
+            m.body.faces().len(),
+            m.body.edges().len(),
+            m.body.vertices().len()
+        ],
+        [8, 18, 12]
+    );
+    assert_eq!(m.faces.walls.len(), 6);
+    assert!(m.faces.sources.iter().all(|s| s.len() == 6));
+}
