@@ -691,7 +691,7 @@ pub(crate) fn rim(
         }
         Segment::Ellipse { .. }
         | Segment::Cubic { .. }
-        | Segment::Hyperbola { .. }
+        | Segment::Conic { .. }
         | Segment::Bezier(_) => {
             let c = general_curve(place, s, z, at)?;
             let along = c.domain();
@@ -775,7 +775,7 @@ pub(crate) fn segment_nurbs<const D: usize>(
             }
             (knots, pts, Some(weights), 2)
         }
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,

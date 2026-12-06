@@ -12,7 +12,7 @@
 //! | pin (`prism/profile.rs` `Seg2`, `develop/seg.rs`) | here |
 //! |---|---|
 //! | `Arc { center, radius, start, sweep }`, angles as data | [`Seg::Arc`] with its ends as data and a [`Sense`], made [`Segment::Arc`] |
-//! | `Conic` of any weight, parameter the rational one | [`Segment::conic`]'s kind: below 1 an [`Segment::Ellipse`], its parameter the ellipse's angle (PF1609: a crossing's or a cut's parameter on such a conic moves; the points do not) |
+//! | `Conic` of any weight, parameter the rational one | [`Segment::conic`]'s kind: below 1 an [`Segment::Ellipse`] where certified (else the held [`Segment::Conic`], PF1614), its parameter the ellipse's angle (PF1609: a crossing's or a cut's parameter on such a conic moves; the points do not) |
 //! | `Bezier { n, p: [Vec2; 10] }`, a degree and a fixed array | [`Seg::Bezier`] with a `Vec` of its points, degree 1 to [`MAX_BEZIER_DEGREE`]; checked, degree 1 to 3 the line or cubic it is |
 //! | `area_term() -> Option<(f64, f64)>` | [`SegMeasure::area_term`] returns a [`Measure`] |
 //! | `length()` by five-point Gauss-Legendre, no bound | scx-planar's [`Segment::length`] encloses the length within a stated distance |
@@ -28,7 +28,7 @@ use scx_num::frame::Sense;
 use scx_num::motion2::Rigid2;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{Bezier, LooseFault, Seg2, Segment};
+use scx_planar::{Bezier, Degenerate, LooseFault, Seg2, Segment};
 
 use crate::chart::arc_as_conics;
 
@@ -104,9 +104,6 @@ pub enum SegFault {
     Weight,
     /// A Bézier of fewer than two or more than `MAX_BEZIER_DEGREE + 1` points.
     Degree,
-    /// A conic below weight 1 whose ellipse is not certified
-    /// ([`scx_planar::conic_ellipse`]): too near a parabola for its axes to be known.
-    Conic,
 }
 
 impl core::fmt::Display for SegFault {
@@ -117,7 +114,6 @@ impl core::fmt::Display for SegFault {
             Self::ArcRadius => "an arc's end is not on its start's circle",
             Self::Weight => "a conic's weight is not above 0",
             Self::Degree => "a Bezier has too few or too many points",
-            Self::Conic => "a conic's ellipse is not certified",
         })
     }
 }
@@ -306,14 +302,15 @@ impl Seg {
 
     /// The checked [`Segment`] it is: [`Seg::check`], then the one path from loose to checked
     /// data. A line, a conic, a cubic and a Bézier go through scx-profile's `Seg2` and
-    /// [`Segment::from_loose`] (a conic below weight 1 is the arc of its ellipse, at 1 the
-    /// parabola's cubic, above 1 a hyperbola's arc; a Bézier of degree 1 to 3 the line or
+    /// [`Segment::from_loose`] (a conic below weight 1 is the arc of its ellipse where that is
+    /// certified, else held as its rational form, PF1614; at 1 the parabola's cubic; above 1 a
+    /// hyperbola's arc; a Bézier of degree 1 to 3 the line or
     /// cubic it is). An arc, whose ends are data here (`Seg2`'s arc holds angles, which would
     /// recompute them), is [`Segment::arc`], the constructor `from_loose` builds arcs with.
     ///
     /// # Errors
-    /// [`Seg::check`]'s fault; [`SegFault::Conic`] for a conic below weight 1 whose ellipse
-    /// is not certified ([`scx_planar::conic_ellipse`]).
+    /// [`Seg::check`]'s fault; [`SegFault::Weight`] for a conic weight not above
+    /// [`scx_planar::MIN_CONIC_WEIGHT`].
     pub fn to_segment(&self) -> Result<Segment, SegFault> {
         self.check()?;
         let loose = match *self {
@@ -344,7 +341,7 @@ impl Seg {
         };
         Segment::from_loose(&loose, Resolution::DEFAULT).map_err(|f| match f {
             LooseFault::NotFinite => SegFault::NotFinite,
-            LooseFault::Conic => SegFault::Conic,
+            LooseFault::Degenerate(Degenerate::Weight) => SegFault::Weight,
             _ => SegFault::Degenerate,
         })
     }
@@ -392,7 +389,7 @@ impl Seg {
 pub fn check_segment(seg: &Segment) -> Result<(), SegFault> {
     let points = seg.control_points();
     let weight_finite = match *seg {
-        Segment::Hyperbola { weight, .. } => weight.is_finite(),
+        Segment::Conic { weight, .. } => weight.is_finite(),
         Segment::Ellipse { ratio, .. } => ratio.is_finite(),
         Segment::Circle { radius, .. } => radius.is_finite(),
         _ => true,
@@ -419,8 +416,10 @@ pub fn check_segment(seg: &Segment) -> Result<(), SegFault> {
                 return Err(SegFault::Degenerate);
             }
         }
-        Segment::Hyperbola { weight, .. } => {
-            if weight.is_nan() || weight <= 1.0 {
+        Segment::Conic { weight, .. } => {
+            // a held conic: above the floor and not 1 (below 1 an ellipse arc whose axes
+            // scx-planar could not certify, PF1614)
+            if weight.is_nan() || weight <= scx_planar::MIN_CONIC_WEIGHT || weight == 1.0 {
                 return Err(SegFault::Weight);
             }
             if first == seg.end() {
@@ -479,12 +478,12 @@ pub(crate) fn moved(
             sense,
         } => Segment::ellipse(m(centre), v(major), ratio, [m(start), m(end)], sense),
         Segment::Cubic { start, c1, c2, end } => Segment::cubic(m(start), m(c1), m(c2), m(end)),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
             weight,
-        } => Segment::Hyperbola {
+        } => Segment::Conic {
             start: m(start),
             apex: m(apex),
             end: m(end),
@@ -739,7 +738,7 @@ impl SegMeasure for Segment {
                 out
             }
             Segment::Cubic { start, c1, c2, end } => vec![start, c1, c2, end],
-            Segment::Hyperbola {
+            Segment::Conic {
                 start, apex, end, ..
             } => vec![start, apex, end],
             Segment::Bezier(b) => b.controls().to_vec(),
@@ -810,7 +809,7 @@ impl SegMeasure for Segment {
                         + (off(start) + off(end)) * (2.0 + sweep.abs()) * a2,
                 }
             }
-            Segment::Hyperbola {
+            Segment::Conic {
                 start: a,
                 apex,
                 end: b,
@@ -951,7 +950,7 @@ fn conic_factor(w: f64) -> Option<(f64, f64)> {
 /// [`crate::hermite`] and the spans of [`spans`]; `None` for any other kind.
 pub(crate) fn homogeneous(seg: &Segment) -> Option<Vec<Hom>> {
     match *seg {
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,

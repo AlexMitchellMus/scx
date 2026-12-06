@@ -266,7 +266,7 @@ impl Build<'_> {
                         x,
                         Segment::Line { .. }
                             | Segment::Cubic { .. }
-                            | Segment::Hyperbola { .. }
+                            | Segment::Conic { .. }
                             | Segment::Bezier(_)
                     )
                 };
@@ -585,7 +585,7 @@ impl Build<'_> {
                 1.0,
                 3,
             ),
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,

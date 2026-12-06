@@ -216,7 +216,7 @@ fn a_circle_crossing_an_ellipse_between_two_chord_samples_is_seen() {
 /// rational quadratic: apex `(0, 1 / cosh h)`, weight `cosh h`.
 fn hyperbola_cap(h: f64) -> Region {
     let (sh, ch) = (h.sinh(), h.cosh());
-    let arc = Segment::hyperbola(p(sh, ch), p(0.0, 1.0 / ch), p(-sh, ch), ch).unwrap();
+    let arc = Segment::rational(p(sh, ch), p(0.0, 1.0 / ch), p(-sh, ch), ch).unwrap();
     // the arc runs right to left under the chord; back along the chord
     let chord = Segment::line(p(-sh, ch), p(sh, ch));
     Region::new(vec![arc, chord], vec![], res()).unwrap()
@@ -239,7 +239,7 @@ fn a_hyperbola_arc_is_an_exact_atom() {
             .outer()
             .segments()
             .iter()
-            .any(|s| matches!(s, Segment::Hyperbola { .. }))
+            .any(|s| matches!(s, Segment::Conic { .. }))
     );
     // a box below y = 1.5 cuts the branch twice, at x = +- sqrt(1.25)
     let low = run(&cap, &rect(-5.0, 0.0, 5.0, 1.5), RegionOp::Intersect);

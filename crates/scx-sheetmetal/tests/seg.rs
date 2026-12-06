@@ -175,7 +175,7 @@ fn ends_splits_and_reverses_are_exact() {
         for i in 0..=4 {
             let u = f64::from(i) / 4.0;
             assert!(s.reversed().at(u).distance(s.at(1.0 - u)) < 1e-14);
-            if matches!(s, Segment::Hyperbola { .. }) {
+            if matches!(s, Segment::Conic { .. }) {
                 // A hyperbola's halves are put back in standard form, which moves their
                 // parameters: their points stay on it, `x y` constant along the parameter's
                 // image (checked against the whole's own points at the halves' ends).
@@ -340,11 +340,10 @@ fn a_loose_conic_below_one_is_its_ellipse() {
 }
 
 /// A loose conic with weight just below one (within 1e-6) does not certify as an
-/// [`Segment::Ellipse`], so it is refused as `SegFault::Conic`; the pin accepted it as a
-/// rational quadratic. This is a declared regression tracked by PF1614 (scx-planar holds such
-/// conics in the general rational form); when PF1614 lands this test flips to a read.
+/// [`Segment::Ellipse`], so scx-planar holds it as its rational form, exactly, as the pin
+/// reads it (PF1614; it was refused as `SegFault::Conic` until then).
 #[test]
-fn a_conic_just_below_one_is_refused_until_pf1614() {
+fn a_conic_just_below_one_is_held_as_its_rational_form() {
     let near = Seg::Conic {
         start: p(1.0, 0.0),
         apex: p(1.0, 1.0),
@@ -352,5 +351,15 @@ fn a_conic_just_below_one_is_refused_until_pf1614() {
         weight: 1.0 - 1e-7,
     };
     assert_eq!(near.check(), Ok(()));
-    assert_eq!(near.to_segment(), Err(SegFault::Conic));
+    let s = near.to_segment().unwrap();
+    assert_eq!(
+        s,
+        Segment::Conic {
+            start: p(1.0, 0.0),
+            apex: p(1.0, 1.0),
+            end: p(0.0, 1.0),
+            weight: 1.0 - 1e-7,
+        }
+    );
+    assert_eq!(scx_sheetmetal::check_segment(&s), Ok(()));
 }

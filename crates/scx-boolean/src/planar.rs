@@ -417,7 +417,7 @@ fn face_region_edges(
                     // a hyperbola arc or a Bézier past degree 3 has no chords here yet
                     .filter(|r| {
                         r.iter()
-                            .all(|g| !matches!(g, Segment::Hyperbola { .. } | Segment::Bezier(_)))
+                            .all(|g| !matches!(g, Segment::Conic { .. } | Segment::Bezier(_)))
                     })
                     .ok_or_else(|| unsupported(edge.id()))?;
                     if forward {

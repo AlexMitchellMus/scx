@@ -530,7 +530,7 @@ impl PathSeg {
             Segment::Cubic { start, c1, c2, end } => {
                 Self::Bezier(SpaceBezier::cubic([w(start), w(c1), w(c2), w(end)])?)
             }
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,

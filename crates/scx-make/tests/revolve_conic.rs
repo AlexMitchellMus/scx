@@ -156,7 +156,7 @@ fn turned(region: &Region, want: f64) {
 fn a_hyperbola_revolves_to_its_exact_revolution_of_pappus_volume() {
     let pts = [[4.0, 0.0], [8.0, 3.0], [4.0, 6.0]];
     let w = [1.0, 2.0, 1.0];
-    let curve = Segment::hyperbola(p(pts[0]), p(pts[1]), p(pts[2]), w[1]).unwrap();
+    let curve = Segment::rational(p(pts[0]), p(pts[1]), p(pts[2]), w[1]).unwrap();
     let (r, v) = closed(curve, &pts, &w);
     turned(&r, v);
 }

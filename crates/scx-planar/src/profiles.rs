@@ -771,12 +771,12 @@ pub(crate) fn part(seg: &Segment, a: f64, b: f64) -> Segment {
             sense,
             ..
         } => Segment::ellipse(centre, major, ratio, [at(seg, lo), at(seg, hi)], sense),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
             weight,
-        } => hyperbola_part([start, apex, end], weight, lo, hi),
+        } => conic_part([start, apex, end], weight, lo, hi),
         Segment::Bezier(b) => sub_bezier(&b, lo, hi),
         other => other,
     };
@@ -788,14 +788,15 @@ pub(crate) fn part(seg: &Segment, a: f64, b: f64) -> Segment {
 /// homogeneous points, its end weights brought back to 1 (the middle one becomes
 /// `w1 / sqrt(w0 w2)`).
 ///
-/// Every part of a hyperbola's arc lies on the same hyperbola, so its weight is above 1
-/// too; but it tends to 1 as the part shrinks (any short enough piece of a conic is a
-/// parabola's to first order), so the computed weight of a very short part (a point, at
-/// `lo == hi`) can round to 1. Such a part is the parabola of the same control points to
-/// rounding, carried as its exact cubic ([`Segment::parabola`]): a choice by the weight
-/// computed, not a fallback. Nothing else can fail: the weights stay positive (convex
-/// mixes of positive weights), so every point is finite for finite controls.
-fn hyperbola_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Segment {
+/// Every part of a conic's arc lies on the same conic, so its weight is on the same side of
+/// 1 (above for a hyperbola's, below for an ellipse's); but it tends to 1 as the part shrinks
+/// (any short enough piece of a conic is a parabola's to first order), so the computed weight
+/// of a very short part (a point, at `lo == hi`) can round to 1 or across it. Such a part is
+/// the parabola of the same control points to rounding, carried as its exact cubic
+/// ([`Segment::parabola`]): a choice by the weight computed, not a fallback. Nothing else can
+/// fail: the weights stay positive (convex mixes of positive weights), so every point is
+/// finite for finite controls.
+fn conic_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Segment {
     let [a, b, c] = p;
     let h = [(a.x, a.y, 1.0), (b.x * w, b.y * w, w), (c.x, c.y, 1.0)];
     let mix = |x: (f64, f64, f64), y: (f64, f64, f64), t: f64| {
@@ -819,10 +820,10 @@ fn hyperbola_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Segment {
     let pt = |x: (f64, f64, f64)| Point2::new(x.0 / x.2, x.1 / x.2);
     let weight = q[1].2 / (q[0].2 * q[2].2).sqrt();
     let (start, apex, end) = (pt(q[0]), pt(q[1]), pt(q[2]));
-    if weight > 1.0 {
-        // what Segment::hyperbola checks holds: the weight is above 1, and every point and
-        // the weight are finite (convex mixes of finite points over positive weights)
-        Segment::Hyperbola {
+    if (weight > 1.0) == (w > 1.0) && weight != 1.0 {
+        // what Segment::rational checks holds: the weight is positive, not 1, and every point
+        // and the weight are finite (convex mixes of finite points over positive weights)
+        Segment::Conic {
             start,
             apex,
             end,
@@ -981,13 +982,13 @@ mod tests {
 
     fn hyperbola() -> Segment {
         let p = |x, y| Point2::new(x, y);
-        Segment::hyperbola(p(0.0, 0.0), p(1.0, 2.0), p(3.0, 0.0), 2.0).expect("a hyperbola arc")
+        Segment::rational(p(0.0, 0.0), p(1.0, 2.0), p(3.0, 0.0), 2.0).expect("a hyperbola arc")
     }
 
     #[test]
     fn a_part_of_a_hyperbola_arc_is_its_hyperbola_between_the_parameters() {
         let h = hyperbola();
-        let Segment::Hyperbola { weight, .. } = part(&h, 0.25, 0.75) else {
+        let Segment::Conic { weight, .. } = part(&h, 0.25, 0.75) else {
             panic!("a hyperbola arc's part is a hyperbola arc");
         };
         assert!(weight > 1.0 && weight < 2.0, "weight {weight}");

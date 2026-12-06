@@ -342,7 +342,7 @@ fn derivatives_to_order_four_follow_each_kind_exactly() {
             [p(4.0, 0.0), p(-2.0, -2.0)],
             Sense::Forward,
         )),
-        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
+        Segment::rational(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
         bez,
     ];
     assert_eq!(kinds.iter().flatten().count(), 6, "every kind is built");
@@ -417,7 +417,7 @@ fn one_of_each() -> Vec<Segment> {
             p(4.0, -1.0),
             p(6.0, 2.0),
         )),
-        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
+        Segment::rational(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
         Segment::bezier(&[
             p(0.0, 0.0),
             p(1.0, 2.0),
@@ -503,7 +503,7 @@ fn parts_keep_their_kind_and_lie_on_the_segment() {
         let dense = samples(&seg, 40_000);
         for u in [0.1, 0.5, 0.9] {
             let q = piece.point_at(u);
-            if matches!(seg, Segment::Hyperbola { .. }) {
+            if matches!(seg, Segment::Conic { .. }) {
                 let gap = dense.iter().map(|d| d.distance(q)).fold(f64::MAX, f64::min);
                 assert!(gap < 1e-4, "{seg:?}: {q:?} is {gap} off");
             } else {
@@ -709,9 +709,9 @@ fn centroids_follow_the_exact_area_moments() {
             p(5.0, 1.0),
             p(6.0, 0.0),
         ]),
-        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
-        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 1.05),
-        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 40.0),
+        Segment::rational(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
+        Segment::rational(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 1.05),
+        Segment::rational(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 40.0),
     ];
     for curve in curves.into_iter().flatten() {
         let segs = closed_by(curve);

@@ -350,7 +350,7 @@ fn a_hyperbola_or_bezier_outline_is_refused_by_name() {
             Segment::line(p2(0., 10.), p2(0., 0.)),
         ])
     };
-    let h = Segment::hyperbola(p2(10., 0.), p2(14., 5.), p2(10., 10.), 2.0).unwrap();
+    let h = Segment::rational(p2(10., 0.), p2(14., 5.), p2(10., 10.), 2.0).unwrap();
     assert_eq!(
         corners(&rest(h)).unwrap_err(),
         CornersError::General { segment: 1 }

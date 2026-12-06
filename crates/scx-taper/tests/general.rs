@@ -400,7 +400,7 @@ fn segment_length(s: &Segment) -> f64 {
 #[test]
 fn a_hyperbola_arc_or_a_bezier_profile_matches_its_offset_integral() {
     let kinds = [
-        Segment::hyperbola(p(5.0, 2.0), p(5.0, 4.0), p(2.0, 4.0), 1.5).unwrap(),
+        Segment::rational(p(5.0, 2.0), p(5.0, 4.0), p(2.0, 4.0), 1.5).unwrap(),
         Segment::bezier(&[
             p(5.0, 2.0),
             p(5.0, 2.7),

@@ -204,7 +204,9 @@ pub(super) enum Free {
 
 impl Free {
     /// An ellipse arc, a hyperbola arc, a cubic or a Bézier as a free-form segment; `None`
-    /// for any other kind, and for a hyperbola within [`NEAR_PARABOLA`] of a parabola.
+    /// for any other kind, for a hyperbola within [`NEAR_PARABOLA`] of a parabola, and for a
+    /// held conic below weight 1 (an ellipse arc whose axes [`Segment::conic`] could not
+    /// certify: working them out here would claim what that certificate refused, PF1614).
     pub(super) fn of(seg: &Segment) -> Option<Self> {
         match *seg {
             Segment::Ellipse {
@@ -222,7 +224,7 @@ impl Free {
                     sweep,
                 })
             }
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,
@@ -975,7 +977,7 @@ mod tests {
     #[test]
     fn a_hyperbola_arc_is_its_rational_form() {
         let (a, apex, b, w) = (p(1.0, 0.0), p(3.0, 2.0), p(6.0, 1.0), 1.7);
-        let seg = Segment::hyperbola(a, apex, b, w).unwrap();
+        let seg = Segment::rational(a, apex, b, w).unwrap();
         let f = Free::of(&seg).unwrap();
         assert!((f.point(0.0) - a).length() < 1e-14 && (f.point(1.0) - b).length() < 1e-13);
         // Every point of the rational form is on the arc.
@@ -989,7 +991,7 @@ mod tests {
             let s = f.nearest(q);
             assert!((f.point(s) - q).length() < 1e-12, "{i}");
         }
-        let Some(Segment::Hyperbola {
+        let Some(Segment::Conic {
             apex: back, weight, ..
         }) = f.segment(a, b)
         else {
@@ -1010,7 +1012,7 @@ mod tests {
         let back = f.reversed().green();
         assert!(close((-back.0, -back.1, -back.2), g, 1e-12));
         // Near a parabola the centre is not worked out.
-        assert!(Free::of(&Segment::hyperbola(a, apex, b, 1.0 + 1e-7).unwrap()).is_none());
+        assert!(Free::of(&Segment::rational(a, apex, b, 1.0 + 1e-7).unwrap()).is_none());
     }
 
     /// Béziers of degree 5 and 9: the de Casteljau halves meet and sum to the whole, the

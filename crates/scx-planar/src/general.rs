@@ -304,7 +304,7 @@ impl Param {
                     IP::exact(end),
                 ],
             },
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,
@@ -567,7 +567,7 @@ fn end_radii(seg: &Segment) -> Option<(f64, f64)> {
             radius(start, c1, c2, 3.0, 1.0),
             radius(end, c2, c1, 3.0, 1.0),
         )),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -821,7 +821,7 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
             }
             (0.5 * sum, 0.5 * mag)
         }
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -829,25 +829,13 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
         } => {
             // The chord's term plus the region between the arc and its chord: the triangle
             // `start, apex, end` times `f(w) = w (w - acosh(w) / sqrt(w^2 - 1)) / (w^2 - 1)`
-            // (2/3 at w = 1, a parabola's segment), signed as the triangle runs.
+            // (2/3 at w = 1, a parabola's segment), signed as the triangle runs
+            // ([`conic_share`]).
             let (a, b) = (start - o, end - o);
             let chord = 0.5 * (a.x * b.y - a.y * b.x);
             let (u, v) = (apex - start, end - start);
             let tri = 0.5 * (u.x * v.y - u.y * v.x);
-            let w = weight;
-            let r2 = (w - 1.0) * (w + 1.0);
-            let f = if r2 < 1e-2 {
-                // near a parabola the closed form cancels: with `r^2 = w^2 - 1`,
-                // `(w - asinh(r) / r) / r^2 = 1 / (w + 1) - sum_(k>=1) (-1)^k c_k r^(2k-2)`,
-                // `c_k = (2k)! / (4^k k!^2 (2k + 1))`; the first term left out is below 1e-11
-                let series = 1.0 / 6.0
-                    - r2 * (3.0 / 40.0
-                        - r2 * (5.0 / 112.0 - r2 * (35.0 / 1152.0 - r2 * 63.0 / 2816.0)));
-                w * (1.0 / (w + 1.0) + series)
-            } else {
-                let root = r2.sqrt();
-                w * (w - fmath::ln(w + root) / root) / r2
-            };
+            let f = conic_share(weight);
             let mag = 0.5 * (a.x * b.y).abs() + 0.5 * (a.y * b.x).abs() + 4.0 * tri.abs();
             (chord + f * tri, mag)
         }
@@ -894,7 +882,7 @@ pub(crate) fn cubic_turns_less_than_half(seg: &Segment) -> bool {
         Segment::Cubic { start, c1, c2, end } => legs_turn_less_than_half(&[start, c1, c2, end]),
         // a hyperbola arc lies in its triangle: its tangent turns from the first leg to the
         // second, less than a half turn where the legs are proved to turn
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => {
             let d0 = IP::exact(apex).sub(IP::exact(start));
@@ -966,7 +954,7 @@ pub(crate) fn degenerate(seg: &Segment, res: f64) -> Option<crate::error::Degene
             }
             None
         }
-        Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+        Segment::Cubic { .. } | Segment::Conic { .. } | Segment::Bezier(_) => {
             (!cubic_turns_less_than_half(seg)).then_some(Degenerate::Turns)
         }
         _ => None,
@@ -1667,4 +1655,64 @@ fn within_half_turn(dirs: &[(f64, f64)]) -> bool {
         prev = Some((x, y));
     }
     prev.is_some() && hi - lo < core::f64::consts::PI - CONE_MARGIN
+}
+
+/// The share of its control triangle's area that a conic arc of middle weight `w` (above 0;
+/// end weights 1) cuts off its chord: `f(w) = w (w - acosh(w) / sqrt(w^2 - 1)) / (w^2 - 1)`
+/// above 1, 2/3 at 1 (a parabola's segment), and below 1 its continuation
+/// `w (acos(w) / s - w) / s^2`, `s = sqrt(1 - w^2)` (an ellipse's arc, PF1614). The one
+/// place it is worked out (the area moments in `segment_measure` read it too, through
+/// [`conic_share_lift`]).
+pub(crate) fn conic_share(w: f64) -> f64 {
+    conic_share_lift(w).0
+}
+
+/// [`conic_share`] and the centroid's lift: in the standard frame (ends `(-1, 0)`, `(1, 0)`,
+/// apex `(0, 1)`, the triangle's area 1) the region between the arc and its chord has area
+/// `f` and first moment about the chord `m = (f - 2/3) / k`, `k = 1 - 1 / w^2`; the lift is
+/// `m / f`, how far up the median from the chord's middle to the apex the centroid lies.
+///
+/// Error: with `r^2 = w^2 - 1` (either sign), `f = w (1 / (w + 1) + 1/6 - r^2 T)` and
+/// `m = w^2 (1 / (2 (w + 1)) + 1/6 - w (w + 1) T) / (w + 1)`, where
+/// `T = sum_(k>=2) (-1)^k c_k r^(2k-4)` and `c_k = C(2k, k) / (4^k (2k + 1))`: no cancellation
+/// as `w -> 1`. For `|r^2| < 1/20` the series is cut after `c_13` ([`SHARE_SERIES`]); the
+/// first term left out is below `c_14 / 20^12 < 2e-18`, so each is within a few ulps. Outside,
+/// the closed forms lose at most `3 eps / |r^2| < 7e-15` relatively to the cancellation in
+/// `w - acosh(w) / r` (or `acos(w) / s - w`), and `f - 2/3` (above `|r^2| / 5` there) loses
+/// at most `5e-13` relatively more, so the lift is within 1e-13. Checked against 45-digit
+/// truths on both sides of each switch (tests `conic_held`).
+/// `c_2 .. c_13` of [`conic_share_lift`]'s series, `c_k = C(2k, k) / (4^k (2k + 1))`.
+const SHARE_SERIES: [f64; 12] = [
+    3.0 / 40.0,
+    5.0 / 112.0,
+    35.0 / 1152.0,
+    63.0 / 2816.0,
+    231.0 / 13312.0,
+    143.0 / 10240.0,
+    6435.0 / 557_056.0,
+    12155.0 / 1_245_184.0,
+    46189.0 / 5_505_024.0,
+    88179.0 / 12_058_624.0,
+    676_039.0 / 104_857_600.0,
+    1_300_075.0 / 226_492_416.0,
+];
+
+pub(crate) fn conic_share_lift(w: f64) -> (f64, f64) {
+    let r2 = (w - 1.0) * (w + 1.0);
+    let k = r2 / (w * w);
+    if r2.abs() < 0.05 {
+        let t = SHARE_SERIES.iter().rev().fold(0.0, |acc, &c| c - r2 * acc);
+        let f = w * (1.0 / (w + 1.0) + 1.0 / 6.0 - r2 * t);
+        let m = w * w * (0.5 / (w + 1.0) + 1.0 / 6.0 - w * (w + 1.0) * t) / (w + 1.0);
+        (f, m / f)
+    } else {
+        let f = if r2 > 0.0 {
+            let root = r2.sqrt();
+            w * (w - fmath::ln(w + root) / root) / r2
+        } else {
+            let s2 = -r2;
+            w * (fmath::acos(w) / s2.sqrt() - w) / s2
+        };
+        (f, (f - 2.0 / 3.0) / k / f)
+    }
 }

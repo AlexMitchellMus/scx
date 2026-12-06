@@ -1952,7 +1952,7 @@ fn carrier(seg: &Segment) -> Carrier {
         Segment::Line { .. }
         | Segment::Ellipse { .. }
         | Segment::Cubic { .. }
-        | Segment::Hyperbola { .. }
+        | Segment::Conic { .. }
         | Segment::Bezier(_) => {
             let (a, b) = (V::of(seg.start()), V::of(seg.end()));
             let n = b.sub(a).unit().perp();
@@ -2006,7 +2006,7 @@ fn tangent_at(seg: &Segment, at_end: bool) -> V {
         // Not reached: `offset_within` stops at a general segment.
         Segment::Ellipse { .. }
         | Segment::Cubic { .. }
-        | Segment::Hyperbola { .. }
+        | Segment::Conic { .. }
         | Segment::Bezier(_) => V::of(seg.end()).sub(V::of(seg.start())).unit(),
     }
 }
@@ -2039,7 +2039,7 @@ fn extent(segs: &[Segment]) -> (f64, f64) {
             Segment::Circle { centre, radius, .. } => grow(centre.x, centre.y, radius),
             Segment::Ellipse { .. }
             | Segment::Cubic { .. }
-            | Segment::Hyperbola { .. }
+            | Segment::Conic { .. }
             | Segment::Bezier(_) => {
                 let q = crate::general::bbox(s);
                 grow(q[0], q[2], 0.0);

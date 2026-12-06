@@ -600,12 +600,12 @@ fn moved_region(region: &Region, plane: &Frame, to: &Frame) -> Result<Region, Ma
                     Segment::Cubic { start, c1, c2, end } => {
                         Segment::cubic(map(start), map(c1), map(c2), map(end))
                     }
-                    Segment::Hyperbola {
+                    Segment::Conic {
                         start,
                         apex,
                         end,
                         weight,
-                    } => Segment::Hyperbola {
+                    } => Segment::Conic {
                         start: map(start),
                         apex: map(apex),
                         end: map(end),
@@ -1090,12 +1090,12 @@ fn snapped(s: &Segment, snap: impl Fn(Point2) -> Point2) -> Segment {
             sense,
         },
         Segment::Cubic { start, c1, c2, end } => Segment::cubic(snap(start), c1, c2, snap(end)),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
             weight,
-        } => Segment::Hyperbola {
+        } => Segment::Conic {
             start: snap(start),
             apex,
             end: snap(end),
