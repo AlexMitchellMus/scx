@@ -994,10 +994,18 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let one_loop = looped
         .as_ref()
         .map_or(true, |l| l.iter().all(|loops| loops.len() == 1));
-    // planar one-loop sections whose pieces the plane loft takes go to it; others (sections in
-    // no plane, holes, NURBS pieces it does not take) curve by curve, the pin's wire route
+    // sections of as many curves each are the pin's skin, curve i with curve i, whatever their
+    // planes (SolidCraft #2570, #3111)
+    let paired = sections
+        .iter()
+        .map(|s| s.as_array().map(<[_]>::len))
+        .collect::<Option<Vec<_>>>()
+        .is_some_and(|n| n.windows(2).all(|w| w.first() == w.last()));
+    // other planar one-loop sections whose pieces the plane loft takes go to it; others
+    // (sections in no plane, holes, NURBS pieces it does not take) curve by curve, the pin's
+    // wire route
     let planar = match planes {
-        Some(planes) if cap && one_loop => {
+        Some(planes) if cap && one_loop && !paired => {
             if degree != sections.len().saturating_sub(1).min(3) {
                 return Err(Land::Unsupported("loft degree".into()));
             }

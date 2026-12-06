@@ -56,7 +56,7 @@ use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
 use crate::error::MakeError;
-use crate::nurbs_form::{FormFault, exact_form};
+use crate::nurbs_form::{FormFault, skin_form};
 use crate::{Made, PatchSide};
 
 /// The most curves the sections of a lofted sheet may have in all.
@@ -596,7 +596,7 @@ impl Chain {
         let refused = |r| LoftError::Refused(r);
         let mut pieces = Vec::with_capacity(sides.len());
         for (curve, side) in sides.iter().enumerate() {
-            let form = exact_form(&side.curve, side.interval).map_err(|f| match f {
+            let form = skin_form(&side.curve, side.interval).map_err(|f| match f {
                 FormFault::Nurbs(e) => LoftError::from(e),
                 FormFault::Unsupported | FormFault::Interval => {
                     refused(LoftRefusal::Form { section, curve })
