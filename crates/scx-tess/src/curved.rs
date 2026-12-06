@@ -361,7 +361,17 @@ impl Rules {
     /// puts inside then does, else at the smaller). No point inside a triangle on such a side
     /// brings the triangle within its bounds: a boundary side is cut instead (PF713, a curved
     /// edge sampled within the chord by its own bound and past it by the face's).
-    fn side_fails(&self, c: &Corners, i: usize, j: usize) -> bool {
+    ///
+    /// A side off the poles spanning half a turn of `u` or more fails on a round surface too, as
+    /// on a ruled one. Near a sphere's pole an edge's `u` sweeps round
+    /// quickly, so a side short in space can run half round the pole in `uv`: its middle in
+    /// `uv` is then a point across the pole from the chord, every point refining puts beside it
+    /// lies on that far side, and the triangles on the side fold however many are added (PF1558,
+    /// a ball dimpled a hair from its cutter's pole, whose rim passes about 0.1 um from the pole).
+    /// Cut, the side's halves run the edge's own `uv`, each less than half round. So is a side
+    /// whose middle in `uv` is a point of `surface` farther than the chord from its chord's
+    /// middle (the lens of two balls, its rim from a hair off a pole).
+    fn side_fails(&self, surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
         let at = |k: usize| Some((*c.uv.get(k)?, *c.at.get(k)?, *c.pole.get(k)?));
         let (Some(a), Some(b), Some(third)) = (at(i), at(j), at(3 - i - j)) else {
             return false;
@@ -395,6 +405,19 @@ impl Rules {
                 2.0 * rho * s * s
             }
             Kind::Round { rho, pinch, .. } => {
+                if !(a.2 || b.2) && (self.u.angle(b.0.x) - self.u.angle(a.0.x)).abs() >= PI {
+                    return true;
+                }
+                // Nor where the side does not follow the surface in `uv`: its middle there is a
+                // point of the surface farther than the chord from its chord's middle (the pin's
+                // `fine_between` middle test, which the pin asks of its grid's lines, not of an
+                // edge). A side from a hair off a pole, where `u` sweeps round, strays so.
+                if !(a.2 || b.2)
+                    && (surface.point(a.0.midpoint(b.0)) - a.1.midpoint(b.1)).length()
+                        > self.chord * (1.0 + SLACK)
+                {
+                    return true;
+                }
                 let r2 = long / 4.0;
                 if pinch || r2.is_nan() {
                     return false;
@@ -1192,7 +1215,7 @@ pub(crate) fn curved_face(
         }
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
-    let side = |c: &Corners, i: usize, j: usize| rules.side_fails(c, i, j);
+    let side = |c: &Corners, i: usize, j: usize| rules.side_fails(surface, c, i, j);
     refine(
         mesh, face, s, scale, chord, bound, &side, rules.zone, fallback, budget, stop,
     )
@@ -2446,6 +2469,53 @@ mod tests {
             pole: [true, false, false],
         };
         (c, surface)
+    }
+
+    /// A ball of radius 0.8, its rules at a chord of 0.1, and the triangle `uv` on it, the third
+    /// corner on the pole.
+    fn on_ball(uv: [[f64; 2]; 3]) -> (Rules, Corners, Surface) {
+        let surface: Surface =
+            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(0.8), Sense::Forward)
+                .unwrap()
+                .into();
+        let spec =
+            TessSpec::new(Length::from_mm(0.1), scx_num::units::Resolution::DEFAULT).unwrap();
+        let uv = uv.map(|[u, v]| Point2::new(u, v));
+        let c = Corners {
+            uv,
+            at: uv.map(|q| surface.point(q)),
+            pole: [false, false, true],
+        };
+        (Rules::of(&surface, &spec).unwrap(), c, surface)
+    }
+
+    /// PF1558: a ball's side half round its pole in `uv` fails alone though it is short in
+    /// space (no point beside it keeps its triangles from folding), and one less than half round
+    /// does not; a side from the pole is never cut so. The sides run along the row `v` 0.03,
+    /// 0.075 mm round the pole, from `u` 0.08.
+    #[test]
+    fn a_round_side_half_round_its_pole_fails_alone() {
+        let side = |to: f64| on_ball([[0.08, 0.03], [to, 0.03], [0.0, 0.0]]);
+        let (rules, c, s) = side(0.59);
+        assert!((c.at[1] - c.at[0]).length() < 0.16);
+        assert!(rules.side_fails(&s, &c, 0, 1));
+        assert!(!rules.side_fails(&s, &c, 0, 2) && !rules.side_fails(&s, &c, 1, 2));
+        let (rules, c, s) = side(0.5);
+        assert!(!rules.side_fails(&s, &c, 0, 1));
+    }
+
+    /// A ball's side whose middle in `uv` lies farther than the chord from its chord's middle
+    /// fails alone (the lens's rim from a hair off the pole, `v` 1e-4, out to `v` 0.3 a
+    /// third of a turn round); the same side moved off the pole, where its `uv` follows the
+    /// surface, does not.
+    #[test]
+    fn a_round_side_whose_uv_strays_from_its_chord_fails_alone() {
+        let (rules, c, s) = on_ball([[0.0, 1e-4], [0.4, 0.3], [0.0, 0.0]]);
+        let mid = s.point(c.uv[0].midpoint(c.uv[1]));
+        assert!((mid - c.at[0].midpoint(c.at[1])).length() > 0.1);
+        assert!(rules.side_fails(&s, &c, 0, 1));
+        let (rules, c, s) = on_ball([[0.0, 0.45], [0.04, 0.5], [0.0, 0.0]]);
+        assert!(!rules.side_fails(&s, &c, 0, 1));
     }
 
     #[test]

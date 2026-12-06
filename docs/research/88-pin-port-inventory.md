@@ -44617,6 +44617,65 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+## tess-pole1 port slice 1 as built (12-06, area-tess-pole1-1): a ball dimpled a hair from its cutter's pole meshes (PF1558)
+
+- Case: brep-bench `singular/ball-dimpled-a-hair-from-its-cutters-pole` (BB4). The small ball's
+  pole lies 80 nm inside the large one, so the dimple's rim passes about 0.1 um from it. The
+  rim's samples are spaced by the chord in space, and near the pole two of them a few tenths of
+  a mm apart are more than half a turn apart in the sphere's `u`. The straight side between them
+  in `uv` then runs across the pole from its chord: every centroid refining added beside it lay
+  on that far side, the triangles on it faced out of the ball, and after 32 rounds the face was
+  refused `Refinement` at every chord (5e-5 of the diagonal up to 1 mm).
+- Rule: `scx_tess::curved::Rules::side_fails` on a round surface (sphere, torus) takes a side off
+  the poles spanning half a turn of `u` or more as failing alone, as it already did on a ruled
+  one, so the side is cut on its edge (the PF713 route) instead of points being added beside it.
+  Each half then runs the edge's own `uv`. The rule is read only for a boundary side of a
+  triangle that already fails its bound.
+- Pin: no rule to port. The pin's pole code (`pole.rs` `split_turning`, `PoleNode`, `PoleRule`;
+  `mesher/poles.rs`) gives normals at poles and classifies pole nodes; its boundary sides are
+  never split (`mesher/sag.rs`), and its edge and grid sampling hold each segment to a quarter
+  turn of its own curve or iso-line (`QUARTER_TURN`, `uv::limits`), not of the surface's `u`. A
+  pin probe of `solidcore_tess::plan` on the same body: at 0.01 and 0.1 the dimple is meshed with
+  one triangle at the pole facing out of the small ball (1 of 200, 1 of 23); at the runner's
+  chord and at 1 the dimple is left unmeshed. docs/12 `dimple-near-pole-mesh-fold`. scx meshes
+  every chord with no oracle violation.
+- Mapping: none (beyond the pin; no ledger key changes).
+- Tests: `scx-boolean lens_near_pole::ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord`
+  (5e-5 of the diagonal, 0.01, 0.1, 1: no `scx_testkit::mesh` violation, volume within the
+  chord's bound of the closed form); `scx-tess curved::tests::a_round_side_half_round_its_pole_fails_alone`.
+  No tests removed. No pin tests to port (the pin has none for this).
+- Cost (instructions:u, one core, best of 3; op = make+mesh minus make): scx's mesh of the
+  dimpled ball 549.2M at 0.01 (pin 692.7M, 0.79x), 44.9M at 0.1 (pin 96.1M, 0.47x), 1666M at
+  the runner's chord (the pin leaves the dimple unmeshed there). On main all three were refused
+  after 32 rounds. Added work: one `u` span compare per boundary side of a triangle that fails
+  its bound; where it cuts, the body's edges are cut and meshed again (the existing cut round).
+- sampled: none. retries: none (a cut asked by a stated bound, the PF713 route). solidcore
+  bugs: `dimple-near-pole-mesh-fold`. pin-shape: none.
+
+## tess-pole1 port slice 2 as built (12-06, area-tess-pole1-2): the lens of two balls, its rim from a hair off a pole, meshes at 1 mm
+
+- Case: `scx-boolean lens_near_pole` unequal lens aslant (balls r 5.511 and 3.317, centres
+  4.231, 3.467, 2.653 apart). After slice 1 it was refused `Refinement` at chord 1 (the pin meshes
+  it, 170 triangles). One boundary side runs from a point 1.1e-4 in `v` off the sphere's pole
+  out to `u` 0.397, `v` 0.295: under half a turn, so slice 1's rule passes it, but its straight
+  `uv` side is far from its chord in space, and refining beside it folded as in slice 1.
+- Rule: `scx_tess::curved::Rules::side_fails` on a round surface also takes a side off the poles
+  as failing alone when its middle in `uv` is a point of the surface farther than the chord from
+  its chord's middle: the pin's `fine_between` middle test, which the pin asks of its grid's
+  lines and never of an edge. The side is cut on its edge (the PF713 route). `side_fails` now
+  takes the face's `Surface`.
+- Mapping: partial; pin `fine_between` middle test -> `Rules::side_fails` (boundary sides of a
+  round surface). No ledger key changes.
+- Tests: `scx-boolean lens_near_pole::unequal_lens_aslant_meshes_at_every_chord` (5e-5 of the box diagonal, 0.01,
+  0.1, 1: no `scx_testkit::mesh` violation, volume within the chord's bound); the dimple mesh
+  test now shares its helper; `scx-tess curved::tests::a_round_side_whose_uv_strays_from_its_chord_fails_alone`.
+  No tests removed.
+- Cost (instructions:u, one core, best of 3; op = make+mesh minus make): lens at chord 1, scx
+  1.50M, pin 14.3M (0.10x); on slice 1 it was refused. Added work: one surface point per
+  boundary side off the poles of a triangle that fails its bound.
+- sampled: none. retries: none (a cut asked by a stated bound, the PF713 route). slow-downs:
+  none. solidcore bugs: none. pin-shape: none.
 ## PF1554 ssi35 slice 1 as built (12-06, area-ssi35-1): Bernstein form of a NURBS piece's partials over a box
 
 - scx-only: the pin's `geom::nurbs_enclosure` has the Taylor form alone (scx `NurbsSurface::partials_over_piece`, unchanged). New `NurbsSurface::partials_over_piece_tight::<N>(span, uv)` (scx-nurbs-surface `enclose/tight.rs`): the Taylor form about the middle met with the Bernstein form of the piece over the box. The Bernstein form maps the box to the unit square, takes the homogeneous partials at the box's corner in intervals (the existing A2.3 sum), turns the power form into Bernstein coefficients by positive sums, and builds `P_(a,b)` with `d^a_s d^b_t S = P_(a,b) / w^(a+b+1)` by `P_(a+1,b) = d_s P w - k d_s w P` in `scx_algo::bernstein::Bounded` (rounding carried); each partial lies in the hull of the coefficient ratios of `P` (raised) over `w^k` (rational convex hull; a polynomial piece takes the derivative patch's coefficients). Both forms are taken up front for every box; where the Bernstein form is not available (a point-wide direction, weight coefficients not proved positive, not finite) the result is the Taylor form's. `Surface::jet_over` / `jet1_over` use it through `Patch::jet_tight` / `jet1_tight`; `Patch::jet`, `jet1`, `jet4`, `Near` and every other enclosure keep the Taylor form alone.

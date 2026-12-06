@@ -100,6 +100,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
 - [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
+- [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
 
 **Curves and surfaces**
 
@@ -991,6 +992,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 5 faces, volume 60. The fold cancels exactly against its host. A fold not proved exact is refused `FoldedFace` (`crates/scx-mesh/tests/faceted.rs`, `coplanar_triangles_facing_opposite_ways_stay_separate_faces`, `a_fold_not_exactly_in_its_hosts_plane_is_refused`).
 - Evidence: the pin's own test assertions (6 faces, volume 60) and the closed form; research 88, "PF fixes 3 slice 1 as built".
 - Seen: current pin, by its test.
+
+### `dimple-near-pole-mesh-fold`
+
+**A ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.**
+
+- Input: brep-bench `singular/ball-dimpled-a-hair-from-its-cutters-pole`: a ball r 10 at the origin less a ball r 0.8 at distance 10.4, height 5.501, turned 120 deg about z. The small ball's pole lies 80 nm inside the large one, so the dimple's rim passes about 0.1 um from it. Meshed by chord alone at 5e-5 of the box's diagonal (the brep-bench runner's), 0.01, 0.1 and 1.
+- Truth: the dimple is part of the small sphere, smooth, with its normal pointing into the small ball everywhere, so no triangle of it faces the other way.
+- solidcore: at 0.01 and 0.1 one triangle of the dimple, with a corner at the pole, faces out of the small ball (1 of 200 and 1 of 23), with no error and no face named over its tolerance. At the runner's chord the dimple is left unmeshed ("its pcurve is 0.0185 mm off the edge"), and at 1 it is left unmeshed ("boundary winds around the surface").
+- scx: meshed at every chord, with no violation and the volume within the chord's bound (PF1558, `scx-boolean lens_near_pole::ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord`).
+- Evidence: a pin probe of `solidcore_tess::plan` at each chord, each triangle on the small sphere tested against the sphere's normal at its centroid; the mesh oracle of `scx-testkit` on scx's mesh; research 88, "tess-pole1 port slice 1 as built".
+- Seen: pin `303f928276`.
 
 ## Curves and surfaces
 
