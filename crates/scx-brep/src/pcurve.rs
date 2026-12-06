@@ -1080,7 +1080,7 @@ fn place_items(
                     };
                     // The leaving curve on the arriving one's copy.
                     let l = l.onto(target - start, periods)?;
-                    unturning(surface, along, sign, [a, &l], zone)
+                    unturning(surface, along, sign, [a, &l], zone, period)
                         .ok_or(PcurveWriteError::PoleTurnUndecided { lp, at: k })
                 };
                 let turn = match (pole, periods) {
@@ -2359,6 +2359,13 @@ impl OnPole {
                 };
                 l.axis() == across && l.rate() == 0.0
             }
+            // A spline whose control points all stand at one coordinate along the pole's
+            // line: the curve lies in their hull, so on that line (a seam written as a
+            // spline).
+            Curve2::Nurbs(n) => n
+                .points()
+                .split_first()
+                .is_some_and(|(first, rest)| rest.iter().all(|p| p.get(along) == first.get(along))),
             _ => false,
         };
         if !straight {
@@ -2397,19 +2404,48 @@ impl OnPole {
 /// than the rounding there, its 3D distance from the seam's point at its height over the
 /// face's zone plus both ends' budgets, else `None`. Arriving and leaving on seams (one line
 /// both ways: a cap's loop going up one side of its seam and down the other) is the whole
-/// turn, as before. Neither a seam: `None`.
+/// turn, as before.
+///
+/// One edge arriving and leaving (a seam or a slit to the pole and back, written on the
+/// one copy whatever its shape) is the whole turn: the face lies on both sides of it.
+///
+/// Neither a seam (a boundary circle passing beside a sphere's pole, closer than the zone,
+/// merged onto it: its two pieces leave the pole along the meridian nearest it, one each
+/// side): each curve's half from the pole to its middle must be enclosed on one side of the
+/// meridian `c` the pass meets at (along `along`, within the rounding [`meets`] reads the
+/// meeting with), the two on opposite sides, and each middle must stand off the meridian as
+/// above. The curves then cross the meridian at the pole, and the leaving one's side is its
+/// side of the arriving one. Both on one side (a cusp), or either half not enclosed on one
+/// side: `None`.
 fn unturning(
     surface: &Surface,
     along: usize,
     sign: f64,
     [arriving, leaving]: [&OnPole; 2],
     zone: f64,
+    period: f64,
 ) -> Option<bool> {
+    // One edge both ways (a seam or slit to the pole and back): the face lies on both sides
+    // of it, all round the pole.
+    if arriving.edge == leaving.edge {
+        return Some(false);
+    }
     let (curve, is_arriving, (c, [b0, b1])) = match (arriving.seam(along), leaving.seam(along)) {
         (Some(_), Some(_)) => return Some(false),
         (None, Some(s)) => (arriving, true, s),
         (Some(s), None) => (leaving, false, s),
-        (None, None) => return None,
+        (None, None) => {
+            let end = arriving.pc.point(if arriving.at_end {
+                arriving.interval.max()
+            } else {
+                arriving.interval.min()
+            });
+            let c = if along == 0 { end.x } else { end.y };
+            let reach = zone + arriving.budget + leaving.budget;
+            let sa = beside_meridian(surface, along, arriving, c, period, reach)?;
+            let sl = beside_meridian(surface, along, leaving, c, period, reach)?;
+            return (sa != sl).then_some(sl * sign > 0.0);
+        }
     };
     let (mid, h0, h1) = curve.half();
     let bx = curve.pc.enclose_over(h0, h1);
@@ -2437,6 +2473,40 @@ fn unturning(
     } else {
         d * sign > 0.0
     })
+}
+
+/// The side (+1 or -1, along `along`) of the meridian at `c` on which `curve`'s half from
+/// the pole to its middle lies: its enclosure on that side, within the rounding [`meets`]
+/// reads a meeting with (`period * 1e-12`), and its middle standing off the meridian by more
+/// than `reach` in space. `None` otherwise.
+fn beside_meridian(
+    surface: &Surface,
+    along: usize,
+    curve: &OnPole,
+    c: f64,
+    period: f64,
+    reach: f64,
+) -> Option<f64> {
+    let (mid, h0, h1) = curve.half();
+    let bx = curve.pc.enclose_over(h0, h1);
+    let span = if along == 0 { bx.x } else { bx.y };
+    let tol = period * 1e-12;
+    let side = if span.lo >= c - tol {
+        1.0
+    } else if span.hi <= c + tol {
+        -1.0
+    } else {
+        return None;
+    };
+    let m = curve.pc.point(mid);
+    let on = if along == 0 {
+        Point2::new(c, m.y)
+    } else {
+        Point2::new(m.x, c)
+    };
+    let sep = (surface.point(m) - surface.point(on)).length();
+    // NaN stands off by nothing.
+    (sep.partial_cmp(&reach) == Some(core::cmp::Ordering::Greater)).then_some(side)
 }
 
 /// A loop that passes one pole twice (a cut ending at the pole the face's own pole use
