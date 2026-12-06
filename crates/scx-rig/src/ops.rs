@@ -51,6 +51,9 @@ pub const MAPPED: &[&str] = &[
     "offset_faces",
     "draft",
     "merge_faces",
+    "screw_sweep",
+    "untrim_face",
+    "extend_sheet",
 ];
 
 /// A traced op scx built.
@@ -93,6 +96,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "sweep_stations" => none(cx, sweep_stations),
         "make_sphere" => none(cx, sphere),
         "make_torus" => none(cx, torus),
+        "screw_sweep" => none(cx, screw_sweep),
         "boolean" | "boolean_tagged" => boolean(op, params, &bodies(inputs), cx),
         "union_all" => union_all(&bodies(inputs), cx),
         _ if crate::blend::OPS.contains(&op) => blend(op, params, inputs, cx),
@@ -103,6 +107,8 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "offset_faces" => offset_faces(params, inputs, cx),
         "draft" => draft(params, inputs, cx),
         "merge_faces" => merge_faces(params, inputs, cx),
+        "untrim_face" => untrim_face(params, inputs, cx),
+        "extend_sheet" => extend_sheet(params, inputs, cx),
         "split_faces" => crate::split::split_faces(params, inputs, cx),
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
@@ -395,6 +401,48 @@ fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     joined(bodies, cx)
 }
 
+/// `screw_sweep` (profile, origin, direction, pitch, turns, tolerance): `scx_paths::sweep_helix`
+/// of each region the profile bounds in its own plane ([`section_plane`]: through the axis,
+/// a thread's section, or across it, a screwed disc), carried `turns` right-handed turns about
+/// the axis through `origin` along `direction`, rising `pitch` (signed) per turn, capped, a
+/// wall per profile piece (the pin's `ScrewWalls::Pieces`). The pin's `tolerance` is how near
+/// its fitted walls lie to the true screw surfaces; scx's walls are the screw surfaces
+/// themselves (exact, or under `Owed::HelixTilt` across the axis), so it is read and
+/// checked only (finite and positive, as the pin asks).
+fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let (Some(o), Some(axis), Some(pitch), Some(turns), Some(tol)) = (
+        point(get(p, "origin")),
+        vector(get(p, "direction")),
+        num(get(p, "pitch")),
+        num(get(p, "turns")),
+        num(get(p, "tolerance")),
+    ) else {
+        return Err(input(
+            "screw_sweep",
+            "origin, direction, pitch, turns or tolerance",
+        ));
+    };
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err(input("screw_sweep", "tolerance"));
+    }
+    let profile = get(p, "profile");
+    let frame = section_plane(profile, cx.doc.resolution().zone().mm())
+        .ok_or_else(|| Land::Unsupported("screw_sweep profile in no plane".into()))?;
+    let helix = scx_paths::Helix {
+        pitch,
+        turns,
+        law: &[],
+        continuous_flanks: false,
+    };
+    let mut bodies = Vec::new();
+    for r in regions("screw_sweep", profile, &frame, cx)? {
+        let m = scx_paths::sweep_helix(&r, &frame, o, axis, &helix, cx)
+            .map_err(|e| landed(e.kind(), e.name()))?;
+        bodies.push(m.body);
+    }
+    joined(bodies, cx)
+}
+
 /// `sweep` (profile, path, frame, cap): `scx_paths::sweep_point_path` of each region the
 /// profile bounds along the path's pieces (lines, arcs, NURBS: `scx_paths::curve_segs`), the
 /// pin's `sweep_placed`. `frame: follow` keeps the profile square to the path (the plane at the
@@ -619,6 +667,72 @@ fn merge_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
         .heal(&keep.into_iter().collect(), cx.doc)
         .map_err(|_| input("merge_faces", "keep: an edge the body does not hold"))?;
     finished(draft, cx)
+}
+
+/// `extend_sheet` (`edge`, `distance`, `how`) of one operand: `scx_local::extend_sheet` of
+/// the picked boundary edge, grown `distance` outward across its face, continued as `how`
+/// says (`natural`, `tangent` or `curvature`; an analytic surface continues as itself for each).
+fn extend_sheet(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    use scx_local::Continuation;
+    let o = one("extend_sheet", inputs)?;
+    let edges = picked("extend_sheet", crate::pick::edges(get(p, "edge"), o))?;
+    let d = num(get(p, "distance")).ok_or_else(|| input("extend_sheet", "distance"))?;
+    let how = match get(p, "how").as_str() {
+        Some("natural") => Continuation::Natural,
+        Some("tangent") => Continuation::Tangent,
+        Some("curvature") => Continuation::Curvature,
+        _ => return Err(input("extend_sheet", "how")),
+    };
+    scx_local::extend_sheet(o.body, &edges, Length::from_mm(d), how, cx)
+        .map(|done| Ran {
+            body: done.body,
+            work: done.report.work,
+        })
+        .map_err(|e| landed(e.kind(), &format!("extend_sheet {e}")))
+}
+
+/// `untrim_face` (`face`, `holes`, `outer`, `in_place`) of one operand: `scx_local::untrim` of the
+/// picked face, every hole taken away (`holes` null: the pin's `Holes::All`) and, with
+/// `outer`, its outer loop put back on the surface's natural box. A face of a solid is copied
+/// out as a sheet of its own (the pin's `in_place` false); a sheet's face is untrimmed where
+/// it is, so a copy out of a sheet of several faces, a solid's face untrimmed in the solid,
+/// and holes named by point, are not mapped yet.
+fn untrim_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    use scx_local::{Holes, Untrim};
+    let o = one("untrim_face", inputs)?;
+    let faces = picked("untrim_face", crate::pick::faces(get(p, "face"), o, cx))?;
+    let [face] = faces.as_slice() else {
+        return Err(input("untrim_face", "face: one face"));
+    };
+    if !get(p, "holes").is_null() {
+        return Err(Land::Unsupported("untrim_face holes by point".into()));
+    }
+    let (Some(outer), Some(in_place)) = (get(p, "outer").as_bool(), get(p, "in_place").as_bool())
+    else {
+        return Err(input("untrim_face", "outer or in_place"));
+    };
+    // a solid's face has the solid on one side (the sides of a sheet's face are both outside)
+    let solid = o
+        .body
+        .face(*face)
+        .is_some_and(|f| f.record().sides[0] != f.record().sides[1]);
+    if !in_place && !solid && o.body.faces().len() > 1 {
+        return Err(Land::Unsupported("untrim_face copy out of a sheet".into()));
+    }
+    if in_place && solid {
+        return Err(Land::Unsupported("untrim_face in a solid".into()));
+    }
+    let what = if outer {
+        Untrim::Outer { holes: Holes::All }
+    } else {
+        Untrim::Holes(Holes::All)
+    };
+    scx_local::untrim(o.body, *face, what, cx)
+        .map(|u| Ran {
+            body: u.done.body,
+            work: u.done.report.work,
+        })
+        .map_err(|e| landed(e.kind(), &format!("untrim_face {e}")))
 }
 
 /// `boolean` and `boolean_tagged` (op: union, subtract or intersect) of two operands:
