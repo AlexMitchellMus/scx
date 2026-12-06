@@ -33,6 +33,7 @@
 //! the allowance), and it is decided before anything is asked.
 
 use scx_brep::{EdgeShape, Face, UseGeom};
+use scx_curve::Curve2;
 use scx_num::budget::Budget;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -126,9 +127,14 @@ pub(super) fn boundary_within(
         if acc <= zone || *interval != *on {
             return false;
         }
+        // Only the stretch of the pcurve inside the strip can hold the point a common point
+        // reaches, so only that stretch is measured.
+        let Some((t0, t1)) = stretch_in(pcurve, (on.min(), on.max()), strip) else {
+            continue;
+        };
         // perf: one measured gap per edge use beside a side whose reach is proved and whose
-        // recorded accuracy leaves no room, as the bands measure theirs (row PF1483).
-        let (t0, t1) = (on.min(), on.max());
+        // recorded accuracy leaves no room, over its stretch in the strip, as the bands
+        // measure theirs (row PF1483).
         let measured =
             super::band::image_gap(face.surface(), pcurve, curve, (t0, t1), zone, room, budget);
         if !measured.is_some_and(|g| g <= room) {
@@ -136,6 +142,36 @@ pub(super) fn boundary_within(
         }
     }
     true
+}
+
+/// How many equal pieces [`stretch_in`] reads a pcurve in: a choice of method, as the bands'
+/// first pieces are (each piece one enclosure in uv).
+const PIECES: usize = 64;
+
+/// The hull of the pieces of `pcurve` over `[t0, t1]` (cut in [`PIECES`]) whose enclosures
+/// meet `strip`: every parameter where the pcurve lies in the strip is inside it. `None`
+/// where no piece meets it.
+fn stretch_in(pcurve: &Curve2, (t0, t1): (f64, f64), strip: Extent2d) -> Option<(f64, f64)> {
+    let at = |k: usize| {
+        if k >= PIECES {
+            t1
+        } else {
+            t0 + (t1 - t0) * (k as f64 / PIECES as f64)
+        }
+    };
+    let mut out: Option<(f64, f64)> = None;
+    for k in 0..PIECES {
+        let (a, b) = (at(k), at(k + 1));
+        let p = pcurve.enclose_over(a, b);
+        let meets = p.x.lo <= strip.x_max()
+            && p.x.hi >= strip.x_min()
+            && p.y.lo <= strip.y_max()
+            && p.y.hi >= strip.y_min();
+        if meets {
+            out = Some(out.map_or((a, b), |(lo, _)| (lo, b)));
+        }
+    }
+    out
 }
 
 /// One side of a net: the sign `way` its rows from the side are read with, the parameter
