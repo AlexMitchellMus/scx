@@ -63,7 +63,9 @@ use scx_surface::blend::Section;
 use super::quadric_ball::Quadric;
 
 pub(crate) mod certify;
-use super::{BlendOptions, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing};
+use super::{
+    BlendOptions, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing, default_within,
+};
 use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
 
 /// The pin's `EFF_ZERO`: the least determinant a Newton step is taken through.
@@ -806,17 +808,7 @@ pub(crate) fn curved_setbacks(
                 });
             }
             Some(d) => d.mm(),
-            None => {
-                let fit = room - 0.25 * r;
-                let d = default.min(fit);
-                if !(d >= least) {
-                    return Err(SetbackError::TooLong {
-                        edge: e,
-                        largest: Length::from_mm(room),
-                    });
-                }
-                d
-            }
+            None => default_within(e, default, room, r, least)?,
         };
         let k = ends.len();
         let Some((centre, along, feet, rails, (t, point))) = ring.end_at(k, chosen, tol) else {

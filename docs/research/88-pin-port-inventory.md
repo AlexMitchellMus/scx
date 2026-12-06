@@ -39260,3 +39260,15 @@ Before this, `ef` measured the edge's end point again, 4e-16 from the vertex `ve
 The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-5 overhang are those steps' tests.
 
 sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.
+
+## PF1286 as built (12-06)
+
+**Pin.** `set_backs` (setback.rs 1104-1225) gives an edge with no setback asked the rule's default held to its room less a quarter of its radius (`fit = room - 0.25 r`), and marks it not fitting where that is under the least; `build_setback_fill` (3030, at 3053) then refuses the corner as overflowing ("the rounds beside an edge at a setback corner cross past the room on that edge"). The room is the edge's length less the far end's claim, which unasked is where the far corner's rails cut the round (`gather_ends` `PastRails` at 1567).
+
+**scx.** The curved path (`corner/curved.rs` `curved_setbacks`) already held the default this way; the planar `corner::setbacks` took the default unchecked. Both now call one `corner::default_within(e, default, room, r, least)`, which shrinks the default to `room - 0.25 r` and refuses `SetbackError::TooLong { largest: room }` where that is under the least. `room` already subtracts the far claim (the asked setback there, else the far corner's clearing, its rail cut), so the one check covers both the overflow and the far rail cut.
+
+**Probe** (pin and scx, a 10 x 10 x `h` box, the three edges at the origin rounded with no setback asked). Radii 0.6, 0.8 and 1 up the short edge (default 1.5 there): the pin builds `h` 1.7, 1.5 and 1.3 and refuses 1.2 (no convex fill); scx before refused 1.5 and 1.3 (`TooLong` naming the room: the default ran past the edge's end), now builds them, volumes within 1e-5 of the pin's (the planar fill is not the pin's surface), and still refuses 1.2. Radii 1, 0.8 and 0.6 up the short edge: both build `h` 1.4 to 3 to the pin's volume and refuse 1.1 and 1.0 (pin overflow, scx `TooLong` naming `h` less the margin), before and after.
+
+**Tests.** scx-blend `setback_overlap::a_default_setback_longer_than_its_room_is_held_to_it` and `a_default_setback_past_its_room_is_refused_naming_the_room` (new). No pin test covers an unasked default past its room (the pin's setback tests ask their setbacks): noted in the test gaps.
+
+Ledger: `build_setback_fill` partial -> ported. sampled: none. retries: none. solidcore bugs: none.
