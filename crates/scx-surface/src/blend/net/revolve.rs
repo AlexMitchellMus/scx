@@ -1,0 +1,214 @@
+// Written for solidcorex. Apache-2.0.
+//! The revolution net (ruled 12-06, "exact rational rounds, amended"; the pin's exact round
+//! of class `Circle`, `net_kind` revolution, and its leader map): a circular round of constant
+//! radius on a circle spine about its supports' common axis is its section turned about the
+//! axis ([`super::super::exact::Revolved`]), so its net is that section revolved, exactly:
+//! the rational quadratic arcs of the angle ([`Arcs::bezier`], the pin's NURBS-compatible
+//! quarter arcs) along `u` times the section's exact arcs down `v`. A ring, horn or spindle
+//! torus alike, a few spans for the whole turn where the Hermite net needs thousands.
+//!
+//! **The leader map.** The net's `u` is not the spine's angle `t`: it is the arcs parameter of
+//! it, `u = arcs.parameter(t)` and `t = arcs.angle(u)` ([`Leader::Arcs`], the pin's
+//! `LeaderMap` between the net and its leader), the tangent of a half angle per quarter. A
+//! reader that asks the net at a spine parameter asks it at `u(t)`.
+//!
+//! **Its form.** Each quarter (or the part of one inside the run) is one span: its arc's
+//! three control values `(c_i, s_i, w_i)` turn each section control point `(rho_j, h_j)`
+//! with weight `w_j` to `o + h_j a + rho_j (c_i x + s_i y)` with weight `w_i w_j`, which is
+//! exact because the point is affine in the arc's homogeneous point. The quadratic span is
+//! raised to the cubic one exactly (`H_0`, `(H_0 + 2 H_1) / 3`, `(2 H_1 + H_2) / 3`, `H_2` in
+//! homogeneous form), so the net has the Hermite net's form: degree 3 in `u` with interior
+//! knots of multiplicity 3, one row per control point, and every reader of its rows reads it.
+//!
+//! **Its certificate.** The net is the revolved section in the reals, so a span's bound is
+//! its control data's rounding alone: each stored homogeneous coordinate is the exact one's
+//! within `gamma(n)` of the sum of its terms' magnitudes, `n` the operations that made it
+//! (the section's apex, the arc's control value, the turn, the weight's product, the
+//! elevation), and with `dX`, `dw` those bounds, `R` the control points' reach from the origin
+//! and `w~` the least weight, the net is within `(max dX + R max dw) / w~` of the exact
+//! revolution at every `(u, v)` of the span (the Hermite certificate's step 5). The
+//! revolution is the blend's surface to the rounding [`super::super::exact`] classes it at.
+
+use core::f64::consts::TAU;
+
+use scx_curve::arcs::Arcs;
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+
+use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, WIDE};
+use crate::blend::exact::{Revolved, revolved};
+
+/// How a net's `u` runs along its blend's spine (module docs, "The leader map").
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Leader {
+    /// `u` is the spine parameter `t`: the Hermite net.
+    Spine,
+    /// `u` is the arcs parameter of the spine's angle `t`: the revolution net.
+    Arcs(Arcs),
+}
+
+impl Leader {
+    /// The net's `u` at the spine parameter `t`.
+    #[must_use]
+    pub fn u(self, t: f64) -> f64 {
+        match self {
+            Self::Spine => t,
+            Self::Arcs(a) => a.parameter(t),
+        }
+    }
+
+    /// The spine parameter at the net's `u`.
+    #[must_use]
+    pub fn t(self, u: f64) -> f64 {
+        match self {
+            Self::Spine => u,
+            Self::Arcs(a) => a.angle(u),
+        }
+    }
+}
+
+/// The operations a stored homogeneous coordinate is the exact one's rounding by (module
+/// docs, "Its certificate"): the section's apex (6), the arc's control value (4), the turn
+/// (4), the weight's product (1) and the elevation (3).
+const OPS: usize = 18;
+
+impl Blend {
+    /// The revolution net of a circular round of constant radius on a circle spine about its
+    /// supports' common axis, over `along` (spine parameters), each span certified within its
+    /// rounding (module docs); `None` for every other blend, whose net is
+    /// [`Blend::to_nurbs`]'s. Decided from the definition, before anything is built.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Refused`] for a run not finite, with no width or past one turn, a
+    /// tolerance not finite and positive, a section of half a turn (no one arc between its
+    /// feet), or a span whose rounding passes the tolerance; [`NetError::Net`] on overflow.
+    pub fn to_nurbs_revolved(
+        &self,
+        along: Extent1d,
+        tolerance: f64,
+    ) -> Result<Option<BlendNet>, NetError> {
+        super::check(along, tolerance, NetFit::Exact)?;
+        let Some(rev) = revolved(self) else {
+            return Ok(None);
+        };
+        let (layout, section) = section(&rev).ok_or(NetError::Refused)?;
+        let arcs = Arcs::turn(TAU);
+        let leader = Leader::Arcs(arcs);
+        let (u0, u1) = (leader.u(along.min()), leader.u(along.max()));
+        if !(u0 < u1 && arcs.fits(u0, u1)) {
+            return Err(NetError::Refused);
+        }
+        let (knots, ctrl) = arcs.bezier(u0, u1);
+        // `lo` three times, each break twice, `hi` three times: the spans' ends in order
+        let mut ends: Vec<f64> = knots.iter().copied().skip(2).step_by(2).collect();
+        ends.dedup();
+        let mut done = Vec::with_capacity(ends.len().saturating_sub(1));
+        // span `k` reads the arc's control values `2k ..= 2k + 2`
+        for (w, c) in ends.windows(2).zip(ctrl.windows(3).step_by(2)) {
+            let (&[ua, ub], &[c0, c1, c2]) = (w, c) else {
+                return Err(NetError::Refused);
+            };
+            let arc = [c0, c1, c2];
+            let (rows, bound) = span_rows(&rev, &section, arc);
+            if !(bound <= tolerance) {
+                return Err(NetError::Refused);
+            }
+            done.push(Laid {
+                t: [ua, ub],
+                rows,
+                proof: SpanProof::Certified { bound },
+            });
+        }
+        super::build_led(
+            self,
+            along,
+            tolerance,
+            layout,
+            &done,
+            How::Certified,
+            leader,
+        )
+        .map(Some)
+    }
+}
+
+/// The section at the spine's angle `0` in the meridian: its form down `v` and its control
+/// points `(rho, h, w)` (Euclidean, with weights), support 0's foot first; one arc to
+/// [`WIDE`], two past it, as the Hermite net's sections. `None` for a section of half a turn.
+fn section(r: &Revolved) -> Option<(Layout, Vec<(Point2, f64)>)> {
+    let (c, rad) = (r.centre, r.radius);
+    let [f0, f1] = r.feet;
+    let (a, b) = (f0 - c, f1 - c);
+    let tip = |a: scx_num::vector2d::Vec2, b: scx_num::vector2d::Vec2| {
+        let m = a + b;
+        let mm = m.dot(m);
+        (mm > 0.0).then(|| (c + m * (2.0 * rad * rad / mm), mm.sqrt() / (2.0 * rad)))
+    };
+    let m = a + b;
+    if m.length() <= r.tol {
+        return None;
+    }
+    let (p, w) = tip(a, b)?;
+    if w >= WIDE {
+        return Some((Layout::Arc, vec![(f0, 1.0), (p, w), (f1, 1.0)]));
+    }
+    let mid = m * (rad / m.length());
+    let (p0, w0) = tip(a, mid)?;
+    let (p1, w1) = tip(mid, b)?;
+    Some((
+        Layout::TwoArcs,
+        vec![(f0, 1.0), (p0, w0), (c + mid, 1.0), (p1, w1), (f1, 1.0)],
+    ))
+}
+
+/// One span's four rows of homogeneous control points (the quadratic arc `arc` turning the
+/// section, raised to cubic) and its rounding bound (module docs).
+fn span_rows(
+    r: &Revolved,
+    section: &[(Point2, f64)],
+    arc: [(f64, f64, f64); 3],
+) -> ([Vec<Hom<f64>>; 4], f64) {
+    let g = gamma(OPS);
+    let mut d_x = 0.0_f64;
+    let mut d_w = 0.0_f64;
+    let mut reach = 0.0_f64;
+    let mut least = f64::INFINITY;
+    let o = r.o - Point3::ORIGIN;
+    let quad: [Vec<Hom<f64>>; 3] = arc.map(|(c, s, wu)| {
+        section
+            .iter()
+            .map(|&(q, wv)| {
+                let p = r.turned(q, c, s);
+                let w = wu * wv;
+                // the magnitudes of the terms that made each coordinate
+                let size = o.max_dimension() + q.y.abs() + q.x.abs() * (c.abs() + s.abs());
+                d_x = d_x.max(g * size * w);
+                d_w = d_w.max(g * w);
+                reach = reach.max((p - Point3::ORIGIN).max_dimension());
+                least = least.min(w);
+                [p.x * w, p.y * w, p.z * w, w]
+            })
+            .collect()
+    });
+    let [h0, h1, h2] = &quad;
+    let mix = |x: &[Hom<f64>], y: &[Hom<f64>]| -> Vec<Hom<f64>> {
+        x.iter()
+            .zip(y)
+            .map(|(p, q)| {
+                let mut m = [0.0; 4];
+                for ((m, a), b) in m.iter_mut().zip(p).zip(q) {
+                    *m = (a + 2.0 * b) / 3.0;
+                }
+                m
+            })
+            .collect()
+    };
+    let rows = [h0.clone(), mix(h0, h1), mix(h2, h1), h2.clone()];
+    // the elevated rows' weights are convex combinations of the quadratic's: no less
+    let bound = (d_x + reach * d_w) / least;
+    (rows, bound)
+}

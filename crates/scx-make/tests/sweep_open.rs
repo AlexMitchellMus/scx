@@ -519,10 +519,11 @@ fn a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies() {
 /// KC-18 item 2 with KC-2: a chain drawn part way along the path, its plane crossing it, is
 /// carried back to the path's start as a region's profile is: the line `10` along `x` drawn at
 /// height 1 over a path up `z` by 5 sweeps the whole path (area 50, from the start's height to
-/// the end's). A chain tilted at the start of a path with a corner is still refused by name:
-/// the mitred walls need the profile square to the path.
+/// the end's). A chain whose plane holds the path's direction at the start of a path with a
+/// corner is refused by name: it sweeps no walls (a chain merely tilted there is built,
+/// `a_tilted_chain_along_lines_meets_on_the_mitre_planes`).
 #[test]
-fn a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused() {
+fn a_chain_part_way_along_is_carried_back_and_one_along_the_path_at_a_corner_refused() {
     let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
     let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
     let at_one = Frame::new(p3(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
@@ -532,7 +533,11 @@ fn a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused()
     assert!(has(Point3::ORIGIN) && has(p3(10.0, 0.0, 5.0)));
     let over = line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0));
     assert!(matches!(
-        refused(&line10, &tilted(false), &[up, over]),
+        refused(
+            &line10,
+            &Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+            &[up, over]
+        ),
         MakeError::Refused(Refusal::Placement { .. })
     ));
 }
@@ -841,4 +846,81 @@ fn cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled() {
     });
     near(area_of(&body), want, 1e-8);
     assert_eq!(mitre(&body), 1);
+}
+
+/// kc-make6 (KC-18): a chain tilted from a path of lines at its start is swept where it lies,
+/// as SolidCraft's `sweep_sheet` sweeps it: each line's walls the section moved along it, cut
+/// on each corner's mitre plane, where the runs meet exactly (the turn and the mitre's
+/// reflection differ by `-2 c t2` on a point `c` along the arriving tangent). [`tilted`]'s
+/// frame, up 5 then 5 along `-y`:
+///
+/// - The bent chain `(0,0)-(0,4)-(3,4)`, facing the path's way and against it: four plane
+///   walls, the truth each planar quadrilateral's area from its corners. A point `p` of the
+///   start section reaches the mitre plane (normal `(0,-1,1)/sqrt 2` through the corner `c`)
+///   at `p + s z`, `s = (c - p).n / z.n`; the leaving run carries the turned section
+///   `c + R p` (`R` the quarter turn about `x` taking `z` to `-y`) back to the same point, and
+///   on to `c + R p - 5 y`. The application's areas `109.523964332` and `30.079010885`.
+/// - A line then a half circle over the top: the arc's walls are elliptic cylinders (the
+///   oblique extrusion of a circle), ruled between its exact forms in the sections. The
+///   application's area `149.009629446`, its faces and edges as ours. The check leaves the
+///   pair of the two ruled walls undecided, as it does procedural faces.
+#[test]
+fn a_tilted_chain_along_lines_meets_on_the_mitre_planes() {
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    let over = line(p3(0.0, 0.0, 5.0), p3(0.0, -5.0, 5.0));
+    let c = p3(0.0, 0.0, 5.0);
+    let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
+    let n = Vec3::new(0.0, -1.0, 1.0) * (0.5_f64.sqrt());
+    let quad = |a: Point3, b: Point3, cc: Point3, d: Point3| 0.5 * (cc - a).cross(d - b).length();
+    for (back, app) in [(false, 109.523964332), (true, 30.079010885)] {
+        let frame = tilted(back);
+        let (body, _) = swept(&bent, &frame, &[up, over]);
+        assert_eq!(body.faces().len(), 4);
+        assert_eq!(edges(&body), (12, 8), "back {back}");
+        let start: Vec<Point3> = [[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]
+            .iter()
+            .map(|q| Point3::ORIGIN + (*frame.x() * q[0] + *frame.y() * q[1]))
+            .collect();
+        let mitre: Vec<Point3> = start
+            .iter()
+            .map(|&p| p + Vec3::Z * ((c - p).dot(n) / Vec3::Z.dot(n)))
+            .collect();
+        let leaving: Vec<Point3> = start
+            .iter()
+            .map(|&p| c + turn(p - Point3::ORIGIN))
+            .collect();
+        for (m, l) in mitre.iter().zip(&leaving) {
+            // the leaving run's line through the turned point passes the arriving one's meet
+            let off = (*m - *l).cross(Vec3::Y).length();
+            assert!(off <= 1e-12, "off {off}");
+        }
+        let end: Vec<Point3> = leaving.iter().map(|&p| p - Vec3::Y * 5.0).collect();
+        let want: f64 = (0..2)
+            .map(|j| {
+                quad(start[j], start[j + 1], mitre[j + 1], mitre[j])
+                    + quad(mitre[j], mitre[j + 1], end[j + 1], end[j])
+            })
+            .sum();
+        near(area_of(&body), want, 1e-12);
+        near(want, app, 1e-10);
+    }
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    // the check finds nothing wrong but leaves the two NURBS walls' pair undecided
+    let (body, _) = swept_procedural(&arched, &tilted(false), &[up, over]);
+    assert_eq!(body.faces().len(), 4);
+    assert_eq!(edges(&body), (12, 8));
+    near(area_of(&body), 149.009629446, 1e-10);
 }

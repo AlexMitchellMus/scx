@@ -100,6 +100,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
 - [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
+- [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
 
 **Curves and surfaces**
 
@@ -992,6 +993,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: the pin's own test assertions (6 faces, volume 60) and the closed form; research 88, "PF fixes 3 slice 1 as built".
 - Seen: current pin, by its test.
 
+### `dimple-near-pole-mesh-fold`
+
+**A ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.**
+
+- Input: brep-bench `singular/ball-dimpled-a-hair-from-its-cutters-pole`: a ball r 10 at the origin less a ball r 0.8 at distance 10.4, height 5.501, turned 120 deg about z. The small ball's pole lies 80 nm inside the large one, so the dimple's rim passes about 0.1 um from it. Meshed by chord alone at 5e-5 of the box's diagonal (the brep-bench runner's), 0.01, 0.1 and 1.
+- Truth: the dimple is part of the small sphere, smooth, with its normal pointing into the small ball everywhere, so no triangle of it faces the other way.
+- solidcore: at 0.01 and 0.1 one triangle of the dimple, with a corner at the pole, faces out of the small ball (1 of 200 and 1 of 23), with no error and no face named over its tolerance. At the runner's chord the dimple is left unmeshed ("its pcurve is 0.0185 mm off the edge"), and at 1 it is left unmeshed ("boundary winds around the surface").
+- scx: meshed at every chord, with no violation and the volume within the chord's bound (PF1558, `scx-boolean lens_near_pole::ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord`).
+- Evidence: a pin probe of `solidcore_tess::plan` at each chord, each triangle on the small sphere tested against the sphere's normal at its centroid; the mesh oracle of `scx-testkit` on scx's mesh; research 88, "tess-pole1 port slice 1 as built".
+- Seen: pin `303f928276`.
+
 ## Curves and surfaces
 
 ### `deform-kept-tangent-turns-end-over`
@@ -1695,6 +1707,15 @@ Evidence: a probe of the application's `sweep_sheet` on the current pin (researc
 - scx (row `PF1495`) builds both on the recorded body, to 31658.749194 (1.4) and 31638.816636 (2): within 2.1e-5 and 1.0e-5 of the pin's own build (relative 6.6e-10, 3.2e-10), with the pin's 16 faces (`fillets_pin_tests_count.txt` `pt-5f9ad03b90549727#0`, `pt-5dd9286d12aa2c90#0`; `scx-blend arm_foot_corner`).
 
 Evidence: the pin's volumes on its own model (research 88, "blend-cases8 port slice 1 as built") and its recorded answers. Current pin.
+
+### `constant-round-second-radius-arc-patched`
+
+**The pin's constant round with a second radius (the fork's per-edge second radii) on a circular section builds a distorted arc where the radii differ by under a tenth, and drops the sections where they differ by more.** The solver (`constant_radius_from_edgeuse`) offsets the two faces by `r0` and `r1` and takes the spine where the offsets meet, the feet as its drops: a sound station. The section is the caller's.
+- The truth: the arc about the spine point through both feet exists only where the two feet are equally far from it (`r0 = r1`). Two offsets give a sound section only as a chord between the feet (the pin's Linear, exact; every pin test with a second radius is Linear) or as a conic tangent to both faces.
+- The application (`fillet_standard_solver/p1.rs` 3420-3523): a circular section is the arc about the spine point of radius `|p1 - c|`; where the radii differ by more than a tenth the section is dropped (fewer sections, or `TooFewCrossSections`); under a tenth the arc's end points are moved onto the feet (`edit_end_point`), so the arc is neither tangent to the faces nor a conic. Its ball definition gives none for `r0 != r1` (`fillet_executive/p2.rs` 3420-3425) and its conic generator refuses a two-distance fillet (`fillet_solver/p1.rs` 351). No pin test covers it.
+- scx (row `PF1289`, blend-port3 slice 2): `Chamfer::Offsets` holds the two offsets as the pin's station (`DefSize::Offsets`) and takes a chord only; a circle, a conic or a smooth section with two offsets is refused by name (`SizeError::OffsetsNeedChord`, `scx-blend chamfer_offsets::two_offsets_with_another_section_are_refused_by_name`).
+
+Evidence: reading of the pin's solver and generator at the current pin (research 88, "blend-port3 port slice 2 as built"; the options in the PF1289 note).
 
 ## Fixed in solidcore
 

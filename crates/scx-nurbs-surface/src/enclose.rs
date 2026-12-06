@@ -1210,5 +1210,7 @@ fn ders_basis(knots: &[f64], k: usize, p: usize, x: Ivl, ders: &mut [Ivl], work:
     }
 }
 
+mod tight;
+
 #[cfg(test)]
 mod tests;
