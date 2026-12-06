@@ -50,6 +50,7 @@ mod chart;
 pub mod chart_invert;
 mod close_gap;
 mod conic;
+pub mod cubic;
 mod curve;
 pub mod datum;
 mod deform;
@@ -81,6 +82,10 @@ pub use boost_line::{BoostLine2, Boosts};
 pub use chart::{Chart, ChartKind, OnChart};
 pub use close_gap::{GapClosed, GapFix, close_gap};
 pub use conic::{Circle, Circle2, Ellipse, Ellipse2};
+pub use cubic::{
+    CubicCheck, CubicError, CubicPiece, CubicStanding, CubicTest, Undecided, check_cubic,
+    cubic_chord_bound, cubic_pieces, cubic_standing,
+};
 pub use curve::{Curve, Curve2};
 pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::ParamShift;
