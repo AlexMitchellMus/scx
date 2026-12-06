@@ -743,7 +743,7 @@ fn arched_by(k: f64, top: impl Fn(f64) -> Segment) -> Vec<Segment> {
 /// weight 2, scaled by `k`.
 fn hyperbolic_arch(k: f64) -> Segment {
     let p = |x: f64, y: f64| Point2::new(k * x, k * y);
-    Segment::hyperbola(p(2.0, 0.0), p(0.0, 2.0), p(-2.0, 0.0), 2.0)
+    Segment::rational(p(2.0, 0.0), p(0.0, 2.0), p(-2.0, 0.0), 2.0)
         .unwrap_or_else(|| panic!("a hyperbola"))
 }
 

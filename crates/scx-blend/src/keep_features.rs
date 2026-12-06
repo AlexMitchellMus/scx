@@ -28,7 +28,8 @@
 //! the Boolean's; none is written twice.
 //!
 //! **Decided before the blend** ([`ahead`]), on the pin's step 1 and the band's closed form:
-//! an asked edge of one size (not a law) whose round is the same in every section, either
+//! an asked edge whose round is the same in every section (of one size, or a law on a
+//! straight edge between planes), either
 //! straight between two faces each a plane or a cylinder about a line along it, or a closed
 //! circle on a plane square to its axis whose other face turns about that axis (a rim); on
 //! each of its faces, a loop holding no asked edge whose rim edges are all concave (a boss) or
@@ -40,7 +41,10 @@
 //! line, for a rim strictly between the edge's circle and the contact's; on a cylinder along
 //! a straight edge, between its ends and on the far side from the axis of the plane through
 //! the edge and the contact ruling (the arc between them); on a cylinder or cone about a
-//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). On a
+//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). A law's
+//! band on a plane is held across within the law's least width over the footprint's span
+//! along the edge, from the law's certified range there (the pin trims its sheet whatever the
+//! size); a law on a rim or on a curved support is not read. On a
 //! curved support only a cut is kept (the pin's sections keep a cut on any support, and the
 //! Boolean here does the same). A boss stands only on a plane and its walls must keep inside
 //! its footprint's column: planes and cylinders along the normal, cones about it narrowing
@@ -186,9 +190,6 @@ pub(crate) fn ahead(
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     let mut budget = cx.budget();
     for ask in asks {
-        if matches!(ask.size, Size::Law(_)) {
-            continue;
-        }
         for &edge in &ask.edges {
             let Some(e) = body.edge(edge) else { continue };
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -279,6 +280,21 @@ pub(crate) fn ahead(
                 Err(_) => return Err(InsertError::Stopped),
             };
             let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            // a law's band narrows and widens with it: its least width over the footprint is
+            // read from the law's certified range (a straight `Curve::Line` edge only, whose
+            // parameter runs with the length along it; a law on a rim is not read)
+            let law = match (&ask.size, along) {
+                (Size::Law(l), Along::Line(dir)) => {
+                    let Some(w) =
+                        LawWidth::of(l, edge, e.ends(), curve, *interval, dir, &contact, a)
+                    else {
+                        continue;
+                    };
+                    Some(w)
+                }
+                (Size::Law(_), Along::Ring { .. }) => continue,
+                _ => None,
+            };
             for (k, &support) in contact.faces.iter().enumerate() {
                 let Some(&foot) = contact.station.feet().get(k) else {
                     continue;
@@ -290,7 +306,9 @@ pub(crate) fn ahead(
                 // the band on a plane, or on a curved support the round runs along (module
                 // docs); none on any other support
                 let band = match (along, normal, face.surface()) {
-                    (Along::Line(dir), Some(_), _) => Band::strip(a, b, dir, foot),
+                    (Along::Line(dir), Some(_), _) => Band::strip(a, b, dir, foot, law),
+                    // a law's band on a curved support is not read
+                    _ if law.is_some() => continue,
                     (Along::Ring { centre, axis }, Some(_), _) => Band::ring(centre, axis, a, foot),
                     (Along::Line(dir), None, Surface::Cylinder(c)) => {
                         let Some(band) = Band::arc(a, b, dir, foot, c.frame().origin(), zone)
@@ -431,6 +449,9 @@ enum Band {
         x: Vec3,
         /// Each slab's unit direction and span.
         slabs: Vec<(Vec3, [f64; 2])>,
+        /// A law round's width across a strip (its second slab, whose far side it then
+        /// replaces), read along the first.
+        law: Option<LawWidth>,
     },
     /// A rim round's on its plane: the ring between the edge's circle and the circle of the
     /// ball's contact.
@@ -444,6 +465,72 @@ enum Band {
         /// The ring's inner and outer radius.
         radii: [f64; 2],
     },
+}
+
+/// A law's band width along a straight edge between planes: the setback at the wedge is the
+/// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
+/// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
+#[derive(Clone, Copy)]
+struct LawWidth {
+    law: scx_surface::blend::Law,
+    t0: f64,
+    dt: f64,
+    per: f64,
+}
+
+impl LawWidth {
+    /// The width of the law `l` asked on `edge` (of `ends`, along `curve` over `interval` in
+    /// direction `dir` from `a`), at the wedge between the feet of `contact`; `None` for an
+    /// edge that is not a [`Curve::Line`], a law not on it, or a wedge or value that gives no
+    /// setback.
+    #[allow(clippy::too_many_arguments)]
+    fn of(
+        l: &crate::EdgeLaw,
+        edge: scx_brep::EdgeId,
+        ends: [scx_brep::VertexId; 2],
+        curve: &Curve,
+        interval: scx_num::extent1d::Extent1d,
+        dir: Vec3,
+        contact: &crate::trace::Contact,
+        a: Point3,
+    ) -> Option<Self> {
+        let Curve::Line(_) = curve else {
+            return None;
+        };
+        let (ta, tb) = (interval.min(), interval.max());
+        let law = l.on(edge, [ta, tb], ends).ok()?;
+        let into = |foot: Point3| {
+            let w = foot - a;
+            let across = w - dir * w.dot(dir);
+            let n = across.length();
+            (n > 0.0).then(|| across / n)
+        };
+        let feet = contact.station.feet();
+        let (b0, b1) = (into(*feet.first()?)?, into(*feet.get(1)?)?);
+        let wedge = scx_num::fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+        let length = (curve.point(tb) - a).dot(dir);
+        if length.is_nan() || length <= 0.0 {
+            return None;
+        }
+        // the setback is linear in the law's value: read it where the law is at its middle
+        let tm = 0.5 * (ta + tb);
+        let at = crate::size::law_at_wedge(law, edge, tm, wedge).ok()?;
+        let per = at.setbacks[0] / law.at(tm);
+        per.is_finite().then_some(Self {
+            law,
+            t0: ta,
+            dt: (tb - ta) / length,
+            per,
+        })
+    }
+
+    /// The least width over `along` (band measures), from the law's certified range there;
+    /// `None` where the range is not read.
+    fn least(&self, along: [f64; 2]) -> Option<f64> {
+        let [t0, t1] = along.map(|s| self.t0 + s * self.dt);
+        let range = self.law.range(t0.min(t1), t0.max(t1))?;
+        Some(range.lo * self.per)
+    }
 }
 
 /// What a footprint reaches, in its band's measures: for slabs, its span along each slab's
@@ -469,7 +556,8 @@ fn grow(span: &mut [f64; 2], lo: f64, hi: f64) {
 impl Band {
     /// A straight round's band on a plane: from the edge `a`..`b` along `dir` to the contact
     /// line through `foot`.
-    fn strip(a: Point3, b: Point3, dir: Vec3, foot: Point3) -> Self {
+    /// A law's band (`law`) narrows and widens along the edge.
+    fn strip(a: Point3, b: Point3, dir: Vec3, foot: Point3, law: Option<LawWidth>) -> Self {
         let w = foot - a;
         let across = w - dir * w.dot(dir);
         let width = across.length();
@@ -479,6 +567,7 @@ impl Band {
             at: a,
             x: dir,
             slabs: vec![(dir, [s.min(t), s.max(t)]), (into, [0.0, width])],
+            law,
         }
     }
 
@@ -516,6 +605,7 @@ impl Band {
             at: edge,
             x: dir,
             slabs: vec![(dir, [s.min(t), s.max(t)]), (n, [0.0, f64::INFINITY])],
+            law: None,
         })
     }
 
@@ -527,6 +617,7 @@ impl Band {
             at: centre,
             x: axis,
             slabs: vec![(axis, [h.min(k), h.max(k)])],
+            law: None,
         }
     }
 
@@ -637,10 +728,26 @@ impl Band {
     /// Whether `reach` lies strictly inside, by more than `zone`.
     fn holds(&self, reach: &Reach, zone: f64) -> bool {
         match self {
-            Self::Slabs { slabs, .. } => slabs
-                .iter()
-                .zip(&reach.0)
-                .all(|((_, [lo, hi]), r)| r[0] > lo + zone && r[1] < hi - zone),
+            Self::Slabs { slabs, law, .. } => {
+                // a law's strip is held across within its least width over the footprint's
+                // span along the edge, read once that span is inside the ends (the slabs are
+                // tested in order)
+                let along = reach.0.first();
+                slabs
+                    .iter()
+                    .zip(&reach.0)
+                    .enumerate()
+                    .all(|(i, ((_, [lo, hi]), r))| {
+                        let hi = match law {
+                            Some(l) if i == 1 => match along.and_then(|s| l.least(*s)) {
+                                Some(w) => w,
+                                None => return false,
+                            },
+                            _ => *hi,
+                        };
+                        r[0] > lo + zone && r[1] < hi - zone
+                    })
+            }
             Self::Ring { radii, .. } => reach
                 .0
                 .first()
@@ -715,7 +822,8 @@ fn curved_footprint(l: scx_brep::Loop<'_>, band: &Band, zone: f64) -> Option<Ext
 /// The footprint loop `l` of a support of normal `normal`, where it lies in the support's
 /// plane and whole in `band` (`None` otherwise), with its segments in a frame on the support
 /// (x along the band's edge, z along `normal`) where every use is a line, a circle, an
-/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]); the
+/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]) or a
+/// polynomial NURBS of degree 3 or less (its Bezier spans, [`scx_local::nurbs_spans`]); the
 /// segments are `None` for a footprint with another NURBS (a cut needs none). A whole ellipse
 /// is two arcs (a [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A
 /// NURBS's reach is its control polygon's (which holds it): a footprint near the band's side
@@ -837,10 +945,8 @@ fn footprint(
                         }
                     })
                 } else {
-                    // a polynomial NURBS: a cut is kept by its reach alone; a boss's column
-                    // is not made from one, the Boolean refusing the column's walls where
-                    // they meet the boss's at a span joint (PF1076)
-                    None
+                    // a polynomial NURBS: its Bezier spans, in the use's sense
+                    scx_local::nurbs_spans(n, *interval, u.sense(), &frame)
                 };
                 match spans {
                     Some(spans) => segs.extend(spans),
@@ -1284,6 +1390,9 @@ pub(crate) fn blend_kept(
             .iter()
             .find(|f| f.column.is_none())
             .map_or(first, |f| f.support);
+        // perf: SD91: under a law round this Boolean (the round's NURBS face against the
+        // planes it is tangent to) costs about 32x the round itself, 17.9x the pin's whole op
+        // for a kept hole under a law round 7 -> 9 (10.19G vs 0.568G instructions)
         let step = boolean(&at, body, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(face)(KeepError::Boolean(e)))?;
         let mapped = operand_origins(step.changes, |e| vec![live(&at, e)]);
@@ -1348,6 +1457,9 @@ pub(crate) fn blend_kept(
         let column = extrude(&region, frame, span, cx)
             .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
             .body;
+        // perf: SD92: a boss with a polynomial NURBS footprint makes NURBS walls on both the
+        // boss and its column; these two Booleans then cost 47.7G instructions for the 4-span
+        // spline boss under a round r 8 (main refused it at 0.325G; pin figure owed)
         let tool = boolean(body, &column, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         let step = boolean(&at, &tool.body, BooleanOp::Union, cx)

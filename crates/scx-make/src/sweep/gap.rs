@@ -432,7 +432,7 @@ impl Corner<'_> {
                 points: vec![start, c1, c2, end],
                 weights: vec![1.0; 4],
             },
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,

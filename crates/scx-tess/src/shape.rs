@@ -78,7 +78,7 @@ const FLOOR: f64 = 1e-3;
 
 /// A boundary segment no longer than this many resolution zones in space is not cut: its
 /// halves would be too short to tell apart.
-const SHORTEST: f64 = 4.0;
+pub(crate) const SHORTEST: f64 = 4.0;
 
 /// How many segments or points a circumcentre is held against for one unit of budget.
 ///

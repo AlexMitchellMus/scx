@@ -52,6 +52,21 @@ pub(super) fn spine_knots(spine: &Curve, lo: f64, hi: f64) -> impl DoubleEndedIt
     kv.into_iter().flat_map(move |kv| knots(kv, lo, hi))
 }
 
+/// Whether the box `u x v` runs past the domain of NURBS `s` along either axis; an analytic
+/// kind has no domain to run past. Past it the support is its end piece's polynomial
+/// continued ([`super::station::in_piece`]).
+pub(super) fn past_domain(s: &Surface, u: Ivl, v: Ivl) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return false;
+    };
+    [(ParamAxis::U, u), (ParamAxis::V, v)]
+        .into_iter()
+        .any(|(axis, x)| {
+            let d = n.knot_vector(axis).domain();
+            !(x.lo >= d.min() && x.hi <= d.max())
+        })
+}
+
 /// Whether `to` is past an interior knot line of `s` from the piece holding `from`, along
 /// either axis. The piece is taken from above at a line, as a station's is. Past the domain's
 /// end the end piece is the surface, and a kind with one parametrisation has no pieces.

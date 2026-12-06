@@ -92,21 +92,25 @@ pub enum Segment {
         /// Second end.
         end: Point2,
     },
-    /// The arc of a hyperbola's branch: the rational quadratic Bézier from `start` to `end`
-    /// with control point `apex` and middle weight `weight` above 1 (end weights 1), `s`
-    /// from 0 to 1, `(B0 start + w B1 apex + B2 end) / (B0 + w B1 + B2)`. Its tangent turns
-    /// less than a half turn (the arc lies in the triangle `start, apex, end`). The pin's
-    /// `Seg2::Conic` of weight past 1; an ellipse arc (weight below 1) is
-    /// [`Segment::Ellipse`] and a parabola (weight 1) a [`Segment::Cubic`]
-    /// ([`Segment::hyperbola`] refuses either).
-    Hyperbola {
+    /// A conic's arc held as its rational quadratic Bézier from `start` to `end` with control
+    /// point `apex` and middle weight `weight` (end weights 1), `s` from 0 to 1,
+    /// `(B0 start + w B1 apex + B2 end) / (B0 + w B1 + B2)`: the pin's `Seg2::Conic`. Any
+    /// weight above [`MIN_CONIC_WEIGHT`] but 1. Above 1 a hyperbola's arc, always held so.
+    /// Below 1 an ellipse's arc: [`Segment::conic`] holds it so only where it cannot certify
+    /// the ellipse's axes ([`crate::conic_ellipse`] refuses: the weight within its margin of
+    /// 1, or the construction's rounding not bounded), and [`Segment::rational`] (parts and
+    /// trims of a held conic) keeps it so; elsewhere an ellipse arc is a
+    /// [`Segment::Ellipse`], but nothing stops a caller of [`Segment::rational`] holding a
+    /// certifiable one this way (PF1614). A parabola (weight 1) is a [`Segment::Cubic`]. Its
+    /// tangent turns less than a half turn (the arc lies in the triangle `start, apex, end`).
+    Conic {
         /// First end.
         start: Point2,
         /// The control point, where the end tangents meet.
         apex: Point2,
         /// Second end.
         end: Point2,
-        /// The middle weight, above 1.
+        /// The middle weight: above [`MIN_CONIC_WEIGHT`], not 1.
         weight: f64,
     },
     /// The polynomial Bézier of degree 4 to [`crate::MAX_BEZIER_DEGREE`] of `controls`, `s`
@@ -116,6 +120,11 @@ pub enum Segment {
     // variant, so every `Segment` grows from 80 to about 192 bytes; measured by case-cost
     Bezier(scx_profile::Bezier),
 }
+
+/// The least middle weight a conic may have, exclusive: the pin's `check_regions` bar
+/// (`w > 1e-9`). Below it the arc hugs its chord within rounding and its measures' closed
+/// forms overflow (`1 / w^2`); [`Segment::conic`] and [`Segment::rational`] refuse it.
+pub const MIN_CONIC_WEIGHT: f64 = 1e-9;
 
 /// Which kind of [`Segment`] one is: what a reader that takes only some kinds names when it
 /// refuses the others.
@@ -132,8 +141,8 @@ pub enum SegmentKind {
     Ellipse,
     /// [`Segment::Cubic`].
     Cubic,
-    /// [`Segment::Hyperbola`].
-    Hyperbola,
+    /// [`Segment::Conic`].
+    Conic,
     /// [`Segment::Bezier`].
     Bezier,
 }
@@ -148,7 +157,7 @@ impl SegmentKind {
             Self::Circle => "circle",
             Self::Ellipse => "ellipse",
             Self::Cubic => "cubic",
-            Self::Hyperbola => "hyperbola",
+            Self::Conic => "conic",
             Self::Bezier => "bezier",
         }
     }
@@ -170,7 +179,7 @@ impl Segment {
             Self::Circle { .. } => SegmentKind::Circle,
             Self::Ellipse { .. } => SegmentKind::Ellipse,
             Self::Cubic { .. } => SegmentKind::Cubic,
-            Self::Hyperbola { .. } => SegmentKind::Hyperbola,
+            Self::Conic { .. } => SegmentKind::Conic,
             Self::Bezier(_) => SegmentKind::Bezier,
         }
     }
@@ -263,12 +272,12 @@ impl Segment {
     /// The conic arc from `start` through the control point `apex` to `end` of middle weight
     /// `weight` (end weights 1: the pin's `Seg2::Conic`), as the one segment kind that holds
     /// it: below 1 the arc of the ellipse it is ([`crate::conic_ellipse`]'s exact construction,
-    /// which certifies its own rounding), exactly 1 the parabola raised to its
-    /// [`Segment::Cubic`], above 1 the [`Segment::Hyperbola`].
+    /// which certifies its own rounding) where that certifies, else the [`Segment::Conic`]
+    /// (an ellipse too near a parabola, or whose axes' rounding is not bounded); exactly 1
+    /// the parabola raised to its [`Segment::Cubic`]; above 1 the [`Segment::Conic`].
     ///
-    /// `None` for a weight not finite and positive, a point not finite, or a weight within
-    /// [`crate::conic_ellipse`]'s margin below 1 (an ellipse too near a parabola for its axes
-    /// to be certified).
+    /// `None` for a weight not finite or not above [`MIN_CONIC_WEIGHT`], or a point not
+    /// finite.
     #[must_use]
     pub fn conic(start: Point2, apex: Point2, end: Point2, weight: f64) -> Option<Self> {
         Self::conic_between([start, apex, end], weight, [start, end])
@@ -281,12 +290,12 @@ impl Segment {
         weight: f64,
         [start, end]: [Point2; 2],
     ) -> Option<Self> {
-        if !(weight.is_finite() && weight > 0.0) {
+        if !(weight.is_finite() && weight > MIN_CONIC_WEIGHT) {
             return None;
         }
         if weight > 1.0 {
             // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
-            return Self::hyperbola(start, apex, end, weight);
+            return Self::rational(start, apex, end, weight);
         }
         if weight == 1.0 {
             // at 1 a parabola: the polynomial quadratic of the same control points (the
@@ -296,7 +305,13 @@ impl Segment {
                 .all(|p| p.x.is_finite() && p.y.is_finite());
             return finite.then(|| Self::parabola(start, apex, end));
         }
-        let arc = crate::conic_ellipse(a, apex, b, weight)?;
+        let Some(arc) = crate::conic_ellipse(a, apex, b, weight) else {
+            // below 1 an ellipse's arc whose axes are not certified (the weight within
+            // `conic_ellipse`'s margin of 1, or its rounding unbounded): held as the rational
+            // form it is, exactly, as the pin keeps its `Seg2::Conic` (PF1614). Chosen by
+            // what the certificate decides, not a retry: nothing is attempted again.
+            return Self::rational(start, apex, end, weight);
+        };
         let sense = if arc.end > arc.start {
             Sense::Forward
         } else {
@@ -311,21 +326,26 @@ impl Segment {
         ))
     }
 
-    /// The hyperbola arc from `start` through the control point `apex` to `end` of middle
-    /// weight `weight` ([`Segment::Hyperbola`]); `None` unless the weight is finite and
-    /// above 1 (below 1 it is an ellipse arc, at 1 a parabola, which a cubic holds exactly)
-    /// and every point finite.
+    /// The conic arc from `start` through the control point `apex` to `end` of middle weight
+    /// `weight`, held as its rational form ([`Segment::Conic`]) whatever the weight's side of
+    /// 1: what a part, a trim or a re-ended copy of a held conic is built by, so it keeps its
+    /// parent's form. `None` unless every point and the weight are finite and the weight is
+    /// above [`MIN_CONIC_WEIGHT`] and not 1 (at 1 a parabola, which a cubic holds exactly).
+    /// Loose data goes through [`Segment::conic`], which prefers the certified
+    /// [`Segment::Ellipse`] below 1.
     #[must_use]
-    pub fn hyperbola(start: Point2, apex: Point2, end: Point2, weight: f64) -> Option<Self> {
+    pub fn rational(start: Point2, apex: Point2, end: Point2, weight: f64) -> Option<Self> {
         let finite = [start, apex, end]
             .iter()
             .all(|p| p.x.is_finite() && p.y.is_finite());
-        (finite && weight.is_finite() && weight > 1.0).then_some(Self::Hyperbola {
-            start,
-            apex,
-            end,
-            weight,
-        })
+        (finite && weight.is_finite() && weight > MIN_CONIC_WEIGHT && weight != 1.0).then_some(
+            Self::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            },
+        )
     }
 
     /// The polynomial Bézier of `controls` ([`Segment::Bezier`]); `None` unless its degree
@@ -339,14 +359,14 @@ impl Segment {
             .map(Self::Bezier)
     }
 
-    /// Whether it is an ellipse arc, a cubic, a hyperbola arc or a Bézier: a segment the
-    /// offset, the Boolean and the join do not take (they refuse it by name), and a taper
+    /// Whether it is an ellipse arc, a cubic, a held conic ([`Segment::Conic`]) or a Bézier: a
+    /// segment the offset, the Boolean and the join do not take (they refuse it by name), and a taper
     /// builds as a drafted wall.
     #[must_use]
     pub const fn is_general(&self) -> bool {
         matches!(
             self,
-            Self::Ellipse { .. } | Self::Cubic { .. } | Self::Hyperbola { .. } | Self::Bezier(_)
+            Self::Ellipse { .. } | Self::Cubic { .. } | Self::Conic { .. } | Self::Bezier(_)
         )
     }
 
@@ -372,7 +392,7 @@ impl Segment {
     /// most): a line's direction then zeros; an arc's, a circle's and an ellipse arc's from
     /// the turning of their angle (`sweep^j` times the axes at a phase a quarter further per
     /// order); a cubic's and a Bezier's from the forward differences of their controls; a
-    /// hyperbola's through the quotient rule of its rational form. Each is the nearest float
+    /// held conic's through the quotient rule of its rational form. Each is the nearest float
     /// to the middle of its enclosure, as [`Segment::derivative_at`]. `None`, never a wrong
     /// number, past [`MAX_DERIVATIVE_ORDER`], for an `s` not finite or for a value not finite.
     /// SolidCraft's `Seg2Geom::derivatives` (its G4 blend curve reads them).
@@ -421,7 +441,7 @@ impl Segment {
             | Self::Arc { start, .. }
             | Self::Ellipse { start, .. }
             | Self::Cubic { start, .. }
-            | Self::Hyperbola { start, .. } => start,
+            | Self::Conic { start, .. } => start,
             Self::Bezier(b) => b.start(),
             Self::Circle {
                 centre,
@@ -440,7 +460,7 @@ impl Segment {
             | Self::Arc { end, .. }
             | Self::Ellipse { end, .. }
             | Self::Cubic { end, .. }
-            | Self::Hyperbola { end, .. } => end,
+            | Self::Conic { end, .. } => end,
             Self::Bezier(b) => b.end(),
             Self::Circle {
                 centre,
@@ -480,12 +500,12 @@ impl Segment {
             Self::Cubic { start, c1, c2, end } => {
                 Self::cubic(start + by, c1 + by, c2 + by, end + by)
             }
-            Self::Hyperbola {
+            Self::Conic {
                 start,
                 apex,
                 end,
                 weight,
-            } => Self::Hyperbola {
+            } => Self::Conic {
                 start: start + by,
                 apex: apex + by,
                 end: end + by,
@@ -524,7 +544,7 @@ impl Segment {
             }
             // the curve lies in the triangle `start, apex, end`, convex, so is no longer than
             // the two legs about it
-            Self::Hyperbola {
+            Self::Conic {
                 start, apex, end, ..
             } => start.distance(apex) + apex.distance(end),
             Self::Bezier(b) => b
@@ -564,12 +584,12 @@ impl Segment {
                 sense,
             } => Self::ellipse(centre, major, ratio, [end, start], sense.reversed()),
             Self::Cubic { start, c1, c2, end } => Self::cubic(end, c2, c1, start),
-            Self::Hyperbola {
+            Self::Conic {
                 start,
                 apex,
                 end,
                 weight,
-            } => Self::Hyperbola {
+            } => Self::Conic {
                 start: end,
                 apex,
                 end: start,
@@ -598,12 +618,12 @@ impl Segment {
                 ..
             } => Self::ellipse(centre, major, ratio, [start, end], sense),
             Self::Cubic { start, c1, c2, .. } => Self::cubic(start, c1, c2, end),
-            Self::Hyperbola {
+            Self::Conic {
                 start,
                 apex,
                 weight,
                 ..
-            } => Self::Hyperbola {
+            } => Self::Conic {
                 start,
                 apex,
                 end,
@@ -655,7 +675,7 @@ impl Segment {
         }
     }
 
-    /// Every coordinate it holds, a circle's radius, an ellipse's ratio and a hyperbola's
+    /// Every coordinate it holds, a circle's radius, an ellipse's ratio and a held conic's
     /// weight among them (zeros after).
     pub(crate) fn coordinates(&self) -> [f64; COORDINATES] {
         let mut out = [0.0; COORDINATES];
@@ -695,7 +715,7 @@ impl Segment {
                 ],
             ),
             Self::Cubic { start, c1, c2, end } => points(0, &[start, c1, c2, end]),
-            Self::Hyperbola {
+            Self::Conic {
                 start,
                 apex,
                 end,

@@ -194,7 +194,7 @@ fn truths(r: &Region, frame: &Frame, span: [f64; 2], rel: f64) -> Made<ExtrudeFa
             let q = local(s);
             assert!((q.2 - z).abs() < 1e-9);
             match *g {
-                Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+                Segment::Cubic { .. } | Segment::Conic { .. } | Segment::Bezier(_) => {
                     assert!(near(q, g.point_at(s)));
                 }
                 Segment::Ellipse {
@@ -491,7 +491,7 @@ fn a_circular_ellipse_arc_extrudes_as_a_cylinder() {
 #[test]
 fn a_hyperbola_arc_and_a_bezier_extrude() {
     // A hyperbola's arc (area-sweep-surf3 slice 2) closed by two lines along the axes.
-    let h = Segment::hyperbola(p(3.0, 0.0), p(3.0, 1.0), p(0.0, 1.0), 2.0).unwrap();
+    let h = Segment::rational(p(3.0, 0.0), p(3.0, 1.0), p(0.0, 1.0), 2.0).unwrap();
     let r = region(
         vec![
             h,

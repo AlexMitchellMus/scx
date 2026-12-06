@@ -55,7 +55,7 @@ use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
@@ -351,7 +351,8 @@ pub(super) fn build(
 
     if oblique {
         without_tips(&mut hull, &tips);
-        crosses_one_way(path, plane, (&hull, &tips), (at, placed))?;
+        let chain = profile.open().then(|| profile.outer());
+        crosses_one_way(path, plane, (&hull, &tips), (at, placed), (chain, res))?;
     }
     // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
     // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
@@ -667,17 +668,25 @@ pub(super) fn without_tips(hull: &mut Vec<Point3>, tips: &[Point3]) {
 /// both are read at the piece's start, where the arc carries the plane and its points
 /// together. Each must be proved of one sign, the first piece's, past the rounding of the
 /// carried points and the products (`gamma(8)` of their size); an open chain's `tips` (its
-/// two ends, left out of `hull`) may instead move along the plane ([`one_way`]).
+/// two ends, left out of `hull`) may instead move along the plane ([`one_way`]). Where an arc
+/// piece carries an open `chain` both ways, its walls may still be embedded: with the chain
+/// placed rigidly there, that is decided exactly (`walls::unfolded`, kc-make9, PF1626), the
+/// carried sign kept.
 ///
 /// # Errors
 ///
 /// [`Refusal::Law`] [`LawFault::Crossing`] at the first piece that does not, named by its
 /// start's fraction of the path.
+/// How far from orthonormal a piece's placement of the plane's axes may be and still be taken
+/// as rigid for the exact fold test ([`crosses_one_way`]): rounding only, a carried rotation.
+const RIGID: f64 = 1e-12;
+
 fn crosses_one_way(
     path: &Path,
     plane: &Frame,
     (hull, tips): (&[Point3], &[Point3]),
     (at, placed): (&[f64], &[Placement]),
+    (chain, res): (Option<&[Segment]>, Resolution),
 ) -> Result<(), MakeError> {
     let normal = plane.z().as_vec();
     let mut sign = 0.0;
@@ -699,7 +708,36 @@ fn crosses_one_way(
             }
         };
         let (carried, ends) = (carry(hull), carry(tips));
-        sign = one_way(piece, pl.apply(normal), (&carried, &ends), sign, f)?;
+        sign = match one_way(piece, pl.apply(normal), (&carried, &ends), sign, f) {
+            Ok(s) => s,
+            // perf: the walls this lets through cost far over the pin's (the arched chain round
+            // a quarter facing back 23.35G instructions against 117.7M, 198x; line, quarter,
+            // line 90.14G against 197.2M; two quarters 69.10G against 277.0M), in the oblique
+            // walls' certified fit (SD25); SD93. The test itself is about 38k.
+            Err(e) => {
+                let (ex, ey) = (pl.apply(*plane.x()), pl.apply(*plane.y()));
+                // rigid: the chain's points where the walls place them, distances kept
+                let rigid = (ex.length() - 1.0).abs() <= RIGID
+                    && (ey.length() - 1.0).abs() <= RIGID
+                    && ex.dot(ey).abs() <= RIGID;
+                match (*piece, chain) {
+                    (Piece::Arc { centre, axis, .. }, Some(chain))
+                        if rigid
+                            && super::walls::unfolded(
+                                chain,
+                                (pl.place(plane.origin()), ex, ey),
+                                centre,
+                                axis.as_vec(),
+                                res,
+                                res.zone().mm(),
+                            ) =>
+                    {
+                        sign
+                    }
+                    _ => return Err(e),
+                }
+            }
+        };
     }
     Ok(())
 }
@@ -823,7 +861,7 @@ pub(super) fn carry(
     plane: &Frame,
     first: &Station,
     shape: &Shape,
-    res: scx_num::units::Resolution,
+    res: Resolution,
 ) -> Result<Carry, MakeError> {
     let length = path.length();
     let probe =

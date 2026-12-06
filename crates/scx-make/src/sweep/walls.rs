@@ -712,7 +712,9 @@ impl Plan {
         // arc piece turns the section about its axis
         // (kc-make7): each wall the revolution of the segment's exact form placed there, the
         // walls kept from folding by every piece carrying every point across the carried plane
-        // one way (`along::one_way`, as the procedural oblique walls are). Round a closed path
+        // one way (`along::one_way`, as the procedural oblique walls are), or, where an arc
+        // piece carries it both ways, by no two of its points sharing a circle about the
+        // piece's axis (`unfolded`, kc-make9). Round a closed path
         // the section closes on itself as the square one does, at a closing corner on the
         // last line's section moved onto the mitre plane.
         let oblique = open && tilt > G1_TANGENTS;
@@ -722,7 +724,8 @@ impl Plan {
         let (x, y) = (*frame.x(), *frame.y());
 
         // An oblique section's walls fold unless every piece carries every point of it across
-        // its carried plane one way, the start's (which also keeps it off every arc's axis):
+        // its carried plane one way, the start's (which also keeps it off every arc's axis), or
+        // an arc piece carrying it both ways revolves it embedded all the same (`unfolded`):
         // decided first, so a plane holding a line piece's direction refuses at once.
         if oblique {
             let mut sign = 0.0;
@@ -742,7 +745,26 @@ impl Plan {
                     _ => Vec::new(),
                 };
                 super::along::without_tips(&mut hull, &tips);
-                sign = super::along::one_way(piece, normal, (&hull, &tips), sign, *f)?;
+                // the cheap rule first; a piece carrying the chain both ways may still revolve
+                // it unfolded, decided exactly (`unfolded`, kc-make9), the carried sign kept
+                sign = match super::along::one_way(piece, normal, (&hull, &tips), sign, *f) {
+                    Ok(s) => s,
+                    Err(e) => match *piece {
+                        Piece::Arc { centre, axis, .. }
+                            if unfolded(
+                                chain,
+                                (place.at, place.ex, place.ey),
+                                centre,
+                                axis.as_vec(),
+                                resolution,
+                                zone,
+                            ) =>
+                        {
+                            sign
+                        }
+                        _ => return Err(e),
+                    },
+                };
             }
         }
 
@@ -1380,6 +1402,138 @@ fn nurbs_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>
     }
 }
 
+/// Whether an arc piece about the unit `axis` through `centre` revolves the open `chain`,
+/// placed rigidly at `at` with the unit `ex, ey` square, into walls that do not fold (kc-make9, KC-18): the cases the
+/// one-sign rule ([`super::along::one_way`]) refuses though the walls are embedded.
+///
+/// A turn of less than a whole one about the axis sweeps each point round its circle, so
+/// the walls are embedded when no two points of the chain share a circle (the same axial
+/// height and radius) and none lies on the axis. Each circle meets the chain's plane at most
+/// twice, the two points mirror images across the line `F` where the turn carries points
+/// along the plane (the one-sign rule's zero rate): `F` holds the plane's points nearest the
+/// axis at each height. So the plane folded onto one side of `F` (the far side reflected
+/// across it) is the half-plane of (height, radius) itself, and the walls are embedded
+/// exactly when the folded chain is simple: lines and arcs are cut where they cross `F` and
+/// the far pieces reflected, closed form, then held to [`Polycurve::new`]'s checks (no two
+/// segments crossing or touching away from a shared joint, at the resolution). A chain
+/// crossing `F` square folds onto itself and touches, refused; one crossing it obliquely
+/// folds to a corner on `F`. The axis meets the plane on `F` (or misses it); a point `d` from
+/// that meeting in the plane is at least `d |n . a|` from the axis, which must pass the
+/// zone, and a plane along the axis must stand clear of it by the zone. A cubic or other
+/// general segment is not decided (`false`, the refusal kept).
+pub(super) fn unfolded(
+    chain: &[Segment],
+    (at, ex, ey): (Point3, Vec3, Vec3),
+    centre: Point3,
+    axis: Vec3,
+    res: Resolution,
+    zone: f64,
+) -> bool {
+    let n = ex.cross(ey);
+    let Some(l) = n.cross(axis).normalized() else {
+        return false;
+    };
+    let l = l.as_vec();
+    // `h` the signed distance from `F` in the plane (`g` the unit across it, in the plane)
+    let g = Vec2::new(l.dot(ex), l.dot(ey));
+    let h0 = (at - centre).dot(l);
+    let h = |q: Point2| h0 + g.x * q.x + g.y * q.y;
+    let mirror = |q: Point2| {
+        let d = 2.0 * h(q);
+        Point2::new(q.x - d * g.x, q.y - d * g.y)
+    };
+    let mut folded = Vec::with_capacity(chain.len() + 2);
+    let mut put = |s: Segment, mid: Point2| {
+        folded.push(match s {
+            _ if h(mid) >= 0.0 => s,
+            Segment::Line { start, end } => Segment::line(mirror(start), mirror(end)),
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => Segment::arc(mirror(centre), mirror(start), mirror(end), sense.reversed()),
+            _ => s,
+        });
+    };
+    let mut near_axis = f64::INFINITY;
+    // where the axis meets the plane (far off for one along it, then unused)
+    let na = n.dot(axis);
+    let meets = centre + axis * (n.dot(at - centre) / na);
+    let axis_at = Point2::new((meets - at).dot(ex), (meets - at).dot(ey));
+    for s in chain {
+        match *s {
+            Segment::Line { start, end } => {
+                let (a, b) = (h(start), h(end));
+                let d = end - start;
+                let t = ((axis_at - start).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+                near_axis = near_axis.min((start + d * t).distance(axis_at));
+                if a.abs() > zone && b.abs() > zone && (a < 0.0) != (b < 0.0) {
+                    let m = start + d * (a / (a - b));
+                    put(Segment::line(start, m), start.midpoint(m));
+                    put(Segment::line(m, end), m.midpoint(end));
+                } else {
+                    put(*s, start.midpoint(end));
+                }
+            }
+            Segment::Arc {
+                centre: c,
+                start,
+                end,
+                sense,
+            } => {
+                let r = start.distance(c);
+                let way = if sense == Sense::Forward { 1.0 } else { -1.0 };
+                let angle = |q: Point2| fmath::atan2(q.y - c.y, q.x - c.x);
+                let a0 = angle(start);
+                let span = (way * (angle(end) - a0)).rem_euclid(TAU);
+                let at = |u: f64| {
+                    let t = a0 + way * u;
+                    Point2::new(c.x + r * fmath::cos(t), c.y + r * fmath::sin(t))
+                };
+                // nearest the axis's meeting: the arc's point toward it, else an end
+                let toward = (way * (angle(axis_at) - a0)).rem_euclid(TAU);
+                near_axis = near_axis
+                    .min(start.distance(axis_at))
+                    .min(end.distance(axis_at));
+                if toward < span {
+                    near_axis = near_axis.min((c.distance(axis_at) - r).abs());
+                }
+                // where the circle crosses `F`: `h(c) + r (g . dir) = 0`
+                let mut cuts: Vec<f64> = Vec::with_capacity(2);
+                let k = -h(c) / r;
+                if k.abs() < 1.0 {
+                    let (gamma, delta) = (fmath::atan2(g.y, g.x), fmath::acos(k));
+                    for t in [gamma - delta, gamma + delta] {
+                        let u = (way * (t - a0)).rem_euclid(TAU);
+                        if r * u > zone && r * (span - u) > zone {
+                            cuts.push(u);
+                        }
+                    }
+                }
+                cuts.sort_by(f64::total_cmp);
+                let mut from = (0.0, start);
+                for u in cuts.into_iter().chain([span]) {
+                    let to = if u == span { end } else { at(u) };
+                    put(Segment::arc(c, from.1, to, sense), at(0.5 * (from.0 + u)));
+                    from = (u, to);
+                }
+            }
+            _ => return false,
+        }
+    }
+    if Polycurve::new(folded, res).is_err() {
+        return false;
+    }
+    // clear of the axis: by the meeting's distance, or the plane's along it
+    let clear = if na.abs() > f64::EPSILON {
+        near_axis * na.abs()
+    } else {
+        n.dot(at - centre).abs()
+    };
+    clear > zone
+}
+
 /// The hull of the profile's loops placed by `place`: each line's ends and each curve's
 /// control points (positive weights, so the curve lies in their hull).
 fn placed_hull(loops: &[Lp], place: &Place) -> Result<Vec<Point3>, MakeError> {
@@ -1826,7 +1980,7 @@ pub(super) fn farthest(segments: &[Segment]) -> f64 {
                     most = most.max(fmath::hypot(q.x, q.y));
                 }
             }
-            Segment::Hyperbola { apex, end, .. } => {
+            Segment::Conic { apex, end, .. } => {
                 for q in [apex, end] {
                     most = most.max(fmath::hypot(q.x, q.y));
                 }
@@ -2454,5 +2608,47 @@ impl<'p, 'd> Build<'p, 'd> {
             loops.push(uses);
         }
         self.asm.face(Surface::Plane(Plane::new(frame)), &loops)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The exact fold test (`unfolded`, kc-make9) on its own: the plane `z = 0`, an arc
+    //! piece's axis along `(1, 0, 1)` meeting it at `(2, 0, 0)`, so the turn carries points
+    //! along the plane on the line `y = 0` and a point `d` from the meeting in the plane is
+    //! at least `d / sqrt 2` from the axis.
+    use super::*;
+
+    fn decide(points: &[[f64; 2]]) -> bool {
+        let chain: Vec<Segment> = points
+            .windows(2)
+            .map(|w| Segment::line(Point2::new(w[0][0], w[0][1]), Point2::new(w[1][0], w[1][1])))
+            .collect();
+        let res = Document::default().resolution();
+        let axis = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+        unfolded(
+            &chain,
+            (Point3::ORIGIN, Vec3::X, Vec3::Y),
+            Point3::new(1.0, 0.0, -1.0),
+            axis,
+            res,
+            res.zone().mm(),
+        )
+    }
+
+    #[test]
+    fn a_chain_folds_where_two_of_its_points_share_a_circle_about_the_axis() {
+        // on one side of the fold line, clear of the axis: embedded
+        assert!(decide(&[[2.0, 1.0], [5.0, 1.0]]));
+        // across the fold line obliquely: folded to a corner on it, still embedded
+        assert!(decide(&[[3.0, -1.0], [4.0, 1.0]]));
+        // across it square: each point's mirror image on the chain, folded
+        assert!(!decide(&[[3.0, -1.0], [3.0, 1.0]]));
+        // two pieces mirror images of each other: folded
+        assert!(!decide(&[[3.0, 1.0], [4.0, 0.5], [3.0, -1.0], [3.0, -2.0]]));
+        // a billionth of a millimetre from the axis's meeting with the plane: refused
+        assert!(!decide(&[[2.0, 1e-9], [5.0, 1e-9]]));
+        // through the meeting: on the axis, refused
+        assert!(!decide(&[[2.0, -1.0], [2.0, 1.0]]));
     }
 }

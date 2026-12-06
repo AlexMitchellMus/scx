@@ -328,6 +328,18 @@ fn dist_sq2(a: &P, b: &P) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1]];
     (d[0] * d[0]) + (d[1] * d[1])
 }
+/// `sqrt(x^2 + y^2)` correctly rounded (testkit's `mp`, exact): what `Vec2::length` and
+/// `Point2::distance` give since PF1607 (research 95 D1), where the pin's `sqrt(x*x + y*y)`
+/// underflows to 0 for a subnormal vector and overflows past `1e154`.
+fn hypot2(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() {
+        f64::INFINITY
+    } else if x.is_nan() || y.is_nan() {
+        f64::NAN
+    } else {
+        scx_testkit::mp::hypot(x, y).unwrap_or(0.0)
+    }
+}
 fn max_dim2(a: &P) -> f64 {
     if a[0].abs() > a[1].abs() {
         a[0].abs()
@@ -365,16 +377,11 @@ fn v2_is_zero_law() -> Law<(P, f64), bool> {
 #[allow(clippy::type_complexity)]
 fn v2_lengths_law() -> Law<(P,), (f64, f64, f64, Vec2)> {
     Law::new(
-        "the lengths, the largest coordinate and the swap",
+        "the lengths (the root correctly rounded, PF1607), the largest coordinate and the swap",
         |&(a,), (sq, len, mx, sw)| {
             is(
                 &(*sq, *len, *mx, arr2(sw)),
-                &(
-                    dot2(&a, &a),
-                    sqrt0(dot2(&a, &a)),
-                    max_dim2(&a),
-                    [a[1], a[0]],
-                ),
+                &(dot2(&a, &a), hypot2(a[0], a[1]), max_dim2(&a), [a[1], a[0]]),
             )
         },
     )
@@ -385,9 +392,10 @@ fn v2_dot_law() -> Law<(P, P), f64> {
 }
 #[allow(clippy::type_complexity)]
 fn v2_distance_law() -> Law<(P, P), (f64, f64)> {
-    Law::new("the squared distance, and its root", |&(a, b), got| {
-        is(got, &(sqrt0(dist_sq2(&a, &b)), dist_sq2(&a, &b)))
-    })
+    Law::new(
+        "the squared distance, and the correctly rounded root (PF1607)",
+        |&(a, b), got| is(got, &(hypot2(a[0] - b[0], a[1] - b[1]), dist_sq2(&a, &b))),
+    )
 }
 #[allow(clippy::type_complexity)]
 fn v2_closer_than_law() -> Law<(P, f64, P), bool> {

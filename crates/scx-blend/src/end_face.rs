@@ -1,0 +1,403 @@
+// Written for solidcorex. Apache-2.0.
+//! The mitre turn that ends on an end face (row `PF1619`; the pin's
+//! `blend_corner::end_face_mitre` and `FilletCorner::make_end_face_mitre_topology`).
+
+use std::sync::Arc;
+
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::CurveError;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::Point3;
+use scx_surface::{Surface, SurfaceError, pcurve_of};
+
+use crate::corner::{At, CornerError};
+use crate::plan::Character;
+use crate::turn::{
+    crossing, curve_foot, face, face_mut, in_run, march_rounds, meet_three, rail_foot, side_cut,
+    trim,
+};
+use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Rib};
+
+/// The ring of four faces round the vertex of an end-face mitre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ring {
+    /// T: the face both rounds share.
+    pub(crate) common: FaceId,
+    /// W and C: each round's other face, in the order of the blended edges.
+    pub(crate) walls: [FaceId; 2],
+    /// F: the face between the two side edges.
+    pub(crate) end: FaceId,
+    /// Each wall's side edge (between it and F), in the order of `walls`.
+    pub(crate) sides: [EdgeId; 2],
+}
+
+fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
+    let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+    fs.try_into().ok()
+}
+
+/// The ring at `v` of the blended edges `blended`.
+pub(crate) fn ring(body: &Brep, v: VertexId, blended: [EdgeId; 2]) -> Option<Ring> {
+    let vertex = body.vertex(v)?;
+    let mut others: Vec<EdgeId> = Vec::with_capacity(2);
+    for e in vertex.edges() {
+        let id = e.id();
+        if !blended.contains(&id) && !others.contains(&id) {
+            others.push(id);
+        }
+    }
+    let [x, y] = others.as_slice() else {
+        return None;
+    };
+    let [fa, fb] = blended.map(|e| two_faces(body, e));
+    let (fa, fb) = (fa?, fb?);
+    let shared: Vec<FaceId> = fa.iter().copied().filter(|f| fb.contains(f)).collect();
+    let [common] = shared.as_slice() else {
+        return None;
+    };
+    let other = |pair: [FaceId; 2], not: FaceId| pair.into_iter().find(|f| *f != not);
+    let walls = [other(fa, *common)?, other(fb, *common)?];
+    let side_of = |w: FaceId| {
+        [*x, *y]
+            .into_iter()
+            .find(|e| two_faces(body, *e).is_some_and(|p| p.contains(&w)))
+    };
+    let sides = [side_of(walls[0])?, side_of(walls[1])?];
+    if sides[0] == sides[1] {
+        return None;
+    }
+    let ends = [
+        other(two_faces(body, sides[0])?, walls[0])?,
+        other(two_faces(body, sides[1])?, walls[1])?,
+    ];
+    let end = ends[0];
+    let all = [*common, walls[0], walls[1], end];
+    let distinct = all
+        .iter()
+        .enumerate()
+        .all(|(i, f)| !all.iter().skip(i + 1).any(|g| g == f));
+    (ends[1] == end && distinct).then_some(Ring {
+        common: *common,
+        walls,
+        end,
+        sides,
+    })
+}
+
+/// Whether the turn at `corner` is the mitre that ends on its end face.
+pub(crate) fn takes(body: &Brep, corner: &Corner) -> bool {
+    let ([a, b], [_, _]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    matches!(corner.kind(), CornerKind::Turn) && ring(body, corner.vertex(), [*a, *b]).is_some()
+}
+
+/// Why an end-face mitre (row `PF1619`) is refused: the pin's `CornerStep::EndFaceMitre*`
+/// refusals, each decided from its own geometry before the corner is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EndFaceStep {
+    /// The rounds' rails on the face they share do not cross beside the vertex
+    /// (`EndFaceMitreRailsDoNotCrossAhead`): there is no mitre's start.
+    RailsDoNotCross,
+    /// A side edge is not of the rounds' convexity (`EndFaceMitreSideEdgeOtherConvexity`).
+    SideEdgeOtherConvexity,
+    /// A round's rail on its other face does not end on its side edge
+    /// (`EndFaceMitreRailMissesSideEdge`).
+    RailMissesSideEdge,
+    /// No point common to both rounds and the end face is found
+    /// (`EndFaceMitreCreaseEndNotFound`): not found is not a decision about the rounds.
+    CreaseEndNotFound,
+    /// The common point is not on the vertex's side of the mitre's start
+    /// (`EndFaceMitreCreaseEndOffEndFace`).
+    CreaseEndOffEndFace,
+}
+
+impl core::fmt::Display for EndFaceStep {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::RailsDoNotCross => "the rounds' rails on their shared face do not cross",
+            Self::SideEdgeOtherConvexity => "a side edge is of the other convexity",
+            Self::RailMissesSideEdge => "a round's rail does not end on its side edge",
+            Self::CreaseEndNotFound => "the rounds' crease is not found to meet the end face",
+            Self::CreaseEndOffEndFace => "the rounds' crease meets the end face off the corner",
+        })
+    }
+}
+
+fn refused(step: EndFaceStep) -> CornerError {
+    CornerError::EndFace(step)
+}
+
+/// The distance from `p` to the edge `e` within its span.
+fn off_edge(
+    body: &Brep,
+    e: EdgeId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, CornerError> {
+    let edge = body.edge(e).ok_or(CornerError::Faces)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Err(CornerError::Faces);
+    };
+    match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(i) => Ok(curve.foot_within(interval, p, i).distance),
+        Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Shape),
+    }
+}
+
+/// The distance from `p` to `surface`.
+fn off_surface(
+    surface: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, CornerError> {
+    match surface.invert(p, None, None, budget, stop) {
+        Ok(i) => Ok(i.into_foot().distance),
+        Err(SurfaceError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Shape),
+    }
+}
+
+/// The end `k` of `rail`.
+fn rail_end(rail: &FaceRail, k: usize) -> Point3 {
+    rail.curve.point(if k == 0 {
+        rail.over.min()
+    } else {
+        rail.over.max()
+    })
+}
+
+/// The round `f`'s cut by the end face's surface `end` from `from` (the crease's end) to `to`
+/// (its rail's end on the side edge): in closed form where there is one (a cylinder's, a
+/// cone's or an axial torus's by a plane, [`side_cut`]), its ends' feet on it within `reach`;
+/// else the pin's march of the round and the face (`calc_fillet_int_side_face`,
+/// [`crate::corner::side_march`]), sampled and owed its certificate ([`Owed::SideFaceTurn`]).
+#[allow(clippy::too_many_arguments)]
+fn end_cut(
+    f: &BlendFace,
+    end: &Surface,
+    [from, to]: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rib, CornerError> {
+    let closed = match (end, &f.exact) {
+        (Surface::Plane(plane), Some(round)) => side_cut(round, plane, from, res.zone().mm()),
+        _ => None,
+    };
+    if let Some(cut) = closed {
+        let (u0, d0) = curve_foot(&cut, from, budget, stop)?;
+        let (u1, d1) = curve_foot(&cut, to, budget, stop)?;
+        if !(d0 <= reach && d1 <= reach) {
+            return Err(CornerError::Apart { gap: d0.max(d1) });
+        }
+        let over = if cut.domain().period().is_some() {
+            crate::corner::short_arc(u0, u1)
+        } else {
+            scx_num::extent1d::Extent1d::new(u0.min(u1), u0.max(u1)).filter(|o| o.length() > 0.0)
+        }
+        .ok_or(CornerError::Shape)?;
+        return Ok(Rib {
+            grown: None,
+            on_blend: pcurve_of(&cut, &f.surface, over, res).map_err(CornerError::Pcurve)?,
+            on_face: Some(pcurve_of(&cut, end, over, res).map_err(CornerError::Pcurve)?),
+            curve: cut,
+            over,
+            sampled: None,
+            stands: None,
+        });
+    }
+    let m = crate::corner::side_march(&f.surface, end, [from, to], reach, res, budget, stop)?
+        .ok_or_else(|| CornerError::Apart {
+            gap: (to - from).length(),
+        })?;
+    let [on_blend, on_face] = m.on;
+    Ok(Rib {
+        grown: None,
+        curve: m.curve,
+        over: m.over,
+        on_blend,
+        on_face: Some(on_face),
+        sampled: Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
+            basis: Basis::Sampled {
+                owed: m.owed.unwrap_or(Owed::SideFaceTurn),
+            },
+        })),
+        stands: None,
+    })
+}
+
+/// Whether edge `e` is of `bend`'s character, read as the plan reads it.
+fn character(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Character, CornerError> {
+    crate::plan::character(body, e, size, budget, stop).map_err(|cause| match cause {
+        crate::PlanError::Exhausted(x) => CornerError::Exhausted(x),
+        crate::PlanError::Stopped => CornerError::Stopped,
+        _ => CornerError::Shape,
+    })
+}
+
+/// Solves the mitre at `v` of the faces `[a, b]` that ends on the end face of `ring` (row
+/// `PF1619`; the pin's `blend_corner::end_face_mitre`, solidcore's own: upstream refuses two
+/// blended edges next to each other round a vertex of four). Two rounds share the face T;
+/// their other faces W and C are separated by the face F between the two unblended side
+/// edges. Both rounds run on past the vertex: their rails on T end at P, where they cross;
+/// their crease runs from P to Q, where it meets F (the common point of both rounds and F,
+/// [`meet_three`], as the pin's `place_crease_end` solves it); each round then ends on F
+/// along its cut, from Q to A (or B), where its rail on its other face meets its side edge.
+/// Each round ends on the crease, shared by slot, and its cut, which F takes in its loop
+/// ([`FaceEnd::SideCut`]); there is no corner face.
+///
+/// The crease is the pin's march of the two round surfaces from Q to P, where they touch on
+/// T (`calc_nx2_vert_fillet_x_fillet`, [`march_rounds`]), sampled and owed its certificate.
+///
+/// # Errors
+///
+/// [`CornerError::EndFace`] with the pin's step where the corner is not this mitre: rails on
+/// T that do not cross within `reach`, a side edge of the other convexity, a rail end off its
+/// side edge or F, no common point, or one not on the vertex's side of P;
+/// [`CornerError::Apart`] where a cut's ends miss it or its march finds none;
+/// [`CornerError::Trace`] where the march finds no crease; [`CornerError::Faces`],
+/// [`CornerError::Shape`], [`CornerError::Trim`], [`CornerError::Pcurve`],
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mitre(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    ring: &Ring,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let end = body
+        .face(ring.end)
+        .ok_or(CornerError::Faces)?
+        .surface()
+        .clone();
+    // each face's rail on T, and on its wall, by index; and its wall's side edge
+    let mut on_t = [0_usize; 2];
+    let mut sides = [ring.sides[0]; 2];
+    for (i, x) in [a, b].into_iter().enumerate() {
+        let f = face(all, x)?;
+        let c = f
+            .rails
+            .iter()
+            .position(|r| r.face == ring.common)
+            .ok_or(CornerError::Faces)?;
+        let wall = f.rails.get(1 - c).ok_or(CornerError::Faces)?.face;
+        let w = ring
+            .walls
+            .iter()
+            .position(|&g| g == wall)
+            .ok_or(CornerError::Faces)?;
+        *on_t.get_mut(i).ok_or(CornerError::Faces)? = c;
+        *sides.get_mut(i).ok_or(CornerError::Faces)? =
+            *ring.sides.get(w).ok_or(CornerError::Faces)?;
+    }
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let rails = |f: &BlendFace, c: usize| -> Result<(FaceRail, FaceRail), CornerError> {
+        Ok((
+            f.rails.get(c).ok_or(CornerError::Faces)?.clone(),
+            f.rails.get(1 - c).ok_or(CornerError::Faces)?.clone(),
+        ))
+    };
+    let ((ta, wa), (tb, wb)) = (rails(fa, on_t[0])?, rails(fb, on_t[1])?);
+    // P: the rails on T cross beside the vertex (the pin's `rails_cross_beside_vertex`)
+    let (p, gap) = crossing(&ta, &tb, vertex, budget, stop)?;
+    if gap.is_nan() || gap > reach {
+        return Err(refused(EndFaceStep::RailsDoNotCross));
+    }
+    // A and B: each rail on its wall ends on its side edge, on F (the pin's
+    // `rail_end_on_side_edge`)
+    let ends = [rail_end(&wa, a.2), rail_end(&wb, b.2)];
+    for (x, side) in ends.into_iter().zip(sides) {
+        if !(off_edge(body, side, x, budget, stop)? <= reach
+            && off_surface(&end, x, budget, stop)? <= reach)
+        {
+            return Err(refused(EndFaceStep::RailMissesSideEdge));
+        }
+    }
+    // the side edges are of the rounds' convexity (the pin's `same_convexity_edges`), read
+    // at the rounds' width
+    let size = (rail_end(&ta, a.2) - ends[0]).length();
+    for (blended, side) in [fa.edge, fb.edge].into_iter().zip(sides) {
+        if character(body, side, size, budget, stop)?
+            != character(body, blended, size, budget, stop)?
+        {
+            return Err(refused(EndFaceStep::SideEdgeOtherConvexity));
+        }
+    }
+    // Q: the common point of both rounds and F nearest the vertex, on its side of P
+    let three = [
+        crate::turn::queried(fa)?,
+        crate::turn::queried(fb)?,
+        (end.clone(), None),
+    ];
+    let q = match meet_three(&three, vertex, res, budget, stop) {
+        Ok(q) => q,
+        Err(e @ (CornerError::Exhausted(_) | CornerError::Stopped)) => return Err(e),
+        Err(_) => return Err(refused(EndFaceStep::CreaseEndNotFound)),
+    };
+    if (q - p).dot(vertex - p).partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return Err(refused(EndFaceStep::CreaseEndOffEndFace));
+    }
+    // the crease, from Q to P where the rounds touch on T
+    let (m, sampled) = march_rounds([fa, fb], [q, p], reach, res, budget, stop)?;
+    let cuts = [
+        end_cut(fa, &end, [q, ends[0]], reach, res, budget, stop)?,
+        end_cut(fb, &end, [q, ends[1]], reach, res, budget, stop)?,
+    ];
+    let [on_a, on_b] = m.on;
+    for (((x, c), on), cut) in [a, b].into_iter().zip(on_t).zip([on_a, on_b]).zip(cuts) {
+        let f = face_mut(all, x)?;
+        let (edge, surface) = (f.edge, f.surface.clone());
+        let rail = f.rails.get_mut(c).ok_or(CornerError::Faces)?;
+        let (t, d) = rail_foot(rail, p, budget, stop)?;
+        if d.is_nan() || d > reach {
+            return Err(CornerError::Apart { gap: d });
+        }
+        trim(body, rail, x.2, in_run(rail, t), res, edge)?;
+        rail.on_blend =
+            pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+        let crease = Rib {
+            grown: None,
+            curve: m.curve.clone(),
+            over: m.over,
+            on_blend: on,
+            on_face: None,
+            sampled: Some(Arc::clone(&sampled)),
+            stands: None,
+        };
+        if let Some(e) = f.ends.get_mut(x.2) {
+            *e = FaceEnd::SideCut {
+                vertex: v,
+                slot: 0,
+                face: ring.end,
+                ribs: Box::new([crease, cut]),
+                // the chain runs from rail 0's end: the cut first where rail 0 is the wall's
+                cut_first: c == 1,
+                off: [None; 2],
+            };
+        }
+    }
+    Ok(())
+}

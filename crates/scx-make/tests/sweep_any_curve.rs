@@ -239,7 +239,7 @@ fn profiles() -> Vec<(&'static str, Vec<Segment>, f64, f64)> {
         (
             "hyperbola",
             vec![
-                Segment::hyperbola(conic[0], conic[1], conic[2], 2.0).unwrap(),
+                Segment::rational(conic[0], conic[1], conic[2], 2.0).unwrap(),
                 Segment::line(b, a),
             ],
             ha,
