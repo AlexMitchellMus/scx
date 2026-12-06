@@ -23,7 +23,8 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::seg::{Seg, SegFault, arc_angles};
+use crate::seg::{SegFault, arc_angles};
+use scx_planar::Segment;
 
 /// The least a line or an arc of the shifted profile may keep, the least `1 + n₁·n₂` at a sharp
 /// joint of two lines, and the least an arc's shifted radius may leave (mm, or radians for an
@@ -51,7 +52,7 @@ pub enum ContourRefusal {
     Empty,
     /// The depth or the thickness is not finite, or the thickness is not above 0.
     NotFinite,
-    /// A piece is not a segment ([`Seg::check`]).
+    /// A piece is not a segment ([`Segment::check`]).
     Piece {
         /// Which piece.
         piece: usize,
@@ -110,12 +111,12 @@ pub enum ContourRefusal {
 /// # Errors
 /// A [`ContourRefusal`] naming why the shifted profile does not hold together, and where.
 pub fn offset_contour(
-    segs: &[Seg],
+    segs: &[Segment],
     depth: f64,
     thickness: f64,
     side: ContourSide,
     smooth: f64,
-) -> Result<Vec<Seg>, ContourRefusal> {
+) -> Result<Vec<Segment>, ContourRefusal> {
     if segs.is_empty() {
         return Err(ContourRefusal::Empty);
     }
@@ -202,9 +203,8 @@ struct Piece {
 }
 
 impl Piece {
-    fn new(piece: usize, seg: &Seg, side: ContourSide) -> Result<Self, ContourRefusal> {
-        seg.check()
-            .map_err(|fault| ContourRefusal::Piece { piece, fault })?;
+    fn new(piece: usize, seg: &Segment, side: ContourSide) -> Result<Self, ContourRefusal> {
+        crate::seg::check_segment(seg).map_err(|fault| ContourRefusal::Piece { piece, fault })?;
         let short = ContourRefusal::ZeroLength { piece };
         // Away from the material: the travel turned toward the side it is not on.
         let away = |t: Vec2| -> Result<Vec2, ContourRefusal> {
@@ -216,7 +216,7 @@ impl Piece {
         };
         let (start, end) = (seg.start(), seg.end());
         match *seg {
-            Seg::Line { .. } => {
+            Segment::Line { .. } => {
                 let n = away(end - start)?;
                 Ok(Self {
                     kind: Kind::Line,
@@ -226,7 +226,7 @@ impl Piece {
                     n_end: n,
                 })
             }
-            Seg::Arc { centre, sense, .. } => {
+            Segment::Arc { centre, sense, .. } => {
                 let [radius, _, sweep] = arc_angles(centre, start, end, sense);
                 // The travel is the radius turned a quarter the arc's way.
                 let travel = |p: Point2| match sense {
@@ -301,7 +301,7 @@ impl Piece {
         to: Point2,
         depth: f64,
         thickness: f64,
-    ) -> Result<Seg, ContourRefusal> {
+    ) -> Result<Segment, ContourRefusal> {
         match self.kind {
             Kind::Line => {
                 let d = (self.end - self.start)
@@ -311,7 +311,7 @@ impl Piece {
                 if along.is_nan() || along <= CONTOUR_TOL {
                     return Err(ContourRefusal::LineTooShort { piece: i });
                 }
-                Ok(Seg::Line {
+                Ok(Segment::Line {
                     start: from,
                     end: to,
                 })
@@ -336,7 +336,7 @@ impl Piece {
                 if !(cut.signum() == drawn.signum() && cut.abs() > CONTOUR_TOL) {
                     return Err(ContourRefusal::ArcTooShort { piece: i });
                 }
-                Ok(Seg::Arc {
+                Ok(Segment::Arc {
                     centre,
                     start: from,
                     end: to,

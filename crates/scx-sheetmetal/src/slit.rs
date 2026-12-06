@@ -48,7 +48,7 @@ pub fn tear_slit(
     let reach = outline
         .outer()
         .iter()
-        .map(crate::seg::Seg::start)
+        .map(scx_planar::Segment::start)
         .filter(|v| (*v - corner).dot(ends.dir).abs() <= ON_END)
         .map(|v| place.point(v).to_vec().dot(n))
         .reduce(f64::max)?;
