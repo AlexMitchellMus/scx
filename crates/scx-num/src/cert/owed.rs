@@ -82,4 +82,5 @@ owed_kinds! {
     CreaseStations = 153, "crease_stations", "solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::mate_edges";
     SplineChords = 150, "chords", "solidcore::hlr::screen_samples";
     RuledCorner = 154, "ruled_corner", "solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset";
+    TorusChords = 155, "torus_chords", "solidcore::hlr::surface::Rev::silhouette";
 }

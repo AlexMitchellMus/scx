@@ -847,10 +847,7 @@ fn a_cube_read_here_reads_back_from_step_face_for_face() {
     let text = run(|cx| {
         write_bodies(
             "part",
-            &[Written {
-                name: "cube",
-                body: here,
-            }],
+            &[Written::new("cube", here)],
             &WriteOptions::default(),
             cx,
         )

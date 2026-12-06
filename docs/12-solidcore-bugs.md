@@ -176,6 +176,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tangent-strip-removal-refused`](#tangent-strip-removal-refused): removing a flat strip beside a large round is refused, though the round runs on to close it.
 - [`hemisphere-thickened-by-its-radius`](#hemisphere-thickened-by-its-radius): a half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
+- [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 
 **Suspected**
 
@@ -1492,6 +1493,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `chamfer-corner-together-fill`
 
 **A peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.** The rig case `fillets/report-peg-front-and-concave-chamfers-together-d2` chamfers by 2, in one call, a peg's convex front edge and the concave arc it turns over into. At pin 303f928276 solidcore fills the corner with a 3 x 2 Mixed patch: 9383.373306226, its own check clean (SolidCraft's rig measured 9383.4507; the pin's own test of the case asserts no volume). The same pin chamfering the two edges in turn gives 9374.142832688 front edge first and 9393.032555629 arc first. scx builds the front edge first and the arc on what it leaves: 9374.142833, the pin's own sequential answer and the closed form of that solid (the plane bevel and the cone bevel cut by the front bevel's plane, integrated apart from both kernels: 9374.14282). solidcore's patch keeps about 9.3 mm³ of the concave bevel above the front bevel's plane (the body less the front bevel and the uncut concave bevel is 9383.455). Chamfering "together" has no unique truth, so neither answer is wrong; scx's is one the pin itself gives. The rig line lands `built allowed PF1480` (`t_rig`'s `ALLOWED`). Evidence: `crates/scx-blend/tests/rails_cross.rs`, `the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time`; research 88, "swap-misc5 slice 1 as built"; ruled 12-06 (PF1480). Seen at pin 303f928276.
+
+### `check-passes-non-manifold-vertex`
+
+**solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's names the vertex.** SolidCraft builds such parts on purpose: two blocks joined only at a corner point (`fillets/cov-chamfer-concave-edge-through-up-down-joined-squares`, body `b12`, vertex at (0, 0, 0); `shell/cov-shell-up-down-joined-squares-open-at-a-side-wall`, `b15`), and a hole whose rim touches the bottom face, so the material between them has no thickness at two points (`fillets/1390-chamfer-hole-rim-touching-bottom`, `b13`, vertices at (10, 0, 0) and (10, 20, 0)). Truth, from the records alone: walking the corners of the faces at each of those vertices (each loop's use ending there and the next use) gives two separate cycles, three faces in each, so the boundary there is two cones meeting at a point, not one disc. solidcore: `check(All)` is valid (it has no vertex-manifold test). scx: `scx_check` at every scope lists `Finding::VertexNotManifold { pieces: 2 }`. The contract already allows such a vertex where contacts are allowed (PINCHED POLE ruling, 12-06). Neither answer is wrong about the solid; SolidCraft's feature check must not fail on this finding alone (PF1488 mapping). Evidence: research 88, "check1 slice 1 as built" (PF1499). Current pin.
 
 ## Suspected
 

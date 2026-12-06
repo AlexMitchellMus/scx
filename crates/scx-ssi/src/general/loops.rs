@@ -155,6 +155,22 @@
 //! meets an earlier one's on both surfaces, or whose point is within the coincidence of an
 //! earlier one's, is that seed (a corner, an edge two pairs share, or one point at both
 //! ends of a seam), kept once, by the lower pair.
+//!
+//! # Edge touches
+//!
+//! Where an edge is tangent to the other surface (an iso circle of one cylinder grazing
+//! another, row PF1256: the curve of intersection turns back at the edge there), its point
+//! is a double root of the edge's system, which no Krawczyk box isolates, and the solve
+//! stalls at the resolution. Such a box is decided by a second system ([`IsoTouch`]): the
+//! line's points whose tangent lies in the other surface's tangent plane, with their
+//! offsets along its normal. A touch is a simple root of it (the line and the surface bend
+//! differently there). Its solve over the box about the stalled one whose sides reach a
+//! touch's reach, `sqrt(tol size)` (as a flat contact's), within the edge's pair, must find
+//! exactly one root, offset by no more than the coincidence, where the surfaces cross (their
+//! normals apart: a point where they are tangent is a node or a touch, left to the critical
+//! solve and the node judge): the height of the line over the surface then has one critical point in the
+//! box, so the line meets the surface there at most twice, both within the box, and the
+//! touch is the seed. Anything else keeps the refusal.
 
 use scx_algo::krawczyk::{Invert, ProvedRoot};
 use scx_num::budget::{Budget, Stop};
@@ -1163,9 +1179,13 @@ impl<'s> Survey<'s> {
                     other: *other,
                 };
                 let start = [range, ivl_u(ov), ivl_v(ov)];
-                for r in solve::roots(&sys, start, self.found.floor(), budget, stop)? {
+                let (floor, tol) = (self.found.floor(), self.found.tolerance());
+                let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
+                let touch = |x: &[Ivl; 3], budget: &mut Budget| {
+                    sys.touch(x, &start, floor, [tol, size], budget, stop)
+                };
+                for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
-                    let tol = self.found.tolerance();
                     if let Some(s) = s.filter(|s| !out.iter().any(|o| o.same_as(s, tol))) {
                         out.push(s);
                     }
@@ -1754,6 +1774,86 @@ impl Iso<'_> {
         }
     }
 
+    /// The touch of the line on the other patch in `x` (a box at `floor` the solve could not
+    /// decide, in `start`), as a root of this system: the one point near `x` where the line
+    /// is tangent to the other surface within `tol` of it (module docs, "Edge touches");
+    /// `size` is the longer of the pieces'.
+    /// `None` where [`IsoTouch`] holds no such single point there.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`] (one unit per box of its solve).
+    fn touch(
+        &self,
+        x: &[Ivl; 3],
+        start: &[Ivl; 3],
+        floor: f64,
+        [tol, size]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<ProvedRoot<3>>, SsiError> {
+        // The box about `x`'s middle whose sides reach a touch's reach in space,
+        // `sqrt(tol size)` (as a flat contact's, module docs), within `start`: a line within
+        // `tol` of a surface it is tangent to stays so that far, so the stalled boxes of the
+        // double root lie in it.
+        let (Some(cx), Some(ox)) = (self.curve_jet(x[0]), self.other.jet1(x[1], x[2])) else {
+            return Ok(None);
+        };
+        let reach = (tol * size).sqrt();
+        let ct = if self.along_u { cx.su } else { cx.sv };
+        let mut near = *x;
+        for ((w, s), len) in near.iter_mut().zip(start).zip([ct, ox.su, ox.sv]) {
+            let r = 0.5 * reach / len.norm().hi;
+            if !(r.is_finite() && r > 0.0) {
+                return Ok(None);
+            }
+            let m = w.mid();
+            *w = Ivl::new((m - r).max(s.lo), (m + r).min(s.hi)).hull(*w);
+        }
+        let (Some(c), Some(o)) = (self.curve_jet(near[0]), self.other.jet1(near[1], near[2]))
+        else {
+            return Ok(None);
+        };
+        // The gap along the other surface's normal, in units of its length.
+        let n = o.su.cross(o.sv).norm();
+        if n.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return Ok(None);
+        }
+        let offset = round_up((c.p - o.p).norm().hi / n.lo);
+        if !offset.is_finite() {
+            return Ok(None);
+        }
+        let sys = IsoTouch { iso: self };
+        let box4 = [near[0], near[1], near[2], Ivl::new(-offset, offset)];
+        let found = match solve::roots(&sys, box4, floor, budget, stop) {
+            Ok(found) => found,
+            // The touch system is singular here too (the line lies along the surface, or
+            // their curvatures agree): `x` stays undecided, and the edge's solve refuses it
+            // as before (no second try).
+            Err(SsiError::Unresolved { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let [r] = found.as_slice() else {
+            return Ok(None);
+        };
+        let [t, s, u, lambda] = r.root;
+        let (Some(c), Some(o)) = (self.curve_jet(t), self.other.jet1(s, u)) else {
+            return Ok(None);
+        };
+        let n = o.su.cross(o.sv);
+        let gap = round_up(lambda.mag() * n.norm().hi);
+        // The surfaces cross there (their normals are apart): a point where they are tangent
+        // is a node or a touch of the pair, the critical solve's and the node judge's.
+        let crossing = c.su.cross(c.sv).cross(n).norm().lo > 0.0;
+        if gap.partial_cmp(&tol).is_none_or(core::cmp::Ordering::is_gt) || !crossing {
+            return Ok(None);
+        }
+        Ok(Some(ProvedRoot {
+            root: [t, s, u],
+            region: near,
+        }))
+    }
+
     /// The seed of a root; `surface` is the curve's (0 or 1). `None` when the jets cannot
     /// be enclosed at it.
     fn seed(&self, r: &ProvedRoot<3>, surface: usize, site: Site) -> Option<Seed> {
@@ -1822,6 +1922,105 @@ impl solve::Near<3> for IsoNear<'_> {
         };
         let o = self.other.jet1(x[1], x[2])?;
         Some(iso(&c, &o, self.along_u))
+    }
+}
+
+/// Where the line of an [`Iso`] is tangent to the other patch: four equations over
+/// `[tau, s, t, lambda]`,
+///
+/// ```text
+/// S(tau) - S_o(s, t) = lambda N_o(s, t),   S'(tau) . N_o(s, t) = 0,
+/// ```
+///
+/// `N_o = S_o,s x S_o,t`: the line's points where its tangent lies in the other surface's
+/// tangent plane, at their offsets `lambda |N_o|` from it along its normal. A touch, a double
+/// root of [`Iso`], is a simple root of this system when the line's normal curvature there
+/// differs from the surface's (module docs, "Edge touches").
+struct IsoTouch<'i, 's> {
+    iso: &'i Iso<'s>,
+}
+
+impl IsoTouch<'_, '_> {
+    fn jets(&self, x: &[Ivl; 4]) -> Option<(Jet, Jet)> {
+        let i = self.iso;
+        let f = Ivl::from(i.fixed);
+        let c = if i.along_u {
+            i.curve.jet(x[0], f)?
+        } else {
+            i.curve.jet(f, x[0])?
+        };
+        Some((c, i.other.jet(x[1], x[2])?))
+    }
+}
+
+impl<'s> System<4> for IsoTouch<'_, 's> {
+    type Near<'a>
+        = IsoTouchNear<'s>
+    where
+        Self: 'a;
+
+    fn over(&self, x: &[Ivl; 4]) -> Option<Enclosed<4>> {
+        let (c, o) = self.jets(x)?;
+        Some(iso_touch(&c, &o, x[3], self.iso.along_u))
+    }
+
+    fn near(&self, x: &[Ivl; 4]) -> Option<IsoTouchNear<'s>> {
+        let i = self.iso;
+        let f = Ivl::from(i.fixed);
+        let (u, v) = if i.along_u { (x[0], f) } else { (f, x[0]) };
+        Some(IsoTouchNear {
+            curve: i.curve.near(u, v)?,
+            along_u: i.along_u,
+            fixed: f,
+            other: i.other.near(x[1], x[2])?,
+        })
+    }
+}
+
+/// [`IsoTouch`] expanded at a box's middle.
+struct IsoTouchNear<'s> {
+    curve: Near<'s, 2>,
+    along_u: bool,
+    fixed: Ivl,
+    other: Near<'s, 2>,
+}
+
+impl solve::Near<4> for IsoTouchNear<'_> {
+    fn over(&self, x: &[Ivl; 4]) -> Option<Enclosed<4>> {
+        let c = if self.along_u {
+            self.curve.jet(x[0], self.fixed)?
+        } else {
+            self.curve.jet(self.fixed, x[0])?
+        };
+        let o = self.other.jet(x[1], x[2])?;
+        Some(iso_touch(&c, &o, x[3], self.along_u))
+    }
+}
+
+/// The touch system from the line's and the patch's second partials, at offset `lambda`.
+fn iso_touch(c: &Jet, o: &Jet, lambda: Ivl, along_u: bool) -> Enclosed<4> {
+    let (ct, ctt) = if along_u {
+        (c.su, c.suu)
+    } else {
+        (c.sv, c.svv)
+    };
+    let n = o.normal();
+    let ns = o.suu.cross(o.sv) + o.su.cross(o.suv);
+    let nt = o.suv.cross(o.sv) + o.su.cross(o.svv);
+    let d = c.p - o.p - n * lambda;
+    let zero = Ivl::from(0.0);
+    let ds = o.su + ns * lambda;
+    let dt = o.sv + nt * lambda;
+    Enclosed {
+        f: [d.x, d.y, d.z, dot(ct, n)],
+        columns: [
+            [ct.x, ct.y, ct.z, dot(ctt, n)],
+            [zero - ds.x, zero - ds.y, zero - ds.z, dot(ct, ns)],
+            [zero - dt.x, zero - dt.y, zero - dt.z, dot(ct, nt)],
+            [zero - n.x, zero - n.y, zero - n.z, zero],
+        ],
+        size: c.size().max(o.size()),
+        at: c.mid(),
     }
 }
 

@@ -794,9 +794,8 @@ fn a_few_hundred_placements_draw_as_one() {
 // ---- the named parts ----------------------------------------------------------------------------
 
 /// Drawings are done on the named list: every part of it drawn in every view with no
-/// `uncertain` span, the budget never short, and every body's faces supported. The torus waits
-/// on step 5 for its contour's crossings; it is the one pending cause, and no part is
-/// pending but where it names a torus.
+/// `uncertain` span, the budget never short, every body's faces supported, and no span
+/// pending.
 #[test]
 fn the_named_parts_draw_with_no_uncertain_span() {
     let mut worst: Vec<(String, Report)> = Vec::new();
@@ -825,25 +824,13 @@ fn the_named_parts_draw_with_no_uncertain_span() {
             r.lines, r.spans, r.visible, r.hidden, r.pending, r.unsupported
         );
     }
-    // What is pending is step 5's, and named: a torus's contour. Every other part has no
-    // pending span at all, the T-pipe's NURBS saddle included (drawn as chords, PF1462).
-    let waits_on_step_five = |name: &str| name.contains("torus");
+    // Nothing is pending: the T-pipe's NURBS saddle is drawn as chords (PF1462), and so is a
+    // torus's contour (PF1506).
     let offenders: Vec<_> = worst
         .iter()
-        .filter(|(name, r)| {
-            !waits_on_step_five(name) && (r.pending_total() > 0 || r.unsupported > 0)
-        })
+        .filter(|(_, r)| r.pending_total() > 0 || r.unsupported > 0)
         .collect();
     assert!(offenders.is_empty(), "not done: {offenders:?}");
-    for (name, r) in worst.iter().filter(|(name, _)| waits_on_step_five(name)) {
-        let causes: Vec<&str> = r.pending.keys().map(String::as_str).collect();
-        assert!(
-            causes
-                .iter()
-                .all(|c| ["Curve", "TorusContour", "Outline"].contains(c)),
-            "{name}: {causes:?}"
-        );
-    }
 }
 
 /// A budget that is not enough never gives a drawing with no `uncertain` span, so none means

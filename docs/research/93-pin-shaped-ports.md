@@ -70,6 +70,8 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS38 | local | `Motion::TurnThenShift { point, axis, angle, shift }` copies the pin's `FaceMotion::new` parameters, a variant per parameter set | one `Motion::Rigid(Affine)` taking any rigid map, with callers composing it | one variant; no per-parameter-set API | PF1470, SM2-1 |
 | PS39 | loft | lofts of equal-count sections pair points along curve i and curve i by each circle arc's NURBS twin spans (the pin's skin over N_CreateCircArcTol arcs) | pair by a measure of the curve (share of angle or arc length), independent of how the arc is stored | representation-independent walls; a different surface from the pin's | PF1481, PF1444, SM2-3 |
 | PS40 | taper | a closing tangent corner of a general tapered extrusion is two walls ruled to the certified crossing of the moved top curves, sharing a straight seam (pin ruled_surface_from_offset); gaps closed by tangent-plane triangles | the DraftWalls trimmed by their certified SSI seam | the exact drafted surface, no Owed::RuledCorner | PF1473, TC1-1 |
+| PS41 | hlr | a torus contour is drawn as chords between exact points of its closed form, sag checked at the middles (the shape of the pin's sampled silhouette polylines; Owed::TorusChords) | certified crossings and visibility on the exact offset-ellipse image of the contour | drops TorusChords; exact spans | SH2-1, PF1506 |
+| PS42 | blend | a round's rib on an end face's grown continuation is marched up front (pin calc_end_edge_geom), owing RibTrace | a certified trace to the caller's bound | certified ribs; cubic_end (0,-2) and (10,3) back to certified | SS17-1, PF1505 |
 
 Pending (decided when the slice lands):
 

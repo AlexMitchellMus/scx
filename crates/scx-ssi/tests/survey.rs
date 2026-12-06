@@ -715,12 +715,15 @@ fn a_figure_eight_on_nurbs_crosses_at_its_node_on_a_piece_edge() {
 #[test]
 fn the_steinmetz_pair_on_symmetric_extents_crosses_at_both_nodes() {
     // The pin's `wr75_steinmetz_crossing_points_are_reported`: two unit cylinders as NURBS,
-    // heights symmetric about the nodes (0, +-1, 0), so piece edges run through both. The
-    // pin's heights are -2..2; here -2.2..2.2, as at -2..2 the second halving puts an iso
-    // circle at x = -1 on the x cylinder, tangent to the other at (-1, 0, +-1), a double
-    // root of that edge's seed solve which is no node and still refuses (PF1256 part 2).
-    let c = cylinders(1.0, 1.0, 0.0);
-    let want: Vec<[f64; 3]> = c.truth.nodes.iter().map(|n| n.point).collect();
-    let nodes = crossing_nodes(c, [ex(0.0, -2.2, TAU, 2.2), ex(0.0, -2.2, TAU, 2.2)]);
-    same_nodes(&nodes, &want);
+    // heights symmetric about the nodes (0, +-1, 0), so piece edges run through both. At
+    // the pin's heights, -2..2, the second halving puts an iso circle at x = -1 on the x
+    // cylinder, tangent to the other at (-1, 0, +-1): a double root of that edge's seed
+    // solve, which is no node, decided as an edge touch (PF1256 part 2). -2.2..2.2 has no
+    // such edge.
+    for h in [2.0, 2.2] {
+        let c = cylinders(1.0, 1.0, 0.0);
+        let want: Vec<[f64; 3]> = c.truth.nodes.iter().map(|n| n.point).collect();
+        let nodes = crossing_nodes(c, [ex(0.0, -h, TAU, h), ex(0.0, -h, TAU, h)]);
+        same_nodes(&nodes, &want);
+    }
 }
