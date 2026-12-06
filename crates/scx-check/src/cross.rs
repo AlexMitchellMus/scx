@@ -442,11 +442,13 @@ fn pair(
     // no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
-    let gap = |k: usize, strip| {
-        let (face, acc) = (*faces.get(k)?, *accs_mm.get(k)?);
-        side::boundary_gap(face, strip, acc, zone, budget)
+    let fits = |k: usize, strip, room| {
+        let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
+            return false;
+        };
+        side::boundary_within(face, strip, acc, zone, room, budget)
     };
-    if side::meets_near_sides_only(a.surface(), b.surface(), allowed, gap) {
+    if side::meets_near_sides_only(a.surface(), b.surface(), allowed, fits) {
         return Ok(());
     }
     // The closed-form intersection: one unit.

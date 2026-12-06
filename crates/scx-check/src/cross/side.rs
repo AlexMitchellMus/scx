@@ -45,14 +45,13 @@ use scx_surface::{Plane, Surface};
 
 /// Whether the plane of one of `a`, `b` meets the other, a NURBS surface, only within the
 /// allowance of that face's boundary, from the net (module doc); false for any other pair
-/// of kinds. `gap(k, strip)` bounds how far face `k`'s boundary edges lie from its
-/// boundary's images in uv over `strip` (its accuracy, or less where measured), `None`
-/// where it cannot say; `allowed` is the pair's allowance.
+/// of kinds. `fits(k, strip, room)` says whether face `k`'s boundary edges lie within
+/// `room` of its boundary's images in uv over `strip`; `allowed` is the pair's allowance.
 pub(super) fn meets_near_sides_only(
     a: &Surface,
     b: &Surface,
     allowed: f64,
-    mut gap: impl FnMut(usize, Extent2d) -> Option<f64>,
+    mut fits: impl FnMut(usize, Extent2d, f64) -> bool,
 ) -> bool {
     let (plane, s, n, k) = match (a, b) {
         (Surface::Plane(p), Surface::Nurbs(n)) => (p, b, n, 1),
@@ -69,81 +68,74 @@ pub(super) fn meets_near_sides_only(
                 let Some((reach, strip)) = within(s, n, &heights, side) else {
                     return false;
                 };
-                // The cheap bound first: the boundary's gap is measured only where the
-                // reach leaves room for it.
-                if reach > allowed {
-                    return false;
-                }
-                gap(k, strip).is_some_and(|g| Ivl::from(reach).add_ulp(Ivl::from(g)).hi <= allowed)
+                // What the reach leaves of the allowance, rounded down.
+                let room = Ivl::from(allowed).sub_ulp(Ivl::from(reach)).lo;
+                room >= 0.0 && fits(k, strip, room)
             })
         })
     })
 }
 
-/// How far `face`'s boundary edges may lie from the images of its boundary in uv over
-/// `strip`, in mm: over each use whose pcurve's enclosure meets the strip, the face's
-/// accuracy `acc` (or the use's recorded bound, if larger), measured against the edge where
-/// that is past the `zone` ([`super::band::image_gap`], row `PF1483`'s measured edges), the
-/// smaller kept. A collapsed edge's use meeting the strip takes `acc` as recorded. `None`
-/// where an enclosure is not finite.
-pub(super) fn boundary_gap(
+/// Whether `face`'s boundary edges lie within `room` (mm) of the images of its boundary in
+/// uv over `strip`: over each use whose pcurve's enclosure meets the strip, the face's
+/// accuracy `acc` (or the use's recorded bound, if larger) where that is within `room`;
+/// else, past the `zone`, the pcurve's image measured against the edge
+/// ([`super::band::image_gap`], row `PF1483`'s measured edges, capped at `room` so that it
+/// stops once it cannot fit). A collapsed edge's use meeting the strip takes its accuracy
+/// as recorded. False where an enclosure is not finite.
+pub(super) fn boundary_within(
     face: Face<'_>,
     strip: Extent2d,
     acc: f64,
     zone: f64,
+    room: f64,
     budget: &mut Budget,
-) -> Option<f64> {
-    let mut worst = 0.0f64;
+) -> bool {
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         let acc = u.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
-        let gap = match u.geom() {
+        let (pcurve, on) = match u.geom() {
             UseGeom::Point(at) => {
-                if !strip.contains_point(*at, 0.0) {
-                    continue;
+                if strip.contains_point(*at, 0.0) && acc > room {
+                    return false;
                 }
-                acc
+                continue;
             }
             UseGeom::Pcurve {
                 curve: pcurve,
                 interval: on,
-            } => {
-                let p = pcurve.enclose_over(on.min(), on.max());
-                if !(p.x.lo.is_finite() && p.x.hi.is_finite() && p.y.lo.is_finite())
-                    || !p.y.hi.is_finite()
-                {
-                    return None;
-                }
-                let meets = p.x.lo <= strip.x_max()
-                    && p.x.hi >= strip.x_min()
-                    && p.y.lo <= strip.y_max()
-                    && p.y.hi >= strip.y_min();
-                if !meets {
-                    continue;
-                }
-                let edge = u.edge();
-                match edge.shape() {
-                    EdgeShape::Curve { curve, interval } if acc > zone && *interval == *on => {
-                        let (t0, t1) = (on.min(), on.max());
-                        // perf: one measured gap per such edge use beside a decided side,
-                        // as the bands measure theirs (row PF1483).
-                        super::band::image_gap(
-                            face.surface(),
-                            pcurve,
-                            curve,
-                            (t0, t1),
-                            zone,
-                            acc,
-                            budget,
-                        )
-                        .map_or(acc, |g| g.min(acc))
-                    }
-                    _ => acc,
-                }
-            }
+            } => (pcurve, on),
         };
-        worst = worst.max(gap);
+        let p = pcurve.enclose_over(on.min(), on.max());
+        if ![p.x.lo, p.x.hi, p.y.lo, p.y.hi]
+            .iter()
+            .all(|x| x.is_finite())
+        {
+            return false;
+        }
+        let meets = p.x.lo <= strip.x_max()
+            && p.x.hi >= strip.x_min()
+            && p.y.lo <= strip.y_max()
+            && p.y.hi >= strip.y_min();
+        if !meets || acc <= room {
+            continue;
+        }
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return false;
+        };
+        if acc <= zone || *interval != *on {
+            return false;
+        }
+        // perf: one measured gap per edge use beside a side whose reach is proved and whose
+        // recorded accuracy leaves no room, as the bands measure theirs (row PF1483).
+        let (t0, t1) = (on.min(), on.max());
+        let measured =
+            super::band::image_gap(face.surface(), pcurve, curve, (t0, t1), zone, room, budget);
+        if !measured.is_some_and(|g| g <= room) {
+            return false;
+        }
     }
-    Some(worst)
+    true
 }
 
 /// One side of a net: the sign `way` its rows from the side are read with, the parameter
@@ -387,7 +379,7 @@ mod tests {
     const ALLOWED: f64 = 3.2e-4;
 
     fn meets(a: &Surface, b: &Surface) -> bool {
-        meets_near_sides_only(a, b, ALLOWED, |_, _| Some(0.0))
+        meets_near_sides_only(a, b, ALLOWED, |_, _, _| true)
     }
 
     #[test]
@@ -400,7 +392,7 @@ mod tests {
             &floor(),
             &corner(0.0),
             0.0,
-            |_, _| Some(0.0)
+            |_, _, _| true
         ));
     }
 
@@ -414,13 +406,13 @@ mod tests {
             &floor(),
             &corner(ulp),
             0.0,
-            |_, _| Some(0.0)
+            |_, _, _| true
         ));
         // The face's accuracy takes the allowance.
-        let acc = |k: usize, _| Some(if k == 1 { ALLOWED } else { 0.0 });
+        let acc = |k: usize, _, room: f64| (if k == 1 { ALLOWED } else { 0.0 }) <= room;
         assert!(!meets_near_sides_only(&floor(), &corner(ulp), ALLOWED, acc));
         // The NURBS face is asked about its own boundary only.
-        let other = |k: usize, _| Some(if k == 0 { ALLOWED } else { 0.0 });
+        let other = |k: usize, _, room: f64| (if k == 0 { ALLOWED } else { 0.0 }) <= room;
         assert!(meets_near_sides_only(
             &floor(),
             &corner(ulp),
