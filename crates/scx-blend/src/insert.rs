@@ -5458,7 +5458,10 @@ fn remeasured(draft: &mut Draft, ids: &[VertexId]) {
             let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
                 continue;
             };
-            let ends = [e.start().map(|x| x.id()), e.end().map(|x| x.id())];
+            let ends = [
+                e.start().map(scx_brep::Vertex::id),
+                e.end().map(scx_brep::Vertex::id),
+            ];
             for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
                 if ends.get(k).copied().flatten() != Some(v) {
                     continue;
@@ -7129,17 +7132,16 @@ impl Insert<'_> {
         let Some(rec) = self.draft.vertex_mut(id) else {
             return;
         };
+        let first = rec.accuracy.is_none();
         let (acc, basis) = match rec.accuracy.as_deref() {
             Some(r) => (Some(r.acc), r.basis.join(basis)),
-            None => {
-                if owed == Owed::RailEnd {
-                    self.rail_ends.push(id);
-                }
-                (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis)
-            }
+            None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
         };
         if let Some(acc) = acc {
             rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+        }
+        if first && owed == Owed::RailEnd {
+            self.rail_ends.push(id);
         }
     }
 

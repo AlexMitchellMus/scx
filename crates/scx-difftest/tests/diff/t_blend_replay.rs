@@ -3490,7 +3490,7 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
             .vertices()
             .filter(|v| {
                 v.accuracy()
-                    .is_some_and(|a| a.basis.owed() == Some(scx_num::cert::Owed::RailEnd))
+                    .is_some_and(|a| a.basis.owed() == Some(Owed::RailEnd))
             })
             .collect();
         assert_eq!(owing.len(), 2, "bulge {bulge}");
@@ -3498,7 +3498,7 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
             let acc = v.accuracy().unwrap().acc.length().mm();
             let mut gap: f64 = 0.0;
             for e in v.edges() {
-                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
                     continue;
                 };
                 for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
