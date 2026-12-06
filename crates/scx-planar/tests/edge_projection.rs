@@ -21,6 +21,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Ellipse};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -29,9 +30,43 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{
-    Seg2, SketchImage, SketchPiece, SketchProjectionError, circle_edge, cylinder_projection,
-    has_parallel_projection, project_edge_curve, project_full_ellipse, read_in_plane,
+    Seg2, SketchImage, SketchPiece, SketchProjectionError, cylinder_projection,
+    project_full_ellipse,
 };
+
+// The budgeted reads under an unlimited budget and a clear stop (the budget's own tests are in
+// `projection_budget.rs`).
+
+fn read_in_plane(c: &Curve, e: Extent1d, t: &Frame, tol: f64) -> Option<Vec<SketchPiece>> {
+    scx_planar::read_in_plane(c, e, t, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+fn has_parallel_projection(c: &Curve, e: Extent1d, t: &Frame, tol: f64) -> bool {
+    scx_planar::has_parallel_projection(c, e, t, tol, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+}
+
+fn circle_edge(
+    c: &Curve,
+    e: Extent1d,
+    t: &Frame,
+    tol: f64,
+    max: f64,
+) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
+    scx_planar::circle_edge(c, e, t, tol, max, &mut Budget::unlimited(), &Stop::new())
+}
+
+fn project_edge_curve(
+    c: &Curve,
+    e: Extent1d,
+    t: &Frame,
+    tol: f64,
+    limit: usize,
+    max: f64,
+) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
+    let (mut b, s) = (Budget::unlimited(), Stop::new());
+    scx_planar::project_edge_curve(c, e, t, tol, limit, max, &mut b, &s)
+}
 
 const MAX: f64 = 1e6;
 
