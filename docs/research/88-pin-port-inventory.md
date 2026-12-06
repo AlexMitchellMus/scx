@@ -41075,3 +41075,22 @@ that measure, independent of how the arc is stored, at the cost of differing fro
 sampled: none. retries: none. slow-downs: none expected (the twin arc is one to four spans, the
 quarter grid one to five; the comb's loft makes 20 walls instead of 24; not measured, batch
 case-cost). solidcore bugs: none.
+## taper-corner1 port slice 1 as built (12-06): PF1473
+
+- **Sharp corners of a general taper ring follow the pin's offset method.** The pin's `taper::taper` builds a tangent-corner taper of a profile that is not all lines and arcs by `create_trimmed_offsets` and `ruled_surface_from_offset`. Each wall is ruled from its segment to its moved curve; at a closing corner, the moved curves are cut where they cross, and two neighbouring walls share the straight seam from the corner to the crossing. At an opening gap, the gap is closed by the walls' two tangent planes, which meet along the line from the corner to the meet of the moved end tangents. scx `scx_taper::extrude::general` `plan_ring` now does the same:
+  - A **closing corner** of two DraftWalls (or a DraftWall and a line) finds the crossing of the moved curves as the certified pair zero (`Curve::pair_zeros`, `PairEquations::Crossing`) of the walls' top rows. Each wall is built as the surface ruled from its net's bottom row to its top row cut at the crossing (`ruled_rows`, made compatible over the bottom row), and owes `Owed::RuledCorner` (154) on the face.
+  - An **opening gap** under the tangent rule is closed by two planar triangles (`CornerCut::Gap`), returned in `TaperFaces::corners`.
+  - The curvature rule (`CurveExtension`) at such a corner is still refused (`Seam`), as the pin refuses it.
+- **The clearance proof takes the cuts.** `scx_planar::walls_apart_cut` (`walls_apart` is the case with no cuts) proves the trimmed walls apart:
+  - Near each corner, a wedge cell about the bisector: the tangents within an open half turn of the bisector make the sections monotone along it, so the walls meet only at the seam.
+  - Away from the corner, swept boxes of the trimmed top ranges.
+  - Each gap triangle's box is tested against every wall piece and every other triangle.
+- Mapping:
+  - `solidcore::primitive::primitive_creation::p2::taper::taper` (the corner route) -> `scx_taper::extrude::general` (ported).
+  - `solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset` (the corner wall) -> `scx_taper` `ruled_rows` (partial, as before for the other uses).
+- Rig: `booleans/831-tapered-extrude-text-glyph` was `unsupported #0 extrude Seam` and is now `built rig`. It has 34 quadratic segments, five closing corners and one gap (a 0.4 degree kink). Its volume matches the rig's 27.2675; truth is [26.71, 27.83]. It ends `record=encode_no_record_surface`, because a DraftWall surface has no record kind. That gap was already there for every general taper body and is not part of this slice.
+- Tests (`scx-taper tests/general.rs`):
+  - `a_cubic_parting_from_a_line_at_a_corner_closes_by_tangent_planes`: the gap, against the offset integral to 1e-7.
+  - `a_cubic_crossing_a_line_at_a_corner_is_ruled_to_the_crossing`: the closing corner under tangent and round, the ruled wall within 2e-3 of the drafted wall, and the volume.
+  - `a_cubic_corner_under_the_curvature_rule_is_refused`.
+- sampled: none. The crossing is a proved zero. `crates/scx-taper/src/extrude/general.rs` `draft_face` (the rule branch) owes Owed::RuledCorner (154): the pin's offset method, `ruled_surface_from_offset`, departs from the drafted wall by up to 1.43e-4 mm (closed-form test: a cubic meeting a line at 26.6 degrees, slope 0.1, height 2), which is past the zone. retries: none. slow-downs: none added. The corner work (pair zeros, the cell search, the compatible refit) takes about 10 ms on the glyph. The op's 6 s, against the pin's 0.33 s, is the 34 DraftWall nets (`Procedural::new`), built once per wall as before. pin-shape: the straight seam and the ruled wall at a closing corner. The alternative is the DraftWalls trimmed by their certified SSI seam, which would give an exact draft surface with no owed proof.
