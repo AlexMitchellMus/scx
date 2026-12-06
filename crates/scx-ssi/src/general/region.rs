@@ -37,6 +37,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
+use super::field::periods;
 use super::loops::Side;
 use super::pieces::PiecePair;
 use super::rims::{Cut, Kind, Stretch, are_parallel, normal, ordered};
@@ -250,7 +251,10 @@ fn shared_at(
     let [pa, pb] = &x.pcurves;
     let ([this, other], [_, other_e]) = (ordered(k, s), ordered(k, e));
     let [here, near] = ordered(k, [pa.point(t), pb.point(t)]);
-    // The pcurve on the other patch may be a fit, so its point there is moved to the foot.
+    // The pcurve on the other patch may be a fit, so its point there is moved to the foot; on
+    // a patch that closes on itself the pcurve may run a whole turn off its extent, so the
+    // foot starts from the same place inside it.
+    let near = into_extent(near, periods(other, other_e, tol), other_e);
     let there = foot(other, other_e, near, this.point(here))?.uv;
     let uv = ordered(k, [here, there]);
     if !one_shape(s, uv, tol, angle) {
@@ -268,6 +272,19 @@ fn shared_at(
     let mut on = sides.into_iter().filter(|&(_, off)| off <= tol);
     on.all(|(b, _)| inward(other, b, there).is_some_and(|d| into.dot(d) > 0.0))
         .then_some(uv)
+}
+
+/// `uv` moved by whole `periods` (each parameter's, where the patch closes across it) to the
+/// same place inside `e`, where there is one.
+fn into_extent(uv: Point2, periods: [Option<f64>; 2], e: &Extent2d) -> Point2 {
+    let onto = |x: f64, period: Option<f64>, lo: f64| match period {
+        Some(p) if p > 0.0 => lo + (x - lo).rem_euclid(p),
+        _ => x,
+    };
+    Point2::new(
+        onto(uv.x, periods[0], e.x_min()),
+        onto(uv.y, periods[1], e.y_min()),
+    )
 }
 
 /// The partial of `s` at `uv` on its side `side` that points into the patch.
@@ -319,8 +336,8 @@ struct Foot {
     held: bool,
 }
 
-/// The foot of `p` on `s` over `e`, by Newton's method from `near`; `None` where it does not
-/// settle.
+/// The foot of `p` on `s` over `e`, by Newton's method from `near` (Gauss-Newton's step where
+/// Newton's matrix is not positive definite); `None` where it does not settle.
 fn foot(s: &Surface, e: &Extent2d, near: Point2, p: Point3) -> Option<Foot> {
     let size = e.max_dimension();
     let mut uv = near;
@@ -328,15 +345,22 @@ fn foot(s: &Surface, e: &Extent2d, near: Point2, p: Point3) -> Option<Foot> {
         let jet = s.jet::<2>(uv, [Approach::Above; 2]);
         let r = p - s.point(uv);
         let (du, dv) = (jet.get(1, 0)?, jet.get(0, 1)?);
-        let (a, b, c) = (
-            du.dot(du) - r.dot(jet.get(2, 0)?),
-            du.dot(dv) - r.dot(jet.get(1, 1)?),
-            dv.dot(dv) - r.dot(jet.get(0, 2)?),
+        let first = (du.dot(du), du.dot(dv), dv.dot(dv));
+        let newton = (
+            first.0 - r.dot(jet.get(2, 0)?),
+            first.1 - r.dot(jet.get(1, 1)?),
+            first.2 - r.dot(jet.get(0, 2)?),
         );
-        let det = a * c - b * b;
-        if det <= 0.0 || a <= 0.0 {
+        // Newton's step where its matrix is positive definite; else, from a start far enough
+        // round a bend that the distance is not convex there, the Gauss-Newton step (the
+        // first fundamental form alone), which always goes downhill and becomes Newton's
+        // as the residual vanishes. The step rule is read from the point, not a retry.
+        let definite = |(a, b, c): (f64, f64, f64)| a > 0.0 && a * c - b * b > 0.0;
+        let (a, b, c) = if definite(newton) { newton } else { first };
+        if !definite((a, b, c)) {
             return None;
         }
+        let det = a * c - b * b;
         let (x, y) = (r.dot(du), r.dot(dv));
         let full = Vec2::new((c * x - b * y) / det, (a * y - b * x) / det);
         // A step over a side stops there, and the other parameter's is the best along the side.

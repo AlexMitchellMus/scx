@@ -40718,3 +40718,18 @@ sampled: none. retries: none. slow-downs: none added (a cheaper curve read). sol
 - Cost: the case (load, #1, #2, #3) takes 60.11e9 instructions:u on one pinned core (best of 3) and 2.6 s; on main it took 34 s or more and then refused. The pin's op was not measured: there is no rig pin-cost tool.
 - Tests: scx-check tests/faces_cross.rs `kept_pairs_are_not_asked_again`, plus the rig line.
 - retries: none. slow-downs: none; work is removed, and the case-cost batch is the coordinator's. sampled: none. solidcore bugs: none.
+## swap-misc3 slice 1 as built (12-06): PF1471, walls of one ellipse traced both ways share a region
+
+**Case.** Rig `booleans/6848-ellipse-ring-joined-taller-round-its-plate` #2 (union of an elliptic plate and a ring round it whose inner wall lies on the plate's wall, the same ellipse traced the other way, twice as tall) refused `thin_wall`; the pin builds it (SolidCraft #6848). The wall pair went to the sampled boundary-curve step (`scx_ssi::general::rim_curves`), which found the plate's three sides on the ring's wall (bottom and top rims, the seam) but no shared region, so the plate's wall was left as a piece lying on the ring's at every point (`ThinWall`).
+
+**Cause, two places in `scx_ssi::general::region`** (the pin's `Surface::base_coincidence_check` for a partial overlap, row PF694): (1) `shared_at` started the foot on the other patch from the side's pcurve point there, which on a patch that closes on itself may lie a whole turn off its extent (u = -2 on 0..4): the foot clamped to the extent's side and landed at the wrong place. The start is now moved by whole periods into the extent (`into_extent`, the periods as `field::periods` reads them). (2) `foot` refused wherever Newton's matrix was not positive definite, which the lattice walk of `is_bounded` meets a quarter span round a tight bend (the ellipse's ends, curvature 0.12 / mm, steps of 13 mm): the step there is now Gauss-Newton's (the first fundamental form alone), which goes downhill and is Newton's as the residual vanishes. A step rule read from the point, not a retry. Both were needed (either alone leaves the pair refused or unsupported).
+
+Mapping: pin `solidcore::surface::surface::p8::Surface::base_coincidence_check` -> `scx_ssi::general::region` (partial, as before: the periodic start and the foot's step rule fixed; the ledger row's state is unchanged).
+
+**Rig.** 6848 whole case and #2: refused thin_wall -> built truth (2896.900285, rel 1e-6). The full t_rig run had no other line move.
+
+**Tests.** scx-ssi `general::tests::region::walls_of_one_ellipse_traced_both_ways_share_a_region` (both orders, in place and turned: one region, owing CoincidentPatches; fails on main with `Unresolved`). None removed.
+
+**Cost.** #2 op alone (rig call on the recorded operands, instructions:u, best of 3): scx 12.08 G against the pin's union 159.0 M (76x); newly built (refused on main). Profile: the existing boolean's NURBS edge-run certification (`faceface::runs_along` / `judge`, `contact::ef`) and the rims search, not the region code. SD row asked of main.
+
+sampled: none new (the region's answer already owes `Owed::CoincidentPatches`). retries: none (the Gauss-Newton step is a step rule chosen from the point each iteration). slow-downs: 6848 #2 76x the pin (newly built); other cases not measured, batch case-cost. solidcore bugs: none.
