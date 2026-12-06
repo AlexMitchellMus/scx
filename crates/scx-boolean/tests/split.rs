@@ -1030,3 +1030,66 @@ fn a_box_by_a_horn_torus_whose_pole_is_on_its_top() {
     sound(&body, &s);
     close(side_volume(&s.done.body, &s.front), PI * PI * 125.0);
 }
+
+#[test]
+fn a_box_by_a_fitted_offset_tool_is_split_within_its_nets_bound() {
+    // PF1455: the half turn of the cylinder of radius 7 about the vertical through (5, -5),
+    // offset 1 outward, is a procedural offset with no exact NURBS image: its net is a fit
+    // within `Procedural::bound`. The pin's `cut_face` intersects such a tool as its net;
+    // here the sheet is written on the net, so each side is within the bound of the split by
+    // the radius 8 cylinder the offset stands for (its cut on the box is under 200 mm^2), and
+    // the result owes FitNetRead.
+    let base = cylinder_along([5.0, -5.0, 0.0], [0.0, 0.0, 1.0], 7.0, Sense::Forward);
+    // u is the base's arc length: half a turn is 7 pi.
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -1.0, 7.0 * PI, 11.0).unwrap();
+    let off = scx_surface::Offset::new(
+        base,
+        Length::from_mm(1.0),
+        over,
+        1e-4,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let p = scx_surface::Procedural::new(off).unwrap();
+    let bound = p.bound();
+    assert!(bound <= 1e-4, "{bound}");
+    let tool = Surface::Procedural(std::sync::Arc::new(p));
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let q = cut(
+        &body,
+        &Tool::Surface(&cylinder_along(
+            [5.0, -5.0, 0.0],
+            [0.0, 0.0, 1.0],
+            8.0,
+            Sense::Forward,
+        )),
+    )
+    .unwrap();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mark = cx.scratch.owed_mark();
+    let s = split(&body, &Tool::Surface(&tool), &mut cx).unwrap();
+    let owed: Vec<_> = cx
+        .scratch
+        .take_owed(mark)
+        .into_iter()
+        .map(|o| o.owed)
+        .collect();
+    assert_eq!(owed, vec![scx_num::cert::Owed::FitNetRead]);
+    sound(&body, &s);
+    let slack = 200.0 * bound + 1e-6 * 1000.0;
+    for (got, want) in [
+        (
+            side_volume(&s.done.body, &s.back),
+            side_volume(&q.done.body, &q.back),
+        ),
+        (
+            side_volume(&s.done.body, &s.front),
+            side_volume(&q.done.body, &q.front),
+        ),
+    ] {
+        assert!((got - want).abs() <= slack, "got {got}, want {want}");
+    }
+}

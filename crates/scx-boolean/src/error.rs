@@ -774,9 +774,6 @@ impl fmt::Display for BooleanError {
                 CutUnsupported::Undecided(i) => {
                     write!(f, "where curve {i} meets the face is not decided")
                 }
-                CutUnsupported::Touching([i, j]) => {
-                    write!(f, "circles {i} and {j} touch on the face, which is not traced yet")
-                }
             },
             Self::Refused(BooleanRefusal::Section(SectionRefusal::NoFace(face))) => {
                 write!(f, "{face} is not a face of the body")
@@ -826,10 +823,6 @@ impl fmt::Display for BooleanError {
                 SplitUnsupported::Crossing { tools: [p, q], face } => write!(
                     f,
                     "tools {p} and {q} may cross on {face}, where crossings are not computed yet"
-                ),
-                SplitUnsupported::Touching { tools: [p, q], face } => write!(
-                    f,
-                    "tools {p} and {q} cut {face} in circles that touch, which is not traced yet"
                 ),
             },
             Self::Refused(BooleanRefusal::Interference(c)) => match c {

@@ -31,10 +31,10 @@
 //!    are one stretch (the same ends, and points along each on the other) are one cut,
 //!    made by every tool on it; sections that share only part of a stretch are refused
 //!    ([`SplitRefusal::ToolsOverlap`]); a uv meet that stays singular (a touch or a shared
-//!    stretch off a plane), a cut with no pcurve in one piece, or a procedural face waits
-//!    ([`SplitUnsupported::Crossing`]); two circles touching on a planar face are not
-//!    answered either ([`SplitUnsupported::Touching`]): stage 5 does not yet trace them
-//!    reliably.
+//!    stretch off a plane) or a cut with no pcurve in one piece waits
+//!    ([`SplitUnsupported::Crossing`]). A procedural face's cuts are met in uv the same way,
+//!    by their traced pcurves (PF1454). Two circles touching on a planar face meet at their
+//!    touch, a closed form, and stage 5 orders the tangent pairs there by curvature (PF1453).
 //! 3. **What cuts nothing.** A section with an end inside the face that no other section
 //!    reaches (a tool that stops short) cuts nothing off and is dropped, until none is left.
 //!    When nothing is split and one was dropped, the call is refused
@@ -95,7 +95,11 @@ const fn unsupported(cause: SplitUnsupported) -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Split(cause))
 }
 
-const fn defect() -> BooleanError {
+fn defect() -> BooleanError {
+    eprintln!(
+        "PROBE defect {}",
+        std::backtrace::Backtrace::force_capture()
+    );
     BooleanError::Defect(BooleanDefect::Build)
 }
 
@@ -167,10 +171,9 @@ struct Cut {
 ///   split but a tool ends inside a face (the first such tool, then face). Two tools whose
 ///   cuts are the same stretch are not refused: they make one edge.
 /// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a NURBS, procedural or horn
-///   torus surface whose sheet is not written ([`SplitUnsupported::Surface`]), or two tools' cuts whose crossing on a face is not answered
-///   ([`SplitUnsupported::Crossing`]: singular in uv, no pcurve in one piece, or a procedural
-///   face), or two tools' circles
-///   touching on a planar face ([`SplitUnsupported::Touching`]).
+///   torus surface whose sheet is not written ([`SplitUnsupported::Surface`]), or two tools'
+///   cuts whose crossing on a face is not answered ([`SplitUnsupported::Crossing`]: singular
+///   in uv, or no pcurve in one piece).
 /// - [`BooleanRefusal::OtherDocument`]: the body (operand 0) or tool `i`'s sheet (operand
 ///   `i + 1`) finished under another resolution.
 /// - As [`imprint`](crate::imprint) otherwise, an error of tool `i`'s stages naming it as
@@ -382,7 +385,7 @@ fn operand(tool: usize) -> Operand {
 fn held<'a>(
     body: &Brep,
     tools: &[Tool<'a>],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<Option<Held<'a>>>, BooleanError> {
     let mut out = Vec::with_capacity(tools.len());
     for (i, t) in tools.iter().enumerate() {
@@ -394,7 +397,12 @@ fn held<'a>(
                 quadric::sheet(body, by, *cx.doc)?.map(Held::Made)
             }
             Tool::Surface(by) if iso_tool::takes(by) => {
-                iso_tool::sheet(by, *cx.doc)?.map(|(sheet, _)| Held::Made(sheet))
+                let made = iso_tool::sheet(by, *cx.doc)?;
+                // A fitted procedural tool's cuts lie within its net's bound of it (PF1455).
+                if let Some(owed) = iso_tool::owed(by) {
+                    cx.scratch.owe(owed, None);
+                }
+                made.map(|(sheet, _)| Held::Made(sheet))
             }
             Tool::Surface(other) => {
                 return Err(unsupported(SplitUnsupported::Surface(SurfaceKind::of(
@@ -756,26 +764,33 @@ fn crossed(
                 budget.charge(1)?;
                 let pair = [c.tool.min(d.tool), c.tool.max(d.tool)];
                 let overlap = || refused(SplitRefusal::ToolsOverlap { tools: pair, face });
-                if let (Some(_), Curve::Circle(a), Curve::Circle(b)) = (frame, &c.curve, &d.curve)
-                    && let Some(p) = touch(a, b, cx.doc.resolution().zone().mm())
-                    && on_cut(c, p, coin, budget, cx.stop)?
-                    && on_cut(d, p, coin, budget, cx.stop)?
-                {
-                    return Err(unsupported(SplitUnsupported::Touching {
-                        tools: pair,
-                        face,
-                    }));
-                }
-                // The route from the kinds: a closed form where one tool is a plane, the
-                // certified planar crossings of lines and circles on a planar face, else the
-                // cuts' pcurves met in the face's uv.
-                let meet = match closed(held, c, d, coin, budget, cx.stop)? {
-                    Some(m) => m,
-                    None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
+                // Two circles touching on a planar face meet at their touch, a closed form
+                // (PF1453): the crossings would find it singular. Each cut is parted there, as
+                // the pin's merge parts a circle where the next one reaches it, and stage 5
+                // orders the two tangent pairs at that vertex by their curvatures.
+                let touching = match (frame, &c.curve, &d.curve) {
+                    (Some(_), Curve::Circle(a), Curve::Circle(b)) => {
+                        touch(a, b, cx.doc.resolution().zone().mm())
+                    }
+                    _ => None,
+                };
+                // The route from the kinds: a touch of two circles on a planar face, a closed
+                // form where one tool is a plane, the certified planar crossings of lines and
+                // circles on a planar face, else the cuts' pcurves met in the face's uv.
+                let meet = match touching {
+                    Some(p) => {
+                        let on = on_cut(c, p, coin, budget, cx.stop)?
+                            && on_cut(d, p, coin, budget, cx.stop)?;
+                        Meet::At(if on { vec![p] } else { Vec::new() })
+                    }
+                    None => match closed(held, c, d, coin, budget, cx.stop)? {
                         Some(m) => m,
-                        None => uv_meets(view, c, d, coin, budget, cx)?.ok_or_else(|| {
-                            unsupported(SplitUnsupported::Crossing { tools: pair, face })
-                        })?,
+                        None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
+                            Some(m) => m,
+                            None => uv_meets(view, c, d, coin, budget, cx)?.ok_or_else(|| {
+                                unsupported(SplitUnsupported::Crossing { tools: pair, face })
+                            })?,
+                        },
                     },
                 };
                 let Meet::At(at) = meet else {
@@ -863,11 +878,45 @@ fn crossed(
                     out.push(piece(ta, tb, [ka, kb])?);
                 }
             }
-            out.push(piece(
-                last.0,
-                first.0 + core::f64::consts::TAU,
-                [last.1, first.1],
-            )?);
+            if matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+                out.push(piece(
+                    last.0,
+                    first.0 + core::f64::consts::TAU,
+                    [last.1, first.1],
+                )?);
+            } else {
+                // A closed traced cut (a loop on a curved or procedural face, PF1454) has no
+                // period to wrap by: it closes at its span's ends, which become a vertex
+                // (a mark there already is one), and the last arc runs to the span's end
+                // and on from its start.
+                let at0 = c.curve.point(c.t.min());
+                let z = if let Some(k) = points.iter().position(|q| q.at.distance(at0) <= coin) {
+                    k
+                } else {
+                    let view = body.face(c.face).ok_or_else(defect)?;
+                    let foot = face_foot(view, Side::A, at0, budget, cx.stop)?;
+                    points.push(Point {
+                        at: at0,
+                        anchor: None,
+                        gap: 0.0,
+                        on: [
+                            vec![On::Face {
+                                face: c.face,
+                                uv: foot.uv,
+                            }],
+                            Vec::new(),
+                        ],
+                        tangent: false,
+                    });
+                    points.len() - 1
+                };
+                if last.1 != z {
+                    out.push(piece(last.0, c.t.max(), [last.1, z])?);
+                }
+                if first.1 != z {
+                    out.push(piece(c.t.min(), first.0, [z, first.1])?);
+                }
+            }
         }
     }
     Ok(out)
@@ -922,8 +971,10 @@ fn planar_meets(
 /// a line or a circle, by their pcurves met in the face's uv (the pin's
 /// `merge_curves_on_surface`, which meets each curve with the face's others in its uv; the
 /// uv route of [`imprint_curves`](crate::imprint_curves) meets them the same way): each
-/// meet's point on `c`; `None` on a procedural face, for a cut with no pcurve in one piece
-/// (it crosses the surface's seam or a pole), or where a pair of ranges stays singular (a
+/// meet's point on `c`. A procedural face is met the same way (PF1454): its cuts carry their
+/// sections' traced pcurves, and the meets are read through the definition's points. `None`
+/// for a cut with no pcurve in one piece (it crosses the surface's seam or a pole, or a
+/// closed form's curve on a procedural face, which the fitter does not take), or where a pair of ranges stays singular (a
 /// touch or a shared stretch), so the crossing is not answered.
 fn uv_meets(
     view: scx_brep::Face<'_>,
@@ -934,9 +985,6 @@ fn uv_meets(
     cx: &Cx<'_>,
 ) -> Result<Option<Meet<Point3>>, BooleanError> {
     let surface = view.surface();
-    if matches!(surface, Surface::Procedural(_)) {
-        return Ok(None);
-    }
     let res = cx.doc.resolution();
     let (Some(pc), Some(pd)) = (
         pcurve_of(c, surface, res, budget, cx.stop)?,
