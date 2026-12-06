@@ -242,7 +242,9 @@ pub use straight::{
 };
 pub use tangent::{Tangency, tangent_all_along};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
-pub use tight::{tight_body_box, tight_box, tight_box_charged};
+pub use tight::{
+    TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged, tight_boxes,
+};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
 
 #[cfg(test)]
