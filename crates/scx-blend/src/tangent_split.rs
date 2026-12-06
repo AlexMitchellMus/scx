@@ -43,6 +43,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::error::{PlanError, TraceError};
+use crate::insert::spend;
 use crate::{BlendAsk, InsertError, Size};
 
 /// The body with each read edge cut at its interior tangent points, and the asks on it.
@@ -354,13 +355,6 @@ fn interior_zeros(
     zeros.sort_by(f64::total_cmp);
     zeros.dedup();
     Ok(zeros)
-}
-
-/// One unit of `budget` charged and `stop` polled: a turn of a loop whose own work (an
-/// enclosure or a jet) charges nothing else.
-fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
-    stop.check().map_err(|_| InsertError::Stopped)?;
-    Ok(budget.charge(1)?)
 }
 
 /// The zero of `s` in `[t0, t1]`, where `s` is monotone with the sign `at_t0` at `t0` and

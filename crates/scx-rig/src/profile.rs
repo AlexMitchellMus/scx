@@ -42,6 +42,7 @@ struct Arc {
     radius: f64,
     from: Point3,
     to: Point3,
+    mid: Point3,
     whole: bool,
 }
 
@@ -64,6 +65,7 @@ fn arc(a: &Json) -> Option<Arc> {
         radius,
         from: at(s),
         to: at(e),
+        mid: at(0.5 * (s + e)),
         whole: ((e - s).abs() - core::f64::consts::TAU).abs() < 1e-9,
     })
 }
@@ -109,6 +111,19 @@ pub struct Placed {
     pub segments: Vec<Segment>,
     /// The joints within one NURBS piece.
     pub joints: Vec<Point2>,
+}
+
+/// The midpoint of each arc of `profile`: with [`points`], the points that fix where a
+/// profile reaches (an arc whose ends and centre lie on a line, as a half circle on a revolve's
+/// axis, reaches off it at its middle).
+pub fn arc_mids(profile: &Json) -> Vec<Point3> {
+    profile
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|piece| field(piece, "arc").and_then(arc))
+        .map(|a| a.mid)
+        .collect()
 }
 
 /// The pieces of `profile` in `frame`'s `x, y` plane: lines, arcs and whole circles whose

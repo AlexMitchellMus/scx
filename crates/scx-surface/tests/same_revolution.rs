@@ -1,0 +1,173 @@
+// Written for solidcorex. Apache-2.0.
+//! [`same_revolution`] (PF1392): ported from solidcore 303f928276's
+//! `same_revolution_matches_rotated_and_reversed_halves_and_rejects_opposite_sides`
+//! (`query/same_surface.rs`). The pin's `forward` flag is the natural normal's sense here: a
+//! profile run the other way flips it, so the reversed half's outward side is `false`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use std::sync::Arc;
+
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Procedural, Revolution, Surface, same_revolution};
+
+fn rev_w(origin: [f64; 3], axis: [f64; 3], pts: [[f64; 3]; 3], w: Option<[f64; 3]>) -> Surface {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        pts.to_vec(),
+        w.map(|w| w.to_vec()),
+    )
+    .unwrap();
+    let g = Curve::Nurbs(Arc::new(c));
+    let r = Revolution::new(
+        &g,
+        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::from_array(origin),
+        Vec3::from_array(axis),
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+fn rev(origin: [f64; 3], axis: [f64; 3], pts: [[f64; 3]; 3]) -> Surface {
+    rev_w(origin, axis, pts, None)
+}
+
+fn same(a: &Surface, ao: bool, b: &Surface, bo: bool, tol: f64) -> bool {
+    same_revolution(
+        a,
+        ao,
+        b,
+        bo,
+        Resolution::new(Length::from_mm(tol)).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+const Z: [f64; 3] = [0.0, 0.0, 1.0];
+const O: [f64; 3] = [0.0, 0.0, 0.0];
+
+#[test]
+fn same_revolution_matches_rotated_and_reversed_halves_and_rejects_opposite_sides() {
+    let half_pos = rev(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [24.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    // The same wall's profile in the -X half-plane.
+    let half_neg = rev(
+        O,
+        Z,
+        [[-20.0, 0.0, 0.0], [-24.0, 0.0, 15.0], [-20.0, 0.0, 30.0]],
+    );
+    // The same wall with its profile run the other way: its natural normal flipped.
+    let half_rev_v = rev(
+        O,
+        Z,
+        [[0.0, 20.0, 30.0], [0.0, 24.0, 15.0], [0.0, 20.0, 0.0]],
+    );
+    let thicker = rev(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [25.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    assert!(same(&half_pos, true, &half_neg, true, 1e-6));
+    assert!(same(&half_pos, true, &half_rev_v, false, 1e-6));
+    // Opposite outward sides must not merge.
+    assert!(!same(&half_pos, true, &half_neg, false, 1e-6));
+    assert!(!same(&half_pos, true, &half_rev_v, true, 1e-6));
+    // A different bulge must not merge.
+    assert!(!same(&half_pos, true, &thicker, true, 1e-6));
+
+    // The axis gap is symmetric when the origins sit far apart along the axis.
+    let tilt = 1e-6_f64;
+    let tilted = [tilt, 0.0, (1.0 - tilt * tilt).sqrt()];
+    let high = [
+        [20.0, 0.0, 1000.0],
+        [20.0, 0.0, 1000.5],
+        [20.0, 0.0, 1001.0],
+    ];
+    let high_a = rev(O, Z, high);
+    let high_b = rev([0.0, 0.0, 1000.0], tilted, high);
+    assert_eq!(
+        same(&high_a, true, &high_b, true, 1e-4),
+        same(&high_b, true, &high_a, true, 1e-4)
+    );
+
+    // Parallel axes 0.75 tol apart sharing a profile differ by 1.5 tol on the far side.
+    let tol = 1e-3;
+    let line = [[20.0, 0.0, 0.0], [20.0, 0.0, 15.0], [20.0, 0.0, 30.0]];
+    let off_a = rev(O, Z, line);
+    let off_b = rev([0.75 * tol, 0.0, 0.0], Z, line);
+    assert!(!same(&off_a, true, &off_b, true, tol));
+
+    // Profiles far from the origin under a small axis tilt drift by about 1 at z = 1e6.
+    let far = [
+        [20.0, 0.0, 1e6],
+        [20.0, 0.0, 1e6 + 15.0],
+        [20.0, 0.0, 1e6 + 30.0],
+    ];
+    let far_a = rev(O, Z, far);
+    let far_b = rev(O, tilted, far);
+    assert!(!same(&far_a, true, &far_b, true, 1e-3));
+
+    // A small middle-weight change moves the barrel's middle past tol = 1e-12: not the
+    // control-net shortcut.
+    let w1 = 1.0 + f64::from_bits(0x3E00_0000_0000_0000); // 1 + 2^-31
+    let rat_b = rev_w(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [24.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+        Some([1.0, w1, 1.0]),
+    );
+    assert!(!same(&half_pos, true, &rat_b, true, 1e-12));
+}
+
+#[test]
+fn a_revolution_is_itself_and_its_own_net() {
+    let a = rev(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [24.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    assert!(same(&a, true, &a, true, 1e-9));
+    assert!(!same(&a, true, &a, false, 1e-9));
+    // Turned about its own axis: the same surface.
+    let turned = rev(
+        O,
+        Z,
+        [[0.0, -20.0, 0.0], [0.0, -24.0, 15.0], [0.0, -20.0, 30.0]],
+    );
+    assert!(same(&a, true, &turned, true, 1e-9));
+    // The axis given the other way: u turns the other way, so the natural normal flips.
+    let down = rev(
+        O,
+        [0.0, 0.0, -1.0],
+        [[20.0, 0.0, 0.0], [24.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    assert!(same(&a, true, &down, false, 1e-9));
+    assert!(!same(&a, true, &down, true, 1e-9));
+    // A procedural revolution's exact NURBS net reads back as the revolution.
+    let Surface::Procedural(p) = &a else { panic!() };
+    if let Some(net) = p.exact_net() {
+        let n = Surface::Nurbs(Arc::new(net.clone()));
+        assert!(same(&a, true, &n, true, 1e-6));
+    }
+}
+
+#[test]
+fn other_kinds_are_not_revolutions_here() {
+    let a = rev(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [24.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    assert!(!same(&a, true, &plane, true, 1e-6));
+    assert!(!same(&plane, true, &plane, true, 1e-6));
+}

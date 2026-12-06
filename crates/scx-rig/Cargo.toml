@@ -19,7 +19,9 @@ scx-boolean = { path = "../scx-boolean" }
 scx-import-sc = { path = "../scx-import-sc" }
 scx-blend = { path = "../scx-blend" }
 scx-bodyq = { path = "../scx-bodyq" }
+scx-local = { path = "../scx-local" }
 scx-offset = { path = "../scx-offset" }
+scx-paths = { path = "../scx-paths" }
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 scx-taper = { path = "../scx-taper" }
