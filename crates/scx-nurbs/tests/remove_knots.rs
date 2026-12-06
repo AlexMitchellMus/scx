@@ -6,6 +6,9 @@
 //! `remove_knots_deriv_constraints_keeps_ends`) with its goldens (`the_pins_goldens`, knots
 //! compared); the rest check the certificate against sampled distances and the kept ends bit
 //! for bit.
+//!
+//! Bringing a curve down to a control point cap ([`NurbsCurve::reduce_to_points`]; the pin's
+//! `nurbs::crv_reduce::reduce_to_points`, SolidCraft's long-spline export) is checked at the end.
 
 #![allow(
     missing_docs,
@@ -18,7 +21,8 @@
     clippy::disallowed_methods
 )]
 
-use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
+use scx_nurbs::deviation::DeviationError;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError, PointReduction};
 
 fn kv(p: usize, k: &[f64]) -> KnotVector {
     KnotVector::new(p, k.to_vec()).unwrap()
@@ -314,4 +318,142 @@ fn the_pins_goldens() {
             c.name
         );
     }
+}
+
+// --- reduce_to_points (the pin's `crv_reduce`; SolidCraft's long-spline export) ---
+
+fn reached<const D: usize>(r: PointReduction<D>) -> scx_nurbs::KnotRemoval<D> {
+    match r {
+        PointReduction::Reached(k) => k,
+        other => panic!("not reached: {other:?}"),
+    }
+}
+
+/// A finely refined curve comes back down to its cap, near the curve it was refined from; the
+/// certified bound covers the sampled distance.
+#[test]
+fn a_refined_curve_comes_down_to_its_cap() {
+    let c = cubic();
+    let ks: Vec<f64> = (1..60)
+        .map(|i| f64::from(i) / 60.0)
+        .filter(|u| *u != 0.5)
+        .collect();
+    let r = refined(&c, &ks);
+    assert_eq!(r.points().len(), 5 + ks.len());
+    let k = reached(r.reduce_to_points(5, 1e-9, &[]).unwrap());
+    assert_eq!(k.removed, ks.len());
+    assert_eq!(k.curve.points().len(), 5);
+    assert!(close(&k.curve, &c, 1e-9), "{:?}", k.curve);
+    assert!(k.bound <= 1e-9);
+    assert!(sampled(&r, &k.curve, 2000) <= k.bound.max(1e-15));
+    // A cap between takes out only as many as needed.
+    let k = reached(r.reduce_to_points(30, 1e-9, &[]).unwrap());
+    assert_eq!(k.curve.points().len(), 30);
+    assert_eq!(k.removed, r.points().len() - 30);
+}
+
+/// A curve already within its cap comes back as it is.
+#[test]
+fn a_curve_within_its_cap_is_kept() {
+    let c = cubic();
+    let k = reached(c.reduce_to_points(5, 0.0, &[]).unwrap());
+    assert_eq!((k.removed, k.bound), (0, 0.0));
+    assert_eq!(k.curve, c);
+}
+
+/// A knot the curve needs moves it past a small budget: the certified bound is reported.
+#[test]
+fn a_needed_knot_is_past_the_budget() {
+    let c = cubic();
+    match c.reduce_to_points(4, 1e-6, &[]).unwrap() {
+        PointReduction::PastBudget { bound } => {
+            assert!(bound > 1e-6);
+            let q = c.remove_knot(0.5, 1, f64::MAX).unwrap().curve;
+            assert!(sampled(&c, &q, 2000) <= bound);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Within a budget that allows it, the knot goes.
+    let k = reached(c.reduce_to_points(4, 10.0, &[]).unwrap());
+    assert_eq!(k.curve.points().len(), 4);
+}
+
+/// A corner of a polyline stays, and so does a knot whose removal moves a parameter held.
+#[test]
+fn corners_and_held_parameters_stay() {
+    let corner = NurbsCurve::new(
+        kv(1, &[0.0, 0.0, 0.5, 1.0, 1.0]),
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        corner.reduce_to_points(2, 10.0, &[]).unwrap(),
+        PointReduction::TooFewKnots { left: 3 }
+    );
+    let bend = NurbsCurve::new(
+        kv(1, &[0.0, 0.0, 0.5, 1.0, 1.0]),
+        vec![[0.0, 0.0], [1.0, 1e-6], [2.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        bend.reduce_to_points(2, 1.0, &[0.5]).unwrap(),
+        PointReduction::TooFewKnots { left: 3 }
+    );
+    let k = reached(bend.reduce_to_points(2, 1.0, &[]).unwrap());
+    assert!(k.bound >= 1e-6 && k.bound <= 1.1e-6, "{}", k.bound);
+    assert_eq!(k.curve.points(), &[[0.0, 0.0], [2.0, 0.0]]);
+}
+
+#[test]
+fn a_rational_curve_or_a_bad_budget_is_refused() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = NurbsCurve::new(
+        kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        Some(vec![1.0, h, 1.0]),
+    )
+    .unwrap();
+    assert!(matches!(
+        arc.reduce_to_points(2, 1.0, &[]),
+        Err(DeviationError::Curve(NurbsError::Rational))
+    ));
+    for b in [f64::NAN, -1.0, f64::INFINITY] {
+        assert!(matches!(
+            cubic().reduce_to_points(4, b, &[]),
+            Err(DeviationError::Curve(NurbsError::Tolerance { .. }))
+        ));
+    }
+    let open = NurbsCurve::new(
+        kv(1, &[0.0, 0.5, 1.0, 1.5]),
+        vec![[0.0, 0.0], [1.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        open.reduce_to_points(1, 1.0, &[]),
+        Err(DeviationError::Curve(NurbsError::Unclamped))
+    ));
+}
+
+/// A long helix trace (the pin's measured case, smaller) reaches its cap with every unit kept
+/// in order.
+#[test]
+fn a_long_trace_reaches_its_cap() {
+    let n = 4001;
+    let pts: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = f64::from(i) / 100.0;
+            [t.cos(), t.sin(), 0.05 * t]
+        })
+        .collect();
+    let mut k = vec![0.0; 4];
+    k.extend((1..n - 3).map(f64::from));
+    k.extend([f64::from(n - 3); 4]);
+    let c = NurbsCurve::new(kv(3, &k), pts, None).unwrap();
+    let r = reached(c.reduce_to_points(400, 1e-3, &[]).unwrap());
+    assert_eq!(r.curve.points().len(), 400);
+    assert!(r.bound <= 1e-3);
+    assert!(sampled(&c, &r.curve, 20000) <= r.bound);
 }
