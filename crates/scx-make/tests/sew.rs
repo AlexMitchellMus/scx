@@ -13,12 +13,13 @@
     clippy::panic
 )]
 
+use scx_bodyq::PointClass;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::{
-    MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MakeError, SewEdge, SewFace, SewFault, SewSurface, sew,
-    sew_touching,
+    CavityCause, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MakeError, SewEdge, SewFace, SewFault,
+    SewSurface, SplineBodyFault, sew, sew_touching,
 };
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -129,6 +130,61 @@ fn disconnected_closed_faces_keep_every_material_component() {
         assert_eq!(body.lumps().count(), 2);
         assert!((volume(&body) - 48.0).abs() < 1e-9);
     }
+}
+
+/// A box's faces turned to face into it: the lining of a cavity.
+fn cavity_faces(o: Point3, size: Vec3) -> Vec<SewFace> {
+    box_faces(o, size)
+        .into_iter()
+        .map(|mut f| {
+            f.loops = f.loops.into_iter().map(down).collect();
+            f
+        })
+        .collect()
+}
+
+fn region_at(b: &Brep, q: Point3) -> scx_brep::RegionId {
+    match scx_bodyq::classify_point(b, q, &mut Budget::unlimited(), &Stop::new()).unwrap() {
+        PointClass::In(r) => r,
+        other => panic!("{q:?}: {other:?}"),
+    }
+}
+
+/// The pin's sewing_preserves_inward_cavity_orientation (first half): a 2 x 3 x 4 box with a
+/// 1 x 1.5 x 2 box inside whose faces face into it sews to a solid with a cavity, 24 - 3 = 21,
+/// its middle in a void apart from the material and the outside. With two boxes, the cavity
+/// goes in the one around it; a lining in no solid is refused.
+#[test]
+fn a_closed_piece_facing_inward_is_a_cavity_of_the_solid_around_it() {
+    let mut faces = box_faces(p(0., 0., 0.), Vec3::new(2.0, 3.0, 4.0));
+    faces.extend(cavity_faces(p(0.5, 0.75, 1.0), Vec3::new(1.0, 1.5, 2.0)));
+    let body = sewn(&faces).unwrap();
+    clean(&body);
+    assert!((volume(&body) - 21.0).abs() < 1e-9);
+    assert_eq!(body.lumps().count(), 1);
+    let (void, material) = (
+        region_at(&body, p(1.0, 1.5, 2.0)),
+        region_at(&body, p(0.25, 0.25, 0.25)),
+    );
+    assert_ne!(void, material);
+    assert_ne!(void, body.outside().id());
+    // A second box first, away from the first: the cavity is still the first one's.
+    let mut two = box_faces(p(10., 0., 0.), Vec3::new(2.0, 3.0, 4.0));
+    two.extend(faces.iter().cloned());
+    let body = sewn(&two).unwrap();
+    clean(&body);
+    assert!((volume(&body) - 45.0).abs() < 1e-9);
+    assert_eq!(body.lumps().count(), 2);
+    // A lining beside the box, in no solid.
+    let mut beside = box_faces(p(0., 0., 0.), Vec3::new(2.0, 3.0, 4.0));
+    beside.extend(cavity_faces(p(5.0, 0.75, 1.0), Vec3::new(1.0, 1.5, 2.0)));
+    assert!(matches!(
+        sewn(&beside),
+        Err(MakeError::SplineBody(SplineBodyFault::Cavity {
+            cause: CavityCause::Outside,
+            ..
+        }))
+    ));
 }
 
 #[test]
