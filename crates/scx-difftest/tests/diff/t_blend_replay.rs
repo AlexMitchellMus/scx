@@ -4250,3 +4250,98 @@ fn a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rail
         assert_eq!(sides, 4, "big {big}: one side at each opening corner");
     }
 }
+
+/// An L-shaped step in `box_diff_cyl`'s block (`[-5, 5]^3` less a block cut from the corner
+/// `x, y > 0` above the step) whose cut is turned by `th` degrees about the axis
+/// `(1, ax, 0)` through the top's corner `(0, 0, 5)`, so its two walls lean and the step edge
+/// `K` meets the top `T` aslant: the rounds of the top's two edges `A` and `B` meet `K`'s at a
+/// concave N x N corner on `T`. `K` blended by `k` (`ask_k`), every other edge rounded `r`.
+/// The pin's probe built the same body by `FilletSession::prepare_per_edge_constant_radius`.
+fn leaning_step(
+    th: f64,
+    ax: f64,
+    k: f64,
+    r: f64,
+    ask_k: fn(&[EdgeId], f64) -> BlendAsk,
+) -> Result<Brep, String> {
+    let t = th.to_radians();
+    let u = Vec3::new(1.0, ax, 0.0) * (1.0 / (1.0 + ax * ax).sqrt());
+    let rot = |v: Vec3| v * t.cos() + u.cross(v) * t.sin() + u * (u.dot(v) * (1.0 - t.cos()));
+    let o = Point3::new(0.0, 0.0, 5.0) + rot(Vec3::new(0.0, 0.0, -5.0));
+    let ez = rot(Vec3::new(0.0, 0.0, 1.0));
+    let cut = scx_make::block(
+        &Frame::new(o, ez, rot(Vec3::new(1.0, 0.0, 0.0))).unwrap(),
+        [mm(8.0), mm(8.0), mm(12.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let b = minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &cut);
+    let at = o + ez * 2.5;
+    let kk = edge_at(&b, [at.x, at.y, at.z]).ok().unwrap();
+    let rest: Vec<EdgeId> = b.edges().map(|e| e.id()).filter(|&e| e != kk).collect();
+    blend_body(
+        &b,
+        &[round(&rest, r), ask_k(&[kk], k)],
+        &BlendOptions::default(),
+    )
+    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+}
+
+/// Row `PF1288` (test-gaps line): the concave N x N corner's side on `T` as the pin's
+/// interpolant on built corners. Leaning the step's walls alike (about `(1, -1, 0)`) makes `A`
+/// and `B` mirror images, so the side is the circular arc (a rational quadratic); leaning one
+/// wall (about `x`) gives the parabola (a plain quadratic). Each body is a solid with no
+/// findings and its volume is within `1e-5` of the pin's: the side and the rounds are the
+/// pin's, the corner face's interior is not (module docs of `mixed::concave_nxn`; arc 9.2e-6,
+/// parabola 9.1e-7 of the pin). No constructed case reaches the cubic Hermite (the rails'
+/// meeting behind an end): it stays in coord's test gaps.
+#[test]
+fn a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face() {
+    // (lean, axis, K, rest, rational, the pin's volume)
+    for (th, ax, k, r, rational, pin) in [
+        (-15.0, -1.0, 1.0, 0.5, true, 813.627_690_156_889),
+        (15.0, 0.0, 0.3, 0.5, false, 897.575_262_748_241),
+    ] {
+        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th}: {e}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{th}");
+        assert!(f.is_clean(), "{th}: {f:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 1e-5 * pin,
+            "{th}: {v} against the pin's {pin}"
+        );
+        // the corner's side: the one curved edge on the top z = 5 near the step's corner
+        let sides: Vec<(usize, bool)> = done
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(n),
+                    interval,
+                } => {
+                    let c = scx_curve::Curve::Nurbs(n.clone());
+                    let (p, q) = (c.point(interval.min()), c.point(interval.max()));
+                    let near =
+                        |p: Point3| (p.z - 5.0).abs() < 1e-9 && p.x.abs() < 2.0 && p.y.abs() < 2.0;
+                    (near(p) && near(q)).then(|| (n.degree(), n.weights().is_some()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sides, [(2, rational)], "{th}");
+    }
+}
+
+/// Row `PF1288`: a chamfered `K` at a concave N x N corner is refused by name, as the pin
+/// refuses it (docs/12 `concave-nxn-chamfer-k-refuses`; the pin's probe of this body:
+/// `corner_edges_not_computed`).
+#[test]
+fn a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it() {
+    let got = leaning_step(15.0, -1.0, 0.3, 0.5, chamfer)
+        .err()
+        .unwrap_or_default();
+    assert!(got.contains("ChamferK"), "{got}");
+}

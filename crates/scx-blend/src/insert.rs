@@ -4788,9 +4788,10 @@ fn once_routed(
             // the pin's concave N x N corner (rows PT67g'b1, PT67g'b2): one tangent Coons face
             CornerRoute::ConcaveNxN => {
                 budget.charge(1)?;
-                let solved =
-                    crate::mixed::concave_nxn::corner(body, plan, &mut all, *v, tolerance, res)
-                        .map_err(solve)?;
+                let solved = crate::mixed::concave_nxn::corner(
+                    body, plan, asks, &mut all, *v, tolerance, res,
+                )
+                .map_err(solve)?;
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
