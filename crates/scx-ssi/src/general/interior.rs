@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::EFF_ZERO_SQ;
@@ -28,6 +29,7 @@ use super::Branch;
 use super::march::solve4;
 use super::pieces::PiecePair;
 use super::rim_curves::runs_through;
+use crate::error::SsiError;
 
 /// The pin's most Newton steps (`set_maximum_iterations(20)`, `surface/surface/p11.rs`).
 const STEPS: usize = 20;
@@ -98,20 +100,36 @@ pub(super) fn start(
 /// Whether the pin passes over `pair` as near a curve found: one of `branches` runs through
 /// the meet of its boxes, the first grown by `tol` (`is_near_curve`, by the curve's tree of
 /// boxes). Boxes that do not meet hold no point of the intersection: passed over too.
-pub(super) fn passed(pair: &PiecePair, branches: &[Branch], tol: f64) -> bool {
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn passed(
+    pair: &PiecePair,
+    branches: &[Branch],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
     let Some(region) = pair
         .a
         .bbox
         .expanded(tol)
         .and_then(|a| a.intersect(pair.b.bbox))
     else {
-        return true;
+        return Ok(true);
     };
-    branches.iter().any(|b| {
+    for b in branches {
         let (lo, hi) = b.curve.knot_vector().ends();
         let curve = Curve::Nurbs(Arc::clone(&b.curve));
-        Extent1d::new(lo, hi).is_none_or(|over| runs_through(&curve, over, &region, 0.0))
-    })
+        let Some(over) = Extent1d::new(lo, hi) else {
+            return Ok(true);
+        };
+        if runs_through(&curve, over, &region, 0.0, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `p` held inside `e`, and whether it was moved.

@@ -194,6 +194,16 @@ pub fn intersect_curve(
     })
 }
 
+/// Whether [`intersect_curve`] reads `s` by its own closed form, not a net: every analytic
+/// kind, and a procedural revolution of a line skew to its axis (a one-sheet hyperboloid,
+/// BB2). A caller that would read a procedural face through its net ([`crate::read_as`])
+/// reads such a face as itself instead: the exact quadric decides a curve lying on it (a
+/// ruling) where the net's patch search leaves it undecided.
+#[must_use]
+pub fn reads_exactly(s: &Surface) -> bool {
+    Target::of(s).is_some()
+}
+
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
 /// reads as lying on the surface by the stretches of it that do, as the pin's
 /// `coincident_drop` does, where [`intersect_curve`] leaves it [`SurfaceError::Undecided`]. The
@@ -814,6 +824,7 @@ impl Path {
             Shape::Cylinder { r, .. } | Shape::Sphere { r } => r,
             Shape::Cone { r, k } => r.abs() + k.abs() * (curve + o),
             Shape::Torus { big, small } => big + small,
+            Shape::Hyperboloid { r, c, .. } => r + c.abs() * (curve + o),
         };
         ROUNDING * (curve + o + size)
     }
@@ -1051,10 +1062,32 @@ fn tuple((x, y, z): (f64, f64, f64)) -> [f64; 3] {
 #[derive(Clone, Copy, Debug)]
 enum Shape {
     Plane,
-    Cylinder { r: f64, arcs: Arcs },
-    Cone { r: f64, k: f64 },
-    Sphere { r: f64 },
-    Torus { big: f64, small: f64 },
+    Cylinder {
+        r: f64,
+        arcs: Arcs,
+    },
+    Cone {
+        r: f64,
+        k: f64,
+    },
+    Sphere {
+        r: f64,
+    },
+    Torus {
+        big: f64,
+        small: f64,
+    },
+    /// A line skew to the axis revolved about it, in its waist's axes (`z` the axis, `x`
+    /// towards the line's nearest point, at `r` from the axis): `x^2 + y^2 = r^2 + c^2 z^2`,
+    /// one sheet. The line is `(r, dy t, dz t)` at its own parameter `v0 + t` (so `c = dy /
+    /// dz`); `u` is the turn from it ([`Target::hyperboloid`]).
+    Hyperboloid {
+        r: f64,
+        c: f64,
+        dy: f64,
+        dz: f64,
+        v0: f64,
+    },
 }
 
 /// The surface's axes, equation and uv.
@@ -1111,9 +1144,56 @@ impl Target {
                     small: c.minor().mm(),
                 },
             ),
-            Surface::Nurbs(_) | Surface::Procedural(_) => return None,
+            Surface::Procedural(p) => return Self::hyperboloid(p),
+            Surface::Nurbs(_) => return None,
         };
         Some(Self { axes, shape })
+    }
+
+    /// A procedural revolution of a line skew to its axis (the wall an edge sweeps turning
+    /// about a line it neither meets nor parallels, BB2): the one-sheet hyperboloid, an exact
+    /// quadric, so a curve meets it at the roots of the same closed form as the other
+    /// quadrics. `None` for every other procedural surface, and for a line within the
+    /// rounding of meeting, paralleling or being square to the axis (a cone, a cylinder or a
+    /// plane, not read here).
+    fn hyperboloid(p: &crate::procedural::Procedural) -> Option<Self> {
+        use crate::procedural::{Closed, ClosedForm};
+        let Some(ClosedForm::Revolution(rev, Closed::Line { o, d })) = p.closed_form() else {
+            return None;
+        };
+        let a = rev.axis().as_vec();
+        let radial = |v: Vec3| v - a * v.dot(a);
+        let w = o - rev.origin();
+        let (rw, rd) = (radial(w), radial(d));
+        let dl = d.length();
+        let size = w.length() + dl;
+        let eps = 1e3 * f64::EPSILON;
+        // parallel to the axis (a cylinder) or square to it (a plane): not a hyperboloid
+        if rd.length() <= eps * dl || d.dot(a).abs() <= eps * dl {
+            return None;
+        }
+        let v0 = -rw.dot(rd) / rd.dot(rd);
+        let waist = rw + rd * v0;
+        let r = waist.length();
+        // meeting the axis (a cone): not a hyperboloid
+        if r <= eps * size {
+            return None;
+        }
+        let x = waist * (1.0 / r);
+        let y = a.cross(x);
+        let centre = rev.origin() + a * (w + d * v0).dot(a);
+        let frame = Frame::new(centre, a, x)?;
+        let (dy, dz) = (rd.dot(y), d.dot(a));
+        Some(Self {
+            axes: Axes::new(&frame, Sense::Forward),
+            shape: Shape::Hyperboloid {
+                r,
+                c: dy / dz,
+                dy,
+                dz,
+                v0,
+            },
+        })
     }
 
     /// `g(u)`: the equation on the piece.
@@ -1133,6 +1213,9 @@ impl Target {
                 let q = (big - small) * (big + small);
                 let s = rad2.add(&z.mul(z)).add(&h2.scale(q));
                 s.mul(&s).sub(&h2.mul(&rad2).scale(4.0 * big * big))
+            }
+            Shape::Hyperboloid { r, c, .. } => {
+                rad2.sub(&h.mul(h).scale(r * r)).sub(&z.mul(z).scale(c * c))
             }
         }
     }
@@ -1161,6 +1244,10 @@ impl Target {
                     ],
                 )
             }
+            Shape::Hyperboloid { r, c, .. } => (
+                rad2 - r * r - c * c * z * z,
+                [2.0 * x, 2.0 * y, -2.0 * c * c * z],
+            ),
         }
     }
 
@@ -1180,6 +1267,14 @@ impl Target {
                 } else {
                     fmath::hypot(rho, z + r / k)
                 }
+            }
+            // First order, `|F| / |grad F|`: the roots judged here lie on the curve within the
+            // rounding of the surface, where the second-order term is far below the
+            // tolerance (`|grad F| >= 2 r` on and near the sheet).
+            Shape::Hyperboloid { r, .. } => {
+                let (f, g) = self.implicit([x, y, z]);
+                let n = fmath::hypot(fmath::hypot(g[0], g[1]), g[2]).max(2.0 * r);
+                f.abs() / n
             }
         }
     }
@@ -1251,6 +1346,20 @@ impl Target {
                         out.push(side(Z, small * fmath::sin(TURN.angle(v)), None));
                     }
                 }
+            }
+            Shape::Hyperboloid { r, dz, v0, .. } => {
+                // An angle's iso line is the turned generator: the tangent plane at its
+                // waist point holds it (and the ruling of the other family through that
+                // point, so no one way in).
+                if hi.x - lo.x < 1.0 {
+                    for u in [lo.x, hi.x] {
+                        let phi = TURN.angle(u);
+                        out.push(side([fmath::cos(phi), fmath::sin(phi), 0.0], r, None));
+                    }
+                }
+                // `v`'s sides are heights, rising with `v` where `dz > 0`.
+                let (a, b) = ((lo.y - v0) * dz, (hi.y - v0) * dz);
+                pair(&mut out, Z, if dz > 0.0 { [a, b] } else { [b, a] });
             }
         }
         out.retain(|s| s.offset.is_finite());
@@ -1345,6 +1454,17 @@ impl Target {
                 Point2::new(TURN.of_direction(x, y), TURN.of_direction(rho() - big, z)),
                 (Some(1.0), Some(1.0)),
             ),
+            Shape::Hyperboloid { r, dy, dz, v0, .. } => {
+                // the generator's point at this height is at the azimuth of `(r, dy t)`:
+                // turn the point back by it, so `u` is the turn from the generator
+                let t = z / dz;
+                let (gx, gy) = (r, dy * t);
+                let (x, y) = (x * gx + y * gy, y * gx - x * gy);
+                (
+                    Point2::new(TURN.of_direction(x, y), v0 + t),
+                    (Some(1.0), None),
+                )
+            }
         }
     }
 }

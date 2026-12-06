@@ -20,6 +20,7 @@ mod facing_trough;
 mod gap_curves_tp;
 mod gap_truth;
 mod geodesic_offset;
+mod hyperboloid_hits;
 mod intersect;
 mod intersect_nurbs;
 mod invert;

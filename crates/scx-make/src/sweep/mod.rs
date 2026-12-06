@@ -60,6 +60,7 @@ mod along;
 mod bent;
 mod bridges;
 mod cornered;
+mod gap;
 mod placed;
 pub use placed::re_origin;
 mod ends;
@@ -922,8 +923,8 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   piece's axis comes within the chain's corner band: a chain does not turn in place on the
 ///   axis), [`Refusal::MitresMeet`], [`Refusal::ArcTurn`], [`Refusal::ClosedTurned`],
 ///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
-///   [`Unsupported::CornerOnArc`] (a corner next to an arc piece where the section reaches
-///   the mitre plane along the arc's walls, so the runs' cuts are not one curve),
+///   [`Unsupported::CornerOnArc`] (a corner next to an arc piece whose gap between the runs'
+///   cuts is not filled: module `gap`),
 ///   [`Unsupported::Segment`] and [`Unsupported::SpindleTorus`]; a [`Defect`](crate::Defect)
 ///   when the body does not finish, or [`MakeError::Full`].
 /// - Through a corner next to an arc piece: [`Unsupported::CornerJoin`] for a cut not made,

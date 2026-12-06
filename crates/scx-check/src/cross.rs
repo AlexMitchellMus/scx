@@ -118,7 +118,7 @@
 //! edge (a corner patch touching a wall at one point), the general intersector asked about
 //! the whole boxes meets their contact at the vertex, where the surfaces are tangent or
 //! close, and refuses it. So before anything is intersected, each such vertex's ball is
-//! proved as above (`corner`, with no branch claim yet: the radius is `BALL` allowances,
+//! proved as above (`corner`, with no branch claim yet: the radius derived there from the allowance,
 //! cut to the nearest other edge); where it holds, every common point of the faces inside
 //! the ball lies within the inner disc and scores at most the disc's bound, inside the
 //! allowance. A uv box about the vertex's foot on each face whose image lies inside the

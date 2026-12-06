@@ -979,8 +979,14 @@ fn ef(
             operand,
             face: f,
         }))?;
-    // A procedural face is read through its net, the reach widened by its bound (BO32).
-    let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
+    // A procedural face is read through its net, the reach widened by its bound (BO32),
+    // unless the intersector reads it by its own closed form (a turned line's hyperboloid,
+    // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided.
+    let (surface, gap) = if scx_surface::reads_exactly(fc.surface()) {
+        (std::borrow::Cow::Borrowed(fc.surface()), 0.0)
+    } else {
+        read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm())
+    };
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let own = || own_edge(ops.of(fside), parts, curve, interval, reach);

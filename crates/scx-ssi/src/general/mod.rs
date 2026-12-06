@@ -602,7 +602,7 @@ fn settled(
     for pair in &aside {
         budget.charge(1)?;
         stop.check()?;
-        if interior::passed(pair, &m.branches, tol) {
+        if interior::passed(pair, &m.branches, tol, budget, stop)? {
             continue;
         }
         let Some((point, uv)) = interior::start([a, b], [ae, be], pair, tol) else {

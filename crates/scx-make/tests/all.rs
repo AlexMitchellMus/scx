@@ -110,6 +110,7 @@ mod sweep_skin;
 mod sweep_solid;
 mod sweep_stations;
 mod sweep_turn;
+mod sweep_turn_planes;
 mod sweep_two_rails;
 mod torus_profiles;
 mod tp_kernel_d;
