@@ -42091,6 +42091,9 @@ sampled: none. retries: none. slow-downs: none to existing ops (new query only);
   `keep_features::a_spline_boss_meets_a_longer_column_of_its_footprint`,
   `scx-surface nurbs_hits::a_line_along_an_extruded_wall_lies_on_it_over_its_height`. None removed.
 - t_rig booleans (SCX_RIG_ONLY=booleans/): 464 rows, identical to rig_count.txt.
+- defeature replay count: 3 lines Boolean Unsupported:Nurbs -> features_match (pin volume matched):
+  feature_executive/generated::restore_before_defeature_defillet, generated::single_face_defillet_8,
+  upstream::rebuild_fillets_defillet (blessed).
 - retries: none (along_extrusion's undecided band falls to the existing search as a route decided by the distance, as
   `along_flat_patch` does). sampled: none. slow-downs: not measured (batch case-cost); work added: per line-vs-NURBS
   curve-surface call, `extrusion_axis`'s exact pair check and two line evaluations before the search (restrict, iso and
