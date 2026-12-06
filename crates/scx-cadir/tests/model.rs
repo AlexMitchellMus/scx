@@ -128,6 +128,7 @@ fn unit_cube() -> Model {
                 } else {
                     Sense::Reversed
                 },
+                pcurve: None,
             });
             ring.push(id);
         }

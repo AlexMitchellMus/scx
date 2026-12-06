@@ -164,6 +164,13 @@ pub enum Cause {
         /// The loop.
         id: String,
     },
+    /// A coedge's pcurve the reader cannot hold as a curve (PF1649): a number not finite, a
+    /// zero direction or axis, a radius not positive, or knots and weights that are not a
+    /// NURBS curve. Checked only where the reader takes the face's pcurves.
+    Pcurve {
+        /// The coedge.
+        id: String,
+    },
     /// A region none of whose faces is read.
     NoFaces,
     /// A wire body: edges only (the reader reads faces).
@@ -197,6 +204,7 @@ impl Cause {
             Self::Point { .. } => "cadir_point",
             Self::Collapsed { .. } => "cadir_collapsed",
             Self::EmptyLoop { .. } => "cadir_empty_loop",
+            Self::Pcurve { .. } => "cadir_pcurve",
             Self::NoFaces => "cadir_no_faces",
             Self::Wire => "cadir_wire",
             Self::Build(e) => e.name(),
@@ -235,6 +243,7 @@ impl core::fmt::Display for Cause {
                  (allowance {allowance} mm)"
             ),
             Self::EmptyLoop { id } => write!(f, "loop \"{id}\" has no coedges"),
+            Self::Pcurve { id } => write!(f, "coedge \"{id}\" has a pcurve that is not a curve"),
             Self::NoFaces => f.write_str("the region has no face that is read"),
             Self::Wire => f.write_str("a wire body is not read"),
             Self::Build(e) => write!(f, "the finishing step refuses the region: {e}"),

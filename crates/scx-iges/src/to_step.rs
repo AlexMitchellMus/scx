@@ -19,9 +19,17 @@
 //!
 //! What a file holds that is not read (an entity type, a broken face) is skipped and named in
 //! [`Translated::skipped`], as the pin warns; the file is refused only when nothing reads.
-//! Assemblies (402, 308, 408) and colours are not carried (research 88 PT20 as built, Open).
+//! - **Assemblies** (groups 402, subfigure definitions 308 and instances 408) become products
+//!   and placed occurrences ([`assembly`], KS-64): each definition's solids and surfaces are its
+//!   product's shape, sewn within the definition, and [`scx_step::ProductTree`] places them.
+//! - **Colours** (PF1643): a face's (510, 144, 143 or bare 128) or a solid's (186) colour,
+//!   its directory entry's colour number (1 to 8, the specification's black, red, green, blue,
+//!   yellow, magenta, cyan and white) or a colour definition (314, percentages and its name)
+//!   it points to, styles the restated face or solid (`STYLED_ITEM`, written by
+//!   [`scx_step::write::style`]); [`scx_step::presentation::presentation`] reads them back by
+//!   entity, and [`scx_step::Built::faces`] maps a face entity to its face.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -33,10 +41,13 @@ use scx_p21::part42::geom::{
 };
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
+use scx_step::write::Colour;
 use scx_step::{Import, ReadOptions};
 
 use crate::error::{IgesError, Malformed};
 use crate::file::{Entity, File, MAX_ENTITIES};
+
+mod assembly;
 
 type V3 = [f64; 3];
 type R<T> = Result<T, IgesError>;
@@ -359,6 +370,8 @@ struct Tr<'f> {
     splines: Vec<Nurbs>,
     /// Trim gaps left open (past [`MAX_TRIM_GAP`]).
     open_gaps: usize,
+    /// The colours of restated faces and solids, by STEP entity.
+    styles: Vec<(u64, Colour)>,
 }
 
 fn missing(de: i64) -> IgesError {
@@ -1071,11 +1084,40 @@ struct Edge {
     mid: V3,
 }
 
-/// A face being assembled: surface, sense, loops of (edge, forward).
+/// A face being assembled: surface, sense, loops of (edge, forward), colour.
 struct FaceB {
     surface: Arc<Surface>,
     sense: bool,
     loops: Vec<Vec<(usize, bool)>>,
+    colour: Option<Colour>,
+}
+
+/// The colour of the entity `seq` (the pin's `color_of`): its directory entry's colour number,
+/// one of the specification's eight (IGES 5.3 §2.2.4.4.13), or the colour definition (314) it
+/// points to (percentages, each clamped to 0 to 100, and its name). None for no colour, a
+/// pointer to anything else, or a definition that does not read.
+fn colour_of(t: &Tr<'_>, seq: i64) -> Option<Colour> {
+    let de = t.de(seq).ok()?;
+    let (rgb, name) = match de.color {
+        c if c < 0 => {
+            let d = t.de(c.checked_neg()?).ok()?;
+            if d.typ != 314 {
+                return None;
+            }
+            let ch = |i: usize| d.real(i).ok().map(|x| (x / 100.0).clamp(0.0, 1.0));
+            ([ch(1)?, ch(2)?, ch(3)?], d.text(4))
+        }
+        1 => ([0.0, 0.0, 0.0], ""),
+        2 => ([1.0, 0.0, 0.0], ""),
+        3 => ([0.0, 1.0, 0.0], ""),
+        4 => ([0.0, 0.0, 1.0], ""),
+        5 => ([1.0, 1.0, 0.0], ""),
+        6 => ([1.0, 0.0, 1.0], ""),
+        7 => ([0.0, 1.0, 1.0], ""),
+        8 => ([1.0, 1.0, 1.0], ""),
+        _ => return None,
+    };
+    Colour::new(rgb, 1.0, name).ok()
 }
 
 impl FaceB {
@@ -1239,8 +1281,13 @@ fn boolean(b: bool) -> Param {
 }
 
 /// Faces sewn by `sw` written as a shell: its id and whether it closes (every edge used once
-/// each way).
-fn write_shell(w: &mut Writer, sw: &Sewer, faces: &[FaceB]) -> Result<(u64, bool), P21Error> {
+/// each way). Each coloured face's colour goes into `styles`.
+fn write_shell(
+    w: &mut Writer,
+    sw: &Sewer,
+    faces: &[FaceB],
+    styles: &mut Vec<(u64, Colour)>,
+) -> Result<(u64, bool), P21Error> {
     // Vertices are written as the shell's edges use them (a sewer may hold several shells).
     let mut vids: BTreeMap<usize, u64> = BTreeMap::new();
     let mut eids: BTreeMap<usize, u64> = BTreeMap::new();
@@ -1306,10 +1353,14 @@ fn write_shell(w: &mut Writer, sw: &Sewer, faces: &[FaceB]) -> Result<(u64, bool
             continue;
         }
         let sf = p42::surface(w, &f.surface)?;
-        fids.push(w.add_distinct(Instance::simple(
+        let id = w.add_distinct(Instance::simple(
             "ADVANCED_FACE",
             vec![s(""), refs(&bounds), r(sf), boolean(f.sense)],
-        ))?);
+        ))?;
+        if let Some(c) = &f.colour {
+            styles.push((id, c.clone()));
+        }
+        fids.push(id);
     }
     // Closed: every edge used once each way, and every loop runs on from vertex to vertex (a
     // trim gap left open leaves a loop broken even when its edges pair up).
@@ -1334,6 +1385,7 @@ fn write_shell(w: &mut Writer, sw: &Sewer, faces: &[FaceB]) -> Result<(u64, bool
 }
 
 /// What a solid or sewn surface group becomes.
+#[derive(Clone, Copy, Debug)]
 enum Item {
     Solid(u64),
     Sheet(u64),
@@ -1366,6 +1418,9 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
             vec![s(name), r(s0), refs(&voids)],
         ))?
     };
+    if let Some(c) = colour_of(t, seq) {
+        t.styles.push((id, c));
+    }
     Ok(Item::Solid(id))
 }
 
@@ -1398,7 +1453,7 @@ fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) 
         return Err(t.bad(seq, Malformed::Degenerate));
     }
     orient(&mut faces);
-    Ok(write_shell(w, &sw, &faces)?)
+    Ok(write_shell(w, &sw, &faces, &mut t.styles)?)
 }
 
 fn brep_face(
@@ -1452,6 +1507,7 @@ fn brep_face(
         surface,
         sense: true,
         loops,
+        colour: colour_of(t, seq),
     })
 }
 
@@ -1495,10 +1551,11 @@ fn brep_edge(t: &mut Tr<'_>, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<
     Ok(sw.edge(&s))
 }
 
-/// A face read from a trimmed or bounded surface, its loops not yet sewn.
+/// A face read from a trimmed or bounded surface, its loops not yet sewn, and its colour.
 struct Draft {
     surface: Arc<Surface>,
     loops: Vec<Vec<Seg>>,
+    colour: Option<Colour>,
 }
 
 /// A trimmed (144) or bounded (143) surface, or a bare B-spline surface, as a face.
@@ -1550,7 +1607,11 @@ fn trimmed(t: &mut Tr<'_>, seq: i64) -> R<Draft> {
     if loops.is_empty() {
         return Err(de.refuse(Malformed::OpenLoop));
     }
-    Ok(Draft { surface, loops })
+    Ok(Draft {
+        surface,
+        loops,
+        colour: colour_of(t, seq),
+    })
 }
 
 /// The model-space curve of a curve on a surface (142) bounding a trimmed `surface`, its
@@ -1728,6 +1789,7 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
                 surface: f.surface,
                 sense: true,
                 loops,
+                colour: f.colour,
             }
         })
         .collect()
@@ -1786,7 +1848,7 @@ fn sew_surfaces(t: &mut Tr<'_>, w: &mut Writer, seqs: &[i64], name: &str) -> R<V
     // Faces that share no edge, directly or through others, are separate bodies.
     let mut items = Vec::new();
     for (k, piece) in connected(faces).into_iter().enumerate() {
-        let (shell, closed) = write_shell(w, &sw, &piece)?;
+        let (shell, closed) = write_shell(w, &sw, &piece, &mut t.styles)?;
         let name = if k == 0 {
             name.to_owned()
         } else {
@@ -1807,49 +1869,14 @@ fn sew_surfaces(t: &mut Tr<'_>, w: &mut Writer, seqs: &[i64], name: &str) -> R<V
     Ok(items)
 }
 
-/// The entity's name: a name property (406 form 15) it points to, else its label.
-fn entity_name(f: &File, de: &Entity) -> Option<String> {
-    let p = &de.params;
-    let count = |i: usize| {
-        p.get(i)
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .and_then(|x| usize::try_from(x).ok())
-            .filter(|n| *n <= MAX_LIST)
-    };
-    let end = match de.typ {
-        186 => count(3)?.checked_mul(2)?.checked_add(4)?,
-        _ => p.len(),
-    };
-    let property = (|| {
-        let after = end.checked_add(count(end)?)?.checked_add(1)?;
-        let n = count(after)?;
-        p.get(after + 1..after + 1 + n)?.iter().find_map(|s| {
-            let id = s.trim().parse::<i64>().ok()?;
-            let d = f.entity(id)?;
-            if d.typ != 406 || d.form != 15 {
-                return None;
-            }
-            name_text(d.text(2))
-        })
-    })();
-    property.or_else(|| name_text(&de.label))
-}
-
-/// A name of at most 128 characters, or none when blank.
-fn name_text(s: &str) -> Option<String> {
-    let name: String = s.chars().take(128).collect();
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
-}
-
 /// An IGES file restated as a STEP exchange.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Translated {
     /// The exchange, in millimetres, its distance accuracy the file's resolution.
     pub exchange: Exchange,
-    /// The solids and surface models written (the file's 186 solids first, then sewn
-    /// surfaces).
+    /// The solids and surface models the products list (a solid two definitions hold counts
+    /// twice, as the pin counts them).
     pub items: usize,
     /// What was not read: each entity skipped and why (at most 200).
     pub skipped: Vec<IgesError>,
@@ -1860,12 +1887,15 @@ pub struct Translated {
 
 /// Restates an IGES file as a STEP exchange, as the pin's `iges_to_step` does: B-rep solids
 /// (186) keep their topology, and trimmed surfaces (144, 143) and bare B-spline surfaces (128)
-/// nothing else refers to are sewn into shells. The exchange holds one product (`Import`).
+/// nothing else refers to are sewn into shells. Each group or subfigure definition is a
+/// product holding its own solids and surfaces, placed in its parents; the root product
+/// (`Import`) holds what no definition holds.
 ///
 /// # Errors
 ///
-/// [`IgesError::Exchange`] when the writer refuses an instance; otherwise the first entity
-/// skipped, or [`IgesError::NoGeometry`], when nothing reads.
+/// [`IgesError::Exchange`] when the writer refuses an instance; a malformed or over-limit
+/// assembly structure (before any geometry is read); otherwise the first entity skipped, or
+/// [`IgesError::NoGeometry`], when nothing reads.
 pub fn to_step(f: &File) -> Result<Translated, IgesError> {
     let tol = (f.global.resolution * f.global.unit_mm)
         .clamp(1e-6, 0.05)
@@ -1881,6 +1911,7 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
         composites: Vec::new(),
         splines: Vec::new(),
         open_gaps: 0,
+        styles: Vec::new(),
     };
     let mut w = Writer::new();
     let app = w.add_distinct(Instance::simple(
@@ -1896,110 +1927,28 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
         vec![s("part definition"), r(app), s("design")],
     ))?;
     let ctx = context(&mut w, tol)?;
-    // Entities others refer to (a B-rep's surfaces, a trimmed surface's basis) are not roots.
-    let mut surface_references = BTreeSet::new();
-    for e in f.entities() {
-        if matches!(e.typ, 308 | 402 | 406 | 408) {
-            continue;
-        }
-        for p in e.params.iter().skip(1) {
-            let p = p.trim();
-            if p.starts_with('0') {
-                continue;
-            }
-            if let Ok(id) = p.parse::<usize>()
-                && id != e.de
-                && f.entity(id as i64).is_some_and(|d| d.typ == 128)
-            {
-                surface_references.insert(id);
-            }
-        }
-    }
-    let mut items = Vec::new();
+    // The product structure is read (and checked) before any geometry, as the pin does.
+    let assembly = assembly::Assembly::read(&t)?;
+    let mut solids = BTreeMap::new();
     for (k, e) in f.entities().filter(|e| e.typ == 186).enumerate() {
         let n = k + 1;
-        let name = entity_name(f, e).unwrap_or_else(|| format!("Body{n}"));
+        let name = assembly::entity_name(f, e).unwrap_or_else(|| format!("Body{n}"));
         match brep(&mut t, &mut w, e.de as i64, &name) {
-            Ok(item) => items.push(item),
+            Ok(Item::Solid(id) | Item::Sheet(id)) => {
+                solids.insert(e.de, id);
+            }
             Err(IgesError::Exchange(x)) => return Err(IgesError::Exchange(x)),
             Err(err) => t.skip(err),
         }
     }
-    let surfaces: Vec<i64> = f
-        .entities()
-        .filter(|e| {
-            matches!(e.typ, 143 | 144) || (e.typ == 128 && !surface_references.contains(&e.de))
-        })
-        .map(|e| e.de as i64)
-        .collect();
-    items.extend(sew_surfaces(&mut t, &mut w, &surfaces, "Body1")?);
-    if items.is_empty() {
-        return Err(t
-            .skipped
-            .into_iter()
-            .next()
-            .unwrap_or(IgesError::NoGeometry));
-    }
-    let origin = p42::placement(
-        &mut w,
-        &Placement {
-            origin: [0.0; 3],
-            axis: Some([0.0, 0.0, 1.0]),
-            ref_direction: Some([1.0, 0.0, 0.0]),
-        },
-    )?;
-    let name = "Import";
-    let prod = w.add_distinct(Instance::simple(
-        "PRODUCT",
-        vec![s(name), s(name), s(""), refs(&[pctx])],
-    ))?;
-    let pdf = w.add_distinct(Instance::simple(
-        "PRODUCT_DEFINITION_FORMATION",
-        vec![s(""), s(""), r(prod)],
-    ))?;
-    let pd = w.add_distinct(Instance::simple(
-        "PRODUCT_DEFINITION",
-        vec![s("design"), s(""), r(pdf), r(pdctx)],
-    ))?;
-    let pds = w.add_distinct(Instance::simple(
-        "PRODUCT_DEFINITION_SHAPE",
-        vec![s(""), s(""), r(pd)],
-    ))?;
-    let srep = w.add_distinct(Instance::simple(
-        "SHAPE_REPRESENTATION",
-        vec![s(name), refs(&[origin]), r(ctx)],
-    ))?;
-    w.add_distinct(Instance::simple(
-        "SHAPE_DEFINITION_REPRESENTATION",
-        vec![r(pds), r(srep)],
-    ))?;
-    let solids: Vec<u64> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Solid(id) => Some(*id),
-            Item::Sheet(_) => None,
-        })
-        .collect();
-    let sheets: Vec<u64> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Sheet(id) => Some(*id),
-            Item::Solid(_) => None,
-        })
-        .collect();
-    for (kind, list) in [
-        ("ADVANCED_BREP_SHAPE_REPRESENTATION", solids),
-        ("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", sheets),
-    ] {
-        if list.is_empty() {
-            continue;
-        }
-        let all: Vec<u64> = list.into_iter().chain([origin]).collect();
-        let rep = w.add_distinct(Instance::simple(kind, vec![s(name), refs(&all), r(ctx)]))?;
-        w.add_distinct(Instance::simple(
-            "SHAPE_REPRESENTATION_RELATIONSHIP",
-            vec![s(""), s(""), r(srep), r(rep)],
-        ))?;
+    let cxs = assembly::Contexts {
+        product: pctx,
+        definition: pdctx,
+        geometry: ctx,
+    };
+    let items = assembly.write(&mut t, &mut w, &solids, &cxs)?;
+    for (item, c) in &t.styles {
+        scx_step::write::style(&mut w, *item, c)?;
     }
     let description = FileDescription {
         description: vec!["IGES import".to_owned()],
@@ -2014,7 +1963,7 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
     let header = Header::new(&description, &file_name, &[schema.to_owned()]);
     Ok(Translated {
         exchange: Exchange::new(header, w.finish(None)),
-        items: items.len(),
+        items,
         skipped: t.skipped,
         open_gaps: t.open_gaps,
     })

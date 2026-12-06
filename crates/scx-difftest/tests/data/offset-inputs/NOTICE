@@ -1,0 +1,9 @@
+Offset test inputs, made once with the pin
+
+`nurbs_lens.json.gz` holds `{"b0": record}`: the pin's B-rep record of a body made by the pinned
+solidcore's own operations (commit 303f9282760cc997129e377f9afa507d9be500b9), as a one-off: the
+cylinder of radius 10 and height 20 standing on the origin (`make_cylinder`) less
+`sweep::loft` of the three circles about the vertical through (-30, 0) of radius 11 at z = -1,
+15 at z = 11 and 23 at z = 23, degree 2, capped. The loft's side is a rational spline; the
+cut leaves a lens on it off the cylinder's top rim, its material outside.
+These files are read by `t_offset_inputs`. Do not edit.

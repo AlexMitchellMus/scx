@@ -13,8 +13,12 @@
 //! - **Edges** run along their curves from the edge's first vertex to its second, over the
 //!   edge's interval; a collapsed edge (a pole) has no IGES form, so its uses are left out.
 //! - **Names.** Each top-level entity (186 or 514 form 2) carries its body's name as a name
-//!   property (406 form 15) and an 8-character label. Colours are not written: the record has
-//!   none.
+//!   property (406 form 15) and an 8-character label.
+//! - **Colours** (PF1643, the pin's `W::color`): a body's colour marks its top-level entities
+//!   and a face's own colour its face (510), each through a colour definition (314: the
+//!   components as percentages, then the colour's name when it has one), one per distinct
+//!   colour, an independent definition (entity use flag 02, IGES 5.3 §4.76). IGES has no
+//!   transparency, so a colour's opacity is not written.
 //! - **Deterministic**: the text depends only on the bodies and the options (the time stamp is
 //!   an option, never the clock).
 
@@ -22,25 +26,45 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, Entity as BrepEntity, Face, FaceSide, Shell, UseGeom, VertexId};
+use scx_brep::{
+    Brep, EdgeShape, Entity as BrepEntity, Face, FaceId, FaceSide, Shell, UseGeom, VertexId,
+};
 use scx_num::frame::Sense;
 use scx_p21::exchange::FileName;
 use scx_p21::part42::geom::{BSplineCurve, Curve as GCurve, Placement, Surface as GSurface};
 use scx_step::write::geometry;
-use scx_step::write::{BodyCause, Unwritable, layout, sheet};
+use scx_step::write::{BodyCause, Colour, Unwritable, layout, sheet};
 
 use crate::error::IgesError;
 use crate::text::{holl, real, wrap};
 
 type V3 = [f64; 3];
 
-/// A body to write and its name.
+/// A body to write, its name and its colours (the pin's `ExportBody`).
 #[derive(Clone, Copy, Debug)]
 pub struct Body<'a> {
     /// The name of its solids and sheets (a 406 name property and the directory label).
     pub name: &'a str,
     /// The body, written as it is.
     pub body: &'a Brep,
+    /// The colour of the whole body (its solids and sheets), if it has one.
+    pub colour: Option<&'a Colour>,
+    /// Faces with colours of their own. A face the body does not have is refused
+    /// ([`BodyCause::NotItsFace`]).
+    pub faces: &'a [(FaceId, Colour)],
+}
+
+impl<'a> Body<'a> {
+    /// `body` named `name`, with no colour.
+    #[must_use]
+    pub const fn new(name: &'a str, body: &'a Brep) -> Self {
+        Self {
+            name,
+            body,
+            colour: None,
+            faces: &[],
+        }
+    }
 }
 
 /// What the global section states besides the geometry.
@@ -68,7 +92,12 @@ struct Ent {
     xform: usize,
     label: String,
     dependent: bool,
+    /// The colour definition (314) it points to (written negated in the directory).
+    colour: Option<usize>,
 }
+
+/// A colour definition's key: its components' bits and its name.
+type ColourKey = ([u64; 3], String);
 
 /// The entities written so far; entity `n` (from 0) has the directory pointer `2n + 1`.
 struct W {
@@ -77,6 +106,8 @@ struct W {
     max_coord: f64,
     /// Whether a value that is not finite was met.
     not_finite: bool,
+    /// The colour definitions (314) written, by colour.
+    colours: BTreeMap<ColourKey, usize>,
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -107,8 +138,38 @@ impl W {
             xform: 0,
             label: String::new(),
             dependent: true,
+            colour: None,
         });
         2 * self.ents.len() - 1
+    }
+
+    /// The colour definition (314) of `c`, written once per colour: red, green and blue as
+    /// percentages, then the name when it has one (an empty name is left out: a Hollerith
+    /// count is at least one).
+    fn colour(&mut self, c: &Colour) -> usize {
+        let rgb = c.rgb();
+        let key = (rgb.map(f64::to_bits), c.name().to_owned());
+        if let Some(d) = self.colours.get(&key) {
+            return *d;
+        }
+        let mut params: Vec<String> = rgb.iter().map(|x| self.real(x * 100.0)).collect();
+        if !c.name().is_empty() {
+            params.push(holl(c.name()));
+        }
+        let d = self.add(314, 0, params);
+        if let Some(e) = self.get_mut(d) {
+            e.dependent = false;
+        }
+        self.colours.insert(key, d);
+        d
+    }
+
+    /// Marks the entity `de` with the colour `c`.
+    fn paint(&mut self, de: usize, c: &Colour) {
+        let cd = self.colour(c);
+        if let Some(e) = self.get_mut(de) {
+            e.colour = Some(cd);
+        }
     }
 
     fn get_mut(&mut self, de: usize) -> Option<&mut Ent> {
@@ -359,7 +420,12 @@ type FaceItem<'b> = (Face<'b>, bool);
 /// The parameters of a shell (514): its faces, with their vertex list, edge list, loops and
 /// faces written first.
 #[allow(clippy::too_many_lines)]
-fn shell(w: &mut W, b: &Brep, faces: &[FaceItem<'_>]) -> Result<Vec<String>, BodyCause> {
+fn shell(
+    w: &mut W,
+    b: &Brep,
+    faces: &[FaceItem<'_>],
+    paint: &[(FaceId, Colour)],
+) -> Result<Vec<String>, BodyCause> {
     // The shell's vertices and edges, in first-use order.
     let mut vidx: BTreeMap<VertexId, usize> = BTreeMap::new();
     let mut verts: Vec<V3> = Vec::new();
@@ -480,6 +546,9 @@ fn shell(w: &mut W, b: &Brep, faces: &[FaceItem<'_>]) -> Result<Vec<String>, Bod
         ];
         fp.extend(lids);
         let fd = w.add(510, 1, fp);
+        if let Some((_, c)) = paint.iter().find(|(f, _)| *f == face.id()) {
+            w.paint(fd, c);
+        }
         sp.extend([whole(fd), if flag { "1" } else { "0" }.into()]);
     }
     Ok(sp)
@@ -506,11 +575,21 @@ fn sheet_faces(sh: Shell<'_>) -> Vec<FaceItem<'_>> {
     out
 }
 
-/// An independent, named entity: its name as a name property (406 form 15).
-fn top_level(w: &mut W, typ: u32, form: u32, mut params: Vec<String>, name: &str) {
+/// An independent, named entity, coloured `colour`: its name as a name property (406 form 15).
+fn top_level(
+    w: &mut W,
+    typ: u32,
+    form: u32,
+    mut params: Vec<String>,
+    name: &str,
+    colour: Option<&Colour>,
+) {
     let np = w.add(406, 15, vec!["1".into(), holl(name)]);
     params.extend(["0".into(), "1".into(), whole(np)]);
     let d = w.add(typ, form, params);
+    if let Some(c) = colour {
+        w.paint(d, c);
+    }
     if let Some(ent) = w.get_mut(d) {
         ent.dependent = false;
         ent.label = name
@@ -542,25 +621,31 @@ pub fn write_bodies(
         ents: Vec::new(),
         max_coord: 1.0,
         not_finite: false,
+        colours: BTreeMap::new(),
     };
     let mut budget = cx.budget();
     for (i, eb) in bodies.iter().enumerate() {
         let fail = |cause| IgesError::Body { body: i, cause };
         let b = eb.body;
+        if let Some((f, _)) = eb.faces.iter().find(|(f, _)| b.face(*f).is_none()) {
+            return Err(fail(BodyCause::NotItsFace {
+                at: BrepEntity::Face(*f),
+            }));
+        }
         let items = layout(b, &mut budget, cx.stop).map_err(fail)?;
         for (outer, voids) in items.solids {
-            let params = shell(&mut w, b, &solid_faces(outer)).map_err(fail)?;
+            let params = shell(&mut w, b, &solid_faces(outer), eb.faces).map_err(fail)?;
             let outer = w.add(514, 1, params);
             let mut p = vec![whole(outer), "1".into(), whole(voids.len())];
             for v in voids {
-                let params = shell(&mut w, b, &solid_faces(v)).map_err(fail)?;
+                let params = shell(&mut w, b, &solid_faces(v), eb.faces).map_err(fail)?;
                 p.extend([whole(w.add(514, 1, params)), "1".into()]);
             }
-            top_level(&mut w, 186, 0, p, eb.name);
+            top_level(&mut w, 186, 0, p, eb.name, eb.colour);
         }
         for sh in items.sheets {
-            let params = shell(&mut w, b, &sheet_faces(sh)).map_err(fail)?;
-            top_level(&mut w, 514, 2, params, eb.name);
+            let params = shell(&mut w, b, &sheet_faces(sh), eb.faces).map_err(fail)?;
+            top_level(&mut w, 514, 2, params, eb.name, eb.colour);
         }
         if w.not_finite {
             return Err(fail(BodyCause::NotFinite));
@@ -638,8 +723,14 @@ fn file_text(w: &W, header: &FileName) -> String {
     let mut next = 1;
     let f8 = |x: usize| format!("{x:>8}");
     for (k, (e, p)) in w.ents.iter().zip(&pdata).enumerate() {
-        // Status (IGES 5.3 §2.2.4.4.9): blank, subordinate switch, entity use, hierarchy.
-        let status = if e.dependent { "00010000" } else { "00000000" };
+        // Status (IGES 5.3 §2.2.4.4.9): blank, subordinate switch, entity use, hierarchy. A
+        // colour definition (314) is an independent entity with use flag 02, "definition"
+        // (§4.76).
+        let status = match (e.typ, e.dependent) {
+            (314, _) => "00000200",
+            (_, true) => "00010000",
+            (_, false) => "00000000",
+        };
         let typ = e.typ as usize;
         let a = format!(
             "{}{}{}{}{}{}{}{}{status}",
@@ -652,10 +743,10 @@ fn file_text(w: &W, header: &FileName) -> String {
             f8(e.xform),
             f8(0)
         );
+        let colour = e.colour.map_or_else(|| "0".to_owned(), |d| format!("-{d}"));
         let b = format!(
-            "{}{}{}{}{}{}{}{:>8}{}",
+            "{}{}{colour:>8}{}{}{}{}{:>8}{}",
             f8(typ),
-            f8(0),
             f8(0),
             f8(p.len()),
             f8(e.form as usize),
