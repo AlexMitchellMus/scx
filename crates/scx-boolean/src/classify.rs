@@ -462,6 +462,9 @@ fn across(
     });
     let view = m.draft.face(f).ok_or(fail)?;
     let other = ops.of(side.other());
+    // Not a retry (ruled 12-06): a point on the other's boundary is no answer of in or out,
+    // each candidate is decided exactly, and the pin asks its next edge the same way; the
+    // footing `by_middles` stands on.
     for uv in view.record().inner_uvs().into_iter().skip(1) {
         stop.check()?;
         let q = view.surface().point(uv);

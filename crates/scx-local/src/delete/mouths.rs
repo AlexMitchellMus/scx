@@ -45,8 +45,8 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve};
 
 use super::{
-    Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_curves, bound_use,
-    box_corners, closed_near, cut_at, enclose, extend, grown_reach, growth, nth, open_arc,
+    Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, box_corners,
+    closed_near, cut_at, enclose, extend, face_curves, grown_reach, growth, nth, open_arc,
     out_reversed, own_seam, placed, rail_of, rail_sense, runs_of, shared_ok, span_of, spoke_growth,
     within,
 };
@@ -1112,13 +1112,17 @@ fn grown_mouths(
     for rail in [gap.side.bounds(), gap.top.bounds()] {
         let face = nth(&rail, 0)?.face;
         let at = each.entry(face).or_default();
-        at.0.extend(bound_curves(body, &rail)?);
+        if at.0.is_empty() {
+            at.0 = face_curves(body, face)?;
+        }
         at.1.push((ring.clone(), whole.min(), whole.max()));
     }
     for l in laid {
         for w in &l.mouth.walls {
-            let old = bound_curves(body, &w.bounds)?;
-            each.entry(w.face).or_default().0.extend(old);
+            let at = each.entry(w.face).or_default();
+            if at.0.is_empty() {
+                at.0 = face_curves(body, w.face)?;
+            }
         }
         for a in &l.arcs {
             let w = nth(&l.mouth.walls, a.wall)?;

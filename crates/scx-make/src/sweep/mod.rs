@@ -81,7 +81,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::Region;
+use scx_planar::{Polycurve, Region};
 
 use crate::Made;
 use crate::error::{MakeError, Refusal, Unsupported};
@@ -897,6 +897,42 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 
 /// Sweeps `profile`, placed in `plane`'s `x, y` plane, along `path` by `frame`.
 ///
+/// The open (uncapped) plain sweep of the chain `profile`, placed in `plane`'s `x, y` plane,
+/// along `path`: its walls alone, as one sheet, with no caps (SolidCraft's `sweep_sheet`, an
+/// open profile along a path with corners: kernel-crate audit KC-18). The walls are
+/// [`sweep`]'s with [`Shape::PLAIN`] (module `walls`): each segment's wall by kind along each
+/// piece, and at a corner between two lines the walls meet on the mitre in closed form, the
+/// profile in the bisecting plane stretched along the turn. An open chain's two ends each sweep
+/// an edge along every piece, the sheet's free boundary with the profile at the path's two
+/// ends; a closed chain sweeps a tube open at both ends (or round a closed path, a ring).
+/// [`SweepFaces::start`] and [`SweepFaces::end`] are `None`; [`SweepFaces::walls`] has the one
+/// loop, each segment at its index as given.
+///
+/// SolidCraft sweeps each smooth run of the path on its own, extended past each corner, cuts
+/// each back at the corner's bisector plane and stitches the runs; here the mitre is built
+/// exactly in one draft, as the solid sweep's is.
+///
+/// # Errors
+///
+/// - [`Refusal::Resolution`] when the chain was built at a resolution other than `doc`'s.
+/// - The plain sweep's along lines and arcs ([`sweep`]): [`Refusal::Placement`] when `plane`
+///   is not at the path's start along its tangent, [`Refusal::TightArc`] (also where an arc
+///   piece's axis comes within the chain's corner band: a chain does not turn in place on the
+///   axis), [`Refusal::MitresMeet`], [`Refusal::ArcTurn`], [`Refusal::ClosedTurned`],
+///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
+///   [`Unsupported::CornerOnArc`] (a corner next to an arc piece), [`Unsupported::Segment`]
+///   and [`Unsupported::SpindleTorus`]; a [`Defect`](crate::Defect) when the body does not
+///   finish, or [`MakeError::Full`].
+pub fn sweep_open(
+    profile: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    cx.stop.check()?;
+    walls::build_open(profile, plane, path, *cx.doc)
+}
+
 /// The plain sweep ([`Shape::PLAIN`]: perpendicular, no twist, scale 1) builds its walls by
 /// kind (module [`walls`]): `plane`'s origin is the path's start and its z axis the start's
 /// tangent. A profile kept upright along a path lying square to its direction is the
