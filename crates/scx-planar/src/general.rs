@@ -29,11 +29,11 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector2d::{Point2, UnitVec2};
+use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape};
 use crate::error::{LoopId, SegmentRef};
-use crate::profile::MAX_BEZIER_CTRL;
 use crate::region::Region;
 use crate::segment::Segment;
 
@@ -1489,36 +1489,6 @@ fn tangent_cone(par: &Param, s0: f64, s1: f64, out: &mut Vec<(f64, f64)>) {
             }
         }
     }
-}
-
-/// The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by
-/// de Casteljau's algorithm (split at `s0`, keep the right; split that at the remaining
-/// fraction, keep the left).
-pub(crate) fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
-    let split = |q: &[Point2], t: f64| -> (Vec<Point2>, Vec<Point2>) {
-        let mut row = q.to_vec();
-        let (mut left, mut right) = (Vec::with_capacity(q.len()), Vec::with_capacity(q.len()));
-        while let (Some(&f), Some(&l)) = (row.first(), row.last()) {
-            left.push(f);
-            right.push(l);
-            row = row
-                .windows(2)
-                .map(|w| match w {
-                    [a, b] => Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)),
-                    _ => f,
-                })
-                .collect();
-        }
-        right.reverse();
-        (left, right)
-    };
-    let (_, right) = split(pts, s0);
-    let rest = if s0 < 1.0 {
-        (s1 - s0) / (1.0 - s0)
-    } else {
-        1.0
-    };
-    split(&right, rest).0
 }
 
 /// The directions, each within a half turn of the one before, keep within an open half

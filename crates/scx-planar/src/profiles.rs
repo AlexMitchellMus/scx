@@ -839,7 +839,7 @@ fn hyperbola_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Segment {
 
 /// The part of the Bézier `b` between parameters `lo` and `hi`: the same degree (4 to
 /// [`crate::MAX_BEZIER_DEGREE`], as `b`'s is, so a [`Segment::Bezier`] still).
-fn sub_bezier(b: &crate::profile::Bezier, lo: f64, hi: f64) -> Segment {
+fn sub_bezier(b: &scx_profile::Bezier, lo: f64, hi: f64) -> Segment {
     Segment::Bezier(b.part(lo, hi))
 }
 
