@@ -4,7 +4,12 @@
 //! The pin builds the chamfer and the round on such an edge exactly as on the plain line: a
 //! 10 mm cube's edge chamfered 1 takes off 5, rounded 1 takes off `10 (1 - pi/4)`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use std::sync::Arc;
 
@@ -166,4 +171,167 @@ fn an_edge_with_no_speed_at_an_end_blends_as_its_line() {
             &format!("round {still:?}"),
         );
     }
+}
+
+/// The radius of [`pie`]'s arc.
+const ARC: f64 = 10.0;
+
+/// The quarter of the disc of radius [`ARC`] about the z axis in `x, y >= 0`, extruded
+/// `SIDE` high.
+fn pie() -> Brep {
+    let doc = Document::default();
+    let q = Point2::new;
+    let o = q(0.0, 0.0);
+    let region = Region::new(
+        vec![
+            Segment::line(o, q(ARC, 0.0)),
+            Segment::arc(o, q(ARC, 0.0), q(0.0, ARC), scx_num::frame::Sense::Forward),
+            Segment::line(q(0.0, ARC), o),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(SIDE)), &doc)
+        .unwrap()
+        .body
+}
+
+/// `body` with its arc edge `g` (a quarter circle about the z axis) written as the rational
+/// quartic `t -> arc(t^2)` from its start: the same points, but no speed at `still`.
+fn still_arc(body: &Brep, g: EdgeId, still: Still) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
+    let e = body.edges().find(|e| e.id() == g).unwrap();
+    let [p, q] = [e.start().point(), e.end().point()];
+    // the quadratic arc's homogeneous points from the still end, its power basis, then
+    // `t = s^2`'s Bernstein points (b1 = b0: no speed at s = 0)
+    let (a, c) = match still {
+        Still::Start => (p, q),
+        Still::End => (q, p),
+    };
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let mid = Point3::new(a.x + c.x, a.y + c.y, a.z);
+    let h = [
+        [a.x, a.y, a.z, 1.0],
+        [mid.x * w, mid.y * w, mid.z * w, w],
+        [c.x, c.y, c.z, 1.0],
+    ];
+    let lin = |f: [f64; 3]| -> [f64; 4] {
+        core::array::from_fn(|i| f[0] * h[0][i] + f[1] * h[1][i] + f[2] * h[2][i])
+    };
+    let (pa, pb, pc) = (
+        lin([1.0, 0.0, 0.0]),
+        lin([-2.0, 2.0, 0.0]),
+        lin([1.0, -2.0, 1.0]),
+    );
+    let b = |k: [f64; 3]| -> [f64; 4] {
+        core::array::from_fn(|i| k[0] * pa[i] + k[1] * pb[i] + k[2] * pc[i])
+    };
+    let mut hw = [
+        b([1.0, 0.0, 0.0]),
+        b([1.0, 0.0, 0.0]),
+        b([1.0, 1.0 / 6.0, 0.0]),
+        b([1.0, 0.5, 0.0]),
+        b([1.0, 1.0, 1.0]),
+    ];
+    if matches!(still, Still::End) {
+        hw.reverse();
+    }
+    let points = hw
+        .iter()
+        .map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]])
+        .collect();
+    let weights = hw.iter().map(|x| x[3]).collect();
+    let knots = KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let arc = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+    let (at, side) = match still {
+        Still::Start => (arc.domain().min(), Approach::Above),
+        Still::End => (arc.domain().max(), Approach::Below),
+    };
+    let [_, d1] = arc.derivs::<2>(at, side).unwrap();
+    assert!(d1.iter().all(|x| x.abs() < 1e-12), "{d1:?}");
+    for i in 0..=8 {
+        let x = arc.point(f64::from(i) / 8.0, Approach::Above).unwrap();
+        assert!(
+            ((x[0] * x[0] + x[1] * x[1]).sqrt() - ARC).abs() < 1e-12,
+            "{i}"
+        );
+    }
+    draft.edge_mut(g).unwrap().shape = EdgeShape::Curve {
+        interval: arc.domain(),
+        curve: Curve::Nurbs(Arc::new(arc)),
+    };
+    for f in body.faces() {
+        draft
+            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The pie's top arc edge written with no speed at either end (row `PF1246`) is rounded 1 as
+/// the plain arc is: the round takes off the corner's `1 - pi/4` swept a quarter turn about
+/// the axis at its centroid's radius `ARC - 1 + (1/6) / (1 - pi/4)` (Pappus).
+#[test]
+fn a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc() {
+    let plain = pie();
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    let g = edge_at(&plain, ends[0], ends[1]);
+    let corner = 1.0 - std::f64::consts::FRAC_PI_4;
+    let round = corner * std::f64::consts::FRAC_PI_2 * (ARC - 1.0 + (1.0 / 6.0) / corner);
+    let quarter = std::f64::consts::FRAC_PI_4 * ARC * ARC * SIDE;
+    let radius = Size::Radius(mm(1.0));
+    let pv = vol(&plain);
+    assert!((pv - quarter).abs() < 1e-9 * quarter, "{pv}");
+    // the plain arc's round is the truth
+    takes_from(
+        &plain,
+        quarter,
+        g,
+        radius.clone(),
+        Section::Circle,
+        round,
+        "plain",
+    );
+    for still in [Still::Start, Still::End] {
+        let b = still_arc(&plain, g, still);
+        let g = edge_at(&b, ends[0], ends[1]);
+        takes_from(
+            &b,
+            quarter,
+            g,
+            radius.clone(),
+            Section::Circle,
+            round,
+            &format!("round {still:?}"),
+        );
+    }
+}
+
+/// As [`takes`], from a body of volume `whole`.
+fn takes_from(
+    body: &Brep,
+    whole: f64,
+    g: EdgeId,
+    size: Size,
+    section: Section,
+    takes: f64,
+    what: &str,
+) {
+    let ask = BlendAsk {
+        edges: vec![g],
+        size,
+        section,
+    };
+    with(|cx| {
+        let out = blend(body, &[ask], cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let (got, want) = (vol(&out), whole - takes);
+        assert!((got - want).abs() < 1e-9 * want, "{what}: {got} for {want}");
+        let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+    });
 }

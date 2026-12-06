@@ -24,6 +24,9 @@
 //!   the pin's collinearity tests ([`lines`]);
 //! - products of a scalar function ([`NurbsCurve<1>`]) and a curve, and derivative curves
 //!   ([`NurbsCurve::times`], [`NurbsCurve::reweighted`], [`NurbsCurve::derivative_curve`]);
+//! - a curve's direction where it has no speed at an end, `D = C' / |t - t0|`, read from the
+//!   end span's control points with no cancellation ([`NurbsCurve::lead`]), and whether its
+//!   curvature there is finite ([`NurbsCurve::end_turn`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
@@ -65,6 +68,7 @@ mod extend;
 pub mod extend_by;
 pub mod fit;
 mod knots;
+mod lead;
 pub mod length;
 pub mod lines;
 mod point;

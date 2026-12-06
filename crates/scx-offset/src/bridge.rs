@@ -233,3 +233,160 @@ fn opening(
     let changes = shelled.changes.then(cut.changes, &cut.body, |_| tool);
     Ok(Done::new(cut.body, changes, Report::empty(work)))
 }
+
+/// The step route under [`shell_bridged`]'s faces: the cavity's walls stepped to the flat open
+/// face inside the offset (`scx_local`'s step, the pin's `is_step_across_edge` and
+/// `create_step_wall` under `shell_tangent_gap`), with no bridge. Each builds the bridge's
+/// closed form, so the step route can take the bridge's place once it covers every bridge case
+/// (PF1283).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use super::*;
+    use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+    use scx_boolean::boolean;
+    use scx_brep::EdgeShape;
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, Edge, Face};
+    use scx_mass::{RelAccuracy, volume};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_surface::blend::Section;
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    fn vol(b: &Brep) -> f64 {
+        volume(
+            b,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut scx_brep::op::Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    }
+
+    fn near(got: f64, want: f64, case: &str) {
+        assert!(
+            (got - want).abs() < 1e-9 * want.abs(),
+            "{case}: {got} {want}"
+        );
+    }
+
+    fn at(o: [f64; 3], seam: f64) -> Frame {
+        Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0),
+        )
+        .unwrap()
+    }
+
+    /// `body` with the edges whose points at 0.1, 0.5 and 0.8 along lie where `on` says
+    /// rounded by `r`.
+    fn rounded(body: &Brep, r: f64, on: impl Fn(Point3) -> bool, cx: &mut Cx<'_>) -> Brep {
+        let edges = body
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.1, 0.5, 0.8]
+                    .iter()
+                    .all(|s| on(curve.point(interval.min() + s * interval.length()))),
+                EdgeShape::Collapsed => false,
+            })
+            .map(Edge::id)
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        blend_with(body, &[ask], &BlendOptions::default(), cx)
+            .unwrap()
+            .done
+            .body
+    }
+
+    /// The plane face at height `z`.
+    fn level(b: &Brep, z: f64) -> FaceId {
+        let found: Vec<FaceId> = b
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-9
+                    && (p.frame().origin().z - z).abs() < 1e-9)
+            })
+            .map(Face::id)
+            .collect();
+        let [f] = found[..] else {
+            panic!("{} faces at {z}", found.len())
+        };
+        f
+    }
+
+    /// PF1285: the L of the block 20 x 10 x 5 and the upright 5 x 10 x 15, its inside edge
+    /// rounded r 3 (concave), shelled `t` inward open at the base's top. The round grows to
+    /// r 3 + t and still steps square up to the opening at x = 8, as the pin bridges every wall
+    /// tangent to a flat open face (`a_concave_round_beside_a_flat_open_face_ends_the_wall_flat`
+    /// in `tests/shell_open_smooth.rs` gives the closed form; the pin builds 731.845130 and
+    /// 1211.123890).
+    #[test]
+    fn a_concave_round_beside_a_flat_open_face_steps_to_it() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = |o: [f64; 3], s: [f64; 3], cx: &mut Cx<'_>| {
+            scx_make::block(&at(o, 0.0), s.map(mm), cx).unwrap().body
+        };
+        let (a, b) = (
+            block([0.0; 3], [20.0, 10.0, 5.0], cx),
+            block([0.0; 3], [5.0, 10.0, 15.0], cx),
+        );
+        let base = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+        let b = rounded(
+            &base,
+            3.0,
+            |p| (p.x - 5.0).abs() < 1e-9 && (p.z - 5.0).abs() < 1e-9,
+            cx,
+        );
+        let solid = 1500.0 + 10.0 * (9.0 - 9.0 * PI / 4.0);
+        for t in [1.0, 2.0] {
+            let r: f64 = 3.0 + t;
+            let section = (5.0 - 2.0 * t) * (15.0 - 2.0 * t) + (8.0 - (5.0 - t)) * (8.0 - t)
+                - PI * r * r / 4.0
+                + (20.0 - t - 8.0) * (5.0 - t);
+            let cavity = (10.0 - 2.0 * t) * section;
+            let done = hollow(&b, &[level(&b, 5.0)], mm(-t), Join::Extend, cx).unwrap();
+            near(vol(&done.body), solid - cavity, &format!("wall {t}"));
+        }
+    }
+
+    /// PF1284: a cylinder r 5, 10 high, its bottom rim rounded r 2, shelled 1 inward open at
+    /// its bottom: the round's offset torus steps down to the bottom along a cylinder r 3 (a
+    /// ring step), as the bridge's flat end does.
+    #[test]
+    fn a_rounded_bottom_open_steps_down_round_its_torus() {
+        let off = |r: f64, q: f64| {
+            2.0 * PI * (q * q * (r - 0.5 * q) - 0.25 * PI * q * q * (r - q) - q * q * q / 3.0)
+        };
+        for seam in [0.0, 0.6131] {
+            let doc = Document::default();
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let c = scx_make::cylinder(&at([0.0; 3], seam), mm(5.0), mm(10.0), cx)
+                .unwrap()
+                .body;
+            let b = rounded(&c, 2.0, |p| p.z.abs() < 1e-9, cx);
+            let solid = 250.0 * PI - off(5.0, 2.0);
+            // The cavity: the cylinder r 3 from 0 to 1, and r 4 from 1 to 9 less its bottom
+            // rim rounded 1.
+            let cavity = 9.0 * PI + 128.0 * PI - off(4.0, 1.0);
+            let done = hollow(&b, &[level(&b, 0.0)], mm(-1.0), Join::Extend, cx).unwrap();
+            near(vol(&done.body), solid - cavity, &format!("seam {seam}"));
+        }
+    }
+}

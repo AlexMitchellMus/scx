@@ -56,6 +56,7 @@ use crate::Surface;
 pub use close::TangentClose;
 pub use exact::{ExactRound, Still, linear};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
+pub use lead::{EndTurn, Lead};
 pub use net::{
     BALLS_FOLD_BASIS, BlendNet, ExtrusionRound, NetError, NetFit, NetParts, PartsCause, SpanBound,
     SpanClaim, SpanProof, Undecided,
@@ -65,11 +66,13 @@ pub use rail::{
     JointEnd, KnotCrossing, KnotLine, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
     RailSweep, rail_curve, rail_curve_closed,
 };
+pub(crate) use section::order_of;
 
 mod breaks;
 mod close;
 mod exact;
 mod law;
+mod lead;
 mod net;
 mod offset;
 mod rail;
@@ -337,6 +340,8 @@ impl fmt::Display for Section {
 pub struct Blend {
     supports: [Support; 2],
     spine: Curve,
+    /// The spine's ends with no speed (row `PF1246`), read once from its structure.
+    leads: [Option<Lead>; 2],
     size: Size,
     section: Section,
 }
@@ -377,6 +382,7 @@ impl Blend {
         }
         Ok(Self {
             supports,
+            leads: lead::leads(&spine),
             spine,
             size,
             section,
@@ -393,6 +399,21 @@ impl Blend {
     #[must_use]
     pub const fn spine(&self) -> &Curve {
         &self.spine
+    }
+
+    /// The spine's end with no speed whose span holds `t` ([`Lead`], row `PF1246`).
+    #[must_use]
+    pub fn lead_at(&self, t: f64) -> Option<&Lead> {
+        self.leads.iter().flatten().find(|l| l.holds(t))
+    }
+
+    /// The spine's end with no speed whose span holds all of `ts`.
+    #[must_use]
+    pub fn lead_over(&self, ts: Ivl) -> Option<&Lead> {
+        self.leads
+            .iter()
+            .flatten()
+            .find(|l| l.holds(ts.lo) && l.holds(ts.hi))
     }
 
     /// The size.

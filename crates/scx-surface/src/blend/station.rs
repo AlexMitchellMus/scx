@@ -191,8 +191,7 @@ pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> 
     let [u1, u2] = uv;
     let a = foot(&jet_at(s1.surface(), u1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), u2)?, s2.side().sign());
-    let sj = blend.spine().jet::<1>(t, Approach::Above);
-    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
+    let (c, d) = heading(blend, t);
     let v = system(&a, &b, size_at(blend.size(), t), c, d);
     let [c1, c2] = v.centres;
     let all = [a.p, b.p, a.m, b.m, c1, c2];
@@ -288,8 +287,7 @@ pub(super) fn feet_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<FeetNe
     if !t.is_finite() {
         return Err(StationError::ParamNotFinite { t });
     }
-    let sj = blend.spine().jet::<1>(t, Approach::Above);
-    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
+    let (c, d) = heading(blend, t);
     let x = root_near(blend, t, start, c, d)?;
     let undecided = StationError::Undecided { t, residual: None };
     let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
@@ -317,13 +315,8 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
     let size = blend.size();
 
     // the spine at t: in f64 for Newton, enclosed for the proof
-    let sj = blend.spine().jet::<1>(t, Approach::Above);
-    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
-    let si = blend
-        .spine()
-        .jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
-    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
-    let di = pick1(&si.d);
+    let (c, d) = heading(blend, t);
+    let (ci, di) = heading_over(blend, Ivl::from(t), Approach::Above);
 
     let x = root_near(blend, t, start, c, d)?;
 
@@ -387,6 +380,33 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         proved: proof.root,
         bound,
     })
+}
+
+/// The spine's point at `t` and the direction its station's plane is square to there: `C'`,
+/// or on a still end's span `D = C' / |t - t0|` ([`Blend::lead_at`], row `PF1246`), the same
+/// plane read without the rounding `C'`'s direction carries near `t0`.
+fn heading(blend: &Blend, t: f64) -> (Vec3, Vec3) {
+    let sj = blend.spine().jet::<1>(t, Approach::Above);
+    let d = match blend.lead_at(t) {
+        Some(l) => l.jet::<1>(t).point - Point3::ORIGIN,
+        None => pick1(&sj.d),
+    };
+    (sj.point - Point3::ORIGIN, d)
+}
+
+/// [`heading`] enclosed over `ts` ([`spine_over`]), `D` where a still end's span holds all
+/// of `ts`.
+fn heading_over(blend: &Blend, ts: Ivl, side: Approach) -> (Vec3<Ivl>, Vec3<Ivl>) {
+    let si = spine_over::<1>(blend.spine(), ts, side);
+    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
+    let di = match blend.lead_over(ts) {
+        Some(l) => {
+            let p = l.over::<1>(ts, side).point;
+            Vec3::new(p.x, p.y, p.z)
+        }
+        None => pick1(&si.d),
+    };
+    (ci, di)
 }
 
 /// The derivative of a first-order jet.
@@ -525,9 +545,7 @@ fn system_over(
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
-    let si = spine_over::<1>(blend.spine(), ts, side);
-    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
-    let di = pick1(&si.d);
+    let (ci, di) = heading_over(blend, ts, side);
     let [h1, h2] = uvs(x);
     let (p1, p2) = (Patch::at(surfaces[0], h1)?, Patch::at(surfaces[1], h2)?);
     Some(move |y: [Ivl; 4]| -> Tried {
@@ -918,16 +936,25 @@ fn pinned_system(
             return Ok(None);
         };
         let sj = blend.spine().enclose_derivs_over::<2>(t);
-        let [d0, d1] = sj.d;
+        // the plane's direction and its rate: C' and C'', or D and D' on a still end's span
+        let [d0, d1] = match blend.lead_over(t) {
+            Some(l) => {
+                let lj = l.over::<1>(t, Approach::Above);
+                let [d1] = lj.d;
+                [Vec3::new(lj.point.x, lj.point.y, lj.point.z), d1]
+            }
+            None => sj.d,
+        };
+        let c0 = sj.d[0];
         let dual = |v: Ivl, d: Ivl| D1 {
             v,
             du: d,
             dv: Ivl::from(0.0),
         };
         let c = Vec3::new(
-            dual(sj.point.x, d0.x),
-            dual(sj.point.y, d0.y),
-            dual(sj.point.z, d0.z),
+            dual(sj.point.x, c0.x),
+            dual(sj.point.y, c0.y),
+            dual(sj.point.z, c0.z),
         );
         let d = Vec3::new(dual(d0.x, d1.x), dual(d0.y, d1.y), dual(d0.z, d1.z));
         let v = system(&fixed(&a), &fixed(&b), size_at(size, D1::u(t)), c, d);

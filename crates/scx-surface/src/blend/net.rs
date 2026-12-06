@@ -977,9 +977,20 @@ type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
 
 /// The spine's point and derivative as series over `ts`, and the parameter itself (`t`:
 /// value `ts`, slope 1), which a law of the size is evaluated in; on `side` where `ts` is a
-/// point ([`station::spine_over`]).
-fn spine_series(spine: &Curve, ts: Ivl, side: Approach) -> SpineSer {
-    let j = station::spine_over::<K>(spine, ts, side);
+/// point ([`station::spine_over`]). On a still end's span (row `PF1246`) the derivative's
+/// series is the direction `D = C' / |t - t0|`'s ([`Blend::lead_over`]): the plane row
+/// `(o_1 - C) . D` is the same plane, read without `C'`'s rounding near the end.
+fn spine_series(blend: &Blend, ts: Ivl, side: Approach) -> SpineSer {
+    let j = station::spine_over::<K>(blend.spine(), ts, side);
+    // D and its derivatives to the same order as C''s
+    let lead: Option<[Vec3<Ivl>; K]> = blend.lead_over(ts).map(|l| {
+        let lj = l.over::<K>(ts, side);
+        let p = Vec3::new(lj.point.x, lj.point.y, lj.point.z);
+        core::array::from_fn(|k| match k.checked_sub(1) {
+            None => p,
+            Some(k1) => lj.d.get(k1).copied().unwrap_or(p),
+        })
+    });
     let fact: [f64; K] = core::array::from_fn(|k| (1..=k).map(|i| i as f64).product());
     let coef = |k: usize| -> Vec3<Ivl> {
         let d =
@@ -1000,8 +1011,20 @@ fn spine_series(spine: &Curve, ts: Ivl, side: Approach) -> SpineSer {
         }))
     };
     let point = Vec3::new(c(|v| v.x, p.x), c(|v| v.y, p.y), c(|v| v.z, p.z));
-    let d =
-        |pick: fn(Vec3<Ivl>) -> Ivl| -> Ser { Ser::of(core::array::from_fn(|k| pick(coef(k)))) };
+    let dir = |k: usize| -> Vec3<Ivl> {
+        match &lead {
+            Some(l) => {
+                let d = l
+                    .get(k)
+                    .copied()
+                    .unwrap_or_else(|| Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole()));
+                let f = Ivl::from(fact.get(k).copied().unwrap_or(f64::NAN));
+                Vec3::new(d.x / f, d.y / f, d.z / f)
+            }
+            None => coef(k),
+        }
+    };
+    let d = |pick: fn(Vec3<Ivl>) -> Ivl| -> Ser { Ser::of(core::array::from_fn(|k| pick(dir(k)))) };
     let t = core::array::from_fn(|k| match k {
         0 => ts,
         1 => Ivl::from(1.0),
@@ -1118,7 +1141,7 @@ fn station_solved(
 ) -> Option<Solved> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, side);
+    let spine = spine_series(blend, ts, side);
     let x = feet_series(blend, homes, &spine, ov, order)?;
     system_series(blend, homes, &x, &spine).map(|(_, feet)| Solved {
         x,
@@ -1142,7 +1165,7 @@ pub(super) fn feet_coefficients(
 ) -> Option<[[Ivl; K]; 4]> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, side);
+    let spine = spine_series(blend, ts, side);
     feet_series(blend, homes, &spine, ov, order)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
@@ -1153,7 +1176,7 @@ pub(super) fn feet_coefficients(
 pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
     let [a, b, c, d] = x;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
-    let spine = spine_series(blend.spine(), ts, Approach::Above);
+    let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
     let (f, _) = system_series(blend, homes, &xs, &spine)?;
     Some(f.map(|s| s.at(1)))
@@ -1527,6 +1550,56 @@ fn closed_controls(
     agree.then(|| sq.controls_over(blend, ts, corner, o))
 }
 
+/// The station's series over the span `a..b` (`ts`), about the home `x` of its middle
+/// station, on the branch of the ends' sections `ea` and `eb`; else the certificate's answer
+/// for the span: a break where the span crosses one, else over.
+fn span_solved(
+    blend: &Blend,
+    [a, b]: [&Knot; 2],
+    [ea, eb]: [&Enclosed; 2],
+    x: [f64; 4],
+    ts: Ivl,
+) -> Result<Solved, Cert> {
+    let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
+        return Err(if crosses(blend, a, b, x) {
+            Cert::Failed(Undecided::Break)
+        } else {
+            Cert::Over(f64::INFINITY)
+        });
+    };
+    // the ends' sections are the span's: each end's feet in the box where the span's have
+    // one root
+    let homes = breaks::homes(blend, x);
+    let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
+        let one = [Ivl::from(1.0); 4];
+        breaks::carried(homes, breaks::homes(blend, at), e.root, one)
+            .is_some_and(|(root, _)| breaks::within(root, ov.region))
+    });
+    if !on_branch {
+        return Err(Cert::Over(f64::INFINITY));
+    }
+    station_solved(blend, ts, Approach::Above, x, &ov, K).ok_or(Cert::Over(f64::INFINITY))
+}
+
+/// An interval holding the equal-area weight of the Gⁿ section of order `n` (the pin's
+/// thumbweight) at every `t` of the span `a..b`, from the series its certificate reads (the
+/// pin's `recertify_with_thumbweight` over one span). `None` where the span has no series
+/// (a break, a support with no formula, a section not equal area) or it is not decided.
+fn span_weight(blend: &Blend, n: usize, a: &Knot, b: &Knot, memo: &mut SectionMemo) -> Option<Ivl> {
+    let (Some(ea), Some(eb)) = (&a.after.exact, &b.below().exact) else {
+        return None;
+    };
+    if breaks::spine_knots(blend.spine(), a.t, b.t)
+        .next()
+        .is_some()
+    {
+        return None;
+    }
+    let sm = station::solve(blend, 0.5 * (a.t + b.t)).ok()?;
+    let sol = span_solved(blend, [a, b], [ea, eb], station_x(&sm), Ivl::new(a.t, b.t)).ok()?;
+    smooth::weight_over(blend, n, &sol, memo)
+}
+
 /// The certificate of the span `a..b` holding the Bézier rows `stored` (module docs): those a
 /// net being built lays there ([`coefs`]), or those of a net read back ([`BlendNet::from_parts`]).
 fn certify(
@@ -1564,26 +1637,9 @@ fn certify(
     let exact = if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
         c
     } else {
-        let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
-            return if crosses(blend, a, b, x) {
-                Cert::Failed(Undecided::Break)
-            } else {
-                Cert::Over(f64::INFINITY)
-            };
-        };
-        // the ends' sections are the span's: each end's feet in the box where the span's
-        // have one root
-        let homes = breaks::homes(blend, x);
-        let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
-            let one = [Ivl::from(1.0); 4];
-            breaks::carried(homes, breaks::homes(blend, at), e.root, one)
-                .is_some_and(|(root, _)| breaks::within(root, ov.region))
-        });
-        if !on_branch {
-            return Cert::Over(f64::INFINITY);
-        }
-        let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
-            return Cert::Over(f64::INFINITY);
+        let sol = match span_solved(blend, [a, b], [ea, eb], x, ts) {
+            Ok(sol) => sol,
+            Err(cert) => return cert,
         };
         match exact_controls(blend, layout, &sol, o, memo) {
             Ok(c) => c,
@@ -3275,6 +3331,42 @@ impl BlendNet {
         let extent = lo.iter().zip(&hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
         let reach = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
         extent.is_finite() && extent > 0.0 && reach.is_finite() && reach > FAR_REACH * extent
+    }
+
+    /// An interval holding the equal-area weight of its Gⁿ section (the pin's thumbweight)
+    /// at every station of the net: the hull of each span's, from the series its certificate
+    /// reads (the pin's `recertify_with_thumbweight`). It is worked out again on each call.
+    /// `None` for another section or fullness, a net with joints or a span not certified
+    /// (sampled, unproven, a closing piece), and where a span's weight is not decided.
+    #[must_use]
+    pub fn thumbweight(&self) -> Option<Ivl> {
+        let Layout::Smooth(n) = self.layout else {
+            return None;
+        };
+        if self.how != How::Certified || !self.joints.is_empty() {
+            return None;
+        }
+        let mut memo = SectionMemo::new();
+        let mut hull: Option<Ivl> = None;
+        let mut last: Option<Knot> = None;
+        for span in self.laid() {
+            if !matches!(span.proof, SpanProof::Certified { .. }) {
+                return None;
+            }
+            let [a, b] = span.t;
+            let at = |t: f64, memo: &mut SectionMemo| {
+                knot(&self.blend, self.layout, t, memo, How::Certified).ok()
+            };
+            let lo = match last.take() {
+                Some(k) if k.t == a => k,
+                _ => at(a, &mut memo)?,
+            };
+            let hi = at(b, &mut memo)?;
+            let w = span_weight(&self.blend, n, &lo, &hi, &mut memo)?;
+            hull = Some(hull.map_or(w, |h| h.hull(w)));
+            last = Some(hi);
+        }
+        hull
     }
 
     /// The first unproven span's cause, `None` when every span is certified.
