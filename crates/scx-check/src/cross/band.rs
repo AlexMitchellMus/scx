@@ -58,6 +58,15 @@
 //! joint's band is cut to [`WIDEST`] of the box (G-25 P2); a band still not proved is not
 //! taken, and the pair is asked whole as before.
 //!
+//! **Short edges** (row `PF1503`). A face's box side can run past the shared edge (a wall
+//! whose top side is the round's edge and, beyond its end, another edge on the same line).
+//! There the band is cut along the side to the edge's stretch, the pcurve's enclosure, where
+//! every point of the band's side is an image of the pcurve as above; the box's strip past
+//! either end of the stretch is asked with the rest of the box ([`Band::beyond`]). Before,
+//! such a band was not taken and the pair was asked whole, the general intersector running
+//! along the smooth joint's rim (rig `report-fillet-curvature-three-edges-at-bar-corner`:
+//! a wall against a round, 8 to 12 s a pair).
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -100,6 +109,10 @@ pub(super) struct Band {
     side: f64,
     /// The band's width in uv.
     width: f64,
+    /// The stretch of the side the edge runs along, when it is not the box's whole side
+    /// (`None`): the band is cut to it, and the box's strip past either end of it is left
+    /// to the asks with the rest of the box.
+    along: Option<(f64, f64)>,
 }
 
 impl Band {
@@ -122,6 +135,42 @@ impl Band {
         }
     }
 
+    /// `bx` cut along the side to the edge's stretch; `None` when nothing is left.
+    fn on_stretch(self, bx: Extent2d) -> Option<Extent2d> {
+        let Some((a, b)) = self.along else {
+            return Some(bx);
+        };
+        if self.across == 0 {
+            Extent2d::from_bounds(bx.x_min(), bx.y_min().max(a), bx.x_max(), bx.y_max().min(b))
+        } else {
+            Extent2d::from_bounds(bx.x_min().max(a), bx.y_min(), bx.x_max().min(b), bx.y_max())
+        }
+        .filter(|e| e.x_min() < e.x_max() && e.y_min() < e.y_max())
+    }
+
+    /// The parts of `bx` past either end of the edge's stretch along the side.
+    fn off_stretch(self, bx: Extent2d) -> Vec<Extent2d> {
+        let Some((a, b)) = self.along else {
+            return Vec::new();
+        };
+        let (lo, hi) = if self.across == 0 {
+            (bx.y_min(), bx.y_max())
+        } else {
+            (bx.x_min(), bx.x_max())
+        };
+        [(lo, hi.min(a)), (lo.max(b), hi)]
+            .into_iter()
+            .filter(|(x, y)| x < y)
+            .filter_map(|(x, y)| {
+                if self.across == 0 {
+                    Extent2d::from_bounds(bx.x_min(), x, bx.x_max(), y)
+                } else {
+                    Extent2d::from_bounds(x, bx.y_min(), y, bx.y_max())
+                }
+            })
+            .collect()
+    }
+
     /// The band's far side.
     fn far(self) -> f64 {
         if self.high {
@@ -131,14 +180,24 @@ impl Band {
         }
     }
 
-    /// `bx` less the band; `None` when nothing is left.
-    pub(super) fn beyond(self, bx: Extent2d) -> Option<Extent2d> {
+    /// `bx` less the band: the part past its far side, and the strip past either end of the
+    /// edge's stretch; empty when nothing is left.
+    pub(super) fn beyond(self, bx: Extent2d) -> Vec<Extent2d> {
         let (lo, hi) = self.across_of(bx);
-        if self.high {
-            self.with_across(bx, lo, hi.min(self.far()))
+        let (past, strip) = if self.high {
+            (
+                self.with_across(bx, lo, hi.min(self.far())),
+                self.with_across(bx, lo.max(self.far()), hi),
+            )
         } else {
-            self.with_across(bx, lo.max(self.far()), hi)
-        }
+            (
+                self.with_across(bx, lo.max(self.far()), hi),
+                self.with_across(bx, lo, hi.min(self.far())),
+            )
+        };
+        past.into_iter()
+            .chain(strip.into_iter().flat_map(|x| self.off_stretch(x)))
+            .collect()
     }
 
     /// The band's part of `bx`; `None` when there is none.
@@ -149,6 +208,7 @@ impl Band {
         } else {
             self.with_across(bx, lo, hi.min(self.far()))
         }
+        .and_then(|x| self.on_stretch(x))
     }
 
     /// The whole band of the box `bx`, from the side to the far side.
@@ -158,7 +218,7 @@ impl Band {
         } else {
             (self.side, self.far())
         };
-        self.with_across(bx, a, b)
+        self.with_across(bx, a, b).and_then(|x| self.on_stretch(x))
     }
 }
 
@@ -315,23 +375,24 @@ fn band_of(
         if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo) && off <= width) {
             return None;
         }
-        // The edge runs the side's whole length: past its ends the band's points are no
-        // image's, and the pieces' slack would hold that shortfall at any count (a triangle's
-        // side in its box), so such a band is not tried.
+        // Past the edge's ends the band's points are no image's, and the pieces' slack would
+        // hold that shortfall at any count (a triangle's side in its box). So where the edge
+        // stops short of the side's ends by more than the allowance allows, the band is cut
+        // to the edge's stretch along the side (module doc, "Short edges").
         let (a, a0, a1) = if across == 0 {
             (p.y, bx.y_min(), bx.y_max())
         } else {
             (p.x, bx.x_min(), bx.x_max())
         };
         let short = (a.lo - a0).max(a1 - a.hi).max(0.0);
-        if (Ivl::from(short) * Ivl::from(along_speed)).hi + acc >= allowed {
-            return None;
-        }
+        let along = ((Ivl::from(short) * Ivl::from(along_speed)).hi + acc >= allowed)
+            .then_some((a.lo, a.hi));
         let band = Band {
             across,
             high,
             side: c,
             width,
+            along,
         };
         sides.push(Side {
             surface,
@@ -696,13 +757,15 @@ mod tests {
                 high,
                 side,
                 width: 0.1,
+                along: None,
             };
-            let (Some(a), Some(b), Some(w)) = (band.beyond(bx), band.within(bx), band.whole(bx))
+            let beyond = band.beyond(bx);
+            let ([a], Some(b), Some(w)) = (beyond.as_slice(), band.within(bx), band.whole(bx))
             else {
                 panic!("{across} {high}");
             };
             let span = |e: Extent2d| band.across_of(e);
-            let (rest, near, all) = (span(a), span(b), span(w));
+            let (rest, near, all) = (span(*a), span(b), span(w));
             assert_eq!(all, near);
             if high {
                 assert_eq!((rest.1, near.0, near.1), (near.0, band.far(), side));
@@ -712,5 +775,25 @@ mod tests {
             let whole = span(bx);
             assert_eq!((rest.0.min(near.0), rest.1.max(near.1)), whole);
         }
+    }
+
+    /// A band cut to the edge's stretch (row PF1503): the band, the rest past its far side and
+    /// the box's strip past the stretch's end tile the box.
+    #[test]
+    fn a_band_cut_to_the_edges_stretch_and_the_rest_tile_the_box() {
+        let bx = Extent2d::from_bounds(0.0, 0.0, 2.0, 9.0).unwrap_or_else(|| unreachable!());
+        let band = Band {
+            across: 0,
+            high: true,
+            side: 2.0,
+            width: 0.5,
+            along: Some((1.0, 9.0)),
+        };
+        let sides = |e: &Extent2d| (e.x_min(), e.y_min(), e.x_max(), e.y_max());
+        let w = band.whole(bx).unwrap_or_else(|| unreachable!());
+        assert_eq!(sides(&w), (1.5, 1.0, 2.0, 9.0));
+        assert_eq!(band.within(bx).map(|e| sides(&e)), Some(sides(&w)));
+        let rest: Vec<_> = band.beyond(bx).iter().map(sides).collect();
+        assert_eq!(rest, [(0.0, 0.0, 1.5, 9.0), (1.5, 0.0, 2.0, 1.0)]);
     }
 }
