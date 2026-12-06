@@ -1,7 +1,19 @@
 // Written for solidcorex. Apache-2.0.
 //! The sweep by laws along a smooth path of lines and arcs (task CO31): the profile
-//! perpendicular to the path, twisted and scaled in proportion to the arc length, its walls
-//! faces on the procedural path sweep ([`scx_surface::PathMotion`], research 77 `PK3b`).
+//! carried along the path (perpendicular, parallel or upright, PF1044), twisted and scaled
+//! in proportion to the arc length, its walls faces on the procedural path sweep
+//! ([`scx_surface::PathMotion`], research 77 `PK3b`, carried by [`scx_surface::Carry`]).
+//!
+//! - **Orientation.** A parallel profile only moves ([`Carry::Parallel`]): its sections lie
+//!   in parallel planes the path crosses one way by at least the least angle, so no two
+//!   meet and no arc's axis bounds it; it need only start on the path, its plane facing
+//!   either way (facing back, each wall's generator runs with its loop, so the walls'
+//!   natural normals still face out). An upright one ([`Carry::Upright`]) stands square to
+//!   the path as a perpendicular one does, turned in its plane by the direction. The
+//!   least crossing and the least sine hold at the stations ([`super::placements`]) and
+//!   are read again over every piece in closed form ([`PathMotion::tangent_along`]), since
+//!   the walls carry the law between the stations. The pin skins sections through the
+//!   stations (`sweep_controlled`), checking the limits only there.
 //!
 //! - **One motion for every wall.** Each profile segment's wall is the procedural sweep of
 //!   that segment by one [`PathMotion`]: the definition is the law exactly (the placement at
@@ -30,14 +42,17 @@ use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId}
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
-use scx_surface::{PathMotion, Plane, Procedural, ProceduralError, Surface, SurfaceError, Sweep};
+use scx_surface::{
+    Carry, PathMotion, Plane, Procedural, ProceduralError, Surface, SurfaceError, Sweep,
+};
 
-use super::{Placement, Shape};
+use super::{LawFault, Orientation, Placement, Shape};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -79,9 +94,13 @@ fn interval(a: f64, b: f64) -> Result<Extent1d, MakeError> {
 /// # Errors
 ///
 /// - [`Unsupported::HelixPiece`] for a helix piece (module [`super`]'s docs).
-/// - [`Refusal::Placement`] when `plane` is not at the path's start along its tangent.
-/// - [`Refusal::TightArc`] when the profile, at its largest along the path, reaches an arc
-///   piece's axis; [`Refusal::ArcTurn`] for an arc piece of a whole turn or more.
+/// - [`Refusal::Placement`] when `plane` is not at the path's start along its tangent (a
+///   parallel profile's: not at the path's start).
+/// - [`Refusal::Law`]: a parallel profile the path crosses by no more than the least angle,
+///   or an upright direction the tangent comes within the least sine of, anywhere on it.
+/// - [`Refusal::TightArc`] when a profile square to the path, at its largest along it,
+///   reaches an arc piece's axis; [`Refusal::ArcTurn`] for an arc piece of a whole turn or
+///   more.
 /// - [`Unsupported::Segment`] for a profile segment of a kind [`segment_nurbs`] does not
 ///   take.
 /// - A [`Defect`] when a surface or the body does not finish, or [`MakeError::Full`].
@@ -107,11 +126,55 @@ pub(super) fn build(
     else {
         return Err(MakeError::Defect(Defect::Interval));
     };
+    // A parallel profile only needs to start on the path; any other stands square to it.
+    let parallel = matches!(shape.orientation, Orientation::Parallel { .. });
     let offset = plane.origin().distance(first.at);
-    let tilt = (*plane.z() - first.tangent.as_vec()).length();
+    let tilt = if parallel {
+        0.0
+    } else {
+        (*plane.z() - first.tangent.as_vec()).length()
+    };
     if !(offset <= zone && tilt <= G1_TANGENTS) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
+    // The laws hold at the stations (`placements`); the walls carry them between, so they
+    // are read over every piece in closed form: a parallel profile crossed by the least
+    // angle, an upright direction kept off the tangent by the least sine.
+    let length = path.length();
+    let probe =
+        PathMotion::new(path.clone(), shape.twist, shape.end_scale, res).map_err(procedural)?;
+    let carry = match shape.orientation {
+        Orientation::Perpendicular => Carry::Minimising,
+        Orientation::Parallel { least_crossing } => {
+            let normal = if plane.z().dot(*first.tangent) < 0.0 {
+                -plane.z()
+            } else {
+                plane.z()
+            };
+            let [(least, at), _] = probe.tangent_along(normal.as_vec());
+            if least.is_nan() || least <= fmath::sin(least_crossing) {
+                return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+                    stop: Stop::At(at / length),
+                })));
+            }
+            Carry::Parallel { normal: plane.z() }
+        }
+        Orientation::Direction { along, least_sine } => {
+            let [(lo, a_lo), (hi, a_hi)] = probe.tangent_along(along.as_vec());
+            let (most, at) = if -lo > hi { (-lo, a_lo) } else { (hi, a_hi) };
+            // the squared sine of the angle between the tangent and the direction
+            let sine2 = 1.0 - most * most;
+            if sine2.is_nan() || sine2 <= least_sine * least_sine {
+                return Err(MakeError::Refused(Refusal::Law(LawFault::AlongDirection {
+                    stop: Stop::At(at / length),
+                })));
+            }
+            Carry::Upright { along }
+        }
+    };
+    // A parallel profile drawn with its plane's normal against the path's way: its loops
+    // run clockwise seen along the path, so each wall's generator runs with its loop.
+    let with = parallel && plane.z().dot(*first.tangent) < 0.0;
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     let place = |q: Point2| end.place(lift(q));
@@ -160,15 +223,20 @@ pub(super) fn build(
         }
     }
 
+    // A parallel profile's sections lie in parallel planes the path crosses one way, so no
+    // two meet; one square to the path turns about an arc's axis, which it must not reach.
     let outer = profile.outer().segments();
     let largest = farthest(outer) * shape.end_scale.max(1.0);
     for (i, (piece, ..)) in path.joints().enumerate() {
-        if let Piece::Arc {
-            centre,
-            axis,
-            start,
-            angle,
-        } = *piece
+        if let (
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            },
+            false,
+        ) = (*piece, parallel)
         {
             let d = start - centre;
             let radius = (d - axis.as_vec() * axis.as_vec().dot(d)).length();
@@ -182,6 +250,10 @@ pub(super) fn build(
             if angle.is_nan() || angle >= TAU {
                 return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
             }
+        } else if let Piece::Arc { angle, .. } = *piece
+            && (angle.is_nan() || angle >= TAU)
+        {
+            return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
         }
     }
 
@@ -193,33 +265,31 @@ pub(super) fn build(
         let mut walls = Vec::with_capacity(n);
         for (i, s) in segments.iter().enumerate() {
             let wall = match *s {
-                Segment::Line { start, end: e } => Wall {
-                    generator: Curve::Line(Line::new(lift(e), lift(start) - lift(e))?),
-                    range: unit,
-                    end: Curve::Line(Line::new(place(e), place(start) - place(e))?),
-                },
+                Segment::Line { start, end: e } => {
+                    let (a, b) = if with { (start, e) } else { (e, start) };
+                    Wall {
+                        generator: Curve::Line(Line::new(lift(a), lift(b) - lift(a))?),
+                        range: unit,
+                        end: Curve::Line(Line::new(place(a), place(b) - place(a))?),
+                    }
+                }
                 Segment::Arc {
                     centre,
                     start,
                     end: e,
                     sense,
-                } => Wall {
-                    generator: Curve::Nurbs(Arc::new(arc_nurbs(
-                        centre,
-                        e,
-                        start,
-                        sense.reversed(),
-                        &lift,
-                    )?)),
-                    range: unit,
-                    end: Curve::Nurbs(Arc::new(arc_nurbs(
-                        centre,
-                        e,
-                        start,
-                        sense.reversed(),
-                        &place,
-                    )?)),
-                },
+                } => {
+                    let (a, b, turn) = if with {
+                        (start, e, sense)
+                    } else {
+                        (e, start, sense.reversed())
+                    };
+                    Wall {
+                        generator: Curve::Nurbs(Arc::new(arc_nurbs(centre, a, b, turn, &lift)?)),
+                        range: unit,
+                        end: Curve::Nurbs(Arc::new(arc_nurbs(centre, a, b, turn, &place)?)),
+                    }
+                }
                 Segment::Circle {
                     centre,
                     radius,
@@ -228,7 +298,8 @@ pub(super) fn build(
                     // The four rational quarter arcs over `[0, 1]`: the procedural sweep's
                     // own parameter of a circle generator, so the rims and the walls'
                     // pcurves share it.
-                    let b = y * (radius * sense.reversed().sign());
+                    let turn = if with { sense } else { sense.reversed() };
+                    let b = y * (radius * turn.sign());
                     let a = x * radius;
                     Wall {
                         generator: Curve::Nurbs(Arc::new(circle_nurbs(lift(centre), a, b)?)),
@@ -241,10 +312,10 @@ pub(super) fn build(
                     }
                 }
                 // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
-                // run from its end as the others are (PF1045).
+                // run from its end as the others are (PF1045), or with its loop as they are.
                 _ => {
                     let at = given(id, turned, n, i);
-                    let back = s.reversed();
+                    let back = if with { *s } else { s.reversed() };
                     let generator = segment_nurbs(&back, &|q| lift(q).to_array(), at)?;
                     let range = generator.domain();
                     Wall {
@@ -271,9 +342,8 @@ pub(super) fn build(
         });
     }
 
-    let motion =
-        PathMotion::new(path.clone(), shape.twist, shape.end_scale, res).map_err(procedural)?;
-    let length = path.length();
+    let motion = PathMotion::carried(path.clone(), carry, shape.twist, shape.end_scale, res)
+        .map_err(procedural)?;
     let along = interval(0.0, length)?;
     let mut asm = Assembly::new(&doc)?;
     let mut faces = Vec::with_capacity(loops.len());
@@ -299,11 +369,11 @@ pub(super) fn build(
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))
         };
-        // Vertex `j`'s path: the row of the net of wall `j - 1`, whose generator starts
-        // there (segment `j - 1` ends at vertex `j`).
+        // Vertex `j`'s path: the row of the net of the wall whose generator starts there,
+        // `j - 1` (segment `j - 1` ends at vertex `j`), or `j` for generators with the loop.
         let mut paths = Vec::with_capacity(n);
         for j in 0..n {
-            let w = (j + n - 1) % n;
+            let w = if with { j } else { (j + n - 1) % n };
             let (s, wall) = surfaces
                 .get(w)
                 .zip(lp.walls.get(w))
@@ -321,9 +391,11 @@ pub(super) fn build(
         let mut rims0 = Vec::with_capacity(n);
         let mut rims1 = Vec::with_capacity(n);
         for (i, w) in lp.walls.iter().enumerate() {
-            // The generator of segment `i` runs from vertex `i + 1` to vertex `i`.
-            rims0.push(asm.edge(w.generator.clone(), w.range, [at(&v0, i + 1)?, at(&v0, i)?])?);
-            rims1.push(asm.edge(w.end.clone(), w.range, [at(&v1, i + 1)?, at(&v1, i)?])?);
+            // The generator of segment `i` runs from vertex `i + 1` to vertex `i`, or from
+            // `i` to `i + 1` with the loop.
+            let (a, b) = if with { (i, i + 1) } else { (i + 1, i) };
+            rims0.push(asm.edge(w.generator.clone(), w.range, [at(&v0, a)?, at(&v0, b)?])?);
+            rims1.push(asm.edge(w.end.clone(), w.range, [at(&v1, a)?, at(&v1, b)?])?);
         }
         let mut per: Vec<Option<FaceId>> = vec![None; n];
         for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
@@ -341,9 +413,11 @@ pub(super) fn build(
             };
             let u_dir = Vec2::new(1.0, 0.0);
             let v_dir = Vec2::new(0.0, 1.0);
+            // the paths through the generator's start (at `lo`) and end (at `hi`)
+            let (p_lo, p_hi) = if with { (i, i + 1) } else { (i + 1, i) };
             let uses = vec![
                 EdgeUse::new(
-                    get(&paths, i + 1)?,
+                    get(&paths, p_lo)?,
                     Sense::Forward,
                     pc(Point2::new(0.0, lo), u_dir, along)?,
                 ),
@@ -353,7 +427,7 @@ pub(super) fn build(
                     pc(Point2::new(length, 0.0), v_dir, w.range)?,
                 ),
                 EdgeUse::new(
-                    get(&paths, i)?,
+                    get(&paths, p_hi)?,
                     Sense::Reversed,
                     pc(Point2::new(0.0, hi), u_dir, along)?,
                 ),
@@ -383,20 +457,33 @@ pub(super) fn build(
         end_rims.push(rims1);
     }
 
-    // The caps: the start's front back along the path, the end's on along it. The rims
-    // run against each loop, which is clockwise seen from the start cap's front.
-    let t_end = end.apply(first.tangent.as_vec());
-    let start_frame = Frame::new(first.at, first.tangent.as_vec() * -1.0, x)
+    // The caps: the start's front back along the path's way, the end's on along it. The
+    // rims run against each loop, which is clockwise seen from the start cap's front (with
+    // it, for a parallel profile drawn facing back, whose loops are counter-clockwise seen
+    // from there).
+    let way = match carry {
+        Carry::Parallel { .. } if with => -plane.z().as_vec(),
+        Carry::Parallel { .. } => plane.z().as_vec(),
+        _ => first.tangent.as_vec(),
+    };
+    let start_frame =
+        Frame::new(first.at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let end_frame = Frame::new(end.place(first.at), end.apply(way), end.apply(x))
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let end_frame = Frame::new(end.place(first.at), t_end, end.apply(x))
-        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
+        if back {
+            r.iter().rev().map(|&e| (e, sense)).collect()
+        } else {
+            r.iter().map(|&e| (e, sense)).collect()
+        }
+    };
     let start_loops: Vec<Vec<(EdgeId, Sense)>> = start_rims
         .iter()
-        .map(|r| r.iter().rev().map(|&e| (e, Sense::Forward)).collect())
+        .map(|r| ring(r, !with, Sense::Forward))
         .collect();
     let end_loops: Vec<Vec<(EdgeId, Sense)>> = end_rims
         .iter()
-        .map(|r| r.iter().map(|&e| (e, Sense::Reversed)).collect())
+        .map(|r| ring(r, with, Sense::Reversed))
         .collect();
     let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
     let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;

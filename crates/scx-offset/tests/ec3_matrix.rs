@@ -1582,8 +1582,11 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band
                 "{frame:?} on {pieces:?}: built with a piece {shortest:e} long"
             );
             // Kept upright about z along these paths in z = 0 is the perpendicular sweep
-            // (`upright_square`, the pin's `segments_square_to`): it builds too.
-            let (twist, end_scale) = match *frame {
+            // (`upright_square`, the pin's `segments_square_to`): it builds too. A parallel
+            // profile (in x = 0, no twist or scale) moves through the planes x = c along an
+            // open path that keeps crossing them (PF1044): Cavalieri's volume, its area
+            // times how far the path runs in x.
+            let (want, end_scale) = match *frame {
                 PathFrame::Shaped(Shape {
                     orientation,
                     twist,
@@ -1591,7 +1594,18 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band
                 }) if orientation == Orientation::Perpendicular
                     || matches!(orientation, Orientation::Direction { along, .. } if along == UnitVec3::Z) =>
                 {
-                    (twist, end_scale)
+                    (closed_form(pieces, twist, end_scale), end_scale)
+                }
+                PathFrame::Shaped(Shape {
+                    orientation: Orientation::Parallel { .. },
+                    ..
+                }) => {
+                    let (Some(Piece::Line { from, .. }), Some(Piece::Line { to, .. })) =
+                        (pieces.first(), pieces.last())
+                    else {
+                        panic!("{frame:?} on {pieces:?}: built")
+                    };
+                    (area * (to.x - from.x), 1.0)
                 }
                 _ => panic!("{frame:?} on {pieces:?}: built"),
             };
@@ -1617,7 +1631,6 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band
             // net, certified within the resolution's approximation tolerance of the law, so
             // the volume is within that times the walls' area (at most the profile's
             // perimeter, 3, scaled by the larger end, along the path), plus 1e-7 relative.
-            let want = closed_form(pieces, twist, end_scale);
             let walls = 3.0 * end_scale.max(1.0) * pieces.iter().map(length).sum::<f64>();
             let bound = 1e-7 * want + doc().resolution().approx().mm() * walls;
             let v = vol(b);

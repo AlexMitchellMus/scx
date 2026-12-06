@@ -17,7 +17,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
-use super::PathMotion;
+use super::{Carry, PathMotion};
 use crate::frames::{Path, Piece, Rotation, Stop, frames};
 use crate::procedural::{Definition, Motion, NetProof, Procedural, ProceduralError, Sweep};
 use crate::{SurfaceError, approximate::Ended};
@@ -464,4 +464,77 @@ fn refusals_are_typed() {
     assert_eq!(e, ProceduralError::Corner { fraction: 0.5 });
     assert_eq!(e.name(), "procedural_path_corner");
     assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+}
+
+/// The tangent's reach along a direction in closed form: a quarter arc of radius 30 about z
+/// from `(30, 0, 0)` has `t = (-sin a, cos a, 0)`, so `t . x` runs from 0 down to -1 at its
+/// end and `t . y` from 1 down to 0; a helix's rise adds its constant share along the axis.
+#[test]
+fn the_tangent_along_a_direction_is_read_at_its_ends_and_turning_points() {
+    let quarter = path(&[arc(p(0.0, 0.0, 0.0), p(30.0, 0.0, 0.0), p(0.0, 30.0, 0.0))]);
+    let m = PathMotion::new(quarter.clone(), 0.0, 1.0, res()).unwrap();
+    let l = quarter.length();
+    let [(lo, a_lo), (hi, a_hi)] = m.tangent_along(Vec3::X);
+    assert!(
+        (lo + 1.0).abs() < 1e-12 && (a_lo - l).abs() < 1e-9,
+        "{lo} {a_lo}"
+    );
+    assert!(hi.abs() < 1e-12 && a_hi.abs() < 1e-12, "{hi} {a_hi}");
+    // a half turn passes its turning point inside: t . (1, 1, 0)/sqrt2 is -1 at a = 3 pi / 4
+    let half = path(&[Piece::Arc {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        start: p(30.0, 0.0, 0.0),
+        angle: PI,
+    }]);
+    let m = PathMotion::new(half, 0.0, 1.0, res()).unwrap();
+    let d = Vec3::new(1.0, 1.0, 0.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let [(lo, a_lo), _] = m.tangent_along(d);
+    assert!((lo + 1.0).abs() < 1e-12, "{lo}");
+    assert!((a_lo - 30.0 * 3.0 * PI / 4.0).abs() < 1e-9, "{a_lo}");
+    // a helix of radius 3 rising 4 per radian: t . z = 4 / 5 everywhere
+    let helix = path(&[Piece::Helix {
+        centre: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        start: p(3.0, 0.0, 0.0),
+        angle: 3.0 * TAU,
+        rise: 4.0,
+    }]);
+    let m = PathMotion::new(helix, 0.0, 1.0, res()).unwrap();
+    let [(lo, _), (hi, _)] = m.tangent_along(Vec3::Z);
+    assert!(
+        (lo - 0.8).abs() < 1e-12 && (hi - 0.8).abs() < 1e-12,
+        "{lo} {hi}"
+    );
+}
+
+/// The carried definitions to rounding: a parallel profile point only moves with the path
+/// (and twists about the plane's normal); an upright one along a line keeps the frame the
+/// direction fixes at the start; an upright direction the tangent reaches is refused.
+#[test]
+fn parallel_and_upright_carries_place_points_by_their_laws() {
+    let quarter = path(&[arc(p(0.0, 0.0, 0.0), p(30.0, 0.0, 0.0), p(0.0, 30.0, 0.0))]);
+    let par = PathMotion::carried(
+        quarter.clone(),
+        Carry::Parallel {
+            normal: UnitVec3::Y,
+        },
+        FRAC_PI_2,
+        1.0,
+        res(),
+    )
+    .unwrap();
+    let l = quarter.length();
+    // the point 1 along x from the start, at the end: moved by (-30, 30, 0) and turned a
+    // quarter about y (right-handed, x to -z)
+    let q = par.eval(l, p(31.0, 0.0, 0.0), Approach::Below);
+    assert!(q.distance(p(0.0, 30.0, -1.0)) < 1e-12, "{q:?}");
+    let up = path(&[line(p(0.0, 0.0, 0.0), p(0.0, 0.0, 10.0))]);
+    let along = Vec3::new(1.0, 0.0, 1.0).normalized().unwrap();
+    let upr = PathMotion::carried(up.clone(), Carry::Upright { along }, 0.0, 1.0, res()).unwrap();
+    let q = upr.eval(5.0, p(1.0, 2.0, 0.0), Approach::Above);
+    assert!(q.distance(p(1.0, 2.0, 5.0)) < 1e-12, "{q:?}");
+    let e = PathMotion::carried(up, Carry::Upright { along: UnitVec3::Z }, 0.0, 1.0, res())
+        .unwrap_err();
+    assert_eq!(e, ProceduralError::Law);
 }
