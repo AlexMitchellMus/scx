@@ -1126,3 +1126,144 @@ pt-e180e8398c069174#0 built - pin=built -
 pt-e18c3f0d9f55233a#0 built - pin=built -
 pt-e24d1e00339c1a86#0 built - pin=built -
 pt-e2620cd77c5156b6#0 built - pin=built -
+pt-e28dddef73c710f0#0 built - pin=built -
+pt-e31c7f38aa885970#0 built sampled pin=built owed=MixedCorner
+pt-e36e63c354477408#0 built - pin=built -
+pt-e38c67c35421a03d#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-e39e75338d14ada6#0 built - pin=built -
+pt-e3f42bb04672a074#0 built - pin=built -
+pt-e459aa60b2cc2309#0 refused - pin=refused blend_too_large
+pt-e4aa5820749e2daf#0 built - pin=built -
+pt-e50ed6a7d935c2a4#0 built sampled pin=built owed=ScxRetry
+pt-e515d1ed72bf84dd#0 refused - pin=refused blend_breaks_through
+pt-e58f13d23a8affb8#0 refused - pin=refused blend_too_large
+pt-e5926edb5af6563e#0 refused - pin=built blend_bands_cross
+pt-e595736dfe53bb2d#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
+pt-e6611f647c6d8b60#0 built - pin=built -
+pt-e6c65d5958312ddd#0 built - pin=built -
+pt-e712dbdf9d690663#0 built - pin=built -
+pt-e72a7297fa0dfa7c#0 built - pin=built -
+pt-e742f62b01bf846f#0 built - pin=built -
+pt-e7434a22e1449f2a#0 built - pin=built -
+pt-e7fb80bd9d2e1151#0 built - pin=refused -
+pt-e8033e6d7fabf58f#0 built - pin=built -
+pt-e80367ff40f5f541#0 built sampled pin=built owed=VanishingNet
+pt-e82a7dd212b1c8cb#0 built sampled pin=built owed=RibTrace
+pt-e8ade48b588fac0f#0 built - pin=built -
+pt-e8ae46a488f22cc7#0 built - pin=built -
+pt-e8f29138f8410d77#0 built - pin=built -
+pt-e933645c2b318bc5#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-e9388d681426d5e5#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
+pt-e98485a8ee468f6a#0 built - pin=refused -
+pt-e9a488b4255d382c#0 built - pin=built -
+pt-e9df13b4bce3728b#0 built - pin=built -
+pt-ea0a09a1782d4187#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-ea51ee544a8f4b25#0 built - pin=built -
+pt-eb1bf1ca6780ab12#0 built - pin=built -
+pt-eb1de6de32c8487b#0 built - pin=built -
+pt-eb4e0e547930f27e#0 built sampled pin=built owed=PinRetry
+pt-eb7f22597a41789e#0 built - pin=built -
+pt-ebb8fa0a2ee3e79a#0 built - pin=built -
+pt-ebc9c42f652e75ea#0 built - pin=built -
+pt-ebcb52383aa62097#0 built - pin=built -
+pt-ec4228645a388ca2#0 built - pin=refused -
+pt-ec4d5a984d7b5a87#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-ecd5a13b40bcc7b0#0 refused - pin=refused blend_too_large
+pt-ecd92cbf6113ea77#0 built - pin=built -
+pt-ecf559e960a48e5a#0 built - pin=built -
+pt-ed048b77e8dcedf4#0 refused - pin=built geom_past_side_edge fits 2.0000000
+pt-ed4ed1ebaa219546#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-ee075372377ed727#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
+pt-eeac2f0c0616e886#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-eeb8284a1a3ca2a4#0 built - pin=built -
+pt-eebe2ccdcdcd5d41#0 built - pin=built -
+pt-eec089c2effd4467#0 built sampled pin=built owed=RibTrace
+pt-ef5735fdabb279fd#0 built - pin=built -
+pt-ef5761275950c05b#0 built - pin=built -
+pt-ef814c7e3b31a3a6#0 built - pin=built -
+pt-efc53f20c289ac76#0 built - pin=built -
+pt-efc70e80ff9c83bd#0 built - pin=built -
+pt-eff403e18fd8ec7e#0 built - pin=built -
+pt-f076e2e1f490eed2#0 built - pin=built -
+pt-f0b1254f7f877ee5#0 built - pin=built -
+pt-f0b1b24ccf9139d6#0 built - pin=built -
+pt-f0c7ba63059bef60#0 built - pin=built -
+pt-f0d7840937bfc16a#0 built - pin=built -
+pt-f0f162cf99903b99#0 built - pin=built -
+pt-f12700c99d62509f#0 built sampled pin=built owed=RailMeetings
+pt-f133b54a0b47cd47#0 built - pin=built -
+pt-f14efb1e30da4aa8#0 built - pin=built -
+pt-f18e351d32e1deb0#0 built - pin=built -
+pt-f1d1ffad3618e794#0 built - pin=built -
+pt-f1d775ab510ffaee#0 unsupported - pin=refused PT8b: blend_turn_refused
+pt-f1e48f0fd6aca375#0 setback - pin=built NotPlanar
+pt-f26bf938e56ab84f#0 built - pin=built -
+pt-f27c7e8d48cac667#0 built - pin=built -
+pt-f29fa7ba051bfaff#0 refused - pin=refused blend_too_large
+pt-f2c777c00f56394c#0 refused - pin=refused blend_too_large
+pt-f2fe1a9f2f2048e4#0 built - pin=built -
+pt-f30a6a6a518ff66a#0 built - pin=built -
+pt-f325261f33add3b2#0 failed - pin=built blend_trim
+pt-f34f65c0d0a881c3#0 built - pin=built -
+pt-f374fecb03ec0307#0 built - pin=built -
+pt-f37ea087971f6d9a#0 refused - pin=refused blend_too_large
+pt-f38950df50bcefe4#0 refused - pin=refused blend_too_large
+pt-f3add123c88749ed#0 built - pin=built -
+pt-f3d913601ada4a64#0 built - pin=refused -
+pt-f3e98520707d64ab#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.8551447660992955: its step has shrunk to 0.0000000005176074687888213 and the leg takes too many spans)
+pt-f41325a7bf81b370#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-f42bab1c55cb5bed#0 unsupported - pin=refused BL16: blend_unrolled Rollover
+pt-f482ed96b92bb0f4#0 built - pin=built -
+pt-f4d3fea634469064#0 built - pin=built -
+pt-f4de676070187fd9#0 built - pin=built -
+pt-f500a730aef5d502#0 built sampled pin=built owed=ScxRetry
+pt-f50deb251c14f6bd#0 built - pin=built -
+pt-f5335424409e41dc#0 built sampled pin=built owed=RibTrace
+pt-f5616abb6b1c82ab#0 built - pin=built -
+pt-f564818187891cea#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-f56c1e50b31c8e69#0 built - pin=built -
+pt-f5875a43fc1bb65f#0 built - pin=built -
+pt-f58fe487cc761fc9#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
+pt-f5ced6496b70caa5#0 built - pin=built -
+pt-f60169c5b5c01b75#0 unsupported - pin=built BL7n: geom_rib_trace
+pt-f6129bb3e45425fc#0 built - pin=built -
+pt-f61b6837cde6b721#0 built - pin=built -
+pt-f68378c00a98c04b#0 built - pin=built -
+pt-f690553f4cc010e0#0 built - pin=built -
+pt-f6ae8bd031fd9ea7#0 refused - pin=refused plan_read trace_smooth (the faces are smooth across the edge)
+pt-f6c5a632e45f3158#0 failed - pin=built blend_trim
+pt-f7525bc135bfb660#0 built - pin=built -
+pt-f791e71d5962fabd#0 built - pin=built -
+pt-f79b2f2ca9d7d6bd#0 refused - pin=refused blend_too_large
+pt-f818fa6e2e63bbd6#0 built - pin=built -
+pt-f81c1b8f1c07029f#0 built - pin=refused -
+pt-f862f9a8a4c97a56#0 built - pin=built -
+pt-f86e4c80141c80ad#0 built - pin=built -
+pt-f895dd68e8f773ad#0 built sampled pin=built owed=PinRetry
+pt-f8b8584adfcda88d#0 built sampled pin=built owed=RibTrace
+pt-f91e3571f0e9cb99#0 built - pin=built -
+pt-f923549fa4f1deb5#0 built - pin=built -
+pt-f9283def51dae79c#0 refused - pin=built blend_too_large
+pt-f96a41ba0dcbe827#0 built - pin=built -
+pt-f9b838308fe737e3#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-fa150b055d2f8f6c#0 built - pin=built -
+pt-fa15d73e8ea495a1#0 built - pin=built -
+pt-fa71fab448f56976#0 built - pin=built -
+pt-fa7e64d56d8ad219#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-fa80fb2376806981#0 built - pin=built -
+pt-fae405a11be93b4d#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
+pt-fb0502ca5e03cc03#0 refused - pin=refused blend_breaks_through
+pt-fb315feef96198d4#0 built - pin=built -
+pt-fb729a08c124caea#0 built - pin=built -
+pt-fb7b23a2da336575#0 refused - pin=built blend_face_closes_to_point
+pt-fb8155277699ed74#0 built - pin=built -
+pt-fbb3186662528427#0 built sampled pin=built owed=RailMeetings
+pt-fbe69ad345642ae9#0 built - pin=built -
+pt-fc075b4537b7638f#0 built sampled pin=built owed=RibTrace
+pt-fccaa1e5cde5d083#0 built - pin=built -
+pt-fcf223979cc14935#0 built - pin=built -
+pt-fd2497babe86ddd9#0 built - pin=built -
+pt-fd6889a1ff13b696#0 built - pin=built -
+pt-fde73451c095bb88#0 built - pin=refused -
+pt-fea3ce97ea3277b3#0 built - pin=built -
+pt-ff47ac5e5b812018#0 refused - pin=built geom_past_side_edge fits 2.0000000
