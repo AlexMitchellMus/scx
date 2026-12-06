@@ -48209,3 +48209,33 @@ print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals 
 `Cause`s over scx-step's types) and every check; the optional std-only validity check of the
 request is not built here (it needs its own cause type and is a design of its own; a row if
 SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
+
+## area blend-split-b3 port slice 1 as built (PF1630, 12-06)
+
+The end-face mitre checks BSB2-1 left out are ported in `scx_blend::end_face::mitre`, in the pin's order
+(`blend_corner::end_face_mitre::place_crease_end`, solidcore's own):
+
+- **CreaseLeavesRound.** Each round's rail on its wall is crossed with the other round's patch
+  (`crossing_nearest`: `scx_surface::intersect_curve` over the rail's run; the pin's `rail_crossing_nearest` over
+  `global_curve_intersect`). Where the crossing nearest the vertex lies inside that wall (`inside_face`), the crease
+  leaves the round before the end face and the corner is refused `EndFaceStep::CreaseLeavesRound`.
+- **Q inside F and strictly inside both rounds.** Q must lie inside F off its boundary and strictly inside each
+  round's patch, else `CreaseEndOffEndFace`. A round's patch (`patch`) is the pin's round surface over its natural
+  domain: across from rail to rail (the box of the rails' ends in the parameter each rail's run keeps), along over the
+  run continued past the rails' ends as `turn::face_box` continues it (the pin's rounds run on past the vertex; Q on a
+  slanted F lies past the wall rail's end, 0.0086 along the round in 17600 #12). A net round's patch is its net's domain.
+- `scx_bodyq::face_interior` is new: the pin's `point_3d_classify` answering `PointClassType::Face` (on the surface
+  within coincidence, inside the loops, off every edge).
+- `EndFaceStep` is now exported from scx-blend.
+
+Rows moved: none in the counts (17600 #12 and -r0-3 #12 stay built). Test: scx-blend
+`end_face_mitre::a_crease_that_leaves_the_small_round_inside_its_wall_is_refused`: the cut block of BSB2-1 rounded
+`R` on one top edge and `q = 0.25` on the other. The crease reaches the small round's wall rail at
+`x = R - sqrt(2 R q - q^2)`, inside the wall exactly when `R > q (2 + sqrt 2) = 0.854`: R 0.5, 0.6, 0.8 build Solid,
+R 0.9 and 1.0 refuse CreaseLeavesRound, with either edge the large one. Before this slice scx built R 0.9 (check
+Solid, volume 29.9469), the small round running past its own rail on its wall; the pin's check refuses it. No tests
+removed; the pin has no tests of these checks.
+
+sampled: none new. retries: none. slow-downs: the end-face mitre adds two curve-surface intersections and up to three
+face classifications per corner it takes: the four 17600 calls (two of them end-face mitres) cost 2,658,995,521 -> 2,665,932,312 instructions:u (+6.94M, +0.26%), measured with the checks removed against with them.
+solidcore bugs: none. pin-shape: none.

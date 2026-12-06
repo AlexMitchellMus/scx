@@ -312,6 +312,30 @@ pub fn face_contains(
     on_face(body, face, p, &f, budget, stop)
 }
 
+/// Whether `p` lies inside face `face`, away from its boundary: within coincidence of its
+/// surface, inside its loops and not within coincidence of any of its edges. The pin's
+/// `point_3d_classify` answering `PointClassType::Face` (not on an edge or a vertex, not off
+/// the face), as `blend_corner::end_face_mitre`'s `inside_face` reads it. One unit of work for
+/// the foot, one per edge read.
+///
+/// # Errors
+///
+/// As [`face_uv`].
+pub fn face_interior(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let foot = face_uv(body, face, p, budget, stop)?;
+    let f = face_of(body, face)?;
+    if foot.gap.mm() > coincidence(body, f.accuracy()) || foot.side != Some(UvSide::Inside) {
+        return Ok(false);
+    }
+    Ok(!on_loop_edges(body, &f.record().loops, p, budget, stop)?)
+}
+
 /// The foot of `p` on face `face`'s surface, when `p` lies within `tolerance` of the surface
 /// inside the face's outer boundary or on it, else `None`: [`face_contains`] against the
 /// outer loop alone, so a point over an opening an inner loop cuts (the mouth of a bore or a
