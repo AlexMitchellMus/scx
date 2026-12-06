@@ -44983,3 +44983,18 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
+
+### boolean28 slice 2 as built (12-06, area-boolean28-2): PF763 on cylinders, cones and tori (test-only)
+- Question: `seam_through` (build.rs) keeps a merged group's seam pieces only on a sphere's group; should cylinders, cones
+  and tori get it too, as the pin's `complete_merged_face_seam` (split_at_seam when a merged face's seam is crossed or
+  missing) applies to every periodic surface?
+- Found: no. The PF763 shape on those walls (the wall holed by a level rod, in four directions so one crosses the seam,
+  joined to the body below a floor that fills the hole wholly or half) builds on main in all 48 unions (3 bodies x 2
+  rod levels x 4 directions x 2 orders), checks clean, one solid, and equals the terms less their common part to
+  1e-9 (seen 2.5e-12). A cylinder's and cone's seam runs on along its ruling (`run_on`); the torus's groups keep
+  their seams without the pieces. Widening the match broke coaxial sweeps and the peg's blends (boolean24), so the
+  sphere-only limit stays; the doc comment's reason is now backed by a test.
+- tests added: `pole_ball_union::a_wall_holed_across_its_seam_joins_the_body_below_a_floor` (about 10 s). Removed: none.
+- Ledger: `solidcore::topology::face::p1::complete_merged_face_seam` stays partial (scx completes merged seams by
+  `seam_through` on spheres and `run_on` on rulings; no pin case found that needs more).
+- sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none. pin-shape: none.
