@@ -16,7 +16,7 @@
 use scx_bodyq::PointClass;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::Scope;
+use scx_check::{Breach, Contacts, ContractError, Scope};
 use scx_make::{
     CavityCause, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MakeError, SewEdge, SewFace, SewFault,
     SewSurface, SplineBodyFault, sew, sew_touching,
@@ -699,6 +699,43 @@ fn sewn_touching(faces: &[SewFace]) -> Result<Brep, MakeError> {
     with_cx(|cx| sew_touching(faces, Length::from_mm(NEAR), cx)).map(|m| m.body)
 }
 
+/// A body touching itself along the line `a`-`b`: one radial edge of four fins there, one
+/// vertex at each end, which scx's check admits under `Contacts::Radial` and refuses by the
+/// manifold-only default, naming the edge; otherwise clean.
+fn radial_along(b: &Brep, a: Point3, z: Point3) {
+    let radial: Vec<_> = b.edges().filter(|e| e.fins().len() > 2).collect();
+    assert_eq!(radial.len(), 1, "one radial edge");
+    let e = radial[0];
+    assert_eq!(e.fins().len(), 4);
+    let ends: Vec<Point3> = e
+        .ends()
+        .iter()
+        .map(|&v| b.vertex(v).unwrap().point())
+        .collect();
+    assert!(
+        ends == [a, z] || ends == [z, a],
+        "the edge runs along the line: {ends:?}"
+    );
+    for q in [a, z] {
+        assert_eq!(
+            b.vertices().filter(|v| v.point() == q).count(),
+            1,
+            "one vertex at {q:?}"
+        );
+    }
+    with_cx(|cx| {
+        assert_eq!(
+            scx_check::contract(b, cx, Contacts::Refused).unwrap_err(),
+            ContractError::Broken(Breach::NonManifoldEdge {
+                edge: e.id(),
+                fins: 4
+            })
+        );
+        scx_check::contract(b, cx, Contacts::Radial).unwrap();
+    });
+    clean(b);
+}
+
 fn ring(pts: &[(f64, f64)], z: f64) -> Vec<SewEdge> {
     (0..pts.len())
         .map(|i| {
@@ -725,10 +762,12 @@ fn faces_lying_on_each_other_at_an_edge_are_refused_as_ambiguous() {
 }
 
 /// A 10 x 6 x 2 plate with a triangular cut-out whose corner touches the plate's edge x = 0
-/// at (0, 3): the plate touches itself along the line of that corner, where four walls meet,
-/// so it is not a manifold there and the touching sew refuses it (coordinator ruling 12-06).
+/// at (0, 3): the plate touches itself along the line of that corner, where four walls meet.
+/// The touching sew makes that line one radial edge (PF1548; it refused the pinch before, by
+/// the coordinator's ruling 12-06 KC-24, while scx had no edge contact in sew): the plate
+/// less the prism of the triangle, 10 6 2 - 1 2 = 118.
 #[test]
-fn a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch() {
+fn a_cut_out_touching_the_outline_at_a_corner_closes_on_a_radial_edge() {
     let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0), (0.0, 3.0)];
     // Clockwise: a hole.
     let hole = [(0.0, 3.0), (2.0, 3.5), (2.0, 2.5)];
@@ -747,16 +786,14 @@ fn a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch() {
             ));
         }
     }
-    // The pin builds it (each cap one loop through the corner twice) and SMLib's check passes
-    // it, but the solid pinches along the corner's line: both wedges of material meet through
-    // the corner's vertex on each cap, which is not a manifold (docs/12
-    // check-passes-non-manifold-vertex). The touching sew refuses it, naming the line.
-    let SewFault::Pinch { a, b } = fault(sewn_touching(&faces)) else {
-        panic!("not refused as a pinch");
-    };
-    let mut ends = [a, b];
-    ends.sort_by(|p, q| p.z.total_cmp(&q.z));
-    assert_eq!(ends, [p(0.0, 3.0, 0.0), p(0.0, 3.0, 2.0)]);
+    // The pin builds it with an edge per wedge (each cap one loop through the corner twice),
+    // and SMLib's check passes the vertex the wedges share, which is not a manifold (docs/12
+    // check-passes-non-manifold-vertex). scx makes the line one radial edge, which its check
+    // admits under `Contacts::Radial`.
+    let body = sewn_touching(&faces).unwrap();
+    radial_along(&body, p(0.0, 3.0, 0.0), p(0.0, 3.0, 2.0));
+    assert_eq!(body.faces().count(), 2 + 5 + 3);
+    assert!((volume(&body) - 118.0).abs() < 1e-9, "{}", volume(&body));
     // The plain sew refuses it: four faces on one edge.
     assert_eq!(fault(sewn(&faces)), SewFault::Nonmanifold);
 }
@@ -875,12 +912,11 @@ fn cell_faces(cells: &[Cell]) -> Vec<SewFace> {
 /// the end over `[0, 1]^2` stands from 0 to 2, the end over `[1, 2]^2` from -1 to 3, joined
 /// round the far side (volume 2 2 + 2 2 + 2 4 + 4 = 20). Along the line z = 0..2 the four
 /// walls meet, a contact; at each of its ends one block's cap meets the other's walls running
-/// on, so the faces there make two fans, split into a vertex each. The line's two edges then
-/// share no vertex (no pinch) but lie on each other, ends and all, which scx's check rejects
-/// as coincident vertices: the touching sew refuses it by name (coordinator ruling 12-06 SEW:
-/// SPLIT-END LINE CONTACT; PF1548 will make the contact one radial edge and build it).
+/// on. The pin splits the faces there into two fans with an edge per wedge, which lie on each
+/// other, ends and all (refused by name before PF1548, ruling 12-06 SEW: SPLIT-END LINE
+/// CONTACT); the touching sew makes the line one radial edge with one vertex at each end.
 #[test]
-fn a_contact_line_whose_ends_split_into_a_vertex_per_fan_is_refused() {
+fn a_contact_line_whose_ends_meet_other_walls_closes_on_a_radial_edge() {
     let (a, b, c) = ((0.0, 2.0), (-1.0, 3.0), (0.0, 2.0));
     let cells = [
         ((0, -1), a),
@@ -894,12 +930,9 @@ fn a_contact_line_whose_ends_split_into_a_vertex_per_fan_is_refused() {
     let faces = cell_faces(&cells);
     // The plain sew refuses the four faces on the contact line.
     assert_eq!(fault(sewn(&faces)), SewFault::Nonmanifold);
-    let SewFault::LineContact { a, b } = fault(sewn_touching(&faces)) else {
-        panic!("not refused as a line contact");
-    };
-    let mut ends = [a, b];
-    ends.sort_by(|p, q| p.z.total_cmp(&q.z));
-    assert_eq!(ends, [p(1.0, 1.0, 0.0), p(1.0, 1.0, 2.0)]);
+    let body = sewn_touching(&faces).unwrap();
+    radial_along(&body, p(1.0, 1.0, 0.0), p(1.0, 1.0, 2.0));
+    assert!((volume(&body) - 20.0).abs() < 1e-9, "{}", volume(&body));
     // Apart (the second end moved off the line), the ring sews to a clean solid of its cells.
     let apart: Vec<_> = cells
         .iter()

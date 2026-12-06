@@ -62,13 +62,13 @@ mod bridges;
 mod cornered;
 mod gap;
 mod placed;
-pub use placed::re_origin;
+pub use placed::{re_origin, re_origin_chain};
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
 mod walls;
 
-pub use bridges::sweep_path;
+pub use bridges::{sweep_path, sweep_path_reaching};
 pub use rail::{Rail, RailFault};
 pub use walls::SweepFaces;
 
@@ -178,6 +178,24 @@ pub enum PathFrame {
         /// How they size the profile.
         fit: RailFit,
     },
+}
+
+impl PathFrame {
+    /// Whether the frame varies the profile along the path or turns it to a direction: rails,
+    /// a twist, an end scale other than 1, or [`Orientation::Direction`] (SolidCraft's
+    /// `controlled` in `sweep_sheet_with`). An open sweep by such a frame runs along one smooth
+    /// run only ([`sweep_open`], [`Unsupported::OpenFrameAtCorner`]).
+    #[must_use]
+    pub fn controlled(&self) -> bool {
+        match self {
+            Self::Railed { .. } => true,
+            Self::Shaped(shape) => {
+                shape.twist != 0.0
+                    || shape.end_scale != 1.0
+                    || matches!(shape.orientation, Orientation::Direction { .. })
+            }
+        }
+    }
 }
 
 /// Where a station places the profile (module docs): `q` goes to `at + m (q - from)`.
@@ -486,6 +504,13 @@ pub fn placement_at_corner(
 #[must_use]
 pub fn profile_reach(profile: &Region) -> f64 {
     walls::farthest(profile.outer().segments())
+}
+
+/// The farthest a point of the chain `chain` is from its plane's origin: [`profile_reach`]
+/// for an open sweep's chain ([`sweep_open`]).
+#[must_use]
+pub fn chain_reach(chain: &Polycurve) -> f64 {
+    walls::farthest(chain.segments())
 }
 
 /// The shape laws at a station (module docs), `corner` the path's corner there if any.
@@ -816,7 +841,7 @@ fn helical(path: &Path) -> bool {
 /// piece moving the profile farther than the resolution (`along`'s rules); every arc under a
 /// whole turn.
 fn skin_route(
-    profile: &Region,
+    profile: walls::Profile<'_>,
     plane: &Frame,
     path: &Path,
     frame: &PathFrame,
@@ -851,7 +876,7 @@ fn skin_route(
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     along::short_pieces(profile, &lift, path, (at, placed), zone)?;
-    let largest = walls::farthest(profile.outer().segments());
+    let largest = walls::farthest(profile.outer());
     let stretch = match frame {
         PathFrame::Shaped(shape) => {
             along::carry(path, plane, &first, shape, res)?;
@@ -915,11 +940,24 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// piece takes SolidCraft's runs (module `cornered`, "Sheets"): each run's sheet cut back to
 /// the mitre plane and the runs stitched, where the two runs meet on one curve of it.
 ///
+/// A chain drawn part way along the path, its plane crossing it, is carried back to the start
+/// as [`sweep`]'s plain profile is (KC-2); one still not square at the start along a smooth
+/// open path is carried rigidly from where it lies on the procedural walls (PF1046, module
+/// `along`: KC-18 item 2), as SolidCraft sweeps it where it lies.
+///
+/// By any `frame` but the plain one (SolidCraft's `sweep_sheet_with` with a `SweepControl`,
+/// KC-18 item 4) the chain is swept along a smooth open path as [`sweep`] sweeps a region's
+/// walls: shape laws on the procedural walls (exact), rails or a helix piece on the skin
+/// (Sampled, [`Owed::PathSkin`](scx_num::cert::Owed::PathSkin)). Through a corner a
+/// controlled frame ([`PathFrame::controlled`]) is refused, as SolidCraft refuses it.
+///
 /// # Errors
 ///
 /// - [`Refusal::Resolution`] when the chain was built at a resolution other than `doc`'s.
 /// - The plain sweep's along lines and arcs ([`sweep`]): [`Refusal::Placement`] when `plane`
-///   is not at the path's start along its tangent, [`Refusal::TightArc`] (also where an arc
+///   is not at the path's start along its tangent along a path with a corner or a closed one
+///   (and is not carried back there), [`Refusal::Law`] crossing for a chain carried from where
+///   it lies that a piece carries along its own plane or across it both ways, [`Refusal::TightArc`] (also where an arc
 ///   piece's axis comes within the chain's corner band: a chain does not turn in place on the
 ///   axis), [`Refusal::MitresMeet`], [`Refusal::ArcTurn`], [`Refusal::ClosedTurned`],
 ///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
@@ -927,6 +965,10 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   cuts is not filled: module `gap`),
 ///   [`Unsupported::Segment`] and [`Unsupported::SpindleTorus`]; a [`Defect`](crate::Defect)
 ///   when the body does not finish, or [`MakeError::Full`].
+/// - By a frame other than the plain one: the frame's faults ([`Refusal::Law`], as [`sweep`]),
+///   [`Unsupported::OpenFrameAtCorner`] for a controlled frame along a path with a corner,
+///   [`Unsupported::NeedsKind`] for any other frame there or round a closed path, and
+///   [`sweep`]'s for shape laws or rails along a smooth open path.
 /// - Through a corner next to an arc piece: [`Unsupported::CornerJoin`] for a cut not made,
 ///   [`Unsupported::CornerSew`] for a stitch refused, [`Unsupported::CornerSeamOpen`] for a
 ///   mitre edge the stitch could not join, [`Unsupported::CornerWallLost`].
@@ -934,13 +976,122 @@ pub fn sweep_open(
     profile: &Polycurve,
     plane: &Frame,
     path: &Path,
+    frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    let doc = cx.doc;
     cx.stop.check()?;
-    if cornered::takes(path, cx.doc.resolution()) {
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    check(frame, zone)?;
+    let square;
+    let frame = match upright_square(frame, path) {
+        Some(f) => {
+            square = f;
+            &square
+        }
+        None => frame,
+    };
+    if *frame != PathFrame::Shaped(Shape::PLAIN) {
+        return framed_open(profile, plane, path, frame, cx);
+    }
+    // A chain drawn part way along the path, its plane crossing it, is carried back to the
+    // start as a region's is (KC-2); one still off the start along a smooth open path is
+    // carried from where it lies on the procedural walls (PF1046, module `along`), as
+    // SolidCraft's `sweep_sheet` sweeps it from where it lies.
+    let carried = if along::starts_on(plane, path, zone)? {
+        None
+    } else {
+        match placed::carried_back(walls::Profile::Chain(profile), plane, path, zone)? {
+            Some(m) => Some((placed::moved_chain(profile, m.by)?, m.plane)),
+            None => None,
+        }
+    };
+    let (profile, plane) = match &carried {
+        Some((moved, start)) => (moved, start),
+        None => (profile, plane),
+    };
+    if smooth_open(path, res) && !along::starts_on(plane, path, zone)? {
+        if profile.resolution() != res {
+            return Err(MakeError::Refused(Refusal::Resolution {
+                region: profile.resolution(),
+                document: res,
+            }));
+        }
+        // perf: round an arc the procedural walls' certified net fit dominates: the bent
+        // chain tilted 0.1 round a quarter bend costs 370.8M instructions against the app's
+        // 5.1M SMLib revolution (72x; up a line 1.7M against 7.4M); SD55 (KC-18 item
+        // 2). The pin's per-piece exact extrusions and revolutions would remove it.
+        let frame = PathFrame::Shaped(Shape::PLAIN);
+        let at = fractions(path, &frame, doc)?;
+        let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
+        let placed = placements(path, plane.z(), &frame, &stops, doc)?;
+        return along::build(
+            walls::Profile::Chain(profile),
+            plane,
+            path,
+            &Shape::PLAIN,
+            (&at, &placed),
+            *doc,
+        );
+    }
+    if cornered::takes(path, res) {
         return cornered::open(profile, plane, path, cx);
     }
-    walls::build_open(profile, plane, path, *cx.doc)
+    walls::build_open(profile, plane, path, *doc)
+}
+
+/// [`sweep_open`] by any frame but the plain one (KC-18 item 4): along a smooth open path,
+/// shape laws on the procedural walls (module `along`, exact) and rails, or a helix piece, on
+/// the skin (module `skin`, Sampled), as [`sweep`] builds a region's walls; no caps. Along a
+/// path with a corner a controlled frame ([`PathFrame::controlled`]) is
+/// [`Unsupported::OpenFrameAtCorner`], as SolidCraft refuses it; any other frame there, or
+/// round a closed path, [`Unsupported::NeedsKind`] (`scx_paths::sweep_point_path_open` skins
+/// those).
+fn framed_open(
+    profile: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let doc = cx.doc;
+    let res = doc.resolution();
+    // a closed path is one run to SolidCraft whatever its closing join: the skin's
+    if path.is_closed(res) {
+        return Err(MakeError::Unsupported(Unsupported::NeedsKind {
+            kind: Needed::ProceduralSweep,
+        }));
+    }
+    if path.corners().next().is_some() {
+        return Err(MakeError::Unsupported(if frame.controlled() {
+            Unsupported::OpenFrameAtCorner
+        } else {
+            Unsupported::NeedsKind {
+                kind: Needed::ProceduralSweep,
+            }
+        }));
+    }
+    if profile.resolution() != res {
+        return Err(MakeError::Refused(Refusal::Resolution {
+            region: profile.resolution(),
+            document: res,
+        }));
+    }
+    let at = fractions(path, frame, doc)?;
+    let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
+    let placed = placements(path, plane.z(), frame, &stops, doc)?;
+    let chain = walls::Profile::Chain(profile);
+    match frame {
+        // perf: a twist's procedural walls cost their certified net fit: a line 2 long
+        // twisted a quarter turn up 10 costs 125.7M instructions against the app's 24.9M
+        // station skin (5.1x; an end scale 0.93M against 4.9M, rails on the skin 0.65M
+        // against 5.1M); SD row asked (KC-18 item 4), as SD25 for regions.
+        PathFrame::Shaped(shape) if !helical(path) => {
+            along::build(chain, plane, path, shape, (&at, &placed), *doc)
+        }
+        _ => skin_route(chain, plane, path, frame, (&at, &placed), cx),
+    }
 }
 
 /// The plain sweep ([`Shape::PLAIN`]: perpendicular, no twist, scale 1) builds its walls by
@@ -1006,7 +1157,10 @@ pub fn sweep(
     // it from where it lies (PF1046, the pin's `sweep_along_segments`; the 12-06 ruling takes
     // SolidCraft's body).
     let carried = if plain && !along::starts_on(plane, path, zone)? {
-        placed::carried_back(profile, plane, path, zone)?
+        match placed::carried_back(walls::Profile::Region(profile), plane, path, zone)? {
+            Some(m) => Some((placed::moved_region(profile, m.by)?, m.plane)),
+            None => None,
+        }
     } else {
         None
     };
@@ -1035,7 +1189,14 @@ pub fn sweep(
     let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
     let placed = placements(path, plane.z(), frame, &stops, doc)?;
     if skinned {
-        return skin_route(profile, plane, path, frame, (&at, &placed), cx);
+        return skin_route(
+            walls::Profile::Region(profile),
+            plane,
+            path,
+            frame,
+            (&at, &placed),
+            cx,
+        );
     }
     // A profile by shape laws along a smooth open path: its walls on the procedural path
     // sweep, which carries the orientation, the twist and the end scale exactly (module
@@ -1043,7 +1204,14 @@ pub fn sweep(
     if let PathFrame::Shaped(shape) = frame
         && smooth_open(path, doc.resolution())
     {
-        return along::build(profile, plane, path, shape, (&at, &placed), *doc);
+        return along::build(
+            walls::Profile::Region(profile),
+            plane,
+            path,
+            shape,
+            (&at, &placed),
+            *doc,
+        );
     }
     // Any other frame (rails, a corner, a closed path): one wall per
     // profile segment on the procedural sweep surface of that segment carried by `placed`,

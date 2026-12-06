@@ -37,6 +37,10 @@
 //! `p - 1`, so the fit is once differentiable there too. Across a simple knot it is `p - 1`
 //! times differentiable, and can only close on a step of the source's second derivative by
 //! halving beside it, one level for each factor 4 of the error (88 "PF655 as built").
+//! A joint where the source is only continuous, its first derivative stepping (an offset
+//! across a knot where the base is only once differentiable, [`SurfaceFn::kinks`]), is a knot
+//! of multiplicity `p`: a net once differentiable there closes on the step only by halving
+//! towards it down to the aim, with partials far past the shape's (PF1511).
 //!
 //! The ranks depend only on the fit, which depends only on the knots, and the cap is fixed, so
 //! the sequence of fits is the same for every aim and the aim only decides where it stops: a
@@ -189,6 +193,14 @@ pub trait SurfaceFn<const D: usize> {
     /// differentiable: the search cuts there first, and the net is only once differentiable
     /// across one it cuts at (module docs). None by default.
     fn joints(&self, _axis: ParamAxis) -> &[f64] {
+        &[]
+    }
+
+    /// The joints of `axis` (a subset of [`Self::joints`]) where the surface is only
+    /// continuous: its first partial steps there (an offset across a knot where the base is
+    /// only once differentiable), and the net takes the knot `p` times, continuous but not
+    /// differentiable across it (module docs). None by default.
+    fn kinks(&self, _axis: ParamAxis) -> &[f64] {
         &[]
     }
 
@@ -648,6 +660,9 @@ trait Measure<const D: usize> {
     /// The source's joints ([`SurfaceFn::joints`]).
     fn joints(&self, axis: ParamAxis) -> &[f64];
 
+    /// The source's kinks ([`SurfaceFn::kinks`]).
+    fn kinks(&self, axis: ParamAxis) -> &[f64];
+
     /// A new fit is to be measured.
     fn refitted(&mut self) {}
 
@@ -760,13 +775,17 @@ fn search<const D: usize>(
         source.joints(ParamAxis::U).to_vec(),
         source.joints(ParamAxis::V).to_vec(),
     );
+    let (xu, xv) = (
+        source.kinks(ParamAxis::U).to_vec(),
+        source.kinks(ParamAxis::V).to_vec(),
+    );
     let mut bu = vec![ulo, uhi];
     let mut bv = vec![vlo, vhi];
     let mut fits = 0_usize;
     loop {
         stop.check()?;
-        let ku = KnotVector::new(p, knots_of(&bu, p, &ju))?;
-        let kv = KnotVector::new(q, knots_of(&bv, q, &jv))?;
+        let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
+        let kv = KnotVector::new(q, knots_of(&bv, q, &jv, &xv))?;
         let (Some(gu), Some(gv)) = (greville(&ku), greville(&kv)) else {
             return Err(ApproximateError::Defect {
                 why: "the Greville points of simple interior knots increase",
@@ -881,8 +900,10 @@ fn search<const D: usize>(
             else {
                 return done(Ended::NoRoom, &mut measured, budget);
             };
-            let points = |b: &[f64], p, joints: &[f64]| knots_of(b, p, joints).len() - p - 1;
-            if points(&nbu, p, &ju) * points(&nbv, q, &jv) <= limits.most {
+            let points = |b: &[f64], p, joints: &[f64], kinks: &[f64]| {
+                knots_of(b, p, joints, kinks).len() - p - 1
+            };
+            if points(&nbu, p, &ju, &xu) * points(&nbv, q, &jv, &xv) <= limits.most {
                 break (nbu, nbv);
             }
             let next = 0.5 * cut + 0.5 * top;
@@ -939,14 +960,20 @@ fn joint_in(joints: &[f64], a: f64, b: f64) -> Option<f64> {
 }
 
 /// The clamped knots of degree `p` on `breaks`: the ends `p + 1` times, an interior break
-/// `p - 1` times (at least once) at a joint, once elsewhere.
-fn knots_of(breaks: &[f64], p: usize, joints: &[f64]) -> Vec<f64> {
+/// `p` times at a kink, `p - 1` times (at least once) at another joint, once elsewhere.
+fn knots_of(breaks: &[f64], p: usize, joints: &[f64], kinks: &[f64]) -> Vec<f64> {
     let mut knots = Vec::with_capacity(breaks.len() + 2 * p);
     if let (Some(&lo), Some(&hi)) = (breaks.first(), breaks.last()) {
         knots.extend(core::iter::repeat_n(lo, p + 1));
         for &b in breaks.iter().skip(1).take(breaks.len().saturating_sub(2)) {
-            let joint = joints.binary_search_by(|t| t.total_cmp(&b)).is_ok();
-            let times = if joint { p.saturating_sub(1).max(1) } else { 1 };
+            let has = |at: &[f64]| at.binary_search_by(|t| t.total_cmp(&b)).is_ok();
+            let times = if has(kinks) {
+                p
+            } else if has(joints) {
+                p.saturating_sub(1).max(1)
+            } else {
+                1
+            };
             knots.extend(core::iter::repeat_n(b, times));
         }
         knots.extend(core::iter::repeat_n(hi, p + 1));
@@ -1384,6 +1411,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         self.source.joints(axis)
     }
 
+    fn kinks(&self, axis: ParamAxis) -> &[f64] {
+        self.source.kinks(axis)
+    }
+
     fn refitted(&mut self) {
         self.last = core::mem::take(&mut self.taken);
     }
@@ -1619,6 +1650,10 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
     }
 
     fn joints(&self, _: ParamAxis) -> &[f64] {
+        &[]
+    }
+
+    fn kinks(&self, _: ParamAxis) -> &[f64] {
         &[]
     }
 

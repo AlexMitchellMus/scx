@@ -23,10 +23,11 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Polycurve, Region, Segment};
 
 use crate::error::{Defect, MakeError};
 use crate::frames::{Path, Piece, Rotation, Stop, frames};
+use crate::sweep::walls::Profile;
 
 /// `region` and `plane` moved so the plane's origin is `start`, where `start` lies on the
 /// plane (within `zone`) but more than `zone` from its origin: the region translated in its
@@ -43,19 +44,84 @@ pub fn re_origin(
     start: Point3,
     zone: f64,
 ) -> Result<Option<(Region, Frame)>, MakeError> {
+    match shift(plane, start, zone)? {
+        Some(Moved { by, plane }) => Ok(Some((moved_region(region, by)?, plane))),
+        None => Ok(None),
+    }
+}
+
+/// [`re_origin`] for the chain `chain` (an open sweep's profile, [`sweep_open`](crate::sweep_open)).
+///
+/// # Errors
+///
+/// The chain's refusal of the moved segments ([`MakeError::Refused`]), or a
+/// [`Defect::PlaneFrame`].
+pub fn re_origin_chain(
+    chain: &Polycurve,
+    plane: &Frame,
+    start: Point3,
+    zone: f64,
+) -> Result<Option<(Polycurve, Frame)>, MakeError> {
+    match shift(plane, start, zone)? {
+        Some(Moved { by, plane }) => Ok(Some((moved_chain(chain, by)?, plane))),
+        None => Ok(None),
+    }
+}
+
+/// How a profile drawn in a plane is moved to sweep from the path's start
+/// ([`carried_back`], [`re_origin`]): translated in its own plane by `by` (`None`: not
+/// translated), then drawn in `plane`, every point where it was (or where the carry back put
+/// it).
+pub(super) struct Moved {
+    pub(super) by: Option<Vec2>,
+    pub(super) plane: Frame,
+}
+
+/// [`re_origin`]'s move of the plane alone: `None` where nothing moves or `start` is off it.
+fn shift(plane: &Frame, start: Point3, zone: f64) -> Result<Option<Moved>, MakeError> {
     let d = start - plane.origin();
     let (a, b) = (d.dot(plane.x().as_vec()), d.dot(plane.y().as_vec()));
     if d.dot(plane.z().as_vec()).abs() > zone || fmath::hypot(a, b) <= zone {
         return Ok(None);
     }
-    let by = Vec2::new(-a, -b);
-    let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
-    let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
-    let region = Region::new(moved(region.outer().segments()), holes, region.resolution())?;
     let origin = plane.origin() + plane.x().as_vec() * a + plane.y().as_vec() * b;
     let plane = Frame::new(origin, plane.z().as_vec(), plane.x().as_vec())
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    Ok(Some((region, plane)))
+    Ok(Some(Moved {
+        by: Some(Vec2::new(-a, -b)),
+        plane,
+    }))
+}
+
+/// `region` translated in its plane by `by` (`None`: as it is).
+///
+/// # Errors
+///
+/// The region's refusal of the moved loops ([`MakeError::Refused`]).
+pub(super) fn moved_region(region: &Region, by: Option<Vec2>) -> Result<Region, MakeError> {
+    let Some(by) = by else {
+        return Ok(region.clone());
+    };
+    let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
+    let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
+    Ok(Region::new(
+        moved(region.outer().segments()),
+        holes,
+        region.resolution(),
+    )?)
+}
+
+/// The chain `chain` translated in its plane by `by` (`None`: as it is).
+///
+/// # Errors
+///
+/// The chain's refusal of the moved segments ([`MakeError::Refused`]).
+pub(super) fn moved_chain(chain: &Polycurve, by: Option<Vec2>) -> Result<Polycurve, MakeError> {
+    let Some(by) = by else {
+        return Ok(chain.clone());
+    };
+    let moved = chain.segments().iter().map(|s| s.translated(by)).collect();
+    Ok(Polycurve::new(moved, chain.resolution())?)
 }
 
 /// Where `plane` crosses `piece`, as fractions of the piece's length.
@@ -116,11 +182,11 @@ fn crossings(piece: &Piece, plane: &Frame) -> Vec<f64> {
 ///
 /// A [`Defect`] when a station does not place or a frame is not made, or [`re_origin`]'s.
 pub(super) fn carried_back(
-    profile: &Region,
+    profile: Profile<'_>,
     plane: &Frame,
     path: &Path,
     zone: f64,
-) -> Result<Option<(Region, Frame)>, MakeError> {
+) -> Result<Option<Moved>, MakeError> {
     let station = |f: f64| {
         frames(path, &[Stop::At(f)])
             .map_err(|e| MakeError::Defect(Defect::Station(e)))?
@@ -131,12 +197,13 @@ pub(super) fn carried_back(
     let start = station(0.0)?.at;
     if (start - plane.origin()).dot(plane.z().as_vec()).abs() <= zone {
         // drawn in a plane through the start: only moved in it
-        return re_origin(profile, plane, start, zone);
+        return shift(plane, start, zone);
     }
     // the profile's middle: the mean of its segments' middles, as SolidCraft takes it
-    let segs: Vec<&Segment> = core::iter::once(profile.outer())
-        .chain(profile.holes())
-        .flat_map(scx_planar::Loop::segments)
+    let segs: Vec<&Segment> = profile
+        .loops()
+        .into_iter()
+        .flat_map(|(segments, ..)| segments)
         .collect();
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     let mut sum = Vec3::ZERO;
@@ -168,6 +235,10 @@ pub(super) fn carried_back(
     let origin = start + back.apply(plane.origin() - st.at);
     let carried = Frame::new(origin, back.apply(plane.z().as_vec()), back.apply(x))
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    re_origin(profile, &carried, start, zone)
-        .map(|moved| Some(moved.unwrap_or_else(|| (profile.clone(), carried))))
+    shift(&carried, start, zone).map(|moved| {
+        Some(moved.unwrap_or(Moved {
+            by: None,
+            plane: carried,
+        }))
+    })
 }

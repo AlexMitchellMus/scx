@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Orientation, PathFrame, Rail, RailFit, Rails, Shape};
+use scx_make::{MakeError, Orientation, PathFrame, Rail, RailFit, Rails, Shape, Unsupported};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -25,7 +25,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_paths::{
-    Caused, PathPiece, PathSeg, PathSweepCause, PathSwept, PointPath, SpaceBezier, sweep_point_path,
+    Caused, PathPiece, PathSeg, PathSweepCause, PathSwept, PointPath, SpaceBezier,
+    sweep_point_path, sweep_point_path_open,
 };
 use scx_planar::{Region, Segment};
 
@@ -463,7 +464,7 @@ fn a_parallel_rail_along_a_polyline_turns_with_its_corners() {
     // closed path closing on a corner, are refused by name (the pin's `run_rails`).
     let straight = polyline_rail(&[p3(0.0, 2.0, 0.0), p3(0.0, 2.0, 20.0)]);
     let fault = |e: PathSweepCause| match e {
-        PathSweepCause::Make(scx_make::MakeError::Refused(scx_make::Refusal::Law(
+        PathSweepCause::Make(MakeError::Refused(scx_make::Refusal::Law(
             scx_make::LawFault::Rail { fault, .. },
         ))) => fault,
         other => panic!("{other:?}"),
@@ -644,7 +645,7 @@ fn a_concentric_rail_carries_the_profile_round_an_arc() {
     assert!(
         matches!(
             e,
-            PathSweepCause::Make(scx_make::MakeError::Refused(scx_make::Refusal::Law(
+            PathSweepCause::Make(MakeError::Refused(scx_make::Refusal::Law(
                 scx_make::LawFault::Rail {
                     fault: scx_make::RailFault::Twice,
                     ..
@@ -1224,4 +1225,186 @@ fn shape_laws_round_a_closed_path_of_arcs_are_skinned() {
     };
     let e = sweep(&sq, &start, &ring, grown).unwrap_err();
     assert_eq!(e.name(), "closed_turned", "{e:?}");
+}
+
+/// The line `-h..h` along the frame's `x`: an open chain.
+fn strip(h: f64) -> scx_planar::Polycurve {
+    scx_planar::Polycurve::new(
+        vec![Segment::line(Point2::new(-h, 0.0), Point2::new(h, 0.0))],
+        doc().resolution(),
+    )
+    .unwrap()
+}
+
+/// `sweep_point_path_open` of `chain` by the plain frame: the body, its basis, and the
+/// sheet's area. The check finds nothing wrong and reads one sheet.
+fn sheet_of(
+    chain: &scx_planar::Polycurve,
+    plane: &Frame,
+    path: &PointPath,
+) -> (Brep, Option<Basis>, f64) {
+    sheet_by(chain, plane, path, &PathFrame::Shaped(Shape::PLAIN))
+}
+
+/// [`sheet_of`] by `frame`.
+fn sheet_by(
+    chain: &scx_planar::Polycurve,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+) -> (Brep, Option<Basis>, f64) {
+    let (body, basis) = run(|cx| {
+        sweep_point_path_open(chain, plane, path, frame, cx, &mut Budget::unlimited())
+            .map(|m| (m.body, m.faces.basis))
+    })
+    .unwrap();
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let report = scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Sheet);
+    let area = scx_mass::area(
+        &body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    (body, basis, area)
+}
+
+/// KC-18 item 3 (SolidCraft's `sweep_sheet_point_path_with`): a chain swept along a free-form
+/// path is its walls alone, one sheet, skinned through the stations as a region's tube is
+/// (Sampled, `Owed::PathSkin`). A line 2 long centred on the path sweeps a band of twice the
+/// path's length: along a straight span (one face), through the mitre between a free-form run
+/// and a line (what the outer side gains the inner side loses; the two runs stitched on their
+/// shared mitre into one sheet), and round a closed planar spline (one face closing on itself,
+/// as the application's `sweep_sheet_along_a_closed_spline_is_one_closed_wall`). Along lines
+/// and arcs it is `scx_make::sweep_open`'s exact walls.
+#[test]
+fn a_chain_along_a_free_form_path_is_one_sheet() {
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 0.0, 7.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let up = plane(Point3::ORIGIN, Vec3::Z);
+    let (body, basis, area) = sheet_of(&strip(1.0), &up, &straight);
+    assert_eq!(basis, SAMPLED);
+    assert_eq!(body.faces().count(), 1);
+    near(area, 20.0, 1e-9, "straight band");
+
+    let span = SpaceBezier::cubic([
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 3.0),
+        p3(2.0, 0.0, 6.0),
+        p3(4.0, 0.0, 9.0),
+    ])
+    .unwrap();
+    let cornered = PointPath {
+        pieces: vec![
+            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
+            PathPiece::Polyline(vec![p3(4.0, 0.0, 9.0), p3(4.0, 5.0, 9.0)]),
+        ],
+    };
+    let l = polyline_length(&cornered);
+    let (body, basis, area) = sheet_of(&strip(1.0), &up, &cornered);
+    assert_eq!(basis, SAMPLED);
+    assert_eq!(body.faces().count(), 2, "a wall along each run");
+    near(area, 2.0 * l, 1e-6, "mitred band");
+    // The Bezier is 9.989983 long (quadrature), so the truth is 2 x (9.989983 + 5).
+    near(area, 29.979966, 1e-5, "mitred band against the closed form");
+
+    let (ring_path, start) = ring(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ]);
+    let length = polyline_length(&ring_path);
+    let (body, _, area) = sheet_of(&strip(0.5), &start, &ring_path);
+    assert_eq!(body.faces().count(), 1, "one wall round the ring");
+    near(area, length, 1e-3, "ring band");
+
+    let exact = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 5.0),
+            p3(0.0, 5.0, 5.0),
+        ])],
+    };
+    let (_, basis, area) = sheet_of(&strip(1.0), &up, &exact);
+    assert_eq!(basis, None);
+    near(area, 20.0, 1e-12, "exact mitred band");
+}
+
+/// KC-18 item 4: a chain by shape laws along one smooth run, as SolidCraft's
+/// `sweep_sheet_with` takes a `SweepControl`: a line 2 long scaled to 2 at the end of a path
+/// 10 long sweeps a trapezoid of area 30, along a straight span on the skin (Sampled) and up a
+/// polyline on `scx_make::sweep_open`'s procedural walls (exact). Twisted through a corner it
+/// is refused `OpenFrameAtCorner`, as the application refuses it.
+#[test]
+fn a_chain_by_laws_runs_along_one_smooth_run() {
+    let scaled = PathFrame::Shaped(Shape {
+        end_scale: 2.0,
+        ..Shape::PLAIN
+    });
+    let up = plane(Point3::ORIGIN, Vec3::Z);
+    let straight = segs(vec![
+        SpaceBezier::cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 1.0),
+            p3(0.0, 0.0, 7.0),
+            p3(0.0, 0.0, 10.0),
+        ])
+        .unwrap(),
+    ]);
+    let (_, basis, area) = sheet_by(&strip(1.0), &up, &straight, &scaled);
+    assert_eq!(basis, SAMPLED);
+    near(area, 30.0, 1e-6, "scaled along a span");
+    let polyline = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 4.0),
+            p3(0.0, 0.0, 10.0),
+        ])],
+    };
+    let (_, basis, area) = sheet_by(&strip(1.0), &up, &polyline, &scaled);
+    assert_eq!(basis, None);
+    near(area, 30.0, 1e-9, "scaled up a polyline");
+
+    let bent = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 10.0),
+            p3(0.0, 10.0, 10.0),
+        ])],
+    };
+    let twisted = PathFrame::Shaped(Shape {
+        twist: 1.0,
+        ..Shape::PLAIN
+    });
+    let e = run(|cx| {
+        sweep_point_path_open(
+            &strip(1.0),
+            &up,
+            &bent,
+            &twisted,
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .map(|_| ())
+    })
+    .unwrap_err();
+    assert_eq!(
+        e,
+        PathSweepCause::Make(MakeError::Unsupported(Unsupported::OpenFrameAtCorner))
+    );
 }

@@ -265,6 +265,10 @@ pub enum Unsupported {
     /// Guide rails along a path with a corner: the stations' planes at a mitre are not
     /// square to the path, so the rails' crossings there are not defined yet.
     RailsAtCorner,
+    /// An open (uncapped) sweep by shape laws or guide rails along a path with a corner:
+    /// SolidCraft's `sweep_sheet_with` sweeps a controlled chain along one smooth run only
+    /// (KC-18 item 4).
+    OpenFrameAtCorner,
     /// A revolve's arc whose circle crosses the axis outside the arc: its surface is a
     /// spindle torus, not made yet.
     SpindleTorus {
@@ -471,6 +475,7 @@ impl MakeError {
             Self::Refused(Refusal::Screw(_)) => "screw",
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
             Self::Unsupported(Unsupported::RailsAtCorner) => "rails_at_corner",
+            Self::Unsupported(Unsupported::OpenFrameAtCorner) => "open_frame_at_corner",
             Self::Refused(Refusal::CrossesAxis { .. }) => "crosses_axis",
             Self::Refused(Refusal::Turn { .. }) => "turn",
             Self::Unsupported(Unsupported::SpindleTorus { .. }) => "spindle_torus",
@@ -606,6 +611,10 @@ impl fmt::Display for MakeError {
                     "guide rails along a path with a corner are not followed yet"
                 )
             }
+            Self::Unsupported(Unsupported::OpenFrameAtCorner) => write!(
+                f,
+                "an open sweep by shape laws or guide rails is along one smooth run only"
+            ),
             Self::Refused(Refusal::CrossesAxis { at }) => {
                 write!(f, "{at} crosses the axis of the revolve")
             }

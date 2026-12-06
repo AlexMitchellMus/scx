@@ -27,6 +27,10 @@
 //! - **Sides.** In a solid, each face's [`SplineFace::front`] says which side of the surface
 //!   is outside: [`Sense::Forward`] when the natural normal points out. Each connected piece
 //!   is one solid. In a sheet each connected piece is one shell with the outside on both sides.
+//! - **Radial edges.** An edge more than two uses run along (a solid touching itself along
+//!   a line, as [`sew_touching`](crate::sew_touching) lays out) gets its fins listed
+//!   counter-clockwise about its direction ([`scx_boolean::order_fins`], as the Boolean's
+//!   build does) before `finish` checks that order; any other edge is used twice.
 //! - **Checked by `finish`.** The structure and geometry checks of [`Draft::finish`] run on
 //!   the result, the certified orientation of each closed shell among them: a refusal there
 //!   is the input's ([`SplineBodyFault::Unfinished`]).
@@ -36,6 +40,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_bodyq::PointClass;
+use scx_boolean::{BooleanError, order_fins};
 use scx_brep::op::Cx;
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FinishCause, Given,
@@ -164,6 +169,14 @@ pub enum SplineBodyFault {
     /// edge, a closed shell inside out, and the other checks of
     /// [`Draft::finish`](scx_brep::Draft::finish).
     Unfinished(FinishCause),
+    /// Edge `edge`, which more than two uses run along, has fins that cannot be put in
+    /// radial order: the Boolean's cause ([`scx_boolean::order_fins`]).
+    Radial {
+        /// The edge, by index.
+        edge: usize,
+        /// Why its fins have no order.
+        cause: BooleanError,
+    },
     /// The piece of face `face` encloses a negative volume, so it lines a cavity, and lies in
     /// no solid piece of the body.
     Cavity {
@@ -209,6 +222,9 @@ impl fmt::Display for SplineBodyFault {
                 write!(f, "face {face}'s loops have no pcurves: {cause}")
             }
             Self::Unfinished(cause) => write!(f, "the faces make no valid body: {cause}"),
+            Self::Radial { edge, cause } => {
+                write!(f, "edge {edge}'s fins have no radial order: {cause}")
+            }
             Self::Cavity { face, cause } => {
                 write!(f, "the piece of face {face} lines a cavity, but {cause}")
             }
@@ -552,6 +568,15 @@ pub fn spline_body(body: &SplineBody, cx: &Cx<'_>) -> Result<Made<SplineBodyFace
             vertices: &vertices,
         };
         nest_cavities(&mut draft, body, &laid, &mut budget, cx)?;
+    }
+    // An edge more than two uses run along, its fins in radial order (a sheet may end there).
+    let zone = doc.resolution().zone().mm();
+    let free = body.kind == BodyKind::Sheet;
+    for (i, &e) in edges.iter().enumerate() {
+        if draft.edge(e).is_some_and(|v| v.fins().len() > 2) {
+            order_fins(&mut draft, e, free, zone)
+                .map_err(|cause| refuse(SplineBodyFault::Radial { edge: i, cause }))?;
+        }
     }
     match draft.finish(&doc) {
         Ok((body, _changes)) => Ok(Made {

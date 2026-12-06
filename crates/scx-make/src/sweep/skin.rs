@@ -19,12 +19,17 @@
 //!   [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing
 //!   [`Owed::PathSkin`](scx_num::cert::Owed::PathSkin), as `scx_paths::sweep_point_path`'s
 //!   skin is.
+//! - **A chain** (`sweep_open` by rails, KC-18 item 4) is one sheet lofted through its
+//!   sections ([`loft_sheet`], cubic across them), no caps; each segment's wall the sheet's
+//!   faces whose column covers it.
 //! - **Why not the procedural walls** (module `along`): a helix's net does not certify in
 //!   reasonable time (CO31), and rails have no closed-form motion (each station's rail
 //!   crossing is a root).
 //!
 //! Profile segments: lines, arcs and circles (their images circles or ellipse arcs); any
 //! other kind is [`Unsupported::Segment`].
+
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
@@ -36,13 +41,15 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{PlanarError, Region, Segment};
+use scx_planar::{PlanarError, Polycurve, Region, Segment};
 
+use super::walls::Profile;
 use super::{Placement, SweepFaces};
 use crate::Made;
+use crate::PatchSide;
 use crate::error::{Defect, MakeError, Unsupported};
-use crate::extrude::{given, loops_of};
-use crate::loft::{Loft, Section, loft};
+use crate::extrude::{given, loops_of, piece_nurbs};
+use crate::loft::{Leave, Loft, Section, loft, loft_sheet};
 use crate::revolve::Wall;
 
 /// Why a loop was not carried onto a section ([`mapped`]).
@@ -206,6 +213,15 @@ pub fn halves(region: &Region, res: Resolution) -> Result<Region, PlanarError> {
     )
 }
 
+/// [`halves`] for the chain `chain`: each whole circle as its two halves from its seam.
+///
+/// # Errors
+///
+/// The chain's refusal of the split segments.
+pub fn halves_chain(chain: &Polycurve, res: Resolution) -> Result<Polycurve, PlanarError> {
+    Polycurve::new(split_circles(chain.segments()).0, res)
+}
+
 /// The profile `profile`, drawn in `plane`'s `x, y` plane, placed by each of `placed` (the
 /// stations in order along the path) and skinned (module docs). `stretch` cuts each circle
 /// in halves first, for sections that are affine images of the profile.
@@ -221,7 +237,7 @@ pub fn halves(region: &Region, res: Resolution) -> Result<Region, PlanarError> {
 /// is not cut from the outer one; a [`Defect`] for a degenerate section or a face the cut
 /// did not keep as one.
 pub(super) fn build(
-    profile: &Region,
+    profile: Profile<'_>,
     plane: &Frame,
     placed: &[Placement],
     stretch: bool,
@@ -235,6 +251,98 @@ pub(super) fn build(
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?,
         );
     }
+    match profile {
+        Profile::Region(region) => tubes(region, &frames, stretch, cx),
+        Profile::Chain(_) => chain_sheet(profile, &frames, stretch, cx),
+    }
+}
+
+/// The skin of an open (or closed) chain (KC-18 item 4): one sheet lofted through its
+/// sections ([`loft_sheet`], cubic across them as the pin's skin primitive), no caps; each
+/// segment's walls the sheet's faces whose column covers it on the first section.
+fn chain_sheet(
+    profile: Profile<'_>,
+    frames: &[(Frame, Affine)],
+    stretch: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let [(stored, turned, id)] = *profile.loops().as_slice() else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    let n = stored.len();
+    let (segments, from) = if stretch {
+        split_circles(stored)
+    } else {
+        (stored.to_vec(), (0..n).collect())
+    };
+    let at = |i: usize| given(id, turned, n, from.get(i).copied().unwrap_or(i));
+    let mut sections = Vec::with_capacity(frames.len());
+    for (f, map) in frames {
+        let on = mapped(&segments, map).map_err(|e| match e {
+            MapFault::Segment(i) => MakeError::Unsupported(Unsupported::Segment(at(i))),
+            MapFault::Frame => MakeError::Defect(Defect::PlaneFrame),
+            MapFault::Curve(c) => c.into(),
+        })?;
+        let (o, fx, fy) = (f.origin(), f.x().as_vec(), f.y().as_vec());
+        let lift = |q: Point2| (o + fx * q.x + fy * q.y).to_array();
+        let mut sides = Vec::with_capacity(on.len());
+        for (i, seg) in on.iter().enumerate() {
+            let form = piece_nurbs(seg, &lift, at(i))?;
+            let domain = form.domain();
+            sides.push(PatchSide::new(Curve::Nurbs(Arc::new(form)), domain));
+        }
+        sections.push(sides);
+    }
+    let sheet = loft_sheet(&sections, CHAIN_DEGREE, [Leave::default(); 2], cx)?;
+    let mut walls: Vec<Vec<FaceId>> = vec![Vec::new(); n];
+    for face in &sheet.faces.faces {
+        for src in face.sources.iter().filter(|c| c.section == 0) {
+            let s = *from
+                .get(src.curve)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let wall = walls
+                .get_mut(s)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            if !wall.contains(&face.face) {
+                wall.push(face.face);
+            }
+        }
+    }
+    if turned {
+        walls.reverse();
+    }
+    let walls = walls
+        .into_iter()
+        .map(|faces| match *faces.as_slice() {
+            [f] => Ok(Wall::Face(f)),
+            [before, after] => Ok(Wall::Split { before, after }),
+            _ => Err(MakeError::Defect(Defect::Interval)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Made {
+        body: sheet.body,
+        faces: SweepFaces {
+            start: None,
+            end: None,
+            walls: vec![vec![walls]],
+            basis: Some(Basis::Sampled {
+                owed: Owed::PathSkin,
+            }),
+        },
+    })
+}
+
+/// The degree across a chain's sections: cubic, as the pin's skin primitive
+/// (`solidcore_ops::sweep::controlled`'s `create_skin_primitive_with_sources`).
+const CHAIN_DEGREE: usize = 3;
+
+/// A region's tubes through the sections, a hole's cut from the outer one's (module docs).
+fn tubes(
+    profile: &Region,
+    frames: &[(Frame, Affine)],
+    stretch: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
     let mut body: Option<Brep> = None;
     let (mut start, mut end) = (None, None);
     // each loop's wall faces by stored segment, as made (then traced through the cuts)
@@ -248,7 +356,7 @@ pub(super) fn build(
             (stored.to_vec(), (0..n).collect())
         };
         let mut sections = Vec::with_capacity(frames.len());
-        for (f, map) in &frames {
+        for (f, map) in frames {
             let on = mapped(&segments, map).map_err(|e| match e {
                 MapFault::Segment(i) => MakeError::Unsupported(Unsupported::Segment(given(
                     id,
