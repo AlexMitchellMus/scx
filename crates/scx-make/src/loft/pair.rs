@@ -57,7 +57,7 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_planar::{Segment, SegmentKind};
 
 /// The most cells, `(m + 1)(n + 1)`, the grid of two sections of `m` and `n` segments may
@@ -648,11 +648,16 @@ impl Seg {
             Segment::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
             } => (radius > 0.0).then_some(Self::Arc {
                 c: vec(centre),
                 r: radius,
-                from: 0.0,
+                from: if seam == UnitVec2::X {
+                    0.0
+                } else {
+                    fmath::atan2(seam.y, seam.x)
+                },
                 sweep: match sense {
                     Sense::Forward => TAU,
                     Sense::Reversed => -TAU,

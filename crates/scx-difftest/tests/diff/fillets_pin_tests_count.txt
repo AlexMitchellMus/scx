@@ -15,11 +15,11 @@ pt-034fcdcae814542d#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { 
 pt-03563bbd57602ba1#0 built - pin=built -
 pt-03ec2c986f311da4#0 built - pin=built -
 pt-040d818b6c1bd371#0 refused - pin=built blend_bands_cross
-pt-041988bef113cbb2#0 built sampled pin=built owed=ScxRetry
+pt-041988bef113cbb2#0 built - pin=built -
 pt-043cf79286e32ec6#0 refused - pin=refused blend_too_large
 pt-047fc483e758f665#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-04920f54ab5e0910#0 built - pin=built -
-pt-049e68b9d4bfd594#0 built sampled pin=built owed=ScxRetry
+pt-049e68b9d4bfd594#0 built - pin=built -
 pt-04a84a31d1c7d123#0 built - pin=built -
 pt-04bcbd76f0bda4a1#0 built - pin=built -
 pt-053405f2beab25e3#0 built - pin=built -
@@ -44,7 +44,7 @@ pt-0a4b738d70c42f4a#0 built - pin=built -
 pt-0a64402ebff9f704#0 refused - pin=built blend_bands_cross
 pt-0a698aacf9a1ad2e#0 refused - pin=refused blend_too_large
 pt-0a6afe12178e3479#0 built - pin=built -
-pt-0ace57bfa9e3ad77#0 built sampled pin=built owed=ScxRetry
+pt-0ace57bfa9e3ad77#0 built - pin=built -
 pt-0aebccaf1e695c95#0 refused - pin=input blend_too_large
 pt-0b031b4cf0279205#0 refused - pin=refused blend_too_large
 pt-0b3b457907d52464#0 built sampled pin=built owed=TraceContraction
@@ -85,7 +85,7 @@ pt-14c7066313c679aa#0 unsupported - pin=built BL9: blend_corner Turn
 pt-14fbd37e81025621#0 built - pin=built - differs=1e-6
 pt-1510f1766c15e496#0 built - pin=built -
 pt-157531b852e6ad41#0 built - pin=built -
-pt-159ab54d6a4163d4#0 built sampled pin=built owed=ScxRetry
+pt-159ab54d6a4163d4#0 built - pin=built -
 pt-15a8aa1e97e57943#0 built - pin=built -
 pt-15af069652e70032#0 built - pin=built -
 pt-15cfecd1fdcf3f27#0 built - pin=built -
@@ -119,7 +119,7 @@ pt-1c6a909fba6a3838#0 built - pin=built -
 pt-1c8cb892b4fa9920#0 built - pin=built -
 pt-1cb7cda72d4af867#0 built sampled pin=built owed=RibTrace
 pt-1cd8e27ccba1bb62#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
-pt-1d18a7c556d2e775#0 built sampled pin=built owed=ScxRetry
+pt-1d18a7c556d2e775#0 built - pin=built -
 pt-1d1c15b89d4feb70#0 built - pin=built -
 pt-1d4542f2e403f283#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
 pt-1d636e3440a1dec6#0 built - pin=built -
@@ -143,7 +143,7 @@ pt-21e3068137050e67#0 built - pin=built -
 pt-2266daf482f8f1c7#0 built sampled pin=built owed=PinRetry
 pt-226f8f0dc38e566e#0 built - pin=built -
 pt-22ebfd456322adb5#0 built - pin=built -
-pt-230b5544787b2cc4#0 built - pin=built -
+pt-230b5544787b2cc4#0 built sampled pin=built owed=ScxRetry
 pt-2393895814193d8a#0 built - pin=built -
 pt-23a60f4c08bc1bf2#0 built - pin=built -
 pt-23f420415a132867#0 built - pin=built -
@@ -161,7 +161,7 @@ pt-262d5bd6a7b61b1c#0 built - pin=built - differs=1e-5
 pt-266bd62e502bb922#0 built - pin=built -
 pt-267cf50e40c53666#0 built - pin=built -
 pt-26b1850627b161de#0 refused - pin=refused blend_too_large
-pt-26ee1622dc272422#0 built sampled pin=built owed=ScxRetry
+pt-26ee1622dc272422#0 built - pin=built -
 pt-26f68e43ac5ed316#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-273d782601099a86#0 built - pin=built -
 pt-279bbc6fd03917da#0 unsupported - pin=built BL16: blend_unrolled NotLine
@@ -289,7 +289,7 @@ pt-3fda36a3bf0ff26c#0 built - pin=built -
 pt-3fe3baa15d05cda6#0 built - pin=built -
 pt-3fee1d9965a08eb6#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-4023d521f63c40a6#0 built - pin=built -
-pt-40c4342d76dd6e58#0 built sampled pin=built owed=ScxRetry
+pt-40c4342d76dd6e58#0 built - pin=built -
 pt-40e643dea83c2858#0 built - pin=built -
 pt-4134843aba1abd49#0 refused - pin=refused blend_too_large
 pt-4168381316add97c#0 built - pin=built -
@@ -326,7 +326,7 @@ pt-48db176c2a034057#0 failed - pin=built blend_finish
 pt-49254b1acbd46a19#0 built - pin=built -
 pt-4952074070b19a50#0 built - pin=built -
 pt-498c9c7efec8448e#0 refused - pin=refused blend_too_large
-pt-49bd2706a6e2fc49#0 built sampled pin=built owed=ScxRetry
+pt-49bd2706a6e2fc49#0 built - pin=built -
 pt-4a065ceac1f7ce2b#0 refused - pin=refused blend_setback_fill
 pt-4aa063a2d45a544c#0 built sampled pin=built owed=PinRetry
 pt-4adf2d14458f8e5a#0 refused - pin=refused blend_too_large
@@ -345,7 +345,7 @@ pt-4d76d55c0caaf9ae#0 failed - pin=refused blend_rib
 pt-4da26420675d2fbe#0 built - pin=built -
 pt-4de5d0149a0688be#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
 pt-4e35579697103d7d#0 built - pin=built -
-pt-4e3929d48c60642d#0 built sampled pin=built owed=ScxRetry
+pt-4e3929d48c60642d#0 built - pin=built -
 pt-4e5281cac2670741#0 refused - pin=refused blend_too_small
 pt-4e6b9de44954a1f4#0 built - pin=built -
 pt-4e7f2e33a51ed597#0 built - pin=built -
@@ -455,7 +455,7 @@ pt-5fa96e051c51fa8c#0 built - pin=built -
 pt-6037235f24c1b31d#0 built - pin=built -
 pt-603c36f04f37e1ac#0 built - pin=built -
 pt-6055b231032edfa3#0 built - pin=built -
-pt-605ad40b23f62b24#0 built sampled pin=built owed=ScxRetry
+pt-605ad40b23f62b24#0 built - pin=built -
 pt-60ae5efff77a905f#0 built - pin=built -
 pt-60e59e62929925c0#0 built - pin=built -
 pt-6107b9a958c3b2e3#0 built - pin=built -
@@ -599,7 +599,7 @@ pt-7985d5007c939fb5#0 unsupported - pin=built geom_rail_off
 pt-79c0cfdfb72c3780#0 built sampled pin=built owed=MitreNet
 pt-79ebeddae8fe7f97#0 built sampled pin=built owed=RibTrace
 pt-7a7ecfddd19c3981#0 built sampled pin=built owed=RailMeetings
-pt-7b089da3a8c02c23#0 built sampled pin=built owed=ScxRetry
+pt-7b089da3a8c02c23#0 built - pin=built -
 pt-7b340dfe67cba6a9#0 built - pin=built -
 pt-7bcdcaa5d4eff859#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-7beda254fd35d178#0 built - pin=built -
@@ -612,7 +612,7 @@ pt-7dfcaa94d0837037#0 built - pin=built -
 pt-7e164b72119d99a2#0 built - pin=built -
 pt-7e1d2bb436ad66ec#0 built - pin=built -
 pt-7e2d935a7b06ace0#0 built - pin=built -
-pt-7e3bde424bfffe00#0 built sampled pin=built owed=ScxRetry
+pt-7e3bde424bfffe00#0 built - pin=built -
 pt-7e4a6214141e5476#0 built - pin=built -
 pt-7e9fe38b6665d55a#0 refused - pin=refused blend_too_large
 pt-7f6da52e3f7130f6#0 built - pin=built -
@@ -620,7 +620,7 @@ pt-7f6f21eec9eda4eb#0 unsupported - pin=built BL7n: geom_rib_needs_general
 pt-8017e134989c69e0#0 built - pin=built -
 pt-801bcddb6871a063#0 built sampled pin=built owed=RibTrace
 pt-8054e292a6e03be8#0 built - pin=built -
-pt-8055f27421794b06#0 built sampled pin=built owed=ScxRetry
+pt-8055f27421794b06#0 built - pin=built -
 pt-8060d36b21a6e12e#0 failed - pin=built blend_loop
 pt-8066cdaffdb5be72#0 built - pin=built -
 pt-807967c3b524fd30#0 built - pin=built -
@@ -644,7 +644,7 @@ pt-82b7a72c786c6008#0 built sampled pin=built owed=ScxRetry
 pt-82c5492e70ba02ed#0 built - pin=refused -
 pt-82d5714f18ce06f7#0 built - pin=built -
 pt-82e56dad576566b5#0 built - pin=built -
-pt-832dfe2c43b09aca#0 built sampled pin=built owed=ScxRetry
+pt-832dfe2c43b09aca#0 built - pin=built -
 pt-83455e5bc2fba614#0 built - pin=built -
 pt-834e8cd20b467c4e#0 built - pin=built -
 pt-83f7516efdd178b8#0 built - pin=built -
@@ -869,7 +869,7 @@ pt-af8d1a74904a100b#0 built - pin=built -
 pt-af906a0ca32384b8#0 built - pin=built -
 pt-afadb62df1a6422b#0 built - pin=built -
 pt-afc83a69b1cc450e#0 built - pin=built -
-pt-b04595d097071db4#0 built sampled pin=built owed=ScxRetry
+pt-b04595d097071db4#0 built - pin=built -
 pt-b0950f4e0a8c4368#0 failed - pin=built blend_trim
 pt-b0acbb6e6950b5e4#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
 pt-b0fcc9518e4c6386#0 built - pin=built -
@@ -978,7 +978,7 @@ pt-c39a7a3898ae6bd5#0 refused - pin=built geom_past_side_edge fits 2.0000000
 pt-c3b777803ff423a7#0 refused - pin=refused blend_via_setback: AtEnd
 pt-c4344db353273337#0 built - pin=built -
 pt-c478b03b15783862#0 built - pin=built -
-pt-c4828513c408f3a4#0 built sampled pin=built owed=ScxRetry
+pt-c4828513c408f3a4#0 built - pin=built -
 pt-c4b89f145a2842d4#0 built - pin=built -
 pt-c4d6556196b56cad#0 built - pin=built -
 pt-c54583aa0387168a#0 built - pin=built -
@@ -1074,7 +1074,7 @@ pt-d73f95d060f02de2#0 built - pin=built -
 pt-d8519af106e4f42a#0 built - pin=built -
 pt-d853243122275145#0 built - pin=built -
 pt-d87d10212735939a#0 built - pin=refused -
-pt-d88753dbbf7caffe#0 built sampled pin=built owed=ScxRetry
+pt-d88753dbbf7caffe#0 built - pin=built -
 pt-d88e0117a474d491#0 built - pin=built -
 pt-d8daa340e55448a7#0 built - pin=built -
 pt-d8e5a94180013d9e#0 built - pin=built -
@@ -1118,7 +1118,7 @@ pt-dffb54cb73344feb#0 built - pin=refused -
 pt-e010a8b3bcc3226f#0 built - pin=built -
 pt-e036767140b19322#0 built - pin=built -
 pt-e095f0c01a1147be#0 built - pin=built -
-pt-e0bcbdd14827bf3b#0 built sampled pin=built owed=ScxRetry
+pt-e0bcbdd14827bf3b#0 built - pin=built -
 pt-e0ffa4b14a2c26ba#0 unsupported - pin=built BL16: blend_unrolled NotStrip
 pt-e130c16c31c93eac#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-e15921a07c7efb80#0 built - pin=built -
@@ -1134,7 +1134,7 @@ pt-e39e75338d14ada6#0 built - pin=built -
 pt-e3f42bb04672a074#0 built - pin=built -
 pt-e459aa60b2cc2309#0 refused - pin=refused blend_too_large
 pt-e4aa5820749e2daf#0 built - pin=built -
-pt-e50ed6a7d935c2a4#0 built sampled pin=built owed=ScxRetry
+pt-e50ed6a7d935c2a4#0 built - pin=built -
 pt-e515d1ed72bf84dd#0 refused - pin=refused blend_breaks_through
 pt-e58f13d23a8affb8#0 refused - pin=refused blend_too_large
 pt-e5926edb5af6563e#0 refused - pin=built blend_bands_cross
@@ -1216,7 +1216,7 @@ pt-f42bab1c55cb5bed#0 unsupported - pin=refused BL16: blend_unrolled Rollover
 pt-f482ed96b92bb0f4#0 built - pin=built -
 pt-f4d3fea634469064#0 built - pin=built -
 pt-f4de676070187fd9#0 built - pin=built -
-pt-f500a730aef5d502#0 built sampled pin=built owed=ScxRetry
+pt-f500a730aef5d502#0 built - pin=built -
 pt-f50deb251c14f6bd#0 built - pin=built -
 pt-f5335424409e41dc#0 built sampled pin=built owed=RibTrace
 pt-f5616abb6b1c82ab#0 built - pin=built -

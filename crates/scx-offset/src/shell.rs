@@ -153,7 +153,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   [`OffsetError::OtherDocument`]; [`OffsetError::NotSolid`] for a body that is not one
 ///   solid; [`OffsetError::AllOpen`]; [`OffsetError::Faces`] for an open face not in the
 ///   body or given twice;
-/// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has;
+/// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has (with no
+///   face open, also a wall exactly as thick as the room: it would leave no cavity);
 ///   [`OffsetError::NoSolid`] when the cavity of a body that is not convex vanishes (the
 ///   room is not measured there);
 /// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`](crate::offset_faces)
@@ -372,8 +373,13 @@ pub(crate) fn hollow(
     let other = match crate::join::offset_faces_opened(body, &asks, &opened, join, cx) {
         Ok(other) => other,
         // The walls just meet: the cavity is flat, a set of no volume, and the body less it
-        // is the body (research 74 §93).
+        // is the body (research 74 §93). With no face open there is no wall left but the
+        // cavity's, so the body would come back unchanged: the wall is refused as the pin's
+        // room test refuses it (`NoRoom`, `shell_wall_room` shows no cavity; PF1439).
         Err(OffsetError::Collapses { short }) if short <= body.resolution().zone().mm() => {
+            if opened.is_empty() {
+                return Err(wall(OffsetError::Collapses { short }, thickness));
+            }
             return Ok(Done::new(
                 body.clone(),
                 Changes::default(),

@@ -15,9 +15,9 @@
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{
-    BoundsCause, Vertex, bulged_bounds, chord_coordinates, ellipse_bounds, point_bounds,
-    scale_point, scale_value, scaled_axis, scaled_positive, supporting_circle, transform_anchor,
-    transformed_point,
+    BoundsCause, Segment, Sense, Vertex, bulged_bounds, chord_coordinates, ellipse_bounds,
+    point_bounds, scale_point, scale_value, scaled_axis, scaled_positive,
+    segment_control_box_dist2, supporting_circle, transform_anchor, transformed_point,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -303,4 +303,53 @@ fn scaling_and_translating_round_once() {
         cause(scaled_axis(Vec2::new(f64::MAX, 0.0), 2.0)),
         BoundsCause::NonFinitePoint
     );
+}
+
+/// PF1440 (pin `seg_ctrl_aabb_dist2`): the squared distance to a segment's control box is the
+/// box's own (a query beside a line's box, inside a cubic's hull, past a hyperbola's apex), 0
+/// for an arc, and never more than the squared distance to any point of the segment.
+#[test]
+fn a_segments_control_box_bounds_its_distance_from_below() {
+    let line = Segment::Line {
+        start: p(0.0, 0.0),
+        end: p(4.0, 2.0),
+    };
+    let d = segment_control_box_dist2(&line, p(7.0, 6.0));
+    assert!((d - 25.0).abs() <= 25.0 * 1e-14 && d <= 25.0, "{d}");
+    let cubic = Segment::Cubic {
+        start: p(0.0, 0.0),
+        c1: p(1.0, 3.0),
+        c2: p(3.0, 3.0),
+        end: p(4.0, 0.0),
+    };
+    assert_eq!(segment_control_box_dist2(&cubic, p(2.0, 1.0)), 0.0);
+    let hyperbola = Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.0).unwrap();
+    let bezier = Segment::bezier(&[
+        p(0.0, 0.0),
+        p(1.0, 2.0),
+        p(2.0, -1.0),
+        p(3.0, 2.0),
+        p(4.0, 0.0),
+    ])
+    .unwrap();
+    let arc = Segment::Arc {
+        centre: p(0.0, 0.0),
+        start: p(1.0, 0.0),
+        end: p(0.0, 1.0),
+        sense: Sense::Forward,
+    };
+    assert_eq!(segment_control_box_dist2(&arc, p(9.0, 9.0)), 0.0);
+    for seg in [line, cubic, hyperbola, bezier] {
+        for q in [p(-3.0, 1.0), p(2.0, 5.0), p(6.0, -2.0), p(2.0, 0.5)] {
+            let lb = segment_control_box_dist2(&seg, q);
+            let least = (0..=1000)
+                .map(|i| {
+                    let a = seg.point_at(f64::from(i) / 1000.0);
+                    let (dx, dy) = (a.x - q.x, a.y - q.y);
+                    dx * dx + dy * dy
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(lb <= least, "{seg:?} {q:?}: {lb} > {least}");
+        }
+    }
 }

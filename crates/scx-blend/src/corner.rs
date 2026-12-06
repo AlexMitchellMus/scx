@@ -2982,6 +2982,7 @@ pub(crate) fn spoke_curve(
         curve,
         over,
         traced: None,
+        owed: None,
     };
     if let (SpokeKind::Lean, Surface::Cylinder(c), Surface::Plane(p)) = (kind, support, plane) {
         let axis = Vec3::from(c.frame().z());
@@ -3048,6 +3049,11 @@ pub(crate) struct SpokePiece {
     pub(crate) over: Extent1d,
     /// The traced pcurve on the support (its exact net for a round, the same `uv`).
     pub(crate) traced: Option<Curve2>,
+    /// What the edge made from the spoke owes for a retry its tracing took, `None` where it
+    /// took none ([`scx_ssi::general::Traced::owed`]: [`Owed::ScxRetry`] where the branch was
+    /// written by the dense cubic after the march's proof of it refused, row PF1216). The
+    /// caller holding the operation's `cx` notes it there.
+    pub(crate) owed: Option<Owed>,
 }
 
 /// `e` met with `domain`'s bounded directions (a periodic or open one is left as it is);
@@ -3138,15 +3144,18 @@ fn section_spoke(
     let se = within_domain(boxed(uv_s, 0.25)?, &domain)?;
     let pe = boxed(uv_p, 1.0)?;
     let fine = Resolution::new(res.approx()).unwrap_or(res);
-    let curves: Vec<(Curve, Option<Curve2>)> =
+    let (curves, owed): (Vec<(Curve, Option<Curve2>)>, Option<Owed>) =
         match scx_ssi::analytic::section_by_plane(support, &se, plane, &pe, fine) {
             scx_surface::Closed::Solved(scx_ssi::analytic::Intersection::Pieces {
                 curves, ..
-            }) => curves
-                .into_iter()
-                .filter(|c| c.near == Length::ZERO)
-                .map(|c| (c.curve, None))
-                .collect(),
+            }) => (
+                curves
+                    .into_iter()
+                    .filter(|c| c.near == Length::ZERO)
+                    .map(|c| (c.curve, None))
+                    .collect(),
+                None,
+            ),
             scx_surface::Closed::Solved(_) => return None,
             _ => {
                 let traced = scx_ssi::general::intersect(
@@ -3162,7 +3171,9 @@ fn section_spoke(
                 )
                 .ok()?;
                 let within = res.approx();
-                traced
+                // the tracing's own retry (PF1216), owed by the spoke's edge
+                let owed = traced.owed;
+                let curves = traced
                     .branches
                     .into_iter()
                     .filter(|b| {
@@ -3176,7 +3187,8 @@ fn section_spoke(
                         let [on_support, _] = b.pcurves;
                         (Curve::Nurbs(b.curve), Some(on_support))
                     })
-                    .collect()
+                    .collect();
+                (curves, owed)
             }
         };
     for (curve, traced) in curves {
@@ -3211,6 +3223,7 @@ fn section_spoke(
                 curve,
                 over,
                 traced,
+                owed,
             });
         }
     }
@@ -3250,10 +3263,12 @@ fn spoke_holds(
     res: Resolution,
 ) -> bool {
     let near = res.approx().mm();
+    // a check only: the spoke's edge, and what it owes, are made by the insert
     let Some(SpokePiece {
         curve,
         over,
         traced,
+        owed: _,
     }) = spoke_curve(plane, point, kind, support, foot, res)
     else {
         return false;
