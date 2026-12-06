@@ -310,8 +310,8 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
         let (mut on_round, mut on_wall, mut long, mut far) = (0.0_f64, 0.0_f64, 0.0, 0.0_f64);
         for i in 0..=n {
             let p = at(i);
-            on_round = on_round.max(((p.y - r).hypot(p.z - (4.0 - r)) - r).abs());
-            on_wall = on_wall.max(((p.x - c).hypot(p.y - 3.0) - wall).abs());
+            on_round = on_round.max((fmath::hypot(p.y - r, p.z - (4.0 - r)) - r).abs());
+            on_wall = on_wall.max((fmath::hypot(p.x - c, p.y - 3.0) - wall).abs());
             far = far.max((p - Point3::ORIGIN).length());
             if i > 0 {
                 long += (p - at(i - 1)).length();
@@ -321,12 +321,13 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
             continue;
         }
         ribs += 1;
-        let rec = e.accuracy().unwrap_or_else(|| {
-            panic!(
-                "{end:?} c {c} r {r}: the fitted rib {:?} claims exact",
-                e.id()
-            )
-        });
+        let rec = e.accuracy();
+        assert!(
+            rec.is_some(),
+            "{end:?} c {c} r {r}: the fitted rib {:?} claims exact",
+            e.id()
+        );
+        let Some(rec) = rec else { continue };
         assert!(
             matches!(rec.basis, Basis::Certified(cert) if cert.claim == Claim::CurveToIntersection
                 || cert.claim == Claim::CurveOnSurfaces),
