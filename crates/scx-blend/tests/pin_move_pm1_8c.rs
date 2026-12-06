@@ -561,6 +561,12 @@ fn a_curvature_round_of_a_wider_cylinder_s_notch_closes() {
 /// (-80, -100), (0, -100), so the cheek's sloped face meets the web's top at the web's front
 /// edge, for 16 of its 20.
 fn sloped_step_part(mirror_x: bool) -> Brep {
+    step_part(mirror_x, -60.0)
+}
+
+/// The sloped step part with the cheek's slope through (y, z) = (-80, `rise`): falling
+/// (`rise` < 0) the web's top edge over it is convex, rising it is concave.
+fn step_part(mirror_x: bool, rise: f64) -> Brep {
     let web = block([0.0, 0.0, -100.0], [20.0, 60.0, 100.0]);
     let doc = Document::default();
     // the frame's x is y and its y is z (z along +x), or -z (z along -x)
@@ -569,7 +575,7 @@ fn sloped_step_part(mirror_x: bool) -> Brep {
     } else {
         (0.0, [1.0, 0.0, 0.0], 1.0)
     };
-    let pts = [[0.0, 0.0], [-80.0, -60.0], [-80.0, -100.0], [0.0, -100.0]]
+    let pts = [[0.0, 0.0], [-80.0, rise], [-80.0, -100.0], [0.0, -100.0]]
         .map(|[y, zz]| Point2::new(y, flip * zz));
     let segs: Vec<Segment> = (0..4)
         .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
@@ -601,7 +607,43 @@ fn a_smooth_end_across_a_sloped_step_builds() {
             let made = round(&part, vec![e1], r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
             assert_eq!(made.faces().len(), 11, "{case}");
-            assert!(vol(&made) < before, "{case}");
+            let taken = before - vol(&made);
+            // both volumes are asked to 1e-12 of the part's
+            let off = (taken - step_spandrel(r)).abs();
+            assert!(off <= 2e-12 * before, "{case}: {taken}");
+        }
+    }
+}
+
+/// The round's section between the web's top and the cheek's slope, which turn by
+/// `atan(60 / 80)`, run along the cheek's 16: `16 r^2 (tan(t / 2) - t / 2)`. The pin's volumes
+/// (303f928276) are this, both ways round and for both slopes.
+fn step_spandrel(r: f64) -> f64 {
+    let t = fmath::atan2(60.0, 80.0);
+    16.0 * r * r * (fmath::tan(t / 2.0) - t / 2.0)
+}
+
+/// Row PF1300: the concave twin of the sloped step (the cheek's slope rising), its edge over
+/// the slope rounded alone. At the step corner (16, 0, 0) the web's top runs straight on
+/// past the edge, and the round ends on the cheek's side x = 16, the squarer of its two end
+/// faces, as the pin caps it there: its rail on the web's top stops at x = 16 and does not
+/// run on to the web's far side, and it adds exactly the section along the 16.
+#[test]
+fn a_concave_end_across_a_rising_step_is_capped_on_the_cheek_s_side() {
+    for mirror_x in [false, true] {
+        let part = step_part(mirror_x, 60.0);
+        let before = vol(&part);
+        let x_mid = if mirror_x { 12.0 } else { 8.0 };
+        let e1 = edge_at(&part, [x_mid, 0.0, 0.0]);
+        for r in [3.0, 5.0, 15.0] {
+            let case = format!("mirror_x {mirror_x} r {r}");
+            let made = round(&part, vec![e1], r).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert_eq!(made.faces().len(), 10, "{case}");
+            let added = vol(&made) - before;
+            // both volumes are asked to 1e-12 of the part's
+            let off = (added - step_spandrel(r)).abs();
+            assert!(off <= 2e-12 * before, "{case}: {added}");
         }
     }
 }

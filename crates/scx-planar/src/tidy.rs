@@ -29,8 +29,8 @@ use scx_num::budget::{Budget, Exhausted};
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::profile::Bezier;
 use crate::{Segment, SegmentKind, Sense};
+use scx_profile::Bezier;
 
 /// The angle of `v` from the x axis, in `(-π, π]`.
 fn angle(v: Vec2) -> f64 {

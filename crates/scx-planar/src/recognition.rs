@@ -22,7 +22,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::{eft, fmath};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
-use crate::profile::{Loop2, Seg2};
+use scx_profile::{Loop2, Seg2};
 
 /// The vector operations the recognition keeps from the pin's construction order (`hypot`'s
 /// overflow behaviour, the order of the products).

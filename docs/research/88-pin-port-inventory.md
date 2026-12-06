@@ -45953,6 +45953,61 @@ retries: none (diff checked). slow-downs: none; the measured case is 3.3x cheape
 run (per gate batch, by the coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
 
 
+## ssi39 slice 1 as built (12-06, area-ssi39-1): PF1572, a screw wall against a coaxial cylinder in more cases
+
+`scx_ssi::analytic::screw::screw_cylinder` (the pin's `procedural_sweep::cylinder_section`, PF19-a4) took a pair only
+when the cylinder face went round a whole turn and the profile crossed the radius strictly inside a straight span, and
+answered `None` (the general intersector, which refuses a procedural face) when no helix was left. In the check
+(PF1563 routes procedural pairs here) that left 2,672 screw-wall/cylinder pairs `SsiRefused Procedural` in the five
+`scx-make` filters check-proc1 measured. Decided up front from the definitions, all exact:
+- **A cylinder face short of a whole turn** (2,680 asks): the net's row through a profile point turns it by exactly the
+  definition's angle `Screw::turn_at(t)`, so the angle about the axis along the helix is known in closed form and
+  monotone; each helix is cut to the face's angles turn by turn (`Turning::within`, bisection for each end, as the
+  heights' clip). A piece only touching the face's side (no length) is left out. Beyond the pin (its whole-turn test
+  keeps saved names' face order, an app concern scx already set aside for part-turn walls).
+- **A root at a span's end** (1,152 asks): the profile vertex there. Between two spans inside the face's window it is a
+  crossing when the radial distance's slope (sign of `r . d`) is the same on both sides; opposite (a crease of the wall
+  touching the cylinder) still goes the general way. At the window's end it is the face's side, its helix a crossing.
+  The row is now checked as arcs at the point's own distance from the axis, the residual added to the deviation
+  (the pin's sum, not a max).
+- **No root and the profile clear of the radius by more than the tolerance plus the surfaces' slack over the window**
+  (1,552 asks): `Intersection::Empty`, from each straight span's least and greatest distance from the axis over its
+  stretch in the window (`|a + d s|` is convex: least at the foot held to the stretch, greatest at an end).
+
+Mapping: pin `procedural_sweep::cylinder_section::intersect` -> `screw_cylinder` (ported, as before; the three cases
+above go beyond the pin, which answers them by its general SSI on the net); `line_crossings` -> `crossings` (ported;
+vertex and window-end roots now read). Ledger rows unchanged.
+
+Measured (side-channel probe of `scx-check` cross.rs `SsiRefused` by surface kinds, kept out of the commit; main
+ec30c578d vs branch, the five `scx-make` filters `screw elbow_tube revolve_axis_touch sweep_stations sweep_open`):
+screw/cylinder 2,672 -> 60; screw/screw 2,476, plane/screw 672, NURBS/revolution 14, plane/revolution 5, sweep/sweep 4,
+revolution/revolution 1, NURBS/NURBS 1 (Unresolved): unchanged. The 60 left: roots whose helices the face's heights or
+angles clip away entirely (`None`, the general way, as the pin). All 80 tests of the filters pass.
+
+Tests (scx-ssi analytic::tests): `a_screw_wall_clear_of_a_coaxial_cylinder_meets_it_nowhere`,
+`a_screw_wall_ending_on_a_coaxial_cylinder_meets_it_along_its_side`,
+`a_part_turn_cylinder_face_keeps_the_helix_within_its_angles`,
+`a_profile_vertex_on_the_radius_crosses_through_or_goes_the_general_way`. Changed on purpose:
+`a_screw_wall_meets_a_coaxial_cylinder_along_a_helix` no longer asserts `General` for the rod past the flank (it is now
+`Empty`, asserted in the first new test). None removed.
+
+sampled: none. retries: none (every case is chosen from the definitions before anything is solved; `None` still goes
+to the general intersector as every untaken pair did). solidcore bugs: none. pin-shape: none.
+
+Cost (instructions:u, one pinned core, one test thread, the five filters; main 9612c99aa vs the branch rebased on it):
+1,634,964,570,767 -> 1,690,649,527,481 (+3.4%), wall 150 s -> 174 s. slow-downs: that +3.4%, declared at
+`screw_cylinder` with `// perf:`: the check now scores helices for pairs it used to refuse at once. Not a pin
+comparison (the pin answers these pairs by SMLib on the net). Before the rebase, on ec30c578d,
+`screw::meeting_turns_end_near_a_whole_turn_half_on_the_axis` ran past 300 s on one core with this change (15.5 s on
+main then); on 9612c99aa it runs in 5.3 s, so something merged in between removed that cost. Watch it in CI.
+## blend-port6 port slice 1 as built (12-06): PF1303 (no gap), PF1300 (concave twin)
+
+**PF1303, calc_join_section_with_solvers (no gap; row stopped).** The pin's `CliffJoin` is only the tangent cliff (`fillet_corner::topology::join::tangent_cliff_join`: planes `S` and `W`, any wall `L`), and its join section is read on the continued supports. scx's `cliff::tangent` takes the same corners. Pin probes (solidcore-ops, 303f928276) against scx main: the shoulder (boss R 3 on a 6 wide plate, both sides touching it; the wall is a cylinder) rounded r 0.25, 0.5, 1, 2 builds in both, the volumes equal to 1e-12 and to the closed form `base + int_0^(pi/2) r (1 - sin phi) 4 rho asin(R / rho) r sin phi dphi`, `rho = R + r - r cos phi`; its chamfer 0.75 also agrees. The pinched V-notch step (equal r, and unequal 1/1.5), its arc-walled and lens-walled twins: the pin refuses every one (`CornerUnsupported`). scx builds the equal planar V-notch (row BL12, `cliff.rs` tests): beyond the pin. No count file holds a pin=built BL12 row. So no case where the pin builds and scx refuses: the row is stopped. Test: `cliff_joins::a_shoulder_round_is_cut_by_both_tangent_walls` (closed form, r 0.5, 1, 2) replaces on purpose `a_shoulder_round_past_the_walls_is_the_overflows_refusal`, which accepted a refusal or any sound body (it proved only that the corner itself was not the refusal; the new test asserts the corner route too).
+
+**PF1300, smooth End at a step face (concave twin).** The pin's own case (#25498, the convex sloped step) already built in scx through the AtSmooth cap, at the closed form `16 r^2 (tan(t/2) - t/2)`, `t = atan(60/80)`; its test now checks that form. The concave twin (the cheek's slope rising to (-80, 60)) is an OnEndFace end in both, but scx ran the web-top rail on past the step to the web's far side x = 20 and cut it by the web's front plane, a lip of fill with no ball behind it: +13.5% over the pin, which caps on the cheek's side x = 16 at the closed form exactly (r 3, 5, 15). Wrong result, ruled 12-06 by the coordinator: the pin's flush cap. Cause: `corner::into_face` had no direction at a plane face's straight angle (the web's top runs straight on past the blended edge, so its two edges at the vertex are collinear), so `free_cap::end_plane` gave no plane and the end fell to BL14h's cut by both end faces. Fix: at a straight angle `into_face` takes the plane's normal crossed with the loop's way into the vertex (`corner::straight_into`, the face to the loop's left as `reflex_at` reads it); `end_plane` then picks the squarer end face, the cheek's side, and the cap is proved as before. Test: `pin_move_pm1_8c::a_concave_end_across_a_rising_step_is_capped_on_the_cheek_s_side` (both ways round, r 3, 5, 15, 10 faces as the pin's [10, 24, 16]).
+
+Mapping: `fillet_geom::p2::FilletBrep::calc_join_section_with_solvers -> scx_blend::cliff::tangent (replaced: same corners, same section, PF1303 probes)`; `fillet_executive::session::<SessionObjects as CornerEdgeAccess>::edges_calculate -> scx_blend::free_cap::end_plane (replaced: the step-face cap, concave twin fixed here; convex already AtSmooth)`.
+sampled: none. retries: none (diff checked: no fallback; `straight_into` is decided up front from the face's angle). slow-downs: none added (one more direction read only where into_face used to fail); op alone (instructions:u, one core, best of 3, part built either side, no volume or check), the concave twin r 5: scx 2.07M, the pin 51.07M (0.04x); main's lip build not measured. pin-shape: none. solidcore bugs: none.
 ## kc-make7 slice 2 as built (2026-12-06): a tilted chain at a corner next to an arc piece
 
 KC-18 (tier S). A tilted chain along a path with a corner next to an arc piece (module `sweep::cornered`) was
@@ -46109,3 +46164,11 @@ fold-mend cut rounds, and the mend drop names a refusal; neither tries a failed 
 (diff checked). slow-downs: 0.001/0.5 1.57x main (op, refused both ways); 0.001/0.35 1.33x
 (refused -> built). Case-cost was not run: the coordinator runs it per gate batch. sampled: none.
 solidcore bugs: none. pin-shape: none.
+## values1 port slice 1 as built (12-06): PF1589 scx-profile
+
+- New crate `scx-profile`, the layer just above scx-num (layers.txt), depending on scx-num only. `scx_planar::profile` moved there unchanged (Seg2, Loop2, Bezier, ProfileError, MAX_BEZIER_*, H2, MAX_EXTENT_PIECES, extent_along, spans, simple_loops), with `sub_bezier` (de Casteljau, was scx-planar `general`) so `Bezier::part` needs nothing above scx-num. Added the loose region `Region2 { outer, holes }` (`const fn new`, `loops`) and the loose plane `SketchPlane { origin: Point3, x: Vec3, y: Vec3 }` (`const fn new`, `XY`, `XZ`, `YZ`), plain fields, Debug only, no serde (docs/07 §11).
+- `Seg2` loses `#[non_exhaustive]`: loose data is matched exhaustively by apps; one wildcard arm in scx-planar arc_conversion named.
+- scx-planar re-exports every scx-profile item (callers keep `scx_planar::Seg2` etc.) and gains the one loose-to-checked path, `Segment::from_loose(&Seg2, res) -> Result<Segment, LooseFault>` and `Region::from_loose(&Region2, res) -> Result<Region, PlanarError>` (each segment made, then `Region::new`). New causes: `Degenerate::PastTurn`, `Degenerate::Weight`, `PlanarError::Conic` (Unsupported). An arc is a whole circle when its end lies within the zone of its start (`radius | |sweep| - TAU | <= zone`, the pin's `largest_arc_sweep` rule); the pin's 0.01 degree near-turn refusal (SMLib's circle builder) is not ported. The checked plane is `scx_algo::geom::datum::plane_from_axes` (existing), so no second plane check.
+- Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
+- Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
+- retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.

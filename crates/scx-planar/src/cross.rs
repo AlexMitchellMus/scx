@@ -57,7 +57,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv, dot_sign, exact_product, exact_sum, orient};
-use crate::profile::MAX_BEZIER_DEGREE;
+use scx_profile::MAX_BEZIER_DEGREE;
 
 /// A bounded plane curve, parametrised by `t` in `[0, 1]`.
 #[derive(Debug, Clone, PartialEq)]

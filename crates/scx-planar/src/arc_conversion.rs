@@ -29,8 +29,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::{eft, fmath};
 
 use crate::fit::{FitError, FitOptions, fit_path};
-use crate::profile::{Loop2, MAX_BEZIER_DEGREE, Seg2};
 use crate::recognition::{EllipseScalar, Vector2, conic_ellipse, loop_circle, loop_ellipse};
+use scx_profile::{Loop2, MAX_BEZIER_DEGREE, Seg2};
 
 fn next_up(x: f64) -> f64 {
     x.next_up()
@@ -1159,8 +1159,8 @@ fn written_as_one_point(seg: &Seg2, encoding: ScalarEncoding) -> bool {
             &cubic
         }
         Seg2::Bezier(ref bezier) => bezier.controls(),
-        // An arc, and any piece kind added later: not written as one point.
-        _ => return false,
+        // An arc: not written as one point.
+        Seg2::Arc { .. } => return false,
     };
     let Some(first) = support.first() else {
         return false;
