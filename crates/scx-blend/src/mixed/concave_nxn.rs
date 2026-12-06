@@ -470,6 +470,7 @@ pub(crate) fn corner(
                     sampled: sampled.clone(),
                     grown: None,
                     stands: None,
+                    standoff: None,
                 },
             };
         }
