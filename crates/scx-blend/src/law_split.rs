@@ -102,7 +102,7 @@ pub(crate) fn cut(
         }
         let links = chain(body, &ask.edges, law.from()).map_err(|(e, c)| refuse(i, e, c))?;
         let total: f64 = links.iter().map(|l| l.share).sum();
-        let mut placed_law = **law;
+        let mut placed_law = crate::EdgeLaw::clone(law);
         let mut pieces = Vec::with_capacity(links.len() + law.pieces());
         let mut run = 0.0;
         for (n, link) in links.iter().enumerate() {
@@ -140,9 +140,7 @@ pub(crate) fn cut(
                 cut.push(new);
             }
             for &piece in &cut {
-                placed_law = placed_law
-                    .placed(piece, [tf, tf + length])
-                    .ok_or_else(|| refuse(i, piece, SizeError::LawChain { edge: piece }))?;
+                placed_law = placed_law.placed(piece, [tf, tf + length]);
             }
             pieces.extend(cut);
         }

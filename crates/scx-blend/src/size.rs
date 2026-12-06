@@ -83,31 +83,32 @@ pub enum Size {
     Law(Arc<EdgeLaw>),
 }
 
-/// The most pieces an [`EdgeLaw`] holds: a B-spline law of up to this many polynomial
-/// pieces (distinct knot spans).
-pub const LAW_PIECES: usize = 8;
+/// The most control values a B-spline [`EdgeLaw`] takes: the pin's `MAX_LAW_RADII`
+/// (`solidcore_ops::blend`, its `law_ok`), so up to 99 polynomial pieces at degree one.
+pub const LAW_VALUES_MAX: usize = 100;
 
 /// Two slopes at a break differ, and the law has a corner there, past this share of their
 /// size: the pin's `corner_parameters` test, `|dl - dr| > 1e-12 (1 + |dl| + |dr|)`.
 const CORNER_SHARE: f64 = 1e-12;
 
-/// The most edges, pieces of edges included, an [`EdgeLaw`] is placed on
-/// ([`EdgeLaw::placed`]).
-pub const LAW_PLACES: usize = 2 * LAW_PIECES;
-
 /// A radius or chord width varying along an edge, or a tangent chain of edges, from its
 /// vertex `from` to the far end (module docs): one or more polynomial pieces in Bernstein
 /// form, each over its own part of the run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// The pieces, breaks and places are held on the heap, sized to the law (up to
+/// [`LAW_VALUES_MAX`] values), so a one-piece law is as small as a long one and
+/// [`Size::Law`] shares it behind an `Arc`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct EdgeLaw {
     measure: Measure,
     round: LawRound,
-    values: [[f64; LAW_VALUES]; LAW_PIECES],
+    /// Each piece's Bernstein values, the first `count` of each row used.
+    values: Box<[[f64; LAW_VALUES]]>,
     count: usize,
-    pieces: usize,
-    breaks: [f64; LAW_PIECES + 1],
+    /// Where the pieces meet, `0` and `1` included: one more than the pieces.
+    breaks: Box<[f64]>,
     from: VertexId,
-    place: [Option<(EdgeId, [f64; 2])>; LAW_PLACES],
+    place: Vec<(EdgeId, [f64; 2])>,
 }
 
 impl EdgeLaw {
@@ -127,14 +128,12 @@ impl EdgeLaw {
         let mut out = Self {
             measure,
             round,
-            values: [[0.0; LAW_VALUES]; LAW_PIECES],
+            values: Box::new([[0.0; LAW_VALUES]]),
             count: mm.len(),
-            pieces: 1,
-            breaks: [1.0; LAW_PIECES + 1],
+            breaks: Box::new([0.0, 1.0]),
             from,
-            place: [None; LAW_PLACES],
+            place: Vec::new(),
         };
-        out.breaks[0] = 0.0;
         out.put(0, &mm)?;
         Ok(out)
     }
@@ -150,7 +149,7 @@ impl EdgeLaw {
     /// # Errors
     ///
     /// [`SizeError::LawKnots`] for a degree, knot count or knot vector not as above,
-    /// [`SizeError::LawPieces`] for more than [`LAW_PIECES`] spans, [`SizeError::Law`]
+    /// [`SizeError::LawValues`] for more than [`LAW_VALUES_MAX`] values, [`SizeError::Law`]
     /// for a piece's values a [`Law`] does not take (one below zero, or a piece of all zeros), and
     /// [`SizeError::LawPinched`] for a zero strictly inside the edge.
     pub fn bspline(
@@ -169,6 +168,13 @@ impl EdgeLaw {
         };
         if !(1..LAW_VALUES).contains(&p) || knots.len() != values.len() + p + 1 {
             return Err(bad);
+        }
+        // the pin's count bound, `law_ok`'s `2..=MAX_LAW_RADII` (two or fewer values with
+        // the knots above are not clamped, so `LawKnots` already refuses them)
+        if values.len() > LAW_VALUES_MAX {
+            return Err(SizeError::LawValues {
+                values: values.len(),
+            });
         }
         let (Some(&u0), Some(&u1)) = (knots.first(), knots.last()) else {
             return Err(bad);
@@ -191,9 +197,6 @@ impl EdgeLaw {
             return Err(bad);
         }
         let pieces = interior.len() + 1;
-        if pieces > LAW_PIECES {
-            return Err(SizeError::LawPieces { pieces });
-        }
         // each interior knot raised to multiplicity `p`: the control values are then the
         // pieces' Bernstein values, neighbours sharing their end value
         let mut u = knots.to_vec();
@@ -203,20 +206,19 @@ impl EdgeLaw {
                 insert_knot(&mut u, &mut pts, p, k);
             }
         }
+        let breaks: Vec<f64> = std::iter::once(0.0)
+            .chain(interior.iter().map(|&(k, _)| (k - u0) / (u1 - u0)))
+            .chain(std::iter::once(1.0))
+            .collect();
         let mut out = Self {
             measure,
             round,
-            values: [[0.0; LAW_VALUES]; LAW_PIECES],
+            values: vec![[0.0; LAW_VALUES]; pieces].into_boxed_slice(),
             count: p + 1,
-            pieces,
-            breaks: [1.0; LAW_PIECES + 1],
+            breaks: breaks.into_boxed_slice(),
             from,
-            place: [None; LAW_PLACES],
+            place: Vec::new(),
         };
-        out.breaks[0] = 0.0;
-        for (slot, &(k, _)) in out.breaks.iter_mut().skip(1).zip(&interior) {
-            *slot = (k - u0) / (u1 - u0);
-        }
         for j in 0..pieces {
             let piece = pts.get(j * p..=j * p + p).ok_or(bad)?.to_vec();
             out.put(j, &piece)?;
@@ -252,8 +254,8 @@ impl EdgeLaw {
             }
             _ => false,
         };
-        (0..self.pieces).all(|j| straight(self.values(j)))
-            && (1..self.pieces).all(|j| !self.corner(j))
+        (0..self.pieces()).all(|j| straight(self.values(j)))
+            && (1..self.pieces()).all(|j| !self.corner(j))
     }
 
     /// Sets piece `j`'s values, checked as a [`Law`]'s.
@@ -282,8 +284,8 @@ impl EdgeLaw {
 
     /// How many polynomial pieces it has.
     #[must_use]
-    pub const fn pieces(&self) -> usize {
-        self.pieces
+    pub fn pieces(&self) -> usize {
+        self.values.len()
     }
 
     /// Piece `j`'s Bernstein values, millimetres (empty past the last piece).
@@ -291,7 +293,6 @@ impl EdgeLaw {
     pub fn values(&self, j: usize) -> &[f64] {
         self.values
             .get(j)
-            .filter(|_| j < self.pieces)
             .and_then(|v| v.get(..self.count))
             .unwrap_or(&[])
     }
@@ -300,14 +301,14 @@ impl EdgeLaw {
     /// at the ends included): piece `j` runs from `breaks()[j]` to `breaks()[j + 1]`.
     #[must_use]
     pub fn breaks(&self) -> &[f64] {
-        self.breaks.get(..=self.pieces).unwrap_or(&[])
+        &self.breaks
     }
 
     /// Whether the law has a corner at its interior break `j` (from 1): the pieces' slopes
     /// there differ (the pin's `corner_parameters` test, [`CORNER_SHARE`]).
     #[must_use]
     pub fn corner(&self, j: usize) -> bool {
-        if j == 0 || j >= self.pieces {
+        if j == 0 || j >= self.pieces() {
             return false;
         }
         let (l, r) = (self.values(j - 1), self.values(j));
@@ -345,7 +346,7 @@ impl EdgeLaw {
         let v = if first {
             self.values(0).first()
         } else {
-            self.values(self.pieces.saturating_sub(1)).last()
+            self.values(self.pieces().saturating_sub(1)).last()
         };
         v == Some(&0.0)
     }
@@ -356,7 +357,7 @@ impl EdgeLaw {
     #[must_use]
     pub fn constant(&self) -> Option<f64> {
         let first = *self.values(0).first()?;
-        (0..self.pieces)
+        (0..self.pieces())
             .flat_map(|j| self.values(j).iter())
             .all(|&v| v == first)
             .then_some(first)
@@ -371,7 +372,7 @@ impl EdgeLaw {
     /// The largest value: the law's top over the edge.
     #[must_use]
     pub fn largest(&self) -> f64 {
-        (0..self.pieces)
+        (0..self.pieces())
             .flat_map(|j| self.values(j).iter().copied())
             .fold(0.0, f64::max)
     }
@@ -381,15 +382,14 @@ impl EdgeLaw {
     /// [`EdgeLaw::on`] then reads in place of the edge's own ends. Set where the blend runs
     /// the law along a tangent chain (each edge its share) or cuts an edge at the law's
     /// breaks (each piece on the same curve). Once placed, the law is on its placed edges
-    /// only. `None` past [`LAW_PLACES`] edges.
+    /// only. Placing an edge again replaces its place.
     #[must_use]
-    pub fn placed(mut self, edge: EdgeId, place: [f64; 2]) -> Option<Self> {
-        let slot = self
-            .place
-            .iter_mut()
-            .find(|p| p.is_none_or(|(e, _)| e == edge))?;
-        *slot = Some((edge, place));
-        Some(self)
+    pub fn placed(mut self, edge: EdgeId, place: [f64; 2]) -> Self {
+        match self.place.iter_mut().find(|(e, _)| *e == edge) {
+            Some(slot) => slot.1 = place,
+            None => self.place.push((edge, place)),
+        }
+        self
     }
 
     /// The definition's law on `edge`, whose parameter runs over `interval` from its vertex
@@ -415,10 +415,10 @@ impl EdgeLaw {
             edge,
             from: self.from,
         };
-        let placed = self.place.iter().flatten().find(|(e, _)| *e == edge);
+        let placed = self.place.iter().find(|(e, _)| *e == edge);
         let [tf, to] = match (placed, ends) {
             (Some(&(_, place)), _) => place,
-            (None, _) if self.place.iter().any(Option::is_some) => return Err(not_on),
+            (None, _) if !self.place.is_empty() => return Err(not_on),
             (None, [a, _]) if a == self.from => [ta, tb],
             (None, [_, b]) if b == self.from => [tb, ta],
             (None, _) => return Err(not_on),
@@ -432,7 +432,7 @@ impl EdgeLaw {
         let j = breaks
             .iter()
             .skip(1)
-            .take(self.pieces.saturating_sub(1))
+            .take(self.pieces().saturating_sub(1))
             .take_while(|&&b| b <= mid)
             .count();
         let (Some(&b0), Some(&b1)) = (breaks.get(j), breaks.get(j + 1)) else {
@@ -440,7 +440,7 @@ impl EdgeLaw {
         };
         // the edge lies inside its piece, within a rounding of the break
         let slack = 1e-9;
-        if (j > 0 && lo < b0 - slack) || (j + 1 < self.pieces && hi > b1 + slack) {
+        if (j > 0 && lo < b0 - slack) || (j + 1 < self.pieces() && hi > b1 + slack) {
             return Err(SizeError::LawBreaks { edge });
         }
         let origin = tf + b0 * length;
@@ -916,10 +916,11 @@ pub enum SizeError {
         /// The control values given.
         values: usize,
     },
-    /// A B-spline law has more than [`LAW_PIECES`] spans.
-    LawPieces {
-        /// The spans it has.
-        pieces: usize,
+    /// A B-spline law has more than [`LAW_VALUES_MAX`] control values (the pin's
+    /// `MAX_LAW_RADII`).
+    LawValues {
+        /// The control values given.
+        values: usize,
     },
     /// An edge runs across a break of its law: the blend reads a law one piece at a time,
     /// on the edge cut at its breaks.
@@ -928,8 +929,7 @@ pub enum SizeError {
         edge: EdgeId,
     },
     /// A law asked on several edges that are not one open chain from its `from` (the pin's
-    /// `chain_of_radii`, #19147), or one whose edge has no speed at an end, or a chain cut
-    /// into more than [`LAW_PLACES`] edges.
+    /// `chain_of_radii`, #19147), or one whose edge has no speed at an end.
     LawChain {
         /// The edge that does not run on.
         edge: EdgeId,
@@ -992,7 +992,7 @@ impl SizeError {
             Self::LawNotPositive { .. } => "size_law_not_positive",
             Self::LawPinched { .. } => "size_law_pinched",
             Self::LawKnots { .. } => "size_law_knots",
-            Self::LawPieces { .. } => "size_law_pieces",
+            Self::LawValues { .. } => "size_law_values",
             Self::LawBreaks { .. } => "size_law_breaks",
             Self::LawChain { .. } => "size_law_chain",
             Self::AlongCurved { .. } => "size_along_curved",
@@ -1071,9 +1071,9 @@ impl fmt::Display for SizeError {
             Self::LawPinched { at } => {
                 write!(f, "the size law is zero at its interior break {at}")
             }
-            Self::LawPieces { pieces } => write!(
+            Self::LawValues { values } => write!(
                 f,
-                "a B-spline law of {pieces} spans has more than {LAW_PIECES} pieces"
+                "a B-spline law of {values} control values has more than {LAW_VALUES_MAX}"
             ),
             Self::LawBreaks { .. } => {
                 write!(f, "the edge runs across a break of its size law")
@@ -1112,5 +1112,18 @@ impl std::error::Error for SizeError {
             Self::Law { cause } => Some(cause),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EdgeLaw, Size};
+
+    /// A size is as small with laws of up to 99 pieces as it was with eight (24 bytes): the
+    /// law's pieces are on the heap behind the `Arc` (row PF1526).
+    #[test]
+    fn a_size_carries_no_law_storage() {
+        assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
+        assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
     }
 }

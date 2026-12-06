@@ -48,9 +48,10 @@ pub fn supports_opposed(
     })
 }
 
-/// The parameters of `p` on the surface of `face`: its foot over the whole surface (from
-/// `near` when given), each periodic direction turned by whole periods to lie nearest `near`,
-/// when the foot is within `tol` of `p`; `None` farther. The pin's
+/// The parameters of `p` on the surface of `face`
+/// ([`scx_surface::Surface::chart_parameters`]): its foot over the whole surface (from `near`
+/// when given), each periodic direction turned by whole periods to lie nearest `near`, when
+/// the foot is within `tol` of `p`; `None` farther. The pin's
 /// `eval::plan::uv::qualified_parameters` (with its `unwrap`).
 ///
 /// # Errors
@@ -67,28 +68,10 @@ pub fn chart_parameters(
     stop: &Stop,
 ) -> Result<Option<Point2>, BodyqError> {
     crate::reach::finite_point(p)?;
-    let s = face_surface(body, face)?;
-    let foot = s
+    face_surface(body, face)?
         .surface()
-        .invert(p, near, None, budget, stop)
-        .map_err(|e| BodyqError::of_surface(e, face))?
-        .into_foot();
-    if foot.distance > tol {
-        return Ok(None);
-    }
-    let mut at = foot.at;
-    if let Some(near) = near {
-        let d = s.surface().domain();
-        let unwrap = |x: f64, near: f64, period: Option<f64>| match period {
-            Some(q) if q > 0.0 => x - ((x - near) / q).round() * q,
-            _ => x,
-        };
-        at = Point2::new(
-            unwrap(at.x, near.x, d.u.period()),
-            unwrap(at.y, near.y, d.v.period()),
-        );
-    }
-    Ok(Some(at))
+        .chart_parameters(p, near, tol, budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, face))
 }
 
 /// Whether `face` has one loop whose every pcurve runs along one side of the rectangle

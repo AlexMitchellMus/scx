@@ -42489,6 +42489,61 @@ SolidCraft's SVG import calls the pin's `cubic_pieces` (and so `classify_cubic`)
 - No rig arm: `cubic_pieces` is an import query, not a traced modelling op.
 - retries: none (the halving is the pin's exact construction to its stated depth bound; diff checked for retry shapes). slow-downs: 1.46x the pin on the 321-cubic set (new API, no existing op changed); case-cost not run (batch case-cost, and nothing existing calls the new code). sampled: none. solidcore bugs: none found (no differing answer in 321 cubics); test 4's start-pair slip noted above, no verdict change.
 - pin-shape: `cubic_pieces` halves a refused piece at 1/2 blindly (ported for identical pieces); the scx-idiom alternative splits at the places the check fails (the speed's least, the radius crossings, already found by the certified search), for fewer pieces and fewer checks.
+## ssi20 slice 1 as built (12-06, area-ssi20-1): PF1501, blend faces asked as their exact net in faces_cross
+
+**Case.** check1 (PF1501): `Scope::Full` left blend outputs the pin finds valid undecided, mostly `SsiRefused` on face pairs: the general intersector has no enclosure of a procedural surface and refuses one before any work (`SsiError::Procedural`).
+
+**Now** (scx-check `cross.rs` `pair`, `Asked`, `as_asked`). A blend's procedural surface is exactly its placed net (`Procedural::exact_net`: the same points at the same parameters), so a blend face is asked as that NURBS net, with no tolerance added. Other procedural surfaces (fits within a bound) are still refused. The route is chosen up front from the pair (`Asked::of_pair`): a pair that shares an edge the faces part from slowly (a smooth joint, or a fold whose bends part: the existing `slow` reading of `fold`) keeps its surfaces as they are, so a blend there is still refused as procedural. Those joints are G-25's (PF1483, PF1487), and asked as nets they ran to the budget (1207 after-boss round 1.7 s -> 154 s, two pairs Exhausted). Exact; no Owed. One copy of the net a blend pair (`// perf:` at `as_asked`).
+
+**Measured** (check1 harness, `Scope::Full` on each blend output, budget 2^24, ssi18's figures on the same commit before the rebase): 1207 r0-5 out: SsiRefused 11 -> 7 + 1 AtAllowance, 1.56 -> 1.57 s; 1207 after-boss out: 10 -> 7 + 1 Exhausted, 1.68 -> 4.82 s (slow-down); 07-fillets/021 out: 5 -> 3, 2.69 -> 1.38 s; 14283 out: 8 -> 6; 17346, 22186, 2903 unchanged (what is left there is Unresolved at shared rims, on pairs that share an edge). The new test (021's round then `faces_cross`), instructions:u best of 3 on one core: 63.87 G -> 65.00 G (1.018x; the check now runs the asks it refused before).
+
+**Tests.** scx-difftest `t_rig::rig_021_blend_faces_are_asked_as_their_nets` (new: rig 07-fillets/021's round on record b12 through `blend_dropping`, then `faces_cross`: no finding, three undecided, all `SsiRefused` Procedural; five on main). No pin test (the pin has no face-pair check). No test removed.
+
+Pin mapping: none (no ledger key; the pin's check asks no face pair).
+
+sampled: none. retries: none (the route is chosen from the pair's shared edges before any ask). slow-downs: 1207-fillet-bar-top-edge-after-boss-arc-round output check 1.68 -> 4.82 s (2.87x, one pair now Exhausted instead of refused; SD row to be numbered); 021 test 1.018x; corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+## ssi20 slice 2 as built (12-06, area-ssi20-2): PF1483, smooth-joint bands on measured edges (G-25 P2)
+
+**Case.** Rig 1525's rounded box (record `b17`, the shell's operand): `faces_cross` left four pairs Exhausted, (1,25) (2,3) (2,4) (2,19), each a NURBS round and a cylinder sharing one smooth edge. All 16 smooth NURBS-to-cylinder/cone joints on b17 record the allowance itself as their accuracy (6.4e-4: edge, face and pcurve bound, `Basis::Stated`, the record's stated tolerance). A probe measured the pcurve images against the edge curves at 2001 points: 2e-15 to 6e-14 on every joint. So the band proof (`band.rs`) had no margin (`e` and the depth bound both carry the accuracy), and neither did the short-edge test. PF1483 (A) as written (the edge's recorded accuracy) gives nothing here, because the edge's recorded accuracy is the allowance too. PF1487 (depth from the trimmed region) takes the accuracy out of the depth bound but not out of `e`, the gap between the two faces' images.
+
+**Now** (scx-check `cross/band.rs` `band_of`, `image_gap`; module doc "Measured edges"). Where a face's accuracy on the shared edge is recorded past the zone, the pcurve's image is measured against the edge: `image_gap` gives a certified bound on `|S(p(t)) - C(t)|`. Over a piece it takes `|g(m)|` plus half the piece times the enclosure of `g' = S_u u' + S_v v' - C'` (the mean value theorem), and halves pieces until the derivative term is within the larger of the zone and `|g(m)|`. That is adaptive subdivision by a stated bound, not a retry. The side's accuracy is the smaller of the recorded one and the measured one. Both bound the same distance the proof reads, so the proof itself is unchanged and exact. A smooth joint's band (theta within SMOOTH of pi) is also cut to WIDEST of the box (G-25 P2's clamp). Neither change works alone: the clamp alone leaves 4 Exhausted, as ssi16 found; measured edges without the clamp also leave 4 Exhausted (31.6 s). A band still not proved is not taken, and the pair is asked whole as before, so there is no AtAllowance and no new undecided.
+
+**b17, Scope faces_cross, budget 2^26** (same host, one run each): undecided 4 Exhausted -> 0, work 4,649,628 -> 84,498 units, 54.05 s -> 1.14 s. The measured gaps came out at 3.9e-6 to 9.1e-6 (the zone target) in place of 6.4e-4. Every one of the 16 joints is proved at the first count of 8 pieces.
+
+**Tests.** scx-difftest `t_rig::rig_1525_smooth_joints_are_banded_on_measured_edges` (new: b17 `faces_cross` gives no finding and no undecided). scx-check whole test program: 191 pass. No test removed. No pin test (the pin's shell runs no face-pair check: G-25 GATE ROUTES).
+
+Pin mapping: none (no ledger key).
+
+sampled: none. retries: none (the measurement is chosen up front from the recorded accuracy; its halving is refinement to a stated bound). slow-downs: `image_gap` runs on every banded shared edge whose accuracy is recorded past the zone, including edges whose bands were proved before (added work; on b17 the whole check went 54.05 s -> 1.14 s, and on other bodies it was not measured; corpora by the batch case-cost). solidcore bugs: none. pin-shape: none.
+## planar1 port slice 5 as built (12-06, area-planar1-5): PF1522, a shared stretch runs on to where the curves part
+
+- **What.** `scx_planar::crossings` of two images of one circular arc (fillets/851-fillet-arc-top-edge-9-5's hlr
+  drawing: the arcs share their start exactly, their apices and ends `1e-14` apart, weight `cos(pi/8)`) returned
+  `Undecided` on `[0.875, 1]` after about 1.2M leaves: an exact meet at the shared start, `F` signed (the curves
+  distinct, a rounding apart) on `(0, 0.5]`, a shared stretch where `F` is rounding on `[0.5, 0.875]`, and past it
+  leaves where `F'` is certified one-signed (no shared stretch by the old test) and the run of them too long for one
+  derivative bound. The shared stretch's ends were where the rounding first resolves a coefficient or a derivative,
+  not a geometric place.
+- **Now.** `Job::run` walks once holding each piece that would be isolated, and each piece that is not a shared
+  stretch itself but is proved within the resolution of the implicit curve and in its range (`Event::Held`); a
+  shared stretch then runs on through the held pieces beside it, forwards and back, as far as the curves are proved
+  within the resolution (`Job::creep` halves towards the stretch until a piece is proved so or is a leaf). Every
+  other held piece is walked exactly as before (the result changes only where a shared stretch was found). The 851
+  pair is now one overlap end to end, at both resolutions, both orders, both directions.
+- Not a pin port (solidcore's `hlr::crossings` samples chords at `1e-9` of the scale). No ledger key.
+- The hlr half: swap-hlr2's `visibility::joined` (the image ends of an edge's pieces put at its vertices' images, so
+  edges meeting at a vertex meet exactly on the screen) and its test
+  `edges_tangent_at_a_vertex_meet_exactly_on_the_screen`, landed as handed over (branch area-swap-hlr2-2, a3ba787ac).
+- Tests: scx-planar `crossings::arcs_rounding_apart_with_one_end_shared_are_one_overlap` (the 851 conics); scx-hlr
+  `visibility::tests::edges_tangent_at_a_vertex_meet_exactly_on_the_screen`. None removed.
+- sampled: none. retries: none (a held piece is walked once, by the same steps; the creep is a halving to the
+  resolution, not a second attempt). slow-downs: one `near` per piece that is neither isolated, one-signed nor a
+  shared stretch, and a clone of each held piece. Measured (instructions:u, one pinned core, best of 3): scx-planar's
+  crossing tests (`crossings`, `bezier_crossings`, `tangent_touch`, `pin_chord_touch`, the new test left out)
+  554.9M -> 559.3M (+0.78%); the whole scx-planar test program 37.32G -> 37.42G (+0.27%); the hlr census on
+  fillets/851-fillet-arc-top-edge-9-5 6.96G -> 0.050G, on fillets/cov-junction-y-junction-120-round 91.3M -> 90.8M.
+- hlr census (Crossing spans): cov-junction-y-junction-120-round 2 -> 0 (all-analytic body b22); 851 0 -> 0.
+  solidcore bugs: none. pin-shape: none.
 
 
 ## defeature6 slice 3 as built (12-06): PF1527, reach measured from the whole old face
@@ -42528,6 +42583,40 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
 
+## blend-law1 port slice 1 as built (12-06): PF1526, laws of up to 100 radii
+
+- `solidcore_ops::blend::law_ok` (count `2..=MAX_LAW_RADII`) -> `scx_blend::EdgeLaw::bspline` (whole): `LAW_VALUES_MAX`
+  = 100 (the pin's `MAX_LAW_RADII`); 101 values or more is `SizeError::LawValues` (`size_law_values`, replacing
+  `LawPieces`/`size_law_pieces`), one value (or any count not above the degree) stays `LawKnots`. Degree 1 takes 99
+  spans, degree 3 takes 97. `solidcore::blend::fillet_law::FilletLaw::bspline` -> the same (whole, the 8-span cap gone).
+- Storage: `EdgeLaw` holds its pieces (`Box<[[f64; 4]]>`), breaks (`Box<[f64]>`) and places (`Vec`) on the heap, sized
+  to the law, in place of fixed arrays of 8 pieces and 16 places; `LAW_PIECES` and `LAW_PLACES` are gone (no consumer
+  outside scx-blend's size.rs and law_split.rs; scx-record does not record laws, so no format change). `EdgeLaw` is no
+  longer `Copy` (law_split clones it once per law ask). `EdgeLaw::placed` returns `Self` (no place cap; the pin has none).
+  `size_of::<Size>()` 24 -> 24 bytes (a law was already behind an `Arc`); `size_of::<EdgeLaw>()` 864 -> 72 bytes.
+  Constant sizes (`Size::Radius`) are untouched.
+- Rig: `fillet_variable` maps `LawValues` with `LawKnots` to `unsupported` (the pin's `law_ok` data check). No rig line
+  moves (all six `fillet_variable` lines were built with laws of at most 8 spans).
+- Tests: `law::a_bspline_laws_knots_and_pieces_are_checked_by_name` now takes 2 and 100 values at degrees 1-3 and refuses
+  101 (`size_law_values`) and 1 (`size_law_knots`); its 10-value `size_law_pieces` refusal is removed on purpose (that
+  law is now taken, as the pin takes it). New `law::a_hundred_radius_law_rounds_each_of_its_ninety_nine_spans` (a
+  degree-1 law of 100 radii on the block's top edge: 99 faces, sections and volume against the closed form) and
+  `size::tests::a_size_carries_no_law_storage`. The pin's own count test is its `laws_are_checked_as_their_data`, which
+  has no 100/101 case (test-gaps line not needed: covered here).
+- sampled: none. retries: none. slow-downs: none measured beyond the slice report's op figures. solidcore bugs: none.
+  pin-shape: none.
+## offset10 slice 1 as built (12-06, area-offset10-1): Round tubes on split edges (PF1524), the feature split for open shells and through holes (PF1485 part)
+
+- **PF1524 (wrong result on main).** `round::round` builds the extended join, then rolls the ball along each parting edge. It named the edges by their old ids, on the premise that the extended join keeps the topology. But the extended join may cut a parting edge where another face's offset now bounds it: a blind hole's floor circle, 1.5 from a side, cut by that side's offset plane x = 2. The circle was split at its vertex into two pieces, and only the piece that kept the old id was rounded. The closed shell 2 thick (Round) of a 40 x 30 x 20 block less a hole r 5 at (6.5, 15) built 9578.602981, halfway between the rounded and extended closed forms. Now every piece of the split (`Changes::edges.split_of`, the pieces still in the body) is rounded. A parting edge with no piece left is still `TopologyChanges`. The decision is made up front from the extended join's own changes, exact, with no check of the result.
+  - Pin: `offset_solid(body, -2, round)` gives the closed form for the hole at (6.5, 15) (9565.499294768377). For the hole at (6.5, 6.5), cut by both sides, it gives 9388.361595, 3.47 short of the closed form 9391.829824066466 (docs/12 `round-offset-corner-tube-short`). Its extended join there agrees to 1e-15.
+  - Siblings: the rig and difftest have no Join::Round call (the pin's shell has no rounded join; SolidCraft does not use one). scx's own Round tests (`round`, `shell_holes`, `features` filters) are rerun.
+- **PF1485 (part): the feature split (`scx_offset::features`) for open shells and holes through two faces.** The pin's route on these bodies is its crossing-loop rebuild and `PiecewiseMerge` (`offset_executive::crossing_loops`, `merge`). It is the route not taken, as for PF1277 (PF1491).
+  - Open shells: the cavity of `A` (the features filled) is `A`'s offset with the same faces open (`offset_faces_opened`). A feature with an open face is not split. A feature's far rim may lie on an open face, which keeps its id through the loop drop.
+  - Through features: the flood from a loop stops at a far rim. A far rim is a hole loop of another face (`is_outer` `Some(false)`, the face keeping an outer loop) with a convex edge. A hole loop with no convex edge (a boss's foot) is crossed. Every rim must be convex along its whole length. A piece reaching a rim that is convex only in part makes the split decline, so the shell's `TopologyChanges` stands (coordinator check 3).
+  - Cases: rig `shell/cov-shell-plate-with-a-hole-through-its-arc-side` #3 builds rig (unsupported -> built rig). `ladder/09-shells-and-offsets/011-part-shell` #3 still refuses: its d3.3 hole through the wall to the open bottom is found, but its deletion refuses `MeetsOtherFaces[11, 25]` (the R3 round and a face near it; `filled_clear` takes plane neighbours only). That is the next slice. A through feature whose deletion refuses would stay in `A` and meet the same change, so the split declines at once (011 no longer spends 43 s on it).
+- **Mapping:** `offset_executive::crossing_loops::OffsetExecutive::resolve_crossing_loops_of_face` -> partial, as before. Its note now names `scx_offset::features` for curved-face feature breakthroughs in open and closed shells.
+- **Tests** (`scx-offset` `shell_open_features`, new): the plate with its blind hole through the arc side (closed form 10400.212373846496, split route); the plate with the hole through to its open end (12438.739937682087, split route, coordinator check 2); a block with a hole through to its open bottom (7798.947168368519, the shell's own route); the Round block with the hole beside one side (9565.499294768379) and in the corner (9391.829824066466). Each test asserts the check's Solid. No tests removed.
+- sampled: none (closed forms). retries: none (the routes are chosen from the refusal, the topology and the extended join's recorded splits). slow-downs: PF1524 adds blend work only on bodies whose parting edges the extended join splits (they were wrong before). The split adds work only on bodies that refused before. Not measured against the pin: the plate's pin op cost was not taken (no pin build of the recorded body in this slice). Batch case-cost is the coordinator's. solidcore bugs: `round-offset-corner-tube-short`. pin-shape: none.
 ## kc-make2 slice 2 as built (2026-12-06): KC-18 open-profile sheet sweep, mitred in closed form
 
 SolidCraft's `sweep_sheet` (pin 303f928276, `crates/kernel/src/surfaces.rs`: `sweep_sheet*`, `smooth_runs`,
@@ -42585,6 +42674,29 @@ take one more point per segment (the end), for every sweep. solidcore bugs: none
 - sampled: none. retries: none. slow-downs: not measured (a `Vec` contains/push per skipped point and a clone per
   named face; no added pass). solidcore bugs: none. pin-shape: none.
 
+## tess-plan2 port slice 2 as built (12-06): form.rs (WG-J)
+
+- `scx_tess::form`: `PlanSurface { Plane, Nurbs { net: Arc<NurbsSurface<3>>, closed } }`, `Form { surface, gap,
+  owed }`, `NoForm { Degree, TooLarge, NoNet, OverChord }`, `form_of(surface, face_box, chord)`, the display
+  limits (`MAX_PLAN_DEGREE` 16, `MAX_PLAN_KNOTS`/`MAX_PLAN_POINTS` 1 << 18, the pin's). One rule (94 §6): plane as
+  its frame; NURBS and blend on their whole net (shared by `Arc`); every other exact kind on `to_nurbs(face_box)`;
+  sweep/offset/in-volume/draft wall on the procedural net when its bound is at most the spec chord, `Certified` as
+  a proved approximant, `Unproven` under `Owed::DisplayNet` (157, new). Closed flags from the net's proved period.
+- Deviation from 94 §5 (coordinator OK): the NURBS form holds the net by `Arc` and gives the packer's arrays by
+  accessors (`degree`, `knots` whole, `count`, `homogeneous` u-fastest `[xw, yw, zw, w]`), tested against a port of
+  the shader's `nurbs` on those arrays.
+- Not yet reached by any op (slice 3's `display_plan` calls it): no runtime cost on main's paths.
+- Tests (form.rs): `plane_point_and_normal`, `bilinear_nurbs_patch_and_derivatives`,
+  `a_degree_past_the_shaders_is_no_form` (pin `hostile_surfaces_do_not_panic` intent),
+  `analytic_kinds_draw_as_their_exact_nets_in_their_own_uv` (pin `primitives_evaluate_like_the_record`: cylinder
+  both senses, cone, sphere to both poles, torus, within 1e-12 in their own uv), `the_packers_arrays_evaluate_as_the_form_does`,
+  `a_transformed_form_evaluates_to_the_moved_points`. Pin `revolved_line_is_a_cylinder`,
+  `swapped_parameters_reverse_the_normal`, `mirror_transform_keeps_the_normal_outward`: not portable (no revolved
+  form); intent covered by the cylinder rows and slice 3's mirrored-body test. Pin `uv.rs` closed/periodic tests
+  and `rational_quarter_circle_profile_is_exact`: gaps (coord test-gaps).
+- sampled: `form.rs` `form_of` Unproven arm, `Owed::DisplayNet`; no case lands on it yet (no caller). retries: none.
+  slow-downs: none (no caller). solidcore bugs: none. pin-shape: none (the pin's per-face copies are avoided for
+  whole nets by `Arc`; `to_nurbs` nets stay per face).
 ## boolean20 slice 2: BB4 triage (12-06)
 
 The 8 brep-bench near-tangent and singular cases, run on main 853ce4a9b (slice 1 merged) with the brep-bench scx runner's recipes:
@@ -42660,3 +42772,18 @@ SolidCraft's welds (doc `weld_edge`, `weld_spot`, `weld_fusion`, `weld_projectio
 - **Cost.** `a_twisted_square_keeps_its_bore_a_cylinder`, instructions:u, one core, best of 3: main's sweep alone
   68.90 G (procedural hole wall); this slice's sweep + volume + check 1.59 G.
 - sampled: none. retries: none. slow-downs: none (faster where it applies). solidcore bugs: none. pin-shape: none.
+## dc-scx6 slice 2 as built (12-06, area-dc-scx6-2): PF1531, SolidCraft's non-display uses of EvalSurface
+
+SolidCraft uses solidcore's display evaluator `EvalSurface` (`solidcore_tess`, from kernel `eval::plan`) as a general exact evaluator in four places outside the display path (coord review 94, M1). Each needs only what `scx_surface::Surface` already gives, in the face's own uv, so this row builds no second evaluator form and waits on nothing from tess-plan2's `form.rs`. One helper was missing and is added: `Surface::chart_parameters`.
+
+What each use needs, and its scx counterpart:
+- **kernel `eval_geometry`** (`FaceGeometry.surface`, from solidcore-ops `face_surface::eval_surface(record, domain)`): the face's surface to evaluate, `parameters()` (solidcore-ops `face_surface::chart_parameters` on the bare evaluator) and `face_parameter_span` (the face's uv box through `Params::to_eval`). scx: the face's `Surface` itself (`scx_bodyq::face_surface(body, face).surface()`); `Surface::chart_parameters` (new, below); the uv box needs no map, because scx evaluates every kind in its own uv where the pin's display evaluator swaps a cylinder's or cone's (angle, height) to (-height, angle) and a sphere's or torus's to (reversed meridian, angle). The pin's `eval_surface` refuses any kind it cannot recast (ball patch, procedural, intersection); scx's `Surface` evaluates every kind.
+- **kernel `surface_replace`** (`SupportFace`, and its "is it a plane" test): `scx_forms::surface_replace::SupportFace { surface: Surface, domain, .. }` (already ported, area forms); the test is `matches!(surface, Surface::Plane(_))`.
+- **forms prototype** (ui-egui `native_face`, `native_guides`; doc `forms/profile/partition`, `forms/selection_frame/native`), which read a plane's `{origin, du, dv}` or a NURBS surface's `{degree, knots, ctrl}`: `Surface::Plane(p)` with `p.frame()` (origin, unit x and y: the scx plane's uv is in millimetres along them); `Surface::Nurbs(n)` with `n.degree(axis)`, `n.knots(axis)`, `n.points()` and `n.weights()` (or `n.weighted_points()`, homogeneous, as the pin's `ctrl`), or `Surface::to_nurbs(box)` for any other kind in the same uv. Their other kinds fall to the same "not a plane or a spline" arm as the pin's `Revolved`.
+- **geom `subdivision/edit`, `bspline`, `brep/eval`** (`EvalSurface::nurbs`, `Plane`, `jet`, `derivs`, `second`, `partials`, `eval`, `regular`, `wrap`): `NurbsSurface::from_homogeneous(..).with_periods()` (the pin's `closed`, proved); `Surface::jet::<D>(uv, side)` (D = 1 for `derivs`, 2 for `jet`/`second`, 4 for `partials`); `Surface::point` and `Surface::normal` (an `Option`, where the pin's `eval` returns the origin and +Z on failure: a failing default not carried); a periodic NURBS surface takes its parameter into the domain by whole periods itself, so `wrap` has no caller-side counterpart. geom's own `SurfaceEval` (plane, spline, revolution on `EvalSurface`, the quadrics in closed form) is the scx `Surface` whole.
+- **Display uses** (viewport-gpu, gpu, the `TessPlan`/`FacePlan` packer) are tess-plan2's (`scx_tess::TessPlan`, review 94 B1, M1), not this row. `EvalCurve` (in `FaceGeometry`'s edge loops, `CurveGeometry.curve`) is outside this row: its non-display uses (control hulls, chord samples, swept controls) want `scx_curve::Curve` and its NURBS form; flagged to the coordinator.
+
+**New: `scx_surface::Surface::chart_parameters(p, near, tol, budget, stop)`** (the pin's `eval::plan::uv::qualified_parameters` with its `unwrap`): the foot over the whole surface (`Surface::invert`, warm-started at `near`), each periodic direction turned by whole periods nearest `near`, `None` past `tol`. It was inside `scx_bodyq::chart_parameters` (body + face); that now forwards to it, so there is one implementation. One change: a foot whose distance is NaN was returned (`distance > tol` is false for NaN) and is now `None`; a point not finite is `None` on the bare surface (bodyq still refuses it, `BodyqRefusal::NotFinite`).
+
+- **Tests:** new crates/scx-surface/tests/chart_parameters.rs (3: a cylinder point on the turn nearest the hint (the turn is the rim length 2 pi r, scx uv being arc length) and its own turn with none; a point off the surface or not finite has none; a plane's parameters do not move toward a far hint). The body path keeps scx-bodyq `face_chart::a_wall_point_has_its_parameters_on_the_turn_nearest_the_hint`. The pin has no tests of `qualified_parameters` or `chart_parameters`. Removed: none.
+- No rig arm (a query, not a traced op). retries: none (diff checked: the `None` arms are the answer "no foot within tol", not a fallback). slow-downs: none (the same invert and unwrap as before, moved; no added work). sampled: none. solidcore bugs: none. pin-shape: none.
