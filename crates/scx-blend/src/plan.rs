@@ -3998,6 +3998,18 @@ fn one_side(body: &Brep, edges: [EdgeId; 2], sizes: [&Size; 2]) -> bool {
             },
         ) if first == f && second == s => (*along, *a),
         (
+            Chamfer::Offsets {
+                first,
+                second,
+                along,
+            },
+            Chamfer::Offsets {
+                first: f,
+                second: s,
+                along: a,
+            },
+        ) if first == f && second == s => (*along, *a),
+        (
             Chamfer::DistanceAngle {
                 distance,
                 angle,

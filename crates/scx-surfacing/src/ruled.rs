@@ -1204,7 +1204,8 @@ struct Strip {
     plane: Option<(Point3, Vec3, Vec3)>,
     /// A plane through a straight edge: its far edge is the line between its corners.
     line: bool,
-    /// The axis (a point, a direction) of a strip that is a piece of a cone.
+    /// The axis (a point, a direction) of a strip that is a piece of a cone, or of a cylinder
+    /// (a circle moved along its own axis): the face is revolved about it.
     cone: Option<(Point3, Vec3)>,
     /// The scale of a radial strip (a ring's or a cone's).
     scale: f64,
@@ -1220,6 +1221,7 @@ impl Strip {
         top: NurbsCurve<3>,
         s: &Sampled,
         d: f64,
+        eps: f64,
     ) -> Self {
         let (first, last) = (s.first, s.last);
         let line = s.planar && matches!(curve, Curve::Line(_)) && s.affine.is_some();
@@ -1243,6 +1245,22 @@ impl Strip {
                 (Some((c, a)), scale)
             }
             Some(Affine::Radial { scale, .. }) => (None, scale),
+            // a circle moved along its own axis is a piece of the circle's cylinder: decided
+            // from the edge's form and the one ruling (within the tolerance that found it
+            // constant), and revolved as a cone of one scale is (the pin builds the ruled
+            // NURBS form of the same surface)
+            Some(Affine::Translate(v)) if !s.planar => match &curve {
+                Curve::Circle(c) => {
+                    let axis = Vec3::from(c.frame().z());
+                    let off = v - axis * v.dot(axis);
+                    (
+                        (off.length() <= eps && v.dot(axis).abs() > eps)
+                            .then_some((c.frame().origin(), axis)),
+                        1.0,
+                    )
+                }
+                _ => (None, 1.0),
+            },
             _ => (None, 1.0),
         };
         Self {
@@ -2125,7 +2143,7 @@ fn plan(
             }
         }
         free.push(s.affine.is_none());
-        strips.push(Strip::new(e, curve, base, top, s, d));
+        strips.push(Strip::new(e, curve, base, top, s, d, eps));
     }
     Ok(Plan {
         chain,

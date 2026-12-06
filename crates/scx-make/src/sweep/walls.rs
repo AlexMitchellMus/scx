@@ -45,9 +45,11 @@
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
 //!   is not that one turn ([`Refusal::ArcTurn`]); a closed path that brings the profile back
 //!   turned ([`Refusal::ClosedTurned`], a twist law's case); a frame not at the path's start
-//!   along its tangent ([`Refusal::Placement`]); a piece that sweeps a profile vertex along
-//!   an edge not provably longer than the resolution ([`Refusal::ShortPiece`], certified by
-//!   `rail_length`: a line about the resolution long, or an arc turning a vertex that far).
+//!   along its tangent ([`Refusal::Placement`], but for an open chain tilted at the start
+//!   of a path of lines, its plane not holding the tangent: kc-make6); a piece that sweeps a
+//!   profile vertex along an edge not provably longer than the resolution
+//!   ([`Refusal::ShortPiece`], certified by `rail_length`: a line about the resolution long,
+//!   or an arc turning a vertex that far).
 //!
 //! What is not checked: the swept body meeting itself across pieces that are not
 //! neighbours (a path that comes back near itself).
@@ -82,6 +84,7 @@ use crate::extrude::{general_reach, given, loops_of, ruled_loop, ruled_net, segm
 use crate::face_nurbs::face_surface;
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
+use crate::screw::arc_nurbs;
 
 /// Merged vertices by (section, outer-loop vertex): the place and its accuracy (mm) when
 /// past the zone.
@@ -506,6 +509,19 @@ impl Place {
         }
     }
 
+    /// The place `from` moved along the unit `t` onto the plane through `at` square to `n`:
+    /// each profile point's image there, an affine map of the profile (not rigid).
+    fn onto(from: &Self, t: Vec3, at: Point3, n: Vec3) -> Self {
+        let tn = t.dot(n);
+        let along = |v: Vec3| v - t * (v.dot(n) / tn);
+        Self {
+            at: from.at + t * ((at - from.at).dot(n) / tn),
+            ex: along(from.ex),
+            ey: along(from.ey),
+            rigid: false,
+        }
+    }
+
     fn point(&self, q: Point2) -> Point3 {
         self.at + (self.ex * q.x + self.ey * q.y)
     }
@@ -580,6 +596,9 @@ struct Plan {
     /// axes starts: the one vertex it is across them, and its accuracy beyond the
     /// resolution (`turns`).
     turns: Turns,
+    /// Whether the section is tilted from the path (an open chain along lines, kc-make6): its
+    /// arcs' walls and rims are their exact rational forms ([`oblique_wall`]).
+    oblique: bool,
     /// The start's and the end's tangent.
     tangents: [Vec3; 2],
     closed: bool,
@@ -673,7 +692,21 @@ impl Plan {
         let (first, last) = (station(0)?, station(n)?);
         let offset = frame.origin().distance(first.at);
         let tilt = (*frame.z() - first.tangent.as_vec()).length();
-        if !(offset <= zone && tilt <= G1_TANGENTS) {
+        // An open chain tilted from a path of lines (kc-make6, KC-18), as SolidCraft sweeps it
+        // where it lies: each line's walls the section carried by the path's turns and moved
+        // along the line, cut at each corner on the mitre plane, exactly. The runs meet there
+        // whatever the tilt: the reflection `M` in the mitre plane takes the arriving tangent
+        // `t1` to `-t2` and agrees with the corner's turn `R` square to `t1`, so for a section
+        // point `q = q' + c t1` (`q'` square to `t1`) `M q - R q = -2 c t2`: the arriving
+        // wall's line through `q` along `t1` reflects onto the leaving wall's line through
+        // `R q` along `t2`, and the two meet on the plane. A section whose plane holds the
+        // path's direction, or along a path with an arc piece, is still refused.
+        let oblique = open
+            && tilt > G1_TANGENTS
+            && frame.z().dot(first.tangent.as_vec()).abs() > G1_TANGENTS
+            && !path.is_closed(doc.resolution())
+            && joints.iter().all(|(p, ..)| matches!(p, Piece::Line { .. }));
+        if !(offset <= zone && (tilt <= G1_TANGENTS || oblique)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
         let (x, y) = (*frame.x(), *frame.y());
@@ -844,10 +877,19 @@ impl Plan {
             } else if let Some((_, _, Some(c))) = joints.get(k) {
                 let s = station(n + 1 + corner)?;
                 corner += 1;
-                let d = (c.to.as_vec() - c.from.as_vec())
-                    .normalized()
-                    .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-                Place::mitre(s.at, &s.turn, d.as_vec(), c.stretch, x, y)
+                if oblique {
+                    // the arriving line's section moved along it onto the mitre plane
+                    let (from, t) = rigid
+                        .get(k - 1)
+                        .copied()
+                        .ok_or(MakeError::Defect(Defect::Interval))?;
+                    Place::onto(&from, t, s.at, bisector(c.from.as_vec(), c.to.as_vec())?)
+                } else {
+                    let d = (c.to.as_vec() - c.from.as_vec())
+                        .normalized()
+                        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+                    Place::mitre(s.at, &s.turn, d.as_vec(), c.stretch, x, y)
+                }
             } else if let (0, Some((axis, angle))) = (k, closing) {
                 let d = (t_start - t_end)
                     .normalized()
@@ -912,7 +954,7 @@ impl Plan {
                     walls.push(if line && on(i) && on(i + 1) {
                         None
                     } else {
-                        Some(wall(run, &place, ends, t, s, lp.at(i), zone)?)
+                        Some(wall(run, (&place, oblique), ends, t, s, lp.at(i), zone)?)
                     });
                 }
                 per_loop.push(walls);
@@ -926,6 +968,7 @@ impl Plan {
             surfaces,
             on_axis,
             turns,
+            oblique,
             tangents: [t_start, t_end],
             closed,
             open,
@@ -997,13 +1040,16 @@ pub(super) fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
 #[allow(clippy::too_many_arguments)]
 fn wall(
     run: Run,
-    place: &Place,
+    (place, oblique): (&Place, bool),
     [from, to]: [&Place; 2],
     t: Vec3,
     s: &Segment,
     at: SegmentRef,
     zone: f64,
 ) -> Result<Surface, MakeError> {
+    if oblique {
+        return oblique_wall(place, [from, to], t, s, at);
+    }
     if s.is_general() {
         return match run {
             Run::Line => {
@@ -1126,6 +1172,43 @@ fn wall(
             }
         }
     }
+}
+
+/// The wall of segment `s` on a line piece along `t` for a section tilted from it (the
+/// oblique open chain, kc-make6): a line's the plane through it and `t`, front right of its
+/// travel as the square wall's; any curve's the ruled surface from its exact form in the
+/// start section `from` to its form in the end section `to` (an arc's rational quadratic
+/// pieces, [`arc_nurbs`]): both are affine images of the profile with the same weights, so
+/// each ruling is the piece's direction and the surface is the oblique extrusion, which for
+/// an arc is an elliptic cylinder, not the square wall's circular one.
+fn oblique_wall(
+    place: &Place,
+    [from, to]: [&Place; 2],
+    t: Vec3,
+    s: &Segment,
+    at: SegmentRef,
+) -> Result<Surface, MakeError> {
+    let rims = match *s {
+        Segment::Line { start: a, end: b } => {
+            let along = place.dir((b.x - a.x, b.y - a.y));
+            let frame = Frame::new(place.point(a), along.cross(t), along)
+                .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+            return Ok(Surface::Plane(Plane::new(frame)));
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let rim = |p: &Place| arc_nurbs(centre, start, end, sense, &|q| p.point(q));
+            [rim(from)?, rim(to)?]
+        }
+        _ if s.is_general() => [general_rim(from, s, at)?, general_rim(to, s, at)?],
+        _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
+    };
+    let [a, b] = &rims;
+    Ok(face_surface(Arc::new(ruled_net([a, b], [0.0, 1.0])?)))
 }
 
 /// A general segment placed by `place` (a rigid station or a mitre, both affine) as the exact
@@ -1735,6 +1818,28 @@ impl<'p, 'd> Build<'p, 'd> {
         }
         let s = self.segment(l, i)?;
         let (va, vb) = (self.vertex(k, l, i)?, self.vertex(k, l, i + 1)?);
+        let oblique_arc = match s {
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } if self.plan.oblique => {
+                Some(arc_nurbs(centre, start, end, sense, &|q| place.point(q))?)
+            }
+            _ => None,
+        };
+        if let Some(curve) = oblique_arc {
+            // the oblique wall's own iso curve, so the edge lies on it to the bit
+            let along = curve.domain();
+            let e = (
+                self.asm
+                    .edge(Curve::Nurbs(Arc::new(curve)), along, [va, vb])?,
+                Sense::Forward,
+            );
+            self.rims.insert((k, l, i), e);
+            return Ok(e);
+        }
         if s.is_general() {
             let curve = general_rim(&place, &s, self.at(l, i)?)?;
             let along = curve.domain();
