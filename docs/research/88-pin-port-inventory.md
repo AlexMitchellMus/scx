@@ -40718,6 +40718,24 @@ sampled: none. retries: none. slow-downs: none added (a cheaper curve read). sol
 - Cost: the case (load, #1, #2, #3) takes 60.11e9 instructions:u on one pinned core (best of 3) and 2.6 s; on main it took 34 s or more and then refused. The pin's op was not measured: there is no rig pin-cost tool.
 - Tests: scx-check tests/faces_cross.rs `kept_pairs_are_not_asked_again`, plus the rig line.
 - retries: none. slow-downs: none; work is removed, and the case-cost batch is the coordinator's. sampled: none. solidcore bugs: none.
+## boolean14 port slice 4 as built (12-06, area-boolean14-4): a periodic window a rounding across its seam (PF1280 part A, 23057)
+
+Cases: sweeps/23057-sweep-circle-round-a-bend-tighter-than-it (square, tilted 1e-9, tilted 1e-10, tilted minus 1e-10), op #3 (the first union, [Cylinder, Procedural], SsiPair Unresolved size 1.34).
+
+Cause, traced: the revolved face's box runs from u -5.55e-17. Its surface is periodic in u (period 1, base 0) with its seam at 0, so the window the face-face stage passes to the general intersector (`one_period`) crossed the seam by a rounding. The procedural's NURBS image has a knot at the seam, so the intersector's pieces held one of width 5.5e-17 on the far side of it, along the face's rim u = 0, where the cylinder and the revolved face are tangent along the shared profile circle. Neither the trace nor the valley floors read a piece of no width (`valley::piece` reaches its depth limit at the corner; `field::piece_error` Stall), so the pair was Unresolved.
+
+Fix: `scx_surface::one_period` cuts a procedural surface's periodic direction shorter than the period, whose end lies a rounding (16 ulps of the period) past a seam, back to that seam. Only a procedural surface's: its NURBS image is built over the window; a NURBS surface reads on any copy of its closed net (PF826), and cutting a NURBS window (first version) refused scx-weld's two-edge corner test, where a curve crosses the seam. The face-face stage cuts each window on the face's own surface before the read surface's (`faceface`), since a procedural face is traced through its net. This is the rule it already applies to a window a few ulps wider than the period, or past a bounded domain's end: a face's box is a rounded-out enclosure, and the strip past the seam holds none of the face's points.
+
+Mapping: no pin function of its own (the pin's face boxes are its pcurves' own ranges); scx's rounded-out face box crossed the seam.
+
+Rows (rig, op #3 still refused, now at a later stage):
+- square and tilted 1e-9: ssi_pair -> no_exact_pcurve: the new tangent curve's pcurve on the procedural face, PcurveFitError::ProceduralFace (PF1217, scx_surface::spline_pcurve refuses every procedural face).
+- tilted 1e-10: ssi_pair -> nurbs (`Nurbs { operand 1, at Edge 0, site: AfterFoot }`, part B's contact/classify sites).
+- tilted minus 1e-10: still ssi_pair, but now `Uncertified` at (2, -6e-11, 1.0) (the traced tangent branch along the shared circle, refused by `Found::traced`), no longer `Unresolved` over the whole pair. Not fixed here.
+
+Tests added (scx-surface read.rs): `only_a_procedural_window_is_cut_at_its_seam`. None removed. Changed on purpose: scx-surface eval_tp `a_revolution_box_a_hair_past_the_seam_is_read_through_its_net` now expects no strip for the -3.47e-16 hair (the window is cut to the seam, still read through the net); the -1e-12 hair keeps its strip.
+
+sampled: none. retries: none. slow-downs: none (a few comparisons per window). solidcore bugs: none.
 
 ## defeature3 port slice 1 as built (12-06): PF1239 slice 2 part, rings of plane neighbours with any edges, and a cycle over two neighbours
 - `solidcore::blend::feature_executive::ext_surface_rebuild` -> `scx_local::delete::extended::close` (partial, wider):

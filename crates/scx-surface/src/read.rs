@@ -28,12 +28,39 @@ use crate::Surface;
 /// direction bounded at one end is cut back at that end: a cone has no points past its
 /// apex, and a face running to the apex has a box a few ulps past it, which the cone's
 /// NURBS image refuses (PF1032).
+///
+/// A periodic direction shorter than the period whose end lies a rounding past a seam
+/// (`base` plus a whole number of periods) is cut back to that seam the same way: a face
+/// that starts at the seam has a box a few ulps across it, and the strip past it is a piece
+/// of no width on the far side of the NURBS image's knot there, which no trace reads
+/// (PF1280: 23057, a revolved face starting at its profile's seam). Only a procedural
+/// surface's: its NURBS image is built over the window, while a NURBS surface reads on any
+/// copy of its closed net (PF826), and cutting its window puts a curve that crosses the
+/// seam on the window's rim (scx-weld's two-edge corner refused there).
 #[must_use]
 pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
+    let procedural = matches!(s, Surface::Procedural(_));
     let axis = |dom: ParamDomain, e: Extent1d| match dom {
         ParamDomain::Periodic { period, base, .. } if e.length() >= period => {
             Extent1d::new(base, base + period).unwrap_or(e)
+        }
+        ParamDomain::Periodic { period, base, .. } if period > 0.0 && procedural => {
+            let seam = |x: f64| base + ((x - base) / period).round() * period;
+            let rounding =
+                |x: f64, at: f64| (x - at).abs() <= 16.0 * f64::EPSILON * (period + at.abs());
+            let (lo, hi) = (seam(e.min()), seam(e.max()));
+            let lo = if lo > e.min() && lo < e.max() && rounding(e.min(), lo) {
+                lo
+            } else {
+                e.min()
+            };
+            let hi = if hi < e.max() && hi > lo && rounding(e.max(), hi) {
+                hi
+            } else {
+                e.max()
+            };
+            Extent1d::new(lo, hi).unwrap_or(e)
         }
         ParamDomain::Bounded(b) => e.intersect(b).unwrap_or(e),
         ParamDomain::AtLeast { from, .. } if e.min() < from => {
@@ -140,4 +167,24 @@ fn cut_back(
     let p = jet.get(along.0, along.1)?;
     let speed = Vec3::new(p[0], p[1], p[2]).norm();
     Some((cut, Ivl::from(delta) * speed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cylinder;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    /// PF1280: an analytic kind's or a NURBS surface's window a rounding across its seam
+    /// is kept (a procedural one's is cut: scx-surface `eval_tp`
+    /// `a_revolution_box_a_hair_past_the_seam_is_read_through_its_net`).
+    #[test]
+    fn only_a_procedural_window_is_cut_at_its_seam() {
+        let cyl = Surface::Cylinder(
+            Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let past = Extent2d::from_bounds(-2.0 * f64::EPSILON, 0.0, 1.0, 1.0).unwrap();
+        assert_eq!(one_period(&cyl, past), past);
+    }
 }
