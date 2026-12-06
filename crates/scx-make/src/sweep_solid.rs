@@ -15,6 +15,10 @@
 //!   planar face or has both ends on the quadric, and then its midpoint is on that plane;
 //!   either way some prism's base crosses it, and a point of the sum outside `B` and `B + v`
 //!   is that crossing moved forward by less than `v`.
+//! - **Drum route** (a cylinder closed by two caps square to its axis, slid at an angle to
+//!   the axis): no union; the sum is convex and its boundary is written face by face
+//!   (`sweep_drum`). The quadric route would need the caps' oblique prisms, whose elliptic
+//!   walls the Boolean does not take yet.
 //!
 //! The faces' leans come from HL5's [`sweep_rim`]; the union is BO12's balanced fold
 //! [`boolean_all`].
@@ -118,6 +122,10 @@ pub enum Route {
     /// A turn of a body bounded by planes at any angle to the axis: the body and the solid
     /// each front piece of its faces sweeps (`sweep_turn_planes`, the pin's prism route).
     TurnFaces,
+    /// A drum (a cylinder closed by caps square to its axis) slid at an angle to its axis:
+    /// the boundary of the body summed with the motion, written face by face with no union
+    /// (`sweep_drum`).
+    Drum,
     /// A path of pieces: the union of what each piece swept from its own start
     /// ([`sweep_solid_pieces`](crate::sweep_solid_pieces)).
     Pieces,
@@ -288,7 +296,7 @@ pub enum SweepSolidUnsupported {
     },
     /// A planar face with a circular edge crosses the motion obliquely: its prism's wall
     /// is an elliptic cylinder, a NURBS face the Boolean does not take yet, so it is refused
-    /// before any work.
+    /// before any work (a lone drum at an angle to its axis takes the drum route instead).
     ObliqueArc {
         /// The face.
         face: FaceId,
@@ -780,6 +788,9 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
     // union of the body and its moved copy would meet two coaxial cones as near as the slide
     // is short (MR1y).
     if let Some(s) = crate::sweep_revolved::along(body, v, dir.as_vec(), cx)? {
+        return Ok(s);
+    }
+    if let Some(s) = crate::sweep_drum::slide(body, v, cx)? {
         return Ok(s);
     }
     let rim = sweep_rim(body, dir, cx).map_err(SweepSolidError::Rim)?;
