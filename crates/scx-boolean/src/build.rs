@@ -716,8 +716,12 @@ fn merge(
                 }
             }
             // Coincident surfaces have parallel normals where they meet, so the normals, read
-            // first, also spare the surface test for faces at an angle.
-            _ if core::mem::discriminant(s0) == core::mem::discriminant(s1) => {
+            // first, also spare the surface test for faces at an angle. Two procedural
+            // records on one surface (twin walls on collinear pieces of a line, PF1560) stay
+            // apart for the reason equal ones do above (BO32).
+            _ if core::mem::discriminant(s0) == core::mem::discriminant(s1)
+                && !matches!(s0, Surface::Procedural(_)) =>
+            {
                 one_side() && {
                     let key = (k0.side, k0.of, k1.side, k1.of);
                     if let Some(&on) = same_surface.get(&key) {

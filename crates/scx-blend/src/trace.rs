@@ -4846,7 +4846,19 @@ impl<'a> Tracer<'a> {
             let mut found: [Option<([f64; 2], Station)>; 2] = [None, None];
             for (j, slot) in found.iter_mut().enumerate() {
                 if open.get(j).copied().unwrap_or(false) {
-                    *slot = here.exit(j, &cur, &knot, &span, dir, budget, stop)?;
+                    *slot = match here.exit(j, &cur, &knot, &span, dir, budget, stop) {
+                        Ok(x) => x,
+                        // toward a vanishing end the exit search's halving can come within
+                        // the round's zero width, where the station's Jacobian is singular
+                        // and its solve is not decided (#15767's link from W down, t 2e-7
+                        // short of the end): the leg closes from the last knot as a refused
+                        // step toward that end does, the pin closing its trace at the
+                        // tangent point (`c3_trace_start` reverses away from such a point)
+                        Err(err @ TraceError::Station { .. }) if here.vanishes(dir).is_some() => {
+                            return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
+                        }
+                        Err(err) => return Err(err),
+                    };
                 }
             }
             // a rail that reaches a join on the smooth edge its face continues across is

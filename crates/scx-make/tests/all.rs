@@ -22,6 +22,7 @@ mod frames;
 mod frames_path_tp;
 mod gordon;
 mod gordon_truth;
+mod helix_ball_ends;
 mod insert_tangent_floor;
 mod inward_finish;
 mod loft;
