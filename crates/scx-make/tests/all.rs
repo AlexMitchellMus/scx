@@ -90,6 +90,7 @@ mod split_spline_face;
 mod sweep;
 mod sweep_along;
 mod sweep_any_curve;
+mod sweep_axis_corner;
 mod sweep_back_to_back;
 mod sweep_bridges;
 mod sweep_collinear_upright;
