@@ -150,7 +150,7 @@ pt-23f420415a132867#0 built - pin=built -
 pt-241702ce2f290763#0 built - pin=built -
 pt-24665c654a88e410#0 refused - pin=refused geom_passes_over_end_face fits 0.1671068
 pt-249930971299dd62#0 built sampled pin=built owed=RibTrace
-pt-250896232e390993#0 refused - pin=built blend_too_large
+pt-250896232e390993#0 built sampled pin=built owed=RibTrace
 pt-25205966e87eb5c8#0 built - pin=built -
 pt-257f4a4f88faa674#0 built - pin=built -
 pt-258ae7be7cdb13bd#0 built - pin=built -
@@ -295,7 +295,7 @@ pt-4134843aba1abd49#0 refused - pin=refused blend_too_large
 pt-4168381316add97c#0 built - pin=built -
 pt-416c6b8d70b96c11#0 built - pin=built -
 pt-416c88890bc0b66b#0 built - pin=built -
-pt-41be0065b59bd607#0 refused - pin=built blend_too_large
+pt-41be0065b59bd607#0 built sampled pin=built owed=RibTrace
 pt-41d343986f521d02#0 built - pin=built -
 pt-41de3c2bab6a72d4#0 built sampled pin=built owed=ScxRetry
 pt-42a4906509cbb39c#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3.05 off it at the edge: an offset below 3 fits)
@@ -440,7 +440,7 @@ pt-5ca24ff7c4c05a5f#0 built - pin=built -
 pt-5cba2cbe32c758ab#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
 pt-5cc4002800e6d56e#0 built - pin=built -
 pt-5cf91e8f136cce51#0 built - pin=built -
-pt-5d635b76f3c4aa15#0 refused - pin=built blend_too_large
+pt-5d635b76f3c4aa15#0 built sampled pin=built owed=RibTrace
 pt-5d83d6a35986c1fb#0 built - pin=built -
 pt-5dd9286d12aa2c90#0 built sampled pin=refused owed=VanishingNet
 pt-5df98a5412a299e9#0 built - pin=refused -
@@ -548,7 +548,7 @@ pt-6f3a7fc59b261c24#0 built - pin=built -
 pt-6f3fe1d3a10d5f8d#0 built - pin=built -
 pt-6f41a7f98046a6a4#0 built - pin=built -
 pt-6f4d8b5b5838e972#0 refused - pin=refused blend_too_large
-pt-6f5a40b330ca5844#0 refused - pin=built blend_too_large
+pt-6f5a40b330ca5844#0 built sampled pin=built owed=RibTrace
 pt-6f6f8d5e26d11475#0 built - pin=built -
 pt-6fa18c9b2add6a92#0 built - pin=refused -
 pt-6fd579d93a285d7c#0 built - pin=built -
@@ -676,7 +676,7 @@ pt-877f051f11dac03a#0 built sampled pin=built owed=RibTangentEnd
 pt-87aa1f94b8841a60#0 built - pin=built -
 pt-881121e785df7fb7#0 built - pin=built -
 pt-881cc27c62e69473#0 built sampled pin=built owed=RibTrace
-pt-88593053d7927aec#0 refused - pin=built blend_too_large
+pt-88593053d7927aec#0 built sampled pin=built owed=RibTrace
 pt-889bae22f333cd98#0 refused - pin=refused blend_too_large
 pt-88a10d773d5febc5#0 refused - pin=built blend_face_closes_to_point
 pt-892e7565262982d0#0 built - pin=built -
@@ -1024,7 +1024,7 @@ pt-cd7e3bdbf56db433#0 refused - pin=refused blend_too_large
 pt-cde26c13863d290b#0 built - pin=built -
 pt-ce16c25c151dcbb2#0 built - pin=built -
 pt-ce828417523d4a26#0 built - pin=built -
-pt-ce9214c310907398#0 refused - pin=built blend_too_large
+pt-ce9214c310907398#0 built sampled pin=built owed=RibTrace
 pt-cea35836e499d522#0 built - pin=built -
 pt-cea9daea290576ae#0 built - pin=built -
 pt-ceaf418d4d0d2a75#0 built - pin=built -
