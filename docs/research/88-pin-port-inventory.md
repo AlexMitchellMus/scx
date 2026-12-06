@@ -45219,6 +45219,55 @@ PF1241's `onto_knots`), so nothing was left there.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
 
+## boolean28 port slice 1 as built (12-06, area-boolean28-1): PF670 R2, bands where nested walls cannot be told apart
+
+The coordinator's 12-06 ruling "walls within a few zones" (R2), as amended (only below stage 4's small-angle bar,
+sin theta <= 2/OBLIQUE; route Intersection::Mixed), confirmed 12-06 (only walls facing the same way, one nested
+in the other; side-by-side pairs keep their plain crossing, as on main), and ruled again 12-06 after the first CI
+(bands only where the exact route cannot decide: below). Built by boolean27, finished here.
+
+- The switch (derived, not tuned): the exact crossing route decides the crescents' material between the crossings
+  at a point off both walls by more than the tolerance, so it resolves only where the thinner crescent parts the
+  walls by more than 2 tol somewhere. Its widest parting is |c| - |r_a - r_b| (centres' offset less the radii's
+  difference); less the tilt's reach and the rounding, where that is proved > 2 tol every crossing stays plain and
+  exact, as on main. Otherwise every point of the thinner crescent is within the tolerance of a wall: one coincident
+  place by the resolution, and the band answers. On the screws (z 1e-5): d >= 3e-5 plain (main built all of these
+  exactly), d <= 2e-5 banded (main refused all but one, below).
+- First cut (CI run 47671623074, rejected by the coordinator): bands for every nested crossing under the bar moved
+  SolidCraft #1984's two corpus lines from built truth+pin to built truth (near-coaxial pin, d 5.6e-4: 1.6e-4 off
+  truth where main was 1e-12, area -1.1%). With the switch both lines are back to built truth+pin.
+- scx-ssi `analytic/band.rs` (new): for each Transversal crossing of two parallel cylinders under the bar and under
+  the switch, the band where the walls stay within the zone is one coincident piece (cut at either wall's seam and
+  turn), bounded by two rulings. Each ruling sits midway between a's point at gap +-z (closed form, the radical line
+  of a's circle and b's circle grown by +-z) and its foot on b, z/2 from both walls; the distances are carried as
+  the curve's `near` (the accuracy the pieces record). quadric.rs `parallel` merges plain crossings and bands into
+  Pieces / Mixed / Coincident. Trig through scx_num::fmath (determinism).
+- scx-boolean faceface.rs: a band's ruling end (`edge_end`, band flag) is taken from the closed form: its stretch
+  along the other wall's rim to a contact inside the band is not proved again by the gap search (the gap there is
+  the zone itself, a tie), and the new point takes the other face's rim edges near it. The stretch's middle must be
+  within the reach itself, with no slack for the far point's gap: a stretch to the band's other ruling end, across
+  the walls' parting, tied with that slack at a parting of 1.5 zones and put the hole's rim on the shank's wall
+  (`Defect(Trace)` at d = 1.5e-5, which main built).
+- Results: every screw main built (d 3e-5 to 8.5e-3) is unchanged, to 1e-7 of the closed form (the #24064 tests keep
+  1e-7). Banded builds against truth, bound = band area x z (2 bands x 2 r asin(z/d) x 3 x z, the rulings' `near`
+  over the band): d 1.5e-5 plate less shank dv 3.4e-5 (bound 1.3e-4; main built it); d 2e-5 shank union and cut,
+  both orders, new, within bound. Every body passes scx_check's contract.
+- Builds (192-row sweep, d 5e-6 to 8.5e-3): none lost; new: d 2e-5 plain shank union and cut, both orders. d 1.5e-5
+  common now refuses ThinnerThanResolution (main Defect). Still refused, as on main: d 1e-5 and 1.2e-5 every op,
+  d 1.5e-5 and 2e-5 the screw, d 2e-5 common. PF670 stays open for d < 3 zones.
+- Tests: scx-ssi band.rs unit tests; quadrics.rs `steep_and_shallow_parallel_crossings_keep_their_lines_and_a_thin_one_is_banded`
+  (right angle and 6 degrees at 0.1 apart plain against truth; 1.5 tol apart banded, up to four pieces a band);
+  `parallel_cylinders_across_their_tangencies` unchanged from main (k=-4 parts by 4 tol: plain). scx-boolean
+  interference.rs: new `a_screw_off_its_hole_by_three_zones_keeps_its_exact_crossings` (1e-7) and
+  `a_shank_off_its_hole_by_under_three_zones_is_built_where_main_built_it` (band bound). Removed: none.
+- Cost (cpu_core instructions:u, one P-core, op only = run minus setup): d 5e-5..2e-4, 48 ops: main 1.14497G ->
+  1.14517G (+0.02%); d 3.92e-4..8.5e-3, 72 ops: 1.20591G -> 1.20620G (+0.02%): the switch only. Banded, d 1.5e-5
+  and 2e-5, 24 ops: 0.705G -> 5.730G (8.1x), 1 -> 5 built (the new builds' bands: interval gap proofs over the
+  pieces); includes d 1.5e-5 plate less shank, built on main too. First cut was 5.09x / 3.98x on the screws.
+- Mapping: none (beyond the pin; a ruled design for a pin tie). Ledger keys: none.
+- sampled: none. retries: none. slow-downs: banded ops only (d <= 2 zones), 8.1x over 24 ops, mostly cases main
+  refused; `// perf:` at quadric.rs. solidcore bugs: none new (the pin is wrong on these screws per PF670's row).
+  pin-shape: none.
 ## surfacing6 slice 2 as built (12-06, area-surfacing6-2): the law extension up to a body (KC-23)
 
 - New `scx_surfacing::law::law_up_to_body(body, edges, angle, target, cx) -> Done<NoItems>`: the

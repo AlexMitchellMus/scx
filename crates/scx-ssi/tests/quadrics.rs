@@ -286,6 +286,9 @@ fn parallel_cylinders_across_their_tangencies() {
             let t = st::cylinders_parallel(r1, r2, e, half).unwrap();
             let (a, b) = parallel_sides(&t, half);
             let name = format!("parallel {r1} {r2} {base} {k}");
+            // One inside the other the walls cross at about `sqrt(8 TOL / r)` rad, under the
+            // small-angle bar, but the thinner crescent parts them by `4 TOL`, over twice the
+            // tolerance: the exact route resolves it and the crossings stand (PF670).
             let (curves, points) = pieces(&name, solve(&a, &b));
             assert!(points.is_empty(), "{name}");
             assert_eq!(Some(curves.len()), want, "{name}: {curves:?}");
@@ -296,6 +299,70 @@ fn parallel_cylinders_across_their_tangencies() {
             }
         }
     }
+}
+
+/// A banded answer (PF670): `n` bands, each a coincident piece (up to four, cut at the walls'
+/// seams and turns) bounded by two lines along the axes, each line within half the tolerance (and its
+/// rounding) of both walls.
+fn banded(name: &str, ans: Closed<Intersection>, n: usize) {
+    let Closed::Solved(Intersection::Mixed {
+        overlaps,
+        curves,
+        points,
+    }) = ans
+    else {
+        panic!("{name}: {ans:?}");
+    };
+    // a band is cut at each wall's seam that falls in it, and where it wraps a wall's turn:
+    // up to four pieces
+    assert!(
+        (n..=4 * n).contains(&overlaps.len()),
+        "{name}: {overlaps:?}"
+    );
+    assert_eq!(curves.len(), 2 * n, "{name}");
+    assert!(points.is_empty(), "{name}");
+    for c in &curves {
+        assert!(c.near.mm() <= 0.5 * TOL * (1.0 + 1e-6), "{name}: {c:?}");
+        assert_eq!(c.contact, Contact::Transversal, "{name}");
+    }
+}
+
+/// Two parallel cylinders crossing at a right angle keep their two crossing lines: the band
+/// within the tolerance about each is `2 TOL` wide, under the small-angle bar's `16 TOL`.
+/// One inside the other at under 7 degrees (here about 6) but parting by far more than
+/// `2 TOL` keeps its lines too: the exact route resolves it. One inside the other never
+/// parting by more than `2 TOL`: each crossing is its band, bounded by the two lines where
+/// the walls part by the tolerance (PF670, the 12-06 rulings); side by side at a small angle
+/// the walls face apart and keep their crossing lines.
+#[test]
+fn steep_and_shallow_parallel_crossings_keep_their_lines_and_a_thin_one_is_banded() {
+    let half = 2.0;
+    let t = st::cylinders_parallel(1.0, 1.0, 2.0_f64.sqrt(), half).unwrap();
+    let (a, b) = parallel_sides(&t, half);
+    let (curves, points) = pieces("right angle", solve(&a, &b));
+    assert_eq!(curves.len(), 2);
+    assert!(points.is_empty());
+    assert!(curves.iter().all(|c| c.near.mm() == 0.0));
+    against_truth("right angle", &a, &b, &t);
+    // Nested and shallow (about 6 degrees) but parting by far more than twice the tolerance:
+    // the exact route resolves it, so it keeps its lines.
+    let t = st::cylinders_parallel(1.0, 1.0, 0.1, half).unwrap();
+    let (a, b) = parallel_sides(&t, half);
+    let (curves, points) = pieces("shallow", solve(&a, &b));
+    assert_eq!(curves.len(), 2);
+    assert!(points.is_empty());
+    against_truth("shallow", &a, &b, &t);
+    // Nested and never parting by more than twice the tolerance: banded.
+    let t = st::cylinders_parallel(1.0, 1.0, 1.5 * TOL, half).unwrap();
+    let (a, b) = parallel_sides(&t, half);
+    banded("thin", solve(&a, &b), 2);
+    banded("thin, turned", solve(&b, &a), 2);
+    let t = st::cylinders_parallel(1.0, 1.0, 2.0 - 1e-4, half).unwrap();
+    let (a, b) = parallel_sides(&t, half);
+    let (curves, points) = pieces("side by side", solve(&a, &b));
+    assert_eq!(curves.len(), 2);
+    assert!(points.is_empty());
+    against_truth("side by side", &a, &b, &t);
 }
 
 /// A tilt of the second axis within the tolerance over its reach is parallel; past it the
