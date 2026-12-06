@@ -38,7 +38,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_taper::{
-    Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, TaperUnsupported, extrude,
+    Corner, SQUARE_COS, Span, Taper, TaperError, TaperFaces, TaperRefusal, TaperUnsupported,
+    extrude, span_along,
 };
 
 fn mm(v: f64) -> Length {
@@ -726,4 +727,33 @@ fn a_horn_drafted_inward_still_builds() {
     for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
         built(&horn(), &plain(), [0.0, 0.5], 3.0, corner);
     }
+}
+
+/// The pin's capi rule for a drafted `smlib_extrude` ([`span_along`]): a direction along the
+/// profile's normal extrudes up, against it down; a direction off the normal by more than
+/// the pin's cosine margin, of no length or not finite is refused by name.
+#[test]
+fn a_drafted_extrusions_direction_only_picks_its_side() {
+    let f = Frame::WORLD;
+    let d = Length::from_mm(4.0);
+    assert_eq!(
+        span_along(&f, Vec3::new(0.0, 0.0, 2.0), d).unwrap(),
+        Span::new(Length::ZERO, Length::from_mm(4.0))
+    );
+    assert_eq!(
+        span_along(&f, Vec3::new(0.0, 0.0, -1.0), d).unwrap(),
+        Span::new(Length::ZERO, Length::from_mm(-4.0))
+    );
+    // within the margin: a tilt of 1e-6 rad has cosine 1 - 5e-13
+    assert!(span_along(&f, Vec3::new(1e-6, 0.0, 1.0), d).is_ok());
+    let oblique = |v: Vec3| match span_along(&f, v, d) {
+        Err(TaperError::Refused(TaperRefusal::Oblique { cos })) => cos,
+        other => panic!("{other:?}"),
+    };
+    let tilt = 1e-3_f64;
+    let cos = oblique(Vec3::new(fmath::sin(tilt), 0.0, fmath::cos(tilt)));
+    assert!(cos < SQUARE_COS && (cos - fmath::cos(tilt)).abs() < 1e-12);
+    assert!(oblique(Vec3::ZERO).is_nan());
+    assert!(oblique(Vec3::new(f64::NAN, 0.0, 1.0)).is_nan());
+    assert!(oblique(Vec3::X).abs() < 1e-15);
 }

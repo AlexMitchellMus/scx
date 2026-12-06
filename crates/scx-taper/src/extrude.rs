@@ -97,6 +97,38 @@ pub struct TaperFaces {
     pub corners: Vec<(SegmentRef, FaceId)>,
 }
 
+/// How near to one the cosine between a drafted extrusion's direction and its profile's
+/// normal must be ([`span_along`]): the pin's capi constant (`smlib_extrude`'s draft branch,
+/// `along.abs() < 1.0 - 1e-9` refused).
+pub const SQUARE_COS: f64 = 1.0 - 1e-9;
+
+/// The span of a drafted extrusion `distance` long from the profile's plane, `frame`'s `x, y`
+/// plane, in `direction`: `0` to `distance` along `frame`'s z axis where the direction goes
+/// that way, `0` to `-distance` where it goes the other. The direction only picks the side;
+/// it must be square to the plane (the pin's capi rule for a drafted `smlib_extrude`, whose
+/// kernel extrusion runs along the profile's normal).
+///
+/// # Errors
+///
+/// [`TaperRefusal::Oblique`] for a direction whose cosine with the normal is below
+/// [`SQUARE_COS`] in size, or that has no length or a coordinate not finite. The distance is
+/// checked by [`extrude`] ([`TaperRefusal::Span`]).
+pub fn span_along(frame: &Frame, direction: Vec3, distance: Length) -> Result<Span, TaperError> {
+    let cos = direction
+        .length_and_unit()
+        .filter(|_| direction.is_finite())
+        .map_or(f64::NAN, |(_, d)| d.as_vec().dot(frame.z().as_vec()));
+    if cos.is_nan() || cos.abs() < SQUARE_COS {
+        return Err(TaperError::Refused(TaperRefusal::Oblique { cos }));
+    }
+    let end = if cos > 0.0 {
+        distance.mm()
+    } else {
+        -distance.mm()
+    };
+    Ok(Span::new(Length::ZERO, Length::from_mm(end)))
+}
+
 /// Extrudes `region`, placed in `frame`'s `x, y` plane at `span.start`, along `frame`'s z
 /// axis to `span.end`, every wall leaning by `taper.angle`.
 ///

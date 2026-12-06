@@ -581,6 +581,42 @@ fn a_zero_inside_a_law_is_refused_by_name() {
     assert_eq!(below.unwrap_err().name(), "size_law");
 }
 
+/// SolidCraft's `laws_are_checked_as_the_capi_checks_them` (smlib `law_ok`, `law_pinches`,
+/// the capi's `smlib_fillet_variable` checks) on [`EdgeLaw::bspline`]: a clamped law of
+/// degree one to three builds; a knot vector of the wrong length, one not clamped, a
+/// negative radius, a degree past three, a non-finite knot or radius are each refused by
+/// name; a zero inside is a pinch, a zero at an end is not.
+#[test]
+fn laws_are_checked_as_the_capi_checks_them() {
+    let (_, v0) = top_front(&block());
+    let law = |p: usize, knots: &[f64], radii: &[f64]| {
+        let v: Vec<Length> = radii.iter().map(|&x| mm(x)).collect();
+        EdgeLaw::bspline(Measure::Radius, LawRound::CrossSection, p, knots, &v, v0)
+            .map_err(|e| e.name())
+    };
+    assert!(law(1, &[0.0, 0.0, 1.0, 1.0], &[1.0, 2.0]).is_ok());
+    assert_eq!(law(1, &[0.0, 0.0, 1.0], &[1.0, 2.0]), Err("size_law_knots"));
+    assert_eq!(
+        law(1, &[0.0, 0.5, 1.0, 1.0], &[1.0, 2.0]),
+        Err("size_law_knots")
+    );
+    assert_eq!(law(1, &[0.0, 0.0, 1.0, 1.0], &[-1.0, 2.0]), Err("size_law"));
+    assert_eq!(law(4, &[0.0; 7], &[1.0, 2.0]), Err("size_law_knots"));
+    assert_eq!(
+        law(1, &[0.0, 0.0, f64::NAN, 1.0, 1.0], &[1.0, 2.0, 1.0]),
+        Err("size_law_knots")
+    );
+    assert_eq!(
+        law(1, &[0.0, 0.0, 1.0, 1.0], &[f64::INFINITY, 2.0]),
+        Err("size_law")
+    );
+    assert_eq!(
+        law(1, &[0.0, 0.0, 0.5, 1.0, 1.0], &[1.0, 0.0, 1.0]),
+        Err("size_law_pinched")
+    );
+    assert!(law(1, &[0.0, 0.0, 1.0, 1.0], &[0.0, 1.0]).is_ok());
+}
+
 /// A law that runs to zero at an end is a round whose rails meet on the vertex there: each
 /// section, and the volume, to the closed forms of a law that does not. A conic, a chord's
 /// width and a law zero at both its ends with it.
