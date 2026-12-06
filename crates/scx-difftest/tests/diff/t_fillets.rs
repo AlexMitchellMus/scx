@@ -173,7 +173,15 @@ const DIFFERS: [(&str, &str); 4] = [
 /// `int_21^23 (r - sqrt(r² - (23 - ρ)²)) ρ (asin(21/ρ) - a) dρ = 23.903652827`; the ball's
 /// sector, turned `π/2 - a`, `(π/2 - a) r³/6 = 1.978306459`; and the whole height over the
 /// `0.747259428 mm²` between that sector and the sharp corner, `7.472594283`.
-const TRUTHS: [(&str, usize, f64, f64); 12] = [
+///
+/// `pt-66197eecf85b9978#0` (the pin's #19505 test at 0.93, row `PF1458`,
+/// `bug:fin-top-round-refused-between-sizes-it-builds`): a tube of radius 10 with a fin
+/// `y = -0.62..0` whose roots are rounded 1, the fin top's round 0.93. The input in closed form,
+/// `7500 π` plus 55 times the fin's section outside the tube and the two root spandrels, is
+/// 23751.739187507 (the pin's own volume to 1e-9); the round adds the pin test's
+/// `fin_top_round_volume(-0.62, 0.93)`, the torus over the fin's top by Simpson's rule at 4000
+/// steps between the angles where the rail passes each side's root, 0.259765683.
+const TRUTHS: [(&str, usize, f64, f64); 13] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -231,6 +239,7 @@ const TRUTHS: [(&str, usize, f64, f64); 12] = [
         ACCURACY,
     ),
     ("851-fillet-arc-then-top-front", 3, 9524.343805690, ACCURACY),
+    ("pt-66197eecf85b9978", 0, 23751.998953190, ACCURACY),
 ];
 const OPS: [&str; 5] = [
     "blend_dropping",
