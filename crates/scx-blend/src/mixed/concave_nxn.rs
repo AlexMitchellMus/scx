@@ -36,11 +36,13 @@
 //! (the circular arc where that point is as far from both ends, else the parabola), the
 //! cubic Hermite where they meet behind an end, the line where both rails run along the
 //! chord (row `PF1288`). Its transversal field is `T`'s normal crossed with the numerator of
-//! its derivative, square to the side for the rational arc too. The pin's cubic
-//! replacement (`test_rail_rail_interpolation_curve`, WR-300's
-//! `create_cubic_rail_rail_interpolant`) runs where the corner vertex lies on the side's
-//! convex side; on the `box_diff_cyl` rows it lies on the concave side (checked), so it
-//! does not run there and is not built here.
+//! its derivative, square to the side for the rational arc too. Where the corner vertex
+//! lies on the side's convex side (the pin's `test_rail_rail_interpolation_curve`; the
+//! `box_diff_cyl` rows lie on the concave side, a `K` much larger than `A` and `B` on the
+//! convex side) the side is WR-300's cubic replacement ([`wr300_cubic`], the pin's
+//! `create_cubic_rail_rail_interpolant` built as the cubic it names: docs/12
+//! `wr300-cubic-degree-two`), two cubic pieces from `tb` to `ta` tangent to the rails and
+//! pulled toward their crossing.
 //!
 //! **The face (`PT67g'b2`).** The bicubically blended Coons patch in homogeneous
 //! coordinates of the four sides and their ribbons ([`algebra::coons`]), each ribbon in
@@ -319,7 +321,23 @@ pub(crate) fn corner(
             + top_plane.frame().x().as_vec() * q.x
             + top_plane.frame().y().as_vec() * q.y
     };
-    let side_t: Vec<Point3> = bez.iter().map(|&q| lift(q)).collect();
+    let mut side_t = TSide {
+        brk: vec![0.0, 1.0],
+        pieces: vec![(bez, w)],
+    };
+    // WR-300 (the pin's `test_rail_rail_interpolation_curve`): where the corner vertex lies
+    // on the side's convex side, the side is replaced by the cubic through the rails'
+    // crossing's pull (`create_cubic_rail_rail_interpolant`, built as the cubic it names:
+    // docs/12 `wr300-cubic-degree-two`)
+    if side_t
+        .vertex_on_convex_side(chart(vp))
+        .ok_or(patch(MixedStep::Table))?
+    {
+        let x = meeting(chart(tb), flat(db), chart(ta), flat(da))
+            .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
+        side_t = wr300_cubic(chart(tb), flat(db), chart(ta), flat(da), x)
+            .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
+    }
 
     // the sides: K fb to fa (v = 0), T tb to ta (v = 1), B fb to tb (u = 0), A fa to ta (u = 1)
     let patch_of = |e: EdgeId, from: Point3, to: Point3| -> Result<(Srf, f64, f64), CornerError> {
@@ -347,27 +365,9 @@ pub(crate) fn corner(
     let side_k = image(&srf_k, [uk0, 0.0], [uk1, 1.0], [s0, s1]).map_err(patch)?;
     let side_a = image(&srf_a, [ua, 0.0], [ua, 1.0], [0.0, 0.0]).map_err(patch)?;
     let side_b = image(&srf_b, [ub, 0.0], [ub, 1.0], [0.0, 0.0]).map_err(patch)?;
-    let conic = Crv {
-        brk: vec![0.0, 1.0],
-        seg: vec![
-            side_t
-                .iter()
-                .zip(&w)
-                .map(|(&p, &wi)| algebra::point(p, wi))
-                .collect(),
-        ],
-    };
+    let conic = side_t.crv(&lift);
     // T's in-plane normal to the side, n x c' (c' by the numerator of its derivative)
-    let across = Crv {
-        brk: vec![0.0, 1.0],
-        seg: vec![
-            tangent_numerator(&side_t, &w)
-                .ok_or(patch(MixedStep::Table))?
-                .into_iter()
-                .map(|d| algebra::dir(n_top.cross(d)))
-                .collect(),
-        ],
-    };
+    let across = side_t.across(&lift, n_top).ok_or(patch(MixedStep::Table))?;
     let size = 1.0
         + points
             .iter()
@@ -390,7 +390,7 @@ pub(crate) fn corner(
             )),
             Some((
                 Arc::new(Surface::Plane(*top_plane)),
-                chart_curve(&bez, &w).ok_or(table)?,
+                side_t.chart_curve().ok_or(table)?,
             )),
             Some((
                 round(&srf_b).map_err(patch)?,
@@ -752,21 +752,208 @@ fn tangent_numerator(p: &[Point3], w: &[f64]) -> Option<Vec<Vec3>> {
     Some(vec![(p1 - p0) * (2.0 * m), p2 - p0, (p2 - p1) * (2.0 * m)])
 }
 
-/// The uv curve over `[0, 1]` with Bezier control points `pts` and weights `w`.
-fn chart_curve(pts: &[Point2], w: &[f64]) -> Option<Curve2> {
-    let p = pts.len().checked_sub(1).filter(|&p| p > 0)?;
-    let knots: Vec<f64> = std::iter::repeat_n(0.0, p + 1)
-        .chain(std::iter::repeat_n(1.0, p + 1))
-        .collect();
-    let knots = KnotVector::new(p, knots).ok()?;
-    let rational = w.iter().any(|&x| x != 1.0);
-    NurbsCurve::new(
-        knots,
-        pts.iter().map(|q| [q.x, q.y]).collect(),
-        rational.then(|| w.to_vec()),
-    )
-    .ok()
-    .map(|c| Curve2::Nurbs(Arc::new(c)))
+/// The side on `T` in `T`'s chart: rational Bezier pieces over `brk` (end weights 1).
+#[derive(Debug, Clone, PartialEq)]
+struct TSide {
+    brk: Vec<f64>,
+    pieces: Vec<(Vec<Point2>, Vec<f64>)>,
+}
+
+impl TSide {
+    /// The side lifted onto `T` as an algebra curve.
+    fn crv(&self, lift: &dyn Fn(Point2) -> Point3) -> Crv {
+        Crv {
+            brk: self.brk.clone(),
+            seg: self
+                .pieces
+                .iter()
+                .map(|(p, w)| {
+                    p.iter()
+                        .zip(w)
+                        .map(|(&q, &wi)| algebra::point(lift(q), wi))
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+
+    /// `n` crossed with the numerator of the side's derivative, piece by piece (each piece's
+    /// derivative in its own parameter: the pieces are of one length, so the field is
+    /// continuous where the curve is C1).
+    fn across(&self, lift: &dyn Fn(Point2) -> Point3, n: Vec3) -> Option<Crv> {
+        let mut seg = Vec::with_capacity(self.pieces.len());
+        for (p, w) in &self.pieces {
+            let p: Vec<Point3> = p.iter().map(|&q| lift(q)).collect();
+            let d = tangent_numerator(&p, w)?;
+            seg.push(d.into_iter().map(|d| algebra::dir(n.cross(d))).collect());
+        }
+        Some(Crv {
+            brk: self.brk.clone(),
+            seg,
+        })
+    }
+
+    /// The side as one uv curve over `[0, 1]` (its pieces joined, interior knots of full
+    /// multiplicity).
+    fn chart_curve(&self) -> Option<Curve2> {
+        let p = self
+            .pieces
+            .first()?
+            .0
+            .len()
+            .checked_sub(1)
+            .filter(|&p| p > 0)?;
+        let mut knots: Vec<f64> = vec![0.0; p + 1];
+        for &b in self.brk.get(1..self.brk.len().checked_sub(1)?)? {
+            knots.extend(std::iter::repeat_n(b, p));
+        }
+        knots.extend(std::iter::repeat_n(1.0, p + 1));
+        let knots = KnotVector::new(p, knots).ok()?;
+        let (mut pts, mut ws) = (Vec::new(), Vec::new());
+        for (i, (q, w)) in self.pieces.iter().enumerate() {
+            let skip = usize::from(i != 0);
+            pts.extend(q.iter().skip(skip).map(|q| [q.x, q.y]));
+            ws.extend(w.iter().skip(skip).copied());
+        }
+        let rational = ws.iter().any(|&x| x != 1.0);
+        NurbsCurve::new(knots, pts, rational.then_some(ws))
+            .ok()
+            .map(|c| Curve2::Nurbs(Arc::new(c)))
+    }
+
+    /// The point, first and second derivative of the side at `t` (in piece `i`'s parameter).
+    fn jet(&self, i: usize, t: f64) -> Option<(Point2, Vec2, Vec2)> {
+        let (p, w) = self.pieces.get(i)?;
+        // homogeneous Bezier, its value and two derivatives by de Casteljau on the hodographs
+        let h: Vec<[f64; 3]> = p
+            .iter()
+            .zip(w)
+            .map(|(q, &x)| [q.x * x, q.y * x, x])
+            .collect();
+        let eval = |c: &[[f64; 3]]| -> [f64; 3] {
+            let mut b = c.to_vec();
+            while b.len() > 1 {
+                b = b
+                    .iter()
+                    .zip(b.iter().skip(1))
+                    .map(|(a, c)| {
+                        [
+                            a[0] + (c[0] - a[0]) * t,
+                            a[1] + (c[1] - a[1]) * t,
+                            a[2] + (c[2] - a[2]) * t,
+                        ]
+                    })
+                    .collect();
+            }
+            b.first().copied().unwrap_or([f64::NAN; 3])
+        };
+        let hodo = |c: &[[f64; 3]]| -> Vec<[f64; 3]> {
+            let d = c.len().saturating_sub(1) as f64;
+            c.iter()
+                .zip(c.iter().skip(1))
+                .map(|(a, b)| [(b[0] - a[0]) * d, (b[1] - a[1]) * d, (b[2] - a[2]) * d])
+                .collect()
+        };
+        let d1 = hodo(&h);
+        let d2 = hodo(&d1);
+        let (h0, h1) = (eval(&h), eval(&d1));
+        let h2 = if d2.is_empty() { [0.0; 3] } else { eval(&d2) };
+        let w0 = h0[2];
+        let pt = Point2::new(h0[0] / w0, h0[1] / w0);
+        let v1 = Vec2::new((h1[0] - h1[2] * pt.x) / w0, (h1[1] - h1[2] * pt.y) / w0);
+        let v2 = Vec2::new(
+            (h2[0] - 2.0 * h1[2] * v1.x - h2[2] * pt.x) / w0,
+            (h2[1] - 2.0 * h1[2] * v1.y - h2[2] * pt.y) / w0,
+        );
+        Some((pt, v1, v2))
+    }
+
+    /// The pin's `test_rail_rail_interpolation_curve`: `vertex` dropped onto the side (its
+    /// nearest point), true where it lies opposite the curvature there (on the convex side).
+    /// A side without curvature at the foot (the line) is not convex (the pin's unitize of a
+    /// zero curvature refuses there). Work: 64 candidate points a piece, then a golden-section
+    /// search about the nearest (the side is one smooth curve; a candidate-point search, not
+    /// a retry). `None` where the side does not evaluate.
+    fn vertex_on_convex_side(&self, vertex: Point2) -> Option<bool> {
+        const CANDIDATES: usize = 64;
+        let dist = |i: usize, t: f64| -> Option<f64> { Some(self.jet(i, t)?.0.distance(vertex)) };
+        let mut best = (f64::INFINITY, 0, 0.0);
+        for i in 0..self.pieces.len() {
+            for j in 0..=CANDIDATES {
+                let t = j as f64 / CANDIDATES as f64;
+                let d = dist(i, t)?;
+                if d < best.0 {
+                    best = (d, i, t);
+                }
+            }
+        }
+        let (_, i, t) = best;
+        let step = 1.0 / CANDIDATES as f64;
+        let (mut lo, mut hi) = ((t - step).max(0.0), (t + step).min(1.0));
+        let g = 0.5 * (5f64.sqrt() - 1.0);
+        for _ in 0..80 {
+            let (m1, m2) = (hi - g * (hi - lo), lo + g * (hi - lo));
+            if dist(i, m1)? <= dist(i, m2)? {
+                hi = m2;
+            } else {
+                lo = m1;
+            }
+        }
+        let (p, d1, d2) = self.jet(i, 0.5 * (lo + hi))?;
+        let tt = d1.dot(d1);
+        if tt.is_nan() || tt == 0.0 {
+            return None;
+        }
+        let kappa = d2 - d1 * (d2.dot(d1) / tt);
+        let along = (vertex - p).dot(kappa);
+        Some(along < 0.0)
+    }
+}
+
+/// Where the line through `p` along `d` meets the line through `q` along `e` in the chart;
+/// `None` where they are parallel.
+fn meeting(p: Point2, d: Vec2, q: Point2, e: Vec2) -> Option<Point2> {
+    let cross = d.x * e.y - d.y * e.x;
+    let w = q - p;
+    let t = (w.x * e.y - w.y * e.x) / cross;
+    let x = p + d * t;
+    (cross != 0.0 && x.x.is_finite() && x.y.is_finite()).then_some(x)
+}
+
+/// The pin's bulge factor for the WR-300 replacement (`create_cubic_rail_rail_interpolant`'s
+/// `0.3`, its caller's constant).
+const WR300_BULGE: f64 = 0.3;
+
+/// The WR-300 replacement of the side (the pin's `create_cubic_rail_rail_interpolant`): the
+/// cubic B-spline over knots `0 0 0 0 .5 1 1 1 1` with control points `s`, `s + l1 ds`, `x`,
+/// `e + l2 de`, `e`, where `ds` and `de` are the rails' unit directions toward `V` at `s`
+/// and `e`, `x` their crossing, and `l = 0.3 |x - s| / |cos|` of the angle between the rail
+/// and `x - s`. It starts and ends on the rails' ends tangent to them. The pin builds it of
+/// degree 2 with the same points and knots, which misses the start vertex and `x`
+/// (docs/12 `wr300-cubic-degree-two`); this is the cubic it names, with unit tangents where
+/// the pin's are the uv curve's raw derivative. Returned as its two Bezier pieces. `None`
+/// where a rail runs square to its line to `x` or `x` is at an end.
+fn wr300_cubic(s: Point2, ds: Vec2, e: Point2, de: Vec2, x: Point2) -> Option<TSide> {
+    let arm = |o: Point2, d: Vec2| -> Option<Point2> {
+        let to = x - o;
+        let (lt, ld) = (to.length(), d.length());
+        let cos = to.dot(d) / (lt * ld);
+        let len = (WR300_BULGE * lt / cos).abs();
+        let q = o + d * (len / ld);
+        (len.is_finite() && lt > 0.0 && q.x.is_finite() && q.y.is_finite()).then_some(q)
+    };
+    let (p1, p3) = (arm(s, ds)?, arm(e, de)?);
+    // Boehm's insertion of the knot 0.5 twice: the two Bezier pieces
+    let mid = |a: Point2, b: Point2| a + (b - a) * 0.5;
+    let (q2, q3) = (mid(p1, x), mid(x, p3));
+    let m = mid(q2, q3);
+    Some(TSide {
+        brk: vec![0.0, 0.5, 1.0],
+        pieces: vec![
+            (vec![s, p1, q2, m], vec![1.0; 4]),
+            (vec![m, q3, p3, e], vec![1.0; 4]),
+        ],
+    })
 }
 
 /// The surface's point, unit normal, first derivatives and normal curvatures along u and v
@@ -951,14 +1138,61 @@ mod tests {
             Point2::new(1.0, 0.0),
             Point2::new(1.0, 1.0),
         ];
-        let Some(Curve2::Nurbs(c)) = chart_curve(&pts, &[1.0, 0.5, 1.0]) else {
+        let one = |w: &[f64]| TSide {
+            brk: vec![0.0, 1.0],
+            pieces: vec![(pts.to_vec(), w.to_vec())],
+        };
+        let Some(Curve2::Nurbs(c)) = one(&[1.0, 0.5, 1.0]).chart_curve() else {
             panic!("a curve");
         };
         assert_eq!(c.weights(), Some([1.0, 0.5, 1.0].as_slice()));
-        let Some(Curve2::Nurbs(c)) = chart_curve(&pts, &[1.0; 3]) else {
+        let Some(Curve2::Nurbs(c)) = one(&[1.0; 3]).chart_curve() else {
             panic!("a curve");
         };
         assert_eq!(c.weights(), None);
         assert!(tangent_numerator(&[Point3::ORIGIN; 4], &[1.0, 2.0, 1.0, 1.0]).is_none());
+    }
+
+    /// WR-300: the corner vertex beyond the parabola (on its convex side, between it and the
+    /// rails' crossing) triggers the replacement, one on the concave side does not; the cubic
+    /// starts and ends on the rails' ends, leaves and arrives along them, and is C2 at its
+    /// knot.
+    #[test]
+    fn wr300_runs_only_with_the_vertex_on_the_convex_side_and_its_cubic_meets_the_rails() {
+        // rails: from s = (3, -1) toward V along -x, from e = (-1, 3) toward V along -y;
+        // their crossing x = (-1, -1)
+        let (s, e) = (Point2::new(3.0, -1.0), Point2::new(-1.0, 3.0));
+        let (ds, de) = (Vec2::new(-1.0, 0.0), Vec2::new(0.0, -1.0));
+        let (pts, w) = interpolant(s, e, ds, -de).unwrap();
+        let side = TSide {
+            brk: vec![0.0, 1.0],
+            pieces: vec![(pts, w)],
+        };
+        // the arc's middle is (-1 + 4 (1 - 1/sqrt 2), ...) = (0.17, 0.17): the origin lies
+        // between it and the crossing
+        assert_eq!(
+            side.vertex_on_convex_side(Point2::new(0.0, 0.0)),
+            Some(true)
+        );
+        assert_eq!(
+            side.vertex_on_convex_side(Point2::new(0.5, 0.5)),
+            Some(false)
+        );
+        let x = meeting(s, ds, e, de).unwrap();
+        assert!(x.distance(Point2::new(-1.0, -1.0)) < 1e-15);
+        let c = wr300_cubic(s, ds, e, de, x).unwrap();
+        let (p0, d0, _) = c.jet(0, 0.0).unwrap();
+        let (p1, d1, _) = c.jet(1, 1.0).unwrap();
+        assert!(p0.distance(s) < 1e-15 && p1.distance(e) < 1e-15);
+        assert!((d0.x * ds.y - d0.y * ds.x).abs() < 1e-12 && d0.dot(ds) > 0.0);
+        assert!((d1.x * de.y - d1.y * de.x).abs() < 1e-12 && d1.dot(de) < 0.0);
+        // C2 at the knot (each piece's parameter is half the curve's)
+        let ((a, da, dda), (b, db, ddb)) = (c.jet(0, 1.0).unwrap(), c.jet(1, 0.0).unwrap());
+        assert!(a.distance(b) < 1e-15 && (da - db).length() < 1e-12);
+        assert!((dda - ddb).length() < 1e-12);
+        // the first arm is 0.3 of the way to the crossing
+        let (q, _) = c.pieces.first().unwrap();
+        assert!(q[1].distance(Point2::new(1.8, -1.0)) < 1e-15);
+        assert!(c.chart_curve().is_some());
     }
 }

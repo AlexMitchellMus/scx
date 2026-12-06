@@ -42,16 +42,22 @@
 //! a straight edge, between its ends and on the far side from the axis of the plane through
 //! the edge and the contact ruling (the arc between them); on a cylinder or cone about a
 //! rim's axis, between the heights of the edge's circle and the contact's (PF1076). A law's
-//! band on a plane is held across within the law's least width over the footprint's span
-//! along the edge, from the law's certified range there (the pin trims its sheet whatever the
-//! size); a law on a rim or on a curved support is not read. On a
+//! band on a plane keeps a footprint between the edge's ends that starts, across from the
+//! edge, inside the law's greatest width over the footprint's span along the edge (a bound
+//! from the law's certified range there) and runs on past the contact line as it likes:
+//! astride the contact line, as the pin's sections keep it whatever the size (PF1076; where
+//! the band misses the footprint the Boolean's set is the blend's). A constant round's
+//! footprint astride its contact line takes the blend as it is, the cliff overflow's route
+//! (the pin builds an astride pocket and refuses an astride boss in its overflow, before its
+//! sections). A law on a rim or on a
+//! curved support is not read. On a
 //! curved support only a cut is kept (the pin's sections keep a cut on any support, and the
 //! Boolean here does the same). A boss stands only on a plane and its walls must keep inside
 //! its footprint's column: planes and cylinders along the normal, cones about it narrowing
-//! away from the face, capped by planes square to it. Anything else (a footprint astride the
-//! contact line, a boss on a curved support, a leaning or overhanging boss) takes the blend as
-//! it is, which refuses a footprint in the band as [`InsertError::Consumed`]; the pin refuses
-//! a boss on a curved support too (`WallsNotUpright`).
+//! away from the face, capped by planes square to it. Anything else (a boss on a curved
+//! support, a leaning or overhanging boss) takes the blend as it is, which refuses a
+//! footprint in the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved
+//! support too (`WallsNotUpright`).
 //!
 //! **A concave edge** keeps only bosses: its round only adds material, so a boss in its band
 //! stands through the round, `R ∪ (B ∩ C)` as above, whether its top clears the fill or the
@@ -280,7 +286,7 @@ pub(crate) fn ahead(
                 Err(_) => return Err(InsertError::Stopped),
             };
             let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-            // a law's band narrows and widens with it: its least width over the footprint is
+            // a law's band narrows and widens with it: its greatest width over the footprint is
             // read from the law's certified range (a straight `Curve::Line` edge only, whose
             // parameter runs with the length along it; a law on a rim is not read)
             let law = match (&ask.size, along) {
@@ -524,12 +530,12 @@ impl LawWidth {
         })
     }
 
-    /// The least width over `along` (band measures), from the law's certified range there;
-    /// `None` where the range is not read.
-    fn least(&self, along: [f64; 2]) -> Option<f64> {
+    /// The greatest width over `along` (band measures), a bound from the law's certified
+    /// range there; `None` where the range is not read.
+    fn greatest(&self, along: [f64; 2]) -> Option<f64> {
         let [t0, t1] = along.map(|s| self.t0 + s * self.dt);
         let range = self.law.range(t0.min(t1), t0.max(t1))?;
-        Some(range.lo * self.per)
+        Some((range.lo * self.per).max(range.hi * self.per))
     }
 }
 
@@ -725,27 +731,26 @@ impl Band {
         }
     }
 
-    /// Whether `reach` lies strictly inside, by more than `zone`.
+    /// Whether the band keeps a footprint of `reach`: it lies strictly inside, by more than
+    /// `zone`; or, in a law's strip, across from the edge it starts inside the law's greatest
+    /// width over the footprint's span along the edge and runs on past the contact line
+    /// wherever it likes (astride: the pin's sections keep it whatever the size, and the
+    /// Boolean's set is the same wherever the band misses it).
     fn holds(&self, reach: &Reach, zone: f64) -> bool {
         match self {
             Self::Slabs { slabs, law, .. } => {
-                // a law's strip is held across within its least width over the footprint's
-                // span along the edge, read once that span is inside the ends (the slabs are
-                // tested in order)
+                // a law's strip is read across once the footprint's span along the edge is
+                // inside the ends (the slabs are tested in order)
                 let along = reach.0.first();
                 slabs
                     .iter()
                     .zip(&reach.0)
                     .enumerate()
-                    .all(|(i, ((_, [lo, hi]), r))| {
-                        let hi = match law {
-                            Some(l) if i == 1 => match along.and_then(|s| l.least(*s)) {
-                                Some(w) => w,
-                                None => return false,
-                            },
-                            _ => *hi,
-                        };
-                        r[0] > lo + zone && r[1] < hi - zone
+                    .all(|(i, ((_, [lo, hi]), r))| match law {
+                        Some(l) if i == 1 => along
+                            .and_then(|s| l.greatest(*s))
+                            .is_some_and(|most| r[0] > lo + zone && r[0] < most - zone),
+                        _ => r[0] > lo + zone && r[1] < hi - zone,
                     })
             }
             Self::Ring { radii, .. } => reach
@@ -1392,7 +1397,8 @@ pub(crate) fn blend_kept(
             .map_or(first, |f| f.support);
         // perf: SD91: under a law round this Boolean (the round's NURBS face against the
         // planes it is tangent to) costs about 32x the round itself, 17.9x the pin's whole op
-        // for a kept hole under a law round 7 -> 9 (10.19G vs 0.568G instructions)
+        // for a kept hole under a law round 7 -> 9 (10.19G vs 0.568G instructions), 24.8x
+        // for a hole astride a law round 0.2 -> 12.2's contact line (15.06G vs 0.608G)
         let step = boolean(&at, body, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(face)(KeepError::Boolean(e)))?;
         let mapped = operand_origins(step.changes, |e| vec![live(&at, e)]);

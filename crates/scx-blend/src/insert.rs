@@ -1202,6 +1202,12 @@ fn blend_asked(
     if let Some(refused) = crate::keeps_nothing::keeps_nothing(body, asks, cx)? {
         return Err(refused);
     }
+    // chamfers whose bands reach past each other across an edge not asked, in two passes:
+    // decided from the geometry before the band check, which refuses them as overlapping
+    // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     if let Some(refused) = bands_before(body, asks, cx)? {
@@ -1425,10 +1431,11 @@ fn blend_uncut(
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
-            // an equal chamfer or a constant round whose rail runs off its edge's end onto
-            // another face: carried on past its edges' ends until it leaves the part, where every edge is straight between
+            // an equal chamfer or a constant round refused or not built: carried on past its
+            // edges' ends until it leaves the part, where every edge is straight between
             // planes and the part falls away past its ends (the pin's `blend_running_out`,
-            // tried where the pin tries it: before the full round in turns)
+            // tried where and on what the pin tries it: before the full round in turns; the
+            // pin's own retry, each face it makes owing PinRetry, RD47)
             if carries_on(&refused)
                 && let Some(made) = crate::carry_on::carry_on(body, asks, opts, cx)?
             {
@@ -1446,14 +1453,28 @@ fn blend_uncut(
     }
 }
 
-/// Whether a blend's refusal `e` says the blend runs off its edge's end onto another face:
-/// a rail leaves its face onto a face that does not hold the vertex at that end of the run's
-/// edge ([`Overflow::Leaves`]), an overflow the roll does not build
-/// ([`InsertError::Unrolled`], whatever its [`RollWhy`]). That is the case the carry-on
-/// is for (the pin tries it on its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`);
-/// every other refusal passes through unchanged.
+/// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
+/// on past its edges' ends after (its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`;
+/// coordinator 12-06, RD47): a refusal or a case not supported, never a defect, the budget,
+/// the stop, or the caller's own argument (the pin's `Argument`: a body of another document,
+/// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
+/// with no corner).
 fn carries_on(e: &InsertError) -> bool {
-    matches!(e, InsertError::Unrolled { overflow, .. } if matches!(**overflow, Overflow::Leaves { .. }))
+    let argument = matches!(
+        e,
+        InsertError::OtherDocument
+            | InsertError::ViaSetback {
+                why: SetbackWhy::AtEnd,
+                ..
+            }
+            | InsertError::Plan(
+                PlanError::NoEdges { .. }
+                    | PlanError::Twice { .. }
+                    | PlanError::NoVertex { .. }
+                    | PlanError::SweptNotRound { .. }
+            )
+    );
+    !argument && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
@@ -12718,6 +12739,41 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// RD47 (coordinator 12-06): the pin's run-out is tried after every refusal or case not
+    /// supported, as the pin tries it after its `NoRoom`, `TooLarge`, `Status` and
+    /// `BlendFailed` (its groove of collinear chamfers, #12316, is refused by an undecided
+    /// crossing before any overflow is read), and never after the caller's own argument, a
+    /// defect, the budget or the stop.
+    #[test]
+    fn the_run_out_is_tried_after_the_pins_refusals_only() {
+        use crate::{PlanError, TraceError};
+        use scx_brep::{EdgeId, VertexId};
+        use scx_num::budget::Exhausted;
+        let (edge, boundary) = (EdgeId::from_raw(1), EdgeId::from_raw(2));
+        let undecided = super::InsertError::Plan(PlanError::Trace {
+            ask: 0,
+            cause: TraceError::Undecided { edge, boundary },
+        });
+        assert!(super::carries_on(&undecided));
+        assert!(super::carries_on(&super::InsertError::TooLarge {
+            edge,
+            fits: 1.0,
+            site: None,
+        }));
+        for no in [
+            super::InsertError::OtherDocument,
+            super::InsertError::Plan(PlanError::NoEdges { ask: 0 }),
+            super::InsertError::Trim {
+                edge,
+                vertex: VertexId::from_raw(3),
+            },
+            super::InsertError::Exhausted(Exhausted { limit: 1 }),
+            super::InsertError::Stopped,
+        ] {
+            assert!(!super::carries_on(&no), "{no:?}");
+        }
+    }
 
     /// Row `PF1582`: a certified bound inside the tolerance is recorded, not dropped; only an
     /// exact use (`0`) reads as unbounded, and a missing bound is refused.
