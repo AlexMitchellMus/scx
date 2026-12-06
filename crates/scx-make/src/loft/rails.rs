@@ -625,14 +625,13 @@ fn on_section(placed: &Placed, q: Point3) -> (f64, Point3, f64) {
                 };
                 (arc_u(turn, phi), piece.point(phi / turn))
             }
-            // The curve's own parameter: a Bézier's is the loft's on its span; an ellipse's
-            // angle is put on its conic spans as an arc's, a hyperbola's on its one span.
+            // The curve's own parameter: a Bézier's and a held conic's is the loft's on its
+            // span; an ellipse's angle is put on its conic spans as an arc's.
             Piece::Free { ref f, .. } => {
                 let s = f.nearest(p);
                 let u = match *f {
                     Free::Ellipse { sweep, .. } => arc_u(sweep.abs(), s * sweep.abs()),
-                    Free::Hyperbola { sweep, .. } => hyperbola_u(sweep.abs(), s * sweep.abs()),
-                    Free::Bezier(_) => s,
+                    Free::Rational { .. } | Free::Bezier(_) => s,
                 };
                 (u, f.point(s))
             }
@@ -658,17 +657,6 @@ fn arc_u(turn: f64, phi: f64) -> f64 {
     let a = phi - k * step - h;
     let s = ((fmath::tan(a / 2.0) / fmath::tan(h / 2.0) + 1.0) / 2.0).clamp(0.0, 1.0);
     (k + s) / m
-}
-
-/// The share of a piece's `[j, j + 1]` at the hyperbolic angle `phi` into a hyperbola arc of
-/// hyperbolic turn `turn` as the loft writes it ([`nurbs`](super::nurbs)): one conic span of
-/// half-turn `h` and middle weight `cosh h`, on which the angle `a` from the arc's bisector is
-/// at the parameter `s` with `tanh(a / 2) = (2 s - 1) tanh(h / 2)` (`arc_u`'s relation, its
-/// circular functions made hyperbolic).
-fn hyperbola_u(turn: f64, phi: f64) -> f64 {
-    let h = turn / 2.0;
-    let a = phi - h;
-    ((fmath::tanh(a / 2.0) / fmath::tanh(h / 2.0) + 1.0) / 2.0).clamp(0.0, 1.0)
 }
 
 /// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's

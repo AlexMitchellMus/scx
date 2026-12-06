@@ -805,7 +805,7 @@ fn with_fin(fin: &[&[[f64; 3]]], doc: Document) -> Brep {
 /// A body of a solid and a sheet (PF1304; the pin sections every face and keeps the curves):
 /// a unit box and a unit fin standing apart from it in y = 0.5. Across both (z = 0.5) the
 /// section is the box's square with the fin's line beside it, a shell of its own; across the
-/// fin alone (x = 2.5) it is the fin's line.
+/// fin alone (x = 2.5) it is the fin's line; in the fin's plane, the square and the fin.
 #[test]
 fn a_body_of_a_solid_and_a_sheet_is_sectioned_as_both() {
     let doc = Document::default();
@@ -828,10 +828,46 @@ fn a_body_of_a_solid_and_a_sheet_is_sectioned_as_both() {
     assert_eq!(fin_only.faces().len(), 0);
     same(&lengths(&fin_only), &[1.0]);
 
-    // The fin in the plane while the plane crosses the box: the cell rule cannot tell the
-    // fin from the plane's own face, so this stays refused.
+    // The fin in the plane while the plane crosses the box: the box's unit square and the
+    // fin's face, each a shell of its own.
+    let both = cut(&b, &plane([0.0, 0.5, 0.0], [0.0, 1.0, 0.0]), doc);
+    assert_eq!(both.faces().len(), 2);
+    near(area(&both), 2.0, 1e-12);
+    assert_eq!(both.shells().count(), 2);
+    assert!(wire_lengths(&both).is_empty());
+    is_sheet(&both, doc);
+
+    // A fin in the box's top plane sharing the box's corner: the top face and the fin, one
+    // shell joined at that vertex.
+    let corner = with_fin(
+        &[&[
+            [1.0, 1.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [1.0, 2.0, 1.0],
+        ]],
+        doc,
+    );
+    let joined = cut(&corner, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc);
+    assert_eq!(joined.faces().len(), 2);
+    near(area(&joined), 2.0, 1e-12);
+    assert_eq!(joined.shells().count(), 1);
+    assert_eq!(joined.vertices().len(), 7);
+    is_sheet(&joined, doc);
+
+    // A fin in the top plane whose edge runs along the box's top edge, its corners inside
+    // that edge: the join would cut the edge, which is not built.
+    let along = with_fin(
+        &[&[
+            [1.0, 0.25, 1.0],
+            [2.0, 0.25, 1.0],
+            [2.0, 0.75, 1.0],
+            [1.0, 0.75, 1.0],
+        ]],
+        doc,
+    );
     assert_eq!(
-        run(&b, &plane([0.0, 0.5, 0.0], [0.0, 1.0, 0.0]), doc).err(),
+        run(&along, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc).err(),
         Some(BooleanError::Unsupported(BooleanUnsupported::Section(
             SectionUnsupported::Mixed
         )))
