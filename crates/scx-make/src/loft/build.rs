@@ -155,6 +155,11 @@ pub struct LoftFaces {
     /// The walls, wall `j` between segment `j` of every matched section, or its run `j`
     /// ([`Section::with_joins`]).
     pub walls: Vec<FaceId>,
+    /// For each section (in loft order) and each wall, the section's segments, as given,
+    /// that the wall runs over, increasing: `sources[k][j]` for wall `j` on section `k`. A
+    /// segment the match cut names every wall it runs under; a circle names its walls by
+    /// its one segment.
+    pub sources: Vec<Vec<Vec<usize>>>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
 }
@@ -321,6 +326,7 @@ fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
+            sources: plan.sources.clone(),
             certificate: LoftCertificate {
                 through: plan.plain.through,
                 wires: plan.v.len(),
@@ -348,6 +354,8 @@ pub(super) struct Plan {
     pub(super) apex: Option<Point3>,
     /// Where each rail the plan was given crosses each section's plane.
     pub(super) crossings: Vec<Vec<Crossing>>,
+    /// Each section's given segments under each wall ([`LoftFaces::sources`]).
+    pub(super) sources: Vec<Vec<Vec<usize>>>,
     res: f64,
 }
 
@@ -440,6 +448,7 @@ impl Plan {
             }
         }
         let (curves, walls) = nurbs::walled(&placed, joins.as_deref(), apex, res)?;
+        let sources = super::section::sources(sections, &placed, joins.as_deref())?;
         let planes: Vec<SectionPlane> = placed
             .iter()
             .map(|p| (p.origin, Some(p.n)))
@@ -458,6 +467,7 @@ impl Plan {
             ends,
             apex,
             crossings,
+            sources,
             res,
         })
     }

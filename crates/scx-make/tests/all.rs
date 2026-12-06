@@ -38,6 +38,7 @@ mod loft_rails_space;
 mod loft_runs;
 mod loft_sheet;
 mod loft_slab_tp;
+mod loft_sources;
 mod loft_spirals;
 mod loft_to_point;
 mod loft_walls;
