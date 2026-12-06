@@ -654,3 +654,63 @@ fn a_chain_by_a_controlled_frame_is_refused_through_a_corner() {
         })
     );
 }
+
+/// PF1536 remainder (kc-make5): a closed chain at a corner next to an arc. Its runs' cuts on
+/// the mitre plane are loops; the gap is filled between them as for an open chain, also where
+/// it runs through the chain's start. The square `[-1, 1]^2` onto a bend ([`onto_a_bend`]):
+/// its points at `y < 0` reach the plane on the bend and part from the over line's (module
+/// `sweep::gap`). Along the sides `x = +-1` the two runs carry their points to one line of the
+/// plane, so they part with no area; the one gap face lies between the two cuts of the bottom
+/// side. Each segment's walls and its share of the gap are what that segment alone sweeps
+/// (an open chain, whose gaps meet the neighbours' on the same straight edges between the
+/// runs' images of the shared corner), so the sheet's area is the four sides' sum. Started at
+/// `(-1, -1)` the gap runs through the chain's start; started at `(1, -1)` it does not. That
+/// sum is held to the closed form too.
+#[test]
+fn a_closed_chain_at_a_corner_next_to_an_arc_is_filled() {
+    let sides = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let open: f64 = (0..4)
+        .map(|i| {
+            let side = chain(&[sides[i], sides[(i + 1) % 4]]);
+            area_of(&swept(&side, &xy(), &onto_a_bend()).0)
+        })
+        .sum();
+    // the closed form, point by point as in `corners_next_to_arcs_where_the_runs_part_are_filled`
+    // (`v` the chain's `y`): each point's walls, the sides along `y` integrated, the bottom
+    // and top at `v = -1, 1`, and the gap over the bottom, 2 long
+    let r2 = SQRT_2;
+    let phi = |v: f64| PI / 4.0 - fmath::asin(5.0 / ((5.0 - v) * r2));
+    let wall = |v: f64| {
+        10.0 - v
+            + if v < 0.0 {
+                (5.0 - v) * (FRAC_PI_2 - phi(v))
+            } else {
+                v + (5.0 - v) * FRAC_PI_2
+            }
+    };
+    let walls =
+        2.0 * (wall(-1.0) + wall(1.0)) + 2.0 * (simpson(wall, -1.0, 0.0) + simpson(wall, 0.0, 1.0));
+    let gap = 2.0 * r2 * (5.0 - 6.0 * fmath::cos(phi(-1.0)) + 1.0).abs();
+    near(open, walls + gap, 1e-9);
+    for k in [0, 1] {
+        let mut points: Vec<[f64; 2]> = (0..4).map(|i| sides[(i + k) % 4]).collect();
+        points.push(sides[k]);
+        let (body, faces) = swept(&chain(&points), &xy(), &onto_a_bend());
+        near(area_of(&body), open, 1e-9);
+        assert_eq!(faces.walls.len(), 3, "start {k}");
+        let mitre = body
+            .faces()
+            .filter(|f| match f.surface() {
+                scx_surface::Surface::Plane(p) => {
+                    let n = p.frame().z().as_vec();
+                    (n.dot(Vec3::new(0.0, 1.0, 1.0)).abs() - SQRT_2).abs() < 1e-12
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(mitre, 1, "start {k}");
+        // a tube open at both ends: only the two end squares' edges are free
+        let free = edges(&body).1;
+        assert_eq!(free, 8, "start {k}");
+    }
+}

@@ -43900,6 +43900,34 @@ front). slow-downs: op alone (instructions:u, one pinned core, best of 3, 11 cal
 the app's 4.93M (0.19x); rails 0.65M vs 5.09M (0.13x); the quarter twist 125.7M vs 24.85M (5.1x), the procedural
 walls' certified net fit (as SD25 for regions; `// perf:` at `framed_open`; SD row asked). solidcore bugs: none.
 pin-shape: none.
+
+## kc-make5 slice 4 as built (2026-12-06): PF1536 remainder, a closed chain at a corner next to an arc
+
+`scx_make::sweep_open` refused (`CornerOnArc`) a closed chain at a corner next to an arc whose runs part: the runs'
+cuts on the mitre plane are loops, which `gap::Cut` did not walk, and a gap through the chain's start had no stretch.
+
+- `gap::Cut::of` walks a loop as well as an open path (`closed`); `Cut::around` takes the way round a closed cut from
+  one position to another that passes the stretch's middle (its image on that cut), through the loop's start where it
+  does.
+- Each segment's stretches are their own gap faces, ending at the segment's vertices as at chain ends (the straight
+  edge between the two runs' images of a vertex where they part). A segment whose two cuts lie on one line of the
+  plane (a side along the corner's axis) parts with no area and adds no face, so a gap never doubles back along it
+  (merging the stretches across segments left the stitch three coincident edges there). A vertex on the plane is a
+  crossing. Single-segment chains are unchanged.
+
+- `surfaces.rs imp::cornered (a closed chain, the runs extended, cut and sewn) -> scx_make::sweep_open + sweep::gap
+  (whole for lines and arcs; still refused: a general segment crossing the mitre plane, a cut end or crossing that is
+  not a vertex of the run's cut, an arc not carrying its point to the plane within its turn)`
+
+**Tests.** scx-make `sweep_open::a_closed_chain_at_a_corner_next_to_an_arc_is_filled` (new): the square [-1, 1]^2
+onto the bend, started at (-1, -1) (the gap through the chain's start) and at (1, -1): one sheet, one gap face, 8
+free edges, area 143.222601 to 1e-9, both against the sum of the four sides swept alone and against the closed form
+(walls point by point, the gap over the bottom side). None removed.
+
+sampled: none. retries: none. slow-downs: none; the case built newly (refused before): scx 20.7M per op vs the
+app's 184.7M (0.11x; instructions:u, one pinned core, best of 3, 11 calls minus 1). solidcore bugs:
+`sheet-arc-corner-sewn-over` (extended: the closed chain leaves the gap a hole, 12 free edges, area 143.018466).
+pin-shape: none.
 ## ssi22 slice 1 as built (12-06, area-ssi22-1): BB4 napkin ring with its ball's poles on its rims
 
 brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 4) and (-3, 0, -4), on the ring's rims) was `Defect(Build)`: `Draft::finish` refused the ring's sphere face with `FaceWraps` (u). Each rim runs through a pole tangent to the ball's seam meridian there, so the face's loop passes each pole twice: once round half a turn (seam to the rim leaving on the far side), once from the rim straight onto the seam, with no turn. The loop writer (`scx_brep::pcurve` `place_items`, `toward`) reads every pole pass whose ends meet at one angle as a whole turn (right for a cap round its pole, whose loop goes up one side of a seam and down the other); here the two such passes turned +1 and -1, the loop closed with no winding, and the face spanned two periods.
