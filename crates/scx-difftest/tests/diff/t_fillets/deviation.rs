@@ -405,3 +405,96 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
     })
     .unwrap_or_else(|l| panic!("{}", l.why()));
 }
+
+/// 16654#12's two boss walls f3 and f5 meet the drum's top along a tangent cusp, its two
+/// vertices 4.5e-7 apart: across the strip between the cusp's two edges, narrower than the chord,
+/// each edge's chords sag their own way, and a strip triangle on one edge's chord with its third
+/// corner on the other edge folds. Such a folded sliver asks its edge segments cut facing its
+/// third corner, not a point inside, which the strip narrows away from (PF1587). Over the sweep
+/// of chords (shares of the box diagonal) and smallest angles no point gets worse than with the
+/// pin's floor alone: every one is meshed with no fold, and at the finest chord the walls are
+/// meshed at 0.35 and the default angle, where they were refused as folded. At 0.5 they still
+/// fold against the drum's top at the cusp after their mend; each is left out, named Folded, and
+/// not the whole plan, its neighbours holding the edges' points exactly (the PF1587 mend
+/// ruling).
+#[test]
+fn a_cusp_strip_is_cut_facing_its_corners_over_the_sweep() {
+    let calls = super::calls_of(|name| {
+        name == "16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5"
+    });
+    let call = calls.iter().find(|c| c.index == 12).unwrap();
+    super::scx_built(call, |b, _, _, _, _| {
+        let x = b.bounding_box().unwrap();
+        let d = (x.max() - x.min()).length();
+        for share in [0.02, 0.01, 0.005, 0.002, 0.001] {
+            for angle in [0.35, scx_tess::MESH_MIN_ANGLE, 0.5] {
+                let spec = scx_tess::TessSpec::new(super::mm(share * d), b.resolution())
+                    .unwrap()
+                    .with_min_angle(angle)
+                    .unwrap();
+                let (m, stats) = scx_tess::plan(&b, &spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap_or_else(|e| panic!("{share}/{angle}: {e:?}"));
+                let bad = violations(&m);
+                assert!(
+                    !bad.iter()
+                        .any(|v| matches!(v, oracle::Violation::Fold { .. })),
+                    "{share}/{angle}: {bad:?}"
+                );
+                let out: Vec<usize> = stats.unmeshed.iter().map(|u| u.face.index()).collect();
+                if share == 0.001 && angle == 0.5 {
+                    assert_eq!(out, [3, 5], "{share}/{angle}");
+                    for u in &stats.unmeshed {
+                        assert!(
+                            matches!(
+                                u.reason,
+                                scx_tess::TessError::Defect(scx_tess::TessDefect::Folded { .. })
+                            ),
+                            "{u:?}"
+                        );
+                    }
+                    held_by_neighbours(&b, &m, &out);
+                } else {
+                    assert!(out.is_empty(), "{share}/{angle}: {:?}", stats.unmeshed);
+                }
+            }
+        }
+    })
+    .unwrap_or_else(|l| panic!("{}", l.why()));
+}
+
+/// Each edge of the faces `out` (left out of `m`) that a face kept in `m` uses: every segment
+/// of its polyline is a side of exactly one of that face's triangles, so the face kept holds the
+/// edge's points as they are, with no crack.
+fn held_by_neighbours(b: &Brep, m: &Mesh, out: &[usize]) {
+    for &fi in out {
+        let f = b.faces().nth(fi).unwrap();
+        for lp in f.loops() {
+            for u in lp.uses() {
+                let e = u.edge();
+                let Some(line) = m.edges.iter().find(|l| l.edge == e.id()) else {
+                    continue;
+                };
+                for g in b.faces() {
+                    let gi = g.id().index();
+                    let uses_it = g.loops().any(|l| l.uses().any(|v| v.edge().id() == e.id()));
+                    if gi == fi || out.contains(&gi) || !uses_it {
+                        continue;
+                    }
+                    for w in line.points.windows(2) {
+                        let (p, q) = (w[0], w[1]);
+                        if p == q {
+                            continue;
+                        }
+                        let n = m
+                            .triangles
+                            .iter()
+                            .zip(&m.face_of)
+                            .filter(|(t, of)| of.index() == gi && t.contains(&p) && t.contains(&q))
+                            .count();
+                        assert_eq!(n, 1, "face {gi} on edge {:?} segment {p}-{q}", e.id());
+                    }
+                }
+            }
+        }
+    }
+}

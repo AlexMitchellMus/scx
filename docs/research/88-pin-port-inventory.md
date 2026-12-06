@@ -46088,6 +46088,82 @@ along T at P) are not ported; noted in test-gaps. None removed.
 sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified). retries: none (one
 Newton run to its settled step per point, no retry). slow-downs: see the slice report.
 solidcore bugs: none. pin-shape: none.
+
+## tess-shape5 port slice 1 as built (12-06, area-tess-shape5-1): strip cuts at a tangent cusp, a failed mend leaves its face (PF1587)
+
+**Cause.** With the floor in (TS4-1), 16654#12 at 0.001 diag still refused the boss walls f3/f5
+as Folded at every angle of 0.35 and up. The trace: the cusp vertex's two edges run within the
+chord of each other, so the strip between them is narrower than the chord. A strip sliver standing
+on one edge's chord, with its third corner on the other edge, folds where that chord's sag is wider
+than the strip. `unfold` mended that fold by putting a point at the `uv` middle of the sliver's
+inner side, between a loop point on each edge. Next round, the triangle on the two halves of that
+side was flat in `uv`. It stood upright on the surface, so the bound failed it as a fold. Its
+centroid repeated the point just added, so the TESS TANGENT CUSP repeat (PF727 (C)) refused the
+face. No point inside can mend such a strip: it narrows away from the point as fast as the chords
+sag.
+
+**Strip cuts (`curved::strip_cuts`).** A folded triangle whose three corners are loop points and
+which is lower than the chord over its longest side (`shape::narrower_than`, the pin's) gets no
+point inside. Each boundary segment of it that may be cut asks a cut at the station facing its
+third corner, read in the scaled `uv` along the segment, where that station lies within
+`[CROWDED, 1 - CROWDED]` (the pin's `CROWDED`, 0.25). The cuts go through `Points::leaned`, which
+now holds `Split`s with their fractions, so the fold is mended by the cut rounds already in place.
+Then the two edges' samples face each other across the strip, and it is meshed as rungs. A sliver
+with no such segment is mended as before. This is decided from the triangle's corners, before any
+retry. The pin has no counterpart: it meshes these faces without a fold check.
+
+**A failed mend leaves its face (`face::mend`, coordinator ruling 12-06, PF1587 MEND REFUSAL PER
+FACE).** At 0.001/0.5 the walls now mesh but fold against the drum's top at the cusp vertex, and
+their mend cannot unfold them. Before, `mend`'s `?` made that a whole-plan `Err(Folded)`. Now a face
+whose mend refuses with anything but `ends_run` (budget, stop) is taken out of the mesh. Its points
+and triangles go, the wireframe points its neighbours share stay, and it is named in `unmeshed`
+with its typed cause, as a face refused in its own round is. The faces met afterwards are the ones
+left. The last-round whole-plan fold check in `rounds` is unchanged.
+
+**Sweep of 16654#12** (chord as a share of the diagonal x smallest angle; "built" means nothing
+unmeshed and no oracle fold):
+
+| chord | angle | main (floor only) | branch |
+|---|---|---|---|
+| 0.02-0.002 | 0.35 / 25deg / 0.5 | built | built (same triangle counts) |
+| 0.001 | 0.35 | f3/f5 refused Folded | built (10,236 tris) |
+| 0.001 | 25deg | f3/f5 refused Folded | built (10,994 tris) |
+| 0.001 | 0.5 | f3/f5 refused Folded | f3/f5 refused Folded (left out by the mend; whole-plan Err without it) |
+
+Where A turned a whole-plan Err into a partial mesh: 0.001/0.5 only, compared with the strip rule
+alone. Main already refused f3/f5 per face at that point. Across every difftest group (`t_`, 621
+tests, run with a trace at the drop), the only faces a mend took out were f3/f5 at that sweep
+point (f5 in three cut rounds, f3 in one). No other test moved from a whole-plan Err to a partial
+mesh.
+
+**Mapping.** None of the pin's functions moved: the pin has no fold check, mend or unfold.
+`strip_cuts` and the per-face mend refusal are scx's.
+
+**Cost** (instructions:u, one core, best of 3, the probe's single `plan` call, minus the 5,478M
+the binary costs to load and filter):
+
+| point | main 9612c99aa | branch |
+|---|---|---|
+| 0.001 / 0.35 | 4,564M, f3/f5 refused | 6,048M, built (1.33x) |
+| 0.001 / 25deg | 7,175M, f3/f5 refused | 7,075M, built |
+| 0.001 / 0.5 | 18,341M, f3/f5 refused | 28,825M, f3/f5 refused (1.57x) |
+| 0.02 / 0.5 | 21,592M, built | 21,592M, built |
+
+At 0.001/0.5 the walls are now meshed through the cut rounds and taken out at the end, not refused
+early. The pin was not measured (TESS SPEED IS POST-PARITY).
+
+**Tests.** Added `curved::tests::a_strip_sliver_is_cut_facing_its_third_corner` and
+`t_fillets::deviation::a_cusp_strip_is_cut_facing_its_corners_over_the_sweep`: the whole sweep,
+with no fold anywhere. At 0.001/0.5 exactly f3/f5 are unmeshed, both Folded, and every segment of
+each of their edges is a side of exactly one triangle of each kept neighbour, so there are no
+cracks and the neighbours hold the edges' points. `unfold`'s leaned assertions now read the cuts'
+ends. Removed: none.
+
+retries: none. The strip cut is chosen from the triangle's geometry ahead of the existing
+fold-mend cut rounds, and the mend drop names a refusal; neither tries a failed step again
+(diff checked). slow-downs: 0.001/0.5 1.57x main (op, refused both ways); 0.001/0.35 1.33x
+(refused -> built). Case-cost was not run: the coordinator runs it per gate batch. sampled: none.
+solidcore bugs: none. pin-shape: none.
 ## values1 port slice 1 as built (12-06): PF1589 scx-profile
 
 - New crate `scx-profile`, the layer just above scx-num (layers.txt), depending on scx-num only. `scx_planar::profile` moved there unchanged (Seg2, Loop2, Bezier, ProfileError, MAX_BEZIER_*, H2, MAX_EXTENT_PIECES, extent_along, spans, simple_loops), with `sub_bezier` (de Casteljau, was scx-planar `general`) so `Bezier::part` needs nothing above scx-num. Added the loose region `Region2 { outer, holes }` (`const fn new`, `loops`) and the loose plane `SketchPlane { origin: Point3, x: Vec3, y: Vec3 }` (`const fn new`, `XY`, `XZ`, `YZ`), plain fields, Debug only, no serde (docs/07 §11).
