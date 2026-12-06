@@ -410,3 +410,47 @@ fn a_cap_whose_edge_is_a_rational_ellipse_arc_slides_to_its_prism() {
     .value;
     near(v, 3.0 * PI / 4.0 * 8.0, 1e-8);
 }
+
+/// PF1479: a cap whose free-form edge is the same cubic as two spans (a knot inserted at its
+/// middle, the curve unchanged) is read span by span, after the whole read refused (the pin's
+/// `planar_pieces(.., each_span = true)` and its retry, so the face owes `PinRetry`): two
+/// cubic segments, the region's area exact. It used to be refused as a `PlanarEdge`.
+#[test]
+fn a_cap_bounded_by_a_two_span_edge_is_read_span_by_span() {
+    use scx_num::cert::Owed;
+    let doc = Document::default();
+    let b = prism(&bulged(), [0.0, 5.0]);
+    let (edge, two, interval) = b
+        .edges()
+        .find_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                interval,
+            } if n.points().iter().all(|q| q[2] == 5.0) => {
+                let mid = 0.5 * (n.domain().min() + n.domain().max());
+                Some((e.id(), n.insert_knot(mid, 1).unwrap(), *interval))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut draft = b.edit();
+    draft
+        .attach_curve(edge, Curve::Nurbs(std::sync::Arc::new(two)), interval)
+        .unwrap();
+    let (b, _) = draft.finish(&doc).unwrap();
+    let on = planar_faces_on(&b, &Plane::new(frame_at(5.0))).unwrap();
+    assert_eq!(on.len(), 1);
+    near(on[0].region.area(), 100.0 + BULGE, 1e-12);
+    let cubics = on[0]
+        .region
+        .outer()
+        .segments()
+        .iter()
+        .filter(|s| matches!(s, Segment::Cubic { .. }))
+        .count();
+    assert_eq!(cubics, 2);
+    assert_eq!(on[0].owed, Some(Owed::PinRetry));
+    // the other cap still reads its one-span edge whole, owing nothing
+    let bottom = planar_faces_on(&b, &Plane::new(frame_at(0.0))).unwrap();
+    assert_eq!(bottom[0].owed, None);
+}

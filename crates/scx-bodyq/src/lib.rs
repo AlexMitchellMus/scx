@@ -213,8 +213,8 @@ pub use reach::Near;
 pub use reads::{
     EdgeClosest, EdgePoint, FaceUv, LineHit, Nearest, ParallelTurnError, closest_to_point, edge_at,
     edge_closest_point, edge_distance, face_contains, face_line_hits, face_line_nearest,
-    face_normal_angle, face_uv, faces_against, faces_at, outward_normal, rim_edges,
-    turn_to_parallel,
+    face_normal_angle, face_uv, faces_against, faces_at, outward_normal, point_within_face_outline,
+    rim_edges, turn_to_parallel,
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,
@@ -241,7 +241,7 @@ pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
     inside, straight_candidates, straight_direction,
 };
-pub use tangent::{Tangency, tangent_all_along};
+pub use tangent::{Tangency, tangent_all_along, tangent_between};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{
     TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged, tight_boxes,

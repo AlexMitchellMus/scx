@@ -1841,20 +1841,34 @@ fn close(
                 }
                 .into());
             }
-            // Five or more planes round one cycle, each along one run of it: the pin's
-            // extended-surface rebuild (`ext_surface_rebuild`, [`extended`]), decided here
-            // from the topology and the surfaces' kinds alone.
-            if count >= 5
-                && let Some(patch) = extended::close(work, faces, c, plan, cx)?
-            {
-                return Ok(Reach::whole(patch));
-            }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             if count == 1 {
                 return Err(e.into());
             }
-            banded(work, faces, cycles, reach, plan, e.into())
+            // Where no band closes it, five or more neighbours round one cycle, each along one
+            // run of it: the pin's extended-surface rebuild (`ext_surface_rebuild`,
+            // [`extended`]), decided from the topology and the surfaces' kinds alone. A band
+            // is the exact closure, so it is asked first.
+            match banded(work, faces, cycles, reach, plan, e.into()) {
+                Err(LocalError::Unsupported(LocalCause::Delete(
+                    DeleteUnsupported::NeighbourCount { faces: f, count },
+                ))) => match extended::close(work, faces, c, plan, cx)? {
+                    Some(patch) => Ok(Reach::whole(patch)),
+                    None => Err(DeleteUnsupported::NeighbourCount { faces: f, count }.into()),
+                },
+                r => r,
+            }
         }
+        // Two neighbours round one cycle that no lens closes (each along a run of several
+        // gap edges): the pin's extended-surface rebuild, decided from the topology and
+        // kinds as for five or more.
+        Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
+            faces: f,
+            count: 2,
+        }))) => match extended::close(work, faces, c, plan, cx)? {
+            Some(patch) => Ok(Reach::whole(patch)),
+            None => Err(DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into()),
+        },
         r => r.map(Reach::whole),
     }
 }

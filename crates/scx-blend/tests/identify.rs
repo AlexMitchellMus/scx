@@ -160,13 +160,6 @@ fn a_cylinder_rim_torus_is_a_closed_ring_removed_back_to_the_cylinder() {
     }
 }
 
-/// Removal of chains past one round or ring: open (research 78, "LO6 as built"), refused
-/// by name.
-fn not_yet(body: &Brep, chain: &FilletChain) {
-    let got = with_cx(|cx| remove(body, core::slice::from_ref(chain), cx));
-    assert!(matches!(got, Err(LocalError::Unsupported(_))), "{got:?}");
-}
-
 /// Removal of a chain that closes on itself or runs on past one round (LO14 band closures): the
 /// result is a solid with the volume (closed form) and the face count of the body before rounding.
 fn removed_back(rounded_body: &Brep, chain: &FilletChain, unrounded: &Brep, volume: f64) {
@@ -216,7 +209,9 @@ fn a_ball_corner_is_one_chain_from_each_of_its_four_faces() {
         ]
     );
     assert!(!chain.closed());
-    not_yet(out, &chain);
+    // Removed (defeature3 slice 1, PF1239): no band closes the corner; its three planes run
+    // on to meet at the block's corner again (the pin's extended-surface rebuild).
+    removed_back(out, &chain, &body, 1000.0);
 }
 
 /// Row `PF1097`: a tangency left undecided (here by a budget that runs out part way) is
