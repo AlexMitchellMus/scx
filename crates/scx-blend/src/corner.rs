@@ -1733,7 +1733,10 @@ fn straight_into(body: &Brep, face: FaceId, a: Vec3, v: VertexId) -> Option<Vec3
         if arrive.cross(a).length() > 1e-9 {
             return None;
         }
-        found = n.cross(arrive).normalized().map(scx_num::math::UnitVec3::as_vec);
+        found = n
+            .cross(arrive)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec);
     }
     found
 }
