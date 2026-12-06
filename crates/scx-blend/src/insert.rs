@@ -1784,6 +1784,10 @@ fn blend_seams(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // perf: SD46: the walk runs on every blend (+0.005% on one that does not run on); the
+    // #21938 open shaft flat's fits run on into both pieces and cost 522x (round 3.9704) and
+    // 748x (chamfer 0.9774) the pin's op, round 3 17.8x, nearly all of it the certified blend
+    // net (`scx_surface::blend::net`: `Blend::nurbs`, `system_series`, `certify`)
     match runs_on_across_seams(body, asks)? {
         Some(more) => blend_asks(body, &more, opts, cx),
         None => blend_asks(body, asks, opts, cx),
