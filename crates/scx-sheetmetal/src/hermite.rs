@@ -16,16 +16,17 @@
 //!
 //! | pin | here |
 //! |---|---|
-//! | `smooth_pieces(&Curve, span)` over 3-D curves and splines | [`rates`] over a 2-D [`Seg`]; the 3-D form waits for a caller with a 3-D curve |
+//! | `smooth_pieces(&Curve, span)` over 3-D curves and splines | [`rates`] over a 2-D [`Segment`]; the 3-D form waits for a caller with a 3-D curve |
 //! | `nodes` from one step, `None` past `MAX_PIECES` | [`nodes`] from `start` even steps; at [`MAX_PIECES`] it keeps the bound it reached ([`Nodes::bound`]) |
-//! | `cubic(..) -> Seg2::Cubic` | [`cubic`] returns a [`Seg::Cubic`] |
+//! | `cubic(..) -> Seg2::Cubic` | [`cubic`] returns a [`Segment::Cubic`] |
 //!
 //! No recursion: [`nodes`] halves on an explicit stack.
 
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::seg::{Hom, Seg, arc_angles, homogeneous};
+use crate::seg::{Hom, arc_angles, homogeneous};
+use scx_planar::Segment;
 
 /// The rounding a bound allows for: 64 units in the last place of the sizes it is made of, more
 /// than the rounding of computing them (a few operations each, or a level of de Casteljau's).
@@ -36,34 +37,35 @@ pub const ROUNDING: f64 = 64.0 * f64::EPSILON;
 pub const MAX_PIECES: usize = 1 << 14;
 
 /// Bounds on a segment's first four derivatives anywhere on it (its parameter 0 to 1), and how
-/// far a point of it, as [`Seg::point_at`] reads it, may lie from the segment it is.
+/// far a point of it, as [`Segment::point_at`] reads it, may lie from the segment it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rates {
     /// At least the length of each of its first four derivatives.
     pub bounds: [f64; 4],
-    /// At most how far [`Seg::point_at`] lies from the exact point.
+    /// At most how far [`Segment::point_at`] lies from the exact point.
     pub slack: f64,
 }
 
 /// The [`Rates`] of `seg`:
 ///
 /// - a line's rate is its length, and it has no more;
-/// - an arc's `k`-th derivative is `r · sweepᵏ` long;
-/// - a conic or a Bézier is bounded from its homogeneous control points (`bezier_rates`), its
+/// - an arc's `k`-th derivative is `r · sweepᵏ` long, an ellipse arc's at most its longer
+///   semi-axis times `sweepᵏ`;
+/// - a hyperbola or a Bézier is bounded from its homogeneous control points (`bezier_rates`), its
 ///   slack that of de Casteljau's levels.
 ///
 /// `None` where a bound is not finite or a weight is not above 0.
 #[must_use]
-pub fn rates(seg: &Seg) -> Option<Rates> {
+pub fn rates(seg: &Segment) -> Option<Rates> {
     let out = match *seg {
-        Seg::Line { start, end } => {
+        Segment::Line { start, end } => {
             let d = (end - start).length();
             Rates {
                 bounds: [d * (1.0 + ROUNDING), 0.0, 0.0, 0.0],
                 slack: ROUNDING * (start.to_vec().length() + d),
             }
         }
-        Seg::Arc {
+        Segment::Arc {
             centre,
             start,
             end,
@@ -71,6 +73,23 @@ pub fn rates(seg: &Seg) -> Option<Rates> {
         } => {
             let [_, _, sweep] = arc_angles(centre, start, end, sense);
             let r = (start - centre).length().max((end - centre).length()) * (1.0 + ROUNDING);
+            let s = sweep.abs() * (1.0 + ROUNDING);
+            Rates {
+                bounds: [r * s, r * s * s, r * s * s * s, r * s * s * s * s],
+                slack: ROUNDING * (centre.to_vec().length() + r * (1.0 + s)),
+            }
+        }
+        Segment::Ellipse { .. } | Segment::Circle { .. } => {
+            // `c + M cos φ + N sin φ` with `M` and `N` square: its `k`-th derivative is at most
+            // `max(|M|, |N|) · sweepᵏ` long, a circle's `r · sweepᵏ`.
+            let (centre, a, sweep) =
+                if let Some((c, m, n, _, sweep)) = crate::seg::ellipse_frame(seg) {
+                    (c, m.length().max(n.length()), sweep)
+                } else {
+                    let (c, r, _, sweep) = crate::seg::circle_frame(seg)?;
+                    (c, r, sweep)
+                };
+            let r = a * (1.0 + ROUNDING);
             let s = sweep.abs() * (1.0 + ROUNDING);
             Rates {
                 bounds: [r * s, r * s * s, r * s * s * s, r * s * s * s * s],
@@ -260,9 +279,7 @@ pub fn nodes(off: impl Fn(f64, f64) -> Option<f64>, start: usize, aim: f64) -> O
 /// The cubic from `p0`, leaving it at the rate `d0`, to `p3`, reaching it at the rate `d3`, over
 /// a step `h` of the parameter: at `u` of the way along it stands for the curve at `t₀ + u h`.
 #[must_use]
-pub fn cubic(p0: Point2, d0: Vec2, p3: Point2, d3: Vec2, h: f64) -> Seg {
+pub fn cubic(p0: Point2, d0: Vec2, p3: Point2, d3: Vec2, h: f64) -> Segment {
     let third = h / 3.0;
-    Seg::Cubic {
-        points: [p0, p0 + d0 * third, p3 - d3 * third, p3],
-    }
+    Segment::cubic(p0, p0 + d0 * third, p3 - d3 * third, p3)
 }

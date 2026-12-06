@@ -17,9 +17,10 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_planar::Segment;
 use scx_sheetmetal::{
-    Aim, BendRule, Material, Outline, Panel, PanelId, Rigid2, RollNeutral, Seg, Sheet, SheetParts,
-    Surface, develop,
+    Aim, BendRule, Material, Outline, Panel, PanelId, Rigid2, RollNeutral, SegMeasure, Sheet,
+    SheetParts, Surface, develop,
 };
 
 const T: f64 = 2.0;
@@ -29,8 +30,8 @@ fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
-fn line(a: (f64, f64), b: (f64, f64)) -> Seg {
-    Seg::Line {
+fn line(a: (f64, f64), b: (f64, f64)) -> Segment {
+    Segment::Line {
         start: p(a.0, a.1),
         end: p(b.0, b.1),
     }
@@ -49,13 +50,13 @@ fn a_hole_in_a_roll_is_the_ellipse_of_its_circle_in_conic_pieces() {
     let east = p(centre.x + rho, centre.y);
     let west = p(centre.x - rho, centre.y);
     let hole = vec![
-        Seg::Arc {
+        Segment::Arc {
             centre,
             start: east,
             end: west,
             sense: Sense::Reversed,
         },
-        Seg::Arc {
+        Segment::Arc {
             centre,
             start: west,
             end: east,
@@ -68,7 +69,7 @@ fn a_hole_in_a_roll_is_the_ellipse_of_its_circle_in_conic_pieces() {
             radius: Length::from_mm(r),
             material: Material::Outside,
         },
-        region: Some(Outline::new(outer, vec![hole]).unwrap()),
+        region: Some(Outline::of_segments(outer, vec![hole]).unwrap()),
     };
     let sheet = Sheet::new(
         Length::from_mm(T),
@@ -93,9 +94,9 @@ fn a_hole_in_a_roll_is_the_ellipse_of_its_circle_in_conic_pieces() {
     };
     assert_eq!(ellipse.len(), 4, "a quarter turn each: {ellipse:?}");
     for s in ellipse {
-        assert!(matches!(s, Seg::Conic { .. }), "{s:?}");
+        assert!(matches!(s, Segment::Ellipse { .. }), "{s:?}");
         for i in 0..=8 {
-            let q = s.point_at(f64::from(i) / 8.0);
+            let q = s.at(f64::from(i) / 8.0);
             let e = fmath::powi((q.x - centre.x) / rho, 2)
                 + fmath::powi((q.y - centre.y * rn) / (rho * rn), 2);
             assert!((e - 1.0).abs() < 1e-12, "{q:?}: {e}");

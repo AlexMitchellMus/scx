@@ -80,6 +80,7 @@ mod profiles;
 mod recognition;
 mod region;
 mod segment;
+mod segment_closest;
 mod segment_measure;
 mod sketch_projection;
 pub mod spline;
