@@ -79,6 +79,25 @@ fn swept(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Brep, SweepFa
     (m.body, m.faces)
 }
 
+/// [`swept`] on the procedural walls (module `sweep::along`): the check finds nothing wrong,
+/// but leaves the procedural faces' pairs undecided (it does not intersect procedural
+/// surfaces yet), as it does for a region's procedural walls.
+#[track_caller]
+fn swept_procedural(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Brep, SweepFaces) {
+    let m = sweep_open(
+        profile,
+        frame,
+        &path(pieces),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert_eq!(found.class, Class::Sheet);
+    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    (m.body, m.faces)
+}
+
 fn refused(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> MakeError {
     sweep_open(
         profile,
@@ -230,17 +249,9 @@ fn an_open_hexagon_round_a_circle_is_five_rings() {
 fn bad_open_sweeps_are_refused() {
     let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
     let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
-    // A frame off the path's start, or tilted from its tangent.
-    let off = Frame::new(p3(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
-    assert!(matches!(
-        refused(&line10, &off, &[up]),
-        MakeError::Refused(Refusal::Placement { .. })
-    ));
-    let tilted = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.1, 1.0), Vec3::X).unwrap();
-    assert!(matches!(
-        refused(&line10, &tilted, &[up]),
-        MakeError::Refused(Refusal::Placement { .. })
-    ));
+    // (A frame off the path's start or tilted from its tangent along this straight path now
+    // builds: a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused and
+    // a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies.)
     // An arc piece whose axis the chain crosses.
     let tight = Piece::Arc {
         centre: p3(5.0, 0.0, 5.0),
@@ -449,4 +460,72 @@ fn corners_next_to_arcs_where_the_runs_part_are_filled() {
     let (all, free) = edges(&body);
     assert_eq!((body.faces().len(), all - free), (4, 4));
     near(area_of(&body), 35.740_460_126_926, 1e-9);
+}
+
+/// A frame at the origin tilted from the path's tangent by `0.1` about `x`, its normal along
+/// the path's way (`back`: against it). Its `y` axis is `(0, 1, -0.1) / m` (or its negative),
+/// `m = sqrt 1.01`.
+fn tilted(back: bool) -> Frame {
+    let z = Vec3::new(0.0, 0.1, 1.0);
+    Frame::new(Point3::ORIGIN, if back { -z } else { z }, Vec3::X).unwrap()
+}
+
+/// KC-18 item 2: a chain not square to the path at its start, along a smooth open path, is
+/// carried rigidly from where it lies on the procedural walls (module `sweep::along`, the
+/// oblique plain sweep PF1046), as SolidCraft's `sweep_sheet` sweeps it where it lies; its
+/// walls alone, as one sheet with no caps. The chain runs `4` along the frame's `y` then `3`
+/// along `x`, in a frame tilted from the tangent by `0.1` (the application's own polyline test
+/// starts `0.0196` off its tangent), facing the path's way and against it.
+///
+/// - Up `z` by 5: the first wall a parallelogram, `4 . 5` times the `y` axis's part across
+///   `z` (`1 / m`); the second a rectangle `3 . 5`.
+/// - Round the quarter turn about `-x` through `(0, 5, 0)`: the first segment lies in the
+///   plane square to the axis, so its wall is a quarter annulus between the radii of its two
+///   ends (`r^2 = s^2 -+ 10 s / m + 25` at `s` along it); the second runs along the axis, a
+///   quarter cylinder of its far end's radius, `3` long.
+///
+/// One sheet: two walls sharing the middle vertex's path, the chain's two end vertices'
+/// paths and the chain at the path's two ends free.
+#[test]
+fn a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies() {
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let m = 1.01_f64.sqrt();
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    for back in [false, true] {
+        let frame = tilted(back);
+        let (straight, f) = swept_procedural(&bent, &frame, &[up]);
+        near(area_of(&straight), 20.0 / m + 15.0, 1e-11);
+        assert_eq!(f.walls.len(), 1);
+        assert_eq!(f.walls[0][0].len(), 2);
+        assert_eq!(edges(&straight), (7, 6), "back {back}");
+        // the far end of the chain toward the axis (the frame facing the way) or away
+        let sign: f64 = if back { -1.0 } else { 1.0 };
+        let r4 = (41.0 - sign * 40.0 / m).sqrt();
+        let annulus = FRAC_PI_2 / 2.0 * (25.0 - r4 * r4).abs();
+        let (bend, f) = swept_procedural(&bent, &frame, &[quarter()]);
+        near(area_of(&bend), annulus + 3.0 * r4 * FRAC_PI_2, 1e-9);
+        assert_eq!(f.walls[0][0].len(), 2);
+        assert_eq!(edges(&bend), (7, 6), "back {back}");
+    }
+}
+
+/// KC-18 item 2 with KC-2: a chain drawn part way along the path, its plane crossing it, is
+/// carried back to the path's start as a region's profile is: the line `10` along `x` drawn at
+/// height 1 over a path up `z` by 5 sweeps the whole path (area 50, from the start's height to
+/// the end's). A chain tilted at the start of a path with a corner is still refused by name:
+/// the mitred walls need the profile square to the path.
+#[test]
+fn a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused() {
+    let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    let at_one = Frame::new(p3(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+    let (body, _) = swept(&line10, &at_one, &[up]);
+    near(area_of(&body), 50.0, 1e-12);
+    let has = |q: Point3| body.vertices().any(|v| v.point().distance(q) <= 1e-9);
+    assert!(has(Point3::ORIGIN) && has(p3(10.0, 0.0, 5.0)));
+    let over = line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0));
+    assert!(matches!(
+        refused(&line10, &tilted(false), &[up, over]),
+        MakeError::Refused(Refusal::Placement { .. })
+    ));
 }

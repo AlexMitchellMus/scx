@@ -43556,6 +43556,48 @@ of the line sit at the same point, and each wedge's contact edge lies on the oth
 **Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+
+## kc-make5 slice 1 as built (2026-12-06): KC-18 item 2, an open chain not square to the path at its start
+
+`scx_make::sweep_open` (KC-18, SolidCraft's `sweep_sheet`, pin 303f928276 `crates/kernel/src/surfaces.rs`) took a
+chain only standing square on the path's start (`Refusal::Placement` otherwise). The app sweeps the chain from where
+it lies (`imp::swept`, SMLib's curve sweep). scx's region sweep already does both moves (KC-2 carry back, PF1046 carry
+from where it lies on the procedural walls, module `sweep::along`); the open sweep now does them for a chain:
+
+- `sweep::walls::Profile` gains the profile's loops, open-ness, outer segments and vertices; `along::build` and
+  `along::short_pieces` take a `Profile` (a region or a chain). A chain's walls are one sheet with no caps
+  (`Assembly::one_sheet`); an open chain's run has one more vertex than walls, and each end vertex's path lies on the
+  one wall ending there (`iso` at the generator's far end, or the exact rail of that point). The rims at the path's
+  two ends are the sheet's free edges.
+- `placed::carried_back` takes a `Profile` and returns the move (`Moved { by, plane }`); `re_origin` (regions,
+  public) and the new chain move share `shift`.
+- `sweep_open`: a chain off the start whose plane crosses the path is carried back to the start (KC-2, as the
+  12-06 "PROFILE PART WAY ALONG A SMOOTH OPEN PATH" ruling takes it for regions); one still off the start along a
+  smooth open path is carried rigidly from where it lies (PF1046's route). Along a path with a corner or a closed
+  one, a tilted chain is still `Refusal::Placement` (the mitred walls need it square; the region sweep refuses the
+  same). The app's own polyline test (a 40-line path, its first line 0.0196 off the frame) is such a case: still
+  refused, as for regions.
+
+- `surfaces.rs imp::swept (an oblique chain along a smooth path) -> scx_make::sweep_open + sweep::along::build
+  (Profile::Chain) (whole for lines and arcs along a smooth open path; partial: a tilted chain along a path with
+  corners stays Placement, as the region sweep)`
+
+**Tests.** scx-make `sweep_open::a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies` (new): the chain
+4 along `y` then 3 along `x` in a frame tilted 0.1 from the tangent, facing the path's way and against it, up a line
+(a parallelogram `20 / sqrt 1.01` and a rectangle 15) and round the quarter turn (a quarter annulus between the first
+segment's end radii and a quarter cylinder 3 long), each area to 1e-9 or better against the closed form; 2 faces,
+7 edges, 6 free. The app gives the same areas (34.900743804, 23.852607451) and counts. `scx_check` Full finds nothing
+but leaves the procedural faces' pairs undecided (it does not intersect procedural surfaces), as on a region's
+procedural walls (those tests do not run the check). `sweep_open::a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused`
+(new): a line drawn at height 1 over a path up `z` carried back (area 50, vertices at the path's two ends); a tilted
+chain at a corner refused `Placement`. Removed on purpose from `bad_open_sweeps_are_refused`: its two `Placement`
+assertions along a straight path (a frame at height 1, a frame tilted 0.1), which now build (the two new tests).
+
+sampled: none. retries: none (the route is decided up front: on the start, carried back, or carried from where it
+lies). slow-downs: newly built cases only (they refused before); op alone (instructions:u, one pinned core, best of
+3, 11 calls minus 1): up a line scx 1.71M vs the app's 7.42M (0.23x); round the quarter bend scx 370.8M vs 5.13M
+(72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD row asked). The
+square cases do the same work as on main. solidcore bugs: none. pin-shape: none.
 ## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
 - **Follow-up to slice 1 (coordinator).** The walk's nearest-copy step needed the net's angle to turn faster than an eighth of its mean rate everywhere (a sixteenth of a turn then moves the periodic coordinate under half a period). It was stated, not checked. `reading::walk_told` now proves it before the walk, in closed form from the weights. A net past it goes to the general intersector, as a non-turned net does.
 - **Closed form.** For a degree-2 direction whose every span is one rational quadratic arc (end knots of multiplicity 3, interior ones of 2): with weights `w0, w1, w2`, `cos phi = w1/sqrt(w0 w2)`, `k = sqrt(w2/w0)`, the arc is the standard one with `u = x/(1-x)` scaled by `k`. So `dtheta/dx = 4 t k / D(x)`, `t = tan(phi/2)`, where `D` is a convex quadratic, largest at an end. The least rate is `2 sin(phi) min(k, 1/k) / L` per unit parameter. The arcs' angles must add to a turn within `reach` along the circle. Other knot shapes are not proved and go general. The pin's quarter-arc nets turn at least 0.9 of their mean rate.
