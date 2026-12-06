@@ -1313,12 +1313,11 @@ fn a_wedge_less_a_grooved_target_keeps_its_volume() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// The pin's wedges 4 and 5 of [`a_wedge_less_a_grooved_target_keeps_its_volume`]: scx
-/// refuses their cut in the wedge's round against a groove's round
-/// (`SsiPair Cylinder-Cylinder Unresolved`, a box about 1.9e-5 across beside the internal
-/// tangency, the PF1093 family).
+/// The pin's wedges 4 and 5 of [`a_wedge_less_a_grooved_target_keeps_its_volume`]
+/// ([`wedge_cut_keeps_its_volume`]): the wedge's round against a groove's round meets at the
+/// internal tangency, a node on the groove's seam piece edge whose branches cross that edge
+/// either side of a knot (PF1585, `scx_ssi`'s `link`).
 #[test]
-#[ignore = "Open: SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1093 family) in wedges 4 and 5's cut"]
 fn wedges_4_and_5_less_the_grooved_target_keep_their_volume() {
     let (target, wedges) = wedge_operands();
     let fails: Vec<String> = [4, 5]

@@ -86,8 +86,8 @@ use crate::Segment;
 use crate::control_spline::{
     ControlError, check_control, fit_splines, linear_image, split_to_limit, uniform_spline,
 };
-use crate::profile::{MAX_BEZIER_DEGREE, Seg2};
 use crate::spline::{Closure, MAX_SPLINE_POINTS};
+use scx_profile::{MAX_BEZIER_DEGREE, Seg2};
 
 /// Two unit normals whose cross product is shorter than this are parallel.
 pub const PARALLEL: f64 = 1e-9;

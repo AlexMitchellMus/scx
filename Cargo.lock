@@ -694,6 +694,7 @@ dependencies = [
  "scx-curve",
  "scx-num",
  "scx-nurbs",
+ "scx-profile",
  "scx-surface",
  "scx-testkit",
 ]
@@ -732,6 +733,13 @@ dependencies = [
  "scx-record",
  "scx-surface",
  "scx-testkit",
+]
+
+[[package]]
+name = "scx-profile"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
 ]
 
 [[package]]

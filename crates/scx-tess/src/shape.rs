@@ -70,7 +70,7 @@ const FLIP_MARGIN: f64 = 1e-12;
 /// Delaunay in space is at least half that side from every corner, and one nearer is not its
 /// circumcentre (a flip its `uv` turn forbade), which added would make a sliver, as the next
 /// point would.
-const CROWDED: f64 = 0.25;
+pub(crate) const CROWDED: f64 = 0.25;
 
 /// The least area of a triangle shaping refines, as the side of a square in shares of the
 /// chord (the pin's `floor` in `shape`: `(1e-3 tol)^2`).
@@ -286,7 +286,7 @@ pub(crate) fn points(
 
 /// Whether the triangle `p` is lower than `chord` over its longest side: its smallest height,
 /// `|ab x ac| / longest`, is under `chord` (the pin's `narrower_than`).
-fn narrower_than(p: [Point3; 3], chord: f64) -> bool {
+pub(crate) fn narrower_than(p: [Point3; 3], chord: f64) -> bool {
     let [a, b, c] = p;
     let longest = (b - a).length().max((c - b).length()).max((a - c).length());
     (b - a).cross(c - a).length() < chord * longest

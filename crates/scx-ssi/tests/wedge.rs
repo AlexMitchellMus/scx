@@ -2,7 +2,12 @@
 //! Rows PF1093 and PF1148: the 17118 cylinder-cylinder wedges, and a crossing node on a
 //! piece edge or the net side's rim, in both orders of the operands.
 
-#![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    missing_docs,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::approx_constant
+)] // approx_constant: recorded frames (w5)
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -322,5 +327,112 @@ fn a_crossing_node_on_a_knot_beside_a_sliver_traces_in_either_order() {
             "{:?}",
             b.certificate
         );
+    }
+}
+
+fn cyl(
+    o: [f64; 3],
+    z: [f64; 3],
+    x: [f64; 3],
+    r: f64,
+    lo: [f64; 2],
+    hi: [f64; 2],
+) -> (Surface, Extent2d) {
+    let f = Frame::from_axes(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(x[0], x[1], x[2]),
+        Vec3::new(z[0], z[1], z[2]),
+    )
+    .unwrap();
+    (
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()),
+        Extent2d::from_corners(Point2::new(lo[0], lo[1]), Point2::new(hi[0], hi[1])).unwrap(),
+    )
+}
+
+fn w4() -> [(Surface, Extent2d); 2] {
+    [
+        cyl(
+            [-12.860810717433338, 9.34392593084247, 3.1985601295461703],
+            [0.5862274998282337, -0.42591920971146546, 0.6891517577746569],
+            [-0.4156269377774583, 0.5720614028176867, 0.7071067811865428],
+            5.000000000000013,
+            [-2.442490654175345e-14, 4.36403647585413],
+            [2.2760136387319583, 13.445378118807623],
+        ),
+        cyl(
+            [-16.2175167975687, 7.305539557143877, 6.292893218813449],
+            [0.6724985119639564, -0.2185080122244102, 0.7071067811865488],
+            [-0.672498511963958, 0.21850801222441216, 0.7071067811865465],
+            0.9999999999999996,
+            [-0.08977035291160541, 4.3427696138322895],
+            [0.5596329043287661, 12.65155457709482],
+        ),
+    ]
+}
+
+fn w5() -> [(Surface, Extent2d); 2] {
+    [
+        cyl(
+            [-4.912392571180629, -15.118789744464598, 3.198560129546149],
+            [0.2239189797945106, 0.6891517577746479, 0.6891517577746564],
+            [-0.4156269377774542, -0.5720614028176892, 0.707106781186543],
+            5.000000000000032,
+            [-2.0000000000000004e-300, 4.364036475854143],
+            [2.2760136387319654, 13.445378118807639],
+        ),
+        cyl(
+            [-1.9364927038637896, -17.681310904689703, 6.2928932188134565],
+            [
+                -5.2336415289458996e-17,
+                0.7071067811865471,
+                0.707106781186548,
+            ],
+            [
+                -2.2204460492502968e-16,
+                -0.707106781186548,
+                0.7071067811865471,
+            ],
+            0.9999999999999997,
+            [-0.05571189221297869, 4.342769613832385],
+            [0.5417213142594814, 12.627793134644703],
+        ),
+    ]
+}
+
+/// Row PF1585: w4 and w5, the 17118 wedges 4 and 5 (w1's pair turned about the target),
+/// whose groove extents hold the seam with the node P a rounding (2e-14) before it, at a knot
+/// of the field side's pieces: the node's two branches cross the seam's piece edge 7.8e-6
+/// apart, either side of the knot, so on two segments of that edge. The port at the same
+/// bits over the port's own segment is the match. Each traces in either order to the same
+/// curves, certified to the intersection, with no owed proof: w4's branches within the
+/// coincidence (both accuracies and the resolution, as w3's: the node's chords, 6.6e-5),
+/// w5's longer branch to 1.84e-4, twice it (the bound the edge records)
+/// (`sampled` asserts it), and the groove's extent moved a period on gives the same.
+#[test]
+fn w4_and_w5_trace_in_either_order() {
+    for (name, pair, acc, bound) in [
+        ("w4", w4(), [4e-5, 4.000000006444039e-5], 9e-5),
+        ("w5", w5(), [4e-5, 4.0000000072896946e-5], 2e-4),
+    ] {
+        let [x, y] = [false, true].map(|swap| sampled(pair.clone(), acc, swap));
+        assert!(!x.branches.is_empty(), "{name}: {x:?}");
+        assert_eq!(end_points(&x), end_points(&y), "{name}");
+        for b in x.branches.iter().chain(&y.branches) {
+            assert!(
+                matches!(b.certificate.curve, CurveBound::ToIntersection(d) if d.mm() <= bound),
+                "{name}: {:?}",
+                b.certificate
+            );
+        }
+        let [(a, ea), (b, eb)] = pair;
+        let tau = core::f64::consts::TAU;
+        let moved = Extent2d::from_corners(
+            Point2::new(eb.min().x + tau, eb.min().y),
+            Point2::new(eb.max().x + tau, eb.max().y),
+        )
+        .unwrap();
+        let z = sampled([(a, ea), (b, moved)], acc, false);
+        assert_eq!(z.branches.len(), x.branches.len(), "{name}: moved a period");
     }
 }
