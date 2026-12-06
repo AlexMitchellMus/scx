@@ -17,7 +17,7 @@ use scx_num::vector3d::Point3;
 use crate::edges::Edges;
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
 use crate::own::Own;
-use crate::points::{Group, Item, identify};
+use crate::points::{Group, Item, identify_pairs, pairs, same_sheet};
 use crate::report::{Identified, NoItems, StitchReport, Stitched, Want};
 use crate::sliver::{slivers, without};
 
@@ -160,19 +160,34 @@ pub(crate) fn stitched(
             BTreeMap::new(),
         ));
     }
-    // Each sheet's own coincident vertices and open edges sewn first (the 12-06 PF1467
-    // ruling): sheet 0's own pass is composed into the result's changes like its slivers.
+    let gather = |sheets: &[&Brep]| {
+        let mut items = Vec::new();
+        let mut start = Vec::with_capacity(sheets.len() + 1);
+        for (i, s) in (0..n).zip(sheets) {
+            start.push(items.len());
+            items.extend(sheet_items(s, Operand::from_raw(i), gap, zone));
+        }
+        start.push(items.len());
+        (items, start)
+    };
+    let (mut items, mut start) = gather(sheets);
+    let mut found = pairs(&items, &mut budget, cx.stop)?;
+    // Each sheet with a pair of its own is sewn by its own pass first (the 12-06 PF1467
+    // ruling): sheet 0's pass is composed into the result's changes like its slivers. The
+    // pairs are found once; only a sheet's own pass makes them be found again.
+    let own_sheets: BTreeSet<Operand> = found
+        .iter()
+        .filter(|&&(i, j)| same_sheet(&items, i, j))
+        .filter_map(|&(i, _)| items.get(i).map(|it| it.operand))
+        .collect();
     let mut sewn_own: Vec<Option<Own>> = Vec::with_capacity(sheets.len());
     for (i, s) in (0..n).zip(sheets) {
-        let own = crate::own::own(
-            s,
-            Operand::from_raw(i),
-            gap,
-            zone,
-            *cx.doc,
-            &mut budget,
-            cx.stop,
-        )?;
+        let operand = Operand::from_raw(i);
+        if !own_sheets.contains(&operand) {
+            sewn_own.push(None);
+            continue;
+        }
+        let own = crate::own::own(s, operand, gap, zone, *cx.doc, &mut budget, cx.stop)?;
         if i == 0
             && let Some(o) = &own
         {
@@ -194,14 +209,11 @@ pub(crate) fn stitched(
         .first()
         .copied()
         .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-    let mut items = Vec::new();
-    let mut start = Vec::with_capacity(sheets.len());
-    for (i, s) in (0..n).zip(sheets) {
-        start.push(items.len());
-        items.extend(sheet_items(s, Operand::from_raw(i), gap, zone));
+    if !own_sheets.is_empty() {
+        (items, start) = gather(sheets);
+        found = pairs(&items, &mut budget, cx.stop)?;
     }
-    start.push(items.len());
-    let groups = identify(&items, &mut budget, cx.stop)?;
+    let groups = identify_pairs(&items, &found, cx.stop)?;
     let ix = Index {
         items: &items,
         start: &start,

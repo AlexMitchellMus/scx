@@ -64,6 +64,15 @@ pub(crate) fn identify(
     stop: &Stop,
 ) -> Result<Vec<Group>, StitchError> {
     let pairs = pairs(items, budget, stop)?;
+    identify_pairs(items, &pairs, stop)
+}
+
+/// [`identify`] with its pairs found ([`pairs`] of `items`).
+pub(crate) fn identify_pairs(
+    items: &[Item],
+    pairs: &[(usize, usize)],
+    stop: &Stop,
+) -> Result<Vec<Group>, StitchError> {
     if let Some(&(i, j)) = pairs
         .iter()
         .filter(|&&(i, j)| same_sheet(items, i, j))
@@ -78,7 +87,7 @@ pub(crate) fn identify(
         ));
     }
     let mut sets = Sets::new(items.len());
-    for &(i, j) in &pairs {
+    for &(i, j) in pairs {
         sets.join(i, j);
     }
     let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -149,7 +158,7 @@ pub(crate) fn chained_own(items: &[Item], groups: &[Group]) -> Result<(), Stitch
     Ok(())
 }
 
-fn same_sheet(items: &[Item], i: usize, j: usize) -> bool {
+pub(crate) fn same_sheet(items: &[Item], i: usize, j: usize) -> bool {
     matches!((items.get(i), items.get(j)), (Some(a), Some(b)) if a.operand == b.operand)
 }
 
@@ -165,7 +174,7 @@ fn cell_of(p: Point3, cell: f64) -> [i64; 3] {
 }
 
 /// Every pair `(i, j)`, `i < j`, within coincidence, in order.
-fn pairs(
+pub(crate) fn pairs(
     items: &[Item],
     budget: &mut Budget,
     stop: &Stop,
