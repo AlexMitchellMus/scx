@@ -39285,3 +39285,16 @@ retries: none (a failed extent search is a decided refusal, not a fallback). slo
 **Tests.** scx-blend `setback_overlap::a_default_setback_longer_than_its_room_is_held_to_it` and `a_default_setback_past_its_room_is_refused_naming_the_room` (new). No pin test covers an unasked default past its room (the pin's setback tests ask their setbacks): noted in the test gaps.
 
 Ledger: `build_setback_fill` partial -> ported. sampled: none. retries: none. solidcore bugs: none.
+
+## swap threads2 slice 2 as built (12-06, area-swap-threads2-2): a screw profile curve touching the axis at an end (PF1045 rest)
+
+The pin's screw takes a profile curve touching the axis only at an end (its `refuse_crossing` refuses only a profile reaching past the axis on both sides); scx refused any general curve reaching the axis (`ScrewFault::Axis`). Now `screw::touches_at_an_end` takes an ellipse arc, a cubic, a hyperbola arc or a Bézier when an end is on the axis (within the resolution) and every other control point of its exact NURBS form (`segment_nurbs`) is more than the resolution off the axis on the profile's side: the curve is a positive-weight convex combination of them, so it touches only at that end. Decided on the form, not sampled. Its end is snapped onto the axis as a line's or an arc's (`snapped` now moves a general segment's ends, keeping its inner control points or its ellipse), its wall starts on the axis (`start_on_axis`), and `axis_runs` counts a general segment's start on the axis.
+
+A bound, not the exact touch: a curve reaching the axis tangent to it at its end (the control point beside that end also on the axis) is refused (`Axis`) where the pin takes it. Recorded here; no case known to need it.
+
+The newer pin (303f928276) keeps the crossing-only rule; its `reaches_past` now answers `Undecided` when its piece bound runs out and refuses (`AxisSideUndecided`) where 08ddd4cd09 read that as not reaching. scx's certified extent has no such bound.
+
+Mapping: pin `sweep::screw::reaches_past` -> `scx_make::extrude::general_reach` (replaced; the end-touch partial now closed but for the tangent touch; ledger note updated).
+
+Tests added: `screw::a_general_curve_touching_the_axis_at_an_end_builds` (a cubic dome on a line along the axis and a quartic Bézier from a lone vertex on it, Pappus volume and edges on the screw, both wall forms; a cubic tangent to the axis at its end refused `Axis`). None removed.
+retries: none. slow-downs: none on existing paths (the new arm runs only for a general segment reaching the axis, refused before). sampled: none. solidcore bugs: none.
