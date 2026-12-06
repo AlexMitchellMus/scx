@@ -43349,13 +43349,15 @@ outside a hole the cap fills. The merged sphere group keeps the cap's seam (one 
 the seam piece through the filled hole lies between two faces of the group, so it went with the edges inside and
 left the kept seam ending inside the merged face: a spur no loop holds (`LoopOrientation`).
 
-- `pin topology::face::p1::complete_merged_face_seam -> scx-boolean build::seam_through (partial: sphere/torus
+- `pin topology::face::p1::complete_merged_face_seam -> scx-boolean build::seam_through (partial: a sphere's group
   with the seam already cut; the arc run-on where no piece exists, a seam with both ends inside, and a boundary
   vertex on the ruling are left, as before)`. The pin merges and then splits the merged face at its seam again;
   scx decides before the walk which seam pieces between group faces continue a kept seam of the same period
   (uses apart along the same parameter), transitively from the kept seam's non-pole vertices, and keeps them,
   used at both places. Where the cylinder/cone run-on (`run_on::plan`, PF1167) cut the face, the run-on is the
-  seam and nothing more is kept. A torus's seam in one direction runs on through no piece of the other.
+  seam and nothing more is kept. Asked on a sphere's group only: a first cut on every kind kept pieces on
+  cylinders and tori that the pin's merged faces do not have (branch CI: coaxial sweeps refused VertexNotManifold,
+  the peg's nx1 blend cases), so those kinds go as before.
 - Tests: new `tests/pole_ball_union.rs` (`a_ball_with_its_pole_joins_the_ball_below_a_floor`, closed-form
   volume, scx_check). Existing `seams::a_torus_with_one_seam_keeps_the_other_period`,
   `whole::a_torus_less_the_box_over_its_half` and `cone_run_on::a_merged_cones_seam_runs_on_down_the_whole_cone`
