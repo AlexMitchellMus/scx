@@ -200,3 +200,35 @@ fn a_rounded_extruded_cubic_has_the_closed_form_volume() {
     let within = 5e-6 * length * core::f64::consts::PI * R;
     assert!((got - truth).abs() <= within, "{got} {truth}");
 }
+
+/// PF1474: a line meets a round's procedural face (through its net within the zone, as the
+/// ray pick reads it), where the line used to be refused as a NURBS meeting. At the cubic's
+/// middle, `(15, 0)`, the round's section lies in the plane normal to the edge: a quarter
+/// circle of radius `R` about `c`, `R` in from the edge along the profile's inward normal
+/// and `R` down. The line from `c` out along the bisector of the inward normal's reverse and
+/// `+z` meets the round once, at `R` along it; behind `c` it runs into the solid, off the face.
+#[test]
+fn a_line_meets_the_round_of_an_extruded_cubic_at_the_closed_form() {
+    use scx_bodyq::face_line_hits;
+    use scx_num::vector3d::{Point3, Vec3};
+    let doc = Document::default();
+    let body = rounded(doc, &part(doc, CUBIC));
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_))))
+        .unwrap()
+        .id();
+    // the cubic's tangent at its middle is 3 (10, -2); the solid lies to its left
+    let (tx, ty) = (10.0_f64, -2.0_f64);
+    let len = (tx * tx + ty * ty).sqrt();
+    let n = (-ty / len, tx / len);
+    let c = Point3::new(15.0 + R * n.0, R * n.1, H - R);
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let d = Vec3::new(-n.0 * s, -n.1 * s, s);
+    let hits = face_line_hits(&body, face, c, d, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let zone = doc.resolution().zone().mm();
+    let want = c + d * R;
+    assert!((hits[0].t - R).abs() <= zone, "{hits:?}");
+    assert!((hits[0].point - want).length() <= zone, "{hits:?}");
+}

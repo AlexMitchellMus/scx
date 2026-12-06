@@ -367,9 +367,10 @@ fn rounds_near_the_faces_size_are_the_pins() {
     }
 }
 
-/// Where the pin refuses the mitre (`Fillet Face Creation Error` on the block, `Vertex
-/// Computation Failure` on the step), so does scx, by its typed cause: the larger round's
-/// rail cannot be trimmed to the section, or the round runs off the face it rolls on.
+/// Where the pin refuses the mitre on the block (`Fillet Face Creation Error`), so does scx,
+/// by its typed cause: the larger round's rail cannot be trimmed to the section. The step's
+/// round past its face, which the pin refuses too, is built
+/// ([`a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form`]).
 #[test]
 fn a_mitre_that_does_not_fit_is_refused() {
     let body = made::block(&placements()[0].0, [mm(10.0); 3], &Document::default())
@@ -389,9 +390,58 @@ fn a_mitre_that_does_not_fit_is_refused() {
             "{r:?}: {got:?}"
         );
     }
+}
+
+/// `∫ f(s) ds` over `[lo, hi]` (`0 <= lo`), with `s = t²`: the strips' square roots at `s = 0`
+/// become smooth.
+fn gauss(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    let (a, b) = (lo.sqrt(), hi.sqrt());
+    legendre(40)
+        .into_iter()
+        .map(|[x, w]| {
+            let t = a + 0.5 * (x + 1.0) * (b - a);
+            0.5 * (b - a) * w * 2.0 * t * f(t * t)
+        })
+        .sum()
+}
+
+/// The step's closed form (module docs) where the round `a` on the long edge runs past the
+/// 10 high face below it: its strip is cut at the slab's floor, `min(L_a, 10)`, in its own
+/// region and in the overlap alike, `V = 9000 − 15 ∫ min(L_a, 10) ds − 10 b²(1 − π/4) −
+/// ∫ min(L_a, 10) L_b ds`.
+fn step_past_truth([a, b]: [f64; 2]) -> f64 {
+    let strip = |r: f64, s: f64| r - (2.0 * r * s - s * s).max(0.0).sqrt();
+    // where the strip reaches the floor: 2 a s − s² = (a − 10)²
+    let s0 = a - (a * a - (a - 10.0) * (a - 10.0)).sqrt();
+    let cut = |s: f64| strip(a, s).min(10.0);
+    let own = 10.0 * s0 + gauss(|s| strip(a, s), s0, a);
+    let both = gauss(|s| 10.0 * strip(b, s), 0.0, s0.min(b))
+        + gauss(|s| cut(s) * strip(b, s), s0.min(b), b);
+    9000.0 - 15.0 * own - 10.0 * b * b * CUT - both
+}
+
+/// Row `PF1438`'s rest, on the step: the round 12 on the long edge runs past the 10 high face
+/// below it (an overflow, creased on the slab's floor) and meets the upright edge's round 1 at
+/// the reflex corner, where no plane mirrors the two. The crease trim crosses them as at the
+/// sloped basin's uneven corner (`basin_walls.rs`,
+/// `unequal_rounds_at_an_uneven_corner_cross_as_the_pin_builds`): the corner's reflex quadrant
+/// loses the two regions' common part, the overlap of the closed form above. The pin refuses
+/// this one (`Vertex Computation Failure`, read for row `PF933`); scx builds the closed form, as it does where the
+/// round fits ([`unequal_rounds_beside_a_reflex_angle_are_mitred`]). docs/12
+/// `step-round-past-its-face-at-a-reflex-corner-refused`.
+#[test]
+fn a_round_past_its_face_beside_a_reflex_angle_is_creased_to_the_closed_form() {
     let body = step();
     let x = edge_at(&body, p(22.5, 0.0, 10.0));
     let z = edge_at(&body, p(15.0, 0.0, 15.0));
-    let got = run(&body, &[ask(x, 12.0), ask(z, 1.0)]).map(|_| ());
-    assert!(matches!(got, Err(InsertError::Unrolled { .. })), "{got:?}");
+    let want = step_past_truth([12.0, 1.0]);
+    assert!((want - 8_533.937_672_787).abs() < 1e-8, "{want}");
+    for asks in [[ask(x, 12.0), ask(z, 1.0)], [ask(z, 1.0), ask(x, 12.0)]] {
+        let got = run(&body, &asks).unwrap();
+        let out = &got.done.body;
+        assert_eq!(out.faces().len(), 10);
+        let v = vol(out);
+        assert!((v - want).abs() <= 1e-11 * want, "{v} {want}");
+        sound(out, Scope::Full);
+    }
 }

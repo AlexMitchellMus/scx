@@ -219,7 +219,8 @@ pub fn imprint_curves(
     // The boundary read once, cubics too: a plane face with a free-form stretch goes to the
     // uv route, as the pin's `merge_curves_on_surface` classifies every face in its uv (the
     // plane's meets below have no cubic atoms, PF1181).
-    let region = face_region_reading(view, Side::A, &frame, res, Reads::WithCubics)?;
+    // `WithCubics` reads no edge span by span: nothing is owed
+    let (region, _) = face_region_reading(view, Side::A, &frame, res, Reads::WithCubics)?;
     if core::iter::once(region.outer())
         .chain(region.holes())
         .any(|lp| lp.segments().iter().any(Segment::is_general))

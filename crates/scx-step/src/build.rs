@@ -513,7 +513,9 @@ impl Reading<'_> {
             .or_else(|| e.record("FACE_SURFACE"))
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
-        let read = self.reader.surface(surface).map_err(|x| x.within(id))?;
+        let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
+        // A face on a trimmed surface is on its basis, its normal turned by the senses.
+        let (read, turned) = geom::untrimmed(&trimmed);
         let mut loops = Vec::with_capacity(bounds.len());
         let mut points = Vec::new();
         for bid in bounds {
@@ -588,7 +590,7 @@ impl Reading<'_> {
             .collect();
         // A swept surface unbounded along a direction is made over the piece its face needs:
         // the box of the face's edges' enclosures and its point bounds.
-        let reach = if geom::reaches(&read) {
+        let reach = if geom::reaches(read) {
             // Every edge enclosed, or no box: a box missing one edge holds no face.
             let boxes: Option<Vec<Extent3d>> = loops
                 .iter()
@@ -609,8 +611,8 @@ impl Reading<'_> {
             None
         };
         // A spindle torus is the part its face is on: made once the face's edges are read.
-        let alone = match geom::cornered(&read, rec, &corners, reach.as_ref()) {
-            Err(n) if geom::sided(&read) => Err(n),
+        let alone = match geom::cornered(read, rec, &corners, reach.as_ref()) {
+            Err(n) if geom::sided(read) => Err(n),
             m => Ok(m.map_err(|n| made(surface, n))?),
         };
         if let Ok((surf, Some(deviation))) = &alone {
@@ -628,14 +630,14 @@ impl Reading<'_> {
         let surf = match alone {
             Ok((surf, _)) => surf,
             Err(refused) => self
-                .spindle(&read, &loops, &points, refused)
+                .spindle(read, &loops, &points, refused)
                 .map_err(|n| made(surface, n))?,
         };
         Ok(FaceSpec {
             entity: id,
             shell,
             surface: surf,
-            natural: plan.same_sense != plan.reversed,
+            natural: (plan.same_sense != plan.reversed) != turned,
             bounds: loops,
             points,
         })

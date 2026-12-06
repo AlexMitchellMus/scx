@@ -26,6 +26,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -204,6 +205,11 @@ fn measures(b: &Brep) -> (f64, f64) {
 /// does not see two edges of a face that lie on each other (PF906), so the straight ones are
 /// looked at here.
 fn sound(b: &Brep) {
+    sound_owing(b, &[]);
+}
+
+/// [`sound`], the body owing at most the proofs `allowed` (a Boolean's own sampled steps).
+fn sound_owing(b: &Brep, allowed: &[Owed]) {
     cx_run(|cx| {
         let report = scx_check::check(b, cx, Scope::Import).unwrap();
         assert_eq!(report.class, Class::Solid, "{report:?}");
@@ -212,7 +218,10 @@ fn sound(b: &Brep) {
     // certified: nothing recorded on the body owes a proof (the uneven corners' run-out is
     // decided up front, row PF1204, so no retry is owed either)
     let owed = scx_brep::op::sampled_warnings(b);
-    assert!(owed.is_empty(), "{owed:?}");
+    assert!(
+        owed.iter().all(|w| matches!(w.kind, scx_brep::op::WarningKind::Sampled { owed } if allowed.contains(&owed))),
+        "{owed:?}"
+    );
     let zone = b.resolution().zone().mm();
     for f in b.faces() {
         let ends: Vec<_> = (f.uses().map(|u| u.record().edge))
@@ -1224,16 +1233,13 @@ fn rounds_fill_the_gap_at_acute_and_obtuse_uneven_corners() {
     }
 }
 
-/// At a corner of unequal walls the crossing of two rounds of unequal radii, or of a round and
-/// a chamfer, is in no plane: refused, in either order. Unequal radii at a turn are no longer
-/// refused for their sizes (row `PF933`: the pin mitres a turn whatever the radii), so the
-/// rounds stopped at the walls written as NURBS, not proved planes along the corner. The round
-/// 4 is wider than its wall, so it goes first (row `PF1271`), and the other rim, mitred to it at
-/// the top face's concave corner, goes first with it (row `PF1438`, the pin's coupled pairs): the
-/// two go together and the corner refuses, as before `PF1271`. The pin builds the two rounds
-/// (50.2716 off, 13 faces): row `PF1438`'s rest.
+/// At a corner of unequal walls the crossing of a round and a chamfer is in no plane: refused,
+/// in either order. The round 4 is wider than its wall, so it goes first (row `PF1271`), and the
+/// chamfer, mitred to it at the top face's concave corner, goes first with it (row `PF1438`, the
+/// pin's coupled pairs): the two go together and the corner refuses. Two rounds of unequal radii
+/// there are built ([`unequal_rounds_at_an_uneven_corner_cross_as_the_pin_builds`]).
 #[test]
-fn unlike_blends_at_an_uneven_corner_are_refused() {
+fn a_round_and_a_chamfer_at_an_uneven_corner_are_refused() {
     let b = Basin::rim(1.0);
     let body = lofted(b, [0.0; 4]);
     let mm = Length::from_mm;
@@ -1247,11 +1253,8 @@ fn unlike_blends_at_an_uneven_corner_are_refused() {
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
         section: Section::Chord,
     };
-    // the rims go together (rows PF1271, PF1438): NotPlanar for the rounds and Section for the
-    // round and the chamfer
+    // the rims go together (rows PF1271, PF1438): Section for the round and the chamfer
     for asks in [
-        [round(0, 4.0), round(1, 3.0)],
-        [round(1, 3.0), round(0, 4.0)],
         [round(0, 4.0), chamfer(1, 2.0)],
         [chamfer(1, 2.0), round(0, 4.0)],
     ] {
@@ -1260,6 +1263,51 @@ fn unlike_blends_at_an_uneven_corner_are_refused() {
             matches!(got, Err(InsertError::ViaSetback { .. })),
             "{got:?}"
         );
+    }
+}
+
+/// Row `PF1438`'s rest (the pin's crease trim at an uneven corner, its corpus body `b12` of
+/// `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges`): the front rim rounded 4, wider than its 1 mm
+/// strip, and the right rim rounded 3 meet at the top face's concave corner, where no plane
+/// mirrors one round onto the other. The two sheets meet along their crossing curve, the front
+/// round creased on the slab's front face, with no corner patch: the pin's body, 50.271551536
+/// off with 13 faces (the slab's 6, the 4 walls, the floor and the two rounds), and with the
+/// radii swapped 62.879804016 off, read on the pin at 303f928276. The same on plane walls and
+/// on the walls written as NURBS patches (each proved its plane), in either order of the asks.
+#[test]
+fn unequal_rounds_at_an_uneven_corner_cross_as_the_pin_builds() {
+    let b = Basin::rim(1.0);
+    for body in [basin(b), lofted(b, [0.0; 4])] {
+        let v0 = measures(&body).0;
+        let round = |k: usize, r: f64| BlendAsk {
+            edges: vec![rim(&body, b, k)],
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        for ([front, right], pin) in [([4.0, 3.0], 50.271_551_536), ([3.0, 4.0], 62.879_804_016)] {
+            for asks in [
+                [round(0, front), round(1, right)],
+                [round(1, right), round(0, front)],
+            ] {
+                let got = cx_run(|cx| blend(&body, &asks, cx))
+                    .unwrap_or_else(|e| panic!("{front} {right}: {e:?}"));
+                let out = &got.done.body;
+                sound_owing(out, &[Owed::NurbsEdgeFoot]);
+                let off = v0 - measures(out).0;
+                assert!(
+                    (off - pin).abs() <= 1e-8 * pin,
+                    "{front} {right}: {off} against {pin}"
+                );
+                assert_eq!(out.faces().count(), 13, "{front} {right}");
+                // one made face per round, each its edge's
+                let mut edges: Vec<EdgeId> =
+                    got.made.iter().map(scx_blend::MadeFace::edge).collect();
+                edges.sort_unstable();
+                let mut want = vec![rim(&body, b, 0), rim(&body, b, 1)];
+                want.sort_unstable();
+                assert_eq!(edges, want, "{front} {right}");
+            }
+        }
     }
 }
 
