@@ -1128,23 +1128,17 @@ fn a_free_form_sweep_reports_its_placements() {
     assert!((s.middle - 0.5).abs() <= 0.5 / 16.0, "middle {}", s.middle);
 }
 
-/// A path that starts off the profile's plane is still refused: the pin would carry the
-/// profile rigidly from where it lies; here it must lie on the path's start.
+/// A path of lines and arcs that starts off the profile's plane carries the profile rigidly
+/// from where it lies, as the pin does (PF1046): the unit disc square to the line but 1 ahead
+/// of its start moves 10 along it (`10 pi`), then turns a quarter about the arc's axis, which
+/// its centroid is 10 from across the plane (`pi / 2 * pi * 10`).
 #[test]
-fn a_path_starting_off_the_profile_plane_is_refused() {
+fn a_path_starting_off_the_profile_plane_is_carried_from_where_it_lies() {
     let (region, plane) = disc_off_origin(p3(1.0, 3.0, 0.0));
-    let e = run(|cx| {
-        sweep_point_path(
-            &region,
-            &plane,
-            &line_then_quarter(),
-            &PathFrame::Shaped(Shape::PLAIN),
-            cx,
-            &mut Budget::unlimited(),
-        )
-        .unwrap_err()
-    });
-    assert_eq!(e.name(), "placement", "{e:?}");
+    let (body, faces) = swept(&region, &plane, &line_then_quarter());
+    assert_eq!((faces.basis, faces.stations), (None, 0));
+    solid(&body);
+    near(volume(&body), 10.0 * PI + 5.0 * PI * PI, 1e-9, "carried");
 }
 
 /// Shape laws through a corner of lines (PF1275, SolidCraft's `cornered_controlled`): the
