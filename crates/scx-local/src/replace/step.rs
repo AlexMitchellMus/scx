@@ -27,8 +27,10 @@
 //!   reaches it. A fourth edge whose far end lies between the corners is not this case.
 //!
 //! - Or the edge is closed, one vertex round a circle (curved rails, the pin's ruled wall
-//!   between two trimmed circles): two faces of one plane split by a circle in it, or two
-//!   faces of one cylinder split by a circle square to its axis, one moved along its normal.
+//!   between two trimmed circles): two faces of one plane split by a circle in it (a torus
+//!   round tangent to a plane along its crest or trough circle counts as that plane there,
+//!   PF1284), or two faces of one cylinder split by a circle square to its axis, one moved
+//!   along its normal.
 //!   The rails are the circle carried onto each face's new surface (moved along the plane's
 //!   normal, or to the moved cylinder's radius), and the wall between them, ruled along the
 //!   normal, is closed form: a cylinder between the circles of two planes (its seam a new
@@ -176,6 +178,47 @@ impl Step {
     }
 }
 
+/// The plane a ring step reads for surface `x` (the face's old surface `old`, or its new one)
+/// along the circle `circle` through `at`: a plane's own, or a torus's tangent plane along the
+/// circle where it is a crest or trough of the torus (a round tangent to a plane, PF1284): the
+/// circle about the torus's axis at its major radius, at the minor radius off its centre plane.
+/// A torus offset keeps its centre circle, so its new crest or trough on that side is the
+/// circle of the same radius carried along the axis to the new minor radius, and its tangent
+/// plane there is square to the axis: the wall between it and the plane's circle is the
+/// cylinder of the circle's radius, exact. `None` for another surface, or a torus whose axis
+/// is not the circle's or that the circle does not run along its crest or trough.
+fn ring_support(
+    old: &Surface,
+    x: &Surface,
+    circle: &Circle,
+    at: Point3,
+    tol: f64,
+) -> Option<(Point3, Vec3)> {
+    let (Surface::Torus(was), Surface::Torus(t)) = (old, x) else {
+        return plane(x);
+    };
+    let (o, z) = (was.frame().origin(), *was.frame().z());
+    let off = circle.frame().origin() - o;
+    let reach = circle.radius().mm() + was.major().mm() + was.minor().mm() + off.length();
+    if circle.frame().z().cross(z).length() * reach > tol
+        || off.cross(z).length() > tol
+        || (circle.radius().mm() - was.major().mm()).abs() > tol
+    {
+        return None;
+    }
+    let h = (at - o).dot(z);
+    if (h.abs() - was.minor().mm()).abs() > tol {
+        return None;
+    }
+    // The new torus's centre on the old axis: offset moves no centre circle.
+    if (t.frame().origin() - o).cross(z).length() > tol
+        || t.frame().z().cross(z).length() * reach > tol
+    {
+        return None;
+    }
+    Some((t.frame().origin() + z * (t.minor().mm() * h.signum()), z))
+}
+
 impl Work<'_, '_> {
     /// The steps among the changed edges (module docs).
     pub(super) fn steps(&self, changed: &BTreeSet<EdgeId>) -> Result<Vec<Step>, LocalError> {
@@ -281,9 +324,15 @@ impl Work<'_, '_> {
         };
         let (n0, n1) = (self.surface_of(f0)?, self.surface_of(f1)?);
         let made = match (&o0, &o1, n0, n1) {
-            (Surface::Plane(_), Surface::Plane(_), Surface::Plane(_), Surface::Plane(_)) => {
-                let pl = |x: &Surface| plane(x);
-                match (pl(&o0), pl(&o1), pl(n0), pl(n1)) {
+            (
+                Surface::Plane(_) | Surface::Torus(_),
+                Surface::Plane(_) | Surface::Torus(_),
+                Surface::Plane(_) | Surface::Torus(_),
+                Surface::Plane(_) | Surface::Torus(_),
+            ) if self.reads_round(f0, f1) => {
+                let at = circle.point(interval.min());
+                let pl = |old: &Surface, x: &Surface| ring_support(old, x, circle, at, self.tol);
+                match (pl(&o0, &o0), pl(&o1, &o1), pl(&o0, n0), pl(&o1, n1)) {
                     (Some(a), Some(b), Some(c), Some(d)) => {
                         self.ring_on_planes(circle, interval, [a, b], [c, d])
                     }
@@ -420,25 +469,39 @@ impl Work<'_, '_> {
         }
     }
 
-    /// Whether a step between `a` and `b` may read a cylinder by its tangent plane
-    /// ([`Self::support`]): only for a round whose radius the change makes smaller beside a
-    /// plane that stays (a round under a shell's open face, as the pin bridges it). The
+    /// Whether a step between `a` and `b` may read a cylinder (or a torus, along a ring) by its
+    /// tangent plane ([`Self::support`], [`ring_support`]): only for a round whose radius the
+    /// change makes smaller beside a plane that stays (a round under a shell's open face, as
+    /// the pin bridges it), or any moved round beside a shell's flat open face (PF1285). The
     /// smaller circle about the same axis stays clear of the plane it touched; a larger one
     /// crosses it, and so does a plane moved in beside a cylinder that stays (a slot open at
     /// its round end), so their edge is a section, not a step. Two planes always may.
     fn reads_round(&self, a: FaceId, b: FaceId) -> bool {
         let round = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Cylinder(c)) => Some(c.radius().mm()),
+            Some(Surface::Torus(c)) => Some(c.minor().mm()),
             _ => None,
         };
         let shrinks = |f: FaceId, r: f64| match self.new.get(&f) {
             Some(Surface::Cylinder(c)) => c.radius().mm() < r - self.tol,
+            Some(Surface::Torus(c)) => c.minor().mm() < r - self.tol,
             _ => false,
         };
+        // A shell's flat open face: the pin bridges every wall tangent to it, a round that
+        // grows as well (`edgeuse_offset`'s `shell_tangent_gap`; `reach::opening_crossing`
+        // finds no wall's offset run straight on across a flat open face, PF1285).
+        let opening = |f: FaceId| {
+            self.open.contains(&f)
+                && self
+                    .body
+                    .face(f)
+                    .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+        };
+        let moved = |f: FaceId| self.new.contains_key(&f);
         match (round(a), round(b)) {
             (None, None) => true,
-            (Some(r), None) => shrinks(a, r) && !self.new.contains_key(&b),
-            (None, Some(r)) => shrinks(b, r) && !self.new.contains_key(&a),
+            (Some(r), None) => (shrinks(a, r) || moved(a) && opening(b)) && !moved(b),
+            (None, Some(r)) => (shrinks(b, r) || moved(b) && opening(a)) && !moved(a),
             (Some(_), Some(_)) => false,
         }
     }

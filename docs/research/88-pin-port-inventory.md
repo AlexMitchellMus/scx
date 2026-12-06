@@ -38887,3 +38887,51 @@ retries: none (the diff was checked for retry shapes; the runout arm is decided 
 - No pin test: the pin's trim is internal to SMLib and has no test of its own.
 
 Ledger: none (PF801 is a pin-fix row). sampled: none. retries: none (a move `end_moved` cannot write or `lifted` cannot bound, or past the zone, leaves the joint as written: decided before anything is written, nothing tried and undone). slow-downs: one pass over the result's uses per boolean (a vertex lookup per use; the move's arithmetic only at a recorded vertex with a gap); case-cost in the slice report. solidcore bugs: none.
+
+## offset-gaps 16 port slice 1 as built (12-06): PF1284 torus ring step, PF1285 a shell's flat open face
+
+Continues og15 (PF70's rest). The shell's route stays the bridge (`bridge::shell_bridged`); this
+slice brings the step route (the offset's own step walls, as the pin builds them inside its
+offset) to two more of the bridge's cases.
+
+- **PF1284** (`scx_local::replace::step::ring_support`): a ring step between a plane and a torus
+  round tangent to it along a crest or trough circle (the circle about the torus's axis at its
+  major radius, at the minor radius off its centre plane). The torus is read by its tangent plane
+  there, square to the axis; its offset keeps the centre circle, so the new trough lies on the
+  plane carried along the axis to the new minor radius, and the existing plane ring
+  (`ring_on_planes`) builds the wall, the cylinder of the circle's radius, exact. Decided up front
+  by `Work::reads_round` (a torus whose minor radius shrinks beside a plane that stays, or any
+  moved round beside a shell's flat open face). Pin: `is_step_across_edge` / `create_step_wall`
+  on the two trimmed circles.
+- **PF1285** (`scx_local::replace_faces_opened`, `scx_offset::join::offset_faces_opened`): the pin's
+  rule. In a shell, an edge between a wall and an open face, tangent, is bridged
+  (`edgeuse_offset`'s `shell_tangent_gap`) unless `record_open_face_crossings` certifies the wall's
+  offset, run straight on, crosses the open face; `reach::opening_crossing` returns no crossing for
+  a flat open face, and a round's offset is never continued past its tangent line. So every round
+  tangent to a flat open face steps, a growing (concave) round too. The shell's `hollow` passes its
+  open faces down to the replacement (`Work::open`); `reads_round` lets a moved round step to a
+  flat open face. Elsewhere (`offset_faces`, the local operation) the rule is unchanged: a round
+  steps only where it shrinks, as the pin's local operation steps only where `LocalReach::crossing`
+  finds no crossing.
+- Bridge switched off (an experiment, not committed): shell tests (158 matching `shell`) 155/158
+  before this slice, 157/158 after. Left: the box rounded clear of its hole (r 3), and PF70's
+  r 3.5 / r 4 (ignored), `TopologyChanges` on the top face (PF1283).
+- PF1283 (probe, not built): the pin's shell route at the hole. The hole's offset tube (r 3.5) crosses
+  the top's step edge (y = 6 - r), so the open top's loops cross: a one-sided lens (the tube and
+  the step wall pass through each other). The pin's `resolve_crossing_loops` leaves such walls for
+  its piecewise merge in a shell ("only the merge cuts the walls the crossing loops come from"),
+  and the merge cuts the tube along the step wall and on down the inner round. scx's
+  `crossing::cut_passing_walls` (the local operation's form) cuts a lens's two walls along one
+  face pair; here the other wall is a chain of faces (step wall, then round), listed under "Not
+  built yet" in crossing.rs (a lens whose walls pass through each other along more than one
+  face). Next: carry `cut_passing_walls` along the chain of faces of the other loop's walls.
+- Tests added: scx-offset `bridge::tests::a_concave_round_beside_a_flat_open_face_steps_to_it`
+  (wall 1 and 2, the pin's 731.845130 and 1211.123890 closed forms) and
+  `bridge::tests::a_rounded_bottom_open_steps_down_round_its_torus` (the step route alone, through
+  `hollow`); `shell_open_smooth::a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the_torus`
+  (through `offset_faces`). Pin tests: `a_capsule_open_at_its_dome_and_at_its_rounded_bottom_bridges_only_the_bottom`
+  and the concave round's are already ported (`shell_open_smooth`), and pass with the bridge off.
+  None removed.
+- retries: none (decided from the surfaces, the radii and the open set before planning).
+- sampled: none.
+- solidcore bugs: none.

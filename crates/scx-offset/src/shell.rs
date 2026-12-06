@@ -369,7 +369,7 @@ pub(crate) fn hollow(
             return hollow_dropped(body, &opened, &dropped, thickness, cx);
         }
     }
-    let other = match offset_faces_by(body, &asks, join, cx) {
+    let other = match crate::join::offset_faces_opened(body, &asks, &opened, join, cx) {
         Ok(other) => other,
         // The walls just meet: the cavity is flat, a set of no volume, and the body less it
         // is the body (research 74 §93).
