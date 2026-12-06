@@ -46935,3 +46935,28 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+
+
+## values-map2 port slice 2 as built (12-06, area-values-map2-2): PF1607 2-D lengths by hypot
+
+`Vec2::length` (and so `Point2::distance`) is `fmath::hypot(x, y)`, and `Vec2::normalized` divides
+by it, in place of `sqrt(x*x + y*y)`: correctly rounded, no overflow past 1e154 or underflow
+below 1e-154 (owner-approved, PF1607). `normalized` keeps its `length_squared` thresholds
+(`EFF_ZERO_SQ`, the near-unit test) and loses its overflow rescale (hypot needs none). 3-D is
+unchanged. scx-planar's crate-private `recognition::Vector2::length_hypot` (the same
+`fmath::hypot`) is gone; its callers read `Vec2::length`, same bits. Research 95 D1 is updated.
+
+Cost (instructions:u, one pinned core, scx-planar `tests/all.rs`, before = slice 1 tip): the
+whole program 40,346,768,192 -> 40,864,875,617 (+1.28%). All of it is in two test oracles
+that take the brute-force distance from 21 points to 4,001 curve samples per moved side
+(`loop_offset::a_cubic_side_moves_to_its_offset_and_its_corners_are_carried_on` 2,024,728,810 ->
+2,335,271,866, `a_cubic_side_moved_inward_is_cut_where_it_crosses_its_moved_neighbours`
+893,002,706 -> 1,100,031,436); perf shows `hypot` called only from the test closure there.
+Every other planar test moved by under 2,000 instructions (recognition 220,605,054 ->
+220,639,167, arc_conversion 286,216,067 -> 286,214,953). Per call, `hypot` costs more than
+one `sqrt` of the sum; a hot loop of 2-D distances pays it.
+
+Tests: the existing vector2d `normalized_edge_cases` (overflowing square keeps its direction)
+holds; none added or removed. sampled: none. retries: none. slow-downs: `Vec2::length` per call
+(hypot vs sqrt), +1.28% on the scx-planar test program, all in test oracles; corpora not measured
+(case-cost runs per gate batch). solidcore bugs: none. pin-shape: none.

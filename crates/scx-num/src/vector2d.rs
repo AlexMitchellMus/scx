@@ -56,6 +56,9 @@
 //!   [`UnitVec2`]: `None` where upstream fails (and leaves the vector unchanged), and also
 //!   for a non-finite vector, which upstream "unitizes" to NaN. An overflowing square is
 //!   scaled first.
+//! - [`Vec2::length`], [`Point2::distance`] and the division in [`Vec2::normalized`] use
+//!   [`fmath::hypot`](crate::fmath::hypot) (correctly rounded, no overflow) where upstream
+//!   takes `sqrt(x*x + y*y)`: last-bit differences, and answers past `1e154` (PF1607).
 //! - Points and vectors are distinct types (upstream: one class): distances are on
 //!   [`Point2`], lengths and angles on [`Vec2`].
 //! - Upstream's tolerant `operator==` / `operator!=` are [`Vec2::approx_eq`] /
@@ -279,10 +282,13 @@ impl Vec2 {
         (self.x * self.x) + (self.y * self.y)
     }
 
-    /// Euclidean length (`Length`).
+    /// Euclidean length (`Length`): [`fmath::hypot`](crate::fmath::hypot), correctly rounded
+    /// and free of overflow and underflow on the way (upstream's `sqrt(x*x + y*y)` rounds
+    /// three times and overflows past `1e154`). Compare lengths by
+    /// [`Vec2::length_squared`].
     #[must_use]
     pub fn length(self) -> f64 {
-        sm_sqrt((self.x * self.x) + (self.y * self.y))
+        crate::fmath::hypot(self.x, self.y)
     }
 
     /// Dot product, `(x*o.x) + (y*o.y)` (`Dot`).
@@ -295,18 +301,19 @@ impl Vec2 {
     /// length is below [`EFF_ZERO_SQ`] or is not finite.
     ///
     /// A vector whose squared length is within [`EFF_ZERO_SQ`] of 1 is returned unchanged.
-    /// One whose squared length overflows is first divided by its largest coordinate.
+    /// Otherwise each component is divided by [`Vec2::length`] (`hypot`, so a vector whose
+    /// squared length overflows has its direction too).
     #[must_use]
     pub fn normalized(self) -> Option<UnitVec2> {
-        let len_sq = self.length_squared();
-        if len_sq.is_infinite() && self.x.is_finite() && self.y.is_finite() {
-            return (self / self.max_dimension()).normalized();
+        if !self.is_finite() {
+            return None;
         }
-        if !(len_sq >= EFF_ZERO_SQ && len_sq.is_finite()) {
+        let len_sq = self.length_squared();
+        if len_sq < EFF_ZERO_SQ {
             return None;
         }
         if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
-            let len = sm_sqrt(len_sq);
+            let len = self.length();
             return Some(UnitVec2(Self::new(self.x / len, self.y / len)));
         }
         Some(UnitVec2(self))
