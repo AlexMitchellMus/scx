@@ -24,10 +24,12 @@
 mod carrier;
 pub mod cause;
 mod index;
+pub mod keys;
 pub mod read;
 pub mod write;
 
 pub use cause::{Cause, ModelError, PlacementFault};
+pub use keys::KeyMap;
 pub use read::{BodyRead, Gaps, Joined, Loaded, Read, ReadBody, Refusal, RegionRead, read};
 // The model's types and keys live in scx-cadir-model (std only, PF1645), so an application can
 // name them without this crate's kernel dependencies; every path through this crate stays.

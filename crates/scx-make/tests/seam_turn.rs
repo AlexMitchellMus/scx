@@ -514,6 +514,15 @@ fn spline_cylinder() -> (Brep, scx_brep::FaceId) {
 /// bottom rim by 4 along z (a procedural surface, the pin's `SurfOfExtrusion`; built here,
 /// as the STEP import waits on a B-spline profile): the same `u` and `v`, so the same edges.
 fn spline_cylinder_as(extruded: bool) -> (Brep, scx_brep::FaceId) {
+    spline_cylinder_topped(extruded, None)
+}
+
+/// [`spline_cylinder_as`], its top cap `top` in place of the plane at `z = 4` where given (a
+/// surface through the top rim, the circle r 5 at `z = 4`).
+fn spline_cylinder_topped(
+    extruded: bool,
+    top: Option<scx_surface::Surface>,
+) -> (Brep, scx_brep::FaceId) {
     use core::f64::consts::{FRAC_1_SQRT_2, PI};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_curve::Curve;
@@ -630,7 +639,7 @@ fn spline_cylinder_as(extruded: bool) -> (Brep, scx_brep::FaceId) {
             },
             SplineFace {
                 pcurves: Vec::new(),
-                surface: cap(h),
+                surface: top.unwrap_or_else(|| cap(h)),
                 front: f,
                 loops: vec![vec![(1, f)]],
             },
@@ -992,5 +1001,47 @@ fn lifts_onto_the_rim_and_back(extruded: bool) {
             ),
             "{what}: the seam is back on the floor"
         );
+    }
+}
+
+/// PF1620 (extrusions): the extruded wall of [`spline_cylinder_as`] under a flat B-spline
+/// cap (a bilinear patch over `[-6, 6]^2` at `z = 4`, the top rim its loop): the wall
+/// against the cap has no closed form, so the full check asks the general intersector. A
+/// procedural extrusion is asked as its net (the definition's exact rational image, within
+/// `Procedural::bound` of it), as the B-spline wall itself is: nothing undecided on either,
+/// where the extrusion's pair with the cap was refused `SsiRefused`, `Procedural` before.
+#[test]
+fn an_extruded_wall_under_a_spline_cap_checks_clean() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    use std::sync::Arc;
+    let lin = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [-6.0, -6.0, 4.0],
+        [-6.0, 6.0, 4.0],
+        [6.0, -6.0, 4.0],
+        [6.0, 6.0, 4.0],
+    ];
+    let flat = NurbsSurface::new(lin(), lin(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    for extruded in [false, true] {
+        let top = Surface::Nurbs(Arc::new(flat.clone()));
+        let (body, _) = spline_cylinder_topped(extruded, Some(top));
+        let (d, settings, stop) = (doc(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty(),
+            "extruded {extruded}: {:?}",
+            found.list
+        );
+        assert!(
+            found.undecided.is_empty(),
+            "extruded {extruded}: {:?}",
+            found.undecided
+        );
+        assert_eq!(found.class, scx_check::Class::Solid, "extruded {extruded}");
     }
 }

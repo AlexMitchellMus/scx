@@ -43,6 +43,7 @@ use scx_surface::{Definition, NetProof, Procedural, Surface};
 pub use error::WriteError;
 
 use crate::geometry::{Curve, Surface as ModelSurface, SurfaceCarrier};
+use crate::keys::KeyMap;
 use crate::model::{
     Body, BodyKind, Boundary, Coedge, Edge, EdgeCarrier, Face as ModelFace, FaceLoops, LengthUnit,
     Loop, Model, Region, Sense, Shell, Vertex,
@@ -108,6 +109,15 @@ impl Written {
             .iter()
             .map(|a| a.bound)
             .fold(0.0, f64::max)
+    }
+
+    /// Each written face, edge and vertex and the key of the model entity it is written as
+    /// ([`crate::key::key`]), both ways. Built on each call from [`Self::faces`],
+    /// [`Self::edges`] and [`Self::vertices`] (the `i`th of each is the model's `i`th of its
+    /// kind), so build it once and keep it.
+    #[must_use]
+    pub fn key_map(&self) -> KeyMap {
+        KeyMap::written(&self.faces, &self.edges, &self.vertices)
     }
 }
 

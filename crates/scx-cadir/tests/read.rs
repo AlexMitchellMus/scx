@@ -19,9 +19,9 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use scx_brep::Brep;
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Entity};
 use scx_cadir::{
     Body, BodyKind, Boundary, Cause, Coedge, Curve, CurveCarrier, Edge, EdgeCarrier, Face,
     FaceLoops, Frame, Gaps, Kind, LengthUnit, Loaded, Loop, Model, ModelError, Placement,
@@ -885,4 +885,11 @@ fn closing_gaps_sews_a_sheet_and_leaves_a_closed_body_as_written() {
     assert_eq!(l.kind, SolidOrSheet::Sheet);
     assert!(l.stitch.is_some());
     assert_eq!(counts(&l.body), (8, 12, 5));
+    // PF1646: after sewing, the key map holds each key and every edge standing for it.
+    let km = l.key_map();
+    for &(k, e) in &l.edges {
+        assert!(km.id_of(k).contains(&Entity::Edge(e)), "{k}");
+        assert!(km.key_of(e).contains(&k), "{e:?}");
+    }
+    assert!(l.body.edges().all(|e| !km.key_of(e.id()).is_empty()));
 }
