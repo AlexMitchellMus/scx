@@ -39759,3 +39759,33 @@ retries: none (diff checked for the retry shapes). slow-downs: none added; the c
 - The repin-changed rows of ops `spline_projection` (project_edges, has_parallel_projection, circle_edge, projected_edge, project_curve) now map whole.
 - Tests: ported `a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it` (all its cases: one and three quarters, the tight tolerance, a whole turn, an exact circle short of a turn, a wide cubic, a turned end, straight curves, a cornered quarter read on its own span).
 - sampled: none. retries: none. slow-downs: none (a new read; one unit a control point charged). solidcore bugs: none.
+Cause, traced: the draft cylinder's vertex sits 1e-5 radially out from the turned pad's rim circle at z 60 (reach 1e-5). Its foot on the pad's side face lands on the rim (uv side Near) and reads 9.9999999996e-6 from the face; the same vertex reads 1.0000000007e-5 from the rim edge. With B10-4, `boundary_near` at a vertex takes only the vertex's own verdict (`meet`, `vertex_on_edge`), which says apart, so `vf` got `Near::Clear` on a foot that is not Inside and refused. Before B10-4 the foot itself was measured against the rim (1.8e-14 away), `vf` deferred to the rim, and `ve` read the vertex apart: no contact, and the case built.
+
+Fix: in `vf`, a foot that reads on the rim while the vertex's one verdict finds no rim entity is apart from the face, as it is from the rim (the face's nearest point there is its rim: one length rounded twice). The rim must still hold the foot when measured from the foot itself; a rim with nothing there is still `NearWithoutBoundary`. The second `boundary_near` runs only on that path (one extra rim measurement per such vertex), decided by the first answer, not a retry.
+
+Mapping: pin `solidcore_ops::boolean` vertex-face contact (boundary test at the foot) -> `scx_boolean::contact::vf` (whole for this path).
+
+Checks: t_rig on the branch: 19699 #0 built (pin built); the only other t_rig lines are the 17600-fillet-rim rows not yet blessed on main (allowed). scx-boolean tests pass.
+
+Tests: the rig case 19699 #0 is the test (t_rig). No tests removed.
+
+sampled: none. retries: none (the second rim read decides defect vs apart; it does not retry the contact). slow-downs: not measured, batch case-cost; added work is one point-to-rim measurement per vertex whose foot reads on a rim its verdict does not hold. solidcore bugs: none.
+## boolean11 port slice 1 as built (12-06): PF605 step 1, run verdicts passed to end vertices
+
+**Design** (88 "PF605, the design to start from", ruled 12-06): one verdict per entity pair, decided once from the local size; runs pass their verdict to their end vertices; ties within the rounding of copies count as touching.
+
+**scx** (`scx-boolean` `contact.rs`):
+- `run_within`: one run's distance reads (its ends, each measured once) are the same gap where they spread no wider than `scx_num::tol::rounding_of_copies` at the run's size (now public); the run is within coincidence as a whole when any read is (a tie counts as touching). Wider spread: not a run, each pair keeps its own measure as before.
+- `line_run`: two straight edges, one per operand, each edge's ends against the other's line. The runs joined end to end with the same gap (the rims of two parallel faces) are one run with one verdict, so no corner answers apart from another (the turned step: A18/B4 read all four ends past 1e-5, A19/B7 straddled it; the two corners merged one way and not the other).
+- `plane_run`: a straight edge against a plane face, both ends.
+- Readers: `vertex_on_edge` (a vertex at an end of a run along the edge), `vv` (two ends of a run, apart across it, not along it), `vf` (a vertex at an end of a run along the face's plane) take the run's verdict within the rounding of copies. Only "on" is passed; a pair already within the coincidence stays so.
+- `imprint` `write_loops`: a straight edge the stages put on a plane face whose reads (both ends and the writer's sample `miss`) spread within the rounding of copies, the nearest within the coincidence by no more than that rounding, records the farthest read as its gap (`plane_run_gap`) instead of the certified enclosure (width zone/64, which straddles the coincidence at the tie and refused `Unsupported(Pcurve)`).
+
+**Result.**
+- #22458's shelf at exactly d = 1e-5, turned (was `NearWithoutBoundary`, both orders): builds 3968, 16/36/24, contract-clean, as the pin. New test `zone_apart::a_shelf_at_the_resolution_joins_upright_and_turned`.
+- `zone_apart::a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`: the 24 turned `Trace` rows and 2 `Unsupported(Pcurve)` rows at the tie now build in-zone, contract-clean, as 12/27/18 (one top joined in part, a vertex left on its run), with the 2 that did so before: 32 rows (1 - 1e-9 ... 1 + 1e-10 zones, four orders). The pin builds exactly one zone as 13/30/20. The `open` and `unproven` skips are removed on purpose (no row reaches them); `stray` is 32. Upright at 1 + 1e-11 zones now joins (11/24/16, allowed at the tie).
+- scx-boolean: 723 tests pass.
+
+**Left** (PF605): the stray vertex at the tie (the tops' planes are read apart by `analytic::intersect` while their rims' runs are touching: step 2, faceface place/on_rim and the plane pair); step 3 `Imprint::met`, the six pin rows, the drill at 1 and 1 + 1e-12; step 4 `Event::new` tol and PF1179.
+
+sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-again loop (PF1022) now takes a run's gap where it took the certified one. slow-downs: each vertex-vertex/edge/face test at a vertex with straight edges now reads the runs through it (`line_run` walks the runs joined end to end, a few flops per edge pair); not measured, batch case-cost. solidcore bugs: none.
