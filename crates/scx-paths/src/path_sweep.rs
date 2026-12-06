@@ -357,23 +357,23 @@ fn swept(
     // Along lines and arcs, the exact sweep where it builds the walls (the plain sweep
     // anywhere, shape laws along a smooth open path); shape laws through corners or round a
     // closed path take the skin below (PF1275), decided up front.
-    // A chain along lines and arcs by the plain frame: `sweep_open`'s walls (any other frame
-    // the skin, for now).
+    // A chain likewise takes `sweep_open`'s walls (KC-18 items 1, 2 and 4).
     let exact = match (free, profile) {
         (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
             scx_make::has_walls(&p, frame, res).then_some(p)
         }
-        (false, Carried::Chain(_)) if *frame == PathFrame::Shaped(Shape::PLAIN) => Some(
-            scx_make::sweep_path_reaching(&path.pieces()?, profile.reach(), res)
-                .map_err(PathCause::from)?,
-        ),
+        (false, Carried::Chain(_)) => {
+            let p = scx_make::sweep_path_reaching(&path.pieces()?, profile.reach(), res)
+                .map_err(PathCause::from)?;
+            scx_make::has_walls(&p, frame, res).then_some(p)
+        }
         _ => None,
     };
     if let Some(p) = exact {
         let made = match profile {
             Carried::Region(region) => scx_make::sweep(region, plane, &p, frame, cx)?,
-            Carried::Chain(chain) => scx_make::sweep_open(chain, plane, &p, cx)?,
+            Carried::Chain(chain) => scx_make::sweep_open(chain, plane, &p, frame, cx)?,
         };
         let stops = [Stop::At(0.0), Stop::At(0.5), Stop::At(1.0)];
         let [a, b, c] = *scx_make::placements(&p, plane.z(), frame, &stops, &doc)?.as_slice()
@@ -400,6 +400,16 @@ fn swept(
         PathFrame::Railed { .. } => 1.0,
     };
     let walk = Walk::new(&segs, res, reach * most)?;
+    // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
+    // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)
+    // (a closed path's closing join is no corner to SolidCraft's `smooth_runs`)
+    let inner = |j: &usize| j + 1 < segs.len();
+    if matches!(profile, Carried::Chain(_)) && frame.controlled() && walk.corners.iter().any(inner)
+    {
+        return Err(PathSweepCause::Make(MakeError::Unsupported(
+            Unsupported::OpenFrameAtCorner,
+        )));
+    }
     // rails along a path with corners: each run's own, cut at the corners (the pin's
     // `run_rails`), the rails up to a corner and the rails on from it
     let cut = match frame {
@@ -567,7 +577,7 @@ fn sheets(
     }
     // perf: the free-form corner case (research 88, kc-make5 slice 2) costs 318.4M per op
     // against the app's 139.9M (2.3x): the skin through the stations and this stitch, which the
-    // app skips (it leaves its runs unsewn, docs/12 `sheet-arc-corner-sewn-over`). SD row asked.
+    // app skips (it leaves its runs unsewn, docs/12 `sheet-arc-corner-sewn-over`). SD56.
     let refs: Vec<&Brep> = sheets.iter().collect();
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Sheets, cx))
