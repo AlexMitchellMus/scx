@@ -546,6 +546,26 @@ fn rig_1525_corner_pairs_are_decided_at_their_vertex() {
     assert!(undecided.is_empty(), "{undecided:?}");
 }
 
+/// PF1483 (G-25 P2): rig 1525's rounded box (record `b17`) has 16 smooth joints between a
+/// NURBS round and a cylinder or cone, recorded at the allowance itself (6.4e-4, the
+/// record's stated tolerance), so their bands had no margin and four pairs asked whole ran
+/// to the budget. The pcurve images are measured against the edges (within 1e-5), the
+/// smooth joints' bands cut to the widest share, and every pair is decided.
+#[test]
+fn rig_1525_smooth_joints_are_banded_on_measured_edges() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("shell/1525-shell-box-with-rounds-chamfer-and-fillet.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b17"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b17 opens: {}", l.why()));
+    let found =
+        scx_check::faces_cross(&opened.body, &mut PlainCx::with_budget(1 << 26).cx(&doc)).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}
+
 /// PF1501: the rounded corner of 07-fillets/021 (r5, r3, r2 in turn on recorded `b15`) is
 /// checked whole. Its blend faces are procedural; the general intersector, which refused
 /// every one, is now asked about a blend face as its exact net, except on pairs that share
