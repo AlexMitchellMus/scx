@@ -83,6 +83,12 @@
 //!   shape laws. A rail that does not turn there is `RailFault::NoCorner`, and rails along a
 //!   closed path closing on a corner `RailFault::ClosingCorner`, as the pin refuses them.
 //!
+//! - **An open chain** ([`sweep_point_path_open`], SolidCraft's `sweep_sheet_point_path_with`)
+//!   is swept the same way with no caps: along lines and arcs by the plain frame it takes
+//!   `scx_make::sweep_open` (exact); otherwise each run's walls are one `loft_sheet` through the
+//!   run's sections, and the runs' sheets are stitched at their mitres into one sheet. Along a
+//!   closed path the band closes on its seam; along an open one its two end rims are free edges.
+//!
 //! The answer is [`Basis::Sampled`] with [`Owed::PathSkin`]: nothing bounds the integrated
 //! frame's drift or the skin between stations (the pin's sweep returns no bound either).
 //!
@@ -97,6 +103,7 @@
 //! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); along lines and arcs with the plain frame, a start off the profile's plane or a plane not square to it is carried rigidly from where it lies (`scx_make::sweep`, PF1046), as the pin does; along a free-form path or by laws, `Refusal::Placement` (a departure) |
 //! | `profile_motions` (the fork's `pOptPlacements`) | [`PathSwept::placed`] |
 //! | `sweep_end_curves` (cap curves as the side faces' iso curves at the ends) | the open path's caps are the end sections themselves: `loft`'s, or `scx_make::sheet` of the end section stitched on |
+//! | `surfaces.rs sweep_sheet_point_path_with` (an open chain; `imp::cornered` sewing the free-form runs) | [`sweep_point_path_open`]: `scx_make::sweep_open` along lines and arcs by the plain frame, else one `loft_sheet` per run stitched at the mitres (the app leaves its runs unsewn, docs/12 `sheet-arc-corner-sewn-over`) |
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
 
 use core::f64::consts::TAU;
@@ -110,7 +117,8 @@ use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
-    corner_turn, is_smooth_joint, placement_at, placement_at_corner, profile_reach, sheet,
+    Unsupported, chain_reach, corner_turn, halves_chain, is_smooth_joint, placement_at,
+    placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
@@ -123,7 +131,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_planar::{PlanarError, Region, Segment};
+use scx_planar::{PlanarError, Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing};
 
@@ -252,6 +260,71 @@ pub fn sweep_point_path(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
+    swept(Carried::Region(region), plane, path, frame, cx, budget)
+}
+
+/// The chain `chain` of `plane` swept along `path` by `frame`: its walls alone, as one sheet
+/// with no caps (SolidCraft's `sweep_sheet_point_path_with` and `sweep_sheet_with`; KC-18
+/// item 3), as [`sweep_point_path`] sweeps a region. Along lines and arcs by the plain
+/// frame it is `scx_make::sweep_open` (exact); any other path or frame takes the skin
+/// (module docs): the chain placed at the stations and each run lofted as a sheet
+/// (`scx_make::loft::loft_sheet`), with no holes to cut and no caps, the runs of a path with
+/// corners stitched on their shared mitre sections into one sheet. A closed chain sweeps a
+/// tube open at both ends (round a closed path, a ring).
+///
+/// # Errors
+///
+/// As [`sweep_point_path`], with `scx_make::sweep_open`'s along lines and arcs, and no
+/// [`PathSweepCause::Boolean`] or [`PathSweepCause::Cap`]; a stitch that leaves a mitre
+/// edge open is `Unsupported::CornerSeamOpen` ([`PathSweepCause::Make`]).
+pub fn sweep_point_path_open(
+    chain: &Polycurve,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<PathSwept>, PathSweepCause> {
+    swept(Carried::Chain(chain), plane, path, frame, cx, budget)
+}
+
+/// What a path sweep carries: a region, swept to a solid, or a chain, swept to its walls
+/// alone as a sheet.
+#[derive(Clone, Copy)]
+enum Carried<'a> {
+    Region(&'a Region),
+    Chain(&'a Polycurve),
+}
+
+impl<'a> Carried<'a> {
+    /// Its loops' segments: a region's outer loop then its holes; a chain's one run.
+    fn loops(self) -> Vec<&'a [Segment]> {
+        match self {
+            Carried::Region(r) => core::iter::once(r.outer().segments())
+                .chain(r.holes().iter().map(scx_planar::Loop::segments))
+                .collect(),
+            Carried::Chain(c) => vec![c.segments()],
+        }
+    }
+
+    /// The farthest it reaches from its plane's origin.
+    fn reach(self) -> f64 {
+        match self {
+            Carried::Region(r) => profile_reach(r),
+            Carried::Chain(c) => chain_reach(c),
+        }
+    }
+}
+
+/// [`sweep_point_path`] and [`sweep_point_path_open`]: `profile`'s body.
+fn swept(
+    profile: Carried<'_>,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<PathSwept>, PathSweepCause> {
     let doc = *cx.doc;
     let segs = path.segs()?;
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
@@ -259,31 +332,49 @@ pub fn sweep_point_path(
     }
     let res = doc.resolution();
     let zone = res.zone().mm();
-    let on_start;
-    let (region, plane) = match segs.first().map(PathSeg::start) {
+    let (region_start, chain_start);
+    let (profile, plane) = match (segs.first().map(PathSeg::start), profile) {
         // the pin's `profile_at_path_start` (scx_make::re_origin)
-        Some(s) => match scx_make::re_origin(region, plane, s, zone)? {
+        (Some(s), Carried::Region(region)) => match scx_make::re_origin(region, plane, s, zone)? {
             Some(moved) => {
-                on_start = moved;
-                (&on_start.0, &on_start.1)
+                region_start = moved;
+                (Carried::Region(&region_start.0), &region_start.1)
             }
-            None => (region, plane),
+            None => (profile, plane),
         },
-        None => (region, plane),
+        (Some(s), Carried::Chain(chain)) => {
+            match scx_make::re_origin_chain(chain, plane, s, zone)? {
+                Some(moved) => {
+                    chain_start = moved;
+                    (Carried::Chain(&chain_start.0), &chain_start.1)
+                }
+                None => (profile, plane),
+            }
+        }
+        (None, _) => (profile, plane),
     };
     let free = segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
     // Along lines and arcs, the exact sweep where it builds the walls (the plain sweep
     // anywhere, shape laws along a smooth open path); shape laws through corners or round a
     // closed path take the skin below (PF1275), decided up front.
-    let exact = match (free, frame) {
-        (false, _) => {
+    // A chain along lines and arcs by the plain frame: `sweep_open`'s walls (any other frame
+    // the skin, for now).
+    let exact = match (free, profile) {
+        (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
             scx_make::has_walls(&p, frame, res).then_some(p)
         }
+        (false, Carried::Chain(_)) if *frame == PathFrame::Shaped(Shape::PLAIN) => Some(
+            scx_make::sweep_path_reaching(&path.pieces()?, profile.reach(), res)
+                .map_err(PathCause::from)?,
+        ),
         _ => None,
     };
     if let Some(p) = exact {
-        let made = scx_make::sweep(region, plane, &p, frame, cx)?;
+        let made = match profile {
+            Carried::Region(region) => scx_make::sweep(region, plane, &p, frame, cx)?,
+            Carried::Chain(chain) => scx_make::sweep_open(chain, plane, &p, cx)?,
+        };
         let stops = [Stop::At(0.0), Stop::At(0.5), Stop::At(1.0)];
         let [a, b, c] = *scx_make::placements(&p, plane.z(), frame, &stops, &doc)?.as_slice()
         else {
@@ -299,7 +390,7 @@ pub fn sweep_point_path(
             },
         });
     }
-    let reach = profile_reach(region);
+    let reach = profile.reach();
     let start = segs
         .first()
         .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?)))
@@ -334,28 +425,35 @@ pub fn sweep_point_path(
     };
     // a circle stretched across is an ellipse, which a section holds as two halves: every
     // section's circle is cut there, so the loft pairs them
-    let halved;
-    let region = match &laws {
-        Laws::Railed { guides, .. }
-            if guides.first().is_some_and(|g| g.fit() == RailFit::Stretch) =>
-        {
-            halved = halves(region, res)?;
-            &halved
+    let (halved_region, halved_chain);
+    let stretch = matches!(&laws, Laws::Railed { guides, .. }
+        if guides.first().is_some_and(|g| g.fit() == RailFit::Stretch));
+    let profile = match profile {
+        Carried::Region(region) if stretch => {
+            halved_region = halves(region, res)?;
+            Carried::Region(&halved_region)
         }
-        _ => region,
+        Carried::Chain(chain) if stretch => {
+            halved_chain = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
+            Carried::Chain(&halved_chain)
+        }
+        _ => profile,
     };
-    let loops: Vec<&[Segment]> = core::iter::once(region.outer().segments())
-        .chain(region.holes().iter().map(scx_planar::Loop::segments))
-        .collect();
+    let loops = profile.loops();
     let (mut runs, placed, middle) = walk.stations(plane, &laws, zone, reach, &loops)?;
     if walk.closed && !walk.closes_on_corner() {
         close(&mut runs, &loops, zone)?;
     }
     let stations = runs.iter().map(Vec::len).sum::<usize>() - (runs.len() - 1);
-    let body = if let ([run], false) = (runs.as_slice(), walk.closed) {
-        lofted(region, run, cx, budget)?
-    } else {
-        stitched(region, &runs, &loops, walk.closed, cx, budget)?
+    let body = match profile {
+        Carried::Region(region) => {
+            if let ([run], false) = (runs.as_slice(), walk.closed) {
+                lofted(region, run, cx, budget)?
+            } else {
+                stitched(region, &runs, &loops, walk.closed, cx, budget)?
+            }
+        }
+        Carried::Chain(chain) => sheets(chain.segments(), &runs, cx, budget)?,
     };
     Ok(Made {
         body,
@@ -438,6 +536,48 @@ fn stitched(
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
         .map_err(PathSweepCause::Stitch)?;
+    Ok(stitched.done.body)
+}
+
+/// A chain's sheet (module docs): its sheet lofted along each run, the runs of a path with
+/// corners stitched on their shared mitre sections into one sheet; one run (a smooth path,
+/// open or closed) is its one sheet. A mitre edge the stitch leaves open is
+/// `Unsupported::CornerSeamOpen`, never a slit left in the sheet.
+fn sheets(
+    segments: &[Segment],
+    runs: &[Vec<Placed>],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Brep, PathSweepCause> {
+    let mut sheets = Vec::with_capacity(runs.len());
+    for run in runs {
+        let sections = run
+            .iter()
+            .map(|p| sides(p, segments))
+            .collect::<Result<Vec<_>, _>>()?;
+        let sheet = cx.metered(budget, |cx| {
+            loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+        })?;
+        sheets.push(sheet.body);
+    }
+    if sheets.len() == 1
+        && let Some(one) = sheets.pop()
+    {
+        return Ok(one);
+    }
+    // perf: the free-form corner case (research 88, kc-make5 slice 2) costs 318.4M per op
+    // against the app's 139.9M (2.3x): the skin through the stations and this stitch, which the
+    // app skips (it leaves its runs unsewn, docs/12 `sheet-arc-corner-sewn-over`). SD row asked.
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    let stitched = cx
+        .metered(budget, |cx| stitch(&refs, Want::Sheets, cx))
+        .map_err(PathSweepCause::Stitch)?;
+    if !stitched.report.left.is_empty() {
+        return Err(MakeError::Unsupported(Unsupported::CornerSeamOpen {
+            open: stitched.report.left.len(),
+        })
+        .into());
+    }
     Ok(stitched.done.body)
 }
 

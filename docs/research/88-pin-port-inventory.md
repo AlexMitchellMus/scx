@@ -43598,6 +43598,7 @@ lies). slow-downs: newly built cases only (they refused before); op alone (instr
 3, 11 calls minus 1): up a line scx 1.71M vs the app's 7.42M (0.23x); round the quarter bend scx 370.8M vs 5.13M
 (72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD row asked). The
 square cases do the same work as on main. solidcore bugs: none. pin-shape: none.
+
 ## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
 - **Follow-up to slice 1 (coordinator).** The walk's nearest-copy step needed the net's angle to turn faster than an eighth of its mean rate everywhere (a sixteenth of a turn then moves the periodic coordinate under half a period). It was stated, not checked. `reading::walk_told` now proves it before the walk, in closed form from the weights. A net past it goes to the general intersector, as a non-turned net does.
 - **Closed form.** For a degree-2 direction whose every span is one rational quadratic arc (end knots of multiplicity 3, interior ones of 2): with weights `w0, w1, w2`, `cos phi = w1/sqrt(w0 w2)`, `k = sqrt(w2/w0)`, the arc is the standard one with `u = x/(1-x)` scaled by `k`. So `dtheta/dx = 4 t k / D(x)`, `t = tan(phi/2)`, where `D` is a convex quadratic, largest at an end. The least rate is `2 sin(phi) min(k, 1/k) / L` per unit parameter. The arcs' angles must add to a turn within `reach` along the circle. Other knot shapes are not proved and go general. The pin's quarter-arc nets turn at least 0.9 of their mean rate.
@@ -43639,3 +43640,35 @@ refuses the ring, so there is no before figure for it.
 
 sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
 bugs: none. pin-shape: none.
+
+## kc-make5 slice 2 as built (2026-12-06): KC-18 item 3, an open chain along a free-form path
+
+SolidCraft's `sweep_sheet_point_path_with` (pin 303f928276 `crates/kernel/src/surfaces.rs`) sweeps an open chain
+along a point path: SMLib's curve sweep per smooth run, the runs sewn by `imp::cornered`. scx had only the region
+form (`scx_paths::sweep_point_path`); the rig's `sweep` arm with `cap: false` refused any path that was not lines
+and arcs (`Land::Unsupported("sweep open path")`).
+
+- `scx_paths::sweep_point_path_open(chain, plane, path, frame, cx, budget)`: the region route's stations, re-origin
+  (`scx_make::re_origin_chain`), circle halving (`scx_make::halves_chain`) and runs, shared through one `swept`
+  over a region or a chain. Along lines and arcs by the plain frame it takes `scx_make::sweep_open` (exact, via
+  `scx_make::sweep_path_reaching` with the chain's reach); otherwise each run's walls are one `loft_sheet` through
+  its sections and several runs are stitched (`Want::Sheets`) at their mitres; an unstitched seam is
+  `Unsupported::CornerSeamOpen`. Shape laws and rails take the skin (item 4 decides where to refuse them as the app).
+- scx-rig `sweep` arm: with `cap: false` along any other path, `open_chain` + `sweep_point_path_open` (the frame
+  set-up factored into `sweep_frame`, shared with the capped arm).
+
+- `surfaces.rs sweep_sheet_point_path_with / imp::cornered on free-form runs -> scx_paths::sweep_point_path_open
+  (whole for the plain frame; laws and rails: item 4)`
+
+**Tests.** scx-paths `path_sweep::a_chain_along_a_free_form_path_is_one_sheet` (new): a strip 2 wide up a sampled
+span (1 face, area 20, Sampled); along a cubic Bezier then a corner onto a polyline (2 faces stitched into one sheet,
+area 2 x (9.989983 + 5) = 29.979966 to 1e-5); round a closed ring (one band, area to 1e-3); along an exact polyline
+(basis None, area 20 to 1e-12). Each checks `scx_check` finds nothing and the class is Sheet. scx-rig
+`ops::sweep_open*`: the bent path now builds (2 faces) where it was `Unsupported`. None removed.
+
+sampled: the chain skin is `Basis::Sampled` with the existing `Owed::PathSkin` (the region skin's, no new site).
+retries: none. slow-downs: the free-form corner case (above) scx 318.4M vs the app's 139.9M per op (2.3x;
+instructions:u, one pinned core, best of 3, 11 calls minus 1; scx's test build at opt-level 2), but the app's answer
+is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn-over`): the skin through the stations
+and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD row asked).
+solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.

@@ -125,12 +125,12 @@ pub use spline_body::{
     BodyKind, CavityCause, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace,
     SplinePcurve, spline_body,
 };
-pub use sweep::skin::{MapFault, halves, mapped, section_frame};
+pub use sweep::skin::{MapFault, halves, halves_chain, mapped, section_frame};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
-    Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, fractions, has_walls,
-    placement_at, placement_at_corner, placements, profile_reach, re_origin, sweep, sweep_open,
-    sweep_path,
+    Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, chain_reach, fractions,
+    has_walls, placement_at, placement_at_corner, placements, profile_reach, re_origin,
+    re_origin_chain, sweep, sweep_open, sweep_path, sweep_path_reaching,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};
