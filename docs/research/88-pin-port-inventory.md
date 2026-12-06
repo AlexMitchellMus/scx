@@ -39645,6 +39645,21 @@ The pin's `chamfer_side::faces_along` puts the face of the edge's blend edge use
 Tests: `the_first_face_is_the_pins_the_one_whose_outer_loop_runs_against_the_edge` checks the rule on all 12 edges of a block. None removed.
 sampled: none. retries: none. slow-downs: one fin lookup per face (two per edge) on an already-read edge; no new geometry work. solidcore bugs: none.
 
+## boolean13 port slice 1 as built (12-06): B10-4 re-landed, the rim reading in vf
+
+B10-4 (PF605 step 1, one vertex-edge verdict) was reverted on main because booleans/19699-draft-cylinder-under-a-turned-pad-touching-its-rim call #0 (boolean_tagged, built by the pin) refused near_without_boundary. This slice re-lands it with the cause fixed.
+
+Cause, traced: the draft cylinder's vertex sits 1e-5 radially out from the turned pad's rim circle at z 60 (reach 1e-5). Its foot on the pad's side face lands on the rim (uv side Near) and reads 9.9999999996e-6 from the face; the same vertex reads 1.0000000007e-5 from the rim edge. With B10-4, `boundary_near` at a vertex takes only the vertex's own verdict (`meet`, `vertex_on_edge`), which says apart, so `vf` got `Near::Clear` on a foot that is not Inside and refused. Before B10-4 the foot itself was measured against the rim (1.8e-14 away), `vf` deferred to the rim, and `ve` read the vertex apart: no contact, and the case built.
+
+Fix: in `vf`, a foot that reads on the rim while the vertex's one verdict finds no rim entity is apart from the face, as it is from the rim (the face's nearest point there is its rim: one length rounded twice). The rim must still hold the foot when measured from the foot itself; a rim with nothing there is still `NearWithoutBoundary`. The second `boundary_near` runs only on that path (one extra rim measurement per such vertex), decided by the first answer, not a retry.
+
+Mapping: pin `solidcore_ops::boolean` vertex-face contact (boundary test at the foot) -> `scx_boolean::contact::vf` (whole for this path).
+
+Checks: t_rig on the branch: 19699 #0 built (pin built); the only other t_rig lines are the 17600-fillet-rim rows not yet blessed on main (allowed). scx-boolean tests pass.
+
+Tests: the rig case 19699 #0 is the test (t_rig). No tests removed.
+
+sampled: none. retries: none (the second rim read decides defect vs apart; it does not retry the contact). slow-downs: not measured, batch case-cost; added work is one point-to-rim measurement per vertex whose foot reads on a rim its verdict does not hold. solidcore bugs: none.
 ## swap-proj1 port slice 1 as built (12-06): PF1390 projection budget (the pin's `*_within` reads)
 
 The pin (303f928276) gives each sketch-projection read a `_within` twin taking `nets: &mut usize`, a budget the caller starts at `NET_WORK` (42301504 units) and shares among every read of one body. Only nets of more than 4096 controls are charged; the plain forms read no such net; `edge_cost_bound` refuses a whole edge past 9500 controls or of degree above 9 past 4096; out of budget, an edge is left unread (`None`) and a spline whose joint merge cannot be paid is classified unmerged.
