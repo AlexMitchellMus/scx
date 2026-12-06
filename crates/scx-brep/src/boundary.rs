@@ -58,11 +58,16 @@ pub enum UvSide {
 
 /// The parts a curved pcurve is cut into for its boxes.
 const PARTS: usize = 4;
-/// The most halvings of a part whose box is not finite: up to 1024 pieces per part. A
-/// pcurve through a closed-form chart inverse is enclosed only in pieces of less than a
-/// turn, so a helix of 150 turns (PF1132) needs about 128 per part; only a part whose box
-/// is not finite is halved, so a pcurve enclosed at once does no more work.
-const SPLITS: u32 = 10;
+/// The deepest halving of a part whose box is not finite, and the most halvings of one part
+/// ([`SPLIT_BUDGET`], as many as the 1024 pieces ten levels of a whole tree make). A pcurve
+/// through a closed-form chart inverse is enclosed only in pieces of less than a turn, so a
+/// helix of 150 turns (PF1132) needs about 128 per part; a circle passing a hair from a
+/// sphere's pole (brep-bench's unequal lens aslant, `2.4e-4` rad) is not finite only in the
+/// chain of pieces next to the pass, two a level, which ten levels do not reach. Only a part
+/// whose box is not finite is halved, so a pcurve enclosed at once does no more work.
+const SPLITS: u32 = 40;
+/// The most halvings of one part ([`SPLITS`]).
+const SPLIT_BUDGET: u32 = 1023;
 /// The further cuts of each part, in turn, until the signed area's sign shows (up to 256
 /// parts per use), and whether a smooth part takes the second-order form too
 /// ([`part_area`]): a loop whose sign shows at once does no more work than the mean value
@@ -511,7 +516,8 @@ impl Tree {
                     };
                     let mut cut = Vec::new();
                     for (a, b) in parts(interval.min(), interval.max(), n) {
-                        enclosed(curve, a, b, SPLITS, &mut cut)?;
+                        let mut left = SPLIT_BUDGET;
+                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut)?;
                     }
                     if rev {
                         cut.reverse();
@@ -1179,7 +1185,8 @@ fn use_ends(u: &crate::record::EdgeUse) -> Option<(P, P)> {
 
 /// The enclosure of `curve` at `t`, `None` unless finite.
 /// `[a, b]` of `curve` as parts with finite boxes, in order, into `out`: a part whose
-/// enclosure is not finite is halved, at most `depth` more times; `None` past that. An
+/// enclosure is not finite is halved, at most `depth` more times and `left` halvings in all;
+/// `None` past that. An
 /// enclosure through a chart's inverse is infinite over a part whose 3-D box meets the
 /// surface's axis (a quarter of a curve round a cone or cylinder can), and a half of it
 /// seldom does.
@@ -1188,6 +1195,7 @@ fn enclosed(
     a: f64,
     b: f64,
     depth: u32,
+    left: &mut u32,
     out: &mut Vec<(f64, f64, Extent2d)>,
 ) -> Option<()> {
     if let Some(bx) = uv_box(curve.enclose_over(a, b)) {
@@ -1195,11 +1203,12 @@ fn enclosed(
         return Some(());
     }
     let m = 0.5 * (a + b);
-    if depth == 0 || !(a < m && m < b) {
+    if depth == 0 || *left == 0 || !(a < m && m < b) {
         return None;
     }
-    enclosed(curve, a, m, depth - 1, out)?;
-    enclosed(curve, m, b, depth - 1, out)
+    *left -= 1;
+    enclosed(curve, a, m, depth - 1, left, out)?;
+    enclosed(curve, m, b, depth - 1, left, out)
 }
 
 fn at(curve: &Curve2, t: f64) -> Option<P> {
