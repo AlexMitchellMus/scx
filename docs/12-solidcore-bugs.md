@@ -117,7 +117,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`degenerate-row-test-depends-on-position`](#degenerate-row-test-depends-on-position): whether a spline surface has a collapsed edge depends on where it is.
 - [`planar-region-accepts-crossing-loops`](#planar-region-accepts-crossing-loops): a planar region can be built from loops that bound no region.
 - [`loft-pairing-band-misses-walk-end`](#loft-pairing-band-misses-walk-end): a loft finds no way to pair two outlines that can be paired.
-- [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 - [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 - [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
 - [`round-refused-just-past-a-crease`](#round-refused-just-past-a-crease): a round is refused at radii from 0.41745 to 0.4175, and built just below and just above.
@@ -184,6 +183,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 - [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
+- [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 
 **Suspected**
 
@@ -1173,17 +1173,6 @@ Evidence: a pin probe at the current pin `303f928276`.
 - Evidence: `settle` in `crates/scx-make/src/loft/pair.rs`; research 75, MK9.
 - Seen: earlier pin.
 
-### `loft-land-on-conic-misses-foot`
-
-**The loft's pairing lands a point on a high-weight conic a quarter of a unit away from the conic, though the point lies on it.**
-
-- Input: a loft section segment that is the conic from (0, 0) through the apex (1, 2) to (2, 0), of middle weight 7 (length 4.0712). The point to land is the one at 0.75 of its length, (1.541737, 0.908777), at rational parameter 0.943665.
-- Truth: the point is on the conic, so its foot is itself, at distance 0. This holds by construction and is confirmed by the nearest of 20001 evenly spread points of the conic.
-- solidcore: `Side::land` (`sweep/loft_sections.rs`) takes `nearest`'s chord rule: the nearest point of the 8 chords through the points at parameters k / 8. On a weight-7 conic the parameter's speed varies by about w², so the last chord is far from the arc. It answers parameter 0.914429, the point (1.427470, 1.129954), 0.248951 from the point it was given. That parameter, point and tangent feed the pairing's cost. The code comment says "a cost needs it no closer". The point at 0.5 of the length lands exactly.
-- scx: `Free::rational_nearest` finds the exact foot from the roots of the quartic `(N - q W) . (W² P')` (`scx_algo::bernstein_roots`) and lands at the point itself.
-- Evidence: `scx-make` `loft::free::tests::a_held_conic_s_nearest_point_is_its_nearest` and `cuts_of_a_held_conic_land_at_their_shares_of_the_length`. Research 88, "loft1 port slice 2 as built". The solidcore figures come from recomputing its chord rule on this input; its binary was not run.
-- Seen: pin 303f928276 source.
-
 ### `thicken-refuses-far-side-of-creased-cut`
 
 **A sheet that ends at the far side of a creased seam is not thickened, though its mirror image is.**
@@ -1428,6 +1417,17 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 ## Differences by choice
 
 Neither answer is wrong, or the two were not asked the same thing.
+
+### `loft-land-on-conic-misses-foot`
+
+**The loft's pairing lands a point on a high-weight conic a quarter of a unit away from the conic, though the point lies on it.** The pin uses this landing only in its pairing cost, where it asks no closer answer on purpose (its placement search, `nearest_closely`, is a separate path); filed here as a difference by choice.
+
+- Input: a loft section segment that is the conic from (0, 0) through the apex (1, 2) to (2, 0), of middle weight 7 (length 4.0712). The point to land is the one at 0.75 of its length, (1.541737, 0.908777), at rational parameter 0.943665.
+- Truth: the point is on the conic, so its foot is itself, at distance 0. This holds by construction and is confirmed by the nearest of 20001 evenly spread points of the conic.
+- solidcore: `Side::land` (`sweep/loft_sections.rs`) takes `nearest`'s chord rule: the nearest point of the 8 chords through the points at parameters k / 8. On a weight-7 conic the parameter's speed varies by about w², so the last chord is far from the arc. It answers parameter 0.914429, the point (1.427470, 1.129954), 0.248951 from the point it was given. That parameter, point and tangent feed the pairing's cost. The code comment says "a cost needs it no closer". The point at 0.5 of the length lands exactly.
+- scx: `Free::rational_nearest` finds the exact foot from the roots of the quartic `(N - q W) . (W² P')` (`scx_algo::bernstein_roots`) and lands at the point itself.
+- Evidence: `scx-make` `loft::free::tests::a_held_conic_s_nearest_point_is_its_nearest` and `cuts_of_a_held_conic_land_at_their_shares_of_the_length`. Research 88, "loft1 port slice 2 as built". The solidcore figures come from recomputing its chord rule on this input; its binary was not run.
+- Seen: pin 303f928276 source.
 
 ### `no-round-join`
 
