@@ -44442,3 +44442,46 @@ sampled: none. solidcore bugs: none. pin-shape: none.
   result when more than one strip was built). slow-downs: not measured against the pin (the pin
   op is SolidCraft's kernel over SMLib); scx runs the pin's structure: one strip and one trim when
   the first strip reaches. solidcore bugs: none. pin-shape: none.
+
+## kc-make6 slice 1 as built (2026-12-06): PF1536 rest, a general segment crossing the mitre next to an arc
+
+`scx_make::sweep_open` refused (`CornerOnArc`) a chain whose cubic, Bézier, hyperbola or ellipse segment crosses the
+mitre plane at a corner next to an arc piece: `gap` found crossings in closed form for lines and arcs only, and it
+read a general segment as wholly on one side when its two ends were (a segment crossing twice was missed).
+
+- **Crossings.** `gap::Corner::crossings` takes every kind: a line's linear; an arc's, a circle's or an ellipse's in
+  closed form (`conic_crossings`, one helper for the three: the arc now reads as `centre + a cos phi + perp(a) sin phi`
+  from its start); a cubic's, a Bézier's or a hyperbola's certified (`certified_crossings`: `scx_planar::crossings`
+  against the stretch of the plane's trace line spanning the segment's control points). A meet whose count is not
+  exact (a cluster the resolution does not separate), a stretch lying on the trace, or a pair the method cannot take
+  is refused `CornerOnArc`; a stop is a stop. Two roots one point apart within the zone are one.
+- **A crossing inside a run's cut edge.** Where a run's walls carry on across the plane in one face (the leaving
+  run's lead and its line piece), the crossing is not a vertex of that run's cut, and the stitch could not cut a
+  NURBS edge there (`EdgePending::NurbsFoot`). `gap::filled` now locates each gap end on each run's cut
+  (`Cut::foot`) and splits a cut edge that holds one inside it (farther than the cut's tolerance from both its
+  vertices) at its curve's foot (`Draft::split_edge`, `split_at`) before the gap faces copy the edges; it returns the
+  split runs (`gap::Filled`), which replace the parts before the stitch. A run with no such end is unchanged.
+- Still refused: crossings left undecided as above; an arc not carrying its point to the plane within its turn.
+
+- `surfaces.rs imp::cornered (a chain, the runs extended, cut and sewn) -> scx_make::sweep_open + sweep::gap (whole
+  for every segment kind; partial: undecided crossings refused)`. No pin ledger key (SolidCraft code).
+
+**App probe** (`SPLREPS`, pin 303f928276): the S cubic `(-1,-1) (-0.3,-1) (0.3,1) (1,1)` at a quarter then a line
+builds 3 faces, 9 of 11 edges free, area 52.200092 (sewn over the gap); two S cubics 6 faces, 12 of 19 free,
+82.727790; onto a bend 4 faces, 11 of 14 free. scx: one clean sheet, a gap face per stretch past the plane, area
+52.252795 (to 1e-8 of the closed form), 82.782788; the app's answers are `sheet-arc-corner-sewn-over`.
+
+**Tests.** scx-make `sweep_open::cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled` (new): the S cubic and
+two S cubics at a quarter then a line (faces, free edges, gap faces, area to 1e-8 of the closed form point by point:
+the walls by Pappus, the gap's signed width over the chain's x), the S onto a bend (one gap face), an ellipse arc
+crossing at its middle (area to 1e-8). It takes about 20-30 s (the stitch, below). None removed.
+
+sampled: none. retries: none (the crossing routes are chosen by segment kind up front; an undecided certified answer
+is a typed refusal; `split_at` runs once, before the faces are made). slow-downs: the newly built cases cost far over
+the app (op alone, instructions:u, one pinned core, scx 1 and 2 calls, the app 1 and 4): the S cubic 94.3G vs 441M
+(214x), two S cubics 180.5G vs 956M (189x), onto a bend 151.9G vs 561M (271x); all were refused before at the plan's
+cost. Nearly all of it is the stitch's `tightened` (`curve_curve_gap` to 1e-9) on the arriving run's fitted cut
+against the leaving run's exact cut, about 1e-7 apart over the stretch where the runs meet. `// perf:` at the site
+in `cornered::swept`, docs/13, SD row asked. Line and arc chains are unchanged (the split runs only where an end is
+inside an edge; t_rig sweep cases as blessed). solidcore bugs: `sheet-arc-corner-sewn-over` (a general segment: the
+app sews over the gap as for lines). pin-shape: none.

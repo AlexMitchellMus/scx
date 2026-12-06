@@ -714,3 +714,131 @@ fn a_closed_chain_at_a_corner_next_to_an_arc_is_filled() {
         assert_eq!(free, 8, "start {k}");
     }
 }
+
+/// The chain of cubic segments by their control points.
+fn cubics(segs: &[[[f64; 2]; 4]]) -> Polycurve {
+    let at = |p: [f64; 2]| Point2::new(p[0], p[1]);
+    let segments = segs
+        .iter()
+        .map(|c| Segment::cubic(at(c[0]), at(c[1]), at(c[2]), at(c[3])))
+        .collect();
+    Polycurve::new(segments, doc().resolution()).unwrap()
+}
+
+/// kc-make6 (PF1536 rest): a cubic chain crossing the mitre plane at a corner next to an arc
+/// (module `sweep::gap`): its crossings are certified (`scx_planar::crossings` against the
+/// plane's trace), and where the leaving run's walls carry on across the plane in one face
+/// (its lead and its line piece), the crossing lies inside that run's cut edge, which is split
+/// there so the gap face meets it edge for edge. The application sews over the gap.
+///
+/// The area in closed form, point by point as in
+/// [`corners_next_to_arcs_where_the_runs_part_are_filled`] (a quarter turn arriving, then a
+/// line up): a chain point `(x, y)` sweeps `(5 - y) alpha(y)` on the quarter for `y < 0`
+/// (`alpha = pi / 4 + asin(5 / ((5 - y) sqrt 2))`), else the whole quarter and `y` of lead,
+/// then `10 + y` on the line, each times the chain's speed `|p'(s)|` (Pappus: the profile's
+/// plane holds the arc's axis). The gap over `y < 0` is `sqrt 2 |(5 - y) cos alpha + y|` wide
+/// along the plane, times `x'(s)`. Each S below crosses `y = 0` at `s = 1/2`.
+#[test]
+fn cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled() {
+    let r2 = SQRT_2;
+    let alpha = |y: f64| PI / 4.0 + fmath::asin(5.0 / ((5.0 - y) * r2));
+    // one segment's share, by its point and derivative at `s` in [0, 1]; the gap's signed
+    // (a loop's area by its `x` alone: the chain-end edge runs at one `x`)
+    let share = |b: &dyn Fn(f64) -> [f64; 2], d: &dyn Fn(f64) -> [f64; 2]| {
+        let walls = |s: f64| {
+            let y = b(s)[1];
+            let arriving = if y < 0.0 {
+                (5.0 - y) * alpha(y)
+            } else {
+                (5.0 - y) * FRAC_PI_2 + y
+            };
+            fmath::hypot(d(s)[0], d(s)[1]) * (arriving + 10.0 + y)
+        };
+        let gap = |s: f64| {
+            let y = b(s)[1];
+            if y < 0.0 {
+                r2 * ((5.0 - y) * fmath::cos(alpha(y)) + y).abs() * d(s)[0]
+            } else {
+                0.0
+            }
+        };
+        simpson(walls, 0.0, 1.0) + simpson(gap, 0.0, 1.0).abs()
+    };
+    let want = |segs: &[[[f64; 2]; 4]]| {
+        let mut total = 0.0;
+        for c in segs {
+            let b = |s: f64| {
+                let u = 1.0 - s;
+                [0, 1].map(|k| {
+                    u * u * u * c[0][k]
+                        + 3.0 * u * u * s * c[1][k]
+                        + 3.0 * u * s * s * c[2][k]
+                        + s * s * s * c[3][k]
+                })
+            };
+            let d = |s: f64| {
+                let u = 1.0 - s;
+                [0, 1].map(|k| {
+                    3.0 * (u * u * (c[1][k] - c[0][k])
+                        + 2.0 * u * s * (c[2][k] - c[1][k])
+                        + s * s * (c[3][k] - c[2][k]))
+                })
+            };
+            total += share(&b, &d);
+        }
+        total
+    };
+    let j = p3(0.0, 5.0, 5.0);
+    let pieces = [quarter(), line(j, p3(0.0, 5.0, 15.0))];
+    let s_bend = [[[-1.0, -1.0], [-0.3, -1.0], [0.3, 1.0], [1.0, 1.0]]];
+    let two = [
+        [[-1.0, -1.0], [-0.6, -1.0], [-0.4, 1.0], [0.0, 1.0]],
+        [[0.0, 1.0], [0.4, 1.0], [0.6, -1.0], [1.0, -1.0]],
+    ];
+    let mitre = |body: &Brep| {
+        body.faces()
+            .filter(|f| match f.surface() {
+                scx_surface::Surface::Plane(p) => {
+                    let n = p.frame().z().as_vec();
+                    (n.dot(Vec3::new(0.0, 1.0, 1.0)).abs() - r2).abs() < 1e-12
+                }
+                _ => false,
+            })
+            .count()
+    };
+    // (faces, free edges): the walls, a gap face per stretch past the plane; free, the
+    // start and end sections, the chain ends' side edges and each gap's edge at a chain end
+    for (k, (segs, shape)) in [(&s_bend[..], (4, 8)), (&two[..], (8, 10))]
+        .into_iter()
+        .enumerate()
+    {
+        let (body, faces) = swept_procedural(&cubics(segs), &xy(), &pieces);
+        near(area_of(&body), want(segs), 1e-8);
+        assert_eq!(faces.walls.len(), pieces.len(), "case {k}");
+        // one gap face per segment's stretch past the plane
+        assert_eq!(mitre(&body), segs.len(), "case {k}");
+        let (_, free) = edges(&body);
+        assert_eq!((body.faces().len(), free), shape, "case {k}");
+    }
+    // onto a bend (the arc leaving): the same S, one gap face
+    let (body, _) = swept_procedural(&cubics(&s_bend), &xy(), &onto_a_bend());
+    assert_eq!(mitre(&body), 1);
+    // an ellipse arc, `(cos phi, 1.5 sin phi)` for `phi` from -1 to 1: its crossing in closed
+    // form (`conic_crossings`), at `phi = 0`
+    let e = |phi: f64| Point2::new(fmath::cos(phi), 1.5 * fmath::sin(phi));
+    let arc = Segment::ellipse(
+        Point2::ORIGIN,
+        scx_num::vector2d::Vec2::new(1.0, 0.0),
+        1.5,
+        [e(-1.0), e(1.0)],
+        scx_num::frame::Sense::Forward,
+    );
+    let profile = Polycurve::new(vec![arc], doc().resolution()).unwrap();
+    let (body, _) = swept_procedural(&profile, &xy(), &pieces);
+    let phi = |s: f64| -1.0 + 2.0 * s;
+    let want = share(&|s| [fmath::cos(phi(s)), 1.5 * fmath::sin(phi(s))], &|s| {
+        [-2.0 * fmath::sin(phi(s)), 3.0 * fmath::cos(phi(s))]
+    });
+    near(area_of(&body), want, 1e-8);
+    assert_eq!(mitre(&body), 1);
+}

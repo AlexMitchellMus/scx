@@ -1104,6 +1104,19 @@ Found on 2026-12-05 (fillet corner p7 port slice 1, PF1174), **deferred, measure
 
 Fillet corner p8 slice 1 (2026-12-05, PF1229 and PF1217) builds the six cases that were still refused in that Boolean, at the same order of cost: 0.2 r2 56.7 G against the pin's 1.51 G (37x), 0.3 r2 76.4 G against 3.56 G (21x), 0.4 r2 100.8 G against 3.94 G (26x), 0.6 r2 178.5 G against 4.92 G (36x), 0.2 r1.2 74.9 G against 3.41 G (22x), 0.3 r1.5 87.3 G against 3.26 G (27x). Still SD8 / PF1231.
 
+### A general chain crossing a mitre next to an arc: the stitch's gap search (kc-make6 slice 1, 2026-12-06)
+
+Found on 2026-12-06 (kc-make6 slice 1, PF1536 rest), **deferred, measured.** `sweep_open` now builds a cubic,
+Bézier or ellipse chain crossing the mitre plane at a corner next to an arc (refused before). The op costs: the S
+cubic at a quarter then a line 94.3G instructions against the app's 441M (214x), two S cubics 180.5G against 956M
+(189x), onto a bend 151.9G against 561M (271x). Nearly all of it is one or two joins in the stitch:
+`scx_stitch::edges::tightened` searches both directed gaps of a joined pair to 1e-9 (`curve_curve_gap`), and the
+arriving run's cut over the stretch where the runs meet is the trim's fitted curve (many knots), about 1e-7 from the
+leaving run's exact cubic, so the search must close a bracket a hundredth of the gap it bounds. The same pair without
+a gap (the chain wholly behind the plane, main) takes about 0.3 s, its fit within 1e-9. Fixes: an exact cut of the
+lead's extrusion on the mitre plane (an affine image of the profile segment), or a relative width for `tightened`
+when the lower bound is far above `GAP_WIDTH`. SD row asked.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
