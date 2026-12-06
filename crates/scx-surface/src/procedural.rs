@@ -725,6 +725,53 @@ pub enum Generator {
 }
 
 impl Profile {
+    /// The generator a definition states ([`Generator`]) over `range` in the definition's own
+    /// parameter (whole quarter arcs `k / 4` for a conic): the profile a record states,
+    /// rebuilt to the bit.
+    fn of_generator(generator: &Generator, range: Extent1d) -> Result<Self, ProceduralError> {
+        let (min, max) = (range.min(), range.max());
+        let bad = ProceduralError::Range { min, max };
+        if !(min.is_finite() && max.is_finite()) || min >= max {
+            return Err(bad);
+        }
+        let shape = match generator {
+            Generator::Line { origin, direction } => {
+                if !(origin.is_finite() && direction.is_finite()) {
+                    return Err(ProceduralError::NotFinite);
+                }
+                if direction.length() == 0.0 {
+                    return Err(ProceduralError::ZeroDirection);
+                }
+                Shape::Closed(Closed::Line {
+                    o: *origin,
+                    d: *direction,
+                })
+            }
+            Generator::Conic { origin, a, b } => {
+                if !(origin.is_finite() && a.is_finite() && b.is_finite()) {
+                    return Err(ProceduralError::NotFinite);
+                }
+                let (k0, k1) = (4.0 * min, 4.0 * max);
+                let whole = k0.fract() == 0.0 && k1.fract() == 0.0 && k0.abs() < 1e9;
+                if !whole || !(1.0..=4.0).contains(&(k1 - k0)) {
+                    return Err(bad);
+                }
+                Shape::Closed(Closed::Conic {
+                    o: *origin,
+                    a: *a,
+                    b: *b,
+                })
+            }
+            Generator::Nurbs(n) => {
+                if !n.domain().are_same(&range) {
+                    return Err(bad);
+                }
+                Shape::Nurbs(Arc::clone(n))
+            }
+        };
+        Ok(Self { shape, range })
+    }
+
     fn generator(&self) -> Generator {
         match &self.shape {
             Shape::Closed(Closed::Line { o, d }) => Generator::Line {
@@ -1075,47 +1122,7 @@ impl Sweep {
         range: Extent1d,
         motion: impl Into<Motion>,
     ) -> Result<Self, ProceduralError> {
-        let (min, max) = (range.min(), range.max());
-        let bad = ProceduralError::Range { min, max };
-        if !(min.is_finite() && max.is_finite()) || min >= max {
-            return Err(bad);
-        }
-        let shape = match generator {
-            Generator::Line { origin, direction } => {
-                if !(origin.is_finite() && direction.is_finite()) {
-                    return Err(ProceduralError::NotFinite);
-                }
-                if direction.length() == 0.0 {
-                    return Err(ProceduralError::ZeroDirection);
-                }
-                Shape::Closed(Closed::Line {
-                    o: *origin,
-                    d: *direction,
-                })
-            }
-            Generator::Conic { origin, a, b } => {
-                if !(origin.is_finite() && a.is_finite() && b.is_finite()) {
-                    return Err(ProceduralError::NotFinite);
-                }
-                let (k0, k1) = (4.0 * min, 4.0 * max);
-                let whole = k0.fract() == 0.0 && k1.fract() == 0.0 && k0.abs() < 1e9;
-                if !whole || !(1.0..=4.0).contains(&(k1 - k0)) {
-                    return Err(bad);
-                }
-                Shape::Closed(Closed::Conic {
-                    o: *origin,
-                    a: *a,
-                    b: *b,
-                })
-            }
-            Generator::Nurbs(n) => {
-                if !n.domain().are_same(&range) {
-                    return Err(bad);
-                }
-                Shape::Nurbs(Arc::clone(n))
-            }
-        };
-        Self::checked(Profile { shape, range }, motion.into())
+        Self::checked(Profile::of_generator(generator, range)?, motion.into())
     }
 
     /// The sweep of `profile` by `motion`, its screw checked.
