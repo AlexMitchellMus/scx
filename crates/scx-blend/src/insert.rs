@@ -7659,16 +7659,16 @@ impl Insert<'_> {
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
     /// The piece of edge `next` from `from` to `to`, both on it within the approximation
-    /// tolerance, and whether it is at `next`'s own parameter (so that `next`'s pcurves serve
-    /// it). On a line, `None` where the line runs from `to` to `from`; a curved edge (one in
-    /// the cap's plane, [`SpokeKind::Split`]) is reversed there. `None` where either point is
-    /// off it.
+    /// tolerance, and how it runs against `next` (so that `next`'s pcurves serve it, as they
+    /// are or reversed). Where it runs from `to` to `from`, it is reversed, on the negated parameter (a
+    /// line, or a curved edge in the cap's plane, [`SpokeKind::Split`]). `None` where either
+    /// point is off it.
     fn piece_of_next(
         &self,
         next: EdgeId,
         from: Point3,
         to: Point3,
-    ) -> Result<Option<(Curve, Extent1d, bool)>, InsertError> {
+    ) -> Result<Option<(Curve, Extent1d, PieceRun)>, InsertError> {
         let Some(EdgeShape::Curve { curve, interval }) =
             self.draft.edge(next).map(|e| &e.geometry().shape)
         else {
@@ -7685,13 +7685,24 @@ impl Insert<'_> {
             );
         };
         let d = l.direction();
-        let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
-        let (a, b) = (at(from), at(to));
         let tol = self.res.approx().mm();
+        // a point at an end of the edge is at that end's own parameter (the pin's
+        // `side_edge_in_cap` reads the vertex's as the interval's end), not the rounded
+        // projection's a hair past it (row `PF1600`)
+        let at = |p: Point3| {
+            let end = [interval.min(), interval.max()]
+                .into_iter()
+                .find(|&t| (l.point(t) - p).length() <= tol);
+            match end {
+                Some(t) => t,
+                None => (p - l.origin()).dot(d) / d.dot(d),
+            }
+        };
+        let (a, b) = (at(from), at(to));
         if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
             return Ok(None);
         }
-        Ok(Extent1d::new(a, b).map(|over| (Curve::Line(*l), over, true)))
+        Ok(piece_run(curve, a, b))
     }
 
     /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
@@ -7920,14 +7931,16 @@ impl Insert<'_> {
                 .find(|n| n.id == p)
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
-            // a split spoke is a piece of the next edge's line, at its parameter, so that the
-            // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
-            // wall's ruling has a closed form only at the wall's own parameter)
+            // a split spoke is a piece of the next edge's line, at its parameter or its
+            // negation, so that the next edge's pcurve on the face past it (run the other way
+            // where the piece is) is the spoke's too (an extruded NURBS wall's ruling has a
+            // closed form only at the wall's own parameter; a loft side's floor edge run away
+            // from the vertex, row `PF1600`)
             let piece = match s.kind {
                 SpokeKind::Split => self.piece_of_next(s.next, at, cap.point)?,
                 _ => None,
             };
-            let of_next = piece.as_ref().is_some_and(|p| p.2);
+            let of_next = piece.as_ref().map(|p| p.2);
             // a spoke traced on its support keeps the branch's pcurve there (row `PF1250`)
             let (line, unit, traced_on) = if let Some((c, over, _)) = piece {
                 (c, over, None)
@@ -7999,7 +8012,14 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            let on_host = match of_next.then(|| self.pcurve_on(s.next, host)).flatten() {
+            let on_next = of_next.and_then(|run| {
+                let pc = self.pcurve_on(s.next, host)?;
+                Some(match run {
+                    PieceRun::Along => pc,
+                    PieceRun::Against => pc.reversed(),
+                })
+            });
+            let on_host = match on_next {
                 Some(pc) => pc,
                 None => match traced_on.filter(|_| host == s.face) {
                     Some(pc) => pc,
@@ -12071,8 +12091,7 @@ fn join_walled_pairs(
 
 /// The piece of a curved next edge `curve` over `interval` (one in the cap's plane, the pin's
 /// `side_edge_in_cap`) from `from` to `to`, both on it within `tol` ([`Insert::piece_of_next`]):
-/// at the edge's own parameter where it runs that way, else reversed, its pcurves then not
-/// reused. `None` where either point is off it. Each point's foot is on the edge itself
+/// at the edge's own parameter where it runs that way, else reversed ([`piece_run`]). `None` where either point is off it. Each point's foot is on the edge itself
 /// ([`Curve::foot_within`], row `PF1492`): a point on the circle past the arc's end is off
 /// the edge, not on the circle's run on past it.
 fn curved_piece(
@@ -12081,7 +12100,7 @@ fn curved_piece(
     ends: [Point3; 2],
     tol: f64,
     stop: &Stop,
-) -> Result<Option<(Curve, Extent1d, bool)>, InsertError> {
+) -> Result<Option<(Curve, Extent1d, PieceRun)>, InsertError> {
     let mut budget = Budget::new(PIECE_WORK);
     let mut at = [0.0; 2];
     for (slot, p) in at.iter_mut().zip(ends) {
@@ -12100,11 +12119,28 @@ fn curved_piece(
         *slot = f.at;
     }
     let [a, b] = at;
-    Ok(if a < b {
-        Extent1d::new(a, b).map(|over| (curve.clone(), over, true))
+    Ok(piece_run(curve, a, b))
+}
+
+/// How a piece of a next edge ([`Insert::piece_of_next`]) runs against that edge: the next
+/// edge's pcurves serve it as they are, or run the other way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PieceRun {
+    /// At the edge's own parameter.
+    Along,
+    /// On the negated parameter ([`Curve::reversed`]).
+    Against,
+}
+
+/// The piece of `curve` from its parameter `a` to `b`: at its own parameter where `a < b`,
+/// else the curve reversed, on the negated parameter (row `PF1600`: a split loft side's floor
+/// edge run away from the vertex). `None` for no span.
+fn piece_run(curve: &Curve, a: f64, b: f64) -> Option<(Curve, Extent1d, PieceRun)> {
+    if a < b {
+        Extent1d::new(a, b).map(|over| (curve.clone(), over, PieceRun::Along))
     } else {
-        Extent1d::new(-a, -b).map(|over| (curve.reversed(), over, false))
-    })
+        Extent1d::new(-a, -b).map(|over| (curve.reversed(), over, PieceRun::Against))
+    }
 }
 
 #[cfg(test)]
@@ -12112,7 +12148,7 @@ fn curved_piece(
 mod tests {
     use core::f64::consts::PI;
 
-    use super::{Budget, Curve, Extent1d, Point3, Stop, Vec3, carried, continued};
+    use super::{Budget, Curve, Extent1d, PieceRun, Point3, Stop, Vec3, carried, continued};
     use crate::{BlendAsk, Chamfer, Size};
     use scx_brep::{Brep, Changes, Split};
     use scx_curve::{Circle, Line};
@@ -12252,7 +12288,11 @@ mod tests {
         let (curve, over, own) = curved_piece(&arc, &quarter, [foot, start], 1e-6, &Stop::new())
             .unwrap()
             .unwrap();
-        assert!(!own, "the piece runs back against the arc");
+        assert_eq!(
+            own,
+            PieceRun::Against,
+            "the piece runs back against the arc"
+        );
         assert!(matches!(curve, Curve::Circle(_)));
         assert!((over.length() - PI / 4.0).abs() < 1e-12, "{over:?}");
         assert!((curve.point(over.max()) - start).length() < 1e-12);

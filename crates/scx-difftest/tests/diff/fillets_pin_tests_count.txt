@@ -113,7 +113,7 @@ pt-1b098ec27f5a781a#0 built - pin=built -
 pt-1b1f1c4f025c70a5#0 built - pin=built -
 pt-1bc2145fecf95bd2#0 built - pin=built -
 pt-1bf9e54a4bcbce5a#0 built - pin=built - differs=1e-6
-pt-1c1f703d52b87888#0 failed - pin=built blend_loop
+pt-1c1f703d52b87888#0 built - pin=built -
 pt-1c20faec92382d7e#0 built - pin=built -
 pt-1c6a909fba6a3838#0 built - pin=built -
 pt-1c8cb892b4fa9920#0 built - pin=built -
@@ -297,7 +297,7 @@ pt-416c6b8d70b96c11#0 built - pin=built -
 pt-416c88890bc0b66b#0 built - pin=built -
 pt-41be0065b59bd607#0 refused - pin=built blend_too_large
 pt-41d343986f521d02#0 built - pin=built -
-pt-41de3c2bab6a72d4#0 failed - pin=built blend_loop
+pt-41de3c2bab6a72d4#0 built sampled pin=built owed=ScxRetry
 pt-42a4906509cbb39c#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3.05 off it at the edge: an offset below 3 fits)
 pt-42b86f9120017e8e#0 built - pin=built -
 pt-42d6ef380d7e8781#0 refused - pin=built blend_too_large
@@ -509,8 +509,8 @@ pt-68ed4a9ea46bfbd5#0 built - pin=built -
 pt-690648116f138255#0 built - pin=built -
 pt-692df4322b08bba3#0 built - pin=built -
 pt-69710111276200ca#0 built - pin=built -
-pt-69768b68ace662ae#0 failed - pin=built blend_loop
-pt-69980e4bf8b47b18#0 failed - pin=built blend_loop
+pt-69768b68ace662ae#0 built sampled pin=built owed=ScxRetry
+pt-69980e4bf8b47b18#0 built sampled pin=built owed=ScxRetry
 pt-69b99134eb233220#0 built - pin=built -
 pt-69ec5159ceb151fb#0 built - pin=built -
 pt-6a317619342491f3#0 built - pin=refused -
@@ -621,7 +621,7 @@ pt-8017e134989c69e0#0 built - pin=built -
 pt-801bcddb6871a063#0 built sampled pin=built owed=RibTrace
 pt-8054e292a6e03be8#0 built - pin=built -
 pt-8055f27421794b06#0 built - pin=built -
-pt-8060d36b21a6e12e#0 failed - pin=built blend_loop
+pt-8060d36b21a6e12e#0 built sampled pin=built owed=ScxRetry
 pt-8066cdaffdb5be72#0 built - pin=built -
 pt-807967c3b524fd30#0 built - pin=built -
 pt-808ce1a218b74503#0 unsupported - pin=refused BL16: blend_unrolled Interacts
@@ -863,7 +863,7 @@ pt-ad48aeefa4d4bbea#0 built - pin=built -
 pt-ada47aa355502601#0 failed - pin=built blend_corner_solve
 pt-ae4bfc9b91e2d579#0 built - pin=built -
 pt-ae6e8a27b7ff1ae4#0 refused - pin=refused blend_too_large
-pt-af0e34452d1f8730#0 failed - pin=built blend_loop
+pt-af0e34452d1f8730#0 built - pin=built -
 pt-af7acf2c9e8ea045#0 built - pin=built -
 pt-af8d1a74904a100b#0 built - pin=built -
 pt-af906a0ca32384b8#0 built - pin=built -
@@ -970,7 +970,7 @@ pt-c1d8f5bd4bf20215#0 built - pin=built -
 pt-c1deae3fb4973111#0 built - pin=built -
 pt-c1fb2291635b38cc#0 refused - pin=refused blend_too_large
 pt-c244bcd72e2105d1#0 built - pin=refused -
-pt-c24b6e4e6c03f2d6#0 failed - pin=built blend_loop
+pt-c24b6e4e6c03f2d6#0 built - pin=built -
 pt-c279d2446506f02f#0 built sampled pin=built owed=RailMeetings
 pt-c2cf0262be20a82e#0 built - pin=built -
 pt-c30576cb08a6517b#0 unsupported - pin=built BL7n: geom_rib_needs_general
@@ -1022,7 +1022,7 @@ pt-cd513b8a984db868#0 built - pin=built -
 pt-cd531aaa56ba42dc#0 built - pin=built -
 pt-cd7e3bdbf56db433#0 refused - pin=refused blend_too_large
 pt-cde26c13863d290b#0 built - pin=built -
-pt-ce16c25c151dcbb2#0 failed - pin=built blend_loop
+pt-ce16c25c151dcbb2#0 built - pin=built -
 pt-ce828417523d4a26#0 built - pin=built -
 pt-ce9214c310907398#0 refused - pin=built blend_too_large
 pt-cea35836e499d522#0 built - pin=built -
