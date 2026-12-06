@@ -42589,6 +42589,14 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
 
+## bench2 port slice 2 as built (12-06, area-bench2-2): BB8 drum-in-a-nurbs-sleeve
+
+- **Cause.** The sleeve's bore is the drum's radius-5 cylinder written as a rational quadratic net (two halves sewn, one face once cut, all the way round). `reading` reads it as the cylinder (PF907), but `own_uv` took only nets under half a turn, so the coincident band went to the general intersector, which refused at the seam (0, 5, 2).
+- **Fix (scx-boolean `reading`, scx's own: the pin's boundary-curve step takes this pair).** Where one side is such a net: each piece's corners are walked into the net's own uv along the polygon's sides, 16 steps a side, each foot the periodic copy nearest the last. A walk that does not come back to its start is refused. Coaxial slivers a rounding wide, where the two seams fall 1e-14 apart, are dropped. A band that runs over the net's seam is cut there into two pieces, the cut placed on the other face by its feet. Two read nets together still go to the general intersector. `classify` now lets a component hold several coincident pieces when all face the same way (one region cut at a seam).
+- **Result.** The runner builds the case: volume 1237.7875055143786 (truth 1237.7875055143786), area 697.4335690969342 (truth 697.4335690969341), valid.
+- Test: scx-make drum_sleeve.rs `a_drum_in_a_sleeve_whose_bore_is_its_cylinder_as_a_net_is_united` (the bench recipe, volume 394 pi and area 222 pi at 1e-9). t_rig: no line moves.
+- sampled: none new (the reading's certified gap stands). retries: none. slow-downs: none on previously built pairs; the walk costs 16 surface feet per polygon side, and only on pairs that went to the general intersector before. solidcore bugs: none. pin-shape: none.
+
 ## blend-law1 port slice 1 as built (12-06): PF1526, laws of up to 100 radii
 
 - `solidcore_ops::blend::law_ok` (count `2..=MAX_LAW_RADII`) -> `scx_blend::EdgeLaw::bspline` (whole): `LAW_VALUES_MAX`
