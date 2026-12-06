@@ -197,6 +197,10 @@ pub enum NurbsSite {
     AfterFoot,
     /// Work past a sampled range on a NURBS edge that ran out of budget.
     Ranged,
+    /// A coincident piece on a net read round a cylinder (stage 4's `reading`) with a side
+    /// that is no iso line of the cylinder: its image in the net's uv is curved, so it has
+    /// no polygon there.
+    RoundOverlap,
 }
 
 impl NurbsSite {
@@ -216,6 +220,7 @@ impl NurbsSite {
             Self::CurveSearch => "curve search",
             Self::AfterFoot => "after a foot",
             Self::Ranged => "past a sampled range",
+            Self::RoundOverlap => "round overlap",
         }
     }
 }

@@ -579,9 +579,39 @@ fn a_wall_touches_a_cylinder_along_a_line() {
         on_the_line(name, &walled(name, &wall(bend, width, 0.0)).0);
     }
     // Row PF815: a net piece of the wide wall also crosses the whole cylinder, outside the
-    // cylinder's window, and the piece is refused for it. The truth is the same line.
-    let (r, _) = walled("wide", &wall(INSIDE_WIDE.0, INSIDE_WIDE.1, 0.0));
-    assert!(matches!(r, Err(SsiError::Unresolved { .. })), "{r:?}");
+    // cylinder's window. Its squares there are split until their boxes leave the window, and
+    // the answer is the same line.
+    on_the_line(
+        "wide",
+        &walled("wide", &wall(INSIDE_WIDE.0, INSIDE_WIDE.1, 0.0)).0,
+    );
+}
+
+/// Row PF815, the other side of its rule: with the cylinder's window two radians to each side,
+/// the wide wall's second crossing (at y = 10, a quarter turn round) lies inside the face, so
+/// the deep squares there are not split away. The answer never leaves that crossing out: it
+/// is refused, or it holds a crossing as well as the tangency.
+#[test]
+fn a_wide_wall_crossing_inside_the_window_is_not_left_out() {
+    let c = cylinder(
+        common::world(),
+        10.0,
+        Sense::Forward,
+        [-2.0, 2.0],
+        [-1.0, 21.0],
+    );
+    let w = wall(INSIDE_WIDE.0, INSIDE_WIDE.1, 0.0);
+    let (r, _) = ask(&("wide window", (&w.0, w.1), (&c.surface, c.extent)));
+    match r {
+        Err(SsiError::Unresolved { .. }) => {}
+        Ok(Answer::Traced(t)) => assert!(
+            t.branches
+                .iter()
+                .any(|b| b.contact() == Contact::Transversal),
+            "{t:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The wall moved five tolerances: clear of the cylinder it does not meet it, and pushed in
