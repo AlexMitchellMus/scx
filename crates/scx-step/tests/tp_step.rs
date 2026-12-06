@@ -503,6 +503,62 @@ fn cylinder_body(w: &mut W, r: f64, h: f64) -> u64 {
     w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
 }
 
+/// The pin's `a_whole_turns_box_is_the_turn_from_its_seam_whichever_side_its_edges_end`
+/// (#25083), through a file: a cylinder of radius 2 and height 1.5 whose seam is the ruling at
+/// angle 0, one of its rims starting `off` rad round from the seam (its vertex written up to
+/// 8e-6 mm from the seam's end, under the file's 1e-5 mm). Whichever rim and whichever side,
+/// it builds the closed cylinder with nothing found and the volume of its closed form; in the
+/// pin a rim 1e-9 rad before the seam turned the face's frame there and the check failed the
+/// face on a near miss of its seam.
+#[test]
+fn a_cylinder_whose_rim_starts_a_hair_off_its_seam_is_the_cylinder() {
+    let (r, h) = (2.0, 1.5);
+    for off in [1e-9, -1e-9, 6e-7, -6e-7, 4e-6, -4e-6] {
+        for upper in [false, true] {
+            let mut w = W::default();
+            let at = |a: f64, z: f64| [r * fmath::cos(a), r * fmath::sin(a), z];
+            let (a0, a1) = if upper { (0.0, off) } else { (off, 0.0) };
+            let (v0, v1) = (w.vertex(at(a0, 0.0)), w.vertex(at(a1, h)));
+            let rim = |w: &mut W, v: u64, z: f64| {
+                let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+                w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+            };
+            let (b, t) = (rim(&mut w, v0, 0.0), rim(&mut w, v1, h));
+            let seam = w.line_edge((v0, at(0.0, 0.0)), (v1, at(0.0, h)), true);
+            let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+            let side = side(
+                &mut w,
+                &Cyl {
+                    circles: [b, t],
+                    seam,
+                    surface,
+                },
+                true,
+            );
+            let ob = w.oe(b, false);
+            let bb = w.bound(&[ob], true, true);
+            let pb = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let bottom = w.face(&[bb], pb, false);
+            let ot = w.oe(t, true);
+            let tb = w.bound(&[ot], true, true);
+            let pt = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let top = w.face(&[tb], pt, true);
+            let shell = closed_shell(&mut w, &[bottom, side, top]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let s = built(&w.file_in(&[solid], 1e-5, false));
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{off} {upper}");
+            assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{off} {upper}");
+            let want = PI * r * r * h;
+            assert!(
+                (vol(&s) - want).abs() < 1e-6 * want,
+                "{off} {upper}: {}",
+                vol(&s)
+            );
+        }
+    }
+}
+
 /// A uncertainty wider than the whole part is the file's own statement: a cylinder 0.05 mm in
 /// radius and 0.1 mm tall under an uncertainty of 0.01 and of 0.005 mm is still that
 /// cylinder, with the volume of its closed form, never a prism or a body the accuracy swallows.
