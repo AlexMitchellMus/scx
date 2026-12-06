@@ -19,13 +19,15 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
-    Motion, Route, SweepSolidError, SweepSolidUnsupported, Swept, block, cone, sphere, sweep_solid,
-    torus,
+    Motion, Route, SweepSolidError, SweepSolidUnsupported, Swept, Turn, block, cone, revolve,
+    sphere, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 
 fn doc() -> Document {
     Document::default()
@@ -216,4 +218,37 @@ fn what_the_revolved_route_does_not_build_is_refused_by_name() {
             "{e:?}"
         );
     }
+}
+
+/// The brep-bench v-wheel (`v-wheel-slid-across-block`): two cones from radius 6 at the
+/// middle to radius 3 at `+-t` (`t = 3 tan 30`), about a bore of radius 3, on the world `y`
+/// axis. Its faces lie on three quadrics, so the quadric route refuses it; slid square to its
+/// axis by at least the bore's width, every line along the slide meets it in one segment
+/// less a gap the slide covers, so it sweeps what its filled body (the bicone, volume
+/// `42 pi t`) does, whose shadow across any such slide is the hexagon of area `18 t`.
+#[test]
+fn a_v_wheel_slid_across_its_axis_fills_its_bicone_and_a_slab() {
+    let t = 3.0 * scx_num::fmath::tan(30f64.to_radians());
+    let ring = vec![
+        Segment::line(Point2::new(3.0, -t), Point2::new(6.0, 0.0)),
+        Segment::line(Point2::new(6.0, 0.0), Point2::new(3.0, t)),
+        Segment::line(Point2::new(3.0, t), Point2::new(3.0, -t)),
+    ];
+    let region = Region::new(ring, Vec::new(), doc().resolution()).unwrap();
+    // the profile in the frame's xy, turned about its y: the world y axis through (-8, 0, 14)
+    let frame = Frame::new(p(-8.0, 0.0, 14.0), Vec3::Z, Vec3::X).unwrap();
+    let wheel = revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    for v in [
+        Vec3::new(36.0, 0.0, 0.0),
+        Vec3::new(-4.0, 0.0, 5.0),
+        Vec3::new(0.0, 0.0, -6.5),
+    ] {
+        let s = sweep(&wheel, Motion::Translate(v)).unwrap_or_else(|e| panic!("{v:?}: {e:?}"));
+        swept_to(&s, 42.0 * PI * t + 18.0 * t * v.length(), 3);
+    }
+    // a slide shorter than the bore is wide leaves part of the hole open
+    let e = sweep(&wheel, Motion::Translate(Vec3::new(5.0, 0.0, 0.0))).unwrap_err();
+    assert_eq!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
 }

@@ -174,6 +174,7 @@ mod touching_pipes;
 mod touching_rails;
 mod trace;
 mod trace_past;
+mod traced_wall;
 mod tube_across_crease;
 mod turn_nets;
 mod turn_setback;

@@ -184,7 +184,9 @@ pub enum Refusal {
     /// corner band, so the swept profile would pass through the axis and itself; or it
     /// reaches the axis other than at outer-loop vertices between two lines. For a helix
     /// piece (the skinned sweep), `radius` is its radius of curvature, the profile square to
-    /// the path reaching its centre of curvature.
+    /// the path reaching its centre of curvature. For a free-form span of a point path
+    /// (`scx_paths::sweep_point_path`), `piece` is its segment and `radius` the least radius
+    /// of curvature met on it.
     TightArc {
         /// The path piece.
         piece: usize,

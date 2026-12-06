@@ -1077,7 +1077,8 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// reach it ([`chord_turn_reaches`]: at one point, or apart, where the
 /// deeper is cut by the shallower one's side face, row `PT8`); three or more at a vertex of as many edges
 /// take the facet through their rails' crossings where those lie on one plane
-/// ([`ChamferCorner::Facet`]), or run on until their planes meet, each ending on its chain
+/// ([`ChamferCorner::Facet`]; at a crowded vertex of one sharp edge, its third corner where
+/// both rails beside that edge reach it, row `PF1297`), or run on until their planes meet, each ending on its chain
 /// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). With a curved support the faces are
 /// nets, cones or planes, and two at a turn whose side rails leave at one point
 /// ([`crate::turn::chord_turn`]) mitre on the curve they meet in: two nets' (row `BL9n`) or
@@ -1087,7 +1088,7 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// apart, the analytic one is cut by the net's side face, a plane (row `PF962`) or curved (row
 /// `PF1192`). The rest (a turn on
 /// curved supports whose rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
-/// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
+/// vertex other than the facet's above, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
 fn chord_corner(
     body: &Brep,
@@ -1147,7 +1148,8 @@ fn chord_corner(
         CornerRoute::Built(event)
     } else if event == CornerEvent::Setback
         || law
-        || corner.others().len() != sharp
+        || (corner.others().len() != sharp
+            && !(event == CornerEvent::Facet && corner.others().len() == 1 && !curved()))
         || (if curved() {
             sharp != 1 || !crate::turn::chord_turn(body, plan, corner)
         } else {
@@ -1326,8 +1328,14 @@ fn facet_crossings(
             }
             let j = beside(body, face, e, v).ok()?;
             let (b, _) = away(body, j, v).ok()?;
-            let theirs = rails_at(body, plan, asks, blended, j, v).ok()?;
-            let ([di, _], [dj, _]) = (mine.on(face)?, theirs.on(face)?);
+            let [di, _] = mine.on(face)?;
+            // a sharp edge beside it (a crowded vertex): the rail meets that edge itself
+            let dj = if blended.contains(&j) {
+                let theirs = rails_at(body, plan, asks, blended, j, v).ok()?;
+                theirs.on(face)?[0]
+            } else {
+                0.0
+            };
             let (cos, sin) = (a.dot(b), a.cross(b).length());
             if !(sin > 1e-9) {
                 return None;
@@ -1339,6 +1347,27 @@ fn facet_crossings(
     let points: Vec<Point3> = cross.iter().map(|(_, p)| *p).collect();
     let (_, n, gap) = plane_through(&points)?;
     let gate = body.resolution().approx().mm();
+    if !corner.others().is_empty() {
+        // a crowded vertex (row PF1297): one sharp edge, both rails beside it reaching it at
+        // one point, the facet's corner there
+        let [sharp] = corner.others() else {
+            return None;
+        };
+        let on_sharp: Vec<Point3> = cross
+            .iter()
+            .filter(|(f, _)| {
+                body.face(*f)
+                    .is_some_and(|g| g.uses().any(|u| u.edge().id() == *sharp))
+            })
+            .map(|(_, p)| *p)
+            .collect();
+        let [p, q] = on_sharp.as_slice() else {
+            return None;
+        };
+        if !((*p - *q).length() <= gate && gap <= gate) {
+            return None;
+        }
+    }
     if !(gap <= gate) {
         return (points.len() >= 4 && ends_apart(at, &strips, &cross, gate))
             .then_some(FacetForm::Patch);
@@ -1660,7 +1689,10 @@ pub(crate) fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> 
 /// The unit direction into `face` from line edge `e`, square to it at its end `v`: towards
 /// the face's other edge at `v` where the face's angle there is below a half turn, away from
 /// it where the angle is reflex ([`reflex_at`]; the pin's `chamfer_planes_at`, #23136), the
-/// face then lying on the far side of the edge's line from the other edge.
+/// face then lying on the far side of the edge's line from the other edge. Where the other
+/// edge runs straight on from `e` (a plane face's angle of a half turn at `v`, as a support
+/// whose side edge continues the blended edge, row `PF1300`), the direction is the face's
+/// normal crossed with the loop's way along the two, the face lying to the loop's left.
 pub(crate) fn into_face(
     body: &Brep,
     face: FaceId,
@@ -1669,15 +1701,44 @@ pub(crate) fn into_face(
 ) -> Result<Vec3, SetbackError> {
     let (a, _) = away(body, e, v)?;
     let (b, _) = away(body, beside(body, face, e, v)?, v)?;
-    let w = (b - a * b.dot(a))
-        .normalized()
-        .ok_or(SetbackError::FaceCorner { face })?
-        .as_vec();
+    let Some(w) = (b - a * b.dot(a)).normalized() else {
+        return straight_into(body, face, a, v).ok_or(SetbackError::FaceCorner { face });
+    };
+    let w = w.as_vec();
     Ok(if reflex_at(body, face, v) == Some(true) {
         -w
     } else {
         w
     })
+}
+
+/// The unit direction into plane `face` square to `a` (a line's direction away from `v`)
+/// where the face's two edges at `v` run straight on through it ([`into_face`]): the face's
+/// normal crossed with the way its loop arrives at `v`, the face to the loop's left, as
+/// [`reflex_at`] reads the loop. `None` for a face that is no plane, or no one loop arrives at
+/// `v` along `a`'s line.
+fn straight_into(body: &Brep, face: FaceId, a: Vec3, v: VertexId) -> Option<Vec3> {
+    let f = body.face(face)?;
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let mut found = None;
+    for u in f.uses().filter(|u| u.end().id() == v) {
+        if found.is_some() {
+            return None;
+        }
+        let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
+        // the edge lies along `a`'s line, by the bound [`reflex_at`] reads a straight turn by
+        if arrive.cross(a).length() > 1e-9 {
+            return None;
+        }
+        found = n
+            .cross(arrive)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec);
+    }
+    found
 }
 
 /// Solves where three chamfers of both convexities mitre at a vertex `at` of three edges
@@ -5502,8 +5563,9 @@ fn chord_side_turn(
 }
 
 /// Solves the facet of three or more chords or chamfers at `v` (rows `BL15`, `BL22`,
-/// [`ChamferCorner::Facet`]): on each support two chamfers' rails cross; the facet is the
-/// plane through the crossings (on one plane within the reach, as [`classify`] found), and
+/// [`ChamferCorner::Facet`]): on each support two chamfers' rails cross (at a crowded vertex,
+/// row `PF1297`, the two supports of its one sharp edge each have one rail, which meets that
+/// edge at the one point both reach); the facet is the plane through the crossings (on one plane within the reach, as [`classify`] found), and
 /// each chamfer, trimmed there, ends on the straight rib between its two crossings, one side
 /// of the facet's polygon. Four or more chamfers whose crossings are skew (off one plane by
 /// more than the reach, [`FacetForm::Patch`]) end there on the corner patch instead
@@ -5540,8 +5602,22 @@ pub(crate) fn facet(
         let along = n.dot(d);
         (along.abs() > 1e-12).then(|| o + d * (n.dot(q - o) / along))
     };
-    let mut cross: Vec<(FaceId, Point3)> = Vec::with_capacity(at.len());
+    let mut cross: Vec<(FaceId, Point3)> = Vec::with_capacity(at.len() + 1);
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     for (k, &(s, i, o, d)) in rails.iter().enumerate() {
+        if rails.iter().filter(|r| r.0 == s).count() == 1 {
+            // a crowded vertex's sharp edge on this support (row PF1297): the rail meets it
+            let e = face_at(all, at.get(i).copied().ok_or(CornerError::Faces)?)?.edge;
+            let j = beside(body, s, e, v).map_err(|_| CornerError::Faces)?;
+            let (b, _) = away(body, j, v).map_err(|_| CornerError::Faces)?;
+            let m = d.cross(b);
+            let mm = m.dot(m);
+            if !(mm > 1e-18) {
+                return Err(CornerError::Shape);
+            }
+            cross.push((s, o + d * ((vertex - o).cross(b).dot(m) / mm)));
+            continue;
+        }
         let Some(&(_, j, oj, dj)) = rails.iter().skip(k + 1).find(|r| r.0 == s) else {
             continue;
         };
@@ -5557,13 +5633,14 @@ pub(crate) fn facet(
         }
         cross.push((s, x));
     }
-    if cross.len() != at.len() {
+    let sharp = cross.len() != at.len();
+    if sharp && cross.len() != at.len() + 1 {
         return Err(CornerError::Faces);
     }
     let points: Vec<Point3> = cross.iter().map(|(_, p)| *p).collect();
     let (x0, n, gap) = plane_through(&points).ok_or(CornerError::Shape)?;
     if !(gap <= reach) {
-        if at.len() >= 4 {
+        if at.len() >= 4 && !sharp {
             return patch(body, all, v, &at, &cross, &planes, reach, res);
         }
         return Err(CornerError::Apart { gap });
