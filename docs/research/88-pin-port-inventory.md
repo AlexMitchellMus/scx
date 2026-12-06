@@ -40507,6 +40507,29 @@ Tests (tests/thicken_mixed.rs): `roof_of_two_spline_surfaces_thickened_inward_ha
 Cost: the roof cases were refused on main (`Mixed`, in `Read::of`). scx's op alone on the two-spline roof inward, best of 3, `instructions:u` on one core: 141.1M (143.8M less the sheet 2.7M), the face-crossing check included; the pin's (`OffsetExecutive::shell_brep`, the same patches stitched, d 0.5): 2352.9M (2358.6M less the sheet 5.6M), so scx is 0.06x. The pin's volume is the closed form's (68.2107 inward, 73.2107 outward); it builds 10 faces (the end walls not merged across the crease), scx 8. The pin builds the outward roof, which scx refuses (extension). No rig case changes (SCX_RIG_ONLY=thicken: every line as blessed).
 
 sampled: none new (a crease between nets may take `traced_meet`'s Sampled branch, Owed::TracedSpan, as in slice SO6-3; the roof's meets are certified). retries: none (no new fallback; `reach` refuses a foot past a NURBS image's end, it does not try again). slow-downs: sheets that were refused at once as `Mixed` now run on to their sweep proof, check and build; existing built cases take the same route (the spline-face loop writer is unchanged for faces with no crease); batch case-cost not run (coordinator's). solidcore bugs: none.
+
+## swap-split1 slice 1 as built (12-06): PF1459 split_body, PF1460 split_body_by_sheet (rig arms), rig record guard
+
+- Pin (303f928276): ops `split::split_body`, `split::split_body_by_sheet` (both already ported as
+  `scx_boolean::split`, Tool::Surface / Tool::Sheet; ledger keys unchanged), and SolidCraft's kernel `sliced`, which
+  hands a split back as one body per part: the parts behind the tool first, then those in front, each lump its own
+  body, the body whole where nothing was cut.
+- scx: `scx_rig::ops::run_all` (new; `Outputs { bodies, work }`) maps `split_body` (traced tool mapped as
+  `split_faces` maps it, required to cover the body's box) and `split_body_by_sheet` (the sheet's record face `face`
+  names the sides) to `scx_boolean::split`, then each side's regions to bodies by `Brep::part`. `run` of a split that
+  makes several bodies lands `input ... use ops::run_all`. t_rig feeds every output of a call to the chain (it fed
+  only the first).
+- Rig: 3447 #3, 4654 #3 split_body and 3830 #5 split_body_by_sheet unsupported -> built; the three whole cases
+  unsupported -> built truth.
+- Guard: t_rig writes every body a call builds with `scx_record::encode`, reads it back and writes it again; a
+  failure or a changed record ends the line ` record=<why>`, and a line that newly does so fails the gate.
+- PF1430 transform_face: no rig line names it (DONE SM1-2); nothing here.
+- Tests: scx-rig tests/ops.rs: a cube split by a plane (back then front, and `run` refusing two bodies), a plane
+  missing the cube (whole), a U split into three lumps (one body each), a tool short of the body and a sheet face on a
+  built sheet (unsupported). Removed: none.
+- retries: none. slow-downs: not measured (adapter: one `Brep::part` edit per part after the existing split; batch
+  case-cost). The record round trip adds an encode, a decode and an encode per built body to t_rig (test time only).
+- sampled: none. solidcore bugs: none.
 ## boolean14 port slice 3 as built (12-06, area-boolean14-3): sliver valley floors at a rim (PF1280 part A, 23492 #6/#10)
 
 Case: booleans/23492-grooved-block-less-a-half-ball-on-the-grooves-end-disc #6 and #10 ([Nurbs, Sphere], SsiPair Unresolved; the pin builds both).
