@@ -725,20 +725,28 @@ struct Ends<'a> {
     ring: Option<&'a Ring>,
 }
 
-/// The uv of `p` on `s`: the foot of its nearest point, NaN where the surface has none. A spent
-/// budget or a set stop ends the build instead (PF1489).
+/// The uv of `p` on `s`: the foot of its nearest point.
+///
+/// # Errors
+///
+/// [`SheetBlendError::Surface`] with the inversion's own cause (a spent budget, a set stop
+/// (PF1489) or the search's defect); [`SheetBlendRefusal::NotFinite`] where the foot is not
+/// finite (a point that is not finite has none). No NaN foot is returned (PF1497).
 fn uv_of(
     s: &Surface,
     p: Point3,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Point2, SheetBlendError> {
-    match s.invert(p, None, None, budget, stop) {
-        Ok(i) => Ok(i.foot().at),
-        Err(e @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped)) => {
-            Err(SheetBlendError::Surface(e))
-        }
-        Err(_) => Ok(Point2::new(f64::NAN, f64::NAN)),
+    let at = s
+        .invert(p, None, None, budget, stop)
+        .map_err(SheetBlendError::Surface)?
+        .foot()
+        .at;
+    if at.x.is_finite() && at.y.is_finite() {
+        Ok(at)
+    } else {
+        Err(refused(SheetBlendRefusal::NotFinite))
     }
 }
 
@@ -930,4 +938,33 @@ fn rolling_face(
     let surface = Surface::Procedural(Arc::new(procedural));
     let made = crate::face_nurbs::nurbs_face(&surface, &nurbs, &bound, *cx.doc)?;
     Ok((made, proof))
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface};
+
+    use super::uv_of;
+    use crate::sheet_blend::error::{SheetBlendError, SheetBlendRefusal};
+
+    fn plane() -> Surface {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).expect("frame");
+        Surface::Plane(Plane::new(frame))
+    }
+
+    // PF1497: a point with no foot is a typed refusal, never a NaN uv handed on to the rail.
+    #[test]
+    fn a_point_with_no_foot_is_refused_not_a_nan_uv() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let nan = Point3::new(f64::NAN, 1.0, 2.0);
+        assert_eq!(
+            uv_of(&plane(), nan, &mut budget, &stop),
+            Err(SheetBlendError::Refused(SheetBlendRefusal::NotFinite))
+        );
+        let uv = uv_of(&plane(), Point3::new(3.0, -4.0, 5.0), &mut budget, &stop).expect("a foot");
+        assert_eq!((uv.x, uv.y), (3.0, -4.0));
+    }
 }

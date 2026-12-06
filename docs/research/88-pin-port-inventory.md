@@ -41501,6 +41501,25 @@ solidcore bugs: none. pin-shape: none.
 - solidcore bugs: none.
 - pin-shape: the disc keeps PS36's ring-and-cut route (no redesign).
 
+## make-misc1 port slice 1 as built (12-06): PF1497 sheet-blend foot, PF1504 round tight box
+- PF1497. `scx_make::sheet_blend::fillet::uv_of` (scx-only; the rail seed of a sheet blend's rolling round) returned a
+  NaN foot as a sentinel for any inversion error other than a spent budget or a stop; the NaN reached the rail and
+  refused there as a Defect, or was passed over silently where only one side of the rail's step was NaN. Now every
+  inversion error goes on as `SheetBlendError::Surface` with its own cause, and a foot that is not finite (a point
+  that is not finite has none) refuses `SheetBlendRefusal::NotFinite`. No failing default is left. Test: scx-make
+  unit `sheet_blend::fillet::tests::a_point_with_no_foot_is_refused_not_a_nan_uv`.
+- PF1504. `scx_bodyq::tight_body_boxes` ran for minutes on a procedural round (on main: over 2^20 work units and
+  112 s, not finished). Cause: `Surface::along` on a procedural surface left both partials unbounded, so the tight
+  box's interior search could never prove a cell monotone and halved the round towards `MAX_DEPTH` near its extreme.
+  A surface that is exactly its net (a blend's, `Procedural::exact_net`) has the net's partials, so `procedural_along`
+  now reads the net's along whole, as `procedural_normal` already did; the range is unchanged (the bound was 0), only
+  the partials are now enclosed. The round's tight box now takes under 2^12 work and 10 ms. Tests: scx-difftest
+  `t_hlr::a_rounded_extruded_cubic_has_its_tight_box_within_a_small_budget` (budget 2^14; fails on main; the box
+  equals the unrounded part's). `t_hlr::a_rounded_extruded_cubic_draws` stays ignored with a new reason: it passes
+  but takes about 38 s, nearly all in the views' ray hits on the round (`Work::classify`, `nurbs_hits`), not the box.
+- retries: none (the NaN sentinel was a swallowed refusal; it is removed). sampled: none. slow-downs: none
+  (tight box: main over 2^20 units / 112 s -> 2^12 units / 10 ms; batch case-cost by the coordinator).
+- solidcore bugs: none. pin-shape: none.
 ## boolean port slice B16-2 as built (12-06): a curve into a pole along a meridian's line (PF1217 rest, 23057 op #4)
 
 - **What.** `nurbs_hits`' `Search::at_pole` proves a box at a pole of a NURBS sheet by the polar bound, which divides by the sine between `B` (the partial leaving the pole) and the curve's `C'`. On 23057 op #4 (square, tilted 1e-9 and 1e-10), the edge-face test reads b12's profile circle edge against b11's revolved face (through its net): the circle ends at b11's pole and arrives there along the line of b11's u = 0 meridian (the same circle runs on past the pole as b11's generator), so `B x C'` takes zero over the box and the box was undecided at the floor (`SurfaceError::Undecided` at the pole, shown as `Nurbs { operand 1, Face 0, EdgeSurface }`). Now a box whose `B x C'` does not exclude zero is read by the sides of a meeting (`Search::along_meridian_at_pole`): with `h = v - v0` of one sign on the patch and the box's `t` on one side of `r` (its end nearest the curve's nearest parameter to the pole), a meeting has `h B - (t - r) C' = (C(r) - P) - e`; where `h (t - r) (B . C')` is never positive over the enclosures the cross term of its square is not negative, so `|t - r| |C'| <= d + tol` (`d = |C(r) - P| <= tol`). A stretch that holds a curve end is one crossing there (as `at_pole` reads a touch it cannot tell from a crossing); one clear of the range proves the box empty; else undecided as before. The route is picked by which enclosure excludes zero (a second exact bound), not a retry.

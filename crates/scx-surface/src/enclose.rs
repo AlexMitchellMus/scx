@@ -899,13 +899,23 @@ fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
     analytic(u, v, cu, cv, |a, b, n| p.eval(a, b, n))
 }
 
-/// A procedural surface's range along `d`: for a line or conic generator, the mean-value
+/// A procedural surface's range along `d`: for one that is exactly its net (a blend's), the
+/// net's, partials included; for a line or conic generator, the mean-value
 /// form on the definition's closed form (as an analytic kind's); for a NURBS generator, the
 /// net's range widened by its bound (inside its box) or the definition's interval range
 /// (past it), with the partials left unbounded (the net's partials are not within the
 /// bound of the definition's).
 #[inline(never)]
 fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
+    // A surface that is exactly its net (a blend's) has the net's points and so its partials:
+    // the net's along, partials included, as `procedural_normal` reads it. Without the
+    // partials a search for an interior extreme (scx-bodyq's tight face box) can never prove
+    // a cell monotone and halves the whole face near its extreme (PF1504).
+    if let Some(n) = p.exact_net()
+        && p.net_over(&uv).is_some()
+    {
+        return nurbs_along(n, d, uv);
+    }
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);
     let (cu, cv) = p.cuts(1);
