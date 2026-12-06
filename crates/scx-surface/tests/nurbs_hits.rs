@@ -36,6 +36,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -527,6 +528,35 @@ fn a_line_out_of_a_cones_apex_square_to_its_axis_crosses_at_its_end() {
                 assert!((p - c).length() <= TOL, "{p:?}");
             }
         }
+    }
+}
+
+/// A line ending at the exact cone's apex along the line of one of its generators, from the
+/// apex's other side (the other nappe of the double cone): it meets the sheet only at the apex,
+/// arriving along a meridian, where the polar bound has no sine. The sides of the meeting decide
+/// it instead: one crossing at the line's end (rig 23057: a profile circle running into a
+/// revolve's pole as its generator runs on past it; it was undecided).
+#[test]
+fn a_line_into_a_cones_apex_along_a_generators_line_crosses_at_its_end() {
+    for (c, lean) in [
+        (Point3::new(0.0, 0.0, 0.0), 0.25),
+        (Point3::new(0.3, -0.2, 0.1), 0.6),
+    ] {
+        let f = Frame::new(c, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let cone = Cone::new(f, Length::from_mm(0.0), lean, Sense::Forward).unwrap();
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+        let s = Surface::from(cone);
+        // the generator at u = 0 leaves the apex along `g`
+        let g = s.point(Point2::new(0.0, 1.0)) - s.point(Point2::new(0.0, 0.0));
+        let s = Surface::from(Surface::from(cone).to_nurbs(&se).unwrap());
+        let o = [c.x, c.y, c.z];
+        let ce = Extent1d::new(-3.0, 0.0).unwrap();
+        let got = points(&hits(&line(o, [g.x, g.y, g.z]), &ce, &s, &se).unwrap());
+        assert_eq!(got.len(), 1, "{lean}: {got:?}");
+        let (t, p, contact) = got[0];
+        assert_eq!(contact, Contact::Crossing, "{lean}");
+        assert!(t.abs() <= TOL, "{lean}: {t}");
+        assert!((p - c).length() <= TOL, "{p:?}");
     }
 }
 

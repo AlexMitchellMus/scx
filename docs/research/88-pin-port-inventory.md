@@ -41358,6 +41358,40 @@ sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD5
 - solidcore bugs: none.
 - pin-shape: none (scx's exact fuse, not the pin's ring route).
 
+## offset-pf1 slice 1 as built (12-06): PF88, the pin's named offset refusals
+
+Branch `area-offset-pf1-1`. Test-only: scx already gives each of PF88's four pin PRs its answer; the slice carries the pin's tests into `scx-offset/tests/pf88_named.rs`.
+
+| Pin PR | Pin test | scx |
+|---|---|---|
+| #24822 | `a_bent_sheet_thickened_past_its_bend_is_refused_naming_the_radius` | ported: refused `Faces(Face { bend, Collapses { Radius, at 2 } })` at 2, 2.5 and 3; the four built thicknesses to their closed forms, 1e-9 |
+| #24822 | `a_hemisphere_thickened_to_its_centre_is_refused_naming_the_radius` | ported: by 1 the half shell, by 6 refused naming the radius (at -5). By 5 scx builds the half ball where the pin refuses (`bug:hemisphere-thickened-by-its-radius`, by choice) |
+| #24822 | `a_cup_thickened_past_its_bend_still_builds` | already covered: `thicken_past_bend` (BB5) |
+| #25036 | `a_closed_shell_of_a_rounded_notched_spline_prism_names_its_refusal` | ported. Pin probe on 303f928276: refused `NotExtended { WeightVanishes }`. scx refuses `Unsupported(Blend { Chain })`, also by name. Same input volume (46495.6466178) |
+| #24676 | `a_cones_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_notchs_wall` | already covered: `pin_fix_pf885` and `draft_notch` (PF885) |
+| #24794 | goldens gen0039/gen0155 (refusal moved to `LaminaEdgeOtherSide`) | not portable as goldens (pin-internal curve trim); a half disc thickened keeps its arc: `a_half_disc_thickened_keeps_its_arc` |
+
+The pin's ops-layer change in #25036 (an `ExtendRefused` given its own `OffsetRefusal::NotExtended` instead of a bare status) is not needed in scx: refusals are typed at their source.
+
+Sampled: none. Retries: none. Slow-downs: none (tests only). Pin-shape: none. Solidcore bugs: `hemisphere-thickened-by-its-radius` (by choice).
+### PF809 as built (2026-12-06)
+
+**Was.** A hole down a rim round (r 0.3 at (16.6, 9.6), up from z 50; its mouth whole in the strip the round takes, clear of both rails) with the top moved up 2 was refused `Reblend(Consumed)`: the heal succeeded and the new round swallowed the mouth (PF677's check).
+
+**Now.** It builds on main with no kernel change: the blend's keep-features (row `PT202`, `scx-blend` `keep_features.rs`, landed after PF809 was filed) keeps the cut, and the round made again at z 62 opens the hole. This slice turns the refusals into tests.
+
+| Case | scx | Closed form | Pin (303f928276) |
+|---|---|---|---|
+| hole down the round, top up 2 | 77802.7549937765 | 77802.754993776 | 77802.754993776 (default and all fixes) |
+| that, with a radial r 0.5 at z 59 | 77794.9022394230 | the same, less the radial void | not probed |
+
+The closed form is the rim-rounded cylinder 62 high less the hole's void up to the torus (midpoint rule over the disc; the torus is smooth over it). The figures PF677 quoted for the pin (77802.760109045, 77794.907354691) were the earlier pin's, each 5.1e-3 over; the current pin agrees with the closed form.
+
+The scx-blend fixture `consumed.rs` `a_hole_in_the_strip_a_round_takes_is_not_lost` now asserts that three of its five refusals build, to the body drilled after the round: the radial holes at z 59 (r 0.5 and 0.3) and the hole down the top. Still refused `Consumed`: a radial hole touching the side's rail (its footprint is not strictly inside the band) and a hole through the block (its wall is not cut off by the one rim).
+
+**Tests.** scx-offset `pin_move_pm1_5c.rs`: `a_hole_down_the_round_is_opened_by_the_round_made_again` (new, closed form at 1e-9, along the axes and turned); `holes_into_a_rim_round_are_exact_or_refused` marks the hole down the round as building and adds it with a radial hole. scx-blend `consumed.rs` as above. No pin test (the pin answer is from a probe). No test removed.
+
+**Cost.** No code changed, so no op cost moved. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 ## swap offset9 slice 2 as built (PF1277: rig 19692, the feature split)
 
 **The pin.** `offset_executive::merge` (`SmMerge::PiecewiseMerge`) merges the raw offset with
@@ -41497,3 +41531,65 @@ Sampled: FitNetRead (147) at `iso_tool::sheet`'s fitted arm, owed by `split.rs` 
 **Cost.** Each case was refused on main; no built case changes route (the touch is asked only of two circles). Pin not measured (no pin case).
 
 Sampled: none. Retries: none. Slow-downs: none (one closed form per circle pair, as before). Solidcore bugs: none. pin-shape: none.
+## make-misc1 port slice 1 as built (12-06): PF1497 sheet-blend foot, PF1504 round tight box
+- PF1497. `scx_make::sheet_blend::fillet::uv_of` (scx-only; the rail seed of a sheet blend's rolling round) returned a
+  NaN foot as a sentinel for any inversion error other than a spent budget or a stop; the NaN reached the rail and
+  refused there as a Defect, or was passed over silently where only one side of the rail's step was NaN. Now every
+  inversion error goes on as `SheetBlendError::Surface` with its own cause, and a foot that is not finite (a point
+  that is not finite has none) refuses `SheetBlendRefusal::NotFinite`. No failing default is left. Test: scx-make
+  unit `sheet_blend::fillet::tests::a_point_with_no_foot_is_refused_not_a_nan_uv`.
+- PF1504. `scx_bodyq::tight_body_boxes` ran for minutes on a procedural round (on main: over 2^20 work units and
+  112 s, not finished). Cause: `Surface::along` on a procedural surface left both partials unbounded, so the tight
+  box's interior search could never prove a cell monotone and halved the round towards `MAX_DEPTH` near its extreme.
+  A surface that is exactly its net (a blend's, `Procedural::exact_net`) has the net's partials, so `procedural_along`
+  now reads the net's along whole, as `procedural_normal` already did; the range is unchanged (the bound was 0), only
+  the partials are now enclosed. The round's tight box now takes under 2^12 work and 10 ms. Tests: scx-difftest
+  `t_hlr::a_rounded_extruded_cubic_has_its_tight_box_within_a_small_budget` (budget 2^14; fails on main; the box
+  equals the unrounded part's). `t_hlr::a_rounded_extruded_cubic_draws` stays ignored with a new reason: it passes
+  but takes about 38 s, nearly all in the views' ray hits on the round (`Work::classify`, `nurbs_hits`), not the box.
+- retries: none (the NaN sentinel was a swallowed refusal; it is removed). sampled: none. slow-downs: none
+  (tight box: main over 2^20 units / 112 s -> 2^12 units / 10 ms; batch case-cost by the coordinator).
+- solidcore bugs: none. pin-shape: none.
+## boolean port slice B16-2 as built (12-06): a curve into a pole along a meridian's line (PF1217 rest, 23057 op #4)
+
+- **What.** `nurbs_hits`' `Search::at_pole` proves a box at a pole of a NURBS sheet by the polar bound, which divides by the sine between `B` (the partial leaving the pole) and the curve's `C'`. On 23057 op #4 (square, tilted 1e-9 and 1e-10), the edge-face test reads b12's profile circle edge against b11's revolved face (through its net): the circle ends at b11's pole and arrives there along the line of b11's u = 0 meridian (the same circle runs on past the pole as b11's generator), so `B x C'` takes zero over the box and the box was undecided at the floor (`SurfaceError::Undecided` at the pole, shown as `Nurbs { operand 1, Face 0, EdgeSurface }`). Now a box whose `B x C'` does not exclude zero is read by the sides of a meeting (`Search::along_meridian_at_pole`): with `h = v - v0` of one sign on the patch and the box's `t` on one side of `r` (its end nearest the curve's nearest parameter to the pole), a meeting has `h B - (t - r) C' = (C(r) - P) - e`; where `h (t - r) (B . C')` is never positive over the enclosures the cross term of its square is not negative, so `|t - r| |C'| <= d + tol` (`d = |C(r) - P| <= tol`). A stretch that holds a curve end is one crossing there (as `at_pole` reads a touch it cannot tell from a crossing); one clear of the range proves the box empty; else undecided as before. The route is picked by which enclosure excludes zero (a second exact bound), not a retry.
+- **Pin.** The pin intersects the edge with its exact surface of revolution through SMLib's curve-surface subdivision and Newton, which settles on the end at the apex (`Surface::global_curve_intersect`). Mapping: pin `Surface::global_curve_intersect` (a curve ending at a pole along a meridian) -> `scx_surface::nurbs_hits::Search::along_meridian_at_pole` (partial: the pole box only).
+- **Rig.** 23057 square, tilted 1e-9 and tilted 1e-10 move `unsupported #4 boolean nurbs` -> `unsupported #4 boolean ssi_pair`: the next refusal is `SsiPair { a: 4, b: 0, Procedural x Procedural, Unresolved }` at the shared pole (b10's and b11's revolved faces, two patches of one spindle torus meeting only at its apexes; general SSI leaves the isolated apex point unresolved). Full t_rig: only those lines move.
+- **Tests.** scx-surface `nurbs_hits::a_line_into_a_cones_apex_along_a_generators_line_crosses_at_its_end` (an exact cone's net, two leans and apexes; one crossing at the line's end at the apex). No pin test covers this route.
+- sampled: none. retries: none (the bound is chosen by the enclosures, no fallback after a refusal). slow-downs: the new bound runs only on pole boxes whose sine test had no answer (which ended undecided before); not measured, batch case-cost. solidcore bugs: none. pin-shape: none.
+## dc-scx2 slice 2 as built (12-06): DC-27, outline piece tidy (WG-B)
+- Ruling (coordinator 12-06): the tidy works on any planar pieces (SolidCraft's doc/project.rs mixes kernel images with
+  its own fitted pieces), so it lives in scx-planar, not scx-hlr; every "same circle" and "shared end" is the caller's
+  coincidence.
+- `solidcore::eval::outline::pieces::round_conics` -> `scx_planar::tidy::round_conics(Vec<Segment>, coincide)`: whole.
+- `pieces::meet_at_shared_ends` -> `scx_planar::tidy::meet_at_shared_ends(Vec<Segment>, gap) -> Vec<Segment>`: whole.
+- `pieces::near` -> `scx_planar::tidy::near(&Segment, Point2, tol, &mut Budget) -> Result<bool, Exhausted>`: line,
+  arc and circle exact; ellipse arc, cubic and Bezier by bisection of the parameter under a speed bound (one budget
+  unit per point); a hyperbola's arc halved inside its control triangle (one unit per half). The pin samples chords (256 for a conic, 1024 for an
+  ellipse, with 1e-5 of the size as slack) and never holds a spline: scx decides more cases and exactly, not by
+  sampling.
+- `pieces::conic_spans`, `pieces::flat_conic`: not needed (scx_hlr images are exact conic arcs, an edge-on conic
+  imaged as its line). `pieces::drop_coincident` was already `scx_hlr::outline::drop_coincident`.
+- Serves SolidCraft's `crates/doc/src/project.rs` (`closed_by_silhouettes` and the body outline along a sketch normal),
+  which called `solidcore_ops::outline::{tidy_stretch, tidy_silhouette, near, meet_at_shared_ends}`; the adapter maps
+  scx_hlr `Curve2` conics through `Segment::conic` first.
+- Tests (scx-planar lib, `tidy::tests`): the pin's `four_quarter_conics_of_a_circle_are_the_circle`,
+  `a_tiny_arc_whose_ends_meet_stays_an_arc`, `a_quarter_conic_is_a_counter_clockwise_arc_and_lies_on_it`,
+  `ends_within_the_gap_meet_at_the_first` ported; new `arcs_join_only_on_one_circle_one_way`,
+  `near_decides_ellipses_and_cubics`. The pin's `a_rational_spline_with_double_knots_is_its_conic_spans` and
+  `a_conic_seen_edge_on_is_the_line_it_covers` are not portable (functions not needed);
+  `lines_on_one_line_and_repeated_pieces_are_drawn_once` and `arcs_over_opposite_parts_of_a_circle_are_both_kept` test
+  drop_coincident (already in scx-hlr). None removed.
+- Cost: no kernel op on existing paths; new helpers only.
+- retries: none. sampled: none (near is a bounded exact decision, not a sample). slow-downs: none.
+- solidcore bugs: none recorded (the pin's near misses points on a spline by design; scx decides them).
+- pin-shape: none.
+## swap-misc5 slice 1 as built (12-06): the peg's chamfer corner, built front first on purpose (PF1480)
+
+**Ruled.** 12-06 PF1480 CHAMFER CORNER TOGETHER: `fillets/report-peg-front-and-concave-chamfers-together-d2` chamfers the peg's front edge and the concave arc it turns over into, by 2, in one call. The pin fills the corner with a 3 x 2 Mixed patch (9383.373306226; SolidCraft's rig measured 9383.4507); in turn it gives 9374.142832688 front first and 9393.032555629 arc first. scx builds front first (PM1-5), 9374.142833, the pin's own sequential answer and the closed form of that solid (9374.14282 by an independent quadrature). "Together" has no unique truth, so scx keeps its answer: docs/12 `chamfer-corner-together-fill`.
+
+**Built.** `t_rig` gains `ALLOWED`, the rig lines off SolidCraft's volume on purpose: the case, the volume scx is held to, and the PF row. Such a line lands `built allowed <row>` (ranked with built truth) when scx's total equals the allowed volume at 1e-6, else `differs rig` as before. The peg's line moves from `differs rig 1e-3` to `built allowed PF1480`. `cargo xtask parity` reads `built allowed` as SAME, truth "ruled", cause "differs by choice, PF1480".
+
+**Tests.** The rig line itself (`rig_count.txt`); scx-blend `rails_cross::the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time` already holds the volume. None removed.
+
+sampled: none. retries: none. slow-downs: none (a table lookup per rig line off the rig). solidcore bugs: `chamfer-corner-together-fill` (a difference by choice). pin-shape: none.
