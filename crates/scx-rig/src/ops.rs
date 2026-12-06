@@ -84,6 +84,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "union_all" => union_all(&bodies(inputs), cx),
         _ if crate::blend::OPS.contains(&op) => blend(op, params, inputs, cx),
         "shell" => shell(params, inputs, cx),
+        "split_faces" => crate::split::split_faces(params, inputs, cx),
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
 }
