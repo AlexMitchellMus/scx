@@ -41810,6 +41810,36 @@ Tests: `offset_shell::a_block_shells_to_its_closed_forms` (owes none) and `a_bal
 - sampled: none (exact crossings). retries: none. slow-downs: one `frames` call per crossing (a handful) before a
   case that was refused; nothing on cases that built. solidcore bugs: none. pin-shape: none.
 
+## sweep-gaps1 port slice 3 as built (12-06, area-sweep-gaps1-2): smooth open paths carry the profile back too (KC-2 rest, PF1046 change)
+
+- **What.** A plain profile drawn part way along a smooth open path, its plane crossing the path, now sweeps
+  the whole path (carried back to the start by the sweep's own motion, as SolidCraft's `at_path_start` does),
+  where the pin's `sweep_along_segments` carried it on from where it lies (PF1046). Ruled on merit (rulings 12-06
+  SWEEP: PROFILE PART WAY ALONG A SMOOTH OPEN PATH): the body covers the path exactly; PF1046's carry missed the
+  first `d` of the path and ran `d` past its end (a unit square 4 along a line of 10: `[4, 14]`, now `[0, 10]`). `sweep()`
+  decides it up front for every plain profile off the start (`placed::carried_back`, slice 2), then routes the
+  carried profile as one drawn there: square at the start, the walls; tilted there, PF1046's oblique route from
+  the start. A profile in a plane through the start but off its origin is moved in that plane (`re_origin`) and
+  goes to the walls; a plane that misses the path is not carried and keeps PF1046's route along a smooth open path.
+- **Behaviour change (PF1046).** Bodies change only for a profile whose plane crosses a smooth open path away
+  from its start: the body now runs from the path's start, through the profile, to its end. Refusal change: a
+  profile drawn off a bend in its start plane and straddling the axis is now the walls' `Refusal::TightArc` (was
+  `Refusal::Law` crossing). No rig line moves (SCX_RIG_ONLY=sweep, 101 cases, no difference).
+- **Mapping.** app `at_path_start` -> `scx_make::sweep::placed::carried_back` (whole for crossing planes, every
+  path kind of lines and arcs); pin `sweep_along_segments` from where the profile lies (PF1046) -> kept for tilted
+  profiles at the start and planes that miss the path.
+- **Tests.** scx-make tests/sweep.rs `a_profile_drawn_part_way_along_a_line_covers_the_line_exactly` (the
+  body's extent along the line, `[0, 10]`); `a_profile_drawn_part_way_along_a_smooth_path_sweeps_the_whole_path`
+  (SolidCraft's `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`, its own line-then-bend
+  path). Changed: sweep_along.rs `a_plain_profile_off_an_arc_turns_about_its_axis` (the straddling case now wants
+  `TightArc`; docs), `a_plain_profile_off_the_start_is_carried_from_where_it_lies` and sweep.rs
+  `a_misplaced_profile_is_carried_or_refused_edge_on` (docs only: same volumes). Renamed on purpose: scx-paths
+  `a_path_starting_off_the_profile_plane_is_carried_from_where_it_lies` ->
+  `..._carries_the_profile_back_to_its_start` (same volume, `10 pi + 5 pi^2`, by the new route; it now also checks
+  the start cap on `x = 0` and the end cap on `y = 10`, where PF1046's were on `x = 1` and `y = 11`).
+- sampled: none. retries: none. slow-downs: a profile off the start now costs one crossing search (a few `frames`
+  calls); a carried profile goes to the closed-form walls instead of the procedural oblique walls, which is
+  cheaper. solidcore bugs: none. pin-shape: none.
 ## local5 port slice 1 as built (12-06, area-local5-1): BB6/BB7 census, the pin's removals in the bench
 - brep-bench edit cases now also run the pin's delete: `delete_fillet_chain`, `remove_ring_groove`,
   `remove_extending_neighbours`, `remove_feature_with_crossing_patches` in turn (each refusal falls through, the first
