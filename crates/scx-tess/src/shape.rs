@@ -151,7 +151,8 @@ pub(crate) fn points(
         // A triangle of no more area than the floor is left as it is (the pin's `floor` in
         // `shape`): finer than the chord resolves anything, so a point in it or a cut beside
         // it only halves toward it round after round.
-        if !(0.5 * (pb - pa).cross(pc - pa).length() > floor) {
+        let area = 0.5 * (pb - pa).cross(pc - pa).length();
+        if area.is_nan() || area <= floor {
             note(&mut s.limits, ShapeLimit::Floor);
             continue;
         }
