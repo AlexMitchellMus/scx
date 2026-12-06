@@ -53,11 +53,11 @@ const STATIONS: usize = 2 * 64;
 
 /// A side's support and the side's uv on it over `[0, 1]`, in `pin_fill`'s order: `v = 0`,
 /// `v = 1`, `u = 0`, `u = 1`; `None` for a point side.
-pub(super) type On = [Option<(Arc<Surface>, Curve2)>; 4];
+pub(crate) type On = [Option<(Arc<Surface>, Curve2)>; 4];
 
 /// The patch `srf` (`pin_fill`'s, on `[0, 1]` each way) made tangent to its sides' supports
 /// `on` (module docs), as a NURBS surface: the last copy taken, else the bare patch.
-pub(super) fn tangent_to_sides(srf: &Srf, on: &On) -> Result<NurbsSurface<3>, MixedStep> {
+pub(crate) fn tangent_to_sides(srf: &Srf, on: &On) -> Result<NurbsSurface<3>, MixedStep> {
     let bare = algebra::srf_to_bspline(srf)?;
     let first = angles(&bare, on);
     let mut held = vec![first];

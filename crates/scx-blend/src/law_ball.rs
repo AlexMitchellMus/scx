@@ -45,17 +45,17 @@ pub(crate) struct EndBall {
 
 /// One blended edge at the corner: its unit direction away from the vertex, its length, and
 /// the asked radius at `s` from the vertex.
-struct Leg {
-    dir: Vec3,
-    length: f64,
+pub(crate) struct Leg {
+    pub(crate) dir: Vec3,
+    pub(crate) length: f64,
     /// The law's value at the vertex and its change per millimetre along the edge.
-    at_vertex: f64,
-    slope: f64,
+    pub(crate) at_vertex: f64,
+    pub(crate) slope: f64,
 }
 
 /// The leg of `e` at `v` sized by a one-piece linear rolling-ball radius law of a circle
 /// section, the edge a line; `None` otherwise.
-fn leg(
+pub(crate) fn leg(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],

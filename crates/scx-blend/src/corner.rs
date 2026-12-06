@@ -516,9 +516,12 @@ pub fn classify(
             CornerRoute::Built(event)
         } else if event == CornerEvent::Ball
             && !blended.iter().any(|&e| opts.asked(e, v).is_some())
-            && crate::law_ball::takes(body, plan, asks, corner)
+            && (crate::law_ball::takes(body, plan, asks, corner)
+                || crate::law_coons::takes(body, plan, asks, corner))
         {
-            // three law rounds ending on one ball (row `PF1244`): its sphere
+            // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
+            // ending on both its crossings and the other two apart on their shared face: the
+            // pin's four-sided Coons corner
             CornerRoute::Built(event)
         } else if blended
             .iter()
@@ -6020,6 +6023,10 @@ pub(crate) fn ball(
 ) -> Result<Vec<CornerFace>, CornerError> {
     // three law rounds ending on one ball (row `PF1244`)
     if let Some(face) = crate::law_ball::solve(body, plan, asks, all, v, reach, res)? {
+        return Ok(vec![face]);
+    }
+    // three law rounds whose end balls differ, one ending on both its crossings (row `PF1244`)
+    if let Some(face) = crate::law_coons::solve(body, plan, asks, all, v, reach, res)? {
         return Ok(vec![face]);
     }
     if let Some(faces) = support_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
