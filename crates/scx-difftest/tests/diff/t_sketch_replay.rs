@@ -3149,6 +3149,15 @@ fn rows() -> Vec<Row> {
     rows.push(cluster_pinned_row());
     rows.extend(profile_rows());
     rows.extend(
+        crate::t_sketch_profiles3d::rows()
+            .into_iter()
+            .map(|(key, outcome, detail)| Row {
+                key,
+                outcome,
+                detail,
+            }),
+    );
+    rows.extend(
         crate::t_sketch_wire::rows()
             .into_iter()
             .map(|(key, outcome, detail)| Row {

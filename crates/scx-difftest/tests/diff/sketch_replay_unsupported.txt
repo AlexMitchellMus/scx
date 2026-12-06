@@ -93,23 +93,6 @@ profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers|unsupported|fin
 profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_refuses_globally_truncated_graph_context|skipped-D|pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles3d_tests.rs::a_bent_leg_breaks_the_two_sides_that_use_it|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::a_closed_wire_whose_quarter_points_line_up_is_a_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::a_half_disc_closed_by_a_drawn_arc_is_a_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::a_loop_after_a_long_open_wire_still_spans_its_plane|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::a_loop_closed_by_a_drawn_spline_is_a_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::a_skew_quadrilateral_is_not_a_profile_but_a_planar_one_is|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::a_tilted_loop_with_a_hole_nests|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::closed_triangle_survives_many_short_wires_elsewhere|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::closed_triangle_survives_many_wires_joined_to_it|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::every_tooth_of_a_zigzag_wire_is_a_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::flat_wire_loops_on_the_sketch_plane_are_listed_once|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::many_curves_in_a_planar_3d_loop_finds_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::nothing_without_3d_wires|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::planar_loop_of_over_two_thousand_segments_is_a_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::pyramid_sides_are_four_planar_profiles_in_their_own_planes|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::the_issue_repro_lists_the_triangle|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
-profiles3d_tests.rs::tilted_non_circular_loop_with_many_curves_is_a_profile|unsupported|3-D wire sketch (scx-sketch is 2-D)|built
 redundancy_tests.rs::exact_zero_projection_preserves_every_nonzero_result_bit|unsupported|feature missing: links to outside geometry|built
 redundancy_tests.rs::ordered_ids_and_explanations_match_dense_mgs_at_the_threshold|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 redundancy_tests.rs::real_sketch_jacobians_keep_redundant_blocks_and_support|skipped-D|pin internals (crate::) or seed statistics

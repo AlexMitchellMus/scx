@@ -43708,3 +43708,21 @@ Mapping: none ported (replay rows only). Tests added: the two profile rows above
 removed. Replay census: match-truth 176 -> 178, unsupported 133 -> 132, totals 466 -> 467.
 sampled: none. retries: none. slow-downs: none (test rows only). solidcore bugs: none.
 pin-shape: none.
+
+## sketch3 slice 3 as built (12-06): PF1358, the pin's profiles3d tests replayed
+
+PF1358 counted the pin's 17 `profiles3d_tests.rs` tests as "3-D wire sketch (scx-sketch is
+2-D)", unsupported. The pin's `profiles3d::find_planar_3d_profiles` is already ported whole as
+`scx_planar::wire3d::find_planar_3d_profiles` (research 88 PT40), with its own tests in
+`scx-planar/tests/wire3d.rs`; the replay listing was stale. The 17 tests are now replayed
+against it in `scx-difftest` `t_sketch_profiles3d` (rows of the sketch replay), each with the
+pin test's own assertions: all 17 match-truth (closed-form areas, counts, planes, holes).
+Where the pin draws a wire through its record's sampler (`add_drawn_wire_in`,
+`add_drawn_arc_in`: the spline, arc and fit-wire tests), the scene passes a polyline of the same
+curve (a natural cubic through the fit points; 64 chords of the arc): the sampling is the
+record's, the test is of the loop finding. The spline loop's area is 2291.41 (the issue's 2-D
+twin patches to 2291.5).
+
+Mapping: none new (`find_planar_3d_profiles` already whole, PT40). Tests added: 17 replay rows;
+none removed. Replay census: match-truth 178 -> 195, unsupported 132 -> 115. sampled: none.
+retries: none. slow-downs: none (test rows only). solidcore bugs: none. pin-shape: none.
