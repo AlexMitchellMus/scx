@@ -20,7 +20,7 @@ use scx_num::vector3d::Point3;
 
 use crate::curved::Written;
 use crate::error::{TessError, TessRefusal};
-use crate::face::plan_run;
+use crate::face::{Capture, plan_run};
 use crate::spec::TessSpec;
 
 /// Most isoparm lines one direction of a face may ask for.
@@ -69,7 +69,19 @@ pub fn isoparms(
     if u_count == 0 && v_count == 0 {
         return Ok(Vec::new());
     }
-    let (mesh, _, written) = plan_run(body, spec, &[], &[], true, budget, stop)?;
+    let (mesh, _, captured) = plan_run(
+        body,
+        spec,
+        &[],
+        &[],
+        Capture {
+            written: true,
+            corners: false,
+        },
+        budget,
+        stop,
+    )?;
+    let written = captured.written;
     // The triangles the faces wrote, found in the finished mesh by face and places (a later
     // writing of one face replaces an earlier).
     let bits = |p: &Point3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];

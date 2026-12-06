@@ -184,6 +184,41 @@ fn nurbs(net: Arc<NurbsSurface<3>>, gap: f64, owed: Option<Owed>) -> Result<Form
     })
 }
 
+/// A scale-free direction of `a × b` and the sine between them (the shader's
+/// `stable_normal`), `None` where either has no length or they are parallel.
+fn stable_normal(a: Vec3, b: Vec3) -> Option<(Vec3, f64)> {
+    let max = |v: Vec3| v.x.abs().max(v.y.abs()).max(v.z.abs());
+    let (sa, sb) = (max(a), max(b));
+    if !(sa > 0.0 && sb > 0.0) {
+        return None;
+    }
+    let (ua, ub) = (a / sa, b / sb);
+    let n = ua.cross(ub);
+    let sn = max(n);
+    if sn.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let scaled = n / sn;
+    let size = scaled.length();
+    if size.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    Some((scaled / size, sn * size / (ua.length() * ub.length())))
+}
+
+/// The span of `t` in a knot vector of degree `p` over `n` control points: the last `s` in
+/// `p..n` with `knots[s] <= t`, the shader's clamp of `t` to the domain.
+fn span_of(knots: &[f64], p: usize, n: usize, t: f64) -> Option<usize> {
+    if n <= p {
+        return None;
+    }
+    let mut s = p;
+    while s + 1 < n && knots.get(s + 1).is_some_and(|k| *k <= t) {
+        s += 1;
+    }
+    Some(s)
+}
+
 impl PlanSurface {
     /// The point and its partials `S_u`, `S_v` at `uv` (the CPU twin of the shader's
     /// evaluation, in f64), `None` where the net does not evaluate. A closed direction's
@@ -229,6 +264,131 @@ impl PlanSurface {
         let (p, du, dv) = self.derivs(uv)?;
         let n = du.cross(dv).normalized()?;
         Some((p, n.as_vec()))
+    }
+
+    /// The normal the shader gives a node at `uv` before its `flip` and `mirror` bits (the CPU
+    /// twin of its `main`, in f64; review M4): the scale-free `S_u × S_v`, except on a clamped
+    /// collapsed side or where that has no direction, where it is taken a step inside. `None`
+    /// where the shader finds none (it then draws `+z`).
+    #[must_use]
+    pub fn shader_normal(&self, uv: Point2) -> Option<Vec3> {
+        let here = self
+            .derivs(uv)
+            .and_then(|(_, du, dv)| stable_normal(du, dv))
+            .filter(|_| !self.collapsed_boundary(uv));
+        if let Some((n, _)) = here {
+            return Some(n);
+        }
+        // Not a retry: the shader's own rule for a node with no normal of its own, emulated
+        // as written (coordinator ruling "TESS PLAN POLE TWIN BOUND"). From `uv` it steps
+        // diagonally into each quadrant in turn (+u+v, -u+v, +u-v, -u-v), first by
+        // `h = 1e-4 (1 + max(|u|, |v|))` or a 64th of the room to the knots' ends if less,
+        // doubling six times, and takes the first normal whose tangents' sine is over 1e-2 or
+        // that agrees with the step before it to 1e-3.
+        let h = 1e-4 * (1.0 + uv.x.abs().max(uv.y.abs()));
+        for k in 0..4u32 {
+            let positive = [k & 1 == 0, k & 2 == 0];
+            let room = self.available_step(uv, positive, h);
+            if room.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                continue;
+            }
+            let mut step = h.min(room / 64.0);
+            let mut previous: Option<Vec3> = None;
+            for _ in 0..6 {
+                let d = |pos: bool| if pos { step } else { -step };
+                let at = Point2::new(uv.x + d(positive[0]), uv.y + d(positive[1]));
+                if let Some((m, sine)) = self
+                    .derivs(at)
+                    .and_then(|(_, du, dv)| stable_normal(du, dv))
+                {
+                    if sine > 1e-2 || previous.is_some_and(|q| (q - m).length() < 1e-3) {
+                        return Some(m);
+                    }
+                    previous = Some(m);
+                }
+                step *= 2.0;
+            }
+        }
+        None
+    }
+
+    /// How far the shader may step from `uv` toward `positive` (its `available_step`): the
+    /// room to the knots' ends on a net, 64 nominal steps on a plane.
+    fn available_step(&self, uv: Point2, positive: [bool; 2], nominal: f64) -> f64 {
+        let (Some([ku, kv]), Some([pu, pv]), Some([nu, nv])) =
+            (self.knots(), self.degree(), self.count())
+        else {
+            return nominal * 64.0;
+        };
+        let end = |k: &[f64], i: usize| k.get(i).copied().unwrap_or(f64::NAN);
+        let room = |t: f64, k: &[f64], p: usize, n: usize, pos: bool| {
+            if pos { end(k, n) - t } else { t - end(k, p) }
+        };
+        room(uv.x, ku, pu, nu, positive[0]).min(room(uv.y, kv, pv, nv, positive[1]))
+    }
+
+    /// Whether `uv` is on a clamped side of the net whose control points there coincide to
+    /// the shader's four f32 epsilons (its `collapsed_boundary`): its normal there is taken a
+    /// step inside, never from the quotient's rounding.
+    fn collapsed_boundary(&self, uv: Point2) -> bool {
+        let Self::Nurbs { net, .. } = self else {
+            return false;
+        };
+        let pts = net.points();
+        for d in 0..2 {
+            let (axis, other) = if d == 0 {
+                (ParamAxis::U, ParamAxis::V)
+            } else {
+                (ParamAxis::V, ParamAxis::U)
+            };
+            let (k, p) = (net.knots(axis), net.degree(axis));
+            let n = if d == 0 { pts.nrows() } else { pts.ncols() };
+            let (t, to) = if d == 0 { (uv.x, uv.y) } else { (uv.y, uv.x) };
+            let row = if k.get(p) == Some(&t) {
+                if !k.iter().take(p + 1).all(|x| *x == t) {
+                    continue;
+                }
+                0
+            } else if k.get(n) == Some(&t) {
+                if !k.iter().skip(n).take(p + 1).all(|x| *x == t) {
+                    continue;
+                }
+                n - 1
+            } else {
+                continue;
+            };
+            let (ko, po) = (net.knots(other), net.degree(other));
+            let no = if d == 0 { pts.ncols() } else { pts.nrows() };
+            let Some(span) = span_of(ko, po, no, to) else {
+                continue;
+            };
+            let mut anchor: Option<[f64; 3]> = None;
+            let (mut scale, mut deviation, mut valid) = (0.0f64, 0.0f64, true);
+            for j in 0..=po {
+                let i = span + j - po;
+                let (r, c) = if d == 0 { (row, i) } else { (i, row) };
+                let (Some(q), w) = (
+                    pts.get(r, c),
+                    net.weights().map_or(Some(1.0), |w| w.get(r, c).copied()),
+                ) else {
+                    valid = false;
+                    break;
+                };
+                if w.is_none_or(|w| w == 0.0) {
+                    valid = false;
+                    break;
+                }
+                let a = *anchor.get_or_insert(*q);
+                for (x, y) in q.iter().zip(a) {
+                    deviation = deviation.max((x - y).abs());
+                    scale = scale.max(x.abs());
+                }
+            }
+            if valid && deviation <= 4.768_371_582_031_25e-7 * scale {
+                return true;
+            }
+        }
+        false
     }
 
     /// The degrees `[u, v]`, as the shader reads them (a plane: none).

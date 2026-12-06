@@ -42702,3 +42702,30 @@ What each use needs, and its scx counterpart:
 
 - **Tests:** new crates/scx-surface/tests/chart_parameters.rs (3: a cylinder point on the turn nearest the hint (the turn is the rim length 2 pi r, scx uv being arc length) and its own turn with none; a point off the surface or not finite has none; a plane's parameters do not move toward a far hint). The body path keeps scx-bodyq `face_chart::a_wall_point_has_its_parameters_on_the_turn_nearest_the_hint`. The pin has no tests of `qualified_parameters` or `chart_parameters`. Removed: none.
 - No rig arm (a query, not a traced op). retries: none (diff checked: the `None` arms are the answer "no foot within tol", not a fallback). slow-downs: none (the same invert and unwrap as before, moved; no added work). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## tess-plan2 port slice 3 as built (12-06): plan.rs (WG-J)
+
+- `scx_tess::display_plan(body, spec, budget, stop) -> (TessPlan, PlanStats)`: one mesher run with corner capture
+  on (`face::Capture`), then emission. The plan's mesh is `plan`'s bit for bit (tested on five primitives at two
+  chords); `plan`, `tessellate` and isoparms keep capture off or as before.
+- Corner capture (review B2): `curved::TriCorners { uv, pole: [CornerPole; 3] }` in `Points::corners`, pushed at
+  the curved and planar emissions (after the flip swap), truncated in `back`, cleared per cut round, and spliced
+  round `replace` (which now returns the face's old span). `AtPole::Limit` carries the foot and the order (m2), so
+  emission asks the surface nothing again.
+- `TessPlan { mesh: Arc<Mesh>, surfaces, faces }`, `FacePlan { face, surface, uv, index, fixed, normals, flip,
+  triangles, poles, gap }`, `PoleNode`, `PoleRule { Limit { along, reach }, Averaged, Middle }`, `NodeMesh`;
+  `mesh()`, `node_mesh()` (a copy, M3), `edges()`/`edge_faces()` by body edge index (m6),
+  `faces_with_triangles`, `vertex_count`, `transformed` (a reflection turns triangles and `flip`, as
+  `Mesh::transformed`; the pin refuses it). `PlanStats` gains `unformed`, `approximated`, `sampled_forms`.
+- Nodes keyed by (mesh index, uv bits) in first-appearance order, fixed by membership (body vertex, edge polyline
+  point, pole); an averaged pole is one node. `flip` read from the mesh at the face's first corner off a pole.
+- Poles: a first-order limit corner is a copy per triangle at its foot; the CPU twin of the shader
+  (`PlanSurface::shader_normal`: `stable_normal`, `collapsed_boundary`, `available_step`, the stepping loop) must
+  agree with the mesh corner normal within `SHADER_AGREEMENT` = 1e-3 (ruling "TESS PLAN POLE TWIN BOUND"), else
+  the node is a `PoleNode::Limit`; order 2-3 always `Limit`; refused `Averaged`; no limit `Middle` (new: the pin
+  calls the evaluator's `Degenerate` a `PoleNode` too).
+- Tests: `tests/display_plan.rs` (8: mesh bit for bit, nodes on forms with the mesh's normals, seam nodes, node
+  mesh a copy, determinism, edges by index, moved and mirrored plans, sphere poles drawn by the shader);
+  `tests/poles.rs` (+2: order three named `Limit`, order four one `Averaged` node).
+- Not done here (gaps): the B2 capture test on mend/lenient/flat-removal/`replace` corpus cases, LOD approximant
+  drop, the pin's `tests/pole.rs` cone apex and closed-spline cases, `mesher/tests.rs` plan fields.
