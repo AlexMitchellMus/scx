@@ -4936,7 +4936,8 @@ pub(crate) fn trim_rail(
     trim_rail_at(body, surface, rail, k, t, res, edge)
 }
 
-/// Moves rail end `k` of line rail `rail` to spine parameter `t`, and rebuilds its
+/// Moves rail end `k` of line or circle rail `rail` to spine parameter `t` (a circle past
+/// its run as well, in the period of its run), and rebuilds its
 /// pcurves there.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trim_rail_at(
@@ -4949,7 +4950,7 @@ pub(crate) fn trim_rail_at(
     edge: EdgeId,
 ) -> Result<Point3, CornerError> {
     let bad = CornerError::Trim { edge };
-    if !rail.closed_form || !matches!(rail.curve, Curve::Line(_)) {
+    if !rail.closed_form || !matches!(rail.curve, Curve::Line(_) | Curve::Circle(_)) {
         return Err(bad);
     }
     let over = if k == 0 {
