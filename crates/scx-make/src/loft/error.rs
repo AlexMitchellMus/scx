@@ -10,6 +10,7 @@ use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::skin::SkinError;
+use scx_planar::SegmentKind;
 use scx_surface::SurfaceError;
 
 use super::guide::WireAt;
@@ -493,6 +494,16 @@ pub enum LoftError {
         /// Which span, between wires `span` and `span + 1`.
         span: usize,
     },
+    /// A section's segment of a kind the loft does not read yet (it reads lines, arcs,
+    /// circles, elliptical arcs and cubics).
+    Segment {
+        /// Which section.
+        section: usize,
+        /// Which segment of it.
+        segment: usize,
+        /// The segment's kind.
+        kind: SegmentKind,
+    },
     /// The work budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the loft.
@@ -508,7 +519,7 @@ impl LoftError {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Pair { cause, .. } => cause.kind(),
-            Self::Unbounded { .. } => ErrorKind::Unsupported,
+            Self::Unbounded { .. } | Self::Segment { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped(_) => ErrorKind::Cancelled,
             Self::Defect(_) => ErrorKind::Defect,
@@ -595,6 +606,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Loops { .. }) => "loft_loops",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
+            Self::Segment { .. } => "loft_segment_kind",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
             Self::Defect(LoftDefect::Nurbs(_)) => "loft_curve",
@@ -923,6 +935,14 @@ impl fmt::Display for LoftError {
             Self::Unbounded { rail, span } => {
                 write!(f, "rail {rail} has no bound on span {span} at the wire cap")
             }
+            Self::Segment {
+                section,
+                segment,
+                kind,
+            } => write!(
+                f,
+                "segment {segment} of section {section} is a {kind}, which the loft does not read yet"
+            ),
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped(e) => e.fmt(f),
             Self::Defect(LoftDefect::Nurbs(e)) => write!(f, "a loft section curve: {e}"),
@@ -952,7 +972,10 @@ impl core::error::Error for LoftError {
             Self::Defect(LoftDefect::Fit(e)) => Some(e),
             Self::Defect(LoftDefect::Certificate(e)) => Some(e),
             Self::Defect(LoftDefect::Inversion(e)) => Some(e),
-            Self::Refused(_) | Self::Unbounded { .. } | Self::Defect(LoftDefect::Matching) => None,
+            Self::Refused(_)
+            | Self::Unbounded { .. }
+            | Self::Segment { .. }
+            | Self::Defect(LoftDefect::Matching) => None,
         }
     }
 }

@@ -6,6 +6,7 @@ use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_planar::SegmentKind;
 
 /// Why teeth could not be made.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,6 +17,9 @@ pub enum TeethError {
     /// What a proof had to decide lies within rounding of its edge: the doubles cannot
     /// settle it either way.
     NotProved(Proof),
+    /// A segment of a kind the teeth's pieces do not read (they read lines, arcs and
+    /// circles).
+    Segment(SegmentKind),
     /// The work budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the work.
@@ -40,7 +44,7 @@ impl TeethError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::NotProved(_) => ErrorKind::Unsupported,
+            Self::NotProved(_) | Self::Segment(_) => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped(_) => ErrorKind::Cancelled,
         }
@@ -402,6 +406,7 @@ impl fmt::Display for TeethError {
             Self::NotProved(Proof::FilletSeparation) => {
                 f.write_str("that the root fillets stay apart cannot be proved in doubles")
             }
+            Self::Segment(kind) => write!(f, "a {kind} segment is not read as a piece yet"),
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped(e) => e.fmt(f),
         }

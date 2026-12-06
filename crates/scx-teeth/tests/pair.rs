@@ -8,7 +8,7 @@ use core::f64::consts::TAU;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_planar::Segment;
+use scx_planar::{Segment, SegmentKind};
 use scx_teeth::master::{Form, master_spline, placement, replaced_period};
 use scx_teeth::mesh::{Body, Gap, Material, gap};
 use scx_teeth::pair::Pair;
@@ -21,6 +21,10 @@ const AIM: f64 = 1e-9;
 
 fn circle(x: f64, y: f64, r: f64) -> Segment {
     Segment::circle(Point2::new(x, y), r, Sense::Forward)
+}
+
+fn part(segments: &[Segment], material: Material) -> Body {
+    Body::from_segments(segments, material).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn run(a: &Body, b: &Body, aim: f64) -> Gap {
@@ -37,10 +41,33 @@ fn square(x: f64, y: f64, h: f64) -> Vec<Segment> {
     ]
 }
 
+/// A part of a loop with a segment its pieces do not read (a cubic, a hyperbola) is refused
+/// naming that kind (PF1261), not read as a point.
+#[test]
+fn a_part_of_a_segment_kind_not_read_is_refused_by_kind() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let cubic = Segment::cubic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), p(-1.0, 0.0));
+    let back = Segment::line(p(-1.0, 0.0), p(1.0, 0.0));
+    let got = Body::from_segments(&[cubic, back], Material::Inside);
+    assert_eq!(
+        got.err(),
+        Some(TeethError::Segment(SegmentKind::Cubic)),
+        "cubic"
+    );
+    let hyperbola = Segment::hyperbola(p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0), 2.0)
+        .unwrap_or_else(|| panic!("a hyperbola"));
+    let got = Body::from_segments(&[back, hyperbola], Material::Inside);
+    assert_eq!(
+        got.err(),
+        Some(TeethError::Segment(SegmentKind::Hyperbola)),
+        "hyperbola"
+    );
+}
+
 #[test]
 fn the_gap_of_circles_squares_and_lines_is_the_closed_form_within_the_aim() {
     use Material::{Inside, Outside};
-    let body = |s: Segment, m| Body::from_segments(&[s], m);
+    let body = |s: Segment, m| part(&[s], m);
     // Two circles apart: the distance between centres less the radii.
     let (a, b) = (
         body(circle(0.0, 0.0, 1.0), Inside),
@@ -76,15 +103,15 @@ fn the_gap_of_circles_squares_and_lines_is_the_closed_form_within_the_aim() {
     assert!(matches!(run(&a, &c, AIM), Gap::Meeting { within } if within <= AIM));
     // Squares: the sides are 3 apart, a corner to a side.
     let (s, t) = (
-        Body::from_segments(&square(0.0, 0.0, 1.0), Inside),
-        Body::from_segments(&square(4.0, 0.5, 1.0), Inside),
+        part(&square(0.0, 0.0, 1.0), Inside),
+        part(&square(4.0, 0.5, 1.0), Inside),
     );
     let Gap::Apart { low, high, .. } = run(&s, &t, AIM) else {
         panic!("not apart")
     };
     assert!(low <= 2.0 && 2.0 <= high);
     // Squares corner to corner: hypot of the offsets.
-    let t = Body::from_segments(&square(3.0, 4.0, 1.0), Inside);
+    let t = part(&square(3.0, 4.0, 1.0), Inside);
     let Gap::Apart { low, high, .. } = run(&s, &t, AIM) else {
         panic!("not apart")
     };
@@ -97,8 +124,8 @@ fn the_gap_of_circles_squares_and_lines_is_the_closed_form_within_the_aim() {
 
 #[test]
 fn a_gap_is_refused_for_no_aim_and_stops_on_its_budget() {
-    let a = Body::from_segments(&[circle(0.0, 0.0, 1.0)], Material::Inside);
-    let b = Body::from_segments(&[circle(5.0, 0.0, 2.0)], Material::Inside);
+    let a = part(&[circle(0.0, 0.0, 1.0)], Material::Inside);
+    let b = part(&[circle(5.0, 0.0, 2.0)], Material::Inside);
     for aim in [0.0, -1.0, f64::NAN] {
         assert!(matches!(
             gap(&a, &b, aim, &mut Budget::unlimited(), &Stop::new()),
@@ -409,7 +436,7 @@ fn a_period_is_replaced_only_where_there_are_teeth_and_a_circle_to_run_on() {
 
 fn bar(x0: f64, y0: f64, x1: f64, y1: f64) -> Body {
     let p = |x: f64, y: f64| Point2::new(x, y);
-    Body::from_segments(
+    part(
         &[
             Segment::line(p(x0, y0), p(x1, y0)),
             Segment::line(p(x1, y0), p(x1, y1)),

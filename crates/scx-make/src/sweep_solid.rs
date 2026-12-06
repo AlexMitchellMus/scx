@@ -40,7 +40,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionBooleanError, Segment, edge_segments};
+use scx_planar::{Region, RegionBooleanError, Segment, SegmentKind, edge_segments};
 use scx_stitch::{StitchError, join_lines};
 use scx_surface::{Plane, Surface};
 
@@ -390,6 +390,12 @@ pub enum SweepSolidUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// A body of revolution's section, or the hull a turn sweeps, has a segment of a kind the
+    /// turned route does not read (it reads lines, arcs and circles).
+    Segment {
+        /// The segment's kind.
+        kind: SegmentKind,
+    },
 }
 
 /// Why no swept body was made.
@@ -493,6 +499,7 @@ impl SweepSolidError {
             }
             Self::Unsupported(SweepSolidUnsupported::Wrap) => "sweep_solid_wrap",
             Self::Unsupported(SweepSolidUnsupported::Screw) => "sweep_solid_screw",
+            Self::Unsupported(SweepSolidUnsupported::Segment { .. }) => "sweep_solid_segment_kind",
             Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => "sweep_solid_screw_face",
             Self::Unsupported(SweepSolidUnsupported::ScrewSplit { .. }) => {
                 "sweep_solid_screw_split"
@@ -571,6 +578,10 @@ impl fmt::Display for SweepSolidError {
             Self::Unsupported(SweepSolidUnsupported::Edge { .. }) => write!(
                 f,
                 "sweep_solid: an edge of a planar face is neither a line nor a circle"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Segment { kind }) => write!(
+                f,
+                "sweep_solid: a section segment is a {kind}, which the turned route does not read yet"
             ),
             Self::Refused(SweepSolidRefusal::NothingSelected) => {
                 write!(f, "sweep_selected: no face, edge or vertex is selected")

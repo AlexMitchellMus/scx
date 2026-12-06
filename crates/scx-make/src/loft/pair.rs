@@ -58,7 +58,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::Segment;
+use scx_planar::{Segment, SegmentKind};
 
 /// The most cells, `(m + 1)(n + 1)`, the grid of two sections of `m` and `n` segments may
 /// have for the exact search over every start (the pin's limit: two sections of about 2,000
@@ -199,6 +199,8 @@ pub enum PairError {
         section: usize,
         /// Which segment.
         segment: usize,
+        /// The segment's kind.
+        kind: SegmentKind,
     },
     /// The sections are past [`MAX_CELLS`] and so large that even a band one column wide
     /// does not fit in it, or connectors are given, which the band does not take.
@@ -266,9 +268,13 @@ impl fmt::Display for PairError {
                 f,
                 "section {section} winds the other way round from the one before it"
             ),
-            Self::UnsupportedSegment { section, segment } => write!(
+            Self::UnsupportedSegment {
+                section,
+                segment,
+                kind,
+            } => write!(
                 f,
-                "segment {segment} of section {section} is of a kind not paired yet"
+                "segment {segment} of section {section} is a {kind}, a kind not paired yet"
             ),
             Self::TooLarge { first, second } => write!(
                 f,
@@ -603,9 +609,9 @@ enum Seg {
 }
 
 impl Seg {
-    /// The segment, or why it cannot be read: `None` when it has no length, `Err` for a
+    /// The segment, or why it cannot be read: `None` when it has no length, `Err` naming a
     /// kind not read yet.
-    fn of(s: &Segment) -> Result<Option<Self>, ()> {
+    fn of(s: &Segment) -> Result<Option<Self>, SegmentKind> {
         Ok(match *s {
             Segment::Line { start, end } => {
                 let (a, b) = (vec(start), vec(end));
@@ -654,7 +660,7 @@ impl Seg {
             }),
             Segment::Ellipse { start, end, .. } if start == end => None,
             Segment::Ellipse { .. } | Segment::Cubic { .. } => Free::of(s).map(Self::Free),
-            _ => return Err(()),
+            _ => return Err(s.kind()),
         })
     }
 
@@ -853,7 +859,13 @@ impl Loop {
                         segment,
                     }));
                 }
-                Err(()) => return Err(PairError::UnsupportedSegment { section, segment }),
+                Err(kind) => {
+                    return Err(PairError::UnsupportedSegment {
+                        section,
+                        segment,
+                        kind,
+                    });
+                }
             }
         }
         let area: f64 = segs.iter().map(Seg::area).sum();

@@ -47,7 +47,9 @@ use scx_planar::{Place, Region, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::extrude::{Span, extrude};
-use crate::sweep_solid::{Route, SweepSolidError, SweepSolidRefusal, Swept, face_region};
+use crate::sweep_solid::{
+    Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, face_region,
+};
 
 /// Two axes closer than this (the sine of the angle between them) are taken as one.
 const PARALLEL: f64 = 1e-9;
@@ -251,6 +253,9 @@ pub(crate) fn turned(
 
 /// A circular segment read as its centre, radius, start angle and signed sweep
 /// (counter-clockwise positive); `None` for a line.
+///
+/// # Errors
+/// [`SweepSolidUnsupported::Segment`] for a kind other than a line, an arc or a circle.
 pub(crate) fn arc_form(seg: &Segment) -> Result<Option<(Point2, f64, f64, f64)>, SweepSolidError> {
     Ok(match *seg {
         Segment::Line { .. } => None,
@@ -276,9 +281,9 @@ pub(crate) fn arc_form(seg: &Segment) -> Result<Option<(Point2, f64, f64, f64)>,
             sense,
         } => Some((centre, radius, 0.0, TAU * sense.sign())),
         _ => {
-            return Err(SweepSolidError::Defect {
-                why: "a section segment of an unknown kind",
-            });
+            return Err(SweepSolidError::Unsupported(
+                SweepSolidUnsupported::Segment { kind: seg.kind() },
+            ));
         }
     })
 }
@@ -498,4 +503,26 @@ fn annuli(regions: &[Region], res: Resolution) -> Result<Vec<Region>, SweepSolid
                 .map_err(|e| SweepSolidError::Make(e.into()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PF1260: a section segment the turned route does not read is refused naming its kind,
+    /// not as a defect.
+    #[test]
+    fn arc_form_refuses_a_kind_it_does_not_read_by_name() {
+        let p = Point2::new;
+        let cubic = Segment::cubic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), p(-1.0, 0.0));
+        assert_eq!(
+            arc_form(&cubic),
+            Err(SweepSolidError::Unsupported(
+                SweepSolidUnsupported::Segment {
+                    kind: scx_planar::SegmentKind::Cubic
+                }
+            ))
+        );
+        assert_eq!(arc_form(&Segment::line(p(0.0, 0.0), p(1.0, 0.0))), Ok(None));
+    }
 }
