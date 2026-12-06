@@ -133,6 +133,20 @@ pub enum BuildError {
         /// Why.
         cause: GapError,
     },
+    /// An edge farther off a face's surface than the body's size lets an accuracy cover:
+    /// past its box diagonal over `MAX_ACCURACY_RATIO` (Test 82's ratio of an entity's
+    /// accuracy to the body's, read against the body's size). Such a raise does not join
+    /// the faces, it covers a band they leave open, and the body's volume would depend on
+    /// how it is measured (PF1659: a can whose lid is 1.5 mm off its rim reads 250 pi or
+    /// 287.5 pi). Vertices are not held to it: a vertex's raise opens no band.
+    GapPastBody {
+        /// The `EDGE_CURVE`.
+        entity: u64,
+        /// The certified gap's upper bound, in millimetres.
+        gap: f64,
+        /// The body's box diagonal, in millimetres.
+        size: f64,
+    },
     /// An edge of a spline face that runs past the patch's end farther than the patch is
     /// continued (5% of its end span, the pin's `MAX_EXTENSION`): the pin's record refuses
     /// its pcurve there, outside the surface's natural domain.
@@ -194,7 +208,8 @@ impl BuildError {
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::Unfinished(_)
-            | Self::PastPatch { .. } => ErrorKind::Refused,
+            | Self::PastPatch { .. }
+            | Self::GapPastBody { .. } => ErrorKind::Refused,
             Self::Undecided { .. } => ErrorKind::Exhausted,
             Self::Gap { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
@@ -215,6 +230,7 @@ impl BuildError {
             Self::Degenerate { .. } => "step_degenerate_edge",
             Self::Undecided { .. } => "step_gap_undecided",
             Self::PastPatch { .. } => "step_edge_past_patch",
+            Self::GapPastBody { .. } => "step_gap_past_body",
             Self::Gap { cause, .. } => cause.name(),
             Self::Pcurve { cause, .. } => cause.name(),
             Self::NotOrientable { .. } => "step_not_orientable",
@@ -254,6 +270,11 @@ impl fmt::Display for BuildError {
                 reached.upper()
             ),
             Self::Gap { entity, cause } => write!(f, "the gap of #{entity}: {cause}"),
+            Self::GapPastBody { entity, gap, size } => write!(
+                f,
+                "edge #{entity} lies up to {gap} mm off its face, past what a body {size} mm \
+                 across carries as accuracy"
+            ),
             Self::PastPatch { face, edge } => write!(
                 f,
                 "edge #{edge} runs past the spline patch of face #{face} farther than it is continued"
