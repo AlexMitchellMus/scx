@@ -99,11 +99,11 @@ pub struct SectionCurve {
 
 /// A section ready to skin: one curve with piece `j` over `[j, j + 1]`, and the given curves
 /// each piece comes from: one, or those of its run.
-struct Row {
-    curve: NurbsCurve<3>,
-    sources: Vec<Vec<SectionCurve>>,
+pub(super) struct Row {
+    pub(super) curve: NurbsCurve<3>,
+    pub(super) sources: Vec<Vec<SectionCurve>>,
     /// A point of its plane and the plane's normal, for a closed plane section.
-    plane: Option<(Point3, Vec3)>,
+    pub(super) plane: Option<(Point3, Vec3)>,
 }
 
 /// The sheet through `sections`, in order, of degree `degree` across them (or one less than
@@ -311,18 +311,18 @@ pub fn open_connectors(
 }
 
 /// An open section as it was drawn.
-struct Open {
-    placed: Placed,
+pub(super) struct Open {
+    pub(super) placed: Placed,
     /// Its vertices, the last left out.
-    marks: Vec<Mark>,
+    pub(super) marks: Vec<Mark>,
     /// The segment each piece is of.
-    from: Vec<usize>,
+    pub(super) from: Vec<usize>,
     /// Whether the loft runs it the other way.
-    turned: bool,
+    pub(super) turned: bool,
 }
 
 impl Open {
-    fn new(section: usize, s: &Section, zone: f64) -> Result<Self, LoftError> {
+    pub(super) fn new(section: usize, s: &Section, zone: f64) -> Result<Self, LoftError> {
         let refused = |r| Err(LoftError::Refused(r));
         let (frame, a, b) = (&s.frame, *s.frame.x(), *s.frame.y());
         let pieces = pieces_in(section, frame, &s.segments, a, b)?;
@@ -357,7 +357,7 @@ impl Open {
     }
 
     /// Where it starts and ends as the loft runs it.
-    fn ends(&self) -> Option<[Point3; 2]> {
+    pub(super) fn ends(&self) -> Option<[Point3; 2]> {
         let (s, e) = (self.placed.pieces.first()?, self.placed.pieces.last()?);
         let ends = [self.placed.world(s.start()), self.placed.world(e.end())];
         let [s, e] = ends;
@@ -553,7 +553,7 @@ fn held(open: &mut [Open], connectors: &[Vec<SectionPoint>]) -> Result<[Vec<usiz
     Ok(order)
 }
 
-fn few_enough(count: usize) -> Result<(), LoftError> {
+pub(super) fn few_enough(count: usize) -> Result<(), LoftError> {
     if count > MAX_SECTION_CURVES {
         return Err(LoftError::Refused(LoftRefusal::TooManyCurves { count }));
     }
@@ -561,7 +561,7 @@ fn few_enough(count: usize) -> Result<(), LoftError> {
 }
 
 /// Cuts the longest piece (the last of equal ones) in half until there are `most`.
-fn halve(pieces: &mut Vec<(Piece, usize)>, most: usize) {
+pub(super) fn halve(pieces: &mut Vec<(Piece, usize)>, most: usize) {
     while pieces.len() < most {
         let longest = pieces
             .iter()
@@ -577,13 +577,13 @@ fn halve(pieces: &mut Vec<(Piece, usize)>, most: usize) {
 
 /// Whether a section from `s` to `e` runs against the one before it: its ends lie nearer that
 /// one's the other way round.
-fn runs_against([ps, pe]: [Point3; 2], [s, e]: [Point3; 2]) -> bool {
+pub(super) fn runs_against([ps, pe]: [Point3; 2], [s, e]: [Point3; 2]) -> bool {
     s.distance(ps) + e.distance(pe) > s.distance(pe) + e.distance(ps)
 }
 
 /// A section's curves, each on `[0, 1]`, as they are turned round and restarted.
-struct Chain {
-    pieces: Vec<(NurbsCurve<3>, SectionCurve)>,
+pub(super) struct Chain {
+    pub(super) pieces: Vec<(NurbsCurve<3>, SectionCurve)>,
     /// The point the whole section is, if it is one.
     point: Option<Point3>,
     /// The middle of the area it encloses and the normal it goes round counter-clockwise, for
@@ -592,7 +592,7 @@ struct Chain {
 }
 
 impl Chain {
-    fn new(section: usize, sides: &[PatchSide], zone: f64) -> Result<Self, LoftError> {
+    pub(super) fn new(section: usize, sides: &[PatchSide], zone: f64) -> Result<Self, LoftError> {
         let refused = |r| LoftError::Refused(r);
         let mut pieces = Vec::with_capacity(sides.len());
         for (curve, side) in sides.iter().enumerate() {
@@ -779,7 +779,7 @@ fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError
 }
 
 /// The sheet through the matched `rows`.
-fn sheet(
+pub(super) fn sheet(
     rows: &[Row],
     round: bool,
     degree: usize,
