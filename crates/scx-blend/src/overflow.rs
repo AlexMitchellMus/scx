@@ -139,6 +139,16 @@ pub enum RollWhy {
         /// Why the round's run on the continued cone does not hold, if it does not.
         cause: Option<WallCause>,
     },
+    /// A support of a round along a straight edge is a wall no closed form takes: a NURBS or
+    /// procedural face holding the edge (an extruded profile's wall, a loft's), or a cone
+    /// holding it as a ruling whose other support is not a plane (PF1302, the pin's cliff side
+    /// patch on a side face of any surface, `create_cliff_roll_over_side_fg`). The round's
+    /// region is built from its sheet traced on the supports continued past their faces
+    /// ([`crate::cone_wall`]); this stands where that is not built.
+    TracedWall {
+        /// The wall's face.
+        face: FaceId,
+    },
     /// An edge the roll trims or checks against is not a line.
     NotLine {
         /// The edge.
@@ -284,6 +294,9 @@ impl fmt::Display for RollWhy {
             }
             Self::ConeWall { cause: None, .. } => {
                 write!(f, "the round on the cone wall along the edge is not built")
+            }
+            Self::TracedWall { .. } => {
+                write!(f, "the round on the wall along the edge is not built")
             }
             Self::NotLine { .. } => write!(f, "the edge is not a line"),
             Self::NotStrip { .. } => write!(f, "the face is not a strip along the edge"),
