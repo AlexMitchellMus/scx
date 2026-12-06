@@ -13,7 +13,6 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Curve2};
-use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::loft::loft_sheet;
 use scx_make::{BodyKind, Bound, PatchSide, SplineBody, SplineEdge, SplineFace};
 use scx_mass::{RelAccuracy, area, volume};
@@ -729,10 +728,12 @@ fn a_tube_with_its_period_thickens_to_its_closed_form() {
     }
 }
 
-/// The wall of a cylinder whose net has its period is refused, when offset or shelled, for its
-/// seam, which the rebuild does not take, not for a fold or a thin wall it does not have.
+/// The wall of a cylinder whose net has its period offsets out and in, and shells, to the
+/// closed forms: tubes of radius 5.5 and 4.5, and a cup 0.5 thick outward (the offset net
+/// keeps the period, so the seam has its rule; PF1404). Until PF1404 this test asserted the
+/// `Replace(Seam)` refusal of all three.
 #[test]
-fn a_wall_with_its_period_is_refused_for_its_seam() {
+fn a_wall_with_its_period_offsets_and_shells_to_its_closed_forms() {
     let wall = tube();
     let rim = |v| Curve::Nurbs(Arc::new(wall.iso(ParamAxis::V, v).unwrap()));
     let seam = Curve::Nurbs(Arc::new(wall.iso(ParamAxis::U, 0.0).unwrap()));
@@ -790,20 +791,16 @@ fn a_wall_with_its_period_is_refused_for_its_seam() {
         Join::Extend,
         &mut PlainCx::new().cx(&doc),
     );
-    for (what, r) in [
-        ("out", moved(0.5).map(|_| ())),
-        ("in", moved(-0.5).map(|_| ())),
-        ("shell", hollow.map(|_| ())),
+    // tube r 5.5 h 4; tube r 4.5 h 4; cup: r 5.5 h 4.5 less the solid r 5 h 4.
+    let cup = PI * (5.5 * 5.5 * 4.5 - 25.0 * 4.0);
+    for (what, r, want) in [
+        ("out", moved(0.5).map(|d| d.body), PI * 5.5 * 5.5 * 4.0),
+        ("in", moved(-0.5).map(|d| d.body), PI * 4.5 * 4.5 * 4.0),
+        ("shell", hollow.map(|d| d.body), cup),
     ] {
-        assert!(
-            matches!(
-                r,
-                Err(OffsetError::Local(LocalError::Unsupported(
-                    LocalCause::Replace(ReplaceUnsupported::Seam { .. })
-                )))
-            ),
-            "{what}: {r:?}"
-        );
+        let b = r.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&b);
+        close(what, vol(&b), want, 1e-6);
     }
 }
 
