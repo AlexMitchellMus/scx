@@ -231,6 +231,57 @@ impl Segment {
         Self::cubic(start, third(start, apex), third(end, apex), end)
     }
 
+    /// The conic arc from `start` through the control point `apex` to `end` of middle weight
+    /// `weight` (end weights 1: the pin's `Seg2::Conic`), as the one segment kind that holds
+    /// it: below 1 the arc of the ellipse it is ([`crate::conic_ellipse`]'s exact construction,
+    /// which certifies its own rounding), exactly 1 the parabola raised to its
+    /// [`Segment::Cubic`], above 1 the [`Segment::Hyperbola`].
+    ///
+    /// `None` for a weight not finite and positive, a point not finite, or a weight within
+    /// [`crate::conic_ellipse`]'s margin below 1 (an ellipse too near a parabola for its axes
+    /// to be certified).
+    #[must_use]
+    pub fn conic(start: Point2, apex: Point2, end: Point2, weight: f64) -> Option<Self> {
+        Self::conic_between([start, apex, end], weight, [start, end])
+    }
+
+    /// [`Segment::conic`] of the control points `[a, apex, b]`, its ends put at `ends` (within
+    /// the caller's reading zone of `a` and `b`, which they replace).
+    pub(crate) fn conic_between(
+        [a, apex, b]: [Point2; 3],
+        weight: f64,
+        [start, end]: [Point2; 2],
+    ) -> Option<Self> {
+        if !(weight.is_finite() && weight > 0.0) {
+            return None;
+        }
+        if weight > 1.0 {
+            // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
+            return Self::hyperbola(start, apex, end, weight);
+        }
+        if weight == 1.0 {
+            // at 1 a parabola: the polynomial quadratic of the same control points (the
+            // weights only reparametrise it), raised exactly to the cubic
+            let finite = [start, apex, end]
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite());
+            return finite.then(|| Self::parabola(start, apex, end));
+        }
+        let arc = crate::conic_ellipse(a, apex, b, weight)?;
+        let sense = if arc.end > arc.start {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        Some(Self::ellipse(
+            arc.centre,
+            arc.major,
+            arc.ratio,
+            [start, end],
+            sense,
+        ))
+    }
+
     /// The hyperbola arc from `start` through the control point `apex` to `end` of middle
     /// weight `weight` ([`Segment::Hyperbola`]); `None` unless the weight is finite and
     /// above 1 (below 1 it is an ellipse arc, at 1 a parabola, which a cubic holds exactly)

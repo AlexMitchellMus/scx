@@ -123,8 +123,12 @@ pub fn find_profiles(
     // chord of an ellipse arc or a cubic, which `origins` names.
     let mut origins: Vec<Origin> = Vec::new();
     let mut all: Vec<Atom> = Vec::new();
+    let zone = res.zone().mm();
     for chain in &joined.chains {
         for (seg, m) in chain.segments.iter().zip(&chain.members) {
+            if wrapped_by_join(seg, pieces_in.get(m.piece), zone) {
+                continue;
+            }
             if seg.is_general() {
                 let n = chords(seg);
                 let mut a = seg.start();
@@ -185,7 +189,6 @@ pub fn find_profiles(
     };
     let loops = trace(&kept, Touches::Decided, &exact)?;
     let through = two_exits(&kept);
-    let zone = res.zone().mm();
     let built = regions(
         &loops,
         &through,
@@ -864,6 +867,19 @@ fn cubic_part(p: [Point2; 4], lo: f64, hi: f64) -> [Point2; 4] {
     } else {
         split(head, lo / hi).1
     }
+}
+
+/// Whether `joined`, the piece `given` with its ends moved by the join, is a point the join
+/// turned the long way round: a piece no longer than the zone whose moved ends crossed, so
+/// the arc now runs nearly the whole circle. Such a piece is a point between its
+/// neighbours, as the pin's sketch `profiles.rs` makes a piece no longer than the end join
+/// tolerance one node (#14512: a split beside a line touching an arc leaves such arcs).
+fn wrapped_by_join(joined: &Segment, given: Option<&Segment>, zone: f64) -> bool {
+    let Some(given) = given else {
+        return false;
+    };
+    let before = given.length_bound();
+    before <= zone && joined.length_bound() > before + 2.0 * zone
 }
 
 fn sorted(mut v: Vec<usize>) -> Vec<usize> {

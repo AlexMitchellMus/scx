@@ -270,3 +270,70 @@ fn no_joins_is_extrude() {
     let none = joined(&r, &[vec![false; 5]], &plain(), 4.0);
     assert!(none.body.same_content(&b.body));
 }
+
+/// A traced profile NURBS curve (swap-seg1 slice 1): cut into its segments by
+/// `scx_planar::nurbs_segments` and extruded as one run, it is one wall, as the pin's
+/// extrusion of the curve as it is.
+fn nurbs_run(c: &scx_nurbs::NurbsCurve<2>) -> (Region, Vec<Vec<bool>>, usize) {
+    let segs = scx_planar::nurbs_segments(c).unwrap();
+    let n = segs.len();
+    let joins = vec![(0..n).map(|i| i > 0).collect()];
+    (region(segs, vec![]), joins, n)
+}
+
+#[test]
+fn a_closed_c2_spline_curve_is_one_wall() {
+    // A clamped closed cubic B-spline on simple inner knots, its first and last points equal:
+    // cut by knot insertion into four cubics.
+    let pts = vec![
+        [0.0, 0.0],
+        [6.0, -1.0],
+        [9.0, 3.0],
+        [7.0, 8.0],
+        [1.0, 9.0],
+        [-3.0, 4.0],
+        [0.0, 0.0],
+    ];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
+    let c = scx_nurbs::NurbsCurve::new(scx_nurbs::KnotVector::new(3, knots).unwrap(), pts, None)
+        .unwrap();
+    let (r, joins, n) = nurbs_run(&c);
+    assert_eq!(n, 4);
+    truths(&r, &joins, &plain(), &[vec![(0..n).collect()]]);
+    truths(&r, &joins, &tilted(), &[vec![(0..n).collect()]]);
+}
+
+#[test]
+fn an_ellipse_of_four_rational_quarters_is_one_wall() {
+    // The traced form of a whole ellipse (6848): four rational quadratic quarters on knots of
+    // multiplicity 2, read as four ellipse arcs and joined back into one wall.
+    let (a, b) = (6.0, 3.5);
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let pts: Vec<[f64; 2]> = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ]
+    .iter()
+    .map(|q| [q[0] * a, q[1] * b])
+    .collect();
+    let w = vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0];
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let c = scx_nurbs::NurbsCurve::new(scx_nurbs::KnotVector::new(2, knots).unwrap(), pts, Some(w))
+        .unwrap();
+    let (r, joins, n) = nurbs_run(&c);
+    assert_eq!(n, 4);
+    truths(&r, &joins, &plain(), &[vec![(0..n).collect()]]);
+    let m = joined(&r, &joins, &plain(), 4.0);
+    // One wall: a rim at each height and one upright, its seam.
+    assert_eq!(m.body.edges().count(), 3);
+    let v = volume(&m.body, Point3::ORIGIN);
+    let want = PI * a * b * 4.0;
+    assert!((v - want).abs() <= 1e-9 * want, "{v} {want}");
+}
