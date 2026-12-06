@@ -43737,3 +43737,11 @@ instructions:u, one pinned core, best of 3, 11 calls minus 1; scx's test build a
 is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn-over`): the skin through the stations
 and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD row asked).
 solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.
+
+## swap-misc11 port slice 1 as built (12-06): PF1512 projected spline pcurve on a plane, gap in closed form
+- Beyond pin in method only (the pin samples the gap; scx bounds it). `scx_surface::gap::chart::plane_spline_gap`: on a plane, `S(p(t)) - C(t)` for a pcurve projected from the edge's B-spline onto the plane, sharing its knots, is itself the B-spline with points `o + u_i x + v_i y - P_i`. The hull of each span's points bounds it in closed form. Before, `chart::self_gap` took only OnChart pcurves, so the generic jets search ran out of budget on such an edge (swap-misc10: 16806 edge 3, 6304 units, [5e-10, 1.05e-5]). A pcurve with other knots is left to the search.
+- Rebased onto area-swap-misc9-1 (f101c96e5) without the PF1512 WIP margin commit (78aeb35fe). That WIP commit is what brought 16806's (3,5) loft/cylinder pair into the offset gate (FacesCross AtAllowance, the face 3 net's accuracy equals the allowance). With this slice alone, 16806 #5 shell builds truth (27 s call, 28.4 s case) and 15513 thicken three-span in/out 250 build truth.
+- Tests: `gap::tests::self_chart::a_projected_spline_on_a_plane_bounds_the_height_in_closed_form`, `a_plane_pcurve_with_other_knots_is_left_to_the_search`; rig 16806 is the case test.
+- sampled: none. retries: none (a route chosen from the pcurve's form, before anything is asked). solidcore bugs: none.
+- G-25 P1 (maker-decided bands) is not built here: it is filed as its own row, PF1550 (same-uv offsets only, width per face in uv, multi-edge sides as a follow-up).
+- Cost (instructions:u, one pinned core, best of 2, whole rig case; area-swap-misc9-1 f101c96e5 vs this slice on it): 16806 649.48 G -> 645.65 G (0.994x); 15513 thicken three-span out 250 322.256 G -> 322.254 G (1.000x). The pin's op was not measured. slow-downs: none measured; corpus case-cost not run (coordinator's, per gate batch).
