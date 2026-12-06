@@ -154,7 +154,7 @@ pt-250896232e390993#0 refused - pin=built blend_too_large
 pt-25205966e87eb5c8#0 built - pin=built -
 pt-257f4a4f88faa674#0 built - pin=built -
 pt-258ae7be7cdb13bd#0 built - pin=built -
-pt-258d210377461fd4#0 unsupported - pin=built BL7n: geom_rib_trace
+pt-258d210377461fd4#0 built - pin=built -
 pt-25f139608e07b2a6#0 built - pin=built -
 pt-25fd54d23b1ce12b#0 built - pin=built -
 pt-262d5bd6a7b61b1c#0 built - pin=built - differs=1e-5
@@ -319,7 +319,7 @@ pt-46e6177ba105157f#0 built - pin=built -
 pt-4744dff3c20a1baa#0 built sampled pin=built owed=PinRetry
 pt-47c3adf1a4621f7a#0 built - pin=built -
 pt-47c44d6fff46897a#0 built - pin=built -
-pt-47d1269d27f2179f#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-47d1269d27f2179f#0 built - pin=built -
 pt-4889b230ea35ee9e#0 built sampled pin=built owed=RibTrace
 pt-48cacdd2c881aaba#0 built - pin=built -
 pt-48db176c2a034057#0 built sampled pin=built owed=RailEnd
@@ -655,7 +655,7 @@ pt-847df3b97ce1c8f6#0 built - pin=built -
 pt-8484fedb1156e126#0 built - pin=built -
 pt-8491b74f7d0772c6#0 built - pin=built -
 pt-84ad90f7abc4e3f2#0 built - pin=built -
-pt-8537e889f374c63e#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-8537e889f374c63e#0 built - pin=built -
 pt-85421a12600e18be#0 refused - pin=refused blend_too_large
 pt-855f83490a295752#0 built sampled pin=built owed=RailMeetings
 pt-859a93d35e74df8c#0 unsupported - pin=refused trace_roll_on
@@ -785,7 +785,7 @@ pt-9e54db673bf625b7#0 built - pin=built -
 pt-9e77ae63d633f203#0 built - pin=refused -
 pt-9e9970ee4ada622e#0 built sampled pin=built owed=ScxRetry
 pt-9ef9bb24a6efd491#0 built - pin=refused -
-pt-9f34c9452d25e060#0 unsupported - pin=built BL7n: geom_rib_trace
+pt-9f34c9452d25e060#0 built - pin=built -
 pt-9f50dac10e1934ff#0 built - pin=built -
 pt-9f5de007e06e2541#0 refused - pin=refused geom_past_side_edge fits 1.4900000
 pt-9f8201170a93152f#0 built - pin=built -
@@ -973,7 +973,7 @@ pt-c244bcd72e2105d1#0 built - pin=refused -
 pt-c24b6e4e6c03f2d6#0 failed - pin=built blend_loop
 pt-c279d2446506f02f#0 built sampled pin=built owed=RailMeetings
 pt-c2cf0262be20a82e#0 built - pin=built -
-pt-c30576cb08a6517b#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-c30576cb08a6517b#0 built - pin=built -
 pt-c39a7a3898ae6bd5#0 built sampled pin=built owed=RibTrace
 pt-c3b777803ff423a7#0 refused - pin=refused blend_via_setback: AtEnd
 pt-c4344db353273337#0 built - pin=built -
@@ -997,7 +997,7 @@ pt-c8cc2c6dcd552538#0 built - pin=built -
 pt-c8db41ba7a233935#0 built - pin=built -
 pt-c8ed1b8440df61ef#0 built - pin=built -
 pt-c90a76fe1f0165aa#0 built - pin=built -
-pt-c93da39137535d56#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-c93da39137535d56#0 built - pin=built -
 pt-c963274792443a41#0 built - pin=built -
 pt-c963c78f00cba679#0 built - pin=built -
 pt-c968874193b59312#0 unsupported - pin=refused geom_run_out
@@ -1043,7 +1043,7 @@ pt-d09793dc91925ffa#0 built MISSED pin=built owed=RailEnd differs=1e-4
 pt-d0c484a103b90942#0 built sampled pin=built owed=RibTrace
 pt-d0cda3c22e875c24#0 built - pin=built -
 pt-d0e0c87458044017#0 built - pin=built -
-pt-d0e1b7ce2716bd81#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-d0e1b7ce2716bd81#0 built - pin=built -
 pt-d11edbbf1ddcf7c1#0 built sampled pin=built owed=RibTrace
 pt-d1386a2eda5c16e4#0 refused - pin=refused blend_too_large
 pt-d13c7b5f65269629#0 built - pin=built -
@@ -1225,7 +1225,7 @@ pt-f56c1e50b31c8e69#0 built - pin=built -
 pt-f5875a43fc1bb65f#0 built - pin=built -
 pt-f58fe487cc761fc9#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
 pt-f5ced6496b70caa5#0 built - pin=built -
-pt-f60169c5b5c01b75#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-f60169c5b5c01b75#0 built - pin=built -
 pt-f6129bb3e45425fc#0 built - pin=built -
 pt-f61b6837cde6b721#0 built - pin=built -
 pt-f68378c00a98c04b#0 built - pin=built -

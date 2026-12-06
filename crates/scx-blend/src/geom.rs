@@ -3964,6 +3964,14 @@ impl Ctx<'_> {
                 }
             }
         }
+        // each crossing at the round's and its two end faces' common point (the pin's #3062)
+        for (j, (b, a)) in best.iter_mut().zip(&along).enumerate() {
+            if let (Some((_, p)), Some(&f0), Some(&f1)) =
+                (b.as_mut(), faces.get(j), faces.get(j + 1))
+            {
+                *p = self.on_three(surface, [f0, f1], a, *p, reach, budget)?;
+            }
+        }
         // the points the cut runs through in turn: rail 0's end, each crossing, rail 1's end
         let mut at = Vec::with_capacity(best.len() + 2);
         at.push(q[0]);
@@ -4050,6 +4058,52 @@ impl Ctx<'_> {
             });
         }
         Ok((out, chain.clone()))
+    }
+
+    /// Crossing `p` of the end faces' shared edge `a` (between `faces`) with the round
+    /// `surface`, placed at the three surfaces' common point ([`Implicit::common_point`]):
+    /// the pin's `place_on_three_surfaces` (#3062). Where the round crosses the edge at a
+    /// grazing angle, the edge's curve (a fit, within its recorded accuracy of the faces'
+    /// true crease) fixes the crossing along the edge only to that accuracy over the angle's
+    /// sine, and the round's cut on each face comes within the zone of the other face at a
+    /// different point: the cuts then do not meet at `p`. The common point is taken where
+    /// it lies on the edge to within the edge's recorded accuracy (`reach` for an edge with
+    /// none), so the edge, re-ended there, still holds its vertex; the pin takes it where
+    /// it has moved within its vertex's tolerance. Else, and where the surfaces have no
+    /// implicit form or the solve does not settle, `p` as it was (the pin's too). Decided
+    /// from the geometry, not a second try: the crossing is the edge's either way.
+    #[allow(clippy::too_many_arguments)]
+    fn on_three(
+        &self,
+        surface: &Surface,
+        faces: [FaceId; 2],
+        a: &Crossed,
+        p: Point3,
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<Point3, GeomError> {
+        let [f0, f1] = faces.map(|f| self.body.face(f).and_then(|f| Implicit::of(f.surface())));
+        let (Some(round), Some(f0), Some(f1)) = (Implicit::of(surface), f0, f1) else {
+            return Ok(p);
+        };
+        let Some(c) = Implicit::common_point([&round, &f0, &f1], p) else {
+            return Ok(p);
+        };
+        if c == p {
+            return Ok(p);
+        }
+        let within = self
+            .body
+            .edge(a.x)
+            .and_then(scx_brep::Edge::accuracy)
+            .map_or(reach, |r| r.acc.length().mm().max(reach));
+        let off = match a.curve.invert_within(c, Some(&a.wide), budget, self.stop) {
+            Ok(i) => i.foot().distance,
+            Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+            Err(_) => return Ok(p),
+        };
+        Ok(if off <= within { c } else { p })
     }
 
     /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has

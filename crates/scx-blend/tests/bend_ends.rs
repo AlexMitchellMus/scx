@@ -14,8 +14,8 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, RollWhy,
-    Size, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, Size,
+    blend_with,
 };
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
@@ -1075,14 +1075,92 @@ fn an_upright_round_runs_on_into_the_top_round() {
         }
     );
     assert!(short, "0.41743: {err:?}");
-    // the crease's old end is 8e-10 off the round, not told from a crossing
-    let err = blend(&body, at, Section::Circle, 0.41745).unwrap_err();
-    let cap = matches!(
-        err,
-        InsertError::Unrolled {
-            why: RollWhy::Cap { .. },
-            ..
+    // the crease's old end is 8e-10 off the round: its cut now meets the three faces' common
+    // point (#3062, row PF1598) and the round builds
+    {
+        let r = 0.41745;
+        let out = blend(&body, at, Section::Circle, r)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"))
+            .done
+            .body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
+        let (got, want) = (mass(&body) - mass(&out), upright_taken(r));
+        assert!(((got - want) / want).abs() < 1e-8, "{r}: {got} {want}");
+    }
+}
+
+/// What the upright's round of radius `r` takes from the section at height `z` of the box of
+/// [`an_upright_round_runs_on_into_the_top_round`] (the pin's
+/// `round_runs_out_past_its_side_edge.rs`): the corner outside the round's circle under the
+/// lower of the two top rounds.
+fn upright_layer(z: f64, r: f64) -> f64 {
+    let s = |h: f64, c: f64| (h * h - c * c).max(0.0).sqrt();
+    let x = if z <= 17.0 {
+        60.0
+    } else {
+        57.0 + s(3.0, z - 17.0)
+    };
+    let y = if z <= 15.0 {
+        40.0
+    } else {
+        35.0 + s(5.0, z - 15.0)
+    };
+    let (a, b) = (x - (60.0 - r), y - (40.0 - r));
+    if a <= 0.0 || b <= 0.0 || a * a + b * b <= r * r {
+        return 0.0;
+    }
+    let under = |t: f64| 0.5 * (t * s(r, t) + r * r * fmath::asin((t / r).min(1.0)));
+    let x0 = s(r, b);
+    a * b - (b * x0.min(a) + (under(a) - under(x0)).max(0.0))
+}
+
+/// What the upright's round takes in all: constant to z = 15, Simpson's rule above (the
+/// pin's `taken`).
+fn upright_taken(r: f64) -> f64 {
+    let n = 100_000;
+    let mut sum = 15.0 * upright_layer(7.5, r);
+    for (lo, hi) in [(15.0, 17.0), (17.0, 20.0)] {
+        let h = (hi - lo) / f64::from(n);
+        let mut s = upright_layer(lo, r) + upright_layer(hi, r);
+        for i in 1..n {
+            s +=
+                f64::from(if i % 2 == 1 { 4 } else { 2 }) * upright_layer(lo + f64::from(i) * h, r);
         }
-    );
-    assert!(cap, "0.41745: {err:?}");
+        sum += s * h / 3.0;
+    }
+    sum
+}
+
+/// The pin's `the_upright_round_runs_on_until_it_leaves_the_material` (#3062, row PF1598):
+/// the upright of the box of [`an_upright_round_runs_on_into_the_top_round`] rounded at the
+/// pin's radii, each a valid solid of 9 faces whose volume is the closed form's to 1e-8. From
+/// r 0.48 to 0.65 the round crosses the seam of the r 5 and r 3 rounds at a grazing angle,
+/// so the cuts meet at the three faces' common point.
+#[test]
+fn the_upright_round_runs_on_until_it_leaves_the_material() {
+    let q = Point2::new;
+    let c = [q(0.0, 0.0), q(60.0, 0.0), q(60.0, 40.0), q(0.0, 40.0)];
+    let outline = (0..4).map(|i| Segment::line(c[i], c[(i + 1) % 4]));
+    let mut body = extrude(outline.collect(), 20.0);
+    for (at, r) in [
+        (Point3::new(30.0, 40.0, 20.0), 5.0),
+        (Point3::new(60.0, 17.5, 20.0), 3.0),
+    ] {
+        body = blend(&body, at, Section::Circle, r).unwrap().done.body;
+    }
+    let at = Point3::new(60.0, 40.0, 7.5);
+    let v0 = mass(&body);
+    for r in [2.0, 1.0, 0.7, 0.65, 0.6, 0.55, 0.5, 0.48, 0.45, 0.42] {
+        let out = blend(&body, at, Section::Circle, r)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"))
+            .done
+            .body;
+        let report = within(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{r}: {report:?}");
+        assert_eq!(out.faces().count(), 9, "{r}");
+        let want = v0 - upright_taken(r);
+        let got = mass(&out);
+        assert!(((got - want) / want).abs() < 1e-8, "{r}: {got} {want}");
+    }
 }
