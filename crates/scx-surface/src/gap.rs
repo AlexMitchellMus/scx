@@ -37,7 +37,8 @@
 //! line in `u` at a fixed `v`) is the same series on the definition's own turn (row
 //! `PF1620`). Every other pcurve goes through [`Surface::box_over`] and the jets as before;
 //! on a revolution whose generator's spans the pcurve's arcs hold, through the definition's
-//! own formula on each arc ([`revolution_arcs`]), not its net.
+//! own formula on each arc for an angle line along the generator ([`revolution_arcs`]), not
+//! its net.
 //!
 //! **Through the axis** (PF1152). `rho = sqrt(x^2 + y^2)` has no bounded derivatives where a
 //! curve meets the axis, so beside a horn torus's pinch pole the chord bound fails and the
@@ -1320,24 +1321,25 @@ fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
     }
 }
 
-/// The arcs a revolution's `uv` is cut at for its own formula ([`Procedural::eval`]), where
-/// each part lies on one arc of the turn and one span of the generator: the turn's quarter
-/// arcs in `u`; in `v` a conic generator's quarter arcs, or for a NURBS generator the arcs
-/// of an angle line in `v` whose breaks hold every interior knot (a circle's exact form, a
-/// spindle's generator, row `PF1620`). `None` for any other definition or generator.
+/// The arcs a revolution's `uv` is cut at for its own formula ([`Procedural::eval`]) under
+/// an angle line in `v` (a rim along the generator), where each part lies on one arc of the
+/// turn and one span of the generator: the turn's quarter arcs in `u`; in `v` the line's
+/// arcs, which must be a conic generator's quarter arcs, or for a NURBS generator have
+/// breaks holding every interior knot (a circle's exact form, a spindle's generator, row
+/// `PF1620`). `None` for any other pcurve, definition or generator.
 fn revolution_arcs(p: &Procedural, pcurve: &Curve2) -> Option<(Option<Arcs>, Option<Arcs>)> {
     let Definition::Revolution(r) = p.definition() else {
         return None;
     };
-    let ((u, _), (v, _)) = p.cuts(1);
-    if v.is_some() {
-        return Some((u, v));
-    }
     let Curve2::AngleLine(l) = pcurve else {
         return None;
     };
     if l.axis() != AngleAxis::V || l.arcs().is_mobius() {
         return None;
+    }
+    let ((u, _), (v, _)) = p.cuts(1);
+    if v.is_some() {
+        return (v == Some(l.arcs())).then_some((u, v));
     }
     let g = r.generator_nurbs()?;
     let d = g.domain();
@@ -1867,8 +1869,8 @@ pub fn pcurve_edge_gap(
         };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
-    // Any other pcurve on a revolution whose generator's arcs it can be cut at: the
-    // definition's own formula on each arc, as an analytic kind's (row `PF1620`).
+    // A rim along a revolution's generator, cut at the generator's arcs: the definition's
+    // own formula on each arc, as an analytic kind's (row `PF1620`).
     if let Surface::Procedural(p) = surface
         && let Some(arcs) = revolution_arcs(p, pcurve)
     {
