@@ -73,6 +73,7 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS41 | hlr | a torus contour is drawn as chords between exact points of its closed form, sag checked at the middles (the shape of the pin's sampled silhouette polylines; Owed::TorusChords) | certified crossings and visibility on the exact offset-ellipse image of the contour | drops TorusChords; exact spans | SH2-1, PF1506 |
 | PS42 | blend | a round's rib on an end face's grown continuation is marched up front (pin calc_end_edge_geom), owing RibTrace | a certified trace to the caller's bound | certified ribs; cubic_end (0,-2) and (10,3) back to certified | SS17-1, PF1505 |
 | PS43 | sweep | a sweep corner next to an arc piece is swept run by run, cut back by SolidCraft's padded mitre box (1.1, 1e-3, 0.05) and united | an exact mitre on the torus/cone/sphere wall once curves get a procedural arm | drops heuristic padding and two Booleans per run | SG1-1, KC-3 |
+| PS44 | nurbs | reduce_to_points removes knots greedily on the pin's linked list of units with a heap, one certified deviation check at the end | a span tree of removals reusing remove_knots' per-span certificates | each removal certified on its own | DC1-2, DC-411 |
 
 Pending (decided when the slice lands):
 
