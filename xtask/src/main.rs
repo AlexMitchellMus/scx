@@ -112,6 +112,7 @@ fn main() -> ExitCode {
         Some("layers") => layers(&root),
         Some("headers") => headers(&root),
         Some("pin") => pin(&root),
+        Some("link-pin") => link_pin(&root, args.get(1..).unwrap_or(&[])),
         Some("sync-pin-cases") => sync_pin_cases(&root, args.get(1..).unwrap_or(&[])),
         Some("bodydiff") => bodydiff(&root),
         Some("cov") => cov(&root, args.get(1..).unwrap_or(&[])),
@@ -130,7 +131,7 @@ fn main() -> ExitCode {
         Some("parity-table") => parity::run(&root, args.get(1..).unwrap_or(&[])),
         Some("warm-target") => warm_target::run(&root, args.get(1..).unwrap_or(&[])),
         Some("test-list") => test_programs::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
+        _ => Err("usage: cargo xtask <layers | headers | pin | link-pin [dir] | sync-pin-cases [--pin dir] [--check] | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets] | sampled-ledger [--check] | pin-ledger <--check pin-dir | --list pin-dir | --list-scx> | solidcore-bugs | parity-table --sha SHA --out DIR [--counts DIR] [--outcomes DIR] [--pf-map FILE] | parity-table --diff OLD NEW | test-list [crate ...] | warm-target <prepare --target DIR [--writer] | seal --target DIR>>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -342,7 +343,11 @@ fn workspace_members(root: &Path) -> Result<Vec<String>, String> {
 /// because they link the pinned solidcore (80 QK14), so that no build of the workspace
 /// compiles or needs the pin checkout.
 fn own_workspaces(root: &Path) -> Result<Vec<String>, String> {
-    Ok(manifest_list(&read(&root.join("Cargo.toml"))?, "exclude")?.unwrap_or_default())
+    // `.scx-pin`, the link to the pin checkout, is excluded too (so cargo does not take the pin's
+    // crates for members of this workspace) but is not one of ours: the pin is not linted.
+    let mut dirs = manifest_list(&read(&root.join("Cargo.toml"))?, "exclude")?.unwrap_or_default();
+    dirs.retain(|d| !d.starts_with('.'));
+    Ok(dirs)
 }
 
 /// The list a top-level `key = [...]` of a manifest holds, or `None` without one.
@@ -835,6 +840,65 @@ fn pin_rev(dir: &Path) -> Result<&'static str, String> {
         dir.display(),
         head.trim()
     ))
+}
+
+/// The comparison pin the recorder and the bench crate link: the commit `scx-difftest`'s build
+/// script names (`pub const PIN`), whose checkout is `sc-wt/scx-pin-<first ten digits>`.
+fn recorder_pin(root: &Path) -> Result<String, String> {
+    let text = read(&root.join("crates/scx-difftest/build.rs"))?;
+    text.lines()
+        .find_map(|l| {
+            l.strip_prefix("pub const PIN: &str = \"")?
+                .split('"')
+                .next()
+        })
+        .map(str::to_string)
+        .ok_or_else(|| "crates/scx-difftest/build.rs names no `pub const PIN`".to_string())
+}
+
+/// `link-pin [DIR]`: points the gitignored link `.scx-pin` at the repository root to the
+/// pin checkout, which the recorder's and the bench crate's path dependencies go through, so
+/// any worktree finds the pin wherever it sits. DIR, else `$SCX_PIN_DIR`, else the first
+/// `sc-wt/scx-pin-<pin>` found beside this repository or beside any directory above it. Checks
+/// the checkout is at the pin (or has a `solidcore/` tree) before it links.
+fn link_pin(root: &Path, args: &[String]) -> Result<String, String> {
+    let pin = recorder_pin(root)?;
+    let name = format!("scx-pin-{}", pin.get(..10).unwrap_or(&pin));
+    let dir = match args
+        .first()
+        .cloned()
+        .or_else(|| std::env::var("SCX_PIN_DIR").ok())
+    {
+        Some(d) => PathBuf::from(d),
+        None => root
+            .ancestors()
+            .skip(1)
+            .map(|a| a.join("sc-wt").join(&name))
+            .find(|c| c.is_dir())
+            .ok_or_else(|| {
+                format!(
+                    "link-pin: no sc-wt/{name} above {}; pass DIR or set SCX_PIN_DIR",
+                    root.display()
+                )
+            })?,
+    };
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("link-pin: {}: {e}", dir.display()))?;
+    let head = git_in(&dir, &["rev-parse", "HEAD"])?;
+    if head.trim() != pin && git_in(&dir, &["rev-parse", "HEAD:solidcore"]).is_err() {
+        return Err(format!(
+            "link-pin: {} is at {}, not the pin {pin}",
+            dir.display(),
+            head.trim()
+        ));
+    }
+    let link = root.join(".scx-pin");
+    if link.symlink_metadata().is_ok() {
+        fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+    }
+    std::os::unix::fs::symlink(&dir, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    Ok(format!("link-pin: {} -> {}", link.display(), dir.display()))
 }
 
 /// The pinned checkout is at [`PIN`] (or has its tree) and clean (the difftest's build

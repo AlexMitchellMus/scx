@@ -589,6 +589,26 @@ as one command: a hole, a gear, an emboss, a fill, a hatch.
 6. **Named for the family.** `scx-gears`, `scx-plastic`, `scx-drawing`; never a generic word such as
    "features", "helpers" or "utils".
 
+## 11. Value types
+
+Added 12-06 (owner). Apps use scx's plain value types throughout, not only at scx calls, so these
+types are a shared vocabulary as well as kernel inputs.
+
+1. **Generic value types stay generic.** scx-num's points, vectors, unit vectors, `Frame` and
+   `Transform`, and scx-profile's loose profile data, are plain maths. They carry no kernel
+   meaning: no `Resolution`, no ids, no check state, no tie to a body. Readable fields, `const fn
+   new`, the constants, the component operators and `From`/`Into` arrays stay. A type that needs a
+   check or a tolerance is a separate type built from these, never a change to them.
+2. **Loose data takes any value.** The loose profile and plane types hold whatever a sketch, file
+   or plugin gives, losslessly (a whole circle keeps its seam angle, a Bézier its degree). The
+   kernel refuses bad values when it uses them, with a typed error; making loose data never fails.
+3. **No serde.** No scx library crate implements `Serialize` or `Deserialize` or has a serde feature
+   (the unpublished difftest and pin-record crates may read pin data with it). Wire and file formats
+   belong to the app; scx's own persisted form is `scx_record`.
+4. **No `Display` on value types.** Points, vectors, frames and profile data implement `Debug`
+   only. How a value is shown (precision, `-0`) is the app's choice. Errors keep `Display` (§10
+   rule 4).
+
 ---
 
 ## Questions for the owner
