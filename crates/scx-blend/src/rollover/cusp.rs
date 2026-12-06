@@ -36,6 +36,7 @@ use scx_surface::Surface;
 
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::plan::{Character, character};
+use crate::retried::Retried;
 use crate::{Bend, BlendAsk, BlendOptions, Blended, InsertError, Plan};
 
 /// A corner blended in two passes, at a cusp or at a ledge ([`super::ledge`]): the convex
@@ -62,8 +63,8 @@ pub(crate) fn cusps(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<RollOver>, InsertError> {
-    let mut found = Vec::new();
+) -> Result<Retried<Vec<RollOver>>, InsertError> {
+    let (mut found, mut retried) = (Vec::new(), None);
     for corner in plan.corners() {
         let at = corner.vertex();
         let refused = routes.iter().any(|(v, r)| {
@@ -83,6 +84,7 @@ pub(crate) fn cusps(
         }
         if let Some(ring) =
             crate::corner::mixed_rounds(body, plan, asks, corner, tol, budget, stop)?
+                .owing(&mut retried)
         {
             found.push(RollOver {
                 convex: ring.convex,
@@ -90,7 +92,10 @@ pub(crate) fn cusps(
             });
         }
     }
-    Ok(found)
+    Ok(Retried {
+        value: found,
+        retried,
+    })
 }
 
 /// Whether `e` stands for an answer to pass on: a spent budget or a stop.
@@ -341,7 +346,8 @@ pub(crate) fn splits_out(
     routes: &[(VertexId, CornerRoute)],
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<(Brep, Changes)>, InsertError> {
+) -> Result<Retried<Option<(Brep, Changes)>>, InsertError> {
+    let mut retried = None;
     let res = cx.doc.resolution();
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let mut splits: Vec<(EdgeId, FaceId, FaceId)> = Vec::new();
@@ -386,6 +392,7 @@ pub(crate) fn splits_out(
                 budget,
                 cx.stop,
             )?
+            .owing(&mut retried)
             .is_none()
         {
             continue;
@@ -397,7 +404,10 @@ pub(crate) fn splits_out(
         }
     }
     if splits.is_empty() {
-        return Ok(None);
+        return Ok(Retried {
+            value: None,
+            retried,
+        });
     }
     let mut draft = body.edit();
     for &(e, a, b) in &splits {
@@ -409,17 +419,26 @@ pub(crate) fn splits_out(
             .face(a)
             .map(|f| (f.surface().clone(), Length::from_mm(0.0)))
         else {
-            return Ok(None);
+            return Ok(Retried {
+                value: None,
+                retried,
+            });
         };
         if crate::own_splits::put(&mut draft, body, b, &onto, cx).is_none()
             || draft
                 .merge_faces_across(e, &BTreeSet::new(), cx.doc)
                 .is_err()
         {
-            return Ok(None);
+            return Ok(Retried {
+                value: None,
+                retried,
+            });
         }
     }
-    Ok(draft.finish(cx.doc).ok())
+    Ok(Retried {
+        value: draft.finish(cx.doc).ok(),
+        retried,
+    })
 }
 
 /// Whether two surfaces [`scx_surface::same_surface`] calls one have the same side out: that

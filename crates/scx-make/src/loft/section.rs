@@ -1365,6 +1365,68 @@ pub(super) fn stations(pieces: &[Piece]) -> (Vec<f64>, f64) {
     (out, total)
 }
 
+/// For each wall of the matched sections `placed` (`joins` its runs, none for a wall per
+/// piece), the segments of each given section it runs over, `[section][wall]`, increasing:
+/// the pin's `MatchedSection::from` (`ops::sweep::match_loft_section_runs`), read for a
+/// whole wall. Matching only cuts, turns and restarts a section's pieces, so each matched
+/// piece lies on one given segment: the one whose stretch of the loop, as given and placed
+/// alike ([`pieces_in`]), holds the piece's middle.
+///
+/// # Errors
+///
+/// As [`pieces_in`] (never, for sections that matched).
+pub(super) fn sources(
+    sections: &[Section],
+    placed: &[Placed],
+    joins: Option<&[bool]>,
+) -> Result<Vec<Vec<Vec<usize>>>, LoftError> {
+    let mut out = Vec::with_capacity(sections.len());
+    for (k, (section, p)) in sections.iter().zip(placed).enumerate() {
+        let given = pieces_in(k, &section.frame, &section.segments, p.a, p.s)?;
+        let (before, total) = stations(&given);
+        let mut walls: Vec<Vec<usize>> = Vec::new();
+        // Each matched piece's middle, by length round the given loop, and its wall.
+        let mut middles: Vec<(f64, usize)> = Vec::with_capacity(p.pieces.len());
+        // perf: one `nearest` over the whole given loop per matched piece, O(pieces x
+        // segments) per section (a free piece's foot is a search); a walk from the last
+        // answer would be linear. Measured in the slice report.
+        for (j, piece) in p.pieces.iter().enumerate() {
+            let at = nearest(&given, &before, piece.point(0.5), 0.0);
+            let from = before.partition_point(|&b| b <= at).saturating_sub(1);
+            let carries_on = j > 0 && joins.is_some_and(|on| on.get(j).copied().unwrap_or(false));
+            match walls.last_mut() {
+                Some(wall) if carries_on => wall.push(from),
+                _ => walls.push(vec![from]),
+            }
+            middles.push((at, walls.len() - 1));
+        }
+        // A segment no piece lies on has no length (a corner drawn twice): as in the pin, the
+        // wall before it runs over it, the one whose piece's middle comes last before it.
+        let named: Vec<bool> = (0..given.len())
+            .map(|i| walls.iter().any(|w| w.contains(&i)))
+            .collect();
+        for (i, &b) in before.iter().enumerate() {
+            if named.get(i) == Some(&true) {
+                continue;
+            }
+            let back = |at: f64| (b - at).rem_euclid(total.max(f64::MIN_POSITIVE));
+            let last = middles
+                .iter()
+                .min_by(|x, y| back(x.0).total_cmp(&back(y.0)))
+                .map(|&(_, w)| w);
+            if let Some(wall) = last.and_then(|w| walls.get_mut(w)) {
+                wall.push(i);
+            }
+        }
+        for wall in &mut walls {
+            wall.sort_unstable();
+            wall.dedup();
+        }
+        out.push(walls);
+    }
+    Ok(out)
+}
+
 /// The place of the point nearest `q` on `pieces`, by length from vertex 0: the first of those
 /// within `tie` of each other.
 pub(super) fn nearest(pieces: &[Piece], before: &[f64], q: Point2, tie: f64) -> f64 {

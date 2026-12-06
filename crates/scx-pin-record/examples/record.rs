@@ -23,7 +23,11 @@ const RECORDERS: &[(&str, fn())] = &[
     ("bodies", t_bodies::record),
     ("line_family", t_line_family::record),
     ("booleans", t_booleans::record),
+    // The pin's own Boolean tests' calls, captured (`scx-pin-record/capture`).
+    ("booleans_pin_tests", t_booleans::record_pin_tests),
     ("fillets", t_fillets::record),
+    // The pin's own blend tests' calls, captured (`scx-pin-record/capture`).
+    ("fillets_pin_tests", t_fillets::record_pin_tests),
     ("gsolve", t_gsolve::record),
     ("local", t_local::record),
     ("mass", t_mass::record),

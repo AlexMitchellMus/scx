@@ -1,0 +1,70 @@
+# Written for solidcorex.
+# The pin's own tests, run with their op calls captured as recorded pin cases (parity table
+# source 2, coord row parity-rec1): this package's library is named `solidcore_ops` and is
+# the pin's `solidcore-ops` with its op entries wrapped, so the pin's test files, built here
+# unchanged as this package's tests, call the wrappers. Each wrapper writes the call's input
+# body (the pin's record) and its op and params as a case file `t_fillets` / `t_booleans`
+# read, then makes the pin's own call. See `src/lib.rs`.
+[package]
+name = "scx-pin-capture"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+publish = false
+autotests = false
+
+[lib]
+name = "solidcore_ops"
+path = "src/lib.rs"
+
+[dependencies]
+real_ops = { package = "solidcore-ops", path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops" }
+# The names the pin's test files use (solidcore-ops' own dependencies and dev-dependencies).
+solidcore = { path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore" }
+solidcore-record = { path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-record" }
+solidcore-convert = { path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-convert" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+flate2 = "1.1"
+
+[features]
+# solidcore-ops' feature, off, so its test files build as they do at the pin.
+profile = []
+
+# solidcore-ops' integration tests as the pin builds them: one binary of every file in tests/.
+[[test]]
+name = "ops"
+path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops/tests/ops/main.rs"
+
+# The files that are test targets of their own at the pin (the rig corpus runner and the SSI
+# corpus left out: they make no test-built call).
+[[test]]
+name = "boolean"
+path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops/tests/boolean.rs"
+
+[[test]]
+name = "fixes"
+path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops/tests/fixes.rs"
+
+[[test]]
+name = "issue_3012_filleted_boxes_apart"
+path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops/tests/issue_3012_filleted_boxes_apart.rs"
+
+[[test]]
+name = "issue_3045_round_at_plate_arc_end"
+path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops/tests/issue_3045_round_at_plate_arc_end.rs"
+
+[[test]]
+name = "round_between_crossing_cylinders"
+path = "../../../../sc-wt/scx-pin-08ddd4cd09/solidcore/crates/solidcore-ops/tests/round_between_crossing_cylinders.rs"
+
+# Its own workspace, as the recorder's.
+[workspace]
+
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 3

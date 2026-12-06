@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 14
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          15.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-0a4b738d70c42f4a",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::smooth_end_across_sloped_step_builds_without_crossed_faces"
+  ],
+  "records": "bodies/c07dfa7ba205b11e.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

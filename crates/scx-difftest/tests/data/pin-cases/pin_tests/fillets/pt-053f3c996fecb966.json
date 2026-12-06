@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 15
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          3.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-053f3c996fecb966",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_seam_band.rs::a_refused_round_beside_the_pins_seam_refuses_as_its_twin_and_leaves_the_body"
+  ],
+  "records": "bodies/b830c6d67f4a3c23.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

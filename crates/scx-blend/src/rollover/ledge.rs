@@ -26,6 +26,7 @@ use scx_surface::{Surface, plane_bound};
 use super::cusp::RollOver;
 use crate::corner::{MixedRing, PIN_TANGENCY_SIN};
 use crate::plan::{Character, character};
+use crate::retried::Retried;
 use crate::{Bend, BlendAsk, InsertError, Plan};
 
 /// The ledges of `plan`'s corners (the pin's `classify_roll_over`): a [`MixedRing`] of four
@@ -41,20 +42,23 @@ pub(crate) fn ledges(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<RollOver>, InsertError> {
-    let mut found = Vec::new();
+) -> Result<Retried<Vec<RollOver>>, InsertError> {
+    let (mut found, mut retried) = (Vec::new(), None);
     for corner in plan.corners() {
         let Some(ring) = crate::corner::mixed_ring(body, plan, asks, corner) else {
             continue;
         };
-        if ledge(body, &ring, corner.vertex(), tol, budget, stop)? {
+        if ledge(body, &ring, corner.vertex(), tol, budget, stop)?.owing(&mut retried) {
             found.push(RollOver {
                 convex: ring.convex,
                 concave: ring.concave,
             });
         }
     }
-    Ok(found)
+    Ok(Retried {
+        value: found,
+        retried,
+    })
 }
 
 /// Whether `ring` at `v` is a ledge, each test to the pin's tangency:
@@ -71,16 +75,16 @@ fn ledge(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, InsertError> {
+) -> Result<Retried<bool>, InsertError> {
     let Some(rim) = ring.beyond else {
-        return Ok(false);
+        return Ok(Retried::clean(false));
     };
     let (Some(e), Some(f1), Some(along)) = (
         body.face(ring.f2),
         body.face(ring.f1),
         crate::runout::leaving(body, ring.convex, v),
     ) else {
-        return Ok(false);
+        return Ok(Retried::clean(false));
     };
     let parallel = |p: Vec3| p.cross(along).length() <= PIN_TANGENCY_SIN;
     let square = matches!(e.surface(), Surface::Plane(p) if parallel(p.frame().z().as_vec()));
@@ -90,14 +94,16 @@ fn ledge(
         _ => false,
     };
     if !square || !ruled_along || !crate::corner::straight(body, ring.convex, tol) {
-        return Ok(false);
+        return Ok(Retried::clean(false));
     }
-    Ok(crate::corner::smooth_at(body, ring.seam, v, budget, stop)?
-        && !crate::corner::smooth_at(body, rim, v, budget, stop)?
+    let mut retried = None;
+    let value = crate::corner::smooth_at(body, ring.seam, v, budget, stop)?.owing(&mut retried)
+        && !crate::corner::smooth_at(body, rim, v, budget, stop)?.owing(&mut retried)
         && !matches!(
             character(body, rim, 0.0, budget, stop),
             Ok(Character::Sharp(Bend::Concave))
-        ))
+        );
+    Ok(Retried { value, retried })
 }
 
 /// `body` with the end faces of `plan`'s concave chains made one where two links of a chain
@@ -429,7 +435,8 @@ mod tests {
         let mut budget = Budget::unlimited();
         let plan = crate::plan::plan(&b, &asks, tol, &mut budget, &stop).unwrap();
         let found = ledges(&b, &plan, &asks, tol.mm(), &mut budget, &stop).unwrap();
-        found.len() == 1
+        assert_eq!(found.retried, None);
+        found.value.len() == 1
     }
 
     /// Each condition of the pin's `classify_roll_over` at the stair's corner: a body that

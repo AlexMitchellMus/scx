@@ -38909,6 +38909,54 @@ retries: none (the diff was checked for retry shapes; the runout arm is decided 
 - No pin test: the pin's trim is internal to SMLib and has no test of its own.
 
 Ledger: none (PF801 is a pin-fix row). sampled: none. retries: none (a move `end_moved` cannot write or `lifted` cannot bound, or past the zone, leaves the joint as written: decided before anything is written, nothing tried and undone). slow-downs: one pass over the result's uses per boolean (a vertex lookup per use; the move's arithmetic only at a recorded vertex with a gap); case-cost in the slice report. solidcore bugs: none.
+
+## blend-exec11 port slice 1 as built (12-06): the BL23 run-out decided up front (PF1204, RD2 closed)
+
+`insert.rs` `passes()` no longer re-plans after a refused first pass. `runs_out_first` decides, before anything is
+built, whether `once` would refuse a leave past its planar end face (`Plan::beyond`); if so the plan is made with
+the leaves run out (`plan::plan_run_out`) and passed once. This is the pin's order: its corner decides the end
+face's trim from the rails up front (`fillet_corner/p3.rs` `adjust_topology_nx2_with`, research 88 PF985). The rule
+follows the route `once` takes:
+- the analytic roll (`plan_overflow`) takes overflows in order and refuses the first leave it does not cut off
+  (`RollWhy::Partway`); the decider asks that this leave is past its end face and comes before any round off its
+  face (`Overflow::Off`, rolled first) or an end overflow;
+- crease route (every corner built here, `crease::leaves` is that leave): `crease::beyond_refused` runs the trim's
+  rounds and end cuts only (`crease::cut_rounds`, split out of `prepare`; no region, no Boolean) and answers
+  true where they refuse the leave: a gap at an uneven turn (NotMirror), a run-on past the end face (Cap), a
+  concave fill's past/gap/cliff cut (Concave, the touching_rails full round), a missing corner (Corner), a section
+  that is not a line (NotLine). A cone wall's refusal answers false (`crease` may still build it by `cone_wall`);
+- routed path (a corner not built here, or no leave the trim is for): true unless a setback corner's fill comes
+  first or the refusal would be renamed at two end faces or a plane turn;
+- false for an unsupported corner, a corner refusal, or one tangent-cliff corner, where `once` decides as before.
+Where the run-out plan has a Mixed corner, the plan as made answers (as the re-plan did).
+
+Checked against the old retry with a probe over every scx-blend test and the whole difftest suite: every pass the
+re-plan took (bands_cross skewed land and wider-than-half, basin uneven corners incl. the NURBS-wall ones,
+chain_beside_a_window, corner 3-2 mixed, full_round one plate (2), l_prism_turn (2), past_split, pocket_rims both
+rims and meeting-another-round, rails_along longer rail, side_edge_turn fin root, touching_rails (2),
+unequal_turn) is now decided true up front, and no pass decided true had built on its first pass. With the retry
+removed, no pass anywhere is refused at a leave past its end face that the decider left alone (0 leftovers), so
+the retry and its Owed::ScxRetry tag are gone, not kept for a remainder. `past_end_face` is removed.
+
+Counts: blend_replay `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1 rev0/rev1 r0.4999/r0.5 and
+fillets 1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3, 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3,
+5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3: built sampled owed=ScxRetry -> built truth (blessed).
+
+Tests: `basin_walls::rounds_run_out_at_uneven_corners_by_a_re_plan_record_the_retry` replaced on purpose by
+`rounds_run_out_at_uneven_corners_decided_up_front_owe_no_retry` (it proved the retry was recorded; the retry no
+longer exists, so the test now proves nothing is owed and the result is sound). basin_walls/rails_along `sound`
+and touching_rails `a_touch_too_flat_to_prove_is_owed_by_the_finished_body` assert no ScxRetry again (as before
+BE10-2). No pin tests: the re-plan was scx's own.
+
+Cost (instructions:u, one pinned core, best of 3, whole test program run of one test, one host): basin fit-rim far
+from origin 2,953,892,023 -> 2,953,171,136; touching_rails flat touch 819,481,586 -> 819,631,246 (+0.02%);
+full_round one plate 92,968,645 -> 92,960,032; bands_cross wider than half 5,607,164,769 -> 5,607,017,039; basin
+mirrored corners (decided false, first pass builds) 15,417,521,319 -> 15,412,128,931; arm_foot_corner taller boss
+(decided false on 25 passes) 35,117,370,230 -> 35,122,640,765 (+5.3M, about 0.2M per decision, +0.015%).
+
+retries: removed PF1204 (RD2, Owed::ScxRetry in passes()); none added. slow-downs: the decision re-reads a beyond
+leave's rounds and end cuts on passes that then build on the first route (+0.2M instructions per pass, measured
+above, `// perf:` at the site); case-cost not run (batch case-cost). sampled: none. solidcore bugs: none.
 ## fillet corner p8 port slice 1 as built (12-05): the cone-wall rounds' last Boolean refusals (PF1229, PF1217)
 
 **PF1229 (stage 3, `scx_boolean::points`).** For the radius 2 rounds, `B \ W` cut a sliver at the body's bottom corner. `W`'s cap arc on the plane y = 0 meets the body's bottom edge (the x axis) at `W`'s corner vertex, tangent to it there. The edge against `W`'s Blend face gave a tangent hit 8.66e-5 along the arc (a double root, placed only to within the stretch where the two are within coincidence, about 6e-3 here), farther than the coincidence from the corner's own touch. Two points cut the section curve of the body's front plane with the Blend face into a 4e-5 piece, whose samples are all Near the face's rim and on no edge. Stage 4 refused it `UndecidedSpan`, and `after_feet` reported it as `Nurbs` at the arc. The fix is a third join rule in `components`, `one_touch`: a tangent contact of two edges and a contact of one of them with an end vertex of the other are one place when the piece of the other edge from the hit to the vertex is proved within the contact's reach of the first edge (`piece_near`). This is the tangent form of the pin's one proto vertex per crossing (#17595). The proof is the pin's `edge_piece_in_face_band` bound, to a curve instead of a face: a part is within half the sum of its ends' distances and its certified length (`Curve::length_at_most`), halved up to 10 times (`PIECE_HALVINGS`, the pin's `MAX_CROSSING_HALVINGS`). An end's distance is to the nearest point of the edge (the curve's foot inside its interval, else the nearer end), always an upper bound. Only tangent contacts are joined: a crossing is placed by its own solve. The pin has no `B \ W` here (it trims the round at the creases), so this follows the pin's rule for the same kind of question, not a pin call path.
@@ -39026,3 +39074,47 @@ The pin's screw sweep takes any B-spline profile curve, and its path sweep any c
 Mapping: pin `sweep::screw::reaches_past` -> `scx_make::screw::general_reach` (replaced: certified extent instead of Bézier halving; partial: end-touching curves); `sweep::screw::refuse_crossing` -> unchanged target, now for any curve.
 
 Tests added: `screw::any_curve_sweeps_its_coil` (ellipse, cubic, hyperbola, quartic Bézier sections, Pappus volume by Green's theorem to 1e-9, edges on the screw, tilted frame), `screw::the_pins_dip_is_refused_and_its_bulge_builds` (#24481's curved sections: dip `Axis`, bulge built to its Pappus volume, the pin's own check being 0.48 mm^3), `sweep_along::any_curve_sweeps_as_a_section` (ellipse and cubic sections twisted along a line, one scaled by the end). None removed. retries: none. slow-downs: none (new arms run only for kinds refused before; existing kinds take the same code). sampled: none new (the tilted-axis checks already sample every segment under `Owed::HelixTilt`; a general segment is read there the same way). solidcore bugs: none.
+## blend-setback10 slice 1 as built (12-06): a tangent seam's test past an end face refuses on a spent budget (PF1266)
+Branch `area-blend-setback10-1`. `plan.rs` `past_tangent_seam` (row PF1160, the pin's `run_tangent_seam_on_in_its_surface`) read four refusals as "not past", all on a local budget of 4096 units (`SEAM_WORK`) and a stop of its own: `corner::tangent_at`, the foot on the seam's curve (`invert_within`), the curve-surface gap (`curve_surface_gap`) and the two side feet. It now runs on the plan's budget and stop and answers `Result<bool, PlanError>`: `Exhausted` and `Stopped` come up, and `false` is only a decided answer (no foot, a gap past the tolerance, a side within it). `SEAM_WORK` is gone. `past_end_face` carries the `Result`; `plan_body` reads each leave's `past_end_face` in a loop before the `retain` that drops them (the `retain` visits each once, in order).
+- `chain::read` (under `tangent_at` and every corner read) mapped a spent budget or a stop while inverting a face to `TraceError::NoFoot`; they now come up as `Exhausted` / `Stopped`.
+- Test: `smooth_end_crease::a_seam_test_that_runs_out_refuses_the_plan_as_exhausted` (the PF1160 cusp body: every budget below the plan's own work refuses with an Exhausted kind, 64 limits). Gap in coord/test-gaps.md (each arm alone).
+- retries: none added (the slice removes a swallow). slow-downs: none (case-cost against main e0eb7343: 4559.2 -> 4559.3 Ginstr, ratio 1.000, no case over 1.2x, no status change). sampled: none. solidcore bugs: none.
+
+## blend-setback10 slice 2 as built (12-06): tangent_at's refused foot recorded on the result (RD18)
+Branch `area-blend-setback10-2`, on slice 1. `corner::tangent_at` reads a face whose foot at the vertex is refused (`TraceError::NoFoot`) as not tangent, as the pin's `check_tangential_edgeuse_at_vertex` (`fillet_corner/topology.rs`) reads its failed binormal evaluation as `FALSE` (`or_false`). It is the pin's own swallow, kept for parity (12-06 ruling) and declared: `tangent_at` answers `Retried<bool>`, owing `Owed::PinRetry` on that arm only. No edge, no curve or not two faces are decided by topology and owe nothing.
+- Where it is reached: a probe (temporary prints, not committed) over the whole scx-blend test program and the whole release difftest suite (with the fillets, blend_replay and booleans corpora) found one reach: `pin_move_pm1_2c::one_edge_of_a_rim_through_a_spheres_poles_rounds_alone` (52 reads, NoFoot at the poles). The release difftest suite (615 tests, the fillets, blend_replay and booleans corpora included) reaches it nowhere.
+- The flag goes up to the nearest holder of the operation, through blend-setback's own functions, and once through `runout::crossing` (12-06 routing):
+  - plan time: `same_sides`, `free_end_at`, `onto_ends`, `corner_at`, `end_at`, `bend_runs_on`, `at_smooth`, `runs_on_past`, `ends_past_bend`, `section_end`, `at_smooth_end`, `past_tangent_seam`, `past_end_face` answer `Retried`; `plan_body` gathers them into the plan's `retried` (`Retried::owing`), which `blend_metered` owes on the operation.
+  - `runout::tangent_seam` -> `runout::crossing` answers `Retried<Result<(f64, bool), Missed>>` (its routes `PastFar` and `Crest` are decided through the read too); `geom::ready` keeps it per rail and end (`Ready::owed`), and `build` puts it in `BlendFace::ends_owed`, which records it on the end's vertex.
+  - `corner::smooth_at` -> `mixed_rounds` -> `rollover::cusp::cusps`, `splits_out` and `rollover::ledge::ledges`, and the Mixed refusal in `blend_metered`: owed on the operation (`Retried::noted`).
+- Tests: `corner::tangency::a_decided_tangency_owes_no_retry` (tangent, corner and second corner of a prism owe nothing); `pin_move_pm1_2c::one_edge_of_a_rim_through_a_spheres_poles_rounds_alone` now also asks that a rim round records PinRetry (the sphere has no normal at its poles). `rollover::ledge` unit test reads the `Retried`. Gaps in coord/test-gaps.md (no aimed NoFoot body; the crossing and roll-over hand-ups). None removed.
+- retries: RD18 corner.rs `tangent_at` (NoFoot arm), PinRetry, now recorded on results. slow-downs: none (case-cost against main e0eb7343: 4559.2 -> 4559.5 Ginstr, ratio 1.000, no case over 1.2x, no status change). sampled: none new beyond the PinRetry site. solidcore bugs: none.
+## swap-walls1 slice 1 as built (12-06, area-swap-walls1-1): one extrusion wall over a run of segments (PF1042)
+
+- pin `solidcore_ops::sweep::join_profile_pieces` (and SolidCraft's extrusion, which flags the pieces of one ellipse or spline with `joins_previous` and joins each run into one B-spline before `Brep::extrude`) -> `scx_make::extrude_joined` (whole for extrusion). `joins[l][i]` (loop `l` as `ExtrudeFaces::walls` numbers it, segment `i` as given to `Region::new`) says segment `i` goes on the curve of segment `i - 1`; a turned loop's joins follow its given numbers. Each run of more than one segment is one wall: the pieces as exact NURBS (lines degree 1, arcs as rational quadratic quarters, the general kinds as before), joined by the loft's `joined_pieces` within the zone (speed kept through each joint; mixed degrees raised to the highest, where the pin refuses them), its rim the joined curve at the bottom and the same net moved up for the top. Uprights and vertices only where runs meet; a loop that is one run all round is one wall with one seam, at its first segment's start. `ExtrudeFaces::walls` names the run's wall for each of its segments, which is the pin app's per-wall segment set (`curve_pieces`) read the other way. `extrude` is `extrude_joined` with no joins (same body, tested).
+- Not ported, on purpose: the app's `broken_at_seams` (a closed run turning back by more than 170 degrees at its start is broken half-way, for SMLib's check); scx makes the one wall the curve is. `unfolded` (Béziers whose control polygon turns back, halved for SMLib's check): SMLib residue, not needed.
+- Revolve: the app joins runs only for extrusions (`crate::build`), so no revolve change.
+- Tests: scx-make tests/extrude_runs.rs (spline of two pieces, plain and tilted frames; whole ellipse of two halves, both joins forms, one seam; a run wrapping past segment 0; a hole the region turns; arc + cubic run; no joins is `extrude`). The pin has no test for `join_profile_pieces` beyond the loft's (already ported, loft_runs.rs).
+- retries: none. slow-downs: batch case-cost; `extrude` with no joins builds the same body by the same calls (one `runs_of` pass per loop added). sampled: none. solidcore bugs: none.
+
+## swap-walls1 slice 2 as built (12-06, area-swap-walls1-2): loft wall-to-source map (PF1048)
+
+- pin `solidcore_ops::sweep::MatchedSection::from` (from `match_loft_sections` / `match_loft_section_runs`: for each matched segment, the given segments it runs over) -> `scx_make::loft::LoftFaces::sources` (`[section][wall]`, increasing), filled by `loft::section::sources` for every loft made from a `Plan` (plain, rails, guided, to a point, dome, centerline, the flat polyhedron route). Whole. Read per wall, so a run of one drawn curve names all its segments (the pin's per-segment lists, joined over the run).
+- Route: scx fused matching into the loft (88 PF123 slice 3), cutting, turning and restarting each section's pieces in several places (pairing, connectors, circles, rails). Rather than thread an index through each, `sources` reads each matched piece's middle back onto the section as given and placed alike (`pieces_in` with the placed axes, `nearest` by length): matching only cuts pieces, so each lies on one given segment. Exact for a simple loop (the middle is on its own segment and on no other). A segment of no length (a corner drawn twice) would be named by the wall before it, as in the pin, but scx's loft refuses such a section first (`LoftError::Pair` .. `Refused(Degenerate)`), where the pin leaves the segment out (`a_segment_of_no_length_is_left_out`): a parity gap of its own, not this map's, so that pin test is not ported here.
+- perf: one `nearest` over the whole given loop per matched piece, O(pieces x segments) per section (`// perf:` at the site).
+- Tests: scx-make tests/loft_sources.rs (squares drawn alike, a cut side under two walls, a circle's walls, a section given the other way round, one drawn curve). Pin tests ported (solidcore-sweep loft_sections tests): the square-circle-square match (`m[1].from` all `[0]`), and `sound`'s non-empty `from` (in `kept`).
+- retries: none. sampled: none. solidcore bugs: none.
+
+## swap-walls1 slice 3 as built (12-06, area-swap-walls1-3): revolve with arcs not joined (PF1273 part 1)
+
+- pin `solidcore_ops::isolated::sweeps::Brep::revolve` (no joining; SolidCraft's `revolve(.., join_arcs: false)`) -> `scx_make::revolve_with(.., RevolveOptions { join_arcs: false }, ..)` (whole): every arc turns as a wall of its own; `RevolveFaces::walls` names one wall per segment. pin `Brep::revolve_joining_arcs` -> `scx_make::revolve` / `RevolveOptions::default()` (the join was already ported as `arc_runs::join_circle_arcs`; the ledger targets `sweep_point_path` were wrong, now corrected). This reopens ruling PM1-2e as PF1273 asks (Brett), as an option; `revolve` keeps joining.
+- Left of PF1273: a segment touching the axis inside itself is still split there (`Wall::Split`); what the pin does without a split was not checked (the pin's revolve hands the curve to SMLib whole). Next slice.
+- Tests: scx-make tests/revolve_options.rs (two half arcs of an off-axis circle, full and quarter turns: two walls apart, one joined, same volume by Pappus, joined is `revolve`'s body). The pin has no test of `Brep::revolve` without joining beyond its feature tests.
+- retries: none. slow-downs: none added (the default path is unchanged; `lone` only replaces the join pass). sampled: none. solidcore bugs: none.
+
+## swap-walls1 slice 4 as built (12-06, area-swap-walls1-4): hyperbola and Bezier revolve profile segments (PF1274 part)
+
+- pin `isolated::core::sweep::revolve` of a profile holding a conic or a B-spline above degree 3 (SMLib turns the curve whole) -> `scx_make::revolve` (whole for `Segment::Hyperbola` and `Segment::Bezier`): revolve's cubic generator (row PT1004) is now any single-span rational Bezier in `(rho, h)` of up to `MAX_BEZIER_CTRL` points; a hyperbola is its rational quadratic (middle weight its own), a Bezier its controls. Same exact procedural revolution, same axis rule (an end on the axis a pole, an inner control point on it `Unsupported::Segment`), reach from the control hull. No new curve conversion: these kinds are Bezier forms already, so swap-threads1's shared segment-to-NURBS helper is not needed here.
+- Left of PF1274: a general NURBS profile segment (the pin's `Curve::Nurbs`) has no scx `Segment` kind yet (PF1041). Left of PF1273: no split at an axis touch (still `Wall::Split`).
+- Tests: scx-make tests/revolve_conic.rs (a hyperbola of weight 2 and a degree-5 Bezier, each closed by a line, full and quarter turns on a plain and a tilted frame: kernel check, faces, Pappus volume against an independent homogeneous de Casteljau + Gauss quadrature to 1e-8; an inner control point on the axis is refused).
+- retries: none. slow-downs: none on existing paths (the cubic piece now carries a 10-point array instead of 4; batch case-cost). sampled: none. solidcore bugs: none.

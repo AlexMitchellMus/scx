@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 0
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          10.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-80a01e8f41c71bc2",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_lone_round_between_a_plane_and_a_cylinder_rolls_over_the_seam"
+  ],
+  "records": "bodies/22598525108afc95.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

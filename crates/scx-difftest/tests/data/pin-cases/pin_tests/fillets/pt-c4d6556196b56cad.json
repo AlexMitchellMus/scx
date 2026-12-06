@@ -1,0 +1,53 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 4
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          2.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-c4d6556196b56cad",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::issue_16532_intersect_slab_2_5e5_past_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_intersect_slab_2e5_past_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_intersect_slab_on_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_subtract_slab_2_5e5_past_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_subtract_slab_2e5_past_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_subtract_slab_on_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_union_slab_2_5e5_past_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_union_slab_2e5_past_the_spring",
+    "solidcore-ops/tests/boolean.rs::issue_16532_union_slab_on_the_spring"
+  ],
+  "records": "bodies/1ba3f2aa112c422e.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

@@ -235,6 +235,7 @@ pub(super) fn guided(
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
+            sources: plan.sources.clone(),
             certificate: LoftCertificate {
                 through: done.skinned.through,
                 wires: done.wires,

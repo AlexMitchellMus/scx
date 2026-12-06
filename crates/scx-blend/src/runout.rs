@@ -52,6 +52,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Support;
 use scx_surface::{Recognized, Surface, SurfaceError, recognize};
 
+use crate::retried::Retried;
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
 mod over_end;
@@ -318,9 +319,29 @@ pub(crate) enum Missed {
 /// parameter `tv`, the trace stopped at `reached`), crosses its support's edge on end face
 /// `f`: the module's root, within `reach` of the edge. `inner` is the rail's other end.
 /// With it, whether the rail ran past the vertex end of a bounded side edge, so crossed
-/// the end face's surface beyond the face (row `TB16`, [`past_vertex`]).
+/// the end face's surface beyond the face (row `TB16`, [`past_vertex`]). Handed up owing
+/// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) where a tangent seam's test read a
+/// refused foot as the pin reads it ([`crate::corner::tangent_at`], RD18).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn crossing(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    f: FaceId,
+    v: VertexId,
+    ts: [f64; 3],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Retried<Result<(f64, bool), Missed>> {
+    let mut retried = None;
+    let value = crossing_owing(body, run, k, f, v, ts, reach, budget, stop, &mut retried);
+    Retried { value, retried }
+}
+
+/// [`crossing`], noting in `retried` the proof a tangent seam's test owes.
+#[allow(clippy::too_many_arguments)]
+fn crossing_owing(
     body: &Brep,
     run: &Run,
     k: usize,
@@ -330,6 +351,7 @@ pub(crate) fn crossing(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
+    retried: &mut Option<scx_num::cert::Owed>,
 ) -> Result<(f64, bool), Missed> {
     budget.charge(1).map_err(Missed::Exhausted)?;
     let support = *run.faces().get(k).ok_or(Missed::NoCrossing)?;
@@ -495,7 +517,7 @@ pub(crate) fn crossing(
                 );
             } else if run.past().contains(&true)
                 && foot.distance <= reach
-                && tangent_seam(body, ek.id(), v, budget, stop)?
+                && tangent_seam(body, ek.id(), v, budget, stop)?.owing(retried)
             {
                 // row PF1160: a rail of a run traced past a face ([`Run::past`]), on a
                 // tangent seam's own curve continued past the vertex (the pin's
@@ -522,20 +544,19 @@ pub(crate) fn crossing(
     }
 }
 
-/// Whether side edge `x`'s faces meet tangentially at `v` ([`crate::corner::tangent_at`]).
+/// Whether side edge `x`'s faces meet tangentially at `v` ([`crate::corner::tangent_at`],
+/// with the proof it owes).
 fn tangent_seam(
     body: &Brep,
     x: EdgeId,
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Missed> {
-    match crate::corner::tangent_at(body, x, v, budget, stop) {
-        Ok(t) => Ok(t),
-        Err(TraceError::Exhausted(x)) => Err(Missed::Exhausted(x)),
-        Err(TraceError::Stopped) => Err(Missed::Stopped),
-        Err(_) => Ok(false),
-    }
+) -> Result<Retried<bool>, Missed> {
+    crate::corner::tangent_at(body, x, v, budget, stop).map_err(|e| match e {
+        TraceError::Exhausted(x) => Missed::Exhausted(x),
+        _ => Missed::Stopped,
+    })
 }
 
 /// Where support `s`'s rail crosses the edge `curve` on it inside `[a, b]`: the module's

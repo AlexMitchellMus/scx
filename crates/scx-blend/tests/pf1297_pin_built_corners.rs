@@ -1,0 +1,275 @@
+// Written for solidcorex. Apache-2.0.
+//! Corners the pin builds and scx refuses (row `PF1297`, the pin's `faces_corner_geometry`,
+//! and row `PF1298`, its `classify_chamfer` fallbacks): the cases found for each, with the
+//! pin's volumes. The pin's builds were read with its `FilletSession` on the same polyhedra
+//! (constant-radius rounds, or `Linear` sections of the same distance for the chamfers), each
+//! checked valid at level 2; its volume is `brep_volume_default` at 1e-10. The volumes are
+//! the pin's with its default fixes; with every upstream fix on they move by up to 7.5e-8 of
+//! the volume (the rounded pyramid and the three rounds), so scx is asked to agree within 1e-6.
+//!
+//! Probed and left out, the pin refusing too: the block corner chamfered 1, 2 and 3 with the
+//! Facet (the mitre point outside, fit 2.99, as `chamfer_corner`'s refusal); the cliff of
+//! `cliff::a_curved_cliff_stays_refused` (its "corner case not implemented"); the peg's front
+//! edge and concave arc at r 2, 5 and 10 at the kernel's session (a convex and a concave
+//! round meeting where their face narrows to zero width).
+//!
+//! Each test is ignored naming the gap, and asserts scx's build against the pin's volume, so
+//! the port un-ignores it. What scx answers today is named in each ignore.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, Size, blend_with};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_surface::blend::Section;
+
+/// The agreement asked of scx, relative: the pin's two fix settings differ by 7.5e-8.
+const PIN_AGREES: f64 = 1e-6;
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn solid(corners: &[Point3], rings: &[&[usize]]) -> Brep {
+    scx_make::polyhedron(corners, rings, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The edges of `body` with an end at `at`.
+fn edges_at(body: &Brep, at: Point3) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| {
+            [e.start().point(), e.end().point()]
+                .iter()
+                .any(|q| (*q - at).length() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The edge of `body` from `a` to `b`, either way.
+fn edge(body: &Brep, a: Point3, b: Point3) -> EdgeId {
+    body.edges()
+        .find(|e| {
+            let (s, t) = (e.start().point(), e.end().point());
+            ((s - a).length() < 1e-9 && (t - b).length() < 1e-9)
+                || ((s - b).length() < 1e-9 && (t - a).length() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .unwrap()
+}
+
+fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }
+}
+
+fn chamfer(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    }
+}
+
+fn built(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, pin: f64) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_with(body, asks, opts, &mut cx).unwrap();
+    let v = vol(&out.done.body);
+    assert!(
+        (v - pin).abs() < PIN_AGREES * pin,
+        "{v} against the pin's {pin}"
+    );
+}
+
+/// The pentagonal pyramid of `crowded_ball`, whose planes `r` inside its sides meet on more
+/// than one edge.
+fn pentagonal() -> (Brep, Point3) {
+    let c = [
+        p(10.0, 0.0, 0.0),
+        p(3.0, 9.0, 0.0),
+        p(-8.0, 6.0, 0.0),
+        p(-8.0, -6.0, 0.0),
+        p(3.0, -9.0, 0.0),
+        p(0.0, 0.0, 12.0),
+    ];
+    let rings: [&[usize]; 6] = [
+        &[4, 3, 2, 1, 0],
+        &[0, 1, 5],
+        &[1, 2, 5],
+        &[2, 3, 5],
+        &[3, 4, 5],
+        &[4, 0, 5],
+    ];
+    (solid(&c, &rings), c[5])
+}
+
+/// The octahedron `|x| + |y| + |z| <= r`, and its top vertex.
+fn octa(r: f64) -> (Brep, [Point3; 6]) {
+    let v = [
+        p(r, 0.0, 0.0),
+        p(-r, 0.0, 0.0),
+        p(0.0, r, 0.0),
+        p(0.0, -r, 0.0),
+        p(0.0, 0.0, r),
+        p(0.0, 0.0, -r),
+    ];
+    let faces: [&[usize]; 8] = [
+        &[0, 2, 4],
+        &[2, 1, 4],
+        &[1, 3, 4],
+        &[3, 0, 4],
+        &[2, 0, 5],
+        &[1, 2, 5],
+        &[3, 1, 5],
+        &[0, 3, 5],
+    ];
+    (solid(&v, &faces), v)
+}
+
+/// Row `BL29c`: the pentagonal apex's five rounds alone. The pin builds it (21 faces).
+#[test]
+#[ignore = "PF1297: scx refuses SplitApex (row BL29c), the pin builds it"]
+fn the_pentagonal_apex_s_rounds_build_as_the_pin_s() {
+    let (body, apex) = pentagonal();
+    let asks = [round(edges_at(&body, apex), 1.0)];
+    built(&body, &asks, &BlendOptions::default(), 907.732_621_900_553);
+}
+
+/// Row `BL29c`: every edge of the pentagonal pyramid. The pin builds it (31 faces).
+#[test]
+#[ignore = "PF1297: scx refuses SplitApex (row BL29c), the pin builds it"]
+fn the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s() {
+    let (body, _) = pentagonal();
+    let asks = [round(body.edges().map(scx_brep::Edge::id).collect(), 1.0)];
+    built(&body, &asks, &BlendOptions::default(), 866.754_978_385_445);
+}
+
+/// Row `BL29c`: the rectangle a hair off square, whose inner planes meet on a ridge about 4.5e-6
+/// long. The pin builds it (19 faces).
+#[test]
+#[ignore = "PF1297: scx refuses SplitApex (row BL29c, ridge under the shortest built), the pin builds it"]
+fn the_pyramid_a_hair_off_square_rounded_everywhere_builds_as_the_pin_s() {
+    let (a, b, h) = (6.0 + 1e-5, 6.0, 12.0);
+    let c = [
+        p(a, b, 0.0),
+        p(-a, b, 0.0),
+        p(-a, -b, 0.0),
+        p(a, -b, 0.0),
+        p(0.0, 0.0, h),
+    ];
+    let rings: [&[usize]; 5] = [
+        &[3, 2, 1, 0],
+        &[0, 1, 4],
+        &[1, 2, 4],
+        &[2, 3, 4],
+        &[3, 0, 4],
+    ];
+    let body = solid(&c, &rings);
+    let asks = [round(body.edges().map(scx_brep::Edge::id).collect(), 1.5)];
+    built(&body, &asks, &BlendOptions::default(), 502.993_684_746_703);
+}
+
+/// A crowded vertex: three of the octahedron top's four edges chamfered by 1. The pin builds
+/// it with the Mitre and with the Facet asked (12 faces, the same volume).
+#[test]
+#[ignore = "PF1297: scx refuses Corner Meet (convex, row BL9; its route is Unsupported Apex, row BL22b), the pin builds it"]
+fn three_of_four_chamfers_at_an_octahedron_vertex_build_as_the_pin_s() {
+    let (body, v) = octa(10.0);
+    let three = vec![
+        edge(&body, v[4], v[0]),
+        edge(&body, v[4], v[1]),
+        edge(&body, v[4], v[2]),
+    ];
+    for corner in [ChamferCorner::Mitre, ChamferCorner::Facet] {
+        let opts = BlendOptions {
+            chamfer_corner: corner,
+            ..BlendOptions::default()
+        };
+        built(
+            &body,
+            &[chamfer(three.clone(), 1.0)],
+            &opts,
+            1_323.742_013_947_002,
+        );
+    }
+}
+
+/// The same three edges rounded by 1. The pin builds it (12 faces).
+#[test]
+#[ignore = "PF1297: scx refuses EndFaces (ViaSetback Ball, Crowded) at the far end, the pin builds it"]
+fn three_of_four_rounds_at_an_octahedron_vertex_build_as_the_pin_s() {
+    let (body, v) = octa(10.0);
+    let three = vec![
+        edge(&body, v[4], v[0]),
+        edge(&body, v[4], v[1]),
+        edge(&body, v[4], v[2]),
+    ];
+    built(
+        &body,
+        &[round(three, 1.0)],
+        &BlendOptions::default(),
+        1_329.489_350_370_805,
+    );
+}
+
+/// PF1298: every octahedron edge chamfered, the top's edges to +x and +y by 1.75 and the rest
+/// by 1, with the Facet asked: the four crossings at the top are skew, so no one plane holds
+/// them (`chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew`). The
+/// pin builds it (26 faces; its `classify_chamfer` takes a bilinear patch there).
+#[test]
+#[ignore = "PF1298: scx refuses Corner Meet (convex) at the top (route Unsupported Facet, row BL22b), the pin builds it"]
+fn a_skew_facet_of_four_chamfers_builds_as_the_pin_s() {
+    let (body, v) = octa(10.0);
+    let mut deep = Vec::new();
+    let mut rest = Vec::new();
+    for e in body.edges() {
+        let (s, t) = (e.start().point(), e.end().point());
+        let is = |a: Point3, b: Point3| {
+            ((s - a).length() < 1e-9 && (t - b).length() < 1e-9)
+                || ((s - b).length() < 1e-9 && (t - a).length() < 1e-9)
+        };
+        if is(v[4], v[0]) || is(v[4], v[2]) {
+            deep.push(e.id());
+        } else {
+            rest.push(e.id());
+        }
+    }
+    let opts = BlendOptions {
+        chamfer_corner: ChamferCorner::Facet,
+        ..BlendOptions::default()
+    };
+    built(
+        &body,
+        &[chamfer(rest, 1.0), chamfer(deep, 1.75)],
+        &opts,
+        1_282.412_951_058_894,
+    );
+}

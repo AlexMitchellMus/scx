@@ -73,7 +73,7 @@ pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use editable::{Editable, EditableError, EditableUnsupported, editable_sheet};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
-pub use extrude::{ExtrudeFaces, Span, extrude};
+pub use extrude::{ExtrudeFaces, Span, extrude, extrude_joined};
 pub use face::{Bound, face};
 pub use face_nurbs::nurbs_sheet;
 pub use frames::{
@@ -93,7 +93,10 @@ pub use patch::{
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
-pub use revolve::{RevolveFaces, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet};
+pub use revolve::{
+    RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet,
+    revolve_with,
+};
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
 pub use screw::{LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw};
 pub use sheet::{SheetFaces, sheet};

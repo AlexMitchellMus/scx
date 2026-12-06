@@ -611,11 +611,13 @@ pub(crate) fn read(
             face: fin.face,
         };
         budget.charge(1)?;
-        let foot = s
-            .invert(p, None, None, budget, stop)
-            .map_err(|_| no_foot)?
-            .foot()
-            .at;
+        // a spent budget or a stop is that, not a missing foot
+        let foot = match s.invert(p, None, None, budget, stop) {
+            Ok(i) => i.foot().at,
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => return Err(no_foot),
+        };
         let j = s.jet::<1>(foot, ABOVE);
         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
             return Err(no_foot);

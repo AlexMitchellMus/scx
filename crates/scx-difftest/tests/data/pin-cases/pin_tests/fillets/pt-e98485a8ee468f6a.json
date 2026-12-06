@@ -1,0 +1,54 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 2
+            },
+            {
+              "index": 5
+            },
+            {
+              "index": 4
+            },
+            {
+              "index": 3
+            }
+          ]
+        },
+        "kind": "chamfer",
+        "sizes": [
+          0.8
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-e98485a8ee468f6a",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_crossing.rs::chamfers_crossing_at_a_ring_corner_are_refused_and_apart_build"
+  ],
+  "records": "bodies/af856acfafa4e6d3.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

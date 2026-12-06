@@ -1,0 +1,78 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 7
+            },
+            {
+              "index": 11
+            },
+            {
+              "index": 10
+            },
+            {
+              "index": 0
+            },
+            {
+              "index": 2
+            },
+            {
+              "index": 6
+            },
+            {
+              "index": 5
+            },
+            {
+              "index": 4
+            },
+            {
+              "index": 1
+            },
+            {
+              "index": 8
+            },
+            {
+              "index": 9
+            },
+            {
+              "index": 3
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          3.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-3d7a82ba89b7d0a7",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::what_is_not_a_plate_s_full_round_stays_refused"
+  ],
+  "records": "bodies/80b62f650e9a9ad2.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

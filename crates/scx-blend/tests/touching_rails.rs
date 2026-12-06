@@ -282,12 +282,12 @@ fn flat_touch(half: f64) -> (Vec<(Owed, Option<Point3>)>, usize) {
 #[test]
 fn a_touch_too_flat_to_prove_is_owed_by_the_finished_body() {
     let (owed, warnings) = flat_touch(18.0);
-    // the full round reaches its run-out by the insert's re-plan (row PF1204), declared
-    let [(Owed::ScxRetry, None), (Owed::RailMeetings, Some(p))] = owed[..] else {
+    // the full round's run-out is decided up front (row PF1204): no retry is owed
+    let [(Owed::RailMeetings, Some(p))] = owed[..] else {
         panic!("{owed:?}");
     };
     assert!((p - Point3::new(19.0, 0.0, 3.0)).length() <= 1e-4, "{p:?}");
-    assert_eq!(warnings, 2);
+    assert_eq!(warnings, 1);
 }
 
 /// The rails' nearest samples are away from the touch here, so the search misses it (as it did
