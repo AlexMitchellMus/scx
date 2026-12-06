@@ -137,11 +137,11 @@ fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
         go(
             "extrude",
-            r#"{"draft": 0.1, "direction": [0.0, 0.0, 1.0], "distance": 1.0}"#,
+            r#"{"cap": false, "direction": [0.0, 0.0, 1.0], "distance": 1.0}"#,
             &[]
         )
         .err(),
-        Some(Land::Unsupported("extrude draft".into()))
+        Some(Land::Unsupported("extrude open".into()))
     );
 }
 
@@ -220,6 +220,123 @@ fn json_text_reads_as_the_record_tree_reads_it() {
     assert!(parse(r#"{"a": 1, "a": 2}"#).is_err());
     assert!(parse("[1, 2").is_err());
     assert!(parse("1 2").is_err());
+}
+
+fn drafted(profile: &[String], distance: f64, draft: f64, corner: &str) -> String {
+    format!(
+        r#"{{"cap": true, "corner": "{corner}", "direction": [0.0, 0.0, 1.0],
+        "distance": {distance:?}, "draft": {draft:?}, "profile": {}}}"#,
+        list(profile)
+    )
+}
+
+/// The square of side `s` drafted `h` high with its sides moving `t` per unit height (inward
+/// for `t > 0`), sharp corners: `int_0^h (s - 2 t z)^2 dz`.
+fn square_frustum(s: f64, h: f64, t: f64) -> f64 {
+    s * s * h - 2.0 * s * t * h * h + 4.0 / 3.0 * t * t * h * h * h
+}
+
+#[test]
+fn a_square_drafted_inward_is_its_frustum_for_every_corner_rule() {
+    let th = 5f64.to_radians();
+    for corner in ["curvature", "tangent", "round"] {
+        let b = go(
+            "extrude",
+            &drafted(&square(0.0, 10.0, 0.0), 5.0, th, corner),
+            &[],
+        )
+        .unwrap();
+        close(
+            volume(&b),
+            square_frustum(10.0, 5.0, scx_num::fmath::tan(th)),
+        );
+    }
+}
+
+#[test]
+fn a_square_drafted_outward_keeps_or_rounds_its_corners_by_the_rule() {
+    let (th, s, h) = (-5f64.to_radians(), 10.0, 5.0);
+    let t = scx_num::fmath::tan(th.abs());
+    for corner in ["curvature", "tangent"] {
+        let b = go(
+            "extrude",
+            &drafted(&square(0.0, s, 0.0), h, th, corner),
+            &[],
+        )
+        .unwrap();
+        close(volume(&b), square_frustum(s, h, -t));
+    }
+    // round: the section at z is the square grown by d = t z with quarter circles at the
+    // corners, area s^2 + 4 s d + pi d^2
+    let b = go(
+        "extrude",
+        &drafted(&square(0.0, s, 0.0), h, th, "round"),
+        &[],
+    )
+    .unwrap();
+    close(
+        volume(&b),
+        s * s * h + 2.0 * s * t * h * h + PI * t * t * h * h * h / 3.0,
+    );
+}
+
+#[test]
+fn a_circle_drafted_inward_is_its_cone_frustum() {
+    let (r, h, th) = (6.0, 4.0, 10f64.to_radians());
+    let c = r#"{"arc": {"center": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 6.0,
+        "reference": [1.0, 0.0, 0.0], "start": 0.0, "end": 6.283185307179586}}"#;
+    let b = go(
+        "extrude",
+        &drafted(&[c.to_owned()], h, th, "curvature"),
+        &[],
+    )
+    .unwrap();
+    let r1 = r - h * scx_num::fmath::tan(th);
+    close(volume(&b), PI * h * (r * r + r * r1 + r1 * r1) / 3.0);
+}
+
+#[test]
+fn a_drafted_profile_of_two_loops_is_refused_as_the_pin_refuses_it() {
+    let mut p = square(0.0, 10.0, 0.0);
+    p.extend(square(20.0, 10.0, 0.0));
+    let e = go("extrude", &drafted(&p, 5.0, 0.1, "curvature"), &[]).unwrap_err();
+    assert_eq!(
+        e,
+        Land::Refused("extrude_draft_profile_not_one_loop".into())
+    );
+    let e = go(
+        "extrude",
+        &drafted(&square(0.0, 10.0, 0.0), -5.0, 0.1, "curvature"),
+        &[],
+    );
+    assert!(matches!(e, Err(Land::Input(_))), "{e:?}");
+    let e = go(
+        "extrude",
+        &drafted(&square(0.0, 10.0, 0.0), 5.0, 0.1, "bevel"),
+        &[],
+    );
+    assert!(matches!(e, Err(Land::Input(_))), "{e:?}");
+}
+
+/// The pin's `extrude_draft_wall_closes` and `extrude_draft_ridge_on_far_end`: a 20 x 2 strip
+/// leaning in so its long walls meet at or before the far end closes along its ridge, the
+/// hip roof `V = b^2 (3a - b) / 12 t`. The pin refuses the ridge exactly at the far end
+/// (`WallCloses`); scx builds it, the same solid at that height (research 78 §5).
+#[test]
+fn a_strip_drafted_until_its_long_walls_meet_is_its_hip_roof() {
+    let strip = [
+        line([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
+        line([20.0, 0.0, 0.0], [20.0, 2.0, 0.0]),
+        line([20.0, 2.0, 0.0], [0.0, 2.0, 0.0]),
+        line([0.0, 2.0, 0.0], [0.0, 0.0, 0.0]),
+    ];
+    let roof = |t: f64| 4.0 * (3.0 * 20.0 - 2.0) / (12.0 * t);
+    let th = 10f64.to_radians();
+    let b = go("extrude", &drafted(&strip, 10.0, th, "curvature"), &[]).unwrap();
+    close(volume(&b), roof(scx_num::fmath::tan(th)));
+    let th = scx_num::fmath::atan(0.1);
+    let b = go("extrude", &drafted(&strip, 10.0, th, "curvature"), &[]).unwrap();
+    close(volume(&b), roof(scx_num::fmath::tan(th)));
 }
 
 fn circle(r: f64, z: f64) -> String {
@@ -464,6 +581,49 @@ fn a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces() {
     .unwrap();
     close(volume(&m), 2000.0);
     assert_eq!(m.faces().count(), 6);
+}
+
+/// A traced NURBS piece: `points` are `[x, y, z, w]`, the point in space and its weight.
+fn nurbs(degree: usize, knots: &[f64], points: &[[f64; 4]]) -> String {
+    format!(r#"{{"nurbs": {{"degree": {degree}, "knots": {knots:?}, "points": {points:?}}}}}"#)
+}
+
+#[test]
+fn a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall() {
+    let p = [
+        [0.0, 0.0, 0.0, 1.0],
+        [10.0, 0.0, 0.0, 1.0],
+        [10.0, 10.0, 0.0, 1.0],
+        [0.0, 10.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let k = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+    let b = go("extrude", &extrude(&[nurbs(1, &k, &p)], 5.0), &[]).unwrap();
+    close(volume(&b), 500.0);
+    // the four spans are one curve: one wall and the two caps
+    assert_eq!(b.faces().count(), 3);
+}
+
+#[test]
+fn a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder() {
+    // the points are where they are in space (not w times them), as the pin traces them
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = nurbs(
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[
+            [3.0, 0.0, 0.0, 1.0],
+            [3.0, 3.0, 0.0, h],
+            [0.0, 3.0, 0.0, 1.0],
+        ],
+    );
+    let p = [
+        arc,
+        line([0.0, 3.0, 0.0], [0.0, 0.0, 0.0]),
+        line([0.0, 0.0, 0.0], [3.0, 0.0, 0.0]),
+    ];
+    let b = go("extrude", &extrude(&p, 4.0), &[]).unwrap();
+    close(volume(&b), PI * 9.0 / 4.0 * 4.0);
 }
 
 /// `split_faces` on the cube as if opened from a record, its faces in id order; the index of

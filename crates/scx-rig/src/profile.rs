@@ -3,15 +3,19 @@
 //!
 //! The rig traces a profile as a list of pieces in space: `{"line": {start, end}}`,
 //! `{"arc": {center, axis, radius, reference, start, end}}` (angles about `axis` from
-//! `reference`) and `{"nurbs": {degree, knots, points}}` (homogeneous points `[x, y, z, w]`).
-//! [`segments`] places them in a frame's `x, y` plane as [`Segment`]s.
+//! `reference`) and `{"nurbs": {degree, knots, points}}` (each point `[x, y, z, w]`: the control point in
+//! space and its weight apart, as the pin hands them to SMLib, not `w` times the point).
+//! [`segments`] places them in a frame's `x, y` plane as [`Segment`]s, a NURBS as its Bézier
+//! spans ([`scx_planar::nurbs_segments`]); [`placed`] also gives the points where one curve's
+//! spans meet, so a maker can make each curve one face again.
 
 use scx_import_sc::Value as Json;
 use scx_num::fmath::sin_cos;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::Segment;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_planar::{Segment, nurbs_segments};
 
 use crate::json::{field, get, num};
 
@@ -79,11 +83,8 @@ pub fn points(profile: &Json) -> Vec<Point3> {
             out.extend([a.centre, a.from, a.to]);
         } else if let Some(n) = field(piece, "nurbs") {
             for p in get(n, "points").as_array().into_iter().flatten() {
-                if let Some([x, y, z, w]) = p.as_array().and_then(|q| {
-                    let v: Option<Vec<f64>> = q.iter().map(num).collect();
-                    v.and_then(|v| <[f64; 4]>::try_from(v).ok())
-                }) {
-                    out.push(Point3::new(x / w, y / w, z / w));
+                if let Some([x, y, z, _w]) = homogeneous(p) {
+                    out.push(Point3::new(x, y, z));
                 }
             }
         }
@@ -91,15 +92,35 @@ pub fn points(profile: &Json) -> Vec<Point3> {
     out
 }
 
+/// The pieces of `profile` in `frame`'s `x, y` plane ([`placed`] without the joints).
+///
+/// # Errors
+///
+/// As [`placed`].
+pub fn segments(profile: &Json, frame: &Frame, zone: f64) -> Result<Vec<Segment>, Land> {
+    placed(profile, frame, zone).map(|p| p.segments)
+}
+
+/// A profile placed in a plane: its segments, and the points where two spans of one NURBS
+/// piece meet (and a closed NURBS piece's own start), where the segments are one curve.
+#[derive(Debug, Clone, Default)]
+pub struct Placed {
+    /// The segments, in the pieces' order.
+    pub segments: Vec<Segment>,
+    /// The joints within one NURBS piece.
+    pub joints: Vec<Point2>,
+}
+
 /// The pieces of `profile` in `frame`'s `x, y` plane: lines, arcs and whole circles whose
-/// axis is the frame's z (either way), and single-span non-rational cubic NURBS.
+/// axis is the frame's z (either way), and NURBS curves as their Bézier spans
+/// ([`scx_planar::nurbs_segments`]: a line, a cubic, a Bézier or a conic arc each).
 ///
 /// # Errors
 ///
 /// [`Land::Unsupported`] for a piece off the plane by more than `zone`, an arc about another
-/// axis, or a NURBS other than one non-rational cubic span; [`Land::Input`] for a piece that
-/// is not well formed.
-pub fn segments(profile: &Json, frame: &Frame, zone: f64) -> Result<Vec<Segment>, Land> {
+/// axis; `nurbs_segments`' refusal for a NURBS it does not take; [`Land::Input`]
+/// for a piece that is not well formed.
+pub fn placed(profile: &Json, frame: &Frame, zone: f64) -> Result<Placed, Land> {
     let z = frame.z().as_vec();
     let y = z.cross(frame.x().as_vec());
     let off = |p: Point3| (p - frame.origin()).dot(z).abs() > zone;
@@ -109,6 +130,7 @@ pub fn segments(profile: &Json, frame: &Frame, zone: f64) -> Result<Vec<Segment>
     };
     let bad = |w: &str| Land::Input(format!("profile {w}"));
     let mut out = Vec::new();
+    let mut joints = Vec::new();
     for piece in profile.as_array().ok_or_else(|| bad("not a list"))? {
         if let Some(l) = field(piece, "line") {
             let (a, b) = (
@@ -136,40 +158,69 @@ pub fn segments(profile: &Json, frame: &Frame, zone: f64) -> Result<Vec<Segment>
                 Segment::arc(flat(a.centre), flat(a.from), flat(a.to), sense)
             });
         } else if let Some(n) = field(piece, "nurbs") {
-            out.push(cubic(n, &flat, &off)?);
+            let spans = spans(n, &flat, &off)?;
+            if let (Some(first), Some(last)) = (spans.first(), spans.last())
+                && (first.start() - last.end()).length() <= zone
+            {
+                joints.push(first.start());
+            }
+            joints.extend(spans.iter().skip(1).map(Segment::start));
+            out.extend(spans);
         } else {
             return Err(Land::Unsupported("profile piece".into()));
         }
     }
-    Ok(out)
+    Ok(Placed {
+        segments: out,
+        joints,
+    })
 }
 
-/// One non-rational cubic Bezier span as a [`Segment::cubic`].
-fn cubic(
+/// The four numbers of a traced NURBS point.
+fn homogeneous(p: &Json) -> Option<[f64; 4]> {
+    let v: Option<Vec<f64>> = p.as_array()?.iter().map(num).collect();
+    v.and_then(|v| <[f64; 4]>::try_from(v).ok())
+}
+
+/// A traced NURBS curve as its Bézier spans in the plane ([`scx_planar::nurbs_segments`]).
+fn spans(
     n: &Json,
     flat: &impl Fn(Point3) -> Point2,
     off: &impl Fn(Point3) -> bool,
-) -> Result<Segment, Land> {
-    let unsupported = || Land::Unsupported("profile nurbs other than one cubic span".into());
+) -> Result<Vec<Segment>, Land> {
+    let bad = || Land::Input("profile nurbs".into());
     let pts: Vec<[f64; 4]> = get(n, "points")
         .as_array()
         .into_iter()
         .flatten()
-        .map(|p| {
-            let v: Option<Vec<f64>> = p.as_array()?.iter().map(num).collect();
-            v.and_then(|v| <[f64; 4]>::try_from(v).ok())
-        })
+        .map(homogeneous)
         .collect::<Option<_>>()
-        .ok_or_else(|| Land::Input("profile nurbs points".into()))?;
-    if get(n, "degree").as_u64() != Some(3) || pts.len() != 4 || pts.iter().any(|p| p[3] != 1.0) {
-        return Err(unsupported());
-    }
+        .ok_or_else(bad)?;
+    let degree = get(n, "degree")
+        .as_u64()
+        .and_then(|d| usize::try_from(d).ok())
+        .ok_or_else(bad)?;
+    let knots: Vec<f64> = get(n, "knots")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(num)
+        .collect::<Option<_>>()
+        .ok_or_else(bad)?;
     let q: Vec<Point3> = pts.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
     if q.iter().any(|&p| off(p)) {
         return Err(Land::Unsupported("profile off its plane".into()));
     }
-    let [a, b, c, d] = q.as_slice() else {
-        return Err(unsupported());
-    };
-    Ok(Segment::cubic(flat(*a), flat(*b), flat(*c), flat(*d)))
+    let plane: Vec<[f64; 2]> = q
+        .iter()
+        .map(|&p| {
+            let f = flat(p);
+            [f.x, f.y]
+        })
+        .collect();
+    let w: Vec<f64> = pts.iter().map(|p| p[3]).collect();
+    let weights = w.iter().any(|&x| x != 1.0).then_some(w);
+    let knots = KnotVector::new(degree, knots).map_err(|_| bad())?;
+    let curve = NurbsCurve::new(knots, plane, weights).map_err(|_| bad())?;
+    nurbs_segments(&curve).map_err(|e| crate::landed(e.kind(), e.name()))
 }
