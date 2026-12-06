@@ -237,8 +237,13 @@ pub fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64> {
 }
 
 /// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (`_NON_UNIFORM` where it has a second or third
-/// scale), with an empty name and description: a replica's transformation.
-fn operator(w: &mut Writer, o: &Operator) -> Result<u64> {
+/// scale), with an empty name and description: a replica's transformation, or an assembly
+/// relationship's.
+///
+/// # Errors
+///
+/// As [`point`] and [`direction`].
+pub fn operator(w: &mut Writer, o: &Operator) -> Result<u64> {
     let dir = |w: &mut Writer, d: Option<P3>| -> Result<Param> {
         Ok(opt_ref(match d {
             Some(d) => Some(direction(w, d)?),
