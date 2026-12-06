@@ -6080,7 +6080,12 @@ impl Insert<'_> {
                             self.grow(*face, cut)?;
                             let sec = self.rib(*vertex, section.curve(), section.over())?;
                             self.sampled(sec, section);
-                            let q = self.vertex_at(*vertex, crest.point, Some(crest.support))?;
+                            let q = self.vertex_within(
+                                *vertex,
+                                crest.point,
+                                Some(crest.support),
+                                crest.reach.min(self.reach),
+                            )?;
                             if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
                                 && !n.faces.contains(face)
                             {
@@ -8716,6 +8721,17 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
     ) -> Result<VertexId, InsertError> {
+        self.vertex_within(at, p, face, self.reach)
+    }
+
+    /// [`Self::vertex_at`] telling points apart within `reach`.
+    fn vertex_within(
+        &mut self,
+        at: VertexId,
+        p: Point3,
+        face: Option<FaceId>,
+        reach: f64,
+    ) -> Result<VertexId, InsertError> {
         // a bridge's two vertices share its pole and its arc's ends (row PF102)
         let across = self
             .plan
@@ -8732,7 +8748,7 @@ impl Insert<'_> {
             .iter_mut()
             .filter(|n| n.at == at || n.at == across)
             .map(|n| ((n.point - p).length(), n))
-            .filter(|(d, _)| *d <= self.reach)
+            .filter(|(d, _)| *d <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, n)) = near {
             if let Some(f) = face

@@ -48443,7 +48443,138 @@ Tests: `keys::tests::both_directions_are_many_valued` (unit); `every_entity_foll
 (tests/write.rs: a block written, each entity's key names its written id, the key map read back
 gives one body entity per key and vertices land where they were); the closing-gaps read test
 checks every sewn edge pair is in the map. No pin function (scx-only API).
+## blend-session10 port slice 1 as built (12-06): PF1076 law bands on rims and curved supports
 
+**Gap.** `keep_features::ahead` skipped a law round on a rim (`Along::Ring`) and a law round's band on a curved support (and a law along a straight edge `LawWidth` does not read, which skipped the whole edge), so a hole or boss in such a band took the blend as it is and refused `Consumed`. The pin's `keep_features_on` trims its sheet at the features' walls whatever the round's size, so it keeps them: a hole in the band of the vault's front top edge law-rounded 3 -> 5 builds in the pin (22774.618578291).
+
+**Route.** Such a band is read per footprint (`widest`): the law's greatest value over the footprint's span, a bound from its certified range (`Law::range`), the span being the footprint box's along a `Curve::Line` edge, or its corners' span of angle about a rim's axis (the box seen along the axis is the hull of its corners; past a half turn, or on another curve, the whole edge; a span over the rim's seam is read in both ends of the edge's parameter). The contact of the constant round of that value is read at the edge (`trace::contact`, as for one size), and the band of that round (`band_of`: a strip or ring on a plane, an arc on a cylinder along the edge, a slab on a cylinder or cone about the rim's axis) keeps a footprint whose near side, towards the edge, lies inside it, its far side running on as it likes (`Across::Near`, the ring's `near`; on the arc, `Across::Cap`: some of it past the chord plane). The band widens with the size, so the reading is never narrower than the law's band at the footprint; where it is wider, the footprint takes the Boolean's set (`R0 ∩ B`, `R ∪ (B ∩ C)`), which is the blend's where the band misses it. The planar strip `LawWidth` reads is unchanged.
+
+**Truth.** Closed forms, to 1e-9: the rim law round 3 -> 4 -> 3 (Bezier) is the spandrels turned about the axis at their centroids angle by angle (Pappus, sections in the planes through the axis), with the hole r 0.5 about (0, 18) out or the boss in and the column between the top and the round under the disc (12276.0213407, 12279.1629334); the vault's law round 3 -> 5 is the section take of each radius integrated along the edge, less the void over the hole r 0.8 (22774.5879460). The pin's vault answer is off its closed form by its law round's own miss (`variable-round-law`, 22789.145 vs 22789.1138 without the hole). The pin builds no valid body for the rim law round at all, with or without a feature (new docs/12 `law-round-on-closed-rim-invalid`: 4 faces, 8432.35, check fails).
+
+**Tests** (`tests/keep_features.rs`): added `a_hole_in_a_rim_law_round_s_band_is_kept`, `a_boss_in_a_rim_law_round_s_band_is_kept`, `a_rim_law_band_short_of_the_feature_leaves_it` (a hole across the rim's seam, short of the band: the span read in both ends of the parameter, the law round alone on its closed form first), `a_hole_in_a_law_round_s_band_on_a_cylinder_is_kept`. None removed. The pin has no law keep_features test; its fork tests are constant rounds (already ported).
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host; main refused all three `Consumed`): vault law hole scx 11.07G vs pin 0.860G (12.9x; the round alone 0.924G); rim law hole scx 55.92G vs pin 24.42G (2.3x, the pin's body invalid; the round alone 8.82G); rim law boss scx 9.60G vs pin 24.55G (0.39x). The excess is the Boolean `R0 ∩ B` against the law round's NURBS face, SD91 (its `// perf:` comment carries the new figures). Added work on other asks: one contact read per candidate footprint of a law band read this way.
+
+retries: none new (the extra contact read owes PinRetry through `trace::contact` as the first read does, RD11). slow-downs: SD91 widened (vault law hole 12.9x, rim law hole 2.3x the pin's op). sampled: none. solidcore bugs: `law-round-on-closed-rim-invalid` (new); `variable-round-law` (existing). pin-shape: none.
+
+## blend-session10 port slice 1 as built (12-06): PF1076 law bands on rims and curved supports
+
+**Gap.** `keep_features::ahead` skipped a law round on a rim (`Along::Ring`) and a law round's band on a curved support (and a law along a straight edge `LawWidth` does not read, which skipped the whole edge), so a hole or boss in such a band took the blend as it is and refused `Consumed`. The pin's `keep_features_on` trims its sheet at the features' walls whatever the round's size, so it keeps them: a hole in the band of the vault's front top edge law-rounded 3 -> 5 builds in the pin (22774.618578291).
+
+**Route.** Such a band is read per footprint (`widest`): the law's greatest value over the footprint's span, a bound from its certified range (`Law::range`), the span being the footprint box's along a `Curve::Line` edge, or its corners' span of angle about a rim's axis (the box seen along the axis is the hull of its corners; past a half turn, or on another curve, the whole edge; a span over the rim's seam is read in both ends of the edge's parameter). The contact of the constant round of that value is read at the edge (`trace::contact`, as for one size), and the band of that round (`band_of`: a strip or ring on a plane, an arc on a cylinder along the edge, a slab on a cylinder or cone about the rim's axis) keeps a footprint whose near side, towards the edge, lies inside it, its far side running on as it likes (`Across::Near`, the ring's `near`; on the arc, `Across::Cap`: some of it past the chord plane). The band widens with the size, so the reading is never narrower than the law's band at the footprint; where it is wider, the footprint takes the Boolean's set (`R0 ∩ B`, `R ∪ (B ∩ C)`), which is the blend's where the band misses it. The planar strip `LawWidth` reads is unchanged.
+
+**Truth.** Closed forms, to 1e-9: the rim law round 3 -> 4 -> 3 (Bezier) is the spandrels turned about the axis at their centroids angle by angle (Pappus, sections in the planes through the axis), with the hole r 0.5 about (0, 18) out or the boss in and the column between the top and the round under the disc (12276.0213407, 12279.1629334); the vault's law round 3 -> 5 is the section take of each radius integrated along the edge, less the void over the hole r 0.8 (22774.5879460). The pin's vault answer is off its closed form by its law round's own miss (`variable-round-law`, 22789.145 vs 22789.1138 without the hole). The pin builds no valid body for the rim law round at all, with or without a feature (new docs/12 `law-round-on-closed-rim-invalid`: 4 faces, 8432.35, check fails).
+
+**Tests** (`tests/keep_features.rs`): added `a_hole_in_a_rim_law_round_s_band_is_kept`, `a_boss_in_a_rim_law_round_s_band_is_kept`, `a_rim_law_band_short_of_the_feature_leaves_it` (a hole across the rim's seam, short of the band: the span read in both ends of the parameter; the law round alone on its closed form first), `a_hole_in_a_law_round_s_band_on_a_cylinder_is_kept`. None removed. The pin has no law keep_features test; its fork tests are constant rounds (already ported).
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host; main refused all three `Consumed`): vault law hole scx 11.07G vs pin 0.860G (12.9x; the round alone 0.924G); rim law hole scx 55.92G vs pin 24.42G (2.3x, the pin's body invalid; the round alone 8.82G); rim law boss scx 9.60G vs pin 24.55G (0.39x). The excess is the Boolean `R0 ∩ B` against the law round's NURBS face, SD91 (its `// perf:` comment carries the new figures). Added work on other asks: one contact read per candidate footprint of a law band read this way.
+
+retries: none new (the extra contact read owes PinRetry through `trace::contact` as the first read does, RD11). slow-downs: SD91 widened (vault law hole 12.9x, rim law hole 2.3x the pin's op). sampled: none. solidcore bugs: `law-round-on-closed-rim-invalid` (new); `variable-round-law` (existing). pin-shape: none.
+
+## blend-session10 port slice 2 as built (12-06): PF1076 bosses reaching below the support's plane
+
+**Gap.** A boss in a band whose faces reach below its support's plane (overhanging past the face's edge) takes the blend as it is and refuses `Consumed` (`feature`'s floor test). Checked against the pin, as asked: the pin keeps such a boss only where its rim walls are upright, sweeps the footprint down and leaves the rest alone; on a hook whose drop reaches 5 below the top in front of the front face it builds the rounded block without the hook at all (7 faces, the hook lost, check passing): a wrong result, new docs/12 `kept-boss-below-support-plane-lost`. The truth keeps the hook whole on its footprint's column (23619.452460156, a closed form).
+
+**Route.** Not ported: the pin's answer loses the feature, and scx's refusal is the better answer until a correct keep is built. The same hook ending above the plane is kept whole by `Column::over` (BS9-2) at the closed form, as the pin keeps it. A correct keep below the plane needs the column below the plane to hold the boss's parts there without the body material the round takes (the face boxes of a merged hook wall span the band, so a box prism is not enough; the boss solid itself, `B - B0`, is one way): filed as a row for the coordinator.
+
+**Tests** (`tests/keep_features.rs`): added `an_overhanging_hook_is_kept_whole` (closed form, 16 faces, the pin's answer) and `a_hook_reaching_below_its_support_s_plane_is_refused_not_lost`. None removed. Test-only slice: no code changes.
+
+retries: none. slow-downs: none (no code changes). sampled: none. solidcore bugs: `kept-boss-below-support-plane-lost` (new). pin-shape: none.
+## step-import1 port slice 1 as built (12-06, area-step-import1-1): PF1642 refused body kept as surfaces
+
+SolidCraft swap gap (tier S): the pin imports a solid SMLib refuses "as surfaces" (kernel
+`step_in/parallel.rs` `prepare` -> `smlib_part(..).or_else(surface_part)`; `surface_part` step 2
+and `stitched_part`); scx gave `Unbuilt { why }` only.
+
+- `ReadOptions::surfaces_of_refused` / `keeping_refused_as_surfaces()` (default off, as every
+  read option): `import` hands a refused body to `scx_step::build_as_surfaces(ex, body, refused,
+  cx)`. One path decided from the refusal, not a retry of the build (coordinator ruling 12-06):
+  under a face or edge refusal each face is built alone (a sheet of its own at the body's
+  allowance) and a face refused alone is left out with its own cause; under a shell/body refusal
+  (Unfinished, NotOrientable, Flat, Mass, Stitch) every face was made already and all are kept.
+  The kept faces are built and sewn as `close` does, as a sheet (open edges left open).
+- Reported per body: `Built::surfaces: Option<AsSurfaces { refused: BuildError, left_out:
+  Vec<Unbuilt> }>`, kind `Sheet`, and `Note::ImportedAsSurfaces { body, left_out }` in
+  `Built::notes`. A body with no face that builds alone, or whose faces cannot be built
+  together or sewn, stays `Unbuilt` with its original cause (the pin: "never a mesh of its
+  faces"). A stop request is never overruled.
+- Not in this slice: the pin's left-out rounds (`read_solid_without` up to
+  `MAX_LEFT_OUT_ROUNDS` = 8, re-reading the solid without the face each refusal names): a pin
+  retry, RD66 / PF1650, slice 2. The pin's one-face message ("the solid's only face, #n, cannot
+  be made") is not ported: scx keeps the original typed cause, which names the entity.
+
+Mapping:
+- pin kernel step_in/parallel.rs::surface_part -> scx_step::build::build_as_surfaces (partial: left-out rounds, slice 2)
+- pin kernel step_in/parallel.rs::stitched_part -> scx_step::build::build_as_surfaces + assemble::sew (whole; the pin's 10x tolerance is scx's body allowance, no new constant)
+- solidcore_step::topology::read_faces_with -> scx_step::build::build_as_surfaces (whole: each face built alone)
+- solidcore_step::topology::read_solid_as_sheets -> replaced by build_as_surfaces (faces sewn at the allowance, not re-read sharing the file's edges)
+
+Tests (`tests/tp_kernel.rs`): ported `an_open_shell_the_sewing_leaves_open_is_read_as_a_sheet_with_all_its_faces`
+(as `a_solid_left_open_comes_in_as_a_sheet_of_all_its_faces`: 5 faces, 12 edges, 4 open, area
+2000 closed form), `unsupported_face_is_left_out_and_reported` (as
+`a_face_the_build_refuses_is_left_out_of_the_sheet_and_named`), plus
+`a_refused_solid_with_no_face_to_import_stays_refused` and
+`refused_fixture_bodies_come_in_as_sheets_of_their_faces` (committed pin-case STEP fixtures:
+rod_doubled_edge comes in as a 4-face sheet with 3 faces left out, closed-spline-cylinder stays
+refused, built fixtures unchanged). `a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read`
+and `a_refused_solid_with_a_cavity_comes_in_as_surfaces`: not portable as posed, scx builds the
+can whose lid is 1.5 mm off as the solid (rim accuracy raised to 1.5 mm, `Note::PastRatio`);
+`a_body_built_by_raising_its_accuracy_is_not_kept_as_surfaces` pins that. None removed.
+
+Cost (instructions:u, best of 3, one pinned core, whole import incl. parse): rod_doubled_edge
+option off 0.169G -> on 8.27G (48.9x; the faces refused alone with step_waits_pcurve_fit pay a fit
+search the solid's build never reached, which stopped at its first face's seamless refusal);
+closed-spline-cylinder 0.0038G -> 0.107G (stays refused). ruled-spline-patch-reparametrised
+and rounded-cube-conic-corners: wall 11.3 s vs 5.8 s refused, 31.7 s vs 13.0 s. Option off:
+no change (the code is not reached). Pin op: not measured, the pin's `surface_part` is in the
+app kernel crate on SMLib, outside the pin probe's solidcore crates; on these fixtures the pin
+builds the solid and never takes it.
+
+retries: none (the solid -> surfaces outcome is not a retry, coordinator ruling 12-06; the
+left-out rounds that are come in slice 2 under Owed::PinRetry RD66). slow-downs: refused bodies
+with the option on, numbers above; `// perf:` at build_as_surfaces. sampled: none. solidcore
+bugs: none. pin-shape: none.
+
+## step-import1 port slice 2 as built (12-07, area-step-import1-2): PF1642 left-out rounds
+
+The rest of the pin's `surface_part` (kernel `step_in/parallel.rs`, step 1):
+- The face the solid's refusal names is left out too (the pin's first round), built alone or
+  not, with that refusal as its cause: `scx_step::build::named_face` (typed: the face, or the
+  first face on the surface, of `Pending`/`Geometry`; the face of `Pcurve`/`PastPatch`; an
+  edge's or vertex's refusal names none).
+- `left_out_rounds`: where the kept faces' build together is refused naming a face still in,
+  that face is left out and the rest built again, at most `MAX_LEFT_OUT_ROUNDS` = 8 builds
+  (the pin's constant, named). Each build after the first is the pin's own retry: Owed::PinRetry
+  through `cx.scratch.owe`, settled on the sheet, and counted in `AsSurfaces::retries` (RD66,
+  removal row PF1650).
+
+Mapping:
+- pin kernel step_in/parallel.rs::surface_part -> scx_step::build::build_as_surfaces + left_out_rounds (whole, with slice 1; the one-face message is not ported, scx keeps the typed cause)
+- solidcore_step::topology::read_solid_without -> scx_step::build::left_out_rounds (whole: the faces built again without those left out)
+- solidcore_step::topology::named_face -> scx_step::build::named_face (whole, typed)
+
+Moved: closed-spline-cylinder (pin case fixture) was refused with the option on in slice 1 (its
+named face built alone, so the kept faces' build failed); it now comes in as a sheet of 3 faces,
+the named face left out, as the pin's rounds do. Rounds on the fixtures: 0 retries on all four
+refused fixtures (rod_doubled_edge, closed-spline-cylinder, ruled-spline-patch-reparametrised,
+rounded-cube-conic-corners).
+
+Tests: `build.rs` `left_out_rounds_tests` (each named face left out and the rest rebuilt, retries
+counted and owed; at most 8 builds; a refusal naming no face still in ends refused; no face left
+ends refused), `tp_kernel::the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone`
+(closed-spline-cylinder), and `refused_fixture_bodies_come_in_as_sheets_of_their_faces` now
+checks `retries == 0`. None removed.
+
+Cost (instructions:u, best of 3, one pinned core, whole import incl. parse, option on):
+closed-spline-cylinder 0.107G (slice 1, refused) -> 0.214G (built as a sheet; 0.0038G with the
+option off); rod_doubled_edge 8.27G (unchanged). Option off: unchanged. Pin op: not measured
+(the pin's `surface_part` is in the app kernel crate on SMLib, outside the pin probe).
+
+retries: build.rs left_out_rounds, `cx.scratch.owe(Owed::PinRetry, None)` on each build after
+the first (the pin's surface_part rounds, RD66 / PF1650); 0 rounds taken on the fixtures.
+slow-downs: closed-spline-cylinder with the option on 0.107G -> 0.214G (it now builds the sheet);
+each round would rebuild the kept faces (none taken on the fixtures). sampled: none. solidcore
+bugs: none. pin-shape: none.
 ## blend-pt3 slice 3 as built (12-06): PF1602, a rail leaving across a slight kink
 
 Cause: `leave.rs` `leave_fenced` reads a rail's crossing onto a NURBS face by Krawczyk's
@@ -48603,3 +48734,59 @@ sampled: none. retries: none. slow-downs: the jet now goes through `Curve2::jet`
 per evaluation) instead of a direct Bezier evaluation, at most 64 + 160 evaluations per concave N x N corner: not
 measured, well under a millisecond; nothing else added. solidcore bugs: `concave-nxn-chamfer-k-refuses` (new).
 pin-shape: none.
+## brep-transform1 port slice 2 as built (12-06)
+
+Slice 1 (area-brep-transform1-1) was the same change stacked on stepped-chamfer1's PF1212;
+slice 2 is it alone on main, so it does not wait on PF1212.
+
+PF1628: `Draft::transform` turned every certified record into `Unproven` under any map but
+the identity, and then dropped an edge's or a vertex's record at or under the resolution.
+So a turned or mirrored body lost the edge accuracy records the unmoved one keeps, and the
+blend's PF1144 centre route (chosen for spline edges that carry a record, `trace.rs`
+`fit_open_end`) went another way in those frames: stepped_chamfers curved_part gave the
+pin's 18/43/27 unmoved but 19/46/29 turned and mirrored.
+
+A similarity (rigid motion, mirror, uniform scale) maps every distance by its scale exactly.
+Now under a similarity:
+- an edge's and a vertex's certificate stays `Certified`, its bound times the scale, and is
+  kept at any size, as the identity keeps it;
+- a use's certificate stays `Certified` where its pcurve was carried exactly (kept, mapped
+  by the `UvMap`, or moved onto the new parameter); a pcurve made again by `pcurve_of` reads
+  other geometry, so its certificate is still kept as `Unproven` (`use_image` now says how
+  it carried each pcurve, `Carried::{Exact, Remade}`).
+Under a map that is not a similarity nothing changes (`Unproven`, Frobenius-scaled, dropped
+within the resolution). The map's own rounding of the coordinates is not added to a kept
+bound: it is taken as the curve and surface edits take it (within `SIMILAR`, 16 eps), as the
+transform already did for every other record.
+
+Pin route: the pin's transform moves the geometry and keeps its tolerances; it has no
+certificates, so this is scx-only bookkeeping that makes scx's routing frame-independent,
+as the pin's is.
+
+Tests: transform `a_similarity_keeps_certified_records` (rigid, mirror, x8, x1/8 keep every
+edge, vertex and use certificate with the scaled bound; a shear keeps none as a proof);
+stepped_chamfers `a_chamfer_cut_by_a_curved_side_face_stays_on_that_face` is unchanged
+here (19/46/29 in every frame on main): with PF1212 stacked on this change it gives the
+pin's 18/43/27 in every frame (checked on slice 1), so the assert flips with whichever of
+the two lands second.
+
+Seen, not changed: `Draft::reverse` copies a use's bound unchanged even where `use_image`
+remade the pcurve, so a certificate can outlive the pcurve it read (reported to the
+coordinator for a row).
+
+retries: none. slow-downs: none added (the same records, one enum per use; no new work).
+sampled: none. solidcore bugs: none. pin-shape: none.
+## blend-split-f2 port slice 2 as built (PF1599, 12-06): a crest's cap told apart at its own station
+
+**Case.** `pt-42d6ef380d7e8781#0`, the pin's `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail` at bulge 48.2 (#23675, the lobed disc, round 0.5 on lobe 0's top arc), on the pin's recorded body. The pin builds it at V=75544.878289; main refused it `blend_too_large`, naming a fit of 0.48876. scx's own construction of the same bulge (blend replay `#bulge48.2`) already built it.
+
+**Truth.** The cap at the crest lies in the section plane through the rail's end T. The rail on the top face is the circle `R - r` about the lobe's axis, and the section is the circle of radius r about `(R - r, h - r)` in that radial plane. The side edge crosses the plane at Q, the cap's width `w = |Q - T|` = 0.0112414 from the rail. The end face (an extrusion) crosses the plane in a vertical line through Q. So D, the section's crossing of the end face, lies `r - sqrt(r^2 - w^2)` = 1.26385e-4 below Q. scx measured 1.2638548e-4 on both bodies, the same to 1e-14. The cap is real: about 6x the body tolerance and 25x the resolution's approx. The pin is right to build it, and its volume is the closed form `capped_round + 2 run_on` (the replay's truth). No docs/12 entry.
+
+**Cause.** `geom::crest_at` refused where D lay within the rib reach of Q, and that reach was `4 tol + Run::bound()`. `Run::bound()` is the run's largest certified rail bound over all of its spans. On the pin's body the spans at the arc's middle (t about 0.96, a knot line of the NURBS cylinder) are certified to 1.89e-4, giving a reach of 2.09e-4, larger than the depth. At the crest station the spans' bound is 2.3e-6. The insertion's vertex merge used the same global reach, so with only the refusal moved, Q merged into D and the T-Q line left the support face (`Loop`).
+
+**Built.** `Run::bound_at(t)` is the bound over the spans that hold `t`, both rails. It stays a certified bound: the stored rails at `t` lie within it of the exact feet, and the station, and so D, is built from them. `crest_at` decides the cap with `4 tol + bound_at(end)` and records that reach on the `Crest`. The cap's Q vertex is made with `vertex_within(.., crest.reach.min(self.reach))`, the same reach the cap was decided with. Other vertices keep the insertion's reach. No tolerance is raised: the reach only gets smaller.
+
+- `pin .../blend_corner/end.rs::cap_end_whose_rail_misses_side_edge -> scx_blend::geom::Ctx::round_crest` (partial, as before; the cap test now reads the station's own bound. The pin's own test is the corner's `approx_tol_3d` alone).
+- Tests: the count row (refused -> built sampled RailEnd, the pin's V). Blend replay lobed-disc rows unchanged: 48.13 is still refused naming 0.4983 (the pin's band test). `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_little_builds` is un-ignored (it passes on main too).
+- Cost: scx op 4681.7M instructions:u (case run less a run matching nothing, best of 3, one pinned core; includes volume and checks); main refused it; pin op not measured (pin-cost.sh has no driver for the pin-test captures).
+- sampled: none new (RailEnd as the other lobed-disc rows). retries: none. slow-downs: one extra pass over the run's spans per crest (`bound_at`); not measured otherwise (batch case-cost). solidcore bugs: none. pin-shape: none.
