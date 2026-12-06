@@ -38815,6 +38815,20 @@ The segment kinds added in sweep-surf3 (hyperbola arcs, Béziers past degree 3) 
 Tests: scx-make `sweep_turn::tests::arc_form_refuses_a_kind_it_does_not_read_by_name`, `sweep_revolved::tests::remapped_refuses_a_kind_it_does_not_read_by_name`, `loft::a_section_with_a_hyperbola_is_refused_by_kind`; scx-teeth `pair::a_part_of_a_segment_kind_not_read_is_refused_by_kind`; scx-sheetmetal `seg::a_planar_cubic_is_refused_by_kind`. None removed.
 
 sampled: none. retries: none. slow-downs: none measured. No corpus case carries a hyperbola or a Bézier section; `Outline::new` reads each piece's shape once (a few per tooth), work `Body::of_outline` did before.
+
+## sweep-surf5 port slice 2 as built (12-06): PF1203, a Gⁿ blend continued across its section past a foot
+
+The pin's `blend_extended` across `t` for a Gⁿ section, the arm sweep-surf4 slice 2 refused by name.
+
+- `BlendNet::thumbweight` (the pin's `surface::extend::blend::thumbweight` and, for it, `recertify_with_thumbweight`'s enclosure): the equal-area weight enclosed at every station of the net, the hull over its spans of the constant term of the weight's series along the spine parameter. That series is the one the span's certificate reads (`smooth::weight_over`, through `SectionMemo::weight_series` of the cosine between the radii). The span's station series is `span_solved`, factored out of `certify` so both read one route. It is worked out again on each ask, as the pin's recertify is; nothing is stored, and the record is unchanged.
+- `section_weight_range` takes the thumbweight and has the Gⁿ arm; `gn_weight_range` is ported as is (`A B^n C^n` at the interval's far and near points and the box's corners, rounded by `gamma_(4n+8)`). A weight that vanishes past the foot gives no face (`WeightVanishes`, as a continued net's weight that is not positive); bounds not finite and positive are `NotExact`.
+- The growth's degree is `m = 3 n + 1 + q`, as the pin's `section_degree`.
+- Refused by name: a middle-radius Gⁿ section (scx-only fullness, its weight solved station by station, no enclosure), a net with joints, a span not certified (sampled, unproven, closing piece). The pin has no middle-radius fullness. Its constant thumbweight has no scx twin.
+- Two-arc circles and conics stay refused by name.
+
+Tests: scx-surface `extend::a_gn_round_grown_past_a_foot_has_its_bound_grown_over_its_thumbweight` (ports both pin G^n tests: the enclosure is narrow, and below 0 for the square corner; the bound is the closed form `eps T_m(2te-1) vhi / vlo ((1 - w) / (1 + w (te - 1)))^2`; the source part is kept bit for bit; a long ask stops short of `C = 0` or is refused); `extend::a_middle_radius_gn_round_past_a_foot_is_refused_by_name`. Removed on purpose: `extend::a_gn_round_past_a_foot_is_refused_by_name`. It asserted the refusal this slice lifts, and the new G² test covers the same round.
+
+sampled: none (the thumbweight is the certificate's proved enclosure). retries: none. slow-downs: a Gⁿ face continued across re-solves its spans' station series once per ask (only on that path, which refused before).
 ### Ledger rest 1 port slice 2 as built (12-05): PF946
 - `solidcore_ops::sweep::loft_sheet -> scx_make::loft::sheet::loft_sheet` (whole for this case). Where every section passes through one point at a joint of its curves, the sheet is no longer refused (`SectionsMeet`): the joint's parameter joins the grid's columns and the walls on either side are written as faces meeting only at that vertex. This matches the pin, which builds 2 faces / 6 edges / 5 vertices for two sections and 4 / 10 / 7 for three at degree 1. A point that is not a joint (inside a wall, or at an end of only some sections) is still `SectionsMeet`.
 - The body touching itself at a vertex with no shared edge is the CF1 form the contract admits under `Contacts::Refused`/`Radial`. `scx_check::check` reports it as one finding, `VertexNotManifold { pieces: 2 }` at the point, as it does for the washer outset in `offset_round`. No new rule or exemption.
@@ -38935,3 +38949,14 @@ offset) to two more of the bridge's cases.
 - retries: none (decided from the surfaces, the radii and the open set before planning).
 - sampled: none.
 - solidcore bugs: none.
+## PF1270 as built (12-06, swap threads slice 1): imported screw sweeps stay on their nets
+
+Closed as **not needed** (coordinator ruling 12-06, option 1). A solidcore record's sweep face keeps its net as its geometry (`Kept::Form(Why::Sweep)`, the definition returned as data in `Opened::stored`), as the pin does (`adopt_sweeps` sets a label no evaluation reads). Building the face as `Surface::Procedural(Sweep{Screw})` from the definition was built and measured (kept on branch `area-swap-threads1-procedural`: `Screw::stationed` at the record's stations, `Sweep::from_generator`, the map's swap and signs turned into the normal, the pin's five-point `agrees` gate) and not taken:
+
+- **Tolerance.** SolidCraft makes threads at a ten-thousandth of the pitch (`crates/kernel` `smlib_sweeps::screw`), so a wall's bound is about `0.8e-4 x pitch` (1.16e-4 for M10x1.5) and every edge lies on the net, about 1e-4 off the definition: ten times the 1e-5 zone. Opening such a body on its definitions is refused (`Pcurve(PastReach)`, gap bracket [0, 2.26e-4]); passing it would need a tolerance raise (refused).
+- **Cost.** Where the net is fine enough (a rod made at 1e-6, bound 9.3e-7), the definition route builds and measures the pin's volumes, but costs far more than the net. instructions:u, best of 3, one core, op alone: open 0.41 G -> 8.31 G (20x); box half-cut 0.32 G -> 14.07 G (44x); slab cut at the groove's start 0.48 G -> 7.89 G (16x); boss union 0.39 G -> 0.55 G (1.4x).
+- **The ">5 min" claim** for Booleans on imported threaded bodies was not reproduced. A 10-turn M10x1.5 rod written by the pin as SolidCraft saves it (40 sweep faces, on nets): scx opens it in 0.12-0.16 s and runs the box cut in 0.10 s, the slab cut 0.05 s, the boss union 0.05 s (test profile); the pin (release) takes 1.32 s, 0.63 s, 1.43 s. Volumes agree with the pin's to 1e-12 relative (737.0490524587, 1244.9252013887, 3104.9114204011). If a slow threaded case turns up (parity2's rig cases), it reopens here.
+
+Ledger: `procedural_sweep::record::{sweep_of, agrees, adopt_sweeps}` -> not-needed with this reason.
+
+Tests added: `scx-import-sc tests/sweep_threads.rs`, `a_thread_at_solidcrafts_tolerance_keeps_its_nets` and `a_finely_made_thread_keeps_its_nets_and_measures_as_the_pins` (one-turn rods, fixtures in `tests/data`, README there): the walls stay nets, the definitions are stored, and the body and three Booleans (box cut, slab cut, boss union) measure the pin's volumes to 1e-9. No tests removed. retries: none. slow-downs: none (no code path changed). sampled: none. solidcore bugs: none.

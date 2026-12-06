@@ -155,7 +155,7 @@ impl SectionMemo {
 }
 
 /// The order `n` of a Gⁿ section.
-pub(super) const fn order_of(o: SmoothOrder) -> usize {
+pub(crate) const fn order_of(o: SmoothOrder) -> usize {
     match o {
         SmoothOrder::G2 => 2,
         SmoothOrder::G3 => 3,
