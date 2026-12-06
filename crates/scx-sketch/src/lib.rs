@@ -12,6 +12,8 @@
 //! - [`residual`] holds the residual library (research 79 §1.3, SK1), [`operand`] the helpers
 //!   that build a residual's operands from frames, [`arc`] the 2-D arc arithmetic of
 //!   `scx_num::math` (SK2) re-exported, [`wire`] the 3-D wire sketch solve (research 88 PT25).
+//! - [`fillet`] keeps each fillet an arc of its corner through a solve (the pin's
+//!   `solve_sensed`, PF1362); [`constraint_residual`] reads one constraint's residual.
 //! - [`pierce`] gives the point a Pierce constraint holds a point at: where another sketch's
 //!   curve crosses this sketch's plane (research 88 PT26).
 //!
@@ -31,6 +33,7 @@ pub mod arc {
 
 mod chol;
 mod error;
+pub mod fillet;
 mod grad;
 mod motion;
 pub mod operand;
@@ -48,8 +51,9 @@ pub use grad::Grad;
 pub use motion::{MotionEnd, Refinement};
 pub use scalar::Scalar;
 pub use solve::{
-    Component, Construction, End, Objective, Path, Prepare, SolveError, Solved, StartError,
-    Stationarity, Unmet, solve, solve_for, solve_from, solve_part, solve_part_for, solve_with,
+    Component, Construction, End, Objective, Path, Prepare, ResidualQueryError, SolveError, Solved,
+    StartError, Stationarity, Unmet, constraint_residual, solve, solve_for, solve_from, solve_part,
+    solve_part_for, solve_with,
 };
 pub use system::{
     CircleVar, Constraint, ConstraintId, Contact, Part, PatternDirection, PointVar, Side,

@@ -44,6 +44,17 @@
 //! general path sees the near case. So is a pair whose sections hold a tangent piece or a
 //! touch (a plane grazing `a`): there the closed form's depth rule would decide what the
 //! general path must.
+//!
+//! **Cones sharing an apex.** Two cones whose apexes meet within the tolerance have no
+//! inscribed sphere (its radius is zero there), and meet only along generators through the
+//! apex, lines `d` from it with `d . z_a = +- cos alpha_a` and `d . z_b = +- cos alpha_b`:
+//! for each sign two linear conditions on `d` with `|d| = 1`, so two lines, one tangent
+//! line, or none and the apex alone ([`common_apex`]; brep-bench's two spherical sectors on
+//! one apex). The pin traces this pair (its `intersect_with_cone` solves only parallel axes);
+//! the lines are exact. Axes parallel within the tolerance are [`parallel_walls`]' and
+//! `coaxial`'s.
+
+use core::f64::consts::FRAC_PI_2;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -51,7 +62,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface};
 
-use super::Contact::Tangent;
+use super::Contact::{Tangent, Transversal};
 use super::Intersection;
 use super::clip::{Clip, Raw, Shape};
 use super::coaxial::{Form, Meet, Revolution, circles};
@@ -82,6 +93,8 @@ pub(super) fn pair(
         return answer;
     }
     match (a, b) {
+        (Surface::Cone(_), Surface::Cone(_)) => common_apex([ra, rb], clip, tol)
+            .unwrap_or_else(|| miller_goldman((a, ae), [ra, rb], clip, tol)),
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             miller_goldman((a, ae), [ra, rb], clip, tol)
         }
@@ -294,6 +307,84 @@ fn equal_slopes(
         return Closed::General;
     }
     section::clipped(clip, found, tol)
+}
+
+/// The apex of a cone's revolution, `None` for every other form.
+fn apex(rev: &Revolution) -> Option<Point3> {
+    match rev.form {
+        Form::Cone { r, k } if k != 0.0 => Some(rev.axes.point([0.0, 0.0, -r / k])),
+        _ => None,
+    }
+}
+
+/// Two cones whose apexes meet within the tolerance, their axes apart (module docs): the
+/// generators through `a`'s apex that lie on both, or the apex alone. `None` when the pair
+/// is no such pair (a cylinder, apexes apart, or axes parallel within the tolerance, which
+/// [`parallel_walls`] and `coaxial` answer).
+///
+/// A line `A + t d` through the apex, `d` unit, lies on `a`'s cone where `(d . z_a)^2 =
+/// cos^2 alpha_a`. Taking `d . z_a = cos alpha_a`, the line is on `b` where `d . z_b = sigma
+/// cos alpha_b`, `sigma = +-1`: for each sign two linear conditions on `d` and `|d| = 1`.
+/// With `c = z_a . sigma z_b` and `s^2 = 1 - c^2`, `d = p z_a + q sigma z_b + g w / |w|`,
+/// `w = z_a x z_b`, where `p = (cos alpha_a - c cos alpha_b) / s^2`,
+/// `q = (cos alpha_b - c cos alpha_a) / s^2` and `g^2 = 1 - p cos alpha_a - q cos alpha_b`:
+/// two lines, one where `g = 0` (the cones tangent along it), none past that.
+///
+/// The angle between the axes is `theta` (between `z_a` and `sigma z_b`): the cones' nappes
+/// meet where `|alpha_a - alpha_b| <= theta <= alpha_a + alpha_b`, and `e = max(theta -
+/// alpha_a - alpha_b, |alpha_a - alpha_b| - theta)` is how far they miss (`e > 0`) or
+/// overlap (`e < 0`) in angle. At a distance `rho` from the apex the surfaces then part by
+/// about `rho sin |e|`: within the tolerance over the nearer extent's farthest point the
+/// pair is one tangent generator (the depth rule, as a plane through a cone's apex is in
+/// [`section::cone`]); past it two crossing generators or none, the apex then a touch.
+fn common_apex(
+    [ra, rb]: [&Revolution; 2],
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let (Form::Cone { k: ka, .. }, Form::Cone { k: kb, .. }) = (ra.form, rb.form) else {
+        return None;
+    };
+    let (o, ob) = (apex(ra)?, apex(rb)?);
+    // The lines lie on `a` and within the apexes' distance of `b`: as for Miller-Goldman,
+    // that move must clear the tolerance by the rounding of evaluating them.
+    let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + ra.reach + rb.reach);
+    if o.distance(ob) > tol - rounding {
+        return None;
+    }
+    // The farthest each extent reaches from the apex; the lens lies in both.
+    let reach = (o.distance(ra.axes.o) + ra.reach).min(ob.distance(rb.axes.o) + rb.reach);
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let w = za.cross(zb);
+    let sin = w.length();
+    if sin * reach <= tol {
+        return None;
+    }
+    let along = w / sin;
+    let (half_a, half_b) = (fmath::atan(ka.abs()), fmath::atan(kb.abs()));
+    let (cos_a, cos_b) = (1.0 / fmath::hypot(ka, 1.0), 1.0 / fmath::hypot(kb, 1.0));
+    let mut found = Found::default();
+    for sigma in [1.0, -1.0] {
+        let zs = zb * sigma;
+        let c = za.dot(zs);
+        let theta = fmath::atan2(sin, c);
+        let e = (theta - half_a - half_b).max((half_a - half_b).abs() - theta);
+        let p = (cos_a - c * cos_b) / (sin * sin);
+        let q = (cos_b - c * cos_a) / (sin * sin);
+        let mid = za * p + zs * q;
+        if reach * fmath::sin(e.abs().min(FRAC_PI_2)) <= tol {
+            found.line(o, mid, Tangent)?;
+        } else if e < 0.0 {
+            let g = (1.0 - p * cos_a - q * cos_b).max(0.0).sqrt();
+            for side in [1.0, -1.0] {
+                found.line(o, mid + along * (side * g), Transversal)?;
+            }
+        }
+    }
+    if found.raws.is_empty() {
+        found.touches.push(o);
+    }
+    Some(section::clipped(clip, found, tol))
 }
 
 /// The linear `L(x) = g . (x - O) + c` of a cylinder or cone about a sphere centred at `O`

@@ -8,8 +8,13 @@
 //! A plane through the axis of one part ([`plane`]) cuts it along meridians: the pin's
 //! `Torus` gives the torus's two meridian circles there, and so does the part read as its
 //! spindle torus (PF1529).
+//!
+//! A cylinder that carries one end meridian of a part straight on ([`end_cylinder`]: its axis
+//! square to the meridian's plane through the circle's centre, of the tube's radius, ending
+//! on the plane away from the part, as a straight leg on a bend) meets the part along that
+//! meridian alone, tangent (PF1551).
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -147,22 +152,124 @@ pub(super) fn plane(
     order: Order,
 ) -> Option<Closed<Intersection>> {
     let tube = Tube::of(s, se, tol)?;
-    let (lemon, axes) = (!tube.apple, Axes::new(&tube.frame, Sense::Forward));
-    let (big, small) = (tube.big, tube.small);
+    let axes = Axes::new(&tube.frame, Sense::Forward);
     let n = *plane.frame().z();
     let [nx, ny, nz] = axes.local_vec(n);
     let lean = fmath::hypot(nx, ny);
     let d = n.dot(plane.frame().origin() - axes.o);
     // Through the axis: off it by `d` at the torus's centre and by `nz` per unit up it, over
     // the tube's half height `r` (the apexes are nearer the centre).
-    if lean == 0.0 || d.abs() + nz.abs() * small > tol {
+    if lean == 0.0 || d.abs() + nz.abs() * tube.small > tol {
         return None;
     }
+    let part = part_over(s, se, &tube, tol)?;
+    let flat = Part::plane(plane, pe);
+    let clip = match order {
+        Order::PlaneSecond => Clip::new(Part::spindle(part), flat, tol),
+        Order::PlaneFirst => Clip::new(flat, Part::spindle(part), tol),
+    };
+    let mut found = Found::default();
+    let along = axes.vec([-ny / lean, nx / lean, 0.0]);
+    for side in [1.0, -1.0] {
+        found.raws.push(meridian(&part, along * side, Transversal));
+    }
+    Some(apexes_once(clipped(&clip, found, tol), &part, tol))
+}
+
+/// `a` over `ae` against `b` over `be`, when one is a part of a spindle torus within `tol`
+/// (a procedural revolution read as [`Tube`] reads it) and the other a cylinder carrying one
+/// end meridian of the part's extent straight on (row PF1551, brep-bench's elbow tighter than
+/// its tube): the cylinder's axis square to that meridian's plane through the meridian
+/// circle's centre, its radius the tube's, and its extent ending on the plane on the side
+/// away from the part. The two meet along that end meridian, tangent, and nowhere else.
+///
+/// The part turns at most half a turn about its axis from the end, so it lies on one side of
+/// the end meridian's plane, touching it only along that meridian (a point `rho` from the
+/// axis at an angle `phi` past the end stands `rho sin phi` off it). The cylinder's extent
+/// lies on the other side, touching the plane only along its end circle, which is the
+/// meridian circle. So the pair meets only where both touch the plane: the meridian arc, as
+/// far as both extents reach. Both normals lie in the plane along it, square to the circle,
+/// so the contact is tangent there. Decided up front from the shapes, before any solve.
+///
+/// `None` for any other pair, a part turning more than half a turn, or a cylinder reaching
+/// across the plane or not up to it.
+pub(super) fn end_cylinder(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let (spindle_first, s, se, c, cs, ce) = match (a, b) {
+        (Surface::Procedural(_), Surface::Cylinder(c)) => (true, a, ae, c, b, be),
+        (Surface::Cylinder(c), Surface::Procedural(_)) => (false, b, be, c, a, ae),
+        _ => return None,
+    };
+    let tube = Tube::of(s, se, tol)?;
+    let part = part_over(s, se, &tube, tol)?;
+    let [a0, a1] = part.u;
+    if a1 - a0 > PI {
+        return None;
+    }
+    let axes = part.axes;
+    let (big, small) = (part.big, part.small);
+    let z = c.frame().z().as_vec();
+    let base = c.frame().origin();
+    // The cylinder extent's heights along its axis, read at its middle `u` (a height side is
+    // square to the axis).
+    let um = 0.5 * (ce.x_min() + ce.x_max());
+    let [h0, h1] = [ce.y_min(), ce.y_max()].map(|v| (cs.point(Point2::new(um, v)) - base).dot(z));
+    let (lo, hi) = (h0.min(h1), h0.max(h1));
+    for (alpha, toward) in [(a0, 1.0), (a1, -1.0)] {
+        let (sn, cs_) = fmath::sin_cos(alpha);
+        // The end meridian's half-plane and the way the part turns from it.
+        let radial = axes.vec([cs_, sn, 0.0]);
+        let inward = axes.vec([-sn, cs_, 0.0]) * toward;
+        // The meridian circle's centre: `R` out along the half-plane on the apple, `R` back
+        // across the axis on the lemon.
+        let out = if part.lemon { -radial } else { radial };
+        let m = axes.o + out * big;
+        let w = m - base;
+        let h = w.dot(z);
+        let off = (w - z * h).length();
+        // The cylinder's tilt off the plane's normal, carried over its reach from the plane.
+        let tilt = z.cross(inward).length() * (small + (hi - lo));
+        if tilt + off + (c.radius().mm() - small).abs() > tol {
+            continue;
+        }
+        // Away from the part: the cylinder's extent starts on the plane and runs against
+        // `inward`.
+        let ends_on_plane = if z.dot(inward) < 0.0 {
+            (lo - h).abs() <= tol
+        } else {
+            (hi - h).abs() <= tol
+        };
+        if !ends_on_plane {
+            return None;
+        }
+        let cylinder = Part::of(cs, ce)?;
+        let clip = if spindle_first {
+            Clip::new(Part::spindle(part), cylinder, tol)
+        } else {
+            Clip::new(cylinder, Part::spindle(part), tol)
+        };
+        let mut found = Found::default();
+        found.raws.push(meridian(&part, out, Contact::Tangent));
+        return Some(apexes_once(clipped(&clip, found, tol), &part, tol));
+    }
+    None
+}
+
+/// `s` over `se` read as one part of `tube` ([`Spindle`]): the angle about the axis over the
+/// extent's `u`, the tube angle over its `v`, and the surface's normal against the torus
+/// formula's. `None` where the extent's `u` side reaches the axis at its middle `v`.
+fn part_over(s: &Surface, se: &Extent2d, tube: &Tube, tol: f64) -> Option<Spindle> {
+    let axes = Axes::new(&tube.frame, Sense::Forward);
     let mut part = Spindle {
         axes,
-        big,
-        small,
-        lemon,
+        big: tube.big,
+        small: tube.small,
+        lemon: !tube.apple,
         u: [0.0, 0.0],
         t: [0.0, 0.0],
         sign: 1.0,
@@ -190,41 +297,41 @@ pub(super) fn plane(
     if formula.dot(normal.as_vec()) < 0.0 {
         part.sign = -1.0;
     }
-    let flat = Part::plane(plane, pe);
-    let clip = match order {
-        Order::PlaneSecond => Clip::new(Part::spindle(part), flat, tol),
-        Order::PlaneFirst => Clip::new(flat, Part::spindle(part), tol),
-    };
-    let mut found = Found::default();
-    let along = axes.vec([-ny / lean, nx / lean, 0.0]);
-    for side in [1.0, -1.0] {
-        let out = along * side;
-        let c = axes.o + out * big;
-        let mut raw = Raw::new(
-            Shape::Conic {
-                c,
-                a: out * small,
-                b: axes.z * small,
-                circle: true,
-            },
-            Transversal,
-        );
-        // The tube-angle sides: lines through the centre at the extent's ends, the angle
-        // read from the point's own radial direction (`out` on the apple, back across the
-        // axis on the lemon).
-        let radial = if lemon { -out } else { out };
-        for psi in part.t {
-            let (sn, cs) = fmath::sin_cos(psi);
-            raw.sides.push(Side::through(axes.z * cs - radial * sn, c));
-        }
-        found.raws.push(raw);
+    Some(part)
+}
+
+/// The meridian circle centred `R` from the axis along `out`, of radius `r`, with the
+/// part's tube-angle sides: lines through the centre at the extent's ends, the angle read
+/// from the point's own radial direction (`out` on the apple, back across the axis on the
+/// lemon).
+fn meridian(part: &Spindle, out: Vec3, contact: Contact) -> Raw {
+    let axes = &part.axes;
+    let c = axes.o + out * part.big;
+    let mut raw = Raw::new(
+        Shape::Conic {
+            c,
+            a: out * part.small,
+            b: axes.z * part.small,
+            circle: true,
+        },
+        contact,
+    );
+    let radial = if part.lemon { -out } else { out };
+    for psi in part.t {
+        let (sn, cs) = fmath::sin_cos(psi);
+        raw.sides.push(Side::through(axes.z * cs - radial * sn, c));
     }
-    // Both circles cross the axis at the torus's apexes, which lie in every meridian: an apex
-    // is a kept arc's own end, else the plane meets the part there alone, a touch as at a
-    // cone's apex (each circle gives it once; it is kept once).
+    raw
+}
+
+/// The torus's apexes lie in every meridian: an apex is a kept arc's own end, else the pair
+/// meets there alone, a touch as at a cone's apex (each circle gives it once; it is kept
+/// once).
+fn apexes_once(x: Closed<Intersection>, part: &Spindle, tol: f64) -> Closed<Intersection> {
+    let (axes, big, small) = (&part.axes, part.big, part.small);
     let h = ((small - big) * (small + big)).sqrt();
     let apexes = [axes.o + axes.z * h, axes.o - axes.z * h];
-    Some(clipped(&clip, found, tol).map(|x| match x {
+    x.map(|x| match x {
         Intersection::Pieces { curves, points } => {
             let ends: Vec<Point3> = curves
                 .iter()
@@ -244,5 +351,5 @@ pub(super) fn plane(
             Intersection::pieces(curves, kept)
         }
         other => other,
-    }))
+    })
 }

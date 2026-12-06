@@ -50,7 +50,7 @@ impl Found {
             .push(Raw::new(Shape::Hyperbola { c, a, b }, Transversal));
     }
 
-    fn line(&mut self, o: Point3, d: Vec3, contact: super::Contact) -> Option<()> {
+    pub(super) fn line(&mut self, o: Point3, d: Vec3, contact: super::Contact) -> Option<()> {
         let d = *d.normalized()?;
         self.raws.push(Raw::new(Shape::Line { o, d }, contact));
         Some(())

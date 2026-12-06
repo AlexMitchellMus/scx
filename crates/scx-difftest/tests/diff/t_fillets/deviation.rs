@@ -307,8 +307,9 @@ fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
 /// each point added made the next sliver, and the mesh ran out of any budget. With the
 /// triangles made Delaunay in space by flips and the pin's `Crowded` rule, it ends within a
 /// tenth of the units it ran out of, closed and without a fold, and with the crease sides its
-/// grid lays halved in the face (PF1096) no face is left sharper than asked. solidcore's sharpest triangle there is 0.117 rad; scx's, 0.1175 rad, is one
-/// shaping leaves by rule (sharpest at a boundary corner, or within the zone).
+/// grid lays halved in the face (PF1096). With the pin's narrow rule (PF727) the slivers lower
+/// than the chord beside the tip are not cut toward their width: one or two faces are left
+/// sharper than asked, named narrow, as in solidcore, whose sharpest triangle there is 0.117 rad.
 ///
 /// [tee]: cov-junction-tee-equal-round
 #[test]
@@ -318,8 +319,11 @@ fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
     super::scx_built(call, |b, _, _, _, _| {
         let x = b.bounding_box().unwrap();
         let d = (x.max() - x.min()).length();
-        // Each face left, its sharpest angle to 1e-4 rad.
-        let left: [(f64, &[(_, f64)]); 2] = [(0.005, &[]), (0.02, &[])];
+        // Each face left, its sharpest angle to 1e-4 rad: with the pin's narrow rule (PF727)
+        // the slivers beside the tip lower than the chord are left as they are, named narrow,
+        // as the pin leaves them (its sharpest there 0.117 rad).
+        let left: [(f64, &[(_, f64)]); 2] =
+            [(0.005, &[(3, 0.11), (7, 0.1863)]), (0.02, &[(5, 0.1167)])];
         for (share, left) in left {
             let spec = scx_tess::TessSpec::new(super::mm(share * d), b.resolution())
                 .unwrap()
@@ -335,6 +339,64 @@ fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
                 .map(|u| (u.face.index(), (u.angle * 1e4).round() / 1e4))
                 .collect();
             assert_eq!(found, left, "{share}");
+            for u in &stats.unshaped {
+                assert!(
+                    u.limits.contains(&scx_tess::ShapeLimit::Narrow),
+                    "{share}: {u:?}"
+                );
+            }
+        }
+    })
+    .unwrap_or_else(|l| panic!("{}", l.why()));
+}
+
+/// The drum-rim round beside a boss flush with the drum's top (PF727), shaped. The round's top
+/// rail grazes the boss's rim, so each round face ends at the boss's wall in a corner of 4
+/// degrees, where every triangle is a sliver narrower than the chord. Shaping cut the rails there
+/// round after round, a 10.5 mm circle into thousands of segments, and the run ended refused.
+/// A triangle of the loops' points lower than the chord is now left as it is (the pin's narrow
+/// rule, #17669): no edge is cut far past its natural points and the round faces are named
+/// narrow. The two boss walls, where the round's end curve meets the drum's top tangentially (a
+/// cusp), are still left out, refused as folded: their mend would repeat a point it has made,
+/// a sliver no point added or edge cut parts (PF727, the TESS TANGENT CUSP ruling; their
+/// matched points along the cusp are PF1553).
+#[test]
+fn a_round_grazing_a_boss_is_not_cut_without_end() {
+    let calls = super::calls_of(|name| {
+        name == "16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5"
+    });
+    let call = calls.iter().find(|c| c.index == 12).unwrap();
+    super::scx_built(call, |b, _, _, _, _| {
+        let x = b.bounding_box().unwrap();
+        let d = (x.max() - x.min()).length();
+        for (share, angle) in [(0.02, 0.2), (0.005, 0.35)] {
+            let spec = scx_tess::TessSpec::new(super::mm(share * d), b.resolution())
+                .unwrap()
+                .with_min_angle(angle)
+                .unwrap();
+            let (m, stats) =
+                scx_tess::plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            // The longest rail's natural points at the finer chord are 408.
+            let most = m.edges.iter().map(|e| e.points.len()).max().unwrap_or(0);
+            assert!(most < 500, "{share}: {most}");
+            let left: Vec<usize> = stats.unmeshed.iter().map(|r| r.face.index()).collect();
+            assert_eq!(left, [3, 5], "{share}");
+            for r in &stats.unmeshed {
+                assert!(
+                    matches!(
+                        r.reason,
+                        scx_tess::TessError::Defect(scx_tess::TessDefect::Folded { .. })
+                    ),
+                    "{share}: {r:?}"
+                );
+            }
+            for face in [6, 7] {
+                let u = stats.unshaped.iter().find(|u| u.face.index() == face);
+                assert!(
+                    u.is_some_and(|u| u.limits.contains(&scx_tess::ShapeLimit::Narrow)),
+                    "{share}: face {face}: {u:?}"
+                );
+            }
         }
     })
     .unwrap_or_else(|l| panic!("{}", l.why()));

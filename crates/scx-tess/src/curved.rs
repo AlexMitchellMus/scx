@@ -1500,13 +1500,24 @@ pub(crate) fn refine(
             if round > ROUNDS {
                 return Err(defect(TessDefect::Refinement { face: id }));
             }
+            // A failing triangle flat in `uv` with a point at the middle of its long side (a
+            // sliver beside a tangent cusp, the side halved before) has that point for its
+            // centroid: added again it would repeat it, and no point added mends the face, folded
+            // against its boundary (the TESS TANGENT CUSP ruling, PF727). Decided where the
+            // triangulation would have refused the repeated point.
+            let mut placed = Placed::of(s, scale);
+            if !added.iter().all(|g| placed.add(*g)) {
+                return Err(defect(TessDefect::Folded { face: id }));
+            }
             for g in added {
                 s.push(g, surface.point(g), None, false);
             }
         }
         if let Some(min) = shaping {
             if shaped < crate::shape::ROUNDS {
-                if shape_round(s, &tris, min, scale, zone, surface, budget).map_err(failed)? {
+                if shape_round(s, &tris, min, scale, zone, chord.mm(), surface, budget)
+                    .map_err(failed)?
+                {
                     shaped += 1;
                     continue;
                 }
@@ -1523,8 +1534,9 @@ pub(crate) fn refine(
         if leaning.is_empty() {
             break;
         }
-        match unfold(s, &leaning, unfolds == 0, zone, surface).ok_or_else(lost)? {
+        match unfold(s, &leaning, unfolds == 0, zone, scale, surface).ok_or_else(lost)? {
             Unfold::None => break,
+            Unfold::Repeats => return Err(defect(TessDefect::Folded { face: id })),
             Unfold::Moved if unfolds < UNFOLDS => unfolds += 1,
             Unfold::Moved | Unfold::Stuck => {
                 // Folded against the boundary: while the edges may be cut, the run is made
@@ -1747,6 +1759,9 @@ enum Unfold {
     Moved,
     /// Some do, with every side the boundary's and no point to take out.
     Stuck,
+    /// Some do, and a side to halve has its middle already: a sliver the triangulation keeps
+    /// across it, which no point added or edge cut mends.
+    Repeats,
 }
 
 /// Mends the folds among a face's `leaning` triangles and over `s.across`. Two of one face
@@ -1765,6 +1780,7 @@ fn unfold(
     leaning: &[[u32; 3]],
     first: bool,
     zone: f64,
+    scale: (f64, f64),
     surface: &Surface,
 ) -> Option<Unfold> {
     // A seam's or a pole's points are two in `uv` and one in the mesh.
@@ -1847,8 +1863,51 @@ fn unfold(
     if cut.is_empty() {
         return Some(Unfold::Stuck);
     }
+    // A side whose middle is a point already was halved before and kept by the triangulation
+    // (a sliver narrower than rounding, beside a tangent cusp): halving it again repeats that
+    // point, and cutting the edges does not part the sliver either, as the cusp narrows as fast
+    // as their chords' sag. Decided here, where the triangulation would refuse the repeated
+    // point (the TESS TANGENT CUSP ruling, PF727).
+    let mut placed = Placed::of(s, scale);
+    for &side in &cut {
+        if !placed.add(side_middle(s, side)?) {
+            return Some(Unfold::Repeats);
+        }
+    }
     split(s, &cut, surface)?;
     Some(Unfold::Moved)
+}
+
+/// The `uv` middle of the side `[p, q]` of `s`, where [`split`] puts its point. `None` for an
+/// index out of range.
+fn side_middle(s: &Points, [p, q]: [u32; 2]) -> Option<Point2> {
+    let (a, b) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
+    Some(Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y)))
+}
+
+/// A face's points where the triangulation sees them, in its scaled `uv` (as `Points::xy` is
+/// made), to tell a point to be added that repeats one, which the triangulation refuses
+/// ([`CdtError::Duplicate`], which compares them exactly).
+struct Placed {
+    /// The points' scaled coordinates' bits (`-0` as `0`).
+    bits: std::collections::HashSet<[u64; 2]>,
+    scale: (f64, f64),
+}
+
+impl Placed {
+    fn of(s: &Points, scale: (f64, f64)) -> Self {
+        let bits = s.uv.iter().map(|p| Self::key(*p, scale)).collect();
+        Self { bits, scale }
+    }
+
+    fn key(p: Point2, (x, y): (f64, f64)) -> [u64; 2] {
+        [(p.x * x + 0.0).to_bits(), (p.y * y + 0.0).to_bits()]
+    }
+
+    /// Takes in `uv`: false, and nothing taken, where it repeats a point.
+    fn add(&mut self, uv: Point2) -> bool {
+        self.bits.insert(Self::key(uv, self.scale))
+    }
 }
 
 /// Whether two of `normals` (any length) may fold back on each other ([`folds`]), the sides they
@@ -1936,8 +1995,7 @@ fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<b
 /// segment on it there. `None` for an index out of range.
 pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
     for &[p, q] in sides {
-        let (a, b) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
-        let uv = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        let uv = side_middle(s, [p, q])?;
         let m = u32::try_from(s.uv.len()).ok()?;
         s.push(uv, surface.point(uv), None, false);
         for k in 0..s.segments.len() {
@@ -2011,13 +2069,14 @@ fn shape_round(
     min: f64,
     scale: (f64, f64),
     zone: f64,
+    chord: f64,
     surface: &Surface,
     budget: &mut Budget,
 ) -> Result<bool, CdtError> {
     let mut added = Vec::new();
     let mut halve = Vec::new();
     crate::shape::points(
-        s, tris, min, scale, zone, surface, &mut added, &mut halve, budget,
+        s, tris, min, scale, zone, chord, surface, &mut added, &mut halve, budget,
     )?;
     for &(g, at) in &added {
         s.push(g, at, None, false);
@@ -2484,14 +2543,14 @@ mod tests {
         let (mut s, surface) = sliver(true);
         let tris = [[0, 1, 3], [1, 2, 3], [2, 0, 3]];
         assert_eq!(
-            unfold(&mut s, &tris, true, 0.0, &surface),
+            unfold(&mut s, &tris, true, 0.0, (1.0, 1.0), &surface),
             Some(Unfold::None)
         );
         let back = |s: &Points, t| -normal_of(s, t).unwrap();
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
         let (points, _) = sliver(true);
         assert_eq!(
-            unfold(&mut s, &tris, true, 0.0, &surface),
+            unfold(&mut s, &tris, true, 0.0, (1.0, 1.0), &surface),
             Some(Unfold::Moved)
         );
         assert_eq!(s.uv, points.uv.get(..3).unwrap());
@@ -2501,8 +2560,15 @@ mod tests {
         let (mut s, _) = sliver(true);
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
         assert_eq!(
-            unfold(&mut s, &tris, false, 0.0, &surface),
+            unfold(&mut s, &tris, false, 0.0, (1.0, 1.0), &surface),
             Some(Unfold::Moved)
+        );
+        assert_eq!(s.uv.len(), 5);
+        // The same fold again, its side's middle a point now (a sliver the triangulation kept
+        // across it): halving it once more would repeat that point (PF727).
+        assert_eq!(
+            unfold(&mut s, &tris, false, 0.0, (1.0, 1.0), &surface),
+            Some(Unfold::Repeats)
         );
         assert_eq!(s.uv.len(), 5);
 
@@ -2510,7 +2576,7 @@ mod tests {
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
-            unfold(&mut s, &[[0, 1, 2]], true, 0.0, &surface),
+            unfold(&mut s, &[[0, 1, 2]], true, 0.0, (1.0, 1.0), &surface),
             Some(Unfold::Stuck)
         );
         assert_eq!(s.uv.len(), 3);
@@ -2520,7 +2586,7 @@ mod tests {
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
-            unfold(&mut s, &[[0, 1, 2]], true, 1.0, &surface),
+            unfold(&mut s, &[[0, 1, 2]], true, 1.0, (1.0, 1.0), &surface),
             Some(Unfold::Stuck)
         );
         assert_eq!(s.leaned, Vec::<[u32; 2]>::new());

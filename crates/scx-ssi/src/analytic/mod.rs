@@ -25,8 +25,9 @@
 //! - two cylinders with parallel axes, a cone and a cone or cylinder with parallel axes
 //!   touching or apart, two cones with parallel axes whose walls slope alike, and two
 //!   cylinders or cones sharing an inscribed
-//!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them): the
-//!   off-axis pairs below (research 73 §4.2);
+//!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them), and two
+//!   cones sharing an apex (generators through it): the off-axis pairs below (research 73
+//!   §4.2);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
 //! - a sphere and a cylinder through its centre with the sphere's radius more than the
@@ -37,6 +38,8 @@
 //!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
 //!   the radius (`screw.rs`, row `PF19-a4`);
+//! - a spindle torus part and a cylinder carrying one of its end meridians straight on (a
+//!   leg on a bend): that meridian, tangent (`spindle.rs`, row PF1551);
 //! - two patches of one NURBS net (the same knots, weights, points and period): coincident
 //!   over the rectangles of uv both extents share, the pin's first test in
 //!   `base_coincidence_check` (one surface); [`Closed::General`] where none has width (row
@@ -129,6 +132,7 @@ mod section;
 mod spindle;
 mod swept;
 mod touch;
+mod turned;
 
 pub use nodal::tangent_tee;
 use section::Order;
@@ -325,6 +329,11 @@ pub fn intersect(
     if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {
         return Closed::Solved(x);
     }
+    // A sphere centred on a NURBS revolution's axis: the generator against the sphere
+    // (PF1551). perf: one definition match per pair with a sphere.
+    if let Some(x) = turned::sphere_revolution(a, ae, b, be, tol) {
+        return x;
+    }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the
         // patches are one surface wherever both extents reach. Elsewhere the net meets itself
@@ -349,16 +358,20 @@ pub fn intersect(
             swept::cylinder(n, be, (a, c), ae, tol.mm(), res.zone().mm(), false)
                 .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved)
         }
+        // A screw sweep's wall on the cylinder's axis; a spindle part with the cylinder
+        // carrying an end meridian on (PF1551). perf: one definition match each.
         (Surface::Procedural(w), Surface::Cylinder(c)) => {
             match screw::screw_cylinder(w, ae, (b, c), be, tol.mm(), true) {
                 Some(x) => Closed::Solved(x),
-                None => coaxial::coaxial(a, ae, b, be, tol),
+                None => spindle::end_cylinder(a, ae, b, be, tol.mm())
+                    .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }
         (Surface::Cylinder(c), Surface::Procedural(w)) => {
             match screw::screw_cylinder(w, be, (a, c), ae, tol.mm(), false) {
                 Some(x) => Closed::Solved(x),
-                None => coaxial::coaxial(a, ae, b, be, tol),
+                None => spindle::end_cylinder(a, ae, b, be, tol.mm())
+                    .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }
         _ => coaxial::coaxial(a, ae, b, be, tol),

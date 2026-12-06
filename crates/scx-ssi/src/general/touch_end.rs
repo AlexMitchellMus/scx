@@ -234,13 +234,19 @@ pub fn ball_box(s: &Surface, uv: Point2, reach: f64) -> Option<Extent2d> {
 /// With `x_k = S . e_k` and `h = S . n` over `(u, v)`, `A = [dx_k/du_i]`: the gradient
 /// `y = A^-1 (S_i . n)` and the Hessian `A^-1 (S_ij . n - y_k S_ij . e_k) A^-T`.
 #[must_use]
-pub fn height_hessian(
-    s: &Surface,
-    uv: Point2,
-    reach: f64,
-    [e1, e2, n]: [Vec3; 3],
-) -> Option<[Ivl; 3]> {
-    let bx = ball_box(s, uv, reach)?;
+pub fn height_hessian(s: &Surface, uv: Point2, reach: f64, frame: [Vec3; 3]) -> Option<[Ivl; 3]> {
+    height_hessian_over(s, ball_box(s, uv, reach)?, frame)
+}
+
+/// [`height_hessian`] over the uv box `bx` as given: the Hessian `[h_11, h_12, h_22]` of
+/// `s`'s height along `n` over the plane of `e1, e2`, enclosed over every `(u, v)` in `bx`;
+/// `None` where the partials cannot be enclosed there or the plane's coordinates are not
+/// proved a chart of the surface over it. A caller that needs only some of the surface's
+/// points (a face's, whose parameters all lie in its own uv box) passes [`ball_box`] cut to
+/// where those parameters lie: the box stays convex, so a chart proved over it holds for
+/// them, and it keeps the enclosure off parameters outside a patch's domain.
+#[must_use]
+pub fn height_hessian_over(s: &Surface, bx: Extent2d, [e1, e2, n]: [Vec3; 3]) -> Option<[Ivl; 3]> {
     let j = s.jet_over(bx)?;
     let iv = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
     let (e1, e2, n) = (iv(e1), iv(e2), iv(n));
@@ -436,6 +442,39 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(c, Contact::Crossing);
+    }
+
+    /// At a patch's domain corner the ball's box lies mostly past the domain, where the
+    /// patch's extension folds: `x(u) = u + u^2` read past `u = 0` turns back at
+    /// `u = -1/2`, so the xy plane is no chart over the whole box. Cut to the domain (as a
+    /// face's uv box cuts it), the chart is proved and the Hessian holds the closed form:
+    /// the patch is the plane `z = y`, height Hessian `[0, 0, 0]`.
+    #[test]
+    fn a_ball_box_cut_to_the_domain_charts_a_patch_at_its_corner() {
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        // x(u) = 2 (0.5 (1 - u) u) + 2 u^2 = u + u^2, x'(u) = 1 + 2u.
+        let mut pts = Vec::new();
+        for x in [0.0, 0.5, 2.0] {
+            for y in [0.0, 1.0] {
+                pts.push([x, y, y]);
+            }
+        }
+        let net = Net::new(3, 2, pts).unwrap();
+        let patch = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        let corner = Point2::new(0.0, 0.0);
+        let frame = [Vec3::X, Vec3::Y, Vec3::Z];
+        let domain = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let bx = ball_box(&patch, corner, 0.5).unwrap();
+        assert!(bx.min().x < -0.5, "{bx:?}");
+        assert_eq!(height_hessian(&patch, corner, 0.5, frame), None);
+        let h = height_hessian_over(&patch, bx.intersect(domain).unwrap(), frame).unwrap();
+        for got in h {
+            assert!(
+                got.lo <= 0.0 && 0.0 <= got.hi && got.hi - got.lo < 1e-9,
+                "{h:?}"
+            );
+        }
     }
 
     #[test]

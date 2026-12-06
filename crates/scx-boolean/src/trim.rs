@@ -102,6 +102,42 @@ pub fn trim(
             ))));
         }
     }
+    let facing = tool.faces().next().ok_or_else(defect)?.id();
+    trim_by(
+        target,
+        Tool::Sheet {
+            sheet: tool,
+            facing,
+        },
+        keep,
+        cx,
+    )
+}
+
+/// `target` trimmed by `tool`, a surface or a sheet ([`Tool`]), as [`trim`] trims by a sheet:
+/// a [`Tool::Surface`] is taken unbounded (a plane) or over its whole domain, as
+/// [`split_faces`] cuts by it, so a caller need not size a sheet for it. A sheet tool's
+/// `facing` is not read.
+///
+/// # Errors
+///
+/// As [`trim`]; [`TrimRefusal::NotSheet`] of operand 1 only for a [`Tool::Sheet`].
+pub fn trim_by(
+    target: &Brep,
+    tool: Tool<'_>,
+    keep: &[Point3],
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    same_document(target, Operand::from_raw(0), cx)?;
+    if !sheet(target) {
+        return Err(refused(TrimRefusal::NotSheet(Operand::from_raw(0))));
+    }
+    if let Tool::Sheet { sheet: s, .. } = tool {
+        same_document(s, Operand::from_raw(1), cx)?;
+        if !sheet(s) {
+            return Err(refused(TrimRefusal::NotSheet(Operand::from_raw(1))));
+        }
+    }
     if keep.is_empty() {
         return Err(refused(TrimRefusal::NoPicks));
     }
@@ -160,7 +196,15 @@ pub fn split_sheet(
     if !sheet(tool) {
         return Err(refused(TrimRefusal::NotSheet(Operand::from_raw(1))));
     }
-    let (cut, region, budget) = cut_regions(target, tool, cx)?;
+    let facing = tool.faces().next().ok_or_else(defect)?.id();
+    let (cut, region, budget) = cut_regions(
+        target,
+        Tool::Sheet {
+            sheet: tool,
+            facing,
+        },
+        cx,
+    )?;
     let roots: BTreeSet<usize> = region.values().copied().collect();
     let mut pieces = Vec::with_capacity(roots.len());
     for r in roots {
@@ -183,20 +227,10 @@ type CutRegions = (Done<NoItems>, BTreeMap<FaceId, usize>, Budget);
 /// Steps 1 and 2 of [`trim`] and [`split_sheet`]: `target` cut where `tool` crosses it, and
 /// each face's region of the cut (numbered by its lowest face's place in id order), with the
 /// budget the cut charged.
-fn cut_regions(target: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<CutRegions, BooleanError> {
+fn cut_regions(target: &Brep, tool: Tool<'_>, cx: &mut Cx<'_>) -> Result<CutRegions, BooleanError> {
     let faces: Vec<FaceId> = target.faces().map(scx_brep::Face::id).collect();
-    let facing = tool.faces().next().ok_or_else(defect)?.id();
     // 1. The cut.
-    let cut = split_faces(
-        target,
-        &faces,
-        &[Tool::Sheet {
-            sheet: tool,
-            facing,
-        }],
-        cx,
-    )
-    .map_err(|e| match e {
+    let cut = split_faces(target, &faces, &[tool], cx).map_err(|e| match e {
         BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort { .. })) => {
             refused(TrimRefusal::DoesNotCut)
         }

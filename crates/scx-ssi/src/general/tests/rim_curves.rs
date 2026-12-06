@@ -652,3 +652,34 @@ fn runs_through_ends_on_the_budget_and_the_stop() {
     let out = ask(&mut Budget::unlimited(), &stop);
     assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
 }
+
+/// A plain crossing along the exact middle line of a sheet (`z = y^2 (3 - y)` over `y` in
+/// `2..4`, against a floor; row PF961): the line `y = 3`, as the pin answers it, where the
+/// survey's cut at the middle put the curve along an edge of both halves and refused it.
+#[test]
+fn a_crossing_along_a_patch_s_middle_line_is_answered() {
+    for f in frames() {
+        for lean in [0.0, LEAN] {
+            let a = sheet(&f, [0.0, 10.0], [2.0, 4.0], lean, &[4.0, 4.0, 0.0, -16.0]);
+            let b = floor(&f, [-1.0, 12.0], [-4.0, 6.0], 0.0);
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let (proved, _) = both(p, q);
+                let t = proved.unwrap();
+                assert!(t.touches.is_empty(), "{t:?}");
+                let [br] = t.branches.as_slice() else {
+                    panic!("{t:?}");
+                };
+                holds([p, q], br);
+                assert_eq!(br.contact(), Contact::Transversal);
+                let ends = [
+                    place(&f, [3.0 * lean, 3.0, 0.0]),
+                    place(&f, [10.0 + 3.0 * lean, 3.0, 0.0]),
+                ];
+                let [s, e] = [0.0, 1.0].map(|s| at(br, s));
+                let fwd = near(s, ends[0], 10.0 * TOL) && near(e, ends[1], 10.0 * TOL);
+                let back = near(s, ends[1], 10.0 * TOL) && near(e, ends[0], 10.0 * TOL);
+                assert!(fwd || back, "{s:?} {e:?}");
+            }
+        }
+    }
+}
