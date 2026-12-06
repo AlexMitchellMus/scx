@@ -122,7 +122,7 @@ impl Shape {
             }
             Segment::Ellipse { .. }
             | Segment::Cubic { .. }
-            | Segment::Hyperbola { .. }
+            | Segment::Conic { .. }
             | Segment::Bezier(_) => Self::General(*seg),
         }
     }

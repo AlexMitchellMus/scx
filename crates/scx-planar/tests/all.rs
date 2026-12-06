@@ -11,6 +11,7 @@ mod cell_grid;
 mod circles;
 mod conic_bezier;
 mod conic_boolean;
+mod conic_held;
 mod control_spline;
 mod crossings;
 mod edge_projection;
