@@ -471,14 +471,15 @@ fn settled(
     // order of the operands.
     let mut singular: Option<(Point3, SingularKind)> = None;
     let mut untraced: Option<Point3> = None;
-    // On the touch route (row PF1102), every node the survey cannot resolve is classified
-    // here, before the march: a proved crossing joins the touch ends, anything else keeps
-    // the survey's refusal.
+    // Every node the survey cannot resolve is classified here, before the march: a proved
+    // crossing joins the touch ends, anything else keeps the survey's refusal (row PF1102;
+    // on every route since PF1256: where neither side has an implicit form, a piece edge
+    // through a tangent crossing, a double root its seed solve cannot isolate, refused the
+    // NURBS pair outright, where the pin reports the crossing and traces the branches
+    // through it).
     let mut ends: Vec<TouchEnd> = touch.to_vec();
     let (plans, aside) = if search {
         survey.plans_beside(budget, stop)?
-    } else if touch.is_empty() {
-        (survey.plans(budget, stop)?, Vec::new())
     } else {
         let res = found.floor();
         let mut node = |at: Point3, size: f64, budget: &mut Budget| match touch_end(
