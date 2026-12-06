@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -1227,9 +1227,11 @@ fn rounds_fill_the_gap_at_acute_and_obtuse_uneven_corners() {
 /// At a corner of unequal walls the crossing of two rounds of unequal radii, or of a round and
 /// a chamfer, is in no plane: refused, in either order. Unequal radii at a turn are no longer
 /// refused for their sizes (row `PF933`: the pin mitres a turn whatever the radii), so the
-/// rounds stopped at the walls written as NURBS, not proved planes along the corner. Since row
-/// `PF1271` the round 4, wider than its wall, goes first and the other rim is refused as
-/// meeting it.
+/// rounds stopped at the walls written as NURBS, not proved planes along the corner. The round
+/// 4 is wider than its wall, so it goes first (row `PF1271`), and the other rim, mitred to it at
+/// the top face's concave corner, goes first with it (row `PF1438`, the pin's coupled pairs): the
+/// two go together and the corner refuses, as before `PF1271`. The pin builds the two rounds
+/// (50.2716 off, 13 faces): row `PF1438`'s rest.
 #[test]
 fn unlike_blends_at_an_uneven_corner_are_refused() {
     let b = Basin::rim(1.0);
@@ -1245,10 +1247,8 @@ fn unlike_blends_at_an_uneven_corner_are_refused() {
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
         section: Section::Chord,
     };
-    // the round 4 is wider than its wall all across, so it goes first (row PF1271) and the
-    // other rim, running from its vertex, is refused as meeting it: the pin's second pass,
-    // handed the round's faces, is not built (before PF1271: ViaSetback, NotPlanar for the
-    // rounds and Section for the round and the chamfer)
+    // the rims go together (rows PF1271, PF1438): NotPlanar for the rounds and Section for the
+    // round and the chamfer
     for asks in [
         [round(0, 4.0), round(1, 3.0)],
         [round(1, 3.0), round(0, 4.0)],
@@ -1257,14 +1257,42 @@ fn unlike_blends_at_an_uneven_corner_are_refused() {
     ] {
         let got = cx_run(|cx| blend(&body, &asks, cx)).map(|_| ());
         assert!(
-            matches!(
-                got,
-                Err(InsertError::Unrolled {
-                    why: RollWhy::Interacts { .. },
-                    ..
-                })
-            ),
+            matches!(got, Err(InsertError::ViaSetback { .. })),
             "{got:?}"
         );
+    }
+}
+
+/// Row `PF1438` (the pin's coupled pairs, the fork's mitred pairs `9ba2b12`): the front rim
+/// rounded 4, wider than its 1 mm wall, and the right rim rounded 4 asked apart are mitred at the
+/// top face's concave corner, so the right round goes first with the front one: the two are one
+/// pass, the body of the two edges asked as one (the corpus case
+/// `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges`, built and truth-checked; the pin's 72.1370
+/// off, either way). Before, the right rim went second and was refused as meeting the front.
+#[test]
+fn rims_asked_apart_and_mitred_at_a_corner_go_first_together() {
+    let b = Basin::rim(1.0);
+    let body = lofted(b, [0.0; 4]);
+    let round = |edges: Vec<EdgeId>| BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    };
+    let (front, right) = (rim(&body, b, 0), rim(&body, b, 1));
+    let v0 = measures(&body).0;
+    let one = cx_run(|cx| blend(&body, &[round(vec![front, right])], cx)).unwrap();
+    let want = measures(&one.done.body).0;
+    for asks in [
+        [round(vec![front]), round(vec![right])],
+        [round(vec![right]), round(vec![front])],
+    ] {
+        let got = cx_run(|cx| blend(&body, &asks, cx)).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        let v = measures(out).0;
+        assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
+        assert!(((v0 - v) - 72.1370).abs() < 1e-4, "{}", v0 - v);
+        assert_eq!(out.faces().count(), one.done.body.faces().count());
+        assert!(got.removed.is_empty());
     }
 }
