@@ -572,7 +572,13 @@ pub(super) fn pieces_in(
                 }
                 piece
             }
-            _ => return Err(degenerate()),
+            _ => {
+                return Err(LoftError::Segment {
+                    section,
+                    segment: k,
+                    kind: seg.kind(),
+                });
+            }
         };
         let (p, q) = (piece.start(), piece.end());
         if ![p.x, p.y, q.x, q.y].iter().all(|c| c.is_finite()) {

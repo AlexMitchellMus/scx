@@ -15,7 +15,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_planar::{LoopId, Region, Segment};
+use scx_planar::{LoopId, Region, Segment, SegmentKind};
 use scx_sheetmetal::{Outline, OutlineError, OutlineFault, Seg, SegFault};
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -287,4 +287,29 @@ fn a_planar_circle_is_two_arcs() {
     assert_eq!(o.outer()[0].end(), p(1.0, 0.0));
     let a = o.area();
     assert!((a.value - PI).abs() <= a.within, "{a:?}");
+}
+
+/// A region with a segment the sheet does not read (a cubic) is refused naming the kind and its
+/// place in the loop (PF1262), not dropped and then refused as open.
+#[test]
+fn a_planar_cubic_is_refused_by_kind() {
+    let region = Region::new(
+        vec![
+            Segment::line(p(1.0, 0.0), p(1.0, 1.0)),
+            Segment::cubic(p(1.0, 1.0), p(0.5, 2.0), p(-0.5, 2.0), p(-1.0, 1.0)),
+            Segment::line(p(-1.0, 1.0), p(-1.0, 0.0)),
+            Segment::line(p(-1.0, 0.0), p(1.0, 0.0)),
+        ],
+        vec![],
+        Resolution::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(
+        Outline::try_from(&region),
+        Err(OutlineError {
+            in_loop: LoopId::Outer,
+            at: Some(1),
+            fault: OutlineFault::Kind(SegmentKind::Cubic),
+        })
+    );
 }

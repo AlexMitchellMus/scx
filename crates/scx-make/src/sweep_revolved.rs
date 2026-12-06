@@ -283,9 +283,9 @@ fn remapped(
             sense,
         } => Segment::circle(m(centre), radius, flip(sense)),
         _ => {
-            return Err(SweepSolidError::Defect {
-                why: "a hull segment of an unknown kind",
-            });
+            return Err(SweepSolidError::Unsupported(
+                SweepSolidUnsupported::Segment { kind: seg.kind() },
+            ));
         }
     })
 }
@@ -1023,4 +1023,25 @@ pub(crate) fn along(
         route: Route::Revolved,
         pieces: 1,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PF1260: a hull segment the turned route does not read is refused naming its kind, not
+    /// as a defect.
+    #[test]
+    fn remapped_refuses_a_kind_it_does_not_read_by_name() {
+        let p = Point2::new;
+        let cubic = Segment::cubic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), p(-1.0, 0.0));
+        assert_eq!(
+            remapped(&cubic, |q| q, true),
+            Err(SweepSolidError::Unsupported(
+                SweepSolidUnsupported::Segment {
+                    kind: scx_planar::SegmentKind::Cubic
+                }
+            ))
+        );
+    }
 }

@@ -38792,6 +38792,21 @@ Branch `area-sweep-surf4-2`. The pin's `surface::extend::blend::blend_extended` 
 None removed.
 
 sampled: none added. The pair of one net is closed form, and the plane against the wall builds through the field path, not a sampled one. retries: none. slow-downs: see the slice report's case-cost. solidcore bugs: none.
+
+## sweep-surf5 port slice 1 as built (12-06): PF1260-PF1263, segment kinds refused by name
+
+The segment kinds added in sweep-surf3 (hyperbola arcs, Béziers past degree 3) reached four readers that only take some kinds. Each now refuses the kind by name, typed, instead of a defect, a degenerate point, a dropped segment or a misnamed degenerate segment. No pin twin: these readers are scx's own (the pin's teeth check reads chains of points, and the others take the kinds the pin's profiles carried).
+
+- `scx_planar::SegmentKind` and `Segment::kind`: one name per kind, shared by every refusal below.
+- PF1260, scx-make: `sweep_turn::arc_form` and `sweep_revolved::remapped` return `SweepSolidError::Unsupported(SweepSolidUnsupported::Segment { kind })` (`sweep_solid_segment_kind`) for a kind other than a line, an arc or a circle, where they returned `Defect`.
+- PF1261, scx-teeth: `TeethError::Segment(kind)` (kind `Unsupported`). `mesh::Body::from_segments` is now fallible (`Result<Body, TeethError>`): public API change. Its only callers were scx-teeth's own tests. `Outline` holds its pieces' shapes, read once in `Outline::new`, so `Body::of_outline` and `Part::new` stay infallible. The degenerate-point arm is gone. The master spline's arcs are made by `Placed::of_arc`.
+- PF1262, scx-sheetmetal: `TryFrom<&Region> for Outline` refuses `OutlineFault::Kind(kind)` at the region loop's segment index, where the segment was dropped and the loop then refused as `Open`. `OutlineFault` gains a variant (public).
+- PF1263, scx-make loft: `section::pieces_in` refuses `LoftError::Segment { section, segment, kind }` (`loft_segment_kind`, kind `Unsupported`) where it refused `LoftRefusal::Degenerate`. The pairing's `PairError::UnsupportedSegment` gains the `kind` field (public).
+- Wildcard audit: `scx-teeth` `straight::mirror_segment` keeps its `other => other` arm (it mirrors segments the module made itself, all lines and arcs, and the result is then read by `Outline::new`, which now refuses any other kind). Loft `Loop::new`'s finiteness wildcard passes the kind on to `Seg::of`, which refuses it by kind.
+
+Tests: scx-make `sweep_turn::tests::arc_form_refuses_a_kind_it_does_not_read_by_name`, `sweep_revolved::tests::remapped_refuses_a_kind_it_does_not_read_by_name`, `loft::a_section_with_a_hyperbola_is_refused_by_kind`; scx-teeth `pair::a_part_of_a_segment_kind_not_read_is_refused_by_kind`; scx-sheetmetal `seg::a_planar_cubic_is_refused_by_kind`. None removed.
+
+sampled: none. retries: none. slow-downs: none measured. No corpus case carries a hyperbola or a Bézier section; `Outline::new` reads each piece's shape once (a few per tooth), work `Body::of_outline` did before.
 ### Ledger rest 1 port slice 2 as built (12-05): PF946
 - `solidcore_ops::sweep::loft_sheet -> scx_make::loft::sheet::loft_sheet` (whole for this case). Where every section passes through one point at a joint of its curves, the sheet is no longer refused (`SectionsMeet`): the joint's parameter joins the grid's columns and the walls on either side are written as faces meeting only at that vertex. This matches the pin, which builds 2 faces / 6 edges / 5 vertices for two sections and 4 / 10 / 7 for three at degree 1. A point that is not a joint (inside a wall, or at an end of only some sections) is still `SectionsMeet`.
 - The body touching itself at a vertex with no shared edge is the CF1 form the contract admits under `Contacts::Refused`/`Radial`. `scx_check::check` reports it as one finding, `VertexNotManifold { pieces: 2 }` at the point, as it does for the washer outset in `offset_round`. No new rule or exemption.

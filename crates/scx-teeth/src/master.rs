@@ -28,7 +28,6 @@ use core::f64::consts::TAU;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_planar::Segment;
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, out_of_range, refused, within};
 use crate::mesh::{Body, Material, Placed};
@@ -181,12 +180,12 @@ pub fn replaced_period(body: &Body, circle: Circle, at: f64) -> Result<(Body, Sp
         return Err(refused(TeethRefusal::NoCornerOnCircle));
     };
     let r = radius(a);
-    let new = Placed::from_segment(&Segment::arc(
+    let new = Placed::of_arc(
         Point2::new(0.0, 0.0),
         Point2::new(a[0], a[1]),
         Point2::new(b[0], b[1]),
         Sense::Forward,
-    ));
+    );
     let mut items: Vec<Placed> = round.iter().take(k * n).copied().collect();
     let at_new = items.len();
     items.push(new);
@@ -232,12 +231,12 @@ fn run_on(items: Vec<Placed>, at: usize) -> Vec<Placed> {
     if total.is_nan() || total >= TAU {
         return items;
     }
-    let joined = Placed::from_segment(&Segment::arc(
+    let joined = Placed::of_arc(
         Point2::new(0.0, 0.0),
         Point2::new(from[0], from[1]),
         Point2::new(to[0], to[1]),
         Sense::Forward,
-    ));
+    );
     items
         .into_iter()
         .enumerate()
