@@ -44550,3 +44550,49 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+## boolean29 port slice 1 as built (12-06)
+
+PF1560: the union of a turned body's swept pieces refused where two pieces' walls are one
+surface (brep-bench creased bar and bar end turned 280 degrees about `z`, SD50).
+- Twin walls are one surface, read from the records (`scx_ssi::analytic::twin`, taken before
+  the other closed forms for a procedural pair): (1) two patches of one procedural record give
+  the rectangles both extents share, as two patches of one net (`overlap::one_net`); (2) two
+  revolutions about one axis (origin and direction equal to the bit) whose generators are lines
+  on one carrier share `u` (it turns from the generator's own half-plane) and map `v` affinely,
+  so the overlap is a rectangle per turn that meets, or a piece of no width where they only
+  touch (the gap carried into distance along the ruling, or round the axis at the carrier's
+  nearest reach, plus the second generator's distance off the first's carrier, within the
+  coincidence). A turn copy is dropped only when the chord bound proves it apart; anything else
+  goes on to the other closed forms and the general method.
+- The bar end's refusal (`Unresolved`) was case (2): the edge split where the front's pieces
+  meet stands a wall on each collinear piece, touching along the split point's orbit. The
+  creased bar's (`Singular DegenerateForm`) was case (1).
+- `scx_boolean::build`'s same-surface merge leaves two procedural records on one surface apart,
+  as it already left equal ones (BO32): their joined loops need pcurves no closed form writes.
+  Before this slice no procedural pair could answer `Coincident`, so no merge changes.
+- Mapping: pin `Surface::base_coincidence_check` (its first test, one surface, and its later
+  grid comparison of two nets on one surface) -> `scx_ssi::analytic::twin::{equal, one_line}`
+  (partial, as the ledger row: other general pairs PT65).
+- Results (both from refused on main to built): bar end 631.98609752 = the pin's 631.98609752 =
+  the slice truth (1e-7); creased bar 1609.88186353 = the slice truth (1e-7), `Class::Solid`;
+  the pin refuses it (`Status(1001)`, docs/12 `creased-bar-turned-refused`).
+- Cost (instructions:u, one pinned core, best of 3, op alone; scx from the test build at its
+  opt level): bar end scx 157.63G vs the pin 75.57G (2.09x); creased bar scx 152.73G built vs
+  the pin 43.59G refused. The work is the union of the swept pieces (general tracing of the
+  hyperboloid walls against each other, spread over the Bernstein and enclosure code); the twin
+  answer itself is a few products per pair.
+- Tests: scx-ssi `analytic::twin_tests` (collinear walls touch along the split point's orbit,
+  both orders; overlapping collinear walls run the other way share a rectangle; walls of one
+  record are one surface; a wall 1e-3 off the carrier is not a twin), scx-make
+  `sweep_turn_planes::{the_bar_end_turned_reads_its_twin_walls_as_one_surface,
+  the_creased_bar_turned_from_zero_reads_its_twin_walls_as_one_surface}` (volumes against the
+  truths taken once; `the_twin_wall_turns_truths_are_the_slice_integrals` checks those against
+  `slice_truth`/`hull_truth` in the slow tier). Changed: SS3-1's
+  `the_bar_end_turned_is_refused_where_its_sub_patches_meet` (it pinned the PF1560 refusal
+  until this fix) is now the bar end build test.
+  No pin test: the pin has no swept-volume test of these bodies. No tests removed.
+- sampled: none. retries: none (the twin arm is decided from the records up front; a pair it
+  does not take goes on to the next closed form as before). slow-downs: bar end 2.09x the pin
+  (SD row asked of the coordinator); creased bar 152.73G built where main refused after its
+  union (SD50). solidcore bugs: `creased-bar-turned-refused`. pin-shape: none.

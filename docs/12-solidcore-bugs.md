@@ -59,6 +59,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
+- [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
@@ -708,6 +709,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - The same on the corner round alone (`single_face_fillet1019_6`, face 6 as the feature; built by scx since defeature4 slice 1): no closed form of the base is recorded, but the bases agree (scx 59428.7774264, solidcore 59428.7774824, 9.4e-10 relative). solidcore's feature is 114.1383557, its base less 59314.6391267, the same over-large body volume (2.7e-4 over the truth 59314.638854); scx's feature is 114.1385725, its base less the true body. The replay row stays `features_differ` (no truth for this base).
 - Evidence: `crates/scx-difftest/tests/diff/t_defeature_replay.rs` (`fillet1019`, `fe_feature_truth`); research 88, "blend-misc12 slice 1 as built" and "defeature1 slice 1 as built".
 - Seen: current pin (the recorded golden volume).
+
+### `creased-bar-turned-refused`
+
+**The swept volume of brep-bench's creased bar turned 280 degrees about `z` is refused with `Status(1001)`.** Input: the convex polyhedron with corners `a u + b v + h n` for `h` in {-4, 0, 4}, `a` from `10 + |h| tan 2` to `13 - |h| tan 2`, `|b| <= 2 - |h| tan 2`, `u = (1, 0, 0)`, `v = (0, cos 20, -sin 20)`, `n = (0, sin 20, cos 20)` (volume 88.385869), `solidcore_ops::swept_volume` with `Motion::Turn` about the `z` axis through the origin by 280 degrees. No vertex is on the axis and the turn is short of a whole one, so the pin's own refusals (`OnAxis`, `WholeTurn`) do not apply.
+- The truth: the body is convex, so each section square to the axis is a convex polygon and the swept solid's section is the area that polygon sweeps; integrated over height between the corners' heights (no kernel call, `scx-make sweep_turn_planes::convex_slice_truth`) it is 1609.881864.
+- The current pin refuses with `Error::Status(1001)` after 43.6G instructions (a pin probe of `swept_volume`, research 88 "boolean29 port slice 1 as built").
+- scx (`scx_make::sweep_solid`, the turn route, row PF1560) builds it, `Class::Solid`, volume 1609.8818635 to 1e-7 of the truth (`scx-make sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth`).
+
+Evidence: a pin probe at the current pin `303f928276`.
 
 ## Wrong intersections, projections and sections
 
