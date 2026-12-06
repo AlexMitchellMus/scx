@@ -838,6 +838,67 @@ impl Screw {
         out.unwrap_or_else(|| Point3::new(T::undefined(), T::undefined(), T::undefined()))
     }
 
+    /// Enclosures of `(S_u, S_v)` over the net's parameters `u` (each span it meets, joined,
+    /// as [`Screw::eval`]) for a profile part whose point and first derivative are enclosed by
+    /// `p` and `dp`. [`Screw::place`] differentiated: with `r` the radial part of `p - O`,
+    /// `e` the law's direction and `(s, c)` the turn's sine and cosine,
+    /// `S_u = theta' (k lambda - r s + (k x r) c + (-e s + (k x e) c) delta + (e c + (k x e) s) delta')`
+    /// (`delta'` the law's slope, `0` held) and `S_v = k (P' . k) + R' c + (k x R') s` for
+    /// `R'` the radial part of `P'`; `theta' = 2 a / (1 + (a (u - m))^2)` on each span.
+    pub(crate) fn partials_over(
+        &self,
+        u: Ivl,
+        p: Point3<Ivl>,
+        dp: Vec3<Ivl>,
+    ) -> (Vec3<Ivl>, Vec3<Ivl>) {
+        let i0 = self.span_of(u.lo, Approach::Above);
+        let i1 = self.span_of(u.hi, Approach::Below).max(i0);
+        let last = self.spans().saturating_sub(1);
+        let lambda = Ivl::from(self.pitch) / tau_in::<Ivl>();
+        let k = self.axis.as_vec().map(Ivl::from);
+        let r = self.radial_of(p - self.origin.map(Ivl::from));
+        let kr = k.cross(r);
+        let rv = self.radial_of(dp);
+        let krv = k.cross(rv);
+        let along = k * dp.dot(k);
+        let e = self.radial.map(Ivl::from);
+        let ke = k.cross(e);
+        let hull =
+            |a: Vec3<Ivl>, b: Vec3<Ivl>| Vec3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z));
+        let mut out: Option<(Vec3<Ivl>, Vec3<Ivl>)> = None;
+        for i in i0..=i1 {
+            let sp = self.span(i);
+            let uc = if i0 == i1 {
+                u
+            } else {
+                let a = if i == 0 { f64::NEG_INFINITY } else { sp.t0 };
+                let b = if i >= last { f64::INFINITY } else { sp.t1 };
+                u.clip(a, b)
+            };
+            let (t0, t1) = (Ivl::from(sp.t0), Ivl::from(sp.t1));
+            let m = (t0 + t1) * Ivl::from(0.5);
+            let (sq, cq) = ((t1 - t0) * Ivl::from(0.25)).sin_cos();
+            let a = sq / cq * Ivl::from(2.0) / (t1 - t0);
+            let x = a * (uc - m);
+            let theta = m + Ivl::from(2.0) * atan_in(x);
+            let dtheta = Ivl::from(2.0) * a / (Ivl::from(1.0) + x * x);
+            let (s, c) = theta.sin_cos();
+            let mut su = k * lambda - r * s + kr * c;
+            if let Some(l) = &self.law {
+                let d = l.offset_on(sp.seg, theta);
+                let (_, slope) = l.slope(sp.seg);
+                su = su + (ke * c - e * s) * d + (e * c + ke * s) * slope;
+            }
+            let su = su * dtheta;
+            let sv = along + rv * c + krv * s;
+            out = Some(out.map_or((su, sv), |(ou, ov)| (hull(ou, su), hull(ov, sv))));
+        }
+        out.unwrap_or_else(|| {
+            let w = Ivl::whole();
+            (Vec3::new(w, w, w), Vec3::new(w, w, w))
+        })
+    }
+
     /// The net's rows over the profile's control points `pts` (weights `w`): `2 n + 1` rows,
     /// the stations' and the spans' middles, with the `u` knots (degree 2).
     pub(crate) fn rows<T: Trig>(

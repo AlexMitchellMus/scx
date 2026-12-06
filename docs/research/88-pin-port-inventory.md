@@ -39105,3 +39105,17 @@ Branch `area-blend-setback10-2`, on slice 1. `corner::tangent_at` reads a face w
 - Left of PF1274: a general NURBS profile segment (the pin's `Curve::Nurbs`) has no scx `Segment` kind yet (PF1041). Left of PF1273: no split at an axis touch (still `Wall::Split`).
 - Tests: scx-make tests/revolve_conic.rs (a hyperbola of weight 2 and a degree-5 Bezier, each closed by a line, full and quarter turns on a plain and a tilted frame: kernel check, faces, Pappus volume against an independent homogeneous de Casteljau + Gauss quadrature to 1e-8; an inner control point on the axis is refused).
 - retries: none. slow-downs: none on existing paths (the cubic piece now carries a 10-point array instead of 4; batch case-cost). sampled: none. solidcore bugs: none.
+## boolean finish7 slice 1 as built (12-06, area-boolean-finish7-1): PF523, screw walls' interval normals
+
+**Cause.** The M100 thread's union (scx-paths `thread_union`) left radial orders undecided at the fins' meeting edges: 8 at 2 turns, about 100 at 16, all `RadialOrder { why: Enclosure }`, at the sweep's start and end pieces where three fins meet (the helix edges' first or last 1/32, the flank lines at the shaft and at the crest). scx-check's `leg_normal` asks `Surface::normal_over` of each face over its use's uv box, and the thread's flanks are procedural `Sweep`s with `Motion::Screw`, for which `procedural_normal` had no arm (Revolution and Extrusion only). The pcurve boxes also poked a few ulps past the domain (u min -2e-300, v max 1.0000000000000002).
+
+**Fix.**
+- scx-surface `enclose.rs` `screw_normal`: `S_u x S_v` of a screw sweep over a uv box. `u` is cut where `Procedural::cuts` cuts it, `v` at the generator's quarter arcs. Over each part the generator's point and first derivative are enclosed (a line's closed form; a conic's rational quarter-arc form carried in `Grad`; a NURBS generator's interval jet, as the revolution arm), then carried by the screw.
+- scx-surface `procedural/screw.rs` `Screw::partials_over`: `Screw::place` differentiated in intervals over each station span `u` meets (joined, as `Screw::eval` joins them): `S_u = theta' (k lambda - r s + (k x r) c + law terms)`, `S_v = k (P'.k) + R' c + (k x R') s`, `theta' = 2a / (1 + (a (u - m))^2)`. A sweep along a path still has no enclosure (`None`, as before).
+- scx-check `radial.rs` `leg_normal`: the box is cut to the surface's domain (`one_period`) before the normal is asked: an enclosure of a pcurve ending on the domain's edge may poke past it by rounding.
+
+**Mapping.** No pin function: the pin decides radial order by sampled binormals (its `faces within 10 degrees` row of docs/booleans); this is scx-check's certified enclosure, now reaching screw walls.
+
+**Tests.** Added: scx-surface `enclose::tests::procedural_screw_sweep_normal_boxes_hold_the_normal` (a thread flank line, a circle arc, a non-planar cubic; 1.5 turns of pitch 6, with and without a radial law; boxes over part of a span, many spans, both turn ends and a point; the point box along and pointing the way of the f64 normal). scx-paths `thread_union`: both tests now assert `f.undecided` is empty (2 turns; 16 turns is the ignored slow tier). None removed.
+
+sampled: none. retries: none (a route chosen by the surface's kind; no fallback). slow-downs: case-cost not run by the builder (coordinator runs it per gate batch, 12-06); the added work is the screw enclosure per undecided-or-asked leg, where before the leg was left undecided at once. solidcore bugs: none.
