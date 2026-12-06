@@ -40718,6 +40718,38 @@ sampled: none. retries: none. slow-downs: none added (a cheaper curve read). sol
 - Cost: the case (load, #1, #2, #3) takes 60.11e9 instructions:u on one pinned core (best of 3) and 2.6 s; on main it took 34 s or more and then refused. The pin's op was not measured: there is no rig pin-cost tool.
 - Tests: scx-check tests/faces_cross.rs `kept_pairs_are_not_asked_again`, plus the rig line.
 - retries: none. slow-downs: none; work is removed, and the case-cost batch is the coordinator's. sampled: none. solidcore bugs: none.
+
+## defeature3 port slice 1 as built (12-06): PF1239 slice 2 part, rings of plane neighbours with any edges, and a cycle over two neighbours
+- `solidcore::blend::feature_executive::ext_surface_rebuild` -> `scx_local::delete::extended::close` (partial, wider):
+  a neighbour plane's ring is now its box grown by `ext` made a face (`scx_make::face`) with the face's own loop
+  copied in as its hole (its edges, vertices, pcurves and recorded accuracies as the body holds them), so a plane
+  whose loop has arcs or rational/polynomial NURBS edges takes a ring (before: straight edges only, rebuilt as a
+  planar region). The route is also taken for a cycle over two neighbours where no lens closes it (`close()`'s
+  NeighbourCount count-2 arm; Platte: two planes, each with a run of five gap uses). For five or more neighbours the
+  band closure (LO14, exact) is now asked first and the route only where it finds no band: with curved plane edges
+  taken, the route would otherwise claim cycles a band closes (scx-offset notch and mitred-round tests, and a ball
+  corner the band leaves unsupported). DF2-1's rows are unchanged by the order. Left: rings of cylinder, cone,
+  sphere, torus and NURBS neighbours (a cylinder ring built the same way splits with ToolsOverlap on torii_b_rb23,
+  meets other faces on fillet1019_6 and turns fillet1019_3 from match-pin to MixedLoops, so cylinders stay out), and
+  the disc of a neighbour holding the gap on an inner loop.
+- `open_piece_limit` -> the open-piece test now asks `scx_bodyq::tangent_between` (new: `tangent_all_along`'s proof for
+  an edge curve between two faces not yet sewn, each with its front turned or not) across the two rings' oriented
+  surfaces, for any surface kinds: Tangent is TangentNeighbours, a budget or stop is passed on, anything else
+  NotEnclosed (the pin's `tangent_all_along` within `ang_tol`).
+- Moved (defeature_replay_count): extended_surface_9_Platte and its feat_rb0 variant NeighbourCount (pin=built) ->
+  match-truth (the base's truth, 8 pi 2.1^2 18 of void less than the pin's base, `bug:inside-out-void-shells-counted-
+  as-material`; feat_rb0 changes only the feature body's rebuild, so its base shares the truth, added to FE_TRUTH).
+  No other row moved.
+- Changed test (on purpose): scx-blend identify::a_ball_corner_is_one_chain_from_each_of_its_four_faces asked the
+  ball corner's removal to stay unsupported (helper `not_yet`, removed as unused); no band closes it and the route now
+  does: it asks the cube back (solid, volume 1000, the block's face count, `removed_back`).
+- Tests: the two replay rows; scx-bodyq tangent_edge::tangent_between_agrees_with_the_edges_of_a_block and
+  tangent_between_a_plane_and_a_cylinder_along_a_ruling (tangent with both fronts out, folded to pi with one turned).
+- retries: none. sampled: none. solidcore bugs: none new (Platte's is catalogued).
+- slow-downs: newly built cases only. scx case run (op, volume, contract check, judging, less the fixture load) about
+  12.4G instructions per Platte case vs the pin's op (do_defeature, feature body included) 3.4G: about 3.7x, op alone
+  not separated (a flat profile puts the largest share in the volume's series products and NURBS evaluation). Work
+  added: one face, one draft and one split_faces per neighbour, only on cycles that refused before.
 ## swap offset8 slice 3 as built (12-06, area-swap-offset8-3): a corner of coplanar faces split (PF1447, #26124)
 
 Rig `shell/26124-offset-face-{plate,boss}-back-past-a-coplanar-corner` (the pin builds both)

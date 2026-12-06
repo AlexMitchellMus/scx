@@ -241,7 +241,7 @@ pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
     inside, straight_candidates, straight_direction,
 };
-pub use tangent::{Tangency, tangent_all_along};
+pub use tangent::{Tangency, tangent_all_along, tangent_between};
 pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{
     TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged, tight_boxes,
