@@ -701,3 +701,52 @@ fn a_crossing_near_an_arcs_end_is_narrowed_on_both_curves() {
         }
     }
 }
+
+/// Two images of one circular arc (an hlr case, PF1522): they share their start exactly, and
+/// their apices and ends are rounding apart (`1e-14`). The shared stretch runs their whole
+/// length: one overlap from end to end, not a meet at the start, a halving boundary where the rounding first
+/// resolves `F`'s derivative, or a cluster left undecided there. Reversed (the shared end at
+/// `t = 1`) and swapped, the same.
+#[test]
+fn arcs_rounding_apart_with_one_end_shared_are_one_overlap() {
+    let w = 0.923_879_532_511_286_5;
+    let s = p(-10.499_999_999_999_996, 31.083_333_333_333_293);
+    let a = (
+        s,
+        p(-10.500_000_000_000_021, 22.384_848_523_498_285),
+        p(-4.349_242_404_917_511, 16.234_090_928_415_775),
+    );
+    let b = (
+        s,
+        p(-10.500_000_000_000_032, 22.384_848_523_498_29),
+        p(-4.349_242_404_917_515, 16.234_090_928_415_78),
+    );
+    let conic = |(start, apex, end): (Point2, Point2, Point2), back: bool| {
+        let (start, end) = if back { (end, start) } else { (start, end) };
+        Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight: w,
+        }
+    };
+    for r in [Resolution::DEFAULT, res()] {
+        for back in [false, true] {
+            let (ca, cb) = (conic(a, back), conic(b, back));
+            for (x, y) in [(&ca, &cb), (&cb, &ca)] {
+                let c = crossings(x, y, r, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                assert!(c.meets.is_empty(), "{back} {c:?}");
+                assert_eq!(c.overlaps.len(), 1, "{back} {c:?}");
+                // Each end of the stretch is an end of both curves, to the resolution (the
+                // implicit curve's parameter is read back from its range values).
+                let o = c.overlaps[0];
+                for (cv, v) in [(x, o.a), (y, o.b)] {
+                    for (t, end) in v.into_iter().zip([0.0, 1.0]) {
+                        let d = dist(eval(cv, t), eval(cv, end));
+                        assert!(d <= r.zone().mm(), "{back} {o:?} {d}");
+                    }
+                }
+            }
+        }
+    }
+}
