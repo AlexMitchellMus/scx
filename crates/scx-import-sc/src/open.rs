@@ -117,6 +117,9 @@ pub struct Opened {
     pub stored: Vec<Stored>,
     /// Each use the fitter wrote a pcurve for, with its face's position in the record.
     pub fitted: Vec<(u32, scx_brep::FittedUse)>,
+    /// The faces (positions in the record) an open shell uses backward, turned over to the
+    /// record's side ([`crate::build::Built::turned`]); empty where the body was stitched.
+    pub turned: Vec<u32>,
 }
 
 impl Outcome for Opened {
@@ -257,10 +260,11 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 stored,
                 fitted,
                 raised: built_raised,
+                turned,
             } = built;
             raised.extend(built_raised);
             match settle(draft, trust, doc, &mut raised, &mut reversed) {
-                Ok(body) => Some((body, index, forms, stored, fitted)),
+                Ok(body) => Some((body, index, forms, stored, fitted, turned)),
                 Err(FinishCause::Structure(_)) if heal => None,
                 Err(cause) => return Err(refuse(&index, cause)),
             }
@@ -276,14 +280,15 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
         }
         Err(e) => return Err(e.into()),
     };
-    let (body, index, forms, stored, fitted, changes, stitched, mut report) =
-        if let Some((body, index, forms, stored, fitted)) = exact {
+    let (body, index, forms, stored, fitted, turned, changes, stitched, mut report) =
+        if let Some((body, index, forms, stored, fitted, turned)) = exact {
             (
                 body,
                 index,
                 forms,
                 stored,
                 fitted,
+                turned,
                 Changes::default(),
                 None,
                 Report::empty(0),
@@ -300,6 +305,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 stored,
                 fitted,
                 raised: built_raised,
+                turned: _,
             } = build_as(record, Layout::Sheets, trust, &doc, &mut budget, cx.stop)?;
             raised.extend(built_raised);
             let body = settle(draft, trust, doc, &mut raised, &mut reversed)
@@ -319,6 +325,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 forms,
                 stored,
                 fitted,
+                Vec::new(),
                 sewn.done.changes,
                 Some(sewn.report),
                 sewn.done.report,
@@ -350,6 +357,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
         forms,
         stored,
         fitted,
+        turned,
     })
 }
 

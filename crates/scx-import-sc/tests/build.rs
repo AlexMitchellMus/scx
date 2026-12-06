@@ -587,16 +587,62 @@ fn backward_sheet() -> record::Brep {
     if let Shell::Faces { faces, .. } = &mut b.shells[0] {
         faces[0].forward = false;
     }
-    let Loop::Edges { edges } = &mut b.faces[0].loops[0] else {
-        panic!("an edge loop")
-    };
-    let n = edges.len();
-    // The backward walk meets the loop's last use first: edge at position p becomes n - 1 - p.
-    let new: Vec<u32> = (0..n).map(|p| (n - 1 - p) as u32).collect();
+    in_walk_order(&mut b);
+    b
+}
+
+/// `b` renumbered as the record's walk meets it: edges in first appearance walking faces,
+/// loops and edge uses (a face its shell uses backward walked from its last use), each edge's
+/// uses in that order; vertices in first appearance walking the edges.
+fn in_walk_order(b: &mut record::Brep) {
+    let mut backward = vec![false; b.faces.len()];
+    for sh in &b.shells {
+        if let Shell::Faces { faces, .. } = sh {
+            for f in faces {
+                backward[f.face as usize] = !f.forward;
+            }
+        }
+    }
+    let mut walked: Vec<(u32, record::EdgeUseRef)> = Vec::new();
+    for (fi, f) in b.faces.iter().enumerate() {
+        for (li, l) in f.loops.iter().enumerate() {
+            let Loop::Edges { edges } = l else { continue };
+            let mut at: Vec<usize> = (0..edges.len()).collect();
+            if backward[fi] {
+                at.reverse();
+            }
+            for p in at {
+                let u = &edges[p];
+                let r = record::EdgeUseRef {
+                    face: fi as u32,
+                    r#loop: li as u32,
+                    position: p as u32,
+                    upper: !u.forward,
+                };
+                walked.push((u.edge, r));
+            }
+        }
+    }
+    let mut order: Vec<u32> = Vec::new();
+    for (e, _) in &walked {
+        if !order.contains(e) {
+            order.push(*e);
+        }
+    }
+    let new_of = |e: u32| order.iter().position(|&o| o == e).unwrap() as u32;
     let old_edges = b.edges.clone();
-    for (p, u) in edges.iter_mut().enumerate() {
-        b.edges[new[p] as usize] = old_edges[u.edge as usize].clone();
-        u.edge = new[p];
+    b.edges = order
+        .iter()
+        .map(|&e| old_edges[e as usize].clone())
+        .collect();
+    for f in &mut b.faces {
+        for l in &mut f.loops {
+            if let Loop::Edges { edges } = l {
+                for u in edges {
+                    u.edge = new_of(u.edge);
+                }
+            }
+        }
     }
     let mut seen: Vec<u32> = Vec::new();
     for e in &b.edges {
@@ -606,60 +652,95 @@ fn backward_sheet() -> record::Brep {
             }
         }
     }
-    let vertices = seen
+    b.vertices = seen
         .iter()
         .map(|&v| b.vertices[v as usize].clone())
         .collect();
-    b.vertices = vertices;
     for e in &mut b.edges {
         e.vertices = e
             .vertices
             .map(|v| seen.iter().position(|&s| s == v).unwrap() as u32);
-    }
-    list_uses_backward(&mut b);
-    b
-}
-
-/// Edge use lists as the backward walk of the single face meets them.
-fn list_uses_backward(b: &mut record::Brep) {
-    for e in &mut b.edges {
         e.uses.clear();
     }
-    let Loop::Edges { edges } = &b.faces[0].loops[0] else {
+    for (e, r) in walked {
+        b.edges[new_of(e) as usize].uses.push(r);
+    }
+}
+
+/// The normal of `b`'s face `f` (a plane's) on its front.
+fn front(b: &Brep, f: usize) -> Vec3 {
+    let face = b.faces().nth(f).unwrap();
+    face.surface()
+        .normal(Point2::ORIGIN, [Approach::Above; 2])
+        .unwrap()
+        .as_vec()
+}
+
+/// The pin's reader turns a face its sheet's shell uses backward over (#21074:
+/// `backward_sheet_faces`, `Brep::sided`, `Body::turn_over_listed`): the face's front is the
+/// record's side, the other way from its record surface's natural normal.
+#[test]
+fn a_sheets_face_used_backward_is_turned_over_to_the_record_side() {
+    let back = backward_sheet();
+    back.validate().unwrap();
+    let built = build_it(&back).unwrap();
+    assert_eq!(built.turned, vec![0]);
+    let b = built.draft.finish(&Document::default()).unwrap().0;
+    assert!(front(&b, 0).dot(Vec3::new(0.0, 0.0, -1.0)) > 1.0 - 1e-12);
+    near(measures(&b).1, 1.0, 1e-12, "area");
+    // Read forward, the same face keeps its surface's side.
+    let fwd = finished(&sheet());
+    assert!(front(&fwd, 0).dot(Vec3::new(0.0, 0.0, 1.0)) > 1.0 - 1e-12);
+}
+
+/// Two squares sharing an edge, the second's record surface facing down (its loop wound about
+/// -z) and its shell using it backward: turned over, both faces face up and the shared edge's
+/// two fins run opposite ways, as a sheet's must (the draft finishes, its checks passing).
+#[test]
+fn a_sheet_with_one_face_used_backward_is_one_side_throughout() {
+    // Face 1 is wound 1 -> 2 -> 5 -> 4, so faceted gives it its own edge 1 -> 2 (edge 4); it is
+    // made to use face 0's edge 1, forward, as the record's walk of a face facing down has it.
+    let points = [
+        SQUARE[0],
+        SQUARE[1],
+        SQUARE[2],
+        SQUARE[3],
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+    ];
+    let mut b = faceted(
+        &points,
+        &[&[&[0, 1, 2, 3], &[1, 2, 5, 4]]],
+        vec![infinite(vec![0])],
+    );
+    let Loop::Edges { edges } = &mut b.faces[1].loops[0] else {
         panic!("an edge loop")
     };
-    let uses: Vec<(u32, record::EdgeUseRef)> = edges
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(p, u)| {
-            (
-                u.edge,
-                record::EdgeUseRef {
-                    face: 0,
-                    r#loop: 0,
-                    position: p as u32,
-                    upper: !u.forward,
-                },
-            )
-        })
-        .collect();
-    for (e, at) in uses {
-        b.edges[e as usize].uses.push(at);
+    assert_eq!(edges[0].edge, 4);
+    edges[0].edge = 1;
+    for u in edges.iter_mut().skip(1) {
+        u.edge -= 1;
     }
+    b.edges.remove(4);
+    if let Shell::Faces { faces, .. } = &mut b.shells[0] {
+        faces[1].forward = false;
+    }
+    in_walk_order(&mut b);
+    b.validate().unwrap();
+    let built = build_it(&b).unwrap();
+    assert_eq!(built.turned, vec![1]);
+    let body = built.draft.finish(&Document::default()).unwrap().0;
+    for f in 0..2 {
+        assert!(
+            front(&body, f).dot(Vec3::new(0.0, 0.0, 1.0)) > 1.0 - 1e-12,
+            "face {f}"
+        );
+    }
+    near(measures(&body).1, 2.0, 1e-12, "area");
 }
 
 #[test]
-fn a_sheets_face_used_backward_and_a_face_two_shells_use_are_refused() {
-    let back = backward_sheet();
-    back.validate().unwrap();
-    let e = build_it(&back).unwrap_err();
-    assert_eq!(
-        (e.site, e.cause),
-        (Site::Face(0), BuildCause::BackwardSheetFace)
-    );
-    assert_eq!(e.kind(), ErrorKind::Unsupported);
-
+fn a_face_two_shells_use_is_refused() {
     let mut two = sheet();
     two.shells.push(Shell::Faces {
         faces: vec![OrientedFace {
@@ -672,6 +753,7 @@ fn a_sheets_face_used_backward_and_a_face_two_shells_use_are_refused() {
     two.validate().unwrap();
     let e = build_it(&two).unwrap_err();
     assert_eq!((e.site, e.cause), (Site::Face(0), BuildCause::SharedFace));
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
 }
 
 #[test]
