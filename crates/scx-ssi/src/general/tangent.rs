@@ -237,11 +237,14 @@ fn answer(
     if lines.len() != out.branches.len() {
         return Err(Cut::Undecided);
     }
-    let met = |pair: &super::pieces::PiecePair, _flat: bool| {
+    let met = |pair: &super::pieces::PiecePair, _flat: bool, budget: &mut Budget, stop: &Stop| {
         let at = pair.region();
-        lines
-            .iter()
-            .any(|(c, over)| runs_through(c, *over, &at, tol))
+        for (c, over) in &lines {
+            if runs_through(c, *over, &at, tol, budget, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     };
     survey
         .candidates_mut()

@@ -43013,6 +43013,27 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+
+## blend-roll10 port slice 2 as built (12-06): PF1544
+
+`rim_curves::runs_through` (scx-ssi) charges one budget unit per box it halves and polls the
+stop, and returns `Result<bool, SsiError>`. Its callers pass their budget and stop: the
+`met` closures of `Candidates::leave_found` (now `Fn(&PiecePair, bool, &mut Budget, &Stop)
+-> Result<bool, SsiError>`, type `pieces::Met`), in `rim_curves` `rest` and `tangent`, and
+`interior::passed`. Found on pin #17016's WIP crease Boolean: on a tangent contact the
+sampled fallback's `leave_found` -> `runs_through` -> `Curve::enclose_over` ran for more than
+11 minutes, charging nothing, so neither an op budget nor a stop could end it. Now it ends
+`Budget`/`Stopped` like the rest of the survey.
+- No pin function: the pin's `is_near_curve` box tree has no budget either; this is scx's
+  budget contract (every loop charges), not a port.
+- Tests: `general::tests::rim_curves::runs_through_ends_on_the_budget_and_the_stop` (a line
+  through a point asked with no slack: met, not met away from it, `Budget` one box short,
+  `Stopped`); `leave_found` test: a `met` whose own charges exhaust the budget ends the walk
+  with `Budget`.
+- sampled: none. retries: none. slow-downs: one budget charge and one stop poll per box
+  (a counter add and an atomic load); not measured, no added geometric work. Budgets
+  charged per case rise by the boxes `runs_through` halves, so a case near its budget limit
+  could now exhaust it sooner. pin-shape: none. solidcore bugs: none.
 ## PF1257 as built (12-06, area-ssi25-1, ssi24's corner ball accepted as it stands)
 
 **What.** scx-check `cross/corner.rs`: the corner ball's stated constants (BALL 64, RUNS 64, BINS 1440, inner = (allowed - gap) / 4) are derived. The radius is r = max(beat / sin 1deg, min(4 x, cap / 2, 1 / (4 kappa))), cut to cap, with beat = claim + allowed and x = 2 beat / (g + sqrt(g^2 + 2 k beat)) the reach out to which the faces stay within beat by their second-order height model at the vertex (point height Hessians and slope at the feet, `meet_reach`; sqrt(2 beat / k) at a tangent contact). The reach sizes the ball only; the proof is unchanged. BINS = 4 * 360 / RIM_DEGREES (1440, as before, now stated from the rim angle). RUNS is replaced by `leaving()`, which cuts each edge from the vertex end by its speed bound, first piece r / (2 speed), doubling. The inner disc is the widest whose bound fits the allowance (a closed-form root). Carries ssi23's work: `shared_edge` accepts a neighbour whose surface runs reversed (same slot, opposite turn), `edge_ball` is tried from the sectors before the contact is read, and `corner::hole` grows each side by its own speed bound.
