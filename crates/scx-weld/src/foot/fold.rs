@@ -76,6 +76,10 @@ impl Joint<'_> {
                 })
                 .collect();
             for &[x, y] in &open {
+                // perf: each piece the leg alone does not clear solves both sides' toes at
+                // its proof stations again, as the sagitta's bound does over the same span
+                // (not shared): the tee's crown search, sagitta 5 on legs 4, costs 1.11x
+                // main (21.96 to 24.47 G); PF1580
                 cx.stop.check()?;
                 self.go_on_over(legs, size, [x, y], budget, cx)?;
             }

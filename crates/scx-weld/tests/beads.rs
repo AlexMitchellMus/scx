@@ -1504,7 +1504,7 @@ fn a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved() {
 /// toe on both faces all along the joint. Whatever refuses it, it is not `NoToe`. Along the
 /// branch a leg of 22 is past the joint's radius of curvature at its saddles (17.3), so the
 /// toe runs back against the stations there and the bead is refused as `ToeFolds` on the
-/// branch's face (row PF1580: the crown built before folded, and scx_check rejected it);
+/// branch's face (row PF1580: the crown built before folded, and `scx_check` rejected it);
 /// the pin refuses it too, as `NotCertified`. The pin's
 /// `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`.
 #[test]
@@ -1546,7 +1546,7 @@ fn folds_on(e: &BeadsError, leg: f64) -> Option<FaceId> {
 
 /// Row PF1580: each edge of the tee's joint alone, with a leg of 22 along the branch, is
 /// refused as `ToeFolds` on the branch's face, decided before any of it is built. Before,
-/// each built a bead whose crown crossed its own end plane and came back (scx_check at full
+/// each built a bead whose crown crossed its own end plane and came back (`scx_check` at full
 /// scope: `SurfaceFlaw { Folds }` on the crown, `RadialOrder`, `FacesCross`). The toe it
 /// names lies on the branch, 22 from the joint. At a leg of 16, below the joint's least
 /// radius of curvature towards the branch (17.3, at the saddles), the joint's bead builds
