@@ -47523,3 +47523,29 @@ rows (a two-face ball cannot be made in scx yet: coord/test-gaps.md).
 retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (PinRetry) read the
 pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
 pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.
+
+## PF1615 as built (12-06)
+
+CI speed (tests job). The slowest test, end_rail_rollover r1_9 (1029 s on CI), spent 97% of
+its time in the `sound` check, not in blend. scx-surface `health::base::crease` asked
+`creased_at` at every full knot. Each call read `join_lines` again: up to five iso lines of the
+whole net, and those lines are the same at every knot. On the round's Hermite net (thousands of
+spans) that meant thousands of whole-net iso extractions. `crease` now reads the lines once
+per axis and tests each knot on them (`creased_on`), with the same answer bit for bit. Instructions:u on
+one test each, main -> branch: r1_9 19,088G -> 1,262G; just_short_of_r_42_23 2,541G -> 318G;
+r1_75 777G -> 152G; run_out front edge 1,562G -> 648G.
+
+Tests split to run in parallel, with no claim, assertion or tolerance changed: scx-record sweep
+`a_path_sweep_round_trips_to_the_bit_for_every_carry` becomes 18 tests (carry x orientation x
+format). rail_reach `asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds` keeps
+its 2.5 half, and its 2.758 half is now `asked_growth_held_at_an_arc_rail_reach_names_the_reach_and_builds`.
+
+Not fixed: SD89. The dual QP (`scx_num::qp`, the pin's `dual_qp_source`) rescans every held
+row at each step. That is memory-bound on the large degenerate setback-fill programmes (10,672
+steps over 7,830 x 154 in rule_growth). An interleaved scan and an exact bound-pruned scan were
+tried and gave nothing: over 90% of the rows still had to be read. It covers rule_growth (172
+s on CI), both asked_growth halves, and fill asked_setbacks_too_short_beside_a_cylinder (201
+s, which cannot be split: its second half needs the scale the first half finds).
+
+retries: none. slow-downs: none added (SD89 is an existing cost). sampled: none. solidcore bugs:
+none. pin-shape: none.
