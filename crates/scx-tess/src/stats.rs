@@ -154,7 +154,8 @@ pub enum ShapeLimit {
     /// two of its segments: no point inside the face widens it.
     Corner,
     /// A point would encroach on a boundary side no longer than `shape::SHORTEST` resolution
-    /// zones, too short to cut: the face is narrower there than splitting sides can widen.
+    /// zones, too short to cut, or on a side of a tangent cusp's strip where it is narrower than
+    /// the zone: the face is narrower there than splitting sides can widen.
     Narrow,
 }
 

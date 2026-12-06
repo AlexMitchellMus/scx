@@ -224,7 +224,7 @@ pub(crate) fn points(
                             }
                             s.splits.push(Split { ends, at: 0.5 });
                         }
-                        None if !long_enough(s, i, j, zone)? => {
+                        None if !long_enough(s, i, j, zone)? || unresolved(s, i, j) => {
                             note(&mut s.limits, ShapeLimit::Narrow);
                         }
                         None => note(&mut s.limits, ShapeLimit::SidesOnNoEdge),
@@ -725,6 +725,16 @@ fn sorted_segments(s: &Points) -> Vec<(u32, u32)> {
     segs
 }
 
+/// Whether the side `[i, j]` of `s` is a segment of a cusp strip's part narrower than the zone
+/// ([`crate::curved::is_unresolved`]): a point on it would stand nearer the strip's other edge
+/// than the body tells apart. `false` for an index out of range.
+fn unresolved(s: &Points, i: u32, j: u32) -> bool {
+    match (s.at.get(i as usize), s.at.get(j as usize)) {
+        (Some(&p), Some(&q)) => crate::curved::is_unresolved(s, p, q),
+        _ => false,
+    }
+}
+
 /// Whether the side `[i, j]` of `s` is longer than [`SHORTEST`] zones in space, so a point may
 /// cut it.
 fn long_enough(s: &Points, i: u32, j: u32, zone: f64) -> Result<bool, CdtError> {
@@ -733,9 +743,10 @@ fn long_enough(s: &Points, i: u32, j: u32, zone: f64) -> Result<bool, CdtError> 
 }
 
 /// The segment `[i, j]` of `s` as the mesh index pair of its edge's points, where it may be
-/// cut: both ends on an edge, off a pole, and longer than [`SHORTEST`] zones in space.
+/// cut: both ends on an edge, off a pole, longer than [`SHORTEST`] zones in space, and not in a
+/// cusp strip's part narrower than the zone ([`unresolved`]).
 pub(crate) fn cuttable(s: &Points, i: u32, j: u32, zone: f64) -> Option<[u32; 2]> {
-    if !long_enough(s, i, j, zone).ok()? {
+    if !long_enough(s, i, j, zone).ok()? || unresolved(s, i, j) {
         return None;
     }
     let (i, j) = (i as usize, j as usize);
