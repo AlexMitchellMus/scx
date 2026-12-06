@@ -1972,7 +1972,7 @@ shell/18301-offset-face-cone-top-past-a-hole-at-its-rim failed #3 offset_faces o
 shell/18301-offset-face-cone-top-past-a-hole-at-its-rim#0 revolve built pin=built
 shell/18301-offset-face-cone-top-past-a-hole-at-its-rim#1 extrude built pin=built
 shell/18301-offset-face-cone-top-past-a-hole-at-its-rim#2 boolean_tagged built pin=built
-shell/19692-shell-closed-cut-sphere-hole-by-rim unsupported #11 shell offset_unsupported_topology_change rig=none
+shell/19692-shell-closed-cut-sphere-hole-by-rim built truth rig=none
 shell/19692-shell-closed-cut-sphere-hole-by-rim#0 make_sphere built pin=built
 shell/19692-shell-closed-cut-sphere-hole-by-rim#1 extrude built pin=built
 shell/19692-shell-closed-cut-sphere-hole-by-rim#2 boolean_tagged built pin=built
@@ -2266,7 +2266,7 @@ sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square unsupported #4 boo
 sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#0 sweep built pin=built
 sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#1 revolve built pin=built
 sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#2 revolve built pin=built
-sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10 unsupported #3 boolean nurbs rig=pass
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10 unsupported #4 boolean nurbs rig=pass
 sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#0 sweep built pin=built
 sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#1 revolve built pin=built
 sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#2 revolve built pin=built

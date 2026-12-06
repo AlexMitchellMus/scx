@@ -434,6 +434,19 @@ impl PathMotion {
         Some(out)
     }
 
+    /// The motion with no placement, its other fields as they are.
+    pub(crate) fn unplaced(&self) -> Self {
+        self.with_place(Affine::IDENTITY)
+    }
+
+    /// The motion with `place` as its placement, exactly (not composed with the one it has).
+    pub(crate) fn with_place(&self, place: Affine) -> Self {
+        Self {
+            place,
+            ..self.clone()
+        }
+    }
+
     /// The motion with `a` applied after it.
     pub(crate) fn transformed(&self, a: &Affine) -> Self {
         Self {

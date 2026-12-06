@@ -7,6 +7,7 @@ mod common;
 mod defeature;
 mod delete;
 mod delete_gaps;
+mod delete_hole_by_rim;
 mod delete_reach;
 mod dome;
 mod draft;

@@ -581,7 +581,35 @@ fn place(
     match foot.side {
         Some(UvSide::Inside) => Ok(Place::Inside),
         Some(UvSide::Outside) => Ok(Place::Outside),
-        Some(UvSide::Near) => Ok(Place::Near),
+        Some(UvSide::Near) => {
+            // Near the boundary to the uv test, with no edge's foot within coincidence: a
+            // point within coincidence of an edge's end (the end vertex's own ball, where the
+            // foot is outside the edge's interval) is on that edge all the same, as
+            // [`on_rim`] reads it. The pin classifies such a point to the vertex, and a piece
+            // with an end there against the face's edges at that vertex
+            // (`classify_edge_interval`'s vertex candidates). `PF1217`, rig 23057 tilted
+            // 1e-10: a section piece running into a revolve's pole, every sample within the
+            // pole vertex's ball, where the uv's angle is undefined. Only a sample the uv test
+            // cannot place is read so: one it places keeps its place.
+            let at_ends: Vec<(EdgeId, f64)> =
+                ix.rims
+                    .get(k)
+                    .and_then(|m| m.get(&id))
+                    .map_or_else(Vec::new, |rim| {
+                        let body = ops.of(of.side);
+                        rim.near(ops, p, acc)
+                            .into_iter()
+                            .filter_map(|(e, reach)| {
+                                Some((e, end_within(body.edge(e)?, p, reach)?))
+                            })
+                            .collect()
+                    });
+            if at_ends.is_empty() {
+                Ok(Place::Near)
+            } else {
+                Ok(Place::Boundary(at_ends))
+            }
+        }
         None => Err(BooleanError::Defect(BooleanDefect::UvUndecided {
             operand: of.side.operand(),
             face: id,
@@ -1168,6 +1196,21 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     })
 }
 
+/// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
+/// the foot there is outside the edge's interval, the end vertex's own coincidence, so
+/// [`edge_foot`] does not give it; `p` is on the edge all the same. `None` for a collapsed
+/// edge or with neither end within `reach`.
+fn end_within(ed: Edge<'_>, p: Point3, reach: f64) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return None;
+    };
+    [interval.min(), interval.max()]
+        .into_iter()
+        .map(|t| (curve.point(t) - p).length())
+        .filter(|&d| d <= reach)
+        .min_by(f64::total_cmp)
+}
+
 /// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
 fn on_rim(
     ops: Operands<'_>,
@@ -1196,13 +1239,7 @@ fn on_rim_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    // At either end of the edge (the foot there is outside its interval, the vertex's
-    // own coincidence).
-    if let EdgeShape::Curve { curve, interval } = ed.shape()
-        && [interval.min(), interval.max()]
-            .into_iter()
-            .any(|t| (curve.point(t) - p).length() <= reach)
-    {
+    if end_within(ed, p, reach).is_some() {
         return Ok(true);
     }
     let Some(f) = edge_foot(ed, side, p, reach, budget, stop)? else {

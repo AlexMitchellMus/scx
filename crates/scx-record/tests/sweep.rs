@@ -374,3 +374,104 @@ fn a_path_sweep_round_trips_to_the_bit_for_every_carry() {
         }
     }
 }
+
+/// `s` under the maps `maps` in turn, each one a transform of the surface the last gave.
+fn placed(s: &Surface, maps: &[Affine]) -> Surface {
+    let Surface::Procedural(p) = s else { panic!() };
+    let mut p = (**p).clone();
+    for a in maps {
+        p = p.transformed(a).unwrap().0;
+    }
+    Surface::Procedural(Arc::new(p))
+}
+
+/// One binary write and read: the record reads back to the surface and writes the same bytes.
+fn bin_trip(s: &Surface, what: &str) {
+    let bytes = bin(s);
+    let back: Surface = from_bin(&bytes).unwrap_or_else(|e| panic!("{what}: {e} {:?}", e.cause));
+    assert_eq!(&back, s, "{what}: binary");
+    assert_eq!(bin(&back), bytes, "{what}: binary fixed point");
+}
+
+/// A moved or patterned path sweep (PF1484) round-trips to the bit: three maps in turn (a
+/// turn, a mirror and a shift) in both encodings, a map that is not a similarity, and the
+/// patterned face reversed. Each write and read fits the unplaced sweep again (about as long
+/// as the unplaced round trip above), so the maps are a few that reach each branch, not every
+/// carry; the carry is the unplaced sweep's, whose round trip the test above covers.
+#[test]
+fn a_placed_path_sweep_round_trips_to_the_bit() {
+    let base = path_sweep(scx_surface::Carry::Minimising, 0.0, 1.0);
+    let shift = Affine::translation(Vec3::new(10.0, -3.0, 7.5));
+    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.2), 0.7).unwrap();
+    let mirror = Affine::from_axes(
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(4.0, 0.0, 0.0),
+    );
+    // not a similarity: a path sweep takes any map
+    let squash = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.5, 1.0),
+        Point3::new(0.0, 0.0, 1.0),
+    );
+    let patterned = placed(&base, &[turn, mirror, shift]);
+    round_trip(&patterned, "three maps");
+    bin_trip(&placed(&base, &[squash]), "squashed");
+    let Surface::Procedural(p) = &patterned else {
+        panic!()
+    };
+    let r = Surface::Procedural(Arc::new(p.reversed(ParamAxis::V).0));
+    bin_trip(&r, "three maps reversed");
+}
+
+/// The record of a placed face keeps the placement, and reads back the same placed
+/// definition: the unplaced sweep and the map, not the unplaced face.
+#[test]
+fn a_placed_path_sweep_reads_back_placed() {
+    let base = path_sweep(scx_surface::Carry::Minimising, 0.0, 1.0);
+    let map = Affine::translation(Vec3::new(10.0, -3.0, 7.5));
+    let s = placed(&base, &[map]);
+    let Surface::Procedural(back) = from_txt::<Surface>(&txt(&s)).unwrap() else {
+        panic!("not procedural");
+    };
+    let Definition::Sweep(sw) = back.definition() else {
+        panic!("not a sweep");
+    };
+    let Motion::Path(m) = sw.motion() else {
+        panic!("not a path");
+    };
+    assert_eq!(*m.place(), map);
+    // the surface itself is the unplaced one moved
+    let Surface::Procedural(orig) = &base else {
+        panic!()
+    };
+    let uv = Point2::new(3.0, 1.0);
+    let moved = orig.transformed(&map).unwrap().0;
+    assert_eq!(back.net(), moved.net());
+    let (a, b) = (
+        Surface::Procedural(back).point(uv),
+        Surface::Procedural(Arc::new(moved)).point(uv),
+    );
+    assert_eq!(a, b);
+}
+
+/// A placed path sweep's record whose bound is less than the net's distance from the mapped
+/// fit needs is refused, not read with a bound the reader cannot prove.
+#[test]
+fn a_placed_bound_below_its_proof_is_refused() {
+    let base = path_sweep(scx_surface::Carry::Minimising, 0.0, 1.0);
+    let s = placed(&base, &[Affine::translation(Vec3::new(10.0, -3.0, 7.5))]);
+    let text = txt(&s);
+    let body = text.trim_end();
+    let (head, bound) = body
+        .rsplit_once(' ')
+        .or_else(|| body.rsplit_once('\n'))
+        .unwrap();
+    assert!(bound.parse::<f64>().is_ok_and(|b| b > 0.0), "{bound}");
+    let bad = format!("{head} 0\n");
+    let e = from_txt::<Surface>(&bad).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::Surface(_)), "{:?}", e.cause);
+    assert_eq!(e.kind(), ErrorKind::Refused);
+}

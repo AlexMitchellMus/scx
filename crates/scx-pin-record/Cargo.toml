@@ -42,6 +42,7 @@ scx-blend = { path = "../scx-blend" }
 scx-import-sc = { path = "../scx-import-sc" }
 scx-rig = { path = "../scx-rig" }
 scx-planar = { path = "../scx-planar" }
+scx-hlr = { path = "../scx-hlr" }
 scx-drawing = { path = "../scx-drawing" }
 scx-record = { path = "../scx-record" }
 scx-bodyq = { path = "../scx-bodyq" }

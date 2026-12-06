@@ -384,6 +384,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-ssi",
  "scx-stitch",
  "scx-surface",
 ]
@@ -393,6 +394,24 @@ name = "scx-p21"
 version = "0.1.0"
 dependencies = [
  "scx-num",
+]
+
+[[package]]
+name = "scx-paths"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mesh",
+ "scx-num",
+ "scx-nurbs",
+ "scx-planar",
+ "scx-stitch",
+ "scx-surface",
 ]
 
 [[package]]
@@ -410,6 +429,7 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-drawing",
+ "scx-hlr",
  "scx-import-sc",
  "scx-local",
  "scx-make",
@@ -485,12 +505,18 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-curve",
  "scx-import-sc",
+ "scx-local",
  "scx-make",
  "scx-num",
+ "scx-nurbs",
  "scx-offset",
+ "scx-paths",
  "scx-planar",
+ "scx-stitch",
  "scx-surface",
+ "scx-taper",
 ]
 
 [[package]]

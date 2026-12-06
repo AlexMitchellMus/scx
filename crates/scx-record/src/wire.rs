@@ -34,7 +34,10 @@ use crate::tag::{SlotKind, Tag};
 /// - 8: adds the blend face continued past its section's feet (`blend_across`, PF1203): the
 ///   blend face's fields, then its `t` range. Earlier versions wrote none (no such face
 ///   existed), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 8;
+/// - 9: adds the path sweep a transform has placed (row PF1484): its motion's own tag, then
+///   the placement, the placed net and its bound. Earlier versions wrote none (it was
+///   `NoRecord`), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 9;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.
