@@ -2331,7 +2331,11 @@ const SMOOTH: f64 = 1e-6;
 /// an end of `rounded` where it runs on tangentially into an edge not asked
 /// ([`EndKind::AtSmooth`]) is not one: the round is cut there by its section through that
 /// vertex ([`section_cut`]), the pin's section end in a cliff overflow, where the pin rolls
-/// nothing over (#2406), so nothing of the face past that edge is reached.
+/// nothing over (#2406), so nothing of the face past that edge is reached. Nor is an edge at
+/// a plain join of `rounded`'s chain (every edge not asked there smooth): the face past it is
+/// the next link's support, cut by that link's own region (row `PF1299`, #10843: a plate's
+/// whole top outline rounded past its thickness, its side walls running on into the corners'
+/// cylinder walls).
 fn smooth_edge(
     body: &Brep,
     plan: &Plan,
@@ -2349,7 +2353,10 @@ fn smooth_edge(
             .filter(|v| {
                 matches!(
                     plan.corner(*v).map(crate::Corner::kind),
-                    Some(CornerKind::End(EndKind::AtSmooth { .. }))
+                    Some(
+                        CornerKind::End(EndKind::AtSmooth { .. })
+                            | CornerKind::Join(crate::JoinKind::Plain)
+                    )
                 )
             })
             .collect()
@@ -2520,6 +2527,13 @@ fn end_cut(
         // the edge runs on tangentially into an edge not asked: the pin's section end in a
         // cliff overflow ([`section_cut`])
         Some(CornerKind::End(EndKind::AtSmooth { .. })) => Ok(section_cut(r, v, at)),
+        // a plain join of the chain's links (row `PF1299`, #10843): the two rounds share their
+        // section there (one size, supports continuing each other), so each is cut by that
+        // section's plane, square to its edge, keeping its own side: the two regions meet on
+        // it, as at a mitre with no turn
+        Some(CornerKind::Join(crate::JoinKind::Plain)) if other.is_some() && !law => {
+            Ok(section_cut(r, v, at))
+        }
         Some(_) => Err(RollWhy::Corner { vertex: v }),
     }
 }
@@ -3077,7 +3091,7 @@ fn turned_cap(
         }
     }
     for (k, foot) in r.feet.into_iter().enumerate() {
-        if off_face(plan, r, k) {
+        if off_face(body, plan, r, k) {
             continue;
         }
         let Some(q) = crossing(t, w + foot, angle, at, n) else {
@@ -3111,7 +3125,7 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
     };
     let mut ok: Vec<FaceId> = r.faces.to_vec();
     for (k, f) in r.faces.iter().enumerate() {
-        if !off_face(plan, r, k) {
+        if !off_face(body, plan, r, k) {
             continue;
         }
         if let Some(face) = body.face(*f) {
@@ -3248,12 +3262,52 @@ fn convex_edges_at(
     Ok(true)
 }
 
-/// Whether the plan has `r`'s chain off its `k`th face.
-fn off_face(plan: &Plan, r: &Round, k: usize) -> bool {
-    let face = r.faces.get(k).copied();
-    plan.overflows().iter().any(|o| {
-        matches!(o, Overflow::Off { chain, face: f, .. } if *chain == r.chain && face == Some(*f))
-    })
+/// Whether the plan has `r`'s chain off its `k`th face: the face the plan names off, or one
+/// it runs on into smoothly at a plain join of the chain's links (row `PF1299`, #10843: the
+/// plan names one face of a closed outline's walls, the first link's, and the ball is off
+/// every wall it runs on into, a side's plane and a corner's cylinder alike).
+fn off_face(body: &Brep, plan: &Plan, r: &Round, k: usize) -> bool {
+    let Some(face) = r.faces.get(k).copied() else {
+        return false;
+    };
+    let mut off: Vec<FaceId> = plan
+        .overflows()
+        .iter()
+        .filter_map(|o| match o {
+            Overflow::Off { chain, face: f, .. } if *chain == r.chain => Some(*f),
+            _ => None,
+        })
+        .collect();
+    let Some(links) = plan.chains().get(r.chain).map(|c| c.chain().links()) else {
+        return off.contains(&face);
+    };
+    let link_edges: Vec<EdgeId> = links.iter().map(crate::Link::edge).collect();
+    let plain = |v: VertexId| {
+        plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Join(crate::JoinKind::Plain))
+    };
+    // each pass crosses one more join; a chain has no more joins than links
+    for _ in 0..links.len() {
+        if off.contains(&face) {
+            return true;
+        }
+        let mut next = Vec::new();
+        for f in &off {
+            let Some(fx) = body.face(*f) else { continue };
+            for u in fx.uses() {
+                let x = u.record().edge;
+                let Some(ex) = body.edge(x) else { continue };
+                if link_edges.contains(&x) || !(plain(ex.start().id()) || plain(ex.end().id())) {
+                    continue;
+                }
+                next.extend(ex.fins().map(|fin| fin.face).filter(|g| !off.contains(g)));
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        off.extend(next);
+    }
+    off.contains(&face)
 }
 
 /// Where the circle about `t`'s axis through `t.centre + w` meets the plane through `at`

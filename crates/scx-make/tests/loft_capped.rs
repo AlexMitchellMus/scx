@@ -25,6 +25,7 @@ use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -370,4 +371,41 @@ fn lofts_with_holes_are_refused_up_front() {
         refused_loops(&[ring_at(0.0), pinched]),
         LoftRefusal::CapOpen
     );
+}
+
+/// The circle of radius `r` about the z axis at `z` in four arcs, the frame's x turned `turn`
+/// radians about z, the arcs starting at `from` radians from the global x (counter-clockwise).
+fn arcs_at(r: f64, z: f64, turn: f64, from: f64) -> Vec<PatchSide> {
+    let x = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, x).unwrap();
+    let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+    (0..4)
+        .map(|k| {
+            let a = from - turn + f64::from(k) * PI / 2.0;
+            PatchSide::new(Curve::Circle(c), Extent1d::new(a, a + PI / 2.0).unwrap())
+        })
+        .collect()
+}
+
+/// SolidCraft #3111 and #2570: the skin pairs each side of a square with the arc of the same
+/// index, point by point along the arc's own NURBS form, the pin's circle twin (equal rational
+/// quadratic spans of at most a quarter turn over the arc). The wall is then one span per arc
+/// and the solid does not depend on where the circle's frame starts its angle: a frame whose x
+/// lies inside every arc (the quarter grid from x would split each arc in two, pairing the
+/// points differently) gives the same walls and volume as one whose x starts an arc.
+#[test]
+fn a_square_to_a_circle_of_quarter_arcs_skins_each_arc_as_one_span() {
+    let square = square_at(10.0, 0.0);
+    let from = 1.25 * PI; // the square's first side runs from (-h, -h), at 225 degrees
+    let mut volumes = Vec::new();
+    for turn in [0.0, PI / 4.0, 0.3] {
+        let m = built(&[square.clone(), arcs_at(10.0, 20.0, turn, from)], 1);
+        assert_eq!(m.faces.walls.len(), 4, "turn {turn}");
+        volumes.push(volume(&m.body));
+    }
+    for v in &volumes[1..] {
+        assert!((v - volumes[0]).abs() <= 1e-12 * volumes[0], "{volumes:?}");
+    }
+    // between the circle's cylinder and the square's prism
+    assert!(volumes[0] > PI * 100.0 * 20.0 && volumes[0] < 400.0 * 20.0);
 }
