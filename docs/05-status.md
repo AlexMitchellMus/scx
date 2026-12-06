@@ -680,9 +680,9 @@ place leaves that table in the change that does.
 
 ### `RuledFarCurve`
 
-- Proof owed: a certified bound of the distance from the fitted curve to the rulings' ends over the whole edge (not only at the fit's samples), or the exact image of the edge where the rulings make one (an affine map is already taken exactly).
+- Proof owed: a certified bound of the distance from the fitted curve to the rulings' ends over the whole edge (not only at the fit's samples), or the exact image of the edge where the rulings make one (an affine map is already taken exactly). The close strips of the law extension (`scx_surfacing::ruled::ruled_strip_close`, the pin's `ruled_surface_close`) owe the same: their far curve is the pin's least-squares fit to the rulings' ends alone (Greville abscissae and `CLOSE_PER_SPAN` points per span), the edge's spans halved while it strays past the tolerance at `STRAY_SAMPLES` + 1 parameters (`scx_surface::ruled_strip::strays`); between those samples nothing is measured.
 - Pin method: `crates/kernel/src/surface_ruled.rs::far_curves` (application code)
-- Sites: 1: `scx-surfacing/src/ruled.rs (ruled_strip)`
+- Sites: 1: `scx-surfacing/src/ruled.rs (built)`
 - Cases: none
 
 ### `DisplayNet`
