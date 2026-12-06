@@ -674,6 +674,8 @@ fn bound_use(body: &Brep, b: &Bound) -> Result<EdgeUse, LocalError> {
 enum Ins {
     New(usize),
     Old(EdgeId),
+    /// A new collapsed edge, by its index into [`Plan::poles`].
+    Pole(usize),
 }
 
 /// One loop's change: the uses taken out, and each closure's edges put where the first use
@@ -736,6 +738,9 @@ struct Plan {
     wide: BTreeMap<FaceId, Surface>,
     /// Planar caps, each a new face ([`capped`]).
     caps: Vec<Cap>,
+    /// New collapsed edges (a sphere's pole), each on a new edge's end vertex: (index into
+    /// `edges`, end slot).
+    poles: Vec<(usize, usize)>,
 }
 
 /// A planar cap: a new plane face over a gap cycle, on its gap edges, which stay.
@@ -2037,6 +2042,11 @@ fn close(
             }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             if count == 1 {
+                // One neighbour round a sphere's whole turn (a ball's flat): the pin's
+                // extended-surface rebuild runs it on to its pole ([`extended::pole`]).
+                if let Some(reach) = extended::pole(work, c, plan, cx)? {
+                    return Ok(reach);
+                }
                 return Err(e.into());
             }
             // Where no band closes it, five or more neighbours round one cycle, each along one
@@ -6125,6 +6135,17 @@ fn apply(
             .map_err(LocalDefect::Full)?;
         new_ids.push(id);
     }
+    let mut pole_ids = Vec::with_capacity(plan.poles.len());
+    for &(idx, slot) in &plan.poles {
+        let at = draft
+            .edge(*nth(&new_ids, idx)?)
+            .and_then(|e| e.geometry().ends.get(slot).copied())
+            .ok_or(LocalDefect::Boundary)?;
+        let id = draft
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [at, at]))
+            .map_err(LocalDefect::Full)?;
+        pole_ids.push(id);
+    }
     for (face, lps) in &plan.drops {
         draft
             .edit_face(*face, |r| {
@@ -6165,6 +6186,7 @@ fn apply(
                             let e = match ins {
                                 Ins::New(idx) => new_ids.get(idx).copied(),
                                 Ins::Old(e) => Some(e),
+                                Ins::Pole(k) => pole_ids.get(k).copied(),
                             };
                             if let Some(e) = e {
                                 l.uses

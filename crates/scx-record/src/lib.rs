@@ -52,11 +52,24 @@
 //! A read fails with [`ReadError`], the byte offset and a typed, kinded [`ReadCause`]
 //! (63 X13). There is no sticky state: each read returns `Result`, chained with `?`.
 //! Refusing heals nothing (01 §1.1).
+//!
+//! # Caching bodies (SC-CACHE)
+//!
+//! A client that keeps bodies between runs stores their [`encode`] bytes keyed by
+//! `scx_epoch::KEY`: this crate's [`FORMAT_VERSION`] plus the results epoch, a digest of the
+//! source that computes the bodies. A stored key that differs in either part means replay
+//! (evaluate again), as with no cache; a body that does not write ([`WriteCause::NoRecord`])
+//! is not stored but replayed. The epoch says only "the same sources", nothing about
+//! compatibility beyond that. The key lives in a crate of its own, which no kernel crate
+//! depends on, so a change to one kernel crate rebuilds no other.
 
 mod binary;
 mod blend;
 mod body;
+mod draft;
 mod error;
+mod extrusion;
+mod generator;
 mod geom;
 mod offset;
 mod revolution;

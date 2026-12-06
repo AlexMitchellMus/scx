@@ -187,7 +187,7 @@
 851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built truth pin=built -
 851-chamfer-knife-edge-tip-2-sketched#3 built truth pin=built -
 851-chamfer-knife-edge-tip-5#3 built truth pin=built -
-851-fillet-arc-and-upright#3 built sampled pin=built owed=RibTangentEnd
+851-fillet-arc-and-upright#3 built sampled pin=built owed=ScxRetry
 851-fillet-arc-then-top-front#3 built truth pin=built -
 851-fillet-arc-top-edge-9-5#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-arc-top-edge-full-wall-height#3 built sampled pin=built owed=NurbsEdgeFoot

@@ -439,15 +439,17 @@ pub fn faces_at(
 /// on a curve and its direction there; a face through it is meant to face along that
 /// direction crossed with `normal` (as an extruded sheet's walls face, out of a region whose
 /// outer loop runs counter-clockwise about `normal`). Each face a sample lies on
-/// ([`faces_at`]) is judged there by its normal out of the material
-/// ([`outward_normal`]); a face's judgements are summed, and a face whose sum is below zero
-/// faces against them. A sample whose direction runs along `normal`, a face with no normal or
-/// no material side there, and a face no sample lies on say nothing.
+/// ([`faces_at`]) is judged there by its normal ([`face_normal_at`](crate::face_normal_at)):
+/// out of the material, and a sheet's face (neither side solid) by its own upward side, as the
+/// pin's `Query::faces_against` reads a sheet face's forward normal (KC-21: SolidCraft turns
+/// a sheet's faces by this). A face's judgements are summed, and a face whose sum is below
+/// zero faces against them. A sample whose direction runs along `normal`, a face with no
+/// normal or solid on both sides there, and a face no sample lies on say nothing.
 ///
 /// # Errors
 ///
 /// Refused for a `normal` or sample that is not finite or a `normal` of no length; those of
-/// [`faces_at`] and [`face_uv`].
+/// [`faces_at`] and [`face_normal_at`](crate::face_normal_at).
 pub fn faces_against(
     body: &Brep,
     normal: Vec3,
@@ -467,8 +469,7 @@ pub fn faces_against(
         };
         let want = want.as_vec();
         for (_, f) in faces_at(body, p, budget, stop)? {
-            let foot = face_uv(body, f, p, budget, stop)?;
-            match outward_normal(body, f, foot.uv) {
+            match crate::measure::face_normal_at(body, f, p, budget, stop) {
                 Ok(Some(n)) => *votes.entry(f).or_insert(0.0) += n.dot(want),
                 Ok(None) | Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { .. })) => {}
                 Err(e) => return Err(e),

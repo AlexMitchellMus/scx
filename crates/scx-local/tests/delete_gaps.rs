@@ -444,3 +444,75 @@ fn two_rim_cut_lenses_deleted_in_turn_give_the_shaft() {
         assert_eq!(done.body.faces().count(), 3);
     }
 }
+
+/// brep-bench `edit/shaft-open-keyway-deleted`: a shaft (radius 5, height 20) less the box
+/// `-1 <= x <= 1, y <= -3, z >= 8`, a keyway open through the top. Its four faces deleted,
+/// the cylinder closes over it round its whole turn and the top grows back to a disc (the
+/// pin's extended-surface rebuild): the shaft, `pi 5^2 20`, with three faces.
+#[test]
+fn an_open_keyway_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The same keyway open through the bottom (`z <= 12`): the band grows down, past the
+/// face's lower side.
+#[test]
+fn a_keyway_open_below_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, -1.0], [2.0, 7.0, 13.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -3.0, 12.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// brep-bench `edit/ball-flat-deleted`: a ball of radius 5 with everything above `z = 3` cut
+/// away. The flat deleted, its one neighbour, the ball's face round the whole turn, closes
+/// over it with the rest of the sphere (the pin's extended-surface rebuild): the ball,
+/// `4/3 pi 5^3`, one face.
+#[test]
+fn a_ball_s_flat_deleted_gives_the_ball() {
+    let ball = scx_make::sphere(&frame_at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let b = minus(&ball, &block_at([-6.0, -6.0, 3.0], [12.0, 12.0, 6.0]));
+    let g = faces_in(&b, [-4.0, -4.0, 3.0], [4.0, 4.0, 3.0]);
+    assert_eq!(g.len(), 1);
+    let done = healed(&b, &g, 4.0 / 3.0 * PI * 125.0);
+    assert_eq!(done.body.faces().count(), 1);
+}
+
+/// The same ball cut below `z = -3`: the flat under it, the ball runs on down to its south
+/// pole.
+#[test]
+fn a_ball_s_flat_below_deleted_gives_the_ball() {
+    let ball = scx_make::sphere(&frame_at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let b = minus(&ball, &block_at([-6.0, -6.0, -9.0], [12.0, 12.0, 6.0]));
+    let g = faces_in(&b, [-4.0, -4.0, -3.0], [4.0, 4.0, -3.0]);
+    assert_eq!(g.len(), 1);
+    let done = healed(&b, &g, 4.0 / 3.0 * PI * 125.0);
+    assert_eq!(done.body.faces().count(), 1);
+}
+
+/// A small cap of the ball, below `z = -4.5`: the pin's band runs twice the flat's width
+/// (`4 sqrt(4.75)`) up the meridian, short of the north pole (`5 acos(-0.9)` away), so it
+/// keeps no piece that closes the gap; scx runs the sphere on to the pole all the same (the
+/// one closure the surface has): the ball.
+#[test]
+fn a_small_cap_s_flat_deleted_gives_the_ball() {
+    let ball = scx_make::sphere(&frame_at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let b = minus(&ball, &block_at([-6.0, -6.0, -4.5], [12.0, 12.0, 10.0]));
+    let g = faces_in(&b, [-3.0, -3.0, -4.5], [3.0, 3.0, -4.5]);
+    assert_eq!(g.len(), 1);
+    let done = healed(&b, &g, 4.0 / 3.0 * PI * 125.0);
+    assert_eq!(done.body.faces().count(), 1);
+}

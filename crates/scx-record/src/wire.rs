@@ -37,7 +37,12 @@ use crate::tag::{SlotKind, Tag};
 /// - 9: adds the path sweep a transform has placed (row PF1484): its motion's own tag, then
 ///   the placement, the placed net and its bound. Earlier versions wrote none (it was
 ///   `NoRecord`), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 9;
+/// - 10: adds the drafted wall's surface kind (row PF1498, a tapered extrusion's wall).
+///   Earlier versions wrote none (it was `NoRecord`), so their layout is the same.
+/// - 11: adds a revolution's line and conic generators (row PF1509; the generator kind's
+///   code for a NURBS curve stays 0) and the extrusion's surface kind (row PF1510). Earlier
+///   versions wrote neither (they were `NoRecord`), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 11;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

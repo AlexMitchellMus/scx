@@ -46,6 +46,7 @@ mod skinned;
 mod src_b_truth;
 mod surface_shape;
 mod sweep_along;
+mod swept_quadric;
 mod tangent_field;
 mod tangent_side;
 mod tp_src_e_nurbs;

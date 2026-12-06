@@ -151,8 +151,8 @@ pub use chain::{Chain, Link, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, EdgeTurn,
-    Fallback, SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify,
-    setbacks,
+    Fallback, LeastSetbackError, SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice,
+    TurnKind, classify, least_setback, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};

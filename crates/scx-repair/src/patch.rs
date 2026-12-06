@@ -53,6 +53,22 @@
 //! makes the patch tangent only, so the jumps are what it has, bounded, never matched to
 //! zero (the pin's curvature-matching fill is Open, 88 PT32 as built). Either way the joins
 //! are then measured and proved on the result as above.
+//!
+//! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
+//! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
+//! closed by a face on the surface of a face of another body, the support, kept as it is
+//! ([`Fill::Support`]): no patch is made, so the cap is that surface exactly. The rim's
+//! edges are the body's own. The cap's side is decided as the pin decides it: the first rim
+//! edge's middle is found on the support face's outer loop, within the caller's allowance,
+//! and where the rim runs as that loop runs there the support's surface is taken as it is,
+//! where it runs the other way the surface reversed, so the rim is the cap's outer loop
+//! counter-clockwise from its front. Each rim edge's use is written exactly where its curve
+//! lies on the surface, else as its projection with the certified gap
+//! ([`scx_brep::Draft::write_pcurves_projecting`]). A gap past the allowance refuses
+//! ([`PatchCause::OffSupport`]); a gap past the edge's reach raises its accuracy to the gap,
+//! `Measured`, in `report.raised`, as [`sew`](crate::sew) raises a sewn edge (the pin raises
+//! the whole body's tolerance to the allowance). The loop placed, the cap closes the body as
+//! any patch does. No joins are measured, as for a plane fill.
 
 mod tangency;
 
@@ -60,10 +76,10 @@ use scx_brep::op::PlainCx;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
-use scx_brep::op::{Cx, Done, Outcome, Report, Skipped};
+use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
-    UseGeom, VertexId,
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
+    LoopRecord, UseGeom, VertexId,
 };
 use scx_curve::Curve;
 use scx_make::{
@@ -74,8 +90,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_stitch::{StitchError, Want, open_edges, stitch};
 use scx_surface::{Plane, Surface};
 
@@ -118,7 +137,7 @@ pub struct Hole {
     /// The result's faces of the patch.
     pub faces: Vec<FaceId>,
     /// The result's edges between the patch and its neighbours, in id order, with their
-    /// tangency; empty for [`Fill::Plane`].
+    /// tangency; empty for [`Fill::Plane`] and [`Fill::Support`].
     pub joins: Vec<Join>,
     /// The result's edges inside an n-sided patch, in the constructor's order, with the
     /// tangency it proved.
@@ -153,6 +172,8 @@ pub enum Fill {
     /// An n-sided patch of three to 64 made tangent to its neighbours ([`Continuity::G1`],
     /// [`Continuity::G2`]).
     Tangent,
+    /// A face on a support face's surface, as it is or reversed ([`patch_on_face`]).
+    Support,
 }
 
 /// An edge between two faces and their tangent planes across it.
@@ -197,7 +218,7 @@ pub fn patch_holes(
         });
     }
     let loops = loops(body, &open)?;
-    patch(body, &loops, Continuity::G0, on_failure, cx)
+    patch(body, &loops, Route::Fill(Continuity::G0), on_failure, cx)
 }
 
 /// The one hole of `body` whose open edges are `edges` patched to meet the faces round it
@@ -220,6 +241,63 @@ pub fn patch_loop(
     if body.resolution() != cx.doc.resolution() {
         return Err(RepairError::Cause(RepairCause::OtherDocument));
     }
+    let loops = one_loop(body, edges)?;
+    patch(
+        body,
+        &loops,
+        Route::Fill(continuity),
+        OnItemFailure::Stop,
+        cx,
+    )
+}
+
+/// The one hole of `body` whose open edges are `edges` closed by a cap on `support`'s face
+/// `face` (see the [module](self)): the support's surface, as it is or reversed, bounded by
+/// the hole's edges, which may stand off it by up to `within`. The picks may come in any
+/// order, once or more each; `support` is read, never changed. The pin's
+/// `patch_edges_on_face`, whose picks are points near the edges: here they are the edges.
+///
+/// # Errors
+///
+/// [`RepairError::Cause`] with [`RepairCause::Patch`]: as [`patch_loop`] for picks that are
+/// not one hole; [`PatchCause::Within`] for an allowance that is not a finite length above
+/// zero; [`PatchCause::SupportFace`] for a face that is not `support`'s or has no outer loop;
+/// [`PatchCause::OffSupport`] for a rim not on the support within `within`;
+/// [`PatchCause::Pcurve`] for a rim edge whose use the writer cannot give. Otherwise as
+/// [`patch_holes`] ([`RepairCause::OtherDocument`] also for a support of another resolution).
+pub fn patch_on_face(
+    body: &Brep,
+    edges: &[EdgeId],
+    support: &Brep,
+    face: FaceId,
+    within: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Patched, RepairError> {
+    let res = cx.doc.resolution();
+    if body.resolution() != res || support.resolution() != res {
+        return Err(RepairError::Cause(RepairCause::OtherDocument));
+    }
+    let w = within.mm();
+    if !(w.is_finite() && w > 0.0) {
+        return Err(RepairError::Cause(RepairCause::Patch(PatchCause::Within {
+            within,
+        })));
+    }
+    let loops = one_loop(body, edges)?;
+    let on = On {
+        body: support,
+        face,
+        // Never below the zone: what the body cannot tell apart is on it.
+        within: Length::from_mm(w.max(res.zone().mm())),
+    };
+    patch(body, &loops, Route::Support(&on), OnItemFailure::Stop, cx)
+}
+
+/// `edges` as the one hole they must be: [`patch_loop`]'s and [`patch_on_face`]'s picks.
+fn one_loop(
+    body: &Brep,
+    edges: &[EdgeId],
+) -> Result<Vec<Result<Vec<Run>, PatchCause>>, RepairError> {
     let refuse = |c| RepairError::Cause(RepairCause::Patch(c));
     let mut picked: Vec<EdgeId> = edges.to_vec();
     picked.sort_unstable();
@@ -236,15 +314,30 @@ pub fn patch_loop(
     if loops.len() != 1 {
         return Err(refuse(PatchCause::NotOneLoop { edges: picked }));
     }
-    patch(body, &loops, continuity, OnItemFailure::Stop, cx)
+    Ok(loops)
 }
 
-/// The holes `loops` patched with `continuity`: [`patch_holes`]'s and [`patch_loop`]'s one
-/// path.
+/// What fills a hole: a patch of a continuity, or a cap on a support.
+#[derive(Clone, Copy)]
+enum Route<'a> {
+    Fill(Continuity),
+    Support(&'a On<'a>),
+}
+
+/// A cap's support ([`patch_on_face`]).
+struct On<'a> {
+    body: &'a Brep,
+    face: FaceId,
+    /// The allowance, at least the zone.
+    within: Length,
+}
+
+/// The holes `loops` filled by `route`: [`patch_holes`]'s, [`patch_loop`]'s and
+/// [`patch_on_face`]'s one path.
 fn patch(
     body: &Brep,
     loops: &[Result<Vec<Run>, PatchCause>],
-    continuity: Continuity,
+    route: Route<'_>,
     on_failure: OnItemFailure,
     cx: &mut Cx<'_>,
 ) -> Result<Patched, RepairError> {
@@ -258,15 +351,7 @@ fn patch(
         // Each hole is tried on its own copy, kept only when the whole of it is placed.
         let mut trial = dr.clone();
         let made = match lp {
-            Ok(runs) => place(
-                body,
-                &mut trial,
-                runs,
-                continuity,
-                *cx.doc,
-                &mut budget,
-                cx.stop,
-            ),
+            Ok(runs) => place(body, &mut trial, runs, route, *cx.doc, &mut budget, cx.stop),
             Err(cause) => Err(Fail::Item(cause.clone())),
         };
         match made {
@@ -320,6 +405,10 @@ fn patch(
             holes: Vec::new(),
         });
     };
+    let mut own_raised: Vec<Raise> = Vec::new();
+    for (_, _, p) in &mut placed {
+        own_raised.append(&mut p.raised);
+    }
     let (joined, changes) = dr
         .finish(cx.doc)
         .map_err(|u| RepairError::Defect(RepairDefect::Finish(Box::new(u.cause))))?;
@@ -340,10 +429,20 @@ fn patch(
     } else {
         (joined, changes, Vec::new(), Vec::new(), 0)
     };
+    // The caps' raises come first: they are made before the closing stitch's.
+    let warnings: Vec<Warning> = own_raised
+        .iter()
+        .map(|r| Warning {
+            entity: r.entity,
+            kind: WarningKind::AccuracyRaised,
+        })
+        .chain(warnings)
+        .collect();
+    let raised: Vec<Raise> = own_raised.into_iter().chain(raised).collect();
     let mut holes = Vec::with_capacity(placed.len());
     for (item, edges, p) in placed {
         let at = budget.used();
-        let joins = if p.fill == Fill::Plane {
+        let joins = if matches!(p.fill, Fill::Plane | Fill::Support) {
             Vec::new()
         } else {
             neighbour_joins(&result, &p.faces, &mut budget, cx.stop)
@@ -411,6 +510,8 @@ struct Placed {
     inner: Vec<Join>,
     /// A G2 patch's jumps to its neighbours, in loop order.
     jumps: Vec<CurvatureJump>,
+    /// A cap's rim edges raised to their gaps from the support, the draft's ids.
+    raised: Vec<Raise>,
 }
 
 /// Why one hole was not placed.
@@ -559,18 +660,23 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
     }
 }
 
-/// One hole filled in `t`: a plane face when the loop is certified on a plane, otherwise
-/// MK11's patch joined in place. On failure `t` is left part-edited, for the caller to drop.
+/// One hole filled in `t`: a cap on its support when `route` names one; else a plane face
+/// when the loop is certified on a plane, otherwise MK11's patch joined in place. On failure
+/// `t` is left part-edited, for the caller to drop.
 #[allow(clippy::too_many_arguments)]
 fn place(
     body: &Brep,
     t: &mut Draft,
     runs: &[Run],
-    continuity: Continuity,
+    route: Route<'_>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed, Fail> {
+    let continuity = match route {
+        Route::Fill(c) => c,
+        Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
+    };
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let mut sides = Vec::with_capacity(runs.len());
     for r in runs {
@@ -615,6 +721,7 @@ fn place(
             faces: vec![face],
             inner: Vec::new(),
             jumps: Vec::new(),
+            raised: Vec::new(),
         });
     }
     let patch: Vec<PatchSide> = sides
@@ -678,6 +785,147 @@ fn place(
         faces: faces.0,
         inner: faces.1,
         jumps,
+        raised: Vec::new(),
+    })
+}
+
+/// Whether `x` is at or below `limit`; never for a NaN.
+fn at_most(x: f64, limit: f64) -> bool {
+    matches!(
+        x.partial_cmp(&limit),
+        Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+    )
+}
+
+/// One hole closed in `t` by a cap on `on`'s face (see the [module](self)). On failure `t`
+/// is left part-edited, for the caller to drop.
+fn place_on(
+    body: &Brep,
+    t: &mut Draft,
+    runs: &[Run],
+    on: &On<'_>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Placed, Fail> {
+    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    stop.check()
+        .map_err(|_| Fail::Error(RepairError::Cancelled))?;
+    budget
+        .charge(1)
+        .map_err(|_| Fail::Error(RepairError::Exhausted { item: 0, work: 0 }))?;
+    let no_support = || Fail::Item(PatchCause::SupportFace { face: on.face });
+    let support = on.body.face(on.face).ok_or_else(no_support)?;
+    let outer = support.record().loops.first().ok_or_else(no_support)?;
+    // The first rim edge's middle and its direction as the cap runs it.
+    let first = runs.first().ok_or_else(defect)?;
+    let EdgeShape::Curve { curve, interval } = body.edge(first.edge).ok_or_else(defect)?.shape()
+    else {
+        return Err(defect());
+    };
+    let mid = 0.5 * (interval.min() + interval.max());
+    let point = curve.point(mid);
+    let along = curve.jet::<1>(mid, Approach::Above).d[0] * first.sense.sign();
+    // The support's outer loop nearest it, and how the loop runs there (the pin's
+    // `component_along` of the boundary's direction on the rim's).
+    let mut nearest: Option<(f64, f64)> = None;
+    for u in &outer.uses {
+        let EdgeShape::Curve { curve, interval } = on.body.edge(u.edge).ok_or_else(defect)?.shape()
+        else {
+            continue;
+        };
+        let inversion = curve
+            .invert_within(point, Some(interval), budget, stop)
+            .map_err(|e| match e {
+                scx_curve::CurveError::Stopped => Fail::Error(RepairError::Cancelled),
+                scx_curve::CurveError::Exhausted(_) => {
+                    Fail::Error(RepairError::Exhausted { item: 0, work: 0 })
+                }
+                _ => defect(),
+            })?;
+        let foot = curve.foot_within(interval, point, inversion);
+        let runs_as = curve.jet::<1>(foot.at, Approach::Above).d[0] * u.sense.sign();
+        if nearest.is_none_or(|(d, _)| foot.distance < d) {
+            nearest = Some((foot.distance, runs_as.dot(along)));
+        }
+    }
+    let (gap, same) = nearest.ok_or_else(no_support)?;
+    let off = |edge, gap| {
+        Fail::Item(PatchCause::OffSupport {
+            edges: edges.clone(),
+            edge,
+            gap,
+            within: on.within,
+        })
+    };
+    // The pin's own floor on the component (`patch_edges_on_face`): square is undecided.
+    if !at_most(gap, on.within.mm()) || !same.is_finite() || same.abs() < 1e-20 {
+        return Err(off(first.edge, gap));
+    }
+    let surface = if same > 0.0 {
+        support.surface().clone()
+    } else {
+        support.surface().reversed(ParamAxis::U).0
+    };
+    // The cap takes the sides of the face round the hole.
+    let round = body
+        .edge(first.edge)
+        .and_then(|e| e.fins().next())
+        .ok_or_else(defect)?
+        .face;
+    let face_sides = body.face(round).ok_or_else(defect)?.record().sides;
+    let uses = runs
+        .iter()
+        // A placeholder the writer replaces.
+        .map(|r| EdgeUse::new(r.edge, r.sense, UseGeom::Point(Point2::new(0.0, 0.0))))
+        .collect();
+    let face = t
+        .add_face(FaceRecord::new(
+            surface,
+            face_sides,
+            vec![LoopRecord::new(uses)],
+        ))
+        .map_err(|_| defect())?;
+    let projected = t
+        .write_pcurves_projecting(face, &doc, on.within, budget, stop)
+        .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
+    // A reach: the recorded accuracy, at least the zone (finish's rule).
+    let zone = doc.resolution().zone();
+    let mut raised = Vec::new();
+    for p in projected {
+        let need = p.gap.upper();
+        if !at_most(need, on.within.mm()) {
+            return Err(off(p.edge, need));
+        }
+        let before = body
+            .edge(p.edge)
+            .ok_or_else(defect)?
+            .accuracy()
+            .map(|r| r.acc)
+            .filter(|a| a.length().mm() > zone.mm())
+            .or_else(|| Accuracy::new(zone))
+            .ok_or_else(defect)?;
+        if need <= before.length().mm()
+            || raised
+                .iter()
+                .any(|r: &Raise| r.entity == Entity::Edge(p.edge))
+        {
+            continue;
+        }
+        let rec = crate::hold::measured(need).ok_or_else(defect)?;
+        raised.push(Raise {
+            entity: Entity::Edge(p.edge),
+            before,
+            after: rec.acc,
+        });
+        t.edge_mut(p.edge).ok_or_else(defect)?.accuracy = Some(rec);
+    }
+    Ok(Placed {
+        fill: Fill::Support,
+        faces: vec![face],
+        inner: Vec::new(),
+        jumps: Vec::new(),
+        raised,
     })
 }
 

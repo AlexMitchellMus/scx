@@ -126,6 +126,7 @@ mod overlap;
 mod quadric;
 mod screw;
 mod section;
+mod spindle;
 mod swept;
 mod touch;
 
@@ -187,6 +188,48 @@ pub struct Overlap {
     pub on_a: Vec<Point2>,
     /// The same polygon in the second surface's uv, inside its extent.
     pub on_b: Vec<Point2>,
+}
+
+impl Overlap {
+    /// Whether the piece has width on `a` (the first surface) beyond `reach`: its centroid's
+    /// point is farther than half of `reach` from the point at every side's middle. A piece
+    /// the clip made within the coincidence of a line (patches that only touch) has none:
+    /// the pin's one place or two, the larger tolerance and not their sum (@N3MI's survey).
+    /// A piece of no width says the surfaces touch there, not that they are one surface.
+    #[must_use]
+    pub fn has_width(&self, a: &Surface, reach: f64) -> bool {
+        let poly = &self.on_a;
+        let Some(c) = centroid(poly) else {
+            return false;
+        };
+        let pc = a.point(c);
+        let n = poly.len();
+        (0..n).all(|i| {
+            let (Some(&p), Some(&q)) = (poly.get(i), poly.get((i + 1) % n)) else {
+                return false;
+            };
+            let m = Point2::new((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
+            a.point(m).distance(pc) > 0.5 * reach
+        })
+    }
+}
+
+/// The centroid of a polygon's vertices.
+#[must_use]
+pub fn centroid(poly: &[Point2]) -> Option<Point2> {
+    let n = poly.len();
+    if n == 0 {
+        return None;
+    }
+    let (su, sv) = poly
+        .iter()
+        .fold((0.0, 0.0), |(su, sv), p| (su + p.x, sv + p.y));
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a polygon has at most eight vertices"
+    )]
+    let n = n as f64;
+    Some(Point2::new(su / n, sv / n))
 }
 
 /// Where two surfaces meet within their extents.
@@ -277,6 +320,11 @@ pub fn intersect(
 ) -> Closed<Intersection> {
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
+    // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
+    // definition matches per pair, a spindle view each only for a circle revolution.
+    if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {
+        return Closed::Solved(x);
+    }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the
         // patches are one surface wherever both extents reach. Elsewhere the net meets itself

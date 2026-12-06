@@ -162,6 +162,38 @@ pub enum BodyqRefusal {
         /// The face.
         face: FaceId,
     },
+    /// A pick by points ([`pick_by_points`](crate::pick_by_points)) whose point is farther
+    /// than the tolerance from every entity of the kind (the pin's `Miss::None`).
+    PickNone {
+        /// The kind picked: a face, an edge or a vertex (a corner).
+        kind: EntityKind,
+        /// The first point that picks none, an index into those given.
+        point: usize,
+    },
+    /// A pick by points whose point is as near two entities of the kind, both within the
+    /// tolerance and apart by no more than their coincidence (the pin's `Miss::Ambiguous`).
+    PickAmbiguous {
+        /// The kind picked: a face, an edge or a vertex (a corner).
+        kind: EntityKind,
+        /// The first point that is ambiguous, an index into those given.
+        point: usize,
+    },
+    /// A point farther from the face's surface than the iso-curve query takes it on the face
+    /// (KC-6, [`iso_through`](crate::iso_through)).
+    OffFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// An iso line that runs wholly outside the face (KC-6).
+    IsoOutside {
+        /// The face.
+        face: FaceId,
+    },
+    /// An iso-grid count outside `1..=`[`MAX_ISO_COUNT`](crate::MAX_ISO_COUNT) (KC-6).
+    IsoCount {
+        /// The count asked for.
+        given: usize,
+    },
 }
 
 /// What this method does not answer yet.
@@ -343,8 +375,13 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::Joint { .. }) => "joint_undecided",
             Self::Refused(BodyqRefusal::NotParallel { .. }) => "not_parallel",
             Self::Refused(BodyqRefusal::SharedCentre { .. }) => "shared_centre",
+            Self::Refused(BodyqRefusal::PickNone { .. }) => "pick_none",
+            Self::Refused(BodyqRefusal::PickAmbiguous { .. }) => "pick_ambiguous",
             Self::Refused(BodyqRefusal::NotOnFace { .. }) => "not_on_face",
             Self::Refused(BodyqRefusal::Seam { .. }) => "seam",
+            Self::Refused(BodyqRefusal::OffFace { .. }) => "off_face",
+            Self::Refused(BodyqRefusal::IsoOutside { .. }) => "iso_outside",
+            Self::Refused(BodyqRefusal::IsoCount { .. }) => "iso_count",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
@@ -485,6 +522,17 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::Seam { edge, face }) => {
                 write!(f, "{edge} is a seam of {face}: the face lies on both sides")
             }
+            Self::Refused(BodyqRefusal::OffFace { face }) => {
+                write!(f, "the point is not on {face}")
+            }
+            Self::Refused(BodyqRefusal::IsoOutside { face }) => {
+                write!(f, "the iso curve runs outside {face}")
+            }
+            Self::Refused(BodyqRefusal::IsoCount { given }) => write!(
+                f,
+                "{given} iso curves: 1 to {} each way",
+                crate::MAX_ISO_COUNT
+            ),
             Self::Refused(BodyqRefusal::Singular { face }) => {
                 write!(
                     f,
@@ -493,6 +541,16 @@ impl fmt::Display for BodyqError {
             }
             Self::Refused(BodyqRefusal::NotPickable { kind }) => {
                 write!(f, "a {} has no place to pick by", kind.name())
+            }
+            Self::Refused(BodyqRefusal::PickNone { kind, point }) => {
+                write!(
+                    f,
+                    "point {point} is near no {} within the tolerance",
+                    kind.name()
+                )
+            }
+            Self::Refused(BodyqRefusal::PickAmbiguous { kind, point }) => {
+                write!(f, "point {point} is as near two of the {}s", kind.name())
             }
             Self::Unsupported(BodyqUnsupported::Probe) => {
                 f.write_str("what a probe met of the body was not read")

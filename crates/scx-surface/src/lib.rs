@@ -142,9 +142,11 @@ pub mod skinned;
 mod sphere;
 mod spindle;
 pub mod spine_skin;
+mod spline_circle;
 mod spline_seam;
 mod surface;
 pub mod sweep_along;
+mod swept_quadric;
 mod tangent_field;
 mod to_nurbs;
 mod torus;
@@ -169,9 +171,9 @@ pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_BASIS,
-    MARGIN_STATIONS, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_offset_by_distance, grown_by,
+    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Joint, MARGIN_ANGLE,
+    MARGIN_BASIS, MARGIN_STATIONS, SideGrown, extend, extend_by_distance, extend_by_distance_at,
+    extend_by_margin, extend_offset_by_distance, extend_sides, grown_by,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -220,7 +222,9 @@ pub use revolution::{Profile, Turned};
 pub use same::same_surface;
 pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};
+pub use spline_circle::{SplineCircle, spline_circle};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
+pub use swept_quadric::{Swept, SweptCurve, SweptError, extruded, parameter_of, revolved};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};

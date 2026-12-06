@@ -5,8 +5,8 @@
 //!
 //! **When.** One gap cycle over two, or five or more, neighbours (or four whose collapse meets
 //! tangent), each along one run of the cycle on the one loop it has or on one inner loop (its
-//! disc), every neighbour a plane or a cylinder that leaves part of its
-//! turn open (its edges any curves); neighbours on one surface share one parameterisation,
+//! disc), every neighbour a plane, a cylinder that leaves part of its
+//! turn open, or a NURBS surface (its edges any curves); neighbours on one surface share one parameterisation,
 //! keep apart from one another and leave part of a cylinder's turn open together. This is
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
 //! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
@@ -47,14 +47,24 @@
 //!    names is tested in its own frame (`flat_apart`).
 //!
 //! A cylinder's ring grows along its axis by `ext` and round it by `ext` of arc, at most a
-//! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). The region
+//! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). A NURBS
+//! neighbour's ring is its surface extended by `ext` past every side of its domain, tangent
+//! continuous, a closed direction or a pole left ([`scx_surface::extend_sides`], the pin's
+//! `extended_sides` with `Continuity::Tangent`): the ring is that whole surface less the face,
+//! the source's net and parameters kept inside so the face's pcurves stand, and a neighbour
+//! whose new loop is built on it takes the extended surface. The region
 //! check after the build (`bounds_region`) reads planes only; a cylinder's pieces are judged
 //! by the body check.
 //!
-//! Not yet: the rings of cones, spheres, tori and NURBS faces; a cylinder face round the
-//! whole turn, alone or with others on its surface (its ring runs on along the axis only);
-//! neighbours on one surface that touch; a disc sharing its surface with another
-//! neighbour.
+//! A cylinder face round the whole turn, its one loop crossing the seam, has the turn
+//! closed already: its ring runs on along the axis only, a band beyond the side of the face
+//! the gap is on ([`turned`]). A sphere face round the whole turn alone on a gap of one
+//! closed edge (a ball's flat) runs on to its pole ([`pole`]), from `close`'s one-neighbour
+//! arm.
+//!
+//! Not yet: the rings of cones, spheres, tori and procedural faces otherwise; a whole-turn
+//! cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
+//! one surface that touch; a disc sharing its surface with another neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -62,19 +72,22 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, Tangency, tangent_between};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, VertexId, VertexRecord};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, Entity, FaceId, LoopRecord, UseGeom, VertexId, VertexRecord,
+};
 use scx_curve::{Curve, CurveError};
 use scx_make::Bound as Trim;
 use scx_num::budget::Exhausted;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, same_surface};
+use scx_surface::{ContinueAs, Surface, extend_sides, same_surface};
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
@@ -177,6 +190,10 @@ pub(super) fn close(
         * Extent3d::hull(corners)
             .ok_or(LocalDefect::NoBox)?
             .max_length();
+    let mut gap_edges = BTreeSet::new();
+    for b in c {
+        gap_edges.insert(bound_use(body, b)?.edge);
+    }
     // 1. Rings, one per surface.
     let mut rings: Vec<Ring> = Vec::with_capacity(groups.len());
     // The ring each run's neighbour lies on.
@@ -194,12 +211,15 @@ pub(super) fn close(
         }
         let uv = uv.ok_or(LocalDefect::NoBox)?;
         let disc = g.first().and_then(|&i| discs.get(i).copied().flatten());
-        let Some(r) = ring(body, &fs, (uv, disc), ext, cx)? else {
+        let Some(r) = ring(body, &fs, (uv, disc), (ext, &gap_edges), cx)? else {
             return Ok(None);
         };
         rings.push(r);
     }
     // 2. Each ring cut by the others.
+    // perf: a NURBS ring tangent to a plane ring (box_with_large_fillet_2/4) spends about
+    // 10 G instr:u in the general SSI before it refuses the pair Unresolved at the sheet's rim
+    // (main refused at 0.6 G, before any ring); SD41, PF1514.
     let mut cut: Vec<Brep> = Vec::with_capacity(rings.len());
     for (i, r) in rings.iter().enumerate() {
         let tools: Vec<Tool<'_>> = rings
@@ -479,8 +499,15 @@ pub(super) fn close(
         }
         plan.touched.insert(r.face);
         // The built region is checked for a plane (`bounds_region` reads planes only).
-        if matches!(nth(&rings, ri)?.surface, Surface::Plane(_)) {
-            plan.apart.insert(r.face, None);
+        match &nth(&rings, ri)?.surface {
+            Surface::Plane(_) => {
+                plan.apart.insert(r.face, None);
+            }
+            // The new loop runs on the extension: the face takes the extended surface.
+            s @ Surface::Nurbs(_) => {
+                plan.wide.insert(r.face, s.clone());
+            }
+            _ => {}
         }
         let ed = plan.edits.entry((r.face, first.lp)).or_default();
         ed.out.extend(r.bounds.iter().map(|b| b.pos));
@@ -509,15 +536,20 @@ pub(super) fn close(
 }
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
-/// builds (step 1): on a plane, or on a cylinder short of the whole turn, each of its edges a
-/// curve. `None` for other kinds (the rings of cones, spheres, tori and NURBS faces wait), a
-/// cylinder face round the whole turn, a collapsed edge, or a region whose extent is not
-/// found.
+/// builds (step 1): on a plane, on a cylinder short of the whole turn, round the whole
+/// turn of a cylinder with its one loop crossing the seam ([`turned`]), each of its edges a
+/// curve, or on a NURBS surface. `None` for other kinds (the rings of cones, spheres, tori and
+/// procedural faces wait), a collapsed edge, or a region whose extent is not found.
 fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    // A face round its surface's whole turn, its loop crossing the seam (`turned`).
+    let round = seam_uses(face.record()).is_some();
     let open = match face.surface() {
-        Surface::Plane(_) => None,
-        Surface::Cylinder(c) => Some(core::f64::consts::TAU * c.radius().mm()),
+        // A NURBS face is extended past every side of its domain (`ring`), a closed
+        // direction left.
+        Surface::Plane(_) | Surface::Nurbs(_) => None,
+        Surface::Cylinder(c) if !round => Some(core::f64::consts::TAU * c.radius().mm()),
+        Surface::Cylinder(_) if round => None,
         _ => return Ok(None),
     };
     for u in face.uses() {
@@ -528,8 +560,9 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
         }
     }
     let uv = face.record().uv_extent();
-    // A cylinder face round the whole turn: its ring runs on along the axis only (the pin
-    // leaves a closed direction as it is); not yet here.
+    // A cylinder face round the whole turn with no seam in its loop (a band between two
+    // rims): its ring runs on along the axis only (the pin leaves a closed direction as it
+    // is); not yet here.
     if let (Some(turn), Some(uv)) = (open, uv)
         && uv.x_length() >= turn - body.resolution().xsect().mm()
     {
@@ -638,18 +671,37 @@ fn ring(
     body: &Brep,
     fs: &[FaceId],
     (uv, disc): (Extent2d, Option<usize>),
-    ext: f64,
+    (ext, gap): (f64, &BTreeSet<EdgeId>),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Ring>, LocalError> {
     let f = *nth(fs, 0)?;
     let flip = out_reversed(body, f)?;
+    if let Some(seam) = seam_uses(body.face(f).ok_or_else(|| absent(f.into()))?.record()) {
+        return match (fs, disc) {
+            ([_], None) => turned(body, (f, flip), seam, (uv, ext, gap), cx),
+            _ => Ok(None),
+        };
+    }
     for &g in fs {
         if out_reversed(body, g)? != flip {
             return Ok(None);
         }
     }
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let surface = face.surface().clone();
+    let mut surface = face.surface().clone();
+    // A NURBS face's surface extended past every side of its domain by `ext`, tangent
+    // continuous, its own net and parameters kept inside (the pin's `extended_sides` with
+    // `Continuity::Tangent`, [`scx_surface::extend_sides`]): the ring is the whole extended
+    // surface, as the pin makes its face from the extended surface. A disc is not grown.
+    let mut whole: Option<Extent2d> = None;
+    if disc.is_none() && matches!(surface, Surface::Nurbs(_)) {
+        let grown = extend_sides(&surface, ContinueAs::Tangent, ext)?;
+        for o in grown.owed {
+            cx.scratch.owe(o, Some(Entity::Face(f)));
+        }
+        surface = grown.surface;
+        whole = Some(grown.to);
+    }
     // A cylinder grows round its axis by `ext` of arc, but no more than a quarter of the
     // turn the face leaves open (the pin's `analytic_extended_sides`: it never laps itself).
     let du = match &surface {
@@ -658,9 +710,12 @@ fn ring(
         }
         _ => ext,
     };
-    let grown = uv
-        .expanded_vec(Vec2::new(du, ext))
-        .ok_or(LocalDefect::NoBox)?;
+    let grown = match whole {
+        Some(to) => to,
+        None => uv
+            .expanded_vec(Vec2::new(du, ext))
+            .ok_or(LocalDefect::NoBox)?,
+    };
     let made = scx_make::face(&surface, &Trim::Box(grown), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
     // Each face's loop, copied in reverse: a hole of the grown face.
@@ -693,42 +748,313 @@ fn ring(
             .loops
             .get(disc.unwrap_or(0))
             .ok_or(LocalDefect::Boundary)?;
-        let mut uses = Vec::with_capacity(lp.uses.len());
-        for u in lp.uses.iter().rev() {
-            let e = if let Some(e) = edges.get(&u.edge) {
-                *e
-            } else {
-                let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-                let mut g = edge.geometry().clone();
-                for end in &mut g.ends {
-                    let v = *end;
-                    *end = if let Some(w) = vertices.get(&v) {
-                        *w
-                    } else {
-                        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-                        let mut rec = VertexRecord::new(vx.point());
-                        rec.accuracy = vx.accuracy().map(|r| Arc::new(*r));
-                        let w = draft.add_vertex(rec).map_err(LocalDefect::Full)?;
-                        vertices.insert(v, w);
-                        w
-                    };
-                }
-                let e = draft.add_edge(g).map_err(LocalDefect::Full)?;
-                edges.insert(u.edge, e);
-                e
-            };
-            let mut hole_use = u.clone();
-            hole_use.edge = e;
-            hole_use.sense = match u.sense {
-                Sense::Forward => Sense::Reversed,
-                Sense::Reversed => Sense::Forward,
-            };
-            uses.push(hole_use);
-        }
+        let uses = copied_reversed(body, &mut draft, &lp.uses, (&mut vertices, &mut edges))?;
         draft
             .edit_face(made.faces, |r| r.loops.push(LoopRecord::new(uses)))
             .ok_or(LocalDefect::Boundary)?;
     }
+    let (sheet, _) = draft
+        .finish(cx.doc)
+        .map_err(|un| LocalDefect::Finish(un.cause))?;
+    Ok(Some(Ring {
+        sheet,
+        face: made.faces,
+        surface,
+        flip,
+    }))
+}
+
+/// The pin's extended-surface rebuild for a cycle of one closed edge on one neighbour that
+/// lies round a sphere's whole turn, its one loop crossing the seam (a ball's flat): the pin
+/// extends the sphere along its meridians only, capped at the poles
+/// (`analytic_extended_sides`), and the band beyond the gap holds the one kept piece; where
+/// it reaches the pole that piece closes the gap, and the neighbour runs on over it. So the
+/// gap use gives way to the seam run on from its end to the pole (the meridian the band's own
+/// seam is), the pole, and back. Where the pin's band (out to twice the gap edge's box,
+/// `extension_distance`) stops short of the pole it keeps no piece that closes the gap and
+/// refuses; the sphere run on to its pole is the one closure all the same, and is made
+/// (beyond the pin). `None` where the cycle is not such a one, or the gap edge is not the
+/// whole of the loop on its side of the seam.
+pub(super) fn pole(
+    work: &mut Work<'_, '_>,
+    c: &[Bound],
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Reach>, LocalError> {
+    let body = work.body;
+    let [b] = c else { return Ok(None) };
+    let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
+    let surface = face.surface().clone();
+    let Surface::Sphere(ball) = &surface else {
+        return Ok(None);
+    };
+    let Some((i, j)) = seam_uses(face.record()) else {
+        return Ok(None);
+    };
+    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+    let n = lp.uses.len();
+    // The gap use alone between the seam's two uses, one way round.
+    let s = if (i + 2) % n == j && (i + 1) % n == b.pos {
+        i
+    } else if (j + 2) % n == i && (j + 1) % n == b.pos {
+        j
+    } else {
+        return Ok(None);
+    };
+    // The seam's end at the gap, in uv, and the pole the band runs to.
+    let su = nth(&lp.uses, s)?;
+    let UseGeom::Pcurve { curve, interval } = &su.geom else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let (t_end, t_start) = match su.sense {
+        Sense::Forward => (interval.max(), interval.min()),
+        Sense::Reversed => (interval.min(), interval.max()),
+    };
+    let (vx, vy) = (curve.point(t_end).y, curve.point(t_start).y);
+    let [south, north] = ball.poles();
+    let to = if vx > vy { north } else { south };
+    let x = body
+        .edge(su.edge)
+        .ok_or_else(|| absent(su.edge.into()))?
+        .geometry()
+        .end(su.sense);
+    let at = body.vertex(x).ok_or_else(|| absent(x.into()))?.point();
+    // The band's seam: the meridian from the gap to the pole, as the sphere's face makes it.
+    let ParamDomain::Periodic { period, base, .. } = surface.domain().u else {
+        return Ok(None);
+    };
+    let (lo, hi) = (vx.min(to.v), vx.max(to.v));
+    let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
+        .ok_or(LocalDefect::NoBox)?;
+    let made = scx_make::face(&surface, &Trim::Box(band), cx)
+        .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+    let tol = work.tol;
+    let mut meridian = None;
+    for e in made.body.edges() {
+        let g = e.geometry();
+        let [v0, v1] = g.ends;
+        if let (EdgeShape::Curve { curve, interval }, true) = (&g.shape, v0 != v1) {
+            let p0 = made.body.vertex(v0).ok_or(LocalDefect::Boundary)?.point();
+            let p1 = made.body.vertex(v1).ok_or(LocalDefect::Boundary)?.point();
+            if p0.distance(at) <= tol && p1.distance(to.point) <= tol {
+                meridian = Some((curve.clone(), *interval, Sense::Forward));
+            } else if p1.distance(at) <= tol && p0.distance(to.point) <= tol {
+                meridian = Some((curve.clone(), *interval, Sense::Reversed));
+            }
+        }
+    }
+    let Some((curve, ivl, up)) = meridian else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let idx = plan.edges.len();
+    let pole_slot = match up {
+        Sense::Forward => 1,
+        Sense::Reversed => 0,
+    };
+    // The pole end is a new vertex (`fresh`), the other the gap's end.
+    plan.edges.push((curve, ivl, [x; 2]));
+    plan.fresh.push((to.point, vec![(idx, pole_slot)]));
+    let pole_idx = plan.poles.len();
+    plan.poles.push((idx, pole_slot));
+    let ed = plan.edits.entry((b.face, b.lp)).or_default();
+    ed.out.insert(b.pos);
+    ed.new.entry(b.pos).or_default().extend([
+        (Ins::New(idx), up),
+        (Ins::Pole(pole_idx), Sense::Forward),
+        (Ins::New(idx), up.reversed()),
+    ]);
+    plan.touched.insert(b.face);
+    let reach = made
+        .body
+        .face(made.faces)
+        .and_then(scx_brep::Face::bounding_box)
+        .ok_or(LocalDefect::NoBox)?;
+    Ok(Some(Reach::whole(reach)))
+}
+
+/// `uses` of the body copied into `draft` in reverse, each use turned: the edges, vertices
+/// and pcurves as the body holds them (their recorded accuracy too), each edge and vertex
+/// once through `copies` (a vertex already there is used as it is).
+fn copied_reversed(
+    body: &Brep,
+    draft: &mut scx_brep::Draft,
+    uses: &[scx_brep::EdgeUse],
+    (vertices, edges): (
+        &mut BTreeMap<VertexId, VertexId>,
+        &mut BTreeMap<EdgeId, EdgeId>,
+    ),
+) -> Result<Vec<scx_brep::EdgeUse>, LocalError> {
+    let mut out = Vec::with_capacity(uses.len());
+    for u in uses.iter().rev() {
+        let e = if let Some(e) = edges.get(&u.edge) {
+            *e
+        } else {
+            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            let mut g = edge.geometry().clone();
+            for end in &mut g.ends {
+                let v = *end;
+                *end = if let Some(w) = vertices.get(&v) {
+                    *w
+                } else {
+                    let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+                    let mut rec = VertexRecord::new(vx.point());
+                    rec.accuracy = vx.accuracy().map(|r| Arc::new(*r));
+                    let w = draft.add_vertex(rec).map_err(LocalDefect::Full)?;
+                    vertices.insert(v, w);
+                    w
+                };
+            }
+            let e = draft.add_edge(g).map_err(LocalDefect::Full)?;
+            edges.insert(u.edge, e);
+            e
+        };
+        let mut turned_use = u.clone();
+        turned_use.edge = e;
+        turned_use.sense = match u.sense {
+            Sense::Forward => Sense::Reversed,
+            Sense::Reversed => Sense::Forward,
+        };
+        out.push(turned_use);
+    }
+    Ok(out)
+}
+
+/// The positions of the two uses of a face's seam: its one loop runs one edge both ways (a
+/// face round its surface's whole turn, crossing the seam once each way). `None` for a face
+/// of other than one loop, or with no such edge or more than one.
+fn seam_uses(rec: &scx_brep::FaceRecord) -> Option<(usize, usize)> {
+    let [lp] = rec.loops.as_slice() else {
+        return None;
+    };
+    let mut found = None;
+    for (i, u) in lp.uses.iter().enumerate() {
+        for (j, w) in lp.uses.iter().enumerate().skip(i + 1) {
+            if u.edge == w.edge && u.sense != w.sense {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((i, j));
+            }
+        }
+    }
+    found
+}
+
+/// The ring of face `f`, round its surface's whole turn with its loop crossing the seam at
+/// uses `seam`: the pin extends such a face along its open direction only, leaving the
+/// closed one as it is (`analytic_extended_sides`: a quarter of no turn left open), and
+/// takes the face out of it (`manifold_xor`). The seam's two uses cut the loop into two
+/// chains, each round the turn from one end of the seam back to it, and the extension less
+/// the face is a band beyond each. Only the band beyond the chain holding the gap can hold a
+/// kept piece (step 3), so it alone is built: the surface over the whole turn from the
+/// seam's end at that chain out to `ext` past the face, the band's edge at the seam's end replaced by that chain copied in
+/// reverse, closing at the band's own vertex there. `None` where both chains or neither hold
+/// the gap.
+fn turned(
+    body: &Brep,
+    (f, flip): (FaceId, bool),
+    (i, j): (usize, usize),
+    (uv, ext, gap): (Extent2d, f64, &BTreeSet<EdgeId>),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Ring>, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let surface = face.surface().clone();
+    let domain = surface.domain();
+    let ParamDomain::Periodic { period, base, .. } = domain.u else {
+        return Ok(None);
+    };
+    let reach = match &surface {
+        Surface::Cylinder(_) => ext,
+        _ => return Ok(None),
+    };
+    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+    let n = lp.uses.len();
+    let chain = |a: usize, b: usize| -> Vec<usize> {
+        (1..n)
+            .map(|k| (a + k) % n)
+            .take_while(|&p| p != b)
+            .collect()
+    };
+    let holds = |ch: &[usize]| {
+        ch.iter()
+            .any(|&p| lp.uses.get(p).is_some_and(|u| gap.contains(&u.edge)))
+    };
+    let (a, b) = (chain(i, j), chain(j, i));
+    let (s, ch) = match (holds(&a), holds(&b)) {
+        (true, false) => (i, a),
+        (false, true) => (j, b),
+        _ => return Ok(None),
+    };
+    // The seam's end the chain closes at, and the seam's other end, in uv.
+    let su = nth(&lp.uses, s)?;
+    let UseGeom::Pcurve { curve, interval } = &su.geom else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let (t_end, t_start) = match su.sense {
+        Sense::Forward => (interval.max(), interval.min()),
+        Sense::Reversed => (interval.min(), interval.max()),
+    };
+    let (vx, vy) = (curve.point(t_end).y, curve.point(t_start).y);
+    let (lo, hi) = if vx > vy {
+        (vx, uv.y_max() + reach)
+    } else {
+        (uv.y_min() - reach, vx)
+    };
+    let (lo, hi) = match domain.v {
+        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+        _ => (lo, hi),
+    };
+    let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
+        .ok_or(LocalDefect::NoBox)?;
+    let made = scx_make::face(&surface, &Trim::Box(band), cx)
+        .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+    let seam_edge = body.edge(su.edge).ok_or_else(|| absent(su.edge.into()))?;
+    let x = seam_edge.geometry().end(su.sense);
+    let xv = body.vertex(x).ok_or_else(|| absent(x.into()))?;
+    let at = xv.point();
+    // The band's closed edge through the seam's end: its edge at `vx`.
+    let tol = body.resolution().xsect().mm();
+    let rec = made
+        .body
+        .face(made.faces)
+        .ok_or(LocalDefect::Boundary)?
+        .record()
+        .clone();
+    let blp = rec.loops.first().ok_or(LocalDefect::Boundary)?;
+    let mut rim = None;
+    for (k, u) in blp.uses.iter().enumerate() {
+        let e = made.body.edge(u.edge).ok_or(LocalDefect::Boundary)?;
+        let g = e.geometry();
+        let [v0, v1] = g.ends;
+        if v0 == v1 && matches!(g.shape, EdgeShape::Curve { .. }) {
+            let p = made.body.vertex(v0).ok_or(LocalDefect::Boundary)?.point();
+            if p.distance(at) <= tol {
+                rim = Some((k, u.edge, v0));
+            }
+        }
+    }
+    let Some((k, rim_edge, corner)) = rim else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let mut draft = made.body.edit();
+    if let (Some(acc), Some(v)) = (xv.accuracy(), draft.vertex_mut(corner)) {
+        v.accuracy = Some(Arc::new(*acc));
+    }
+    let mut vertices = BTreeMap::from([(x, corner)]);
+    let mut edges = BTreeMap::new();
+    let picked: Vec<scx_brep::EdgeUse> = ch
+        .iter()
+        .map(|&p| nth(&lp.uses, p).cloned())
+        .collect::<Result<_, _>>()?;
+    let uses = copied_reversed(body, &mut draft, &picked, (&mut vertices, &mut edges))?;
+    draft
+        .edit_face(made.faces, |r| {
+            if let Some(l) = r.loops.first_mut() {
+                l.uses.splice(k..=k, uses);
+            }
+        })
+        .ok_or(LocalDefect::Boundary)?;
+    draft.remove_edge(rim_edge).ok_or(LocalDefect::Boundary)?;
     let (sheet, _) = draft
         .finish(cx.doc)
         .map_err(|un| LocalDefect::Finish(un.cause))?;

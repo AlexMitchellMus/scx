@@ -482,7 +482,25 @@ pub(crate) fn surface(
             }
         }
         S::BallPatch { .. } => Ok((form()?, Kept::Form(Why::BallPatch))),
-        S::PlacedRevolution { .. } => Ok((form()?, Kept::Form(Why::PlacedRevolution))),
+        S::PlacedRevolution {
+            profile,
+            origin,
+            axis,
+            matrix,
+            forward,
+        } => {
+            let placed = Placed {
+                profile,
+                origin: *origin,
+                axis: *axis,
+                matrix,
+                forward: *forward,
+            };
+            match placed_quadric(f, &placed, allowance, budget, stop) {
+                Some(s) => exact(s),
+                None => Ok((form()?, Kept::Form(Why::PlacedRevolution))),
+            }
+        }
         S::Blend { definition } => match &**definition {
             BlendDefinition::Offset(o) => {
                 let n = f
@@ -610,6 +628,126 @@ fn mapped(n: &NurbsSurface<3>, axis: ParamAxis, a: f64, b: f64) -> Result<NurbsS
 /// [`Sense::Reversed`] the kernel runs the kind's axis along `-z` (a mirror's sense, research
 /// 63 D14), so the frame is turned half a turn about its `x` axis and the axis stays put; the
 /// angle then runs the other way round and the normal points the other way.
+/// A placed revolution's record: a profile turned about an axis, then placed by a matrix.
+struct Placed<'a> {
+    profile: &'a record::Curve,
+    origin: [f64; 3],
+    axis: [f64; 3],
+    matrix: &'a [[f64; 4]; 4],
+    forward: bool,
+}
+
+/// How far a placing matrix's columns may be from unit and square to each other and still be a
+/// rigid motion (the pin SolidCraft's `smlib` import, `analytic::Revolution::new`).
+const RIGID: f64 = 1e-9;
+
+/// The plane, cylinder, cone, sphere or torus a placed revolution is, where it is one
+/// ([`scx_surface::revolved`] within the record's `allowance`, the pin SolidCraft's `smlib`
+/// import `analytic`), in the sense whose normal is the face's form's. `None` keeps the face
+/// on its form as before: a matrix that is no rigid motion (a mirror is one, the turning then
+/// runs about the placed axis reversed), a profile that is not a line, circle or spline, or a
+/// revolution that sweeps no quadric. The record's form is then checked on it ([`sampled_on`])
+/// as on any analytic label.
+fn placed_quadric(
+    f: &record::Face,
+    r: &Placed<'_>,
+    allowance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Surface> {
+    // Column-major: m[column][row].
+    let [k0, k1, k2, k3] = *r.matrix;
+    let col = |k: [f64; 4]| Vec3::new(k[0], k[1], k[2]);
+    let (c0, c1, c2, t) = (col(k0), col(k1), col(k2), col(k3));
+    let unit = |v: Vec3| (v.length() - 1.0).abs() <= RIGID;
+    let affine = k0[3] == 0.0 && k1[3] == 0.0 && k2[3] == 0.0 && k3[3] == 1.0;
+    if !(affine
+        && unit(c0)
+        && unit(c1)
+        && unit(c2)
+        && c0.dot(c1).abs() <= RIGID
+        && c0.dot(c2).abs() <= RIGID
+        && c1.dot(c2).abs() <= RIGID
+        && t.is_finite())
+    {
+        return None;
+    }
+    let det = c0.dot(c1.cross(c2));
+    let turn = |d: Vec3| c0 * d.x + c1 * d.y + c2 * d.z;
+    let place = |p: [f64; 3]| Point3::ORIGIN + turn(v3(p)) + t;
+    let arr = |p: Point3| [p.x, p.y, p.z];
+    let curve = match r.profile {
+        record::Curve::Line { start, end } => {
+            Curve::Line(Line::through(place(*start), place(*end)).ok()?)
+        }
+        record::Curve::Circle { frame: fr, radius } => {
+            let placed = record::Frame {
+                origin: arr(place(fr.origin)),
+                x_axis: {
+                    let v = turn(v3(fr.x_axis));
+                    [v.x, v.y, v.z]
+                },
+                y_axis: {
+                    let v = turn(v3(fr.y_axis));
+                    [v.x, v.y, v.z]
+                },
+            };
+            let fr = frame(&placed).ok()?;
+            Curve::Circle(Circle::new(fr, Length::from_mm(*radius), Sense::Forward).ok()?)
+        }
+        record::Curve::Spline { knots, points } => {
+            let points = points.iter().map(|q| arr(place(*q))).collect();
+            let c = record::Curve::Spline {
+                knots: knots.clone(),
+                points,
+            };
+            Curve::Nurbs(std::sync::Arc::new(nurbs_curve(&c)?.ok()?))
+        }
+        record::Curve::RationalSpline { knots, homogeneous } => {
+            let mut placed = Vec::with_capacity(homogeneous.len());
+            for h in homogeneous {
+                let w = h[3];
+                let q = place([h[0] / w, h[1] / w, h[2] / w]);
+                placed.push([q.x * w, q.y * w, q.z * w, w]);
+            }
+            let c = record::Curve::RationalSpline {
+                knots: knots.clone(),
+                homogeneous: placed,
+            };
+            Curve::Nurbs(std::sync::Arc::new(nurbs_curve(&c)?.ok()?))
+        }
+        _ => return None,
+    };
+    let o = place(r.origin);
+    let z = turn(v3(r.axis)) * det.signum();
+    // The record's (u, v) is (profile, angle) when `forward`: the profile's piece of the face.
+    let [a, b] = if r.forward { f.domain[0] } else { f.domain[1] };
+    let mid = 0.5 * (a + b);
+    let generator = |reversed: bool| scx_surface::SweptCurve {
+        curve: if reversed {
+            curve.reversed()
+        } else {
+            curve.clone()
+        },
+        mid: mid.is_finite().then_some(if reversed { -mid } else { mid }),
+        ends: None,
+    };
+    let allow = Length::from_mm(allowance);
+    let mut made = |g: &scx_surface::SweptCurve| -> Option<Surface> {
+        let (s, dev) = scx_surface::revolved(g, o, z, allow, None, &[], budget, stop).ok()?;
+        dev.is_none_or(|d| d.mm() <= allowance).then_some(s)
+    };
+    // The record's normal is `S_u x S_v` of its own (u, v): the standard's (`S_angle x
+    // S_profile`) where `v` is the profile's, the other way round where `forward`, which the
+    // generator run backwards gives. A form, where the face has one, has the last word.
+    let s = made(&generator(r.forward))?;
+    if form_normal_opposes(f, &s) {
+        made(&generator(!r.forward))
+    } else {
+        Some(s)
+    }
+}
+
 fn on(fr: Frame, sense: Sense) -> Frame {
     match sense {
         Sense::Forward => fr,
