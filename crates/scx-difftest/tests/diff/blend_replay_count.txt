@@ -292,4 +292,4 @@ wr697_ball_corner.rs::unequal_chamfers_at_a_corner_mitre built truth -
 wr697_end_and_join.rs::a_cut_ball_s_rim_joins_on_its_shared_sections built truth -
 wr697_end_and_join.rs::a_mixed_convexity_end_on_a_sloped_wall_has_its_closed_form built truth -
 wr697_end_and_join.rs::a_square_bar_rounded_on_its_four_long_edges_is_a_rod built truth -
-wr697_end_and_join.rs::a_tee_s_closed_saddle_is_a_closed_join built sampled owed=ScxRetry
+wr697_end_and_join.rs::a_tee_s_closed_saddle_is_a_closed_join built truth -

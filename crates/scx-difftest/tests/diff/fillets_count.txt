@@ -267,7 +267,7 @@ every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
 every-block-cylinder-crease-top-edge-after-arc-round-r1#3 built - pin=built -
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 built truth pin=built -
 every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 built truth pin=built -
-every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 built sampled pin=built owed=NurbsEdgeFoot
+every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 built truth pin=built -
 every-boss-root-round-r10-as-tall-as-boss#3 built truth pin=built -
 every-boss-root-round-r2#3 built truth pin=built -
 every-boss-top-rim-r2#3 built truth pin=built -

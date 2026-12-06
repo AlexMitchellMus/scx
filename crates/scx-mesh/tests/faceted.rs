@@ -420,3 +420,71 @@ fn a_fold_not_exactly_in_its_hosts_plane_is_refused() {
         got.err()
     );
 }
+
+/// Row KC-8: [`mesh_boolean`] (SolidCraft's `faceted_boolean`): a block less, and with, a mesh
+/// cube over its corner, by the closed-form volumes; each tool face reads back to the mesh
+/// triangles it stands for.
+#[test]
+fn a_block_less_a_mesh_cube_over_its_corner_has_the_closed_form_volume() {
+    use scx_boolean::BooleanOp;
+    use scx_mesh::mesh_boolean;
+    use scx_num::frame::Frame;
+    let d = doc();
+    let block =
+        scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &d).unwrap();
+    let lo = block
+        .body
+        .vertices()
+        .fold(p(f64::INFINITY, f64::INFINITY, f64::INFINITY), |a, v| {
+            let b = v.point();
+            p(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z))
+        });
+    let corner = p(lo.x + 5.0, lo.y + 5.0, lo.z + 5.0);
+    let far = p(corner.x + 10.0, corner.y + 10.0, corner.z + 10.0);
+    let tool = mesh(&cuboid(corner, far, 2, true));
+    for (op, want) in [
+        (BooleanOp::Subtract, 875.0),
+        (BooleanOp::Union, 1875.0),
+        (BooleanOp::Intersect, 125.0),
+    ] {
+        let (stop, settings) = (Stop::new(), Settings::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let got = mesh_boolean(
+            &block.body,
+            &tool,
+            op,
+            Fit {
+                deviation: Length::from_mm(1e-3),
+            },
+            &mut cx,
+        )
+        .unwrap();
+        assert!((volume(&got.done.body) - want).abs() < 1e-9, "{op:?}");
+        assert_eq!(got.faces.faces.len(), 6);
+        assert!(got.faces.faces.iter().all(|f| f.triangles.len() == 8));
+        assert_eq!(got.tool.faces().count(), 6);
+    }
+    // An open mesh is refused as the faceted body refuses it.
+    let mut open = cuboid(corner, far, 1, true);
+    open.pop();
+    let (stop, settings) = (Stop::new(), Settings::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let refused = mesh_boolean(
+        &block.body,
+        &mesh(&open),
+        BooleanOp::Subtract,
+        Fit {
+            deviation: Length::from_mm(1e-3),
+        },
+        &mut cx,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(MeshError::Refused(MeshRefusal::OpenEdge { .. }))
+        ),
+        "{refused:?}"
+    );
+}
