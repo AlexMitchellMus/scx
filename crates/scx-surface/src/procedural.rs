@@ -99,6 +99,7 @@ mod in_volume;
 mod offset;
 mod path;
 mod revolved;
+mod same_revolution;
 mod screw;
 mod series;
 
@@ -113,6 +114,7 @@ pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
     RevolvedError, RevolvedOffset, collapses_everywhere, offset_revolved, revolution_axis,
 };
+pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
@@ -857,6 +859,20 @@ impl Revolution {
     #[must_use]
     pub fn generator(&self) -> Generator {
         self.profile.generator()
+    }
+
+    /// The generator over its range as a NURBS curve, exactly: its own net, a line's two
+    /// ends, a conic's rational quadratic arcs over its whole quarter turns. `None` where
+    /// the controls make no NURBS curve (a value that is not finite).
+    #[must_use]
+    pub fn generator_nurbs(&self) -> Option<NurbsCurve<3>> {
+        let c = self.profile.controls(FRAC_1_SQRT_2, None);
+        NurbsCurve::new(
+            KnotVector::new(c.degree, c.knots).ok()?,
+            c.pts.iter().map(|p| p.to_array()).collect(),
+            Some(c.w),
+        )
+        .ok()
     }
 
     /// The poles: each end of the generator's range whose point lies on the axis, within
