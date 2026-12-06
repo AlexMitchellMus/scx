@@ -524,18 +524,6 @@ impl Faces<'_> {
         b.sign = kb * turn;
         Ok(Self::Two(Box::new([a, b])))
     }
-
-    /// The two fields, `None` for [`Faces::Same`]; `Unsupported` at the first face read
-    /// through its use, for the claims that need a field (the gap, the bends).
-    pub(crate) fn fields(&self) -> Result<Option<&[Field; 2]>, BodyqError> {
-        match self {
-            Self::Same => Ok(None),
-            Self::Two(f) => Ok(Some(f)),
-            Self::Uses { net, .. } => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                at: Entity::Face(*net),
-            })),
-        }
-    }
 }
 
 impl<'a> Edge<'a> {
@@ -591,19 +579,7 @@ impl<'a> Edge<'a> {
                         f.sign = sense * k;
                         return Ok(Side::Field(f));
                     }
-                    let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                        at: Entity::Face(fin.face),
-                    });
-                    let net = NetUse::net_of(s).ok_or(nurbs)?;
-                    let (pcurve, interval) = e
-                        .uses()
-                        .find(|u| u.fin() == fin)
-                        .and_then(|u| match u.geom() {
-                            UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
-                            UseGeom::Point(_) => None,
-                        })
-                        .ok_or(nurbs)?;
-                    Ok(Side::Net(NetUse::new(net, pcurve, interval, fin.sense, k)))
+                    Side::net(body, edge, fin, k)
                 };
             let net = if Field::of(sa).is_none() {
                 fa.face
@@ -635,6 +611,27 @@ impl<'a> Edge<'a> {
             }
         }
         cuts.push(self.hi);
+        cuts.windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some((*a, *b)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// [`Edge::pieces`] cut at `sides`' pcurve knots as well, so that no piece's model of a
+    /// face read through its use straddles one.
+    pub(crate) fn pieces_with<'s, 'b: 's>(
+        &self,
+        sides: impl IntoIterator<Item = &'s Side<'b>>,
+    ) -> Vec<(f64, f64)> {
+        let mut cuts: Vec<f64> = self.pieces().iter().map(|&(lo, _)| lo).collect();
+        for s in sides {
+            cuts.extend(s.knots(self.lo, self.hi));
+        }
+        cuts.push(self.hi);
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
         cuts.windows(2)
             .filter_map(|w| match w {
                 [a, b] => Some((*a, *b)),
@@ -1092,6 +1089,45 @@ impl Field {
     }
 }
 
+impl<'a> Side<'a> {
+    /// Face `fin.face`'s use of `edge` read through its NURBS form ([`NetUse`]): its
+    /// pcurve on the face's net, its natural normal times `sign`. `Unsupported` for a face
+    /// with no NURBS form or a use with no pcurve.
+    pub(crate) fn net(
+        body: &'a Brep,
+        edge: EdgeId,
+        fin: scx_brep::Fin,
+        sign: f64,
+    ) -> Result<Self, BodyqError> {
+        let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+            at: Entity::Face(fin.face),
+        });
+        let surface =
+            body.face(fin.face)
+                .map(scx_brep::Face::surface)
+                .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+                    entity: Entity::Face(fin.face),
+                }))?;
+        let net = NetUse::net_of(surface).ok_or(nurbs)?;
+        let e = body
+            .edge(edge)
+            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+                entity: Entity::Edge(edge),
+            }))?;
+        let (pcurve, interval) = e
+            .uses()
+            .find(|u| u.fin() == fin)
+            .and_then(|u| match u.geom() {
+                UseGeom::Pcurve { curve, interval } => Some((curve, *interval)),
+                UseGeom::Point(_) => None,
+            })
+            .ok_or(nurbs)?;
+        Ok(Side::Net(NetUse::new(
+            net, pcurve, interval, fin.sense, sign,
+        )))
+    }
+}
+
 impl Side<'_> {
     /// The side's oriented normal over `[lo, hi]`, as a box: its model's ranges (the curve's
     /// point and derivative models `pd` there).
@@ -1103,6 +1139,32 @@ impl Side<'_> {
     ) -> Option<Vec3<Ivl>> {
         let n = self.read_over(pd, lo, hi, false)?.n;
         Some(Vec3::new(n.x.range(), n.y.range(), n.z.range()))
+    }
+
+    /// The side's oriented unit normal over `[lo, hi]` as Taylor models (the curve's point
+    /// and derivative models `pd` there); `None` where it cannot be had.
+    pub(crate) fn normal_model(
+        &self,
+        pd: Option<&(Vec3<Tm>, Vec3<Tm>)>,
+        lo: f64,
+        hi: f64,
+    ) -> Option<Vec3<Tm>> {
+        Some(self.read_over(pd, lo, hi, false)?.n)
+    }
+
+    /// The side's oriented unit normal at `t`, enclosed (the curve's point `p` and
+    /// derivative `dp` there); `None` where it cannot be had.
+    pub(crate) fn normal_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64) -> Option<Vec3<Ivl>> {
+        Some(self.read_at(p, dp, t, false)?.n)
+    }
+
+    /// The pcurve's interior knots strictly inside `(lo, hi)` for a side read through its
+    /// use, none for a field.
+    pub(crate) fn knots(&self, lo: f64, hi: f64) -> Vec<f64> {
+        match self {
+            Self::Field(_) => Vec::new(),
+            Self::Net(n) => n.knots(lo, hi),
+        }
     }
 
     /// What the side reads at `t`, the curve's point `p` and derivative `dp` there.
@@ -1202,22 +1264,7 @@ impl Claim {
             }));
         }
         let bend = matches!(self, Self::Bend(..));
-        let mut cuts: Vec<f64> = edge.pieces().iter().map(|&(lo, _)| lo).collect();
-        for s in sides {
-            if let Side::Net(n) = s {
-                cuts.extend(n.knots(edge.lo, edge.hi));
-            }
-        }
-        cuts.push(edge.hi);
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        let pieces: Vec<(f64, f64)> = cuts
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some((*a, *b)),
-                _ => None,
-            })
-            .collect();
+        let pieces = edge.pieces_with(sides);
         let [a, b] = sides;
         prove(
             &pieces,

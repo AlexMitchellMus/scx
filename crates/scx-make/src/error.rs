@@ -19,6 +19,7 @@ use crate::loft::LoftError;
 use crate::nurbs_solid::NurbsSolidFault;
 use crate::polyhedron::PolyhedronFault;
 use crate::screw::ScrewFault;
+use crate::sewn::{SewFault, SewUnsupported};
 use crate::spline_body::SplineBodyFault;
 use crate::sweep::{LawFault, Needed};
 
@@ -394,6 +395,10 @@ pub enum MakeError {
     /// The faces and edges of a [`spline_body`](crate::spline_body) make no body: the
     /// caller's input, with its own cause.
     SplineBody(SplineBodyFault),
+    /// Face descriptions [`sew`](crate::sew) refuses: the caller's input, with its own cause.
+    Sew(SewFault),
+    /// Face descriptions [`sew`](crate::sew) does not make yet.
+    SewUnsupported(SewUnsupported),
 }
 
 impl MakeError {
@@ -419,8 +424,8 @@ impl MakeError {
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
                 ErrorKind::Defect
             }
-            Self::Refused(_) | Self::SplineBody(_) => ErrorKind::Refused,
-            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Refused(_) | Self::SplineBody(_) | Self::Sew(_) => ErrorKind::Refused,
+            Self::Unsupported(_) | Self::SewUnsupported(_) => ErrorKind::Unsupported,
             // a spent budget or a set stop met in a surface or curve is a limit, not a fault
             Self::Defect(
                 Defect::Surface(SurfaceError::Exhausted(_))
@@ -499,6 +504,8 @@ impl MakeError {
             Self::Stopped(e) => e.name(),
             Self::Loft(e) => e.name(),
             Self::SplineBody(_) => "spline_body",
+            Self::Sew(_) => "sew",
+            Self::SewUnsupported(_) => "sew_unsupported",
         }
     }
 }
@@ -698,6 +705,8 @@ impl fmt::Display for MakeError {
             Self::Stopped(_) => write!(f, "the construction was stopped"),
             Self::Loft(e) => e.fmt(f),
             Self::SplineBody(e) => write!(f, "the spline body: {e}"),
+            Self::Sew(e) => write!(f, "sew: {e}"),
+            Self::SewUnsupported(e) => write!(f, "sew: not supported yet: {e}"),
         }
     }
 }
@@ -718,6 +727,8 @@ impl core::error::Error for MakeError {
             Self::Stopped(e) => Some(e),
             Self::Loft(e) => Some(e),
             Self::SplineBody(e) => Some(e),
+            Self::Sew(e) => Some(e),
+            Self::SewUnsupported(e) => Some(e),
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => Some(e),

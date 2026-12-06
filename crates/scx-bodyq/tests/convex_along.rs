@@ -13,11 +13,14 @@
 )]
 
 use crate::along_common;
+use crate::common::nurbs_twin;
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use along_common::{between, doc, extrude_polygon, nurbs_crease, seams, stadium};
-use scx_bodyq::{BodyqError, BodyqRefusal, ConvexAlong, Convexity, convex_along, convex_at};
+use scx_bodyq::{
+    BodyqError, BodyqRefusal, ConvexAlong, Convexity, convex_along, convex_at, convex_mid,
+};
 use scx_brep::{Brep, EdgeId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -140,4 +143,81 @@ fn a_sheet_has_no_material_and_a_bad_angle_is_refused() {
             Err(BodyqError::Refused(BodyqRefusal::Tolerance))
         );
     }
+}
+
+/// Each edge of `body`'s NURBS twin (every face written as its NURBS image in the same uv,
+/// read through its use's pcurve) reads as the analytic body's edge does, along the whole
+/// edge and at its ends; returns the most pieces one twin edge took.
+fn twin_agrees(body: &Brep) -> u64 {
+    let twin = nurbs_twin(body);
+    let mut most = 0;
+    for e in body.edges() {
+        let (want, _) = along(body, e.id());
+        let (got, used) = along(&twin, e.id());
+        assert_eq!(got, want, "edge {:?}", e.id());
+        // at each end and at the middle too (a closed rim's ends read `NoEnd` on both)
+        for v in e.ends() {
+            assert_eq!(
+                convex_at(&twin, e.id(), v, SMOOTH).unwrap(),
+                convex_at(body, e.id(), v, SMOOTH).unwrap(),
+                "edge {:?} at {v:?}",
+                e.id()
+            );
+        }
+        assert_eq!(
+            convex_mid(&twin, e.id(), SMOOTH).unwrap(),
+            convex_mid(body, e.id(), SMOOTH).unwrap(),
+            "edge {:?} mid",
+            e.id()
+        );
+        most = most.max(used);
+    }
+    most
+}
+
+/// The pin's `query::edge_turn::convex_at` reads a face's normal through its use
+/// (`face_use_normal`), so a NURBS face has a side as an analytic one does. An L prism's
+/// walls and caps written as flat NURBS patches: concave at the reflex edge, convex at the
+/// other seventeen.
+#[test]
+fn an_l_prism_s_nurbs_twin_is_concave_at_its_reflex_edge_and_convex_elsewhere() {
+    let (body, _) = extrude_polygon(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ],
+        5.0,
+    );
+    let most = twin_agrees(&body);
+    assert!(most <= 4, "{most}");
+}
+
+/// A stadium's NURBS twin: tangent where its plane walls run into its half-cylinder walls
+/// (decided by the angle along the whole line), convex round the rims, where a flat NURBS cap
+/// meets a NURBS half cylinder on an arc (the 011 window's rim shape: a plane next to a NURBS
+/// extrusion along the plane's normal).
+#[test]
+fn a_stadium_s_nurbs_twin_meets_tangent_along_its_walls_and_convex_round_its_rims() {
+    let (body, _) = stadium();
+    let most = twin_agrees(&body);
+    assert!(most <= 64, "{most}");
+}
+
+/// A cylinder's NURBS twin: convex round both rims, tangent at the seam (one NURBS surface
+/// on both sides, read through each use).
+#[test]
+fn a_cylinder_s_nurbs_twin_is_convex_round_its_rims_and_tangent_at_its_seam() {
+    let m = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(3.0),
+        Length::from_mm(5.0),
+        &doc(),
+    )
+    .unwrap();
+    let most = twin_agrees(&m.body);
+    assert!(most <= 64, "{most}");
 }

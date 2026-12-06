@@ -53,6 +53,7 @@ mod radial;
 mod revolve;
 mod ruled;
 mod screw;
+mod sewn;
 mod sheet;
 mod sheet_blend;
 mod sheet_side;
@@ -106,6 +107,10 @@ pub use screw::{
     LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw,
     screw_holds_axis,
 };
+pub use sewn::{
+    FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,
+    SewFault, SewSurface, SewUnsupported, SewnFaces, sew, sew_touching,
+};
 pub use sheet::{SheetFaces, sheet};
 pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,
@@ -116,8 +121,8 @@ pub use sheet_blend::{
 pub use sheet_side::{SideError, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
-    BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, SplinePcurve,
-    spline_body,
+    BodyKind, CavityCause, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace,
+    SplinePcurve, spline_body,
 };
 pub use sweep::skin::{MapFault, halves, mapped, section_frame};
 pub use sweep::{
