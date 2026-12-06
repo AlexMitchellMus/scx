@@ -538,3 +538,52 @@ fn parallel_and_upright_carries_place_points_by_their_laws() {
         .unwrap_err();
     assert_eq!(e, ProceduralError::Law);
 }
+
+/// A rigid carry moves a point along lines and circles (`PathMotion::rail`): along a line,
+/// a quarter bend of radius 30 and a line again, a point off the path follows a line, a
+/// circle about the bend's axis and a line, each matching the definition at its `u` to
+/// rounding, for the minimising, parallel and upright (to the bend's axis) carries; a
+/// twist, an end scale and an upright direction off the axis have no such path.
+#[test]
+fn a_rigid_carry_moves_a_point_on_lines_and_circles() {
+    let bent = path(&[
+        line(p(0.0, -10.0, 0.0), p(30.0, -10.0, 0.0)),
+        arc(p(30.0, 20.0, 0.0), p(30.0, -10.0, 0.0), p(60.0, 20.0, 0.0)),
+        line(p(60.0, 20.0, 0.0), p(60.0, 50.0, 0.0)),
+    ]);
+    let g = p(0.0, -14.0, 3.0);
+    for carry in [
+        Carry::Minimising,
+        Carry::Parallel {
+            normal: UnitVec3::X,
+        },
+        Carry::Upright { along: UnitVec3::Z },
+    ] {
+        let m = PathMotion::carried(bent.clone(), carry, 0.0, 1.0, res()).unwrap();
+        let rail = m.rail(g).unwrap();
+        assert_eq!(rail.len(), 3, "{carry:?}");
+        assert!(matches!(rail[0].curve, Curve::Line(_)), "{carry:?}");
+        assert!(matches!(rail[1].curve, Curve::Circle(_)), "{carry:?}");
+        assert!(matches!(rail[2].curve, Curve::Line(_)), "{carry:?}");
+        for piece in &rail {
+            for k in 0..=8 {
+                let t =
+                    piece.over.min() + (piece.over.max() - piece.over.min()) * f64::from(k) / 8.0;
+                let u = piece.u0 + piece.per * (t - piece.over.min());
+                let want = m.eval(u, g, Approach::Above);
+                let got = piece.curve.point(t);
+                assert!(
+                    got.distance(want) < 1e-12,
+                    "{carry:?} {u}: {got:?} {want:?}"
+                );
+            }
+        }
+    }
+    let twisted = PathMotion::carried(bent.clone(), Carry::Minimising, 0.5, 1.0, res()).unwrap();
+    assert!(twisted.rail(g).is_none());
+    let scaled = PathMotion::carried(bent.clone(), Carry::Minimising, 0.0, 2.0, res()).unwrap();
+    assert!(scaled.rail(g).is_none());
+    let along = Vec3::new(0.0, 1.0, 1.0).normalized().unwrap();
+    let leaning = PathMotion::carried(bent, Carry::Upright { along }, 0.0, 1.0, res()).unwrap();
+    assert!(leaning.rail(g).is_none());
+}

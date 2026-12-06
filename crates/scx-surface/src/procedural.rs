@@ -107,7 +107,7 @@ pub use blend::BlendSurface;
 pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
 pub use offset::{Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten};
-pub use path::{Carry, PathMotion};
+pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,

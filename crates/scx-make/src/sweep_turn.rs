@@ -41,7 +41,7 @@ use scx_brep::{Brep, FaceSide};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
@@ -278,8 +278,16 @@ pub(crate) fn arc_form(seg: &Segment) -> Result<Option<(Point2, f64, f64, f64)>,
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => Some((centre, radius, 0.0, TAU * sense.sign())),
+        } => {
+            let a0 = if seam == UnitVec2::X {
+                0.0
+            } else {
+                fmath::atan2(seam.y, seam.x)
+            };
+            Some((centre, radius, a0, TAU * sense.sign()))
+        }
         _ => {
             return Err(SweepSolidError::Unsupported(
                 SweepSolidUnsupported::Segment { kind: seg.kind() },

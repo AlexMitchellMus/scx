@@ -30,6 +30,7 @@ pub(crate) fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
             centre,
             radius,
             sense,
+            ..
         } = *seg
         {
             // A whole turn in its sense about a point inside it, none about one outside.

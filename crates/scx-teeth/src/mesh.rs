@@ -100,16 +100,16 @@ impl Shape {
                 end,
                 sense,
             } => Self::arc(centre, start, end, sense),
-            Segment::Circle {
-                centre,
-                radius,
-                sense,
-            } => Self::Arc {
-                centre: [centre.x, centre.y],
-                v0: [radius, 0.0],
-                sweep: sense.sign() * TAU,
-                end: [centre.x + radius, centre.y],
-            },
+            Segment::Circle { centre, sense, .. } => {
+                // from its seam round to it
+                let p = s.start();
+                Self::Arc {
+                    centre: [centre.x, centre.y],
+                    v0: [p.x - centre.x, p.y - centre.y],
+                    sweep: sense.sign() * TAU,
+                    end: [p.x, p.y],
+                }
+            }
             _ => return Err(TeethError::Segment(s.kind())),
         })
     }

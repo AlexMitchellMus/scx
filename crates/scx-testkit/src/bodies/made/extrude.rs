@@ -296,9 +296,11 @@ fn rim(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
-            let frame = Frame::new(place.at(centre, z), place.z, place.x)
+            let x = scx_planar::seam_axis(place.x, place.y, seam);
+            let frame = Frame::new(place.at(centre, z), place.z, x)
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
             let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)?;
             let turn = Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?;
@@ -334,8 +336,14 @@ fn wall(place: &Place, s: &Segment, lo: f64, at: SegmentRef) -> Result<Surface, 
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => cylinder(centre, place.x, radius, sense),
+        } => cylinder(
+            centre,
+            scx_planar::seam_axis(place.x, place.y, seam),
+            radius,
+            sense,
+        ),
         Segment::Line { start: a, end: b } => {
             let (dx, dy) = (b.x - a.x, b.y - a.y);
             let frame = Frame::new(place.at(a, lo), place.dir(dy, -dx), place.dir(dx, dy))

@@ -272,11 +272,7 @@ fn what_is_no_outline_is_named() {
 #[test]
 fn a_planar_circle_is_two_arcs() {
     let region = Region::new(
-        vec![Segment::Circle {
-            centre: p(2.0, 0.0),
-            radius: 1.0,
-            sense: Sense::Forward,
-        }],
+        vec![Segment::circle(p(2.0, 0.0), 1.0, Sense::Forward)],
         vec![],
         Resolution::DEFAULT,
     )

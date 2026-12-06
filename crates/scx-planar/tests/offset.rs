@@ -829,3 +829,28 @@ fn past_refusals() {
         r => panic!("{r:?}"),
     }
 }
+
+/// A whole circle offset keeps its seam (PF1043): the section of a disc seamed at a quarter
+/// turn is the smaller circle seamed there.
+#[test]
+fn an_offset_circle_keeps_its_seam() {
+    let seam = scx_num::vector2d::UnitVec2::Y;
+    let r = region(
+        vec![Segment::circle_from(p(1.0, 2.0), 4.0, seam, Sense::Forward)],
+        vec![],
+    );
+    let t = fmath::tan(20f64.to_radians());
+    let s = offset(&r, draft(20.0), Corner::Extend)
+        .section(1.0)
+        .unwrap();
+    assert_eq!(s.outer.len(), 1);
+    let Segment::Circle {
+        radius, seam: got, ..
+    } = s.outer[0]
+    else {
+        panic!("{:?}", s.outer);
+    };
+    assert_eq!(got, seam);
+    assert!(close(radius, 4.0 - t, 1e-12));
+    assert!(near(s.outer[0].start(), p(1.0, 2.0 + 4.0 - t), 1e-12));
+}

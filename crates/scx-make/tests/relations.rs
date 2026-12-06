@@ -136,11 +136,7 @@ fn region(s: f64, x0: f64) -> Region {
             Segment::line(p(6.0, 4.0), p(0.0, 4.0)),
             Segment::arc(p(0.0, 2.0), p(0.0, 4.0), p(0.0, 0.0), Sense::Forward),
         ],
-        vec![vec![Segment::Circle {
-            centre: p(3.0, 2.0),
-            radius: s,
-            sense: Sense::Reversed,
-        }]],
+        vec![vec![Segment::circle(p(3.0, 2.0), s, Sense::Reversed)]],
         doc().resolution(),
     )
     .unwrap()

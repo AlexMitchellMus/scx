@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::frame::Sense;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 /// A segment of a profile loop, from `start` to `end`.
@@ -39,12 +40,16 @@ pub enum Segment {
     },
     /// The whole circle about `centre` of `radius`, counter-clockwise for
     /// [`Sense::Forward`]: a loop on its own, with no ends. Its seam, where
-    /// [`Segment::start`] and [`Segment::end`] put it, is the point `centre + (radius, 0)`.
+    /// [`Segment::start`] and [`Segment::end`] put it, is the point `centre + radius seam`:
+    /// the pin's `Loop2::circle_from(centre, radius, start)`, `seam` the direction at angle
+    /// `start` ([`Segment::circle`]: angle 0, [`UnitVec2::X`]).
     Circle {
         /// The centre.
         centre: Point2,
         /// The radius, above the resolution.
         radius: f64,
+        /// The direction from the centre to the seam.
+        seam: UnitVec2,
         /// The sense of travel about the centre.
         sense: Sense,
     },
@@ -188,9 +193,18 @@ impl Segment {
     /// [`Sense::Forward`].
     #[must_use]
     pub const fn circle(centre: Point2, radius: f64, sense: Sense) -> Self {
+        Self::circle_from(centre, radius, UnitVec2::X, sense)
+    }
+
+    /// The whole circle about `centre` of `radius` with its seam at `centre + radius seam`,
+    /// counter-clockwise when `sense` is [`Sense::Forward`]: the pin's
+    /// `Loop2::circle_from(centre, radius, start)` with `seam` the direction at angle `start`.
+    #[must_use]
+    pub const fn circle_from(centre: Point2, radius: f64, seam: UnitVec2, sense: Sense) -> Self {
         Self::Circle {
             centre,
             radius,
+            seam,
             sense,
         }
     }
@@ -363,7 +377,7 @@ impl Segment {
 
     /// Where it starts: a circle's seam.
     #[must_use]
-    pub const fn start(&self) -> Point2 {
+    pub fn start(&self) -> Point2 {
         match *self {
             Self::Line { start, .. }
             | Self::Arc { start, .. }
@@ -371,13 +385,18 @@ impl Segment {
             | Self::Cubic { start, .. }
             | Self::Hyperbola { start, .. } => start,
             Self::Bezier(b) => b.start(),
-            Self::Circle { centre, radius, .. } => seam(centre, radius),
+            Self::Circle {
+                centre,
+                radius,
+                seam: dir,
+                ..
+            } => seam(centre, radius, dir),
         }
     }
 
     /// Where it ends: a circle's seam, where it starts.
     #[must_use]
-    pub const fn end(&self) -> Point2 {
+    pub fn end(&self) -> Point2 {
         match *self {
             Self::Line { end, .. }
             | Self::Arc { end, .. }
@@ -385,7 +404,12 @@ impl Segment {
             | Self::Cubic { end, .. }
             | Self::Hyperbola { end, .. } => end,
             Self::Bezier(b) => b.end(),
-            Self::Circle { centre, radius, .. } => seam(centre, radius),
+            Self::Circle {
+                centre,
+                radius,
+                seam: dir,
+                ..
+            } => seam(centre, radius, dir),
         }
     }
 
@@ -404,8 +428,9 @@ impl Segment {
             Self::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
-            } => Self::circle(centre + by, radius, sense),
+            } => Self::circle_from(centre + by, radius, seam, sense),
             Self::Ellipse {
                 centre,
                 major,
@@ -489,8 +514,9 @@ impl Segment {
             Self::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
-            } => Self::circle(centre, radius, sense.reversed()),
+            } => Self::circle_from(centre, radius, seam, sense.reversed()),
             Self::Ellipse {
                 centre,
                 major,
@@ -611,6 +637,7 @@ impl Segment {
             Self::Arc {
                 centre, start, end, ..
             } => points(0, &[start, end, centre]),
+            // the seam is a checked unit direction, not a coordinate
             Self::Circle { centre, radius, .. } => points(0, &[centre, Point2::new(radius, 0.0)]),
             Self::Ellipse {
                 centre,
@@ -645,9 +672,47 @@ impl Segment {
 /// The most coordinates a segment holds: a Bézier's control points.
 const COORDINATES: usize = 2 * crate::profile::MAX_BEZIER_CTRL;
 
-/// A circle's seam: the point at angle 0.
-const fn seam(centre: Point2, radius: f64) -> Point2 {
-    Point2::new(centre.x + radius, centre.y)
+/// A circle's seam: `centre + radius dir`.
+fn seam(centre: Point2, radius: f64, dir: UnitVec2) -> Point2 {
+    circle_point(centre, dir, radius, 0.0)
+}
+
+/// A whole circle's seam direction placed in space, its plane's axes `x` and `y`
+/// ([`Segment::Circle`]): `x` itself for the seam [`UnitVec2::X`], so a circle seamed at angle
+/// 0 is placed as before it had a seam.
+#[must_use]
+pub fn seam_axis(x: Vec3, y: Vec3, seam: UnitVec2) -> Vec3 {
+    seam_axes(x, y, seam).0
+}
+
+/// [`seam_axis`] and the quarter turn after it in the plane (`perp(seam)` placed): `(x, y)`
+/// themselves for the seam [`UnitVec2::X`].
+#[must_use]
+pub fn seam_axes(x: Vec3, y: Vec3, seam: UnitVec2) -> (Vec3, Vec3) {
+    if seam == UnitVec2::X {
+        (x, y)
+    } else {
+        (x * seam.x + y * seam.y, y * seam.x - x * seam.y)
+    }
+}
+
+/// The point `centre + along seam + across perp(seam)` (`perp` the quarter turn
+/// counter-clockwise): a point given in a whole circle's own axes, its first along the
+/// direction to its seam ([`Segment::Circle`]). For the seam [`UnitVec2::X`] it is
+/// `(centre.x + along, centre.y + across)`, a zero leaving its coordinate as it is, so a circle
+/// seamed at angle 0 gives the points it gave before it had a seam.
+#[must_use]
+pub fn circle_point(centre: Point2, seam: UnitVec2, along: f64, across: f64) -> Point2 {
+    let plus = |c: f64, d: f64| if d == 0.0 { c } else { c + d };
+    if seam == UnitVec2::X {
+        Point2::new(plus(centre.x, along), plus(centre.y, across))
+    } else {
+        let v = seam.perp();
+        Point2::new(
+            centre.x + along * seam.x + across * v.x,
+            centre.y + along * seam.y + across * v.y,
+        )
+    }
 }
 
 /// Whether the cubic from `a` through `inner` to `b` is the line from `a` to `b` within

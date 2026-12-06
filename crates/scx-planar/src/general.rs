@@ -28,7 +28,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape};
@@ -181,12 +181,19 @@ impl Param {
             Segment::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
             } => {
                 let ic = IP::exact(centre);
                 let s = seg.start();
                 let r = Iv::exact(radius).hull(IP::exact(s).sub(ic).norm2().sqrt());
-                Self::circle(ic, r, Iv::exact(0.0), widened(sense.sign() * TAU))
+                // the turn starts at the seam: angle 0 exactly for the seam at angle 0
+                let from = if seam == UnitVec2::X {
+                    Iv::exact(0.0)
+                } else {
+                    widened(fmath::atan2(seam.y, seam.x))
+                };
+                Self::circle(ic, r, from, widened(sense.sign() * TAU))
             }
             Segment::Ellipse {
                 centre,

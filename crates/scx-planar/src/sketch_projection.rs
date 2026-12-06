@@ -27,6 +27,7 @@
 //! | [`has_parallel_projection`] | `spline_projection::has_parallel_projection` (`prism::read::parallel_curves`) |
 //! | [`project_full_ellipse`]  | `spline_projection::full_ellipse_projection` |
 //! | [`circle_edge`]           | `spline_projection::circle_projection` |
+//! | [`end_tangent_circle`]    | `spline_projection::end_tangent_circle_projection` |
 //! | [`cylinder_projection`]   | `spline_projection::cylinder_projection` (`prism::read::circular_boundary`) |
 //! | [`project_edge_curve`]    | ops `projected_edge` and `projected_part` over a curve |
 //!
@@ -75,7 +76,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{EFF_ZERO, is_square_to_radius_2d, tangent_arc_centre_2d, unit_between_2d};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1755,6 +1756,86 @@ pub fn cylinder_projection(
     let a = onto(local2(target, curve.point(extent.min())))?;
     let b = onto(local2(target, curve.point(extent.max())))?;
     support_arc(&l, centre, radius, (a, b), tol).map(|arc| vec![arc])
+}
+
+/// `curve` over `extent` read in `target` as the arc of the circle its ends and its directions
+/// there give: the circle through both ends that touches the curve at its start
+/// ([`tangent_arc_centre_2d`]) and is square to the radius at its end too
+/// ([`is_square_to_radius_2d`], the pin's `1e-6`), the curve's image proved within `tol` of
+/// it with its sweep ([`support_arc`]). The circle comes from the curve's own end data, never
+/// from a fit through its points. A variable round's end is such a curve: it ends on the
+/// round's ball there, square to its two faces, so the circle is that ball's.
+///
+/// `Ok(None)` for a line, a `tol` not finite and positive, ends within `tol` of each other, an
+/// end with no direction in the plane, a start direction along the chord, an end direction
+/// not square to the radius, a circle standing off its chord by no more than `tol` (the curve
+/// is as much its chord), or a curve not proved on the circle. The caller checks that the
+/// curve lies in a plane parallel to `target` ([`has_parallel_projection`]). The pin's
+/// `spline_projection::end_tangent_circle_projection` (ops and kernel); its ends are the
+/// curve's own (an scx edge's curve ends on its vertices).
+///
+/// # Errors
+///
+/// [`SketchProjectionError::Exhausted`] and [`SketchProjectionError::Stopped`]: two units for
+/// the end jets, one per control point read, and the arc certificate's work.
+pub fn end_tangent_circle(
+    curve: &Curve,
+    extent: Extent1d,
+    target: &Frame,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Seg2>, SketchProjectionError> {
+    if !(tol.is_finite() && tol > 0.0) || matches!(curve, Curve::Line(_)) {
+        return Ok(None);
+    }
+    charge(budget, stop, 2)?;
+    // each end and its direction there read on the curve's own side of a knot
+    let start = curve.jet::<1>(extent.min(), Approach::Above);
+    let end = curve.jet::<1>(extent.max(), Approach::Below);
+    let along = |v: Vec3| {
+        let d = [v.dot(target.x().into()), v.dot(target.y().into())];
+        unit_between_2d([0.0, 0.0], d).ok()
+    };
+    let (a, b) = (local2(target, start.point), local2(target, end.point));
+    let (Some(leaving), Some(arriving)) = (along(start.d[0]), along(end.d[0])) else {
+        return Ok(None);
+    };
+    let chord = a.distance(b);
+    if !(chord.is_finite() && chord > tol) {
+        return Ok(None);
+    }
+    let Ok(circle) = tangent_arc_centre_2d([a.x, a.y], [b.x, b.y], leaving) else {
+        return Ok(None);
+    };
+    if is_square_to_radius_2d(circle.centre, [b.x, b.y], arriving) != Ok(true) {
+        return Ok(None);
+    }
+    // how far the arc stands off its chord, r (1 - cos h) for the angle h between the start
+    // direction and the chord, written so that a shallow arc keeps its digits
+    let u = (b - a) / chord;
+    let (cos, sin) = (
+        leaving[0] * u.x + leaving[1] * u.y,
+        leaving[0] * u.y - leaving[1] * u.x,
+    );
+    let radius = circle.radius;
+    let rise = if cos > 0.0 {
+        radius * sin * sin / (1.0 + cos)
+    } else {
+        radius * (1.0 - cos)
+    };
+    if !(rise.is_finite() && rise > tol) {
+        return Ok(None);
+    }
+    let Some(l) = local_form(curve, extent, target) else {
+        return Ok(None);
+    };
+    charge(budget, stop, l.points().len())?;
+    let Some(flat) = flattened(&l) else {
+        return Ok(None);
+    };
+    let centre = Point2::new(circle.centre[0], circle.centre[1]);
+    support_arc_metered(&flat, centre, radius, (a, b), tol, budget, stop)
 }
 
 /// `curve` over `extent` projected onto `target` as sketch geometry: a whole ellipse as its

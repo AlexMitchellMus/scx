@@ -93,7 +93,7 @@
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
 //! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure), a closed path's closing corner too |
-//! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); a start off the profile's plane, or a plane not square to it, `Refusal::Placement` (the pin carries such a profile rigidly; a departure) |
+//! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); along lines and arcs with the plain frame, a start off the profile's plane or a plane not square to it is carried rigidly from where it lies (`scx_make::sweep`, PF1046), as the pin does; along a free-form path or by laws, `Refusal::Placement` (a departure) |
 //! | `profile_motions` (the fork's `pOptPlacements`) | [`PathSwept::placed`] |
 //! | `sweep_end_curves` (cap curves as the side faces' iso curves at the ends) | the open path's caps are the end sections themselves: `loft`'s, or `scx_make::sheet` of the end section stitched on |
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
@@ -549,16 +549,21 @@ fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepC
             } => out.push(arc(&image(centre, start, sense)?, p(start), p(end))?),
             Segment::Circle {
                 centre,
-                radius,
+                radius: _,
+                seam: _,
                 sense,
             } => {
-                let seam = Point2::new(centre.x + radius, centre.y);
-                let Curve::Circle(c) = image(centre, seam, sense)? else {
+                let Curve::Circle(c) = image(centre, s.start(), sense)? else {
                     return Err(PathSweepCause::Segment);
                 };
+                // the image's seam, where its frame's x runs from the centre
+                let x = c.frame().x().as_vec();
                 out.push(Segment::Circle {
                     centre: p(centre),
                     radius: c.radius().mm(),
+                    seam: Vec2::new(x.x, x.y)
+                        .normalized()
+                        .ok_or(PathSweepCause::Segment)?,
                     sense,
                 });
             }
@@ -577,10 +582,11 @@ fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
                 Segment::Circle {
                     centre,
                     radius,
+                    seam: dir,
                     sense,
                 } => {
-                    let seam = Point2::new(centre.x + radius, centre.y);
-                    let far = Point2::new(centre.x - radius, centre.y);
+                    let seam = s.start();
+                    let far = scx_planar::circle_point(centre, dir, -radius, 0.0);
                     vec![
                         Segment::arc(centre, seam, far, sense),
                         Segment::arc(centre, far, seam, sense),
@@ -1364,13 +1370,8 @@ fn sides(p: &Placed, segments: &[Segment]) -> Result<Vec<PatchSide>, PathSweepCa
                 centre,
                 radius,
                 sense,
-            } => circle(
-                centre,
-                Point2::new(centre.x + radius, centre.y),
-                radius,
-                sense,
-                TAU,
-            ),
+                ..
+            } => circle(centre, s.start(), radius, sense, TAU),
             _ => Err(PathSweepCause::Segment),
         })
         .collect()

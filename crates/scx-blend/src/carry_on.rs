@@ -50,6 +50,7 @@ use scx_num::units::Length;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -557,7 +558,7 @@ fn fits(
     for (&face, &into) in w.faces.iter().zip(&w.into) {
         let a = w.start + w.along * inset + into * reach;
         let b = w.start + w.along * (length - inset) + into * reach;
-        if !band_inside(body, face, a, b, budget, cx)? {
+        if !band_inside(body, face, [a, b], into, budget, cx)? {
             return Ok(false);
         }
     }
@@ -567,14 +568,19 @@ fn fits(
 /// Whether the segment from `a` to `b`, in the plane of face `face`, lies on the face: its
 /// middle is on the face ([`face_contains`]) and no edge of the face comes within coincidence
 /// of it between its ends ([`Curve::meetings`], proved). A segment whose inside meets no edge
-/// cannot leave the face, so the answer is exact where the pin samples it at 17 points; where the meetings are not proved (an edge touching the segment, or crossing it at
-/// a small angle) or an edge touches its inside, it is no, as the pin's samples may say yes
-/// there: the refusal then stands. A segment of no length is its point.
+/// cannot leave the face, so the answer is exact, as the pin's (`run_out::holds_contact_line`,
+/// #25123: the whole line, no samples, at pin 303f928276). Where the meetings are not proved
+/// (an edge crossing it at a small angle) or an edge crosses or touches its inside, it is no:
+/// the refusal then stands. One exception, the pin's: an edge the segment runs along whose
+/// face lies on the side the blended edge is (`into` points from that edge into the face) is
+/// the face's far boundary, and a band as wide as its face fits (the pin tests the line its
+/// tolerance nearer the edge; here the side the face lies on is read off the edge's use, so
+/// no distance is chosen). A segment of no length is its point.
 fn band_inside(
     body: &Brep,
     face: FaceId,
-    a: Point3,
-    b: Point3,
+    [a, b]: [Point3; 2],
+    into: Vec3,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
@@ -604,13 +610,32 @@ fn band_inside(
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
             Err(_) => return Ok(false),
         };
+        // the face's side of the use, read where it runs along the band: its natural normal
+        // crossed with the way the loop runs (loops run counterclockwise about it)
+        let normal = match f.surface() {
+            Surface::Plane(p) => Some(Vec3::from(p.normal(Point2::ORIGIN))),
+            _ => None,
+        };
+        let face_side = |at: f64| -> Option<Vec3> {
+            let d = curve.jet::<1>(at, Approach::Above).d[0];
+            let d = if u.sense() == Sense::Forward { d } else { -d };
+            Some(normal?.cross(d))
+        };
         let inside = met.meets.iter().any(|m| match m {
             Meeting::Point { t, .. } => t[0] > 0.0 && t[0] < 1.0,
-            Meeting::Overlap { .. } => true,
+            Meeting::Overlap { over, .. } => {
+                face_side(over[1].mid()).is_none_or(|side| side.dot(into) >= 0.0)
+            }
         });
-        // any overlap, proved or owed (`met.owed`, row PF1082), refuses the band, as an
+        // two lines that run together are decided exactly: the distance between them is affine
+        // along the stretch, so its greater value at the stretch's ends bounds it all; the one
+        // overlap of the band with a straight edge is then proved, whatever the general search
+        // says (it does not prove a running together)
+        let line_overlap = matches!(curve, Curve::Line(_))
+            && matches!(met.meets.as_slice(), [Meeting::Overlap { gap_at_ends, .. }] if *gap_at_ends <= reach);
+        // any other overlap, proved or owed (`met.owed`, row PF1082), refuses the band, as an
         // unproved answer does: nothing sampled is used
-        if !met.proved || inside {
+        if !(met.proved || line_overlap) || inside {
             return Ok(false);
         }
     }
@@ -1295,6 +1320,60 @@ mod tests {
             b = with_cx(|cx| crate::blend(&b, &[ask], cx).unwrap().done.body);
         }
         b
+    }
+
+    /// The pin's `an_opening_across_the_contact_line_between_whole_millimetres_is_found`
+    /// (#25123, pin 303f928276): the contact line 1 in from an 18 x 10 x 10 box's top front
+    /// edge, from x = 1 to 17, lies on the top face whole; a band as wide as the face (its
+    /// line on the face's far edge, 10 in) fits, as on the face; one 0.1 wider does not. With
+    /// a 0.2 pocket across the line at x 8.4 to 8.6, between the whole millimetres the pin
+    /// once tried it at, the face holds every whole millimetre of the line but not the line.
+    #[test]
+    fn an_opening_across_the_contact_line_between_whole_millimetres_is_found() {
+        let doc = Document::default();
+        let b = made::block(&Frame::WORLD, [mm(18.0), mm(10.0), mm(10.0)], &doc)
+            .unwrap()
+            .body;
+        let top = |b: &Brep| {
+            b.faces()
+                .find(|f| match f.surface() {
+                    Surface::Plane(s) => {
+                        Vec3::from(s.normal(Point2::ORIGIN)).z.abs() > 0.9
+                            && (s.frame().origin().z - 10.0).abs() < 1e-9
+                    }
+                    _ => false,
+                })
+                .unwrap()
+                .id()
+        };
+        let into = Vec3::new(0.0, 1.0, 0.0);
+        let holds = |b: &Brep, reach: f64| {
+            let line = [
+                Point3::new(1.0, reach, 10.0),
+                Point3::new(17.0, reach, 10.0),
+            ];
+            with_cx(|cx| {
+                let mut budget = cx.budget();
+                band_inside(b, top(b), line, into, &mut budget, cx).unwrap()
+            })
+        };
+        assert!(holds(&b, 1.0));
+        assert!(holds(&b, 10.0));
+        assert!(!holds(&b, 10.1));
+        let at = Frame::new(Point3::new(8.4, 0.5, 9.0), Vec3::Z, Vec3::X).unwrap();
+        let pocket = made::block(&at, [mm(0.2), mm(1.0), mm(2.0)], &doc)
+            .unwrap()
+            .body;
+        let cut = subtract(&b, &pocket);
+        for x in 1..=17 {
+            let p = Point3::new(f64::from(x), 1.0, 10.0);
+            let mut budget = Budget::unlimited();
+            assert!(
+                face_contains(&cut, top(&cut), p, &mut budget, &Stop::new()).unwrap(),
+                "{x}"
+            );
+        }
+        assert!(!holds(&cut, 1.0));
     }
 
     /// The run-out plan of the groove's top front edges (the pin's

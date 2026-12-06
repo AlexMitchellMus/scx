@@ -20,12 +20,20 @@
 //! compared at [`SQUARE`]. A face is planar as the pin reads it: a plane, or a NURBS surface
 //! proved within the body's tolerance of one (its box's diagonal times 1e-9, at least 1e-9),
 //! by [`scx_surface::recognize`]'s certificate (row `PF1058`).
+//!
+//! Two reads serve the application after the round (row `PF1379`, the pin's ops
+//! `plane_face_survives` and `rolled_off_other_face`, new at pin 303f928276): whether the
+//! carried face survived in the result ([`plane_face_survives`]), and whether the round rolled
+//! off the edge's other face onto a sharp edge of it ([`rolled_off_other_face`]). Both read
+//! `&Brep` only; the composition (slab, union, round, cut, keep) stays the application's.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::SurfaceError;
 
 use crate::flat::{Halt, proved_plane};
 use crate::plan::{Bend, Character, character};
@@ -50,6 +58,8 @@ pub enum CarryError {
     Argument,
     /// The edge is not read: its convexity or its faces' normals at its middle.
     Read(PlanError),
+    /// A face asked about is not in its body.
+    NoFace(FaceId),
 }
 
 impl CarryError {
@@ -57,7 +67,7 @@ impl CarryError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Argument => ErrorKind::Refused,
+            Self::Argument | Self::NoFace(_) => ErrorKind::Refused,
             Self::Read(e) => e.kind(),
         }
     }
@@ -76,6 +86,7 @@ impl core::fmt::Display for CarryError {
         match self {
             Self::Argument => write!(f, "a measure of the slab is not finite (or not positive)"),
             Self::Read(e) => write!(f, "the edge is not read: {e}"),
+            Self::NoFace(_) => write!(f, "a face asked about is not in its body"),
         }
     }
 }
@@ -270,6 +281,16 @@ fn end_trace(
     Ok(best)
 }
 
+/// The body's size (its box's diagonal) and its tolerance as the pin reads it: the size times
+/// 1e-9, at least 1e-9. `None` for a body with no box or one of no size.
+fn size_and_tolerance(body: &Brep) -> Option<(f64, f64)> {
+    let size = body
+        .bounding_box()
+        .map(|b| (b.max() - b.min()).length())
+        .filter(|s| *s > 0.0 && s.is_finite())?;
+    Some((size, (size * 1e-9).max(1e-9)))
+}
+
 /// The unit normal (either way) of `face`'s plane: a plane as it is, or a NURBS surface
 /// proved within `tol` of one ([`proved_plane`], the pin's `is_planar` within `tol`). `None`
 /// for another surface.
@@ -339,14 +360,9 @@ pub fn carried_faces(
         return Ok(Vec::new());
     }
     let along = span / length;
-    let Some(size) = body
-        .bounding_box()
-        .map(|b| (b.max() - b.min()).length())
-        .filter(|s| *s > 0.0 && s.is_finite())
-    else {
+    let Some((size, tol)) = size_and_tolerance(body) else {
         return Ok(Vec::new());
     };
-    let tol = (size * 1e-9).max(1e-9);
     // a straight line, whatever curve it is kept as (a NURBS line too)
     let straight = match e.shape() {
         EdgeShape::Curve { curve, interval } => curve.line_within(*interval, tol).is_some(),
@@ -400,4 +416,190 @@ pub fn carried_faces(
         });
     }
     Ok(out)
+}
+
+/// How near 1 the cosine between a face's outward unit normal and the asked plane's must be
+/// for [`plane_face_survives`] to take the face as on that plane's side: the pin's
+/// `plane_face_survives` constant (`1 - 1e-6`).
+const SURVIVES_COS: f64 = 1.0 - 1e-6;
+
+/// How far from the asked plane a vertex of the face may lie for [`plane_face_survives`]: the
+/// pin's `plane_face_survives` constant (`1e-4`).
+const SURVIVES_OFF: f64 = 1e-4;
+
+/// How nearly an edge must run along `along` at its middle to be sampled by
+/// [`rolled_off_other_face`]: the pin's `rolled_edge_samples` constant (`|dir · along| > 0.99`).
+const ALONG_COS: f64 = 0.99;
+
+/// How far a sample may lie from a face's surface for its normal to be read there: the pin's
+/// `face_normal_at` acceptance (`1e-2`, in [`rolled_off_other_face`]).
+const NORMAL_ACCEPT: f64 = 1e-2;
+
+/// How far a blend face's normal may turn from the other face's before the blend is taken to
+/// have rolled off it: half the pin kernel's angle tolerance, 0.25 degrees (the pin's
+/// `any_sample_tilted_from_face`). An exact fit is tangent within it; a rollover onto an edge
+/// turns by at least 0.5 degrees.
+const TILT_DEG: f64 = 0.25;
+
+/// Whether `body` keeps a planar face on the plane through `origin` whose outward normal is
+/// `along` × `across` (the pin's `blend::carried_face::plane_face_survives`, ops
+/// `plane_face_survives`): an application that carried a face on ([`CarriedFace`]) and
+/// rounded the edge asks whether the carried face survived in the result. A face counts
+/// where it is planar ([`proved_plane`] within the body's tolerance as [`carried_faces`] reads
+/// it), its outward unit normal is within `1 - 1e-6` of the plane's in cosine, and the first
+/// vertex of its outer loop lies within `1e-4` of the plane (the pin's constants). The work is
+/// one plane read per face.
+///
+/// # Errors
+///
+/// [`CarryError::Argument`] for a frame not finite or `along` and `across` that span no
+/// plane; [`CarryError::Read`] where the budget runs out or the call is stopped.
+pub fn plane_face_survives(
+    body: &Brep,
+    origin: Point3,
+    along: Vec3,
+    across: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CarryError> {
+    let finite = |v: [f64; 3]| v.iter().all(|x| x.is_finite());
+    if !(finite([origin.x, origin.y, origin.z])
+        && finite([along.x, along.y, along.z])
+        && finite([across.x, across.y, across.z]))
+    {
+        return Err(CarryError::Argument);
+    }
+    let Some((_, n)) = along.cross(across).length_and_unit() else {
+        return Err(CarryError::Argument);
+    };
+    let n = Vec3::from(n);
+    let Some((_, tol)) = size_and_tolerance(body) else {
+        return Ok(false);
+    };
+    for face in body.faces() {
+        let Some(natural) = planar(body, face.id(), tol, budget, stop)? else {
+            continue;
+        };
+        // the natural normal points out of the material where the material is behind it
+        let out = if face.shell(FaceSide::Front).region().is_solid() {
+            -natural
+        } else {
+            natural
+        };
+        if out.dot(n) <= SURVIVES_COS {
+            continue;
+        }
+        let Some(first) = face.loops().next().and_then(|l| l.uses().next()) else {
+            continue;
+        };
+        let at = first.edge().start().point();
+        if (at - origin).dot(n).abs() < SURVIVES_OFF {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the blend `rounded` rolled off `other` onto a sharp edge of it (the pin's ops
+/// `rolled_off_other_face`, from its kernel's `rolled_edge_samples` and
+/// `any_sample_tilted_from_face`): of the `candidates` (a face of `rounded` and an edge of it),
+/// those whose edge runs along `along` at its middle (`|dir · along| > 0.99`) give a sample,
+/// the edge's middle and the face's outward normal there; the blend rolled off where any
+/// sample's normal turns from `other`'s outward normal at the same point (on `body`) by more
+/// than 0.25 degrees. A sample farther than `1e-2` from either face's surface, or where a
+/// normal is degenerate, is not read (the pin's constants). The work is two foot inversions
+/// per candidate along `along`.
+///
+/// # Errors
+///
+/// [`CarryError::Argument`] for an `along` not finite, or zero with candidates;
+/// [`CarryError::NoFace`] for `other` or a candidate's face not in its body;
+/// [`CarryError::Read`] for a candidate's edge not in `rounded`, a foot not found, a spent
+/// budget or a stop.
+pub fn rolled_off_other_face(
+    body: &Brep,
+    other: FaceId,
+    rounded: &Brep,
+    candidates: &[(FaceId, EdgeId)],
+    along: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CarryError> {
+    if ![along.x, along.y, along.z].iter().all(|x| x.is_finite()) {
+        return Err(CarryError::Argument);
+    }
+    if body.face(other).is_none() {
+        return Err(CarryError::NoFace(other));
+    }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let Some((_, along)) = along.length_and_unit() else {
+        return Err(CarryError::Argument);
+    };
+    let along = Vec3::from(along);
+    let cos_bound = scx_num::fmath::cos(TILT_DEG.to_radians());
+    for &(face, edge) in candidates {
+        let e = rounded
+            .edge(edge)
+            .ok_or_else(|| CarryError::read(edge, TraceError::NoEdge { edge }))?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let jet = curve.jet::<1>(interval.mid(), Approach::Above);
+        let Some((_, dir)) = jet.d[0].length_and_unit() else {
+            continue;
+        };
+        let dir = Vec3::from(dir);
+        if dir.dot(along).abs() <= ALONG_COS {
+            continue;
+        }
+        let p = jet.point;
+        let Some(blend_n) = outward_at(rounded, face, edge, p, budget, stop)? else {
+            continue;
+        };
+        if let Some(on) = outward_at(body, other, edge, p, budget, stop)?
+            && blend_n.dot(on) < cos_bound
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The outward unit normal of `face` of `body` at its surface's foot of `p`, or `None` where
+/// the foot lies farther than [`NORMAL_ACCEPT`] from `p` or the normal is degenerate (the
+/// pin's `carried_face::face_normal_at`). `edge` names the sample a failed foot is reported
+/// for.
+fn outward_at(
+    body: &Brep,
+    face: FaceId,
+    edge: EdgeId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, CarryError> {
+    let f = body.face(face).ok_or(CarryError::NoFace(face))?;
+    let s = f.surface();
+    budget
+        .charge(1)
+        .map_err(|x| CarryError::Read(PlanError::Exhausted(x)))?;
+    let foot = match s.invert(p, None, None, budget, stop) {
+        Ok(i) => i.into_foot(),
+        Err(SurfaceError::Exhausted(x)) => return Err(CarryError::Read(PlanError::Exhausted(x))),
+        Err(SurfaceError::Stopped) => return Err(CarryError::Read(PlanError::Stopped)),
+        Err(_) => return Err(CarryError::read(edge, TraceError::NoFoot { edge, face })),
+    };
+    if foot.distance > NORMAL_ACCEPT {
+        return Ok(None);
+    }
+    let Some(natural) = s.normal(foot.at, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let natural = Vec3::from(natural);
+    Ok(Some(if f.shell(FaceSide::Front).region().is_solid() {
+        -natural
+    } else {
+        natural
+    }))
 }

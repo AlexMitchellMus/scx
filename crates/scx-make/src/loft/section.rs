@@ -54,7 +54,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
@@ -546,12 +546,13 @@ pub(super) fn pieces_in(
                 centre,
                 radius,
                 sense,
+                ..
             } => {
                 if radius.is_nan() || radius <= 0.0 {
                     return Err(degenerate());
                 }
                 let c = map(centre);
-                let seam = map(centre + Vec2::new(radius, 0.0));
+                let seam = map(seg.start());
                 let d = seam - c;
                 Piece::Arc {
                     c,
@@ -790,6 +791,9 @@ struct Loops {
     marks: Vec<Vec<Mark>>,
     /// Which sections are full circles.
     circle: Vec<bool>,
+    /// Which sections are full circles seamed elsewhere than at angle 0 (PF1043): such a
+    /// circle starts at its own seam, not at the carried x axis.
+    seamed: Vec<bool>,
     /// Each connector's point on each section, by section, if they are to be matched.
     spots: Vec<Vec<Spot>>,
 }
@@ -876,10 +880,17 @@ impl Loops {
             });
         }
         let circle = sections.iter().map(|s| is_circle(&s.segments)).collect();
+        let seamed = sections
+            .iter()
+            .map(
+                |s| matches!(s.segments[..], [Segment::Circle { seam, .. }] if seam != UnitVec2::X),
+            )
+            .collect();
         let loops = Self {
             placed,
             marks,
             circle,
+            seamed,
             spots: Vec::new(),
         };
         Ok((loops, turned))
@@ -1159,7 +1170,11 @@ impl Loops {
     ) -> Result<(), LoftError> {
         let bad = || LoftError::Defect(LoftDefect::Matching);
         if lead.is_none() && self.spots.is_empty() {
-            for p in &mut self.placed {
+            for (p, &seamed) in self.placed.iter_mut().zip(&self.seamed) {
+                if seamed {
+                    // started at its own seam (`pieces_in`)
+                    continue;
+                }
                 if let Some(Piece::Arc { c, r, sweep, .. }) = p.pieces.first().copied() {
                     let seam = Point2::new(c.x + r, c.y);
                     p.pieces = vec![Piece::Arc {
