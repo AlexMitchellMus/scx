@@ -54,6 +54,8 @@ pub const MAPPED: &[&str] = &[
     "screw_sweep",
     "untrim_face",
     "extend_sheet",
+    "split_body",
+    "split_body_by_sheet",
 ];
 
 /// A traced op scx built.
@@ -68,6 +70,37 @@ pub struct Ran {
 impl Ran {
     const fn made(body: Brep) -> Self {
         Self { body, work: 0 }
+    }
+}
+
+/// What a traced call that may make several bodies made ([`run_all`]).
+#[derive(Debug, Clone)]
+pub struct Outputs {
+    /// The bodies, in the order the trace names its outputs.
+    pub bodies: Vec<Brep>,
+    /// The work the scx call reports.
+    pub work: u64,
+}
+
+/// The traced op `op` as [`run`] runs it, with every body it makes: a split's parts
+/// (`split_body`, `split_body_by_sheet`) one body each, any other op its one body.
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_all(
+    op: &str,
+    params: &Json,
+    inputs: &[Operand<'_>],
+    cx: &mut Cx<'_>,
+) -> Result<Outputs, Land> {
+    match op {
+        "split_body" => crate::split::split_body(params, inputs, cx),
+        "split_body_by_sheet" => crate::split::split_body_by_sheet(params, inputs, cx),
+        _ => run(op, params, inputs, cx).map(|r| Outputs {
+            bodies: vec![r.body],
+            work: r.work,
+        }),
     }
 }
 
@@ -110,6 +143,13 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "untrim_face" => untrim_face(params, inputs, cx),
         "extend_sheet" => extend_sheet(params, inputs, cx),
         "split_faces" => crate::split::split_faces(params, inputs, cx),
+        "split_body" | "split_body_by_sheet" => {
+            let Outputs { bodies, work } = run_all(op, params, inputs, cx)?;
+            match <[Brep; 1]>::try_from(bodies) {
+                Ok([body]) => Ok(Ran { body, work }),
+                Err(_) => Err(input(op, "makes several bodies: ops::run_all")),
+            }
+        }
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
 }
