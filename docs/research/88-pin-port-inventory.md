@@ -6095,7 +6095,7 @@ By area, not ported: `record` 88 fns / 1,423 LOC (PT302, the `.smb` database rea
 
 1. PT2000 (tier 3): the footprint of a path in a sketch plane, 5 fns, 122 LOC; corpus cases 0, app use unknown. The other not-ported rows belong to PT302 (2,906 LOC, 38 pin tests) and PT2 (existing).
 
-**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built"). PM1-8b (12-02) moved it through the restructure to 5ef0aba802, keyed by facade path (the kernel's split crates key as `solidcore::...`): 32,333 fns, 34,201 rows, 1,868 stale, the feature maths that left for the app (80 "PM1-8b as built"). PM1-8c (12-03) moved it to 67f842e559 (#25652): 32,530 fns, 34,401 rows, 1,871 stale; 5 carried, 200 added `unmapped`, 36 ported rows back to `partial` naming PF117-PF121 (80 "PM1-8c as built"). PM1-8d (12-03) moved it through #25258 to 08ddd4cd09: 33,431 fns, 35,084 rows, 1,653 stale; 304 carried from `solidcore_ssi_core` to `solidcore_ssi::patches`, 23 stale rows carried to the modules moved back, 199 stale rows present again, 632 `unmapped` for the smlib adapter (`solidcore_ops::isolated`, never ledgered before) and 51 for new functions (80 "PM1-8d as built").
+**Checker.** `cargo xtask pin-ledger --check` against the ledger's pin `4b559ca428` is clean (29,681 fns, 29,710 rows, 29 stale). The ledger stays on that pin until the pin move reconciles it. PM1-8a (12-02) reconciled it to the pin ca720fa791: 34,071 fns, 34,154 rows, 83 stale (80 "PM1-8a as built"). PM1-8b (12-02) moved it through the restructure to 5ef0aba802, keyed by facade path (the kernel's split crates key as `solidcore::...`): 32,333 fns, 34,201 rows, 1,868 stale, the feature maths that left for the app (80 "PM1-8b as built"). PM1-8c (12-03) moved it to 67f842e559 (#25652): 32,530 fns, 34,401 rows, 1,871 stale; 5 carried, 200 added `unmapped`, 36 ported rows back to `partial` naming PF117-PF121 (80 "PM1-8c as built"). PM1-8d (12-03) moved it through #25258 to 08ddd4cd09: 33,431 fns, 35,084 rows, 1,653 stale; 304 carried from `solidcore_ssi_core` to `solidcore_ssi::patches`, 23 stale rows carried to the modules moved back, 199 stale rows present again, 632 `unmapped` for the smlib adapter (`solidcore_ops::isolated`, never ledgered before) and 51 for new functions (80 "PM1-8d as built"). repin1 (12-06) moved it to 303f928276 (#26977): 34,011 fns, 36,463 rows, 2,452 stale; 22 re-keyed where a repeated name's `#n` shifted, 810 newly stale (the smlib adapter `solidcore_ops::isolated`, back in the app's own crates, and functions gone from the pin; kept, not deleted), 1,379 added `unmapped` (area by file, directory, then crate), 686 changed bodies of which 225 `ported` rows go back to `partial` naming the PRs that changed them; the rest keep their state with a note saying whether the change was behaviour or only speed, naming or layout (80 "repin1 as built"). The check shows the same 166 failures it had at 08ddd4cd09 and no new one.
 
 ## PT400 as built (12-02)
 
@@ -39261,6 +39261,43 @@ The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-
 
 sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.
 
+## boolean finish8 slice 1 as built (12-06, area-boolean-finish8-1): PF1294, wires in a shell with faces
+
+- `TopologyIntersector::intersect_topology` (wire edges of any shell, p2.rs:1603-1611) -> `scx_boolean::wires::strip` / `write` (whole for this gap): a shell holding faces and wires (or lone vertices) is no longer refused. Its wires and lone vertices are taken out of the stage copy while the shell stays with its faces. A wire end at a vertex that a face's edge also uses is *attached*, and the vertex stays in the copy. The wires are cut and placed by the one PT60 rule. A kept stretch ending at an attached end whose vertex the result kept (the result vertex on a face within coincidence of it) ends at that vertex, and its joined stretches go into the result's shell of their region that holds a face at the vertex. Where the result dropped the vertex, the stretch is a free wire as before.
+- `BooleanUnsupported::WireInFaceShell` now means only this: kept stretches joined to each other would join two different face shells of the result. The two shells would become one, which is not built. No case reaches it.
+- tests: `wire_operands::a_wire_hanging_off_a_kept_face_vertex_stays_on_it` replaces `a_shell_of_faces_and_wires_is_refused` (same body: unit block, wire from its origin corner out along -x in the outside face shell). Union and subtraction keep the whole wire on the kept corner, in a face shell. Intersection drops it. New: `a_wire_whose_face_vertex_is_cut_away_is_kept_free` (a block over the corner takes the vertex; the 0.5 stretch outside is a free wire). The removed test proved the refusal, which is now gone on purpose. The pin has no test of a wire in a face shell (test-gaps line added).
+- sampled: none. retries: none (checked the diff; `kept_vertex` is a nearest-within-coincidence lookup, not a fallback). slow-downs: not measured. Operands without wires in a face shell take the same path as before. The new work is one vertex scan per attached stretch end. Batch case-cost is run by the coordinator.
+- solidcore bugs: none.
+
+## boolean finish8 slice 2 as built (12-06, area-boolean-finish8-2): PF1304 part, touches beside a solid's section
+
+- `planar_section::create_planar_section_curves` (touch points kept beside crossings, 627-681) -> `scx_boolean::intersect::wire_beside` (partial). A solid's section that crosses material and also touches the body elsewhere is no longer `TouchBesideSheet`. It is now the sheet with the tangent sections, lying edges, touch points and merged points it does not hold written beside it, as `wire` writes them. A piece ending at a sheet vertex reuses that vertex and joins the sheet's shell (`wires::face_shell`). `TouchBesideSheet` remains for a piece that meets the sheet inside an edge (the edge would need cutting) or joins two of its shells. `holds` moved from section.rs to intersect.rs.
+- Left (PF1304 rest): a sheet face lying in the plane (`InPlane`) and bodies with both solids and sheets (`Mixed`). The pin skips a face it cannot section; the truth is the in-plane face itself, which is the same sheet-plus-wire shape `wire_beside` now writes.
+- tests: `section::a_touch_beside_the_sheet_is_a_lone_vertex_beside_it` replaces `a_touch_beside_the_sheet_is_unsupported` (same body and plane: the square plus a lone vertex at (5, 0, 1)). New: `a_tangent_line_beside_the_sheet_is_a_wire_beside_it` (a cylinder tangent to x = 1 beside the block's face: square plus a 4 mm wire). The removed test proved the refusal, which is now gone on purpose. The pin's planar_section tests cover touch points on their own; no pin test has a touch beside a sheet.
+- sampled: none. retries: none. slow-downs: not measured. Sections without a touch beside the sheet take the same path. The new path runs only where main refused.
+- solidcore bugs: none (the pin answers curves, not a sheet; scx's answer is the closure).
+## swap offset 1 slice 3 as built (12-06): the shell's bridge removed
+
+- **Change.** `scx_offset::bridge` (`shell_bridged`, about 240 lines; it shelled with the flat open
+  face closed and cut the opening through) is removed with its refusal `ShellWhy::Opening`. The
+  step route (the cavity's wall stepped square up to the opening, the lens it cuts resolved by
+  `scx_local`'s crossing, PF1283 to PF1285) builds every case the bridge built. Ledger: the pin's
+  `reach::opening` rows now map to `scx_offset::shell::hollow`.
+- **Counts, bridge removed (12-06).** scx-offset and scx-local test programs: 894 run, 894
+  passed, 20 skipped. Difftests: 617 run, 617 passed, 2 skipped. No corpus case or difftest
+  loses a body.
+- **Tests removed, on purpose** (the bridge's own unit tests):
+  `bridge::tests::a_concave_round_beside_a_flat_open_face_steps_to_it` (the same body and closed
+  form as `shell_open_smooth::a_concave_round_beside_a_flat_open_face_ends_the_wall_flat`) and
+  `bridge::tests::a_hole_s_tube_crossing_the_step_cuts_through_the_round_below` (proved the step
+  equals the bridge and the pin's 867.724484031 at r 3; the same body and value stay held by
+  `shell_round_to_hole::a_box_rounded_clear_of_its_hole_shells_open_at_its_top_to_its_closed_form`).
+  `bridge::tests::a_rounded_bottom_open_steps_down_round_its_torus` moves to
+  `shell_open_smooth::a_cylinder_rounded_at_its_bottom_shelled_open_there_steps_down_round_the_torus`
+  through the public `shell`. Changed: the ignored r 3.5 / r 4 test's reason names the step.
+- retries: none. sampled: none. slow-downs: none; a negative-thickness shell no longer runs the
+  bridge's check (a closed-top shell where a flat open face crested a round), so cases it took
+  build once by the step. solidcore bugs: none.
 ## swap threads2 slice 1 as built (12-06, area-swap-threads2-1): any curve on the plain-frame sweep (PF1045 rest)
 
 The plain sweep (`sweep::walls`, no law, mitred line pieces and arc pieces) refused an ellipse arc, a cubic, a hyperbola arc or a Bézier in the profile as `Unsupported::Segment`; the pin's path sweep (`PrimitiveCreation::curve_sweep`, SMLib's sweep) takes any profile curve. Now:
@@ -39298,3 +39335,11 @@ Mapping: pin `sweep::screw::reaches_past` -> `scx_make::extrude::general_reach` 
 
 Tests added: `screw::a_general_curve_touching_the_axis_at_an_end_builds` (a cubic dome on a line along the axis and a quartic Bézier from a lone vertex on it, Pappus volume and edges on the screw, both wall forms; a cubic tangent to the axis at its end refused `Axis`). None removed.
 retries: none. slow-downs: none on existing paths (the new arm runs only for a general segment reaching the axis, refused before). sampled: none. solidcore bugs: none.
+## blend-pt1 slice 1 as built (12-06): PF1370, PF1374
+
+**PF1370** (13 pin-test cases from `the_square_tube_alone_still_chamfers`, `a_one_shell_sheet_with_an_arc_rim_chamfers` and `a_corner_of_a_two_shell_sheet_chamfers_beside_a_closed_rim`, core#3429). These were listed as GAP-INVALID, `Broken(FaceNotBounding face 0)`. The fault was in the harness, not the kernel. The fillets replay (`t_fillets::scx_run`) held every built body to the solid contract, so a blended sheet, which bounds no material by definition, was refused. The replay now judges by its input. An input with no solid region is checked by `scx_check::check` at `Scope::Full`, and its blend must come out a Sheet that checks clean, as the pin's own tests check it at `check_brep` level 2. A solid input still goes through the contract. All 13 now land as built and clean. `scx-blend/tests/sheet_tube.rs` asserts the clean sheet check on every chamfer, and ports the arc-rim test (the open chain whose arc is r 40, chamfers of 2, 5, 9 and 20, the pin's bevel and area closed forms).
+
+**PF1374** (4 cases of `a_blend_on_one_edge_under_an_overhanging_tapered_block_ends_on_the_faces_beyond`). There is no code change. scx's volume exceeds the pin's by exactly -tan(52°) M, where M is the section's first moment about the edge's level. That is 0.013507 for a round of 2, twice that for the long pair, and 0.516862 for a chamfer of 2. This is the recorded difference `blend-end-on-squarer-wall` (PF922): scx ends on the box's end plane at both ends, where the pin takes the first wall in the order round the vertex. The test's closed form is that order's answer, not a truth that is independent of it. `pf21_e3_overhang.rs` ports the chamfer case (the input plus 100 · 2 sin 52°, 121541.060743). docs/12 gains the pair and chamfer figures.
+
+Tests: ported `a_one_shell_sheet_with_an_arc_rim_chamfers` and the chamfer of `..._ends_on_the_faces_beyond`. `tube_level2_clean` is now asserted on the sheet tube tests. None removed.
+sampled: none. retries: none. slow-downs: the replay now runs a full `scx_check::check` on sheet results, in place of the contract. That is test-side only; the kernel is unchanged. solidcore bugs: no new ones; PF1374 is `blend-end-on-squarer-wall`.

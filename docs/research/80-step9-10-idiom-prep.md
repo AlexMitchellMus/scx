@@ -18116,3 +18116,33 @@ No case's answer moved from built to refused or the other way; no PF row comes f
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 14,597 to 15,053. 14,234 keep their path and name (99 with edited bodies). None moved or was renamed inside `solidcore/`. 363 left: 299 with the smlib adapter to SolidCraft's crates, 40 with mesh reconstruction to `feature-mesh-fit` and `feature-holes`, and 24 whose behaviour changed (refusal tests replaced by builds: #26921 x5, #26204 x3, #25564, #25412, #25783, #26496, #26565; #24737's keep-edge section rewrite x5 and its rollover test; #25787's chart x2; #26181's goldens format x3). 818 are new, 512 of them calling a kernel operation: fillet and chamfer 183, development 95, weld 45, Boolean 41, shell 33, sweep, loft, extrude and revolve 31, offset and thicken 28, STEP 21, split 18, draft 12, swept volume 5. They are the recording input for the parity table's source 2.
 
 **Open.** The ledger move (repin1-2). The recheck of PF1040-1052 and PF1268-1280 and the new SolidCraft calls (repin1-3).
+
+## repin1-3: the PF rows and SolidCraft's new calls at 303f928276 (12-06)
+
+A first read against the new pin, by which pin functions changed between 08ddd4cd09 and 303f928276 and the titles of the PRs that changed them. Rows marked "still" have pin code that did not change, so their evidence stands as written.
+
+**PF1040-1052.**
+- PF1040 (backward sheet faces turned on load), PF1042 (one wall over a joined run), PF1043 (circle seam at its start), PF1044 (controlled sweep), PF1045 (any curve as a screw or sweep profile), PF1046 (oblique profile), PF1048 (loft wall-to-source map), PF1052 (uncertified NURBS offset net): still. `backward_sheet_faces`, `join_profile_pieces`, `Loop2::circle_from`, `sweep_controlled`, `screw_sweep_with`, `segments::*`, `MatchedSection` and the `srf_offset` rows are unchanged.
+- PF1041 (profile segment kinds): still; `Seg2` is unchanged. #26596 now reads a profile piece too short to show its bend as its curve, not a line; a port of PF1041 takes that rule too.
+- PF1047: done (BM7-1), unaffected.
+- PF1049 (multi-face sheet thicken): still, and wider. The pin adds `thicken_closed` (#26164), closed sheets thickened inward, outward or both ways; scx's `scx_offset::thicken` takes closed sheets, but the symmetric mode is unchecked against the pin.
+- PF1050 (offset beside sweep or blend faces): still. `replace_implicit_offsets` changed only for #25785, a Certify Geometry off mode (not needed).
+- PF1051 (shell of a hollow body): still unproven. The shell's own rules did not change; `shell_with` changed for speed (#25854) and the seam placement for #25653, #25686, #26003 and #26137, so a shell next to a seam builds in more cases at the new pin.
+
+**PF1268-1280.**
+- PF1268 (a turn per edge in precedence groups): now pin code (`EdgeTurn`, `blend_with_turns`, #25510), no longer newer than the pin.
+- PF1269 (reblend), PF1274 (NURBS profile segment), PF1276 (free-form path piece), PF1279 (tangent joins on curved faces): still; the pin code is unchanged.
+- PF1270 (imported screw sweeps): still; #26152 adds a refusal of full-circle sweeps whose profile crosses the centre.
+- PF1271 (overflow's removed edges): still; `overflow_first` changed for #25510, #26215 and #26370, so a port takes the new version.
+- PF1272 (roll refusals): changed. #24737, #26028, #26154, #26159 and #26637 change where rounds roll, so each RollWhy needs its pin behaviour read at the new pin.
+- PF1273 (revolve options): still; the revolve code has 13 new functions to check when it is staffed.
+- PF1275 (law sweeps): still; #26112 and #26337 change how exact sweep walls are certified, #24894, #26109 and #26764 the loft.
+- PF1277 (offsets that change topology on curved faces): changed. #25990, #26575 and #26597 build more offset-face cases.
+- PF1278 (shell RimSplits): changed. #25412, #25822, #26668, #26798 and #26858 build more shells.
+- PF1280 (NURBS intersections): changed. #25488, #25724, #25832, #25837, #26342 and #26443 change the Booleans on spline faces and far from the origin.
+
+**SolidCraft's calls new at 303f928276.** All are kernel logic behind the ops glue; none is SolidCraft code that only moved into ops.
+- scx has it: `thicken_closed` (`scx_offset::thicken`; symmetric mode unchecked), `swept_volume` (`scx_make::sweep_solid::sweep_solid` with a Motion), `dome_with_history` (`scx_local::dome` with its Changes), `silhouettes_on` (`scx_hlr::silhouette`).
+- gap: `EdgeTurn` and `blend_with_turns` (PF1268; scx_blend has one TurnChoice per call), the offset's recorded bound (`offset_bound`), `opposed_segment_splits`, `lines_on_circle`, `refine_circle`. `polar_boxes_built` is a test aid, not ported.
+- partial: `fillet_two_distances` (scx has unequal distances for chamfers only); `plane_face_survives` and `rolled_off_other_face` (scx_blend's carried faces exist, the predicates are not exposed); `same_revolution`; the weld bead angle helpers (scx_weld has beads, not the helpers); the delete-face cylinder and circle helpers (scx_bodyq cylinder_wall and round_joint, scx_algo's three-plane meet, scx_sketch arc_through, scx_local's extend rebuild); the development's charts, `flatten_curves` and `FlatEdge` (scx_sheetmetal and scx_curve charts); `seg_spans`; the projection `*_within` calls and the NET_WORK budget (scx_bodyq::edge_projection, no spline net or budget; SolidCraft's heaviest new use); body queries (TrimmedFace, boundary samples and v spans are missing); `bspline_closest`; `loop_distance`, `segment_crossings`, `segment_point`; `reduce_to_points`.
+- not applicable: `CORNER_EDGES_NOT_COMPUTED` (a refusal name; scx's typed refusal covers it), `run_declining`.

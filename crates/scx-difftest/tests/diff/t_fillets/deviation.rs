@@ -269,7 +269,7 @@ fn fillets_mesh_within_their_chord_across_merged_knots() {
         let call = calls
             .iter()
             .find(|c| format!("{}#{}", c.case, c.index) == key);
-        let got = super::scx_built(call.unwrap(), |body, _, _, _| judge(&body, triangles))
+        let got = super::scx_built(call.unwrap(), |body, _, _, _, _| judge(&body, triangles))
             .unwrap_or_else(|l| Err(l.why()));
         eprintln!("{key}: {got:?}");
         if let Err(e) = got {
@@ -288,7 +288,7 @@ fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
     const KEY: &str = "report-round-branch-tube-under-flange-ledge";
     let calls = super::calls_of(|name| name == KEY);
     let call = calls.iter().find(|c| c.index == 20).unwrap();
-    let found = super::scx_built(call, |body, _, _, _| {
+    let found = super::scx_built(call, |body, _, _, _, _| {
         [0.0101, 0.01, 0.0099, 0.0095, 0.009, 0.007, 0.006].map(|share| {
             let found = meshed(&body, share).map(|(_, m)| violations(&m));
             (share, found)
@@ -315,7 +315,7 @@ fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
 fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
     let calls = super::calls_of(|name| name == "cov-junction-tee-equal-round");
     let call = calls.iter().find(|c| c.index == 3).unwrap();
-    super::scx_built(call, |b, _, _, _| {
+    super::scx_built(call, |b, _, _, _, _| {
         let x = b.bounding_box().unwrap();
         let d = (x.max() - x.min()).length();
         // Each face left, its sharpest angle to 1e-4 rad.

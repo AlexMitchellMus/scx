@@ -49,6 +49,7 @@ members = [
     "crates/scx-weld",
     "crates/scx-fabrication",
     "crates/scx-drawing",
+    "crates/scx-rig",
     "crates/scx-testkit",
     "crates/scx-difftest",
     "xtask",

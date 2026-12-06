@@ -12,9 +12,11 @@
 //!   on both sides, its edges free) of the body's document. Where the plane only touches the
 //!   body (along an edge or a line of a curved face, or at a point) and meets no material,
 //!   the closure is lower-dimensional: the wire and points stages 1 to 4 found, as for a
-//!   sheet. A plane that both crosses the material and touches it apart from the sheet is
-//!   refused as [`SectionUnsupported::TouchBesideSheet`] (a sheet with wires and points
-//!   beside it is not built yet).
+//!   sheet. A plane that both crosses the material and touches it apart from the sheet
+//!   gives the sheet with those wires and points beside it (PF1304, the pin's
+//!   `create_planar_section_curves` keeping touch points and tangent curves beside the
+//!   crossings), a piece ending at a sheet vertex in the sheet's shell; one meeting the
+//!   sheet inside an edge is [`SectionUnsupported::TouchBesideSheet`].
 //! - **A sheet's section** is the wire stages 1 to 4 find ([`intersect`](crate::intersect)'s
 //!   body): every curve where the plane crosses a face, every edge lying in the plane, every
 //!   point where it touches.
@@ -32,7 +34,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FaceSide, RegionId,
     ShellRecord, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Inversion, Line};
+use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
@@ -46,7 +48,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::Incidences;
-use crate::intersect::wire;
+use crate::intersect::{holds, wire, wire_beside};
 use crate::planar::{Reads, face_region_reading};
 
 /// Why a section is not answered yet.
@@ -64,8 +66,9 @@ pub enum SectionUnsupported {
     /// A face of a sheet lies in the plane: its section is the face, not a wire.
     InPlane(FaceId),
     /// The plane crosses a solid's material and also touches it (along a curve or at a
-    /// point) apart from the section's sheet: the sheet with wires and points beside it is
-    /// not built yet.
+    /// point) apart from the section's sheet, and a piece of that touch meets the sheet
+    /// inside one of its edges or joins two of its shells: the edge would need cutting there,
+    /// or the shells joining, which is not built yet.
     TouchBesideSheet,
     /// A sheet's section is a wire: it bounds no material, so it has no regions
     /// ([`plane_section_regions`]).
@@ -258,7 +261,7 @@ fn solid(body: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, Boo
     }
     let zone = cx.doc.resolution().zone().mm();
     if beside(ops, &done.body, &ff, zone)? {
-        return Err(unsupported(SectionUnsupported::TouchBesideSheet));
+        return wire_beside(ops, &found, &ff, done, *cx.doc);
     }
     Ok(done)
 }
@@ -289,17 +292,6 @@ fn beside(ops: Operands<'_>, sheet: &Brep, ff: &FaceFace, zone: f64) -> Result<b
         }
     }
     Ok(false)
-}
-
-/// Whether `p` lies within `zone` of a vertex or an edge of `sheet`.
-fn holds(sheet: &Brep, p: Point3, zone: f64) -> bool {
-    sheet.vertices().any(|v| (v.point() - p).length() <= zone)
-        || sheet.edges().any(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => curve
-                .invert(p, Some(interval))
-                .is_ok_and(|i| matches!(i, Inversion::Inside(f) if f.distance <= zone)),
-            EdgeShape::Collapsed => false,
-        })
 }
 
 /// A sheet's (or, with `only`, one face's) section: the wire stages 1 to 4 find.

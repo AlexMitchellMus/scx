@@ -386,10 +386,11 @@ fn a_plane_that_touches_gives_points_and_wires() {
     on_both(&wall, [1.5, 0.0, 0.0], [1.0, 0.0, 0.0], |p| p.y.abs(), 1e-9);
 }
 
-/// A plane on one solid's face that touches another solid of the same body at a point:
-/// the sheet with a point beside it is not built yet.
+/// A plane on one solid's face that touches another solid of the same body at a point
+/// (PF1304, the pin's `create_planar_section_curves` keeps a touch point beside the
+/// crossings): the sheet with the point beside it, a lone vertex of its own shell.
 #[test]
-fn a_touch_beside_the_sheet_is_unsupported() {
+fn a_touch_beside_the_sheet_is_a_lone_vertex_beside_it() {
     let doc = Document::default();
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -401,12 +402,16 @@ fn a_touch_beside_the_sheet_is_unsupported() {
     )
     .unwrap()
     .body;
-    assert_eq!(
-        run(&two, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc).err(),
-        Some(BooleanError::Unsupported(BooleanUnsupported::Section(
-            SectionUnsupported::TouchBesideSheet
-        )))
-    );
+    let s = cut(&two, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc);
+    assert_eq!((s.faces().len(), s.edges().len()), (1, 4));
+    near(area(&s), 1.0, 1e-9);
+    let lone: Vec<Point3> = s
+        .shells()
+        .flat_map(|sh| sh.record().lone_vertices.clone())
+        .map(|v| s.vertex(v).unwrap().point())
+        .collect();
+    assert_eq!(lone.len(), 1);
+    assert!((lone[0] - Point3::new(5.0, 0.0, 1.0)).length() <= 1e-9);
     // Lower, the plane crosses both: a square and a disc.
     let s = cut(&two, &plane([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]), doc);
     is_sheet(&s, doc);
@@ -512,6 +517,42 @@ fn refusals() {
             SectionUnsupported::InPlane(_)
         )))
     ));
+}
+
+/// A plane on one solid's face and tangent to a cylinder of the same body along a line
+/// (PF1304): the square sheet with the line beside it, a wire of its own shell.
+#[test]
+fn a_tangent_line_beside_the_sheet_is_a_wire_beside_it() {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let two = boolean(
+        &cuboid([0.0; 3], [1.0; 3], doc),
+        &cyl([3.0, 5.0, 0.0], 2.0, 4.0, doc),
+        BooleanOp::Union,
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let s = cut(&two, &plane([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]), doc);
+    assert_eq!(s.faces().len(), 1);
+    near(area(&s), 1.0, 1e-9);
+    let wires: Vec<f64> = s
+        .shells()
+        .flat_map(|sh| sh.record().wires.clone())
+        .map(|e| {
+            scx_mass::edge_length(
+                s.edge(e).unwrap(),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .collect();
+    same(&wires, &[4.0]);
+    on_both(&s, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], |_| 0.0, 1e-9);
 }
 
 /// The same body and plane give the same answer and the same work.

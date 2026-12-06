@@ -1,0 +1,27 @@
+# Written for solidcorex.
+[package]
+name = "scx-rig"
+description = "SolidCraft's kernel calls (the rig's traced call vocabulary) mapped to scx: opening the rig's body records and running each traced operation through scx"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-num = { path = "../scx-num" }
+scx-brep = { path = "../scx-brep" }
+scx-planar = { path = "../scx-planar" }
+scx-make = { path = "../scx-make" }
+scx-boolean = { path = "../scx-boolean" }
+scx-import-sc = { path = "../scx-import-sc" }
+scx-blend = { path = "../scx-blend" }
+scx-bodyq = { path = "../scx-bodyq" }
+scx-offset = { path = "../scx-offset" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+scx-mass = { path = "../scx-mass" }
+
+[lints]
+workspace = true

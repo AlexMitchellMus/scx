@@ -13,7 +13,7 @@ use scx_num::extent1d::Extent1d;
 use scx_testkit::bodies::made::wire;
 
 use super::{cuboid, pt, unit};
-use crate::{BooleanOp, BooleanUnsupported, boolean};
+use crate::{BooleanOp, boolean};
 
 fn line(x0: f64, x1: f64) -> (Curve, Extent1d) {
     let l = Line::new(
@@ -230,17 +230,14 @@ fn lone_vertices_follow_the_same_rule() {
     assert!(lone(&run(&a2, &b, BooleanOp::Intersect, doc)).is_empty());
 }
 
-#[test]
-fn a_shell_of_faces_and_wires_is_refused() {
-    let doc = Document::default();
+/// The unit block with a wire from its corner at the origin out along -x to (-1, 0, 0), in
+/// the shell that holds the faces: the wire shares the face shell's vertex.
+fn hanging_wire(doc: Document) -> Brep {
     let a = unit(doc);
     let mut d = a.edit();
-    let (curve, interval) = line(2.0, 3.0);
-    let _ = (curve, interval);
-    // From a corner of the block, out along -x: the wire shares the face shell's vertex.
-    let s = a.vertices().next().unwrap();
-    let p = s.point();
-    let curve = Curve::Line(Line::new(p, scx_num::vector3d::Vec3::new(-1.0, 0.0, 0.0)).unwrap());
+    let s = a.vertices().find(|v| v.point() == pt([0.0; 3])).unwrap();
+    let curve =
+        Curve::Line(Line::new(s.point(), scx_num::vector3d::Vec3::new(-1.0, 0.0, 0.0)).unwrap());
     let interval = Extent1d::new(0.0, 1.0).unwrap();
     let e = d.add_vertex(VertexRecord::new(curve.point(1.0))).unwrap();
     let edge = d
@@ -249,33 +246,72 @@ fn a_shell_of_faces_and_wires_is_refused() {
             [s.id(), e],
         ))
         .unwrap();
-    // The wire joins the shell that has faces: no second shell is made.
     let shell = a
         .shells()
-        .find(|s| s.faces().next().is_some())
+        .find(|s| s.faces().next().is_some() && !s.region().is_solid())
         .unwrap()
         .id();
     d.shell_mut(shell).unwrap().wires.push(edge);
-    let (mixed, _) = d
-        .finish(&doc)
+    d.finish(&doc)
         .map_err(|u| format!("{:?}", u.cause))
-        .unwrap();
-    let settings = Settings::new();
-    let mut scratch = Scratch::new();
-    let stop = Stop::new();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let r = boolean(
-        &mixed,
-        &cuboid([0.5; 3], [1.5; 3], doc),
-        BooleanOp::Union,
-        &mut cx,
-    );
-    assert!(matches!(
-        r,
-        Err(crate::BooleanError::Unsupported(
-            BooleanUnsupported::WireInFaceShell { .. }
-        ))
-    ));
+        .unwrap()
+        .0
+}
+
+/// The wire edges of `body` that share a vertex with a face, as (length, whether in a
+/// solid region), each checked to lie in a shell that also holds faces.
+fn attached(body: &Brep) -> Vec<(f64, bool)> {
+    let mut out = Vec::new();
+    for s in body.shells() {
+        for &e in &s.record().wires {
+            let ed = body.edge(e).unwrap();
+            let at_face = [ed.start(), ed.end()]
+                .iter()
+                .any(|v| v.edges().any(|x| !x.is_wire()));
+            if !at_face {
+                continue;
+            }
+            assert!(
+                s.faces().next().is_some(),
+                "{e}: attached wire in a wire shell"
+            );
+            let EdgeShape::Curve { interval, .. } = ed.shape() else {
+                panic!("not a curve")
+            };
+            out.push((interval.length(), s.region().is_solid()));
+        }
+    }
+    out
+}
+
+/// PF1294 (the pin's `intersect_topology` meets wire edges in any shell): a wire hanging off
+/// a vertex of a face shell is cut and placed as any wire; where the result keeps the vertex,
+/// the kept stretch stays on it, in the result's face shell of the stretch's region.
+#[test]
+fn a_wire_hanging_off_a_kept_face_vertex_stays_on_it() {
+    let doc = Document::default();
+    let a = hanging_wire(doc);
+    let b = cuboid([0.5; 3], [1.5; 3], doc);
+    // The corner is far from b: a union and a subtraction keep it and the whole wire, in
+    // the outside; an intersection drops both (the wire lies in b's void).
+    for op in [BooleanOp::Union, BooleanOp::Subtract] {
+        let r = run(&a, &b, op, doc);
+        close(&attached(&r), &[(1.0, false)]);
+        close(&wires(&r), &[(1.0, false)]);
+    }
+    assert!(wires(&run(&a, &b, BooleanOp::Intersect, doc)).is_empty());
+}
+
+/// A block over the corner takes the vertex away: the wire's stretch inside it goes, and the
+/// stretch beyond is kept as a wire of its own shell.
+#[test]
+fn a_wire_whose_face_vertex_is_cut_away_is_kept_free() {
+    let doc = Document::default();
+    let a = hanging_wire(doc);
+    let b = cuboid([-0.5; 3], [0.5; 3], doc);
+    let r = run(&a, &b, BooleanOp::Subtract, doc);
+    assert!(attached(&r).is_empty());
+    close(&wires(&r), &[(0.5, false)]);
 }
 
 fn vertical_wire(at: [f64; 2], doc: Document) -> Brep {

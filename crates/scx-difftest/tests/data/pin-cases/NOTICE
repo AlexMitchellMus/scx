@@ -11,15 +11,17 @@ solidcore's own attribution (SMLib, USD BRep, NVIDIA, Apache-2.0) is in the repo
 
 What is here, and where it comes from at the pin:
 
-  kernel_cases/    crates/solidcore/tests/kernel_cases: the case files (<area>/<case>.json)
-                   that hold a boolean or union_all call (read by t_booleans) or, directly in
-                   fillets/, a blend call (read by t_fillets), with the .bodies.json.gz each
-                   names. Not copied: the case renders (.jpg), manifest.json, the READMEs and
-                   every case that no test replays.
+  kernel_cases/    crates/solidcore/tests/kernel_cases: every case file (<area>/<case>.json)
+                   that traces a kernel call (SolidCraft's rig export: the calls, the rig's own
+                   result and the case's expected answer), all of which t_rig replays through
+                   scx-rig (t_booleans, t_split_cases and t_fillets read their own calls of
+                   them), with the .bodies.json.gz each names. Not copied: the case renders
+                   (.jpg), manifest.json, the READMEs and the cases that trace no call.
   kernel_cases/ladder/
-                   the 82 ladder cases (tiers of generated parts, exported from the
+                   the 150 ladder cases (tiers of generated parts, exported from the
                    SolidCraft rig). They are one directory so they can go in one step: delete
-                   it and take "ladder" out of AREAS in t_booleans.rs (and bless the counts).
+                   it and take "ladder" out of AREAS in t_booleans.rs (and bless the counts
+                   of t_booleans and t_rig).
   step-fixtures/   crates/solidcore-step/tests/fixtures (the Discord-origin file is left out),
                    crates/step-export/src/tetra_disk.stp and
                    crates/solidcore-ops/tests/data/assembly_extract.stp: read by t_p21.

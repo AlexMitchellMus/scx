@@ -77,6 +77,7 @@ pub mod t_pcurve;
 pub mod t_pcurve_write;
 pub mod t_pset;
 pub mod t_rest;
+pub mod t_rig;
 pub mod t_rng;
 pub mod t_seam;
 pub mod t_sheet;

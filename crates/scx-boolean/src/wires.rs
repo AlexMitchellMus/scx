@@ -7,9 +7,11 @@
 //! so the six stages that build a solid never meet them. They are kept or dropped by where
 //! they lie against the other operands, after the stages have run on the operands without them:
 //!
-//! 1. A shell of an operand that holds wires or lone vertices and no face is taken out of a
-//!    copy of the operand ([`Wires::of`]). The stages run on the copies. A shell that holds
-//!    both faces and wires is [`BooleanUnsupported::WireInFaceShell`].
+//! 1. The wires and lone vertices of an operand are taken out of a copy of it
+//!    ([`Wires::of`]): a shell that holds nothing else goes with them, a shell that also
+//!    holds faces stays with its faces (PF1294; the pin's `intersect_topology` meets wire
+//!    edges in any shell). A wire's end at a vertex a face's edge also uses stays in the
+//!    copy: the wire is *attached* there. The stages run on the copies.
 //! 2. Each wire edge is cut where it meets each other operand
 //!    ([`wire_cuts`](crate::contact): the stage 2 tests of an edge against the other's faces,
 //!    edges and vertices), and the stretches between the cuts are each placed by the class of
@@ -33,7 +35,12 @@
 //!      others' dropped.
 //! 4. Each kept stretch is written into the result in the region it lies in (the class of its
 //!    middle against the result), the stretches that touch in one region joined into one shell.
-//!    Neighbouring stretches kept in one region are one edge.
+//!    Neighbouring stretches kept in one region are one edge. A stretch ending at an attached
+//!    end whose vertex the result kept (the result's vertex within coincidence of it) ends at
+//!    that vertex, and the stretches joined to it go into the result's shell in their region
+//!    that holds a face at the vertex. Stretches that would join two such shells are
+//!    [`BooleanUnsupported::WireInFaceShell`]: the two shells would become one, which
+//!    the result's shells do not record.
 //!
 //! The selection is the rule of [`merge`](crate::merge())'s `select`, `combine`, `boolean` and
 //! `boolean_all`, which fold through `boolean`. No sample places a stretch.
@@ -49,6 +56,7 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::Point3;
 
 use crate::boolean::NoItems;
@@ -70,6 +78,8 @@ struct Wire {
     curve: Curve,
     interval: Extent1d,
     end_recs: [VertexRecord; 2],
+    /// Whether each end's vertex is also on an edge a face uses (PF1294).
+    attached: [bool; 2],
     geom: EdgeGeom,
 }
 
@@ -98,7 +108,7 @@ impl Wires {
     ///
     /// # Errors
     ///
-    /// [`BooleanUnsupported::WireInFaceShell`] for a shell with faces and wires.
+    /// A draft failure is [`BooleanError::Defect`].
     pub(crate) fn of(operands: &[&Brep], doc: Document) -> Result<Option<Self>, BooleanError> {
         if !operands.iter().any(|b| has_wires(b)) {
             return Ok(None);
@@ -108,8 +118,8 @@ impl Wires {
             stripped: Vec::new(),
             parts: Vec::new(),
         };
-        for (i, &body) in operands.iter().enumerate() {
-            let (s, p) = strip(body, number(i), doc)?;
+        for &body in operands {
+            let (s, p) = strip(body, doc)?;
             w.originals.push(body.clone());
             w.stripped.push(s);
             w.parts.push(p);
@@ -240,23 +250,23 @@ impl Wires {
     }
 }
 
-/// `body` without its wire-only shells, and what they held.
-fn strip(body: &Brep, operand: Operand, doc: Document) -> Result<(Brep, Parts), BooleanError> {
+/// Whether a face uses an edge at `v`: the vertex stays with the faces when its wires go.
+fn on_a_face(body: &Brep, v: VertexId) -> bool {
+    body.vertex(v)
+        .is_some_and(|x| x.edges().any(|e| !e.is_wire()))
+}
+
+/// `body` without its wires and lone vertices, and what they held: a shell of nothing else
+/// goes with them, a shell with faces stays.
+fn strip(body: &Brep, doc: Document) -> Result<(Brep, Parts), BooleanError> {
     let mut parts = Parts::default();
     let mut gone: Vec<ShellId> = Vec::new();
+    let mut emptied: Vec<ShellId> = Vec::new();
     let mut ends: Vec<VertexId> = Vec::new();
     for s in body.shells() {
         let rec = s.record();
         if rec.wires.is_empty() && rec.lone_vertices.is_empty() {
             continue;
-        }
-        if s.faces().next().is_some() {
-            return Err(BooleanError::Unsupported(
-                BooleanUnsupported::WireInFaceShell {
-                    operand,
-                    shell: s.id(),
-                },
-            ));
         }
         for &e in &rec.wires {
             let Some(ed) = body.edge(e) else {
@@ -269,14 +279,22 @@ fn strip(body: &Brep, operand: Operand, doc: Document) -> Result<(Brep, Parts), 
                         .ok_or(BooleanError::Defect(BooleanDefect::Draft))
                 };
                 let g = ed.geometry();
+                let attached = g.ends.map(|v| on_a_face(body, v));
                 parts.wires.push(Wire {
                     end_recs: [rec(g.ends[0])?, rec(g.ends[1])?],
+                    attached,
                     edge: e,
                     curve: curve.clone(),
                     interval: *interval,
                     geom: g.clone(),
                 });
-                ends.extend(g.ends);
+                ends.extend(
+                    g.ends
+                        .into_iter()
+                        .zip(attached)
+                        .filter(|&(_, a)| !a)
+                        .map(|(v, _)| v),
+                );
             }
         }
         for &v in &rec.lone_vertices {
@@ -284,9 +302,20 @@ fn strip(body: &Brep, operand: Operand, doc: Document) -> Result<(Brep, Parts), 
                 parts.lone.push((v, vx.record().clone()));
             }
         }
-        gone.push(s.id());
+        if s.faces().next().is_some() {
+            emptied.push(s.id());
+        } else {
+            gone.push(s.id());
+        }
     }
     let mut draft = body.edit();
+    for s in emptied {
+        let sh = draft
+            .shell_mut(s)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        sh.wires.clear();
+        sh.lone_vertices.clear();
+    }
     for w in &parts.wires {
         draft.remove_edge(w.edge);
     }
@@ -405,12 +434,29 @@ fn write(
     let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
     let mut owner: BTreeMap<VertexId, usize> = BTreeMap::new();
     let mut written: Vec<(usize, RegionId, EdgeId)> = Vec::new();
+    // The result's face shell each stretch attached at a kept vertex joins (PF1294).
+    let mut joins: Vec<(usize, ShellId)> = Vec::new();
     for (i, k) in kept.iter().enumerate() {
         let mut made: Vec<VertexId> = Vec::with_capacity(2);
         let [r0, r1] = &k.wire.end_recs;
         for t in k.at {
             let key = (k.operand.raw(), k.wire.edge.raw(), t.to_bits(), k.region);
-            let v = if let Some(&v) = vertices.get(&key) {
+            let end = if t == k.wire.interval.min() {
+                Some((0, r0))
+            } else if t == k.wire.interval.max() {
+                Some((1, r1))
+            } else {
+                None
+            };
+            let at_face = end
+                .filter(|&(j, _)| k.wire.attached.get(j) == Some(&true))
+                .and_then(|(_, rec)| kept_vertex(&done.body, rec));
+            let v = if let Some(v) = at_face {
+                let shell = face_shell(&done.body, v, k.region)
+                    .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+                joins.push((i, shell));
+                v
+            } else if let Some(&v) = vertices.get(&key) {
                 v
             } else {
                 let rec = if t == k.wire.interval.min() {
@@ -461,8 +507,34 @@ fn write(
         }
         written.push((i, k.region, id));
     }
+    // Each group of stretches joined at a kept vertex goes into that vertex's face shell.
+    let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
+    for (i, shell) in joins {
+        let root = find(&mut parent, i);
+        match into.get(&root) {
+            Some(&s) if s != shell => {
+                return Err(BooleanError::Unsupported(
+                    BooleanUnsupported::WireInFaceShell {
+                        operand: kept.get(i).map_or_else(|| number(0), |k| k.operand),
+                        shell,
+                    },
+                ));
+            }
+            _ => {
+                into.insert(root, shell);
+            }
+        }
+    }
     for (i, region, edge) in written {
         let root = find(&mut parent, i);
+        if let Some(&s) = into.get(&root) {
+            draft
+                .shell_mut(s)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+                .wires
+                .push(edge);
+            continue;
+        }
         shells
             .entry((region, root))
             .or_insert_with(|| ShellRecord::new(region))
@@ -490,6 +562,36 @@ fn write(
         changes,
         Report::empty(done.report.work + used),
     ))
+}
+
+/// The result's vertex standing for an attached wire end `rec`: the nearest vertex on an
+/// edge a face uses within the coincidence of the two; `None` where the result dropped it.
+fn kept_vertex(body: &Brep, rec: &VertexRecord) -> Option<VertexId> {
+    let res = body.resolution();
+    let acc = |r: Option<&scx_num::cert::Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
+    let own = acc(rec.accuracy.as_deref());
+    body.vertices()
+        .filter(|v| v.edges().any(|e| !e.is_wire()))
+        .filter_map(|v| {
+            let d = v.point().distance(rec.point);
+            let c = coincident(res, own, acc(v.accuracy())).mm();
+            (d <= c).then_some((d, v.id()))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, v)| v)
+}
+
+/// The shell of `body` in `region` that holds a face at vertex `v`.
+pub(crate) fn face_shell(body: &Brep, v: VertexId, region: RegionId) -> Option<ShellId> {
+    let vx = body.vertex(v)?;
+    vx.edges().flat_map(scx_brep::Edge::fins).find_map(|fin| {
+        let f = body.face(fin.face)?;
+        [FaceSide::Front, FaceSide::Back]
+            .into_iter()
+            .map(|side| f.shell(side))
+            .find(|s| s.record().region == region)
+            .map(scx_brep::Shell::id)
+    })
 }
 
 fn draft_defect<E>(_: E) -> BooleanError {
