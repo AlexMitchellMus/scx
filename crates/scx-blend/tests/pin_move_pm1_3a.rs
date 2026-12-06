@@ -263,7 +263,6 @@ fn a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds() {
 /// #23000: the smallest turn, where the Boolean keeps the ball's great circle through both
 /// poles as the rim.
 #[test]
-#[ignore = "Open: at 1e-5 rad the rim's two edges through the poles do not join there (Read Collapsed), research 88 fillet-corner slice 1"]
 fn a_round_on_a_spheres_rim_turned_a_little_builds() {
     rounds_turned_rims(&TURNS[..1]);
 }
