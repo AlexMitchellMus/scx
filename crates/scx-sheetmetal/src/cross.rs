@@ -20,9 +20,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::chart::arc_as_conics;
 use crate::hermite::ROUNDING;
-use crate::seg::{Seg, arc_angles};
+use crate::seg::{SegMeasure, arc_angles};
+use scx_planar::Segment;
 
 /// How near (mm) two points are one: a crossing found twice, a rip's end on its outline, two
 /// edges' ends that meet.
@@ -86,31 +86,14 @@ fn point_of(h: H) -> Option<Point2> {
     (w > 0.0).then(|| Point2::new(x / w, y / w))
 }
 
-/// A segment's rational Bézier spans as homogeneous points, in the order it runs: a line one
-/// span of degree 1, an arc its conic pieces of at most a quarter turn each, any other curve its
-/// own control points.
-fn spans(s: &Seg) -> Vec<Vec<H>> {
-    let h = |p: Point2, w: f64| [p.x * w, p.y * w, w];
-    match s {
-        &Seg::Line { start, end } => vec![vec![h(start, 1.0), h(end, 1.0)]],
-        &Seg::Arc {
-            centre,
-            start,
-            end,
-            sense,
-        } => arc_as_conics(centre, start, end, sense)
-            .into_iter()
-            .map(|(a, apex, b, w)| vec![h(a, 1.0), h(apex, w), h(b, 1.0)])
-            .collect(),
-        &Seg::Conic {
-            start,
-            apex,
-            end,
-            weight,
-        } => vec![vec![h(start, 1.0), h(apex, weight), h(end, 1.0)]],
-        Seg::Cubic { points } => vec![points.iter().map(|p| h(*p, 1.0)).collect()],
-        Seg::Bezier { points } => vec![points.iter().map(|p| h(*p, 1.0)).collect()],
-    }
+/// A segment's rational Bézier spans as homogeneous points, in the order it runs
+/// ([`crate::seg::spans`]): a line one span of degree 1, an arc or an ellipse arc its conic
+/// pieces of at most a quarter turn each, any other curve its own control points.
+fn spans(s: &Segment) -> Vec<Vec<H>> {
+    crate::seg::spans(s)
+        .into_iter()
+        .map(|span| span.into_iter().map(|h| [h.xy.x, h.xy.y, h.w]).collect())
+        .collect()
 }
 
 /// Halvings of one span before [`loop_holds`] leaves its point undecided (the pin's).
@@ -120,7 +103,7 @@ const HOLD_HALVINGS: u32 = 48;
 /// `Loop2::holds` and `spans_hold`): the ray from `p` along `+x` crosses the loop's spans, and the
 /// straight joins between spans that do not meet, an odd number of times. `None` when a span
 /// cannot be decided: `p` on the loop or within rounding of it.
-pub(crate) fn loop_holds(segs: &[Seg], p: Point2) -> Option<bool> {
+pub(crate) fn loop_holds(segs: &[Segment], p: Point2) -> Option<bool> {
     let all: Vec<Vec<H>> = segs.iter().flat_map(spans).collect();
     let mut odd = false;
     for (here, next) in all.iter().zip(all.iter().cycle().skip(1)) {
@@ -184,7 +167,7 @@ const EXTENT_PIECES: usize = 4096;
 /// any other curve to within `eps`, by halving its spans until their control points' projections
 /// bound the extreme that tightly. `None` for an `eps` that is not finite and above 0, an empty
 /// loop, or a span that will not tighten within [`EXTENT_PIECES`].
-pub(crate) fn extent_along(segs: &[Seg], d: Vec2, eps: f64) -> Option<(f64, f64)> {
+pub(crate) fn extent_along(segs: &[Segment], d: Vec2, eps: f64) -> Option<(f64, f64)> {
     if !(eps.is_finite() && eps > 0.0) || segs.is_empty() {
         return None;
     }
@@ -198,11 +181,11 @@ pub(crate) fn extent_along(segs: &[Seg], d: Vec2, eps: f64) -> Option<(f64, f64)
 
 /// The greatest `d · p` over the points of `s`: a line's ends; an arc's ends, or its circle's
 /// point along `d` where the arc passes it; any other curve's spans by [`span_max_along`].
-fn seg_max_along(s: &Seg, d: Vec2, eps: f64) -> Option<f64> {
+fn seg_max_along(s: &Segment, d: Vec2, eps: f64) -> Option<f64> {
     let along = |p: Point2| d.x * p.x + d.y * p.y;
     match *s {
-        Seg::Line { start, end } => Some(along(start).max(along(end))),
-        Seg::Arc { centre, .. } => Some(if arc_miss(s, d) == 0.0 {
+        Segment::Line { start, end } => Some(along(start).max(along(end))),
+        Segment::Arc { centre, .. } => Some(if arc_miss(s, d) == 0.0 {
             along(centre) + arc_radius(s)[0]
         } else {
             along(s.start()).max(along(s.end()))
@@ -245,21 +228,28 @@ fn span_max_along(span: Vec<H>, d: Vec2, eps: f64) -> Option<f64> {
     best.is_finite().then_some(best)
 }
 
-/// The parameter of the arc `s` at its point `at`: from the angle of `at` round its centre. A
-/// point a little before its start or past its end is taken onto the nearer end.
-fn arc_param(s: &Seg, at: Point2) -> f64 {
-    let Seg::Arc {
+/// The parameter of the arc or ellipse arc `s` at its point `at`: from the angle of `at` round
+/// its centre (an ellipse's in its own axes, the angle its parameter runs evenly with). A point
+/// a little before its start or past its end is taken onto the nearer end.
+fn arc_param(s: &Segment, at: Point2) -> f64 {
+    let (a0, sweep, angle) = if let Some((c, m, n, a0, sweep)) = crate::seg::ellipse_frame(s) {
+        let d = at - c;
+        let angle = fmath::atan2(d.dot(n) / n.dot(n), d.dot(m) / m.dot(m));
+        (a0, sweep, angle)
+    } else if let Segment::Arc {
         centre,
         start,
         end,
         sense,
     } = *s
-    else {
+    {
+        let [_, a0, sweep] = arc_angles(centre, start, end, sense);
+        let d = at - centre;
+        (a0, sweep, fmath::atan2(d.y, d.x))
+    } else {
         return 0.0;
     };
-    let [_, a0, sweep] = arc_angles(centre, start, end, sense);
-    let d = at - centre;
-    let turn = ((fmath::atan2(d.y, d.x) - a0) * sweep.signum()).rem_euclid(TAU);
+    let turn = ((angle - a0) * sweep.signum()).rem_euclid(TAU);
     let span = sweep.abs();
     if turn <= span {
         if span > 0.0 { turn / span } else { 0.0 }
@@ -271,8 +261,8 @@ fn arc_param(s: &Seg, at: Point2) -> f64 {
 }
 
 /// How far (radians) past its ends the way `d` from an arc's centre lies: 0 within the arc.
-fn arc_miss(s: &Seg, d: Vec2) -> f64 {
-    let Seg::Arc {
+fn arc_miss(s: &Segment, d: Vec2) -> f64 {
+    let Segment::Arc {
         centre,
         start,
         end,
@@ -292,10 +282,10 @@ fn arc_miss(s: &Seg, d: Vec2) -> f64 {
 }
 
 /// The parameter on `s` of its point `at`, `x` along its span `k` (see [`spans`]): the span's own
-/// where `s` is one span, an arc's from the angle of `at`.
-fn seg_param(s: &Seg, x: f64, at: Point2) -> f64 {
+/// where `s` is one span, an arc's or an ellipse arc's from the angle of `at`.
+fn seg_param(s: &Segment, x: f64, at: Point2) -> f64 {
     match s {
-        Seg::Arc { .. } => arc_param(s, at),
+        Segment::Arc { .. } | Segment::Ellipse { .. } => arc_param(s, at),
         _ => x,
     }
 }
@@ -499,10 +489,14 @@ fn line_circle(p0: Point2, p1: Point2, c: Point2, r: f64) -> Vec<f64> {
 /// and a curve: the curve put into the arc's circle, `|N - c W|² - r² W²`, likewise. Two curves:
 /// pieces of their spans halved until their hulls part or both are within [`CROSSING_FINE`] of
 /// the curves' size.
-fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, Unresolved> {
+fn meetings(
+    sa: &Segment,
+    sb: &Segment,
+    budget: &mut Budget,
+) -> Result<Vec<(f64, f64)>, Unresolved> {
     let swap = |v: Vec<(f64, f64)>| v.into_iter().map(|(x, y)| (y, x)).collect();
     Ok(match (sa, sb) {
-        (&Seg::Line { start: p0, end: p1 }, &Seg::Line { start: q0, end: q1 }) => {
+        (&Segment::Line { start: p0, end: p1 }, &Segment::Line { start: q0, end: q1 }) => {
             let (d1, d2) = (p1 - p0, q1 - q0);
             let den = d1.cross(d2);
             if den.abs() <= 1e-15 * d1.length() * d2.length() {
@@ -511,7 +505,7 @@ fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, 
             let (s, r) = ((q0 - p0).cross(d2) / den, (q0 - p0).cross(d1) / den);
             on(s).zip(on(r)).into_iter().collect()
         }
-        (&Seg::Line { start, end }, &Seg::Arc { centre, .. }) => {
+        (&Segment::Line { start, end }, &Segment::Arc { centre, .. }) => {
             let [r, ..] = arc_radius(sb);
             line_circle(start, end, centre, r)
                 .into_iter()
@@ -522,7 +516,7 @@ fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, 
                 })
                 .collect()
         }
-        (&Seg::Arc { centre: c1, .. }, &Seg::Arc { centre: c2, .. }) => {
+        (&Segment::Arc { centre: c1, .. }, &Segment::Arc { centre: c2, .. }) => {
             let ([r1, ..], [r2, ..]) = (arc_radius(sa), arc_radius(sb));
             let e = c2 - c1;
             let d = e.length();
@@ -551,13 +545,13 @@ fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, 
                 .map(|x| (arc_param(sa, x), arc_param(sb, x)))
                 .collect()
         }
-        (&Seg::Line { start, end }, _) => line_meetings(start, end, sb, budget)?
+        (&Segment::Line { start, end }, _) => line_meetings(start, end, sb, budget)?
             .into_iter()
             .filter_map(|(r, v)| Some((on(r)?, v)))
             .collect(),
-        (_, Seg::Line { .. }) => swap(meetings(sb, sa, budget)?),
-        (&Seg::Arc { centre, .. }, _) => circle_meetings(sa, centre, sb, budget)?,
-        (_, Seg::Arc { .. }) => swap(meetings(sb, sa, budget)?),
+        (_, Segment::Line { .. }) => swap(meetings(sb, sa, budget)?),
+        (&Segment::Arc { centre, .. }, _) => circle_meetings(sa, centre, sb, budget)?,
+        (_, Segment::Arc { .. }) => swap(meetings(sb, sa, budget)?),
         _ => {
             let (ka, kb) = (spans(sa), spans(sb));
             let size = |h: &H| match point_of(*h) {
@@ -581,9 +575,9 @@ fn meetings(sa: &Seg, sb: &Seg, budget: &mut Budget) -> Result<Vec<(f64, f64)>, 
 }
 
 /// An arc's radius, start angle and sweep ([`arc_angles`]); NaNs for any other segment.
-fn arc_radius(s: &Seg) -> [f64; 3] {
+fn arc_radius(s: &Segment) -> [f64; 3] {
     match *s {
-        Seg::Arc {
+        Segment::Arc {
             centre,
             start,
             end,
@@ -598,7 +592,7 @@ fn arc_radius(s: &Seg) -> [f64; 3] {
 fn line_meetings(
     a: Point2,
     b: Point2,
-    s: &Seg,
+    s: &Segment,
     budget: &mut Budget,
 ) -> Result<Vec<(f64, f64)>, Unresolved> {
     let d = b - a;
@@ -630,9 +624,9 @@ fn line_meetings(
 /// circle's equation, `(X - cx W)² + (Y - cy W)² - r² W²`, and each root kept where it lies on
 /// the arc.
 fn circle_meetings(
-    arc: &Seg,
+    arc: &Segment,
     centre: Point2,
-    s: &Seg,
+    s: &Segment,
     budget: &mut Budget,
 ) -> Result<Vec<(f64, f64)>, Unresolved> {
     let [r, ..] = arc_radius(arc);
@@ -755,10 +749,10 @@ fn apart(qa: &[Point2], qb: &[Point2], margin: f64) -> bool {
 }
 
 /// The boxes of `segs`, each widened by [`ON_OUTLINE`], with the places of those that have one.
-fn boxes(segs: &[Seg]) -> (Vec<usize>, Vec<Extent2d>) {
+fn boxes(segs: &[Segment]) -> (Vec<usize>, Vec<Extent2d>) {
     segs.iter()
         .enumerate()
-        .filter_map(|(i, s)| Some((i, s.hull()?.expanded(ON_OUTLINE)?)))
+        .filter_map(|(i, s)| Some((i, s.bounds()?.expanded(ON_OUTLINE)?)))
         .unzip()
 }
 
@@ -771,8 +765,8 @@ fn boxes(segs: &[Seg]) -> (Vec<usize>, Vec<Extent2d>) {
 /// # Errors
 /// [`Unresolved`] where a pair's meetings are, or the budget is spent.
 pub(crate) fn crossings(
-    a: &[Seg],
-    b: &[Seg],
+    a: &[Segment],
+    b: &[Segment],
     budget: &mut Budget,
 ) -> Result<Vec<Crossing>, Unresolved> {
     let ((ia_of, ea), (ib_of, eb)) = (boxes(a), boxes(b));
@@ -789,8 +783,8 @@ pub(crate) fn crossings(
         for (mut u, mut v) in meetings(sa, sb, budget)? {
             // Onto the edges themselves: Newton on a(u) = b(v).
             for _ in 0..NEWTON_STEPS {
-                let f = sa.point_at(u) - sb.point_at(v);
-                let (du, dv) = (sa.derivative(u), sb.derivative(v));
+                let f = sa.at(u) - sb.at(v);
+                let (du, dv) = (sa.derivative_at(u), sb.derivative_at(v));
                 let det = du.cross(-dv);
                 if f.length() <= 1e-13 || det.abs() <= 1e-300 {
                     break;
@@ -798,9 +792,9 @@ pub(crate) fn crossings(
                 let (step_u, step_v) = ((-f).cross(-dv) / det, du.cross(-f) / det);
                 (u, v) = ((u + step_u).clamp(0.0, 1.0), (v + step_v).clamp(0.0, 1.0));
             }
-            let x = sa.point_at(u);
+            let x = sa.at(u);
             let fresh = out.iter().all(|c| c.at.distance(x) > ON_OUTLINE);
-            if x.distance(sb.point_at(v)) <= ON_OUTLINE && fresh {
+            if x.distance(sb.at(v)) <= ON_OUTLINE && fresh {
                 out.push(Crossing {
                     ia,
                     u,
@@ -820,8 +814,12 @@ pub(crate) fn crossings(
 ///
 /// # Errors
 /// As [`roots`].
-pub(crate) fn square_to(s: &Seg, way: Vec2, budget: &mut Budget) -> Result<Vec<f64>, Unresolved> {
-    if matches!(s, Seg::Line { .. } | Seg::Arc { .. }) {
+pub(crate) fn square_to(
+    s: &Segment,
+    way: Vec2,
+    budget: &mut Budget,
+) -> Result<Vec<f64>, Unresolved> {
+    if matches!(s, Segment::Line { .. } | Segment::Arc { .. }) {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -832,7 +830,12 @@ pub(crate) fn square_to(s: &Seg, way: Vec2, budget: &mut Budget) -> Result<Vec<f
             .zip(&dy)
             .map(|(x, y)| x * way.x + y * way.y)
             .collect();
-        out.extend(roots(&g, size * way.length(), budget)?);
+        for x in roots(&g, size * way.length(), budget)? {
+            out.push(match span_point(&c, x) {
+                Some(at) => seg_param(s, x, at),
+                None => x,
+            });
+        }
     }
     Ok(out)
 }
@@ -842,9 +845,13 @@ pub(crate) fn square_to(s: &Seg, way: Vec2, budget: &mut Budget) -> Result<Vec<f
 ///
 /// # Errors
 /// As [`roots`].
-pub(crate) fn nearest(s: &Seg, p: Point2, budget: &mut Budget) -> Result<(f64, f64), Unresolved> {
+pub(crate) fn nearest(
+    s: &Segment,
+    p: Point2,
+    budget: &mut Budget,
+) -> Result<(f64, f64), Unresolved> {
     let t = match *s {
-        Seg::Line { start, end } => {
+        Segment::Line { start, end } => {
             let d = end - start;
             let l2 = d.dot(d);
             if l2 > 0.0 {
@@ -853,11 +860,11 @@ pub(crate) fn nearest(s: &Seg, p: Point2, budget: &mut Budget) -> Result<(f64, f
                 0.0
             }
         }
-        Seg::Arc { .. } => arc_param(s, p),
+        Segment::Arc { .. } => arc_param(s, p),
         _ => {
             let mut best = (0.0, s.start().distance(p));
             let mut consider = |t: f64| {
-                let d = s.point_at(t).distance(p);
+                let d = s.at(t).distance(p);
                 if d < best.1 {
                     best = (t, d);
                 }
@@ -876,14 +883,19 @@ pub(crate) fn nearest(s: &Seg, p: Point2, budget: &mut Budget) -> Result<(f64, f
                     .iter()
                     .map(|&[x, y, w]| x.abs() + y.abs() + (p.x.abs() + p.y.abs()) * w.abs())
                     .fold(0.0, f64::max);
-                for t in roots(&g, size * far, budget)? {
-                    consider(t);
+                for x in roots(&g, size * far, budget)? {
+                    // an ellipse's spans are its conic pieces: the root's point read back as
+                    // the segment's own parameter
+                    match span_point(&c, x) {
+                        Some(at) => consider(seg_param(s, x, at)),
+                        None => consider(x),
+                    }
                 }
             }
             return Ok(best);
         }
     };
-    Ok((t, s.point_at(t).distance(p)))
+    Ok((t, s.at(t).distance(p)))
 }
 
 /// Where `p` lies on a loop, within `tol`: its segment's place in the loop plus the parameter
@@ -892,14 +904,14 @@ pub(crate) fn nearest(s: &Seg, p: Point2, budget: &mut Budget) -> Result<(f64, f
 /// # Errors
 /// As [`roots`].
 pub(crate) fn place_on(
-    segs: &[Seg],
+    segs: &[Segment],
     p: Point2,
     tol: f64,
     budget: &mut Budget,
 ) -> Result<Option<f64>, Unresolved> {
     let mut best: Option<(f64, f64)> = None;
     for (k, s) in segs.iter().enumerate() {
-        if s.hull().and_then(|h| h.expanded(tol)).is_none_or(|h| {
+        if s.bounds().and_then(|h| h.expanded(tol)).is_none_or(|h| {
             p.x < h.x_min() || p.x > h.x_max() || p.y < h.y_min() || p.y > h.y_max()
         }) {
             continue;
@@ -915,10 +927,10 @@ pub(crate) fn place_on(
 /// The points of `s` furthest along each of `ways` and against them, with its ends: a line's
 /// ends; an arc's ends and its circle's points along each way that it passes; any other curve's
 /// control points, which reach at least as far as it does.
-pub(crate) fn extremes(s: &Seg, ways: &[Vec2]) -> Vec<Point2> {
+pub(crate) fn extremes(s: &Segment, ways: &[Vec2]) -> Vec<Point2> {
     match *s {
-        Seg::Line { start, end } => vec![start, end],
-        Seg::Arc { centre, .. } => {
+        Segment::Line { start, end } => vec![start, end],
+        Segment::Arc { centre, .. } => {
             let [r, ..] = arc_radius(s);
             let mut pts = vec![s.start(), s.end()];
             for w in ways.iter().filter_map(|w| w.normalized()) {
@@ -935,11 +947,14 @@ pub(crate) fn extremes(s: &Seg, ways: &[Vec2]) -> Vec<Point2> {
     }
 }
 
-/// How long `s` is at the most: an arc's length, any other segment's control polygon.
-pub(crate) fn reach(s: &Seg) -> f64 {
-    if let Seg::Arc { .. } = s {
+/// How long `s` is at the most: an arc's length, an ellipse arc's [`Segment::length_bound`],
+/// any other segment's control polygon.
+pub(crate) fn reach(s: &Segment) -> f64 {
+    if let Segment::Arc { .. } = s {
         let [r, _, sweep] = arc_radius(s);
         r * sweep.abs()
+    } else if let Segment::Ellipse { .. } = s {
+        s.length_bound()
     } else {
         let c = s.control_points();
         c.iter()
@@ -950,23 +965,19 @@ pub(crate) fn reach(s: &Seg) -> f64 {
 }
 
 /// The part of `s` from parameter `t0` to `t1`; `None` where that is no part.
-pub(crate) fn part(s: &Seg, t0: f64, t1: f64) -> Option<Seg> {
+pub(crate) fn part(s: &Segment, t0: f64, t1: f64) -> Option<Segment> {
     if t1.is_nan() || t0.is_nan() || t1 <= t0 {
         return None;
     }
     // A line's part is made from its points at the two parameters: splitting twice rounds its
     // ends (the pin's #18650 fix).
-    if let Seg::Line { .. } = s {
-        return Some(Seg::Line {
-            start: s.point_at(t0),
-            end: s.point_at(t1),
+    if let Segment::Line { .. } = s {
+        return Some(Segment::Line {
+            start: s.at(t0),
+            end: s.at(t1),
         });
     }
-    let right = if t0 > 0.0 {
-        s.split_at(t0)?.1
-    } else {
-        s.clone()
-    };
+    let right = if t0 > 0.0 { s.split_at(t0)?.1 } else { *s };
     let t = if t0 > 0.0 { (t1 - t0) / (1.0 - t0) } else { t1 };
     if t >= 1.0 {
         Some(right)
@@ -977,7 +988,7 @@ pub(crate) fn part(s: &Seg, t0: f64, t1: f64) -> Option<Seg> {
 
 /// The stretch of a loop from place `from` to place `to` the way it runs (see [`place_on`]), each
 /// piece with the index of the segment it is of; nothing where they are one place.
-pub(crate) fn portion(segs: &[Seg], from: f64, to: f64) -> Vec<(Seg, usize)> {
+pub(crate) fn portion(segs: &[Segment], from: f64, to: f64) -> Vec<(Segment, usize)> {
     let n = segs.len();
     let total = n as f64;
     let snap = |x: f64| {
@@ -1009,13 +1020,19 @@ pub(crate) fn portion(segs: &[Seg], from: f64, to: f64) -> Vec<(Seg, usize)> {
 }
 
 /// A line along `frame`'s way at `level` across it, long enough to pass every point of `s`.
-pub(crate) fn line_past(s: &Seg, origin: Point2, along: Vec2, toward: Vec2, level: f64) -> Seg {
-    let b = s.hull();
+pub(crate) fn line_past(
+    s: &Segment,
+    origin: Point2,
+    along: Vec2,
+    toward: Vec2,
+    level: f64,
+) -> Segment {
+    let b = s.bounds();
     let far = b.map_or(1.0, |b| {
         (b.min() - origin).length() + b.size().length() + 1.0
     });
     let o = origin + toward * level;
-    Seg::Line {
+    Segment::Line {
         start: o - along * far,
         end: o + along * far,
     }
@@ -1031,12 +1048,12 @@ mod tests {
     use super::*;
 
     /// A zigzag of `n` lines from `(0, y)` rising and falling by `h` every `step`.
-    fn zigzag(n: usize, y: f64, h: f64, step: f64) -> Vec<Seg> {
+    fn zigzag(n: usize, y: f64, h: f64, step: f64) -> Vec<Segment> {
         (0..n)
             .map(|i| {
                 let (x0, x1) = (i as f64 * step, (i + 1) as f64 * step);
                 let (y0, y1) = if i % 2 == 0 { (y, y + h) } else { (y + h, y) };
-                Seg::Line {
+                Segment::Line {
                     start: Point2::new(x0, y0),
                     end: Point2::new(x1, y1),
                 }
@@ -1055,21 +1072,19 @@ mod tests {
             (c + Vec2::new(3.0, 0.0), c - Vec2::new(3.0, 0.0)),
             (c - Vec2::new(3.0, 0.0), c + Vec2::new(3.0, 0.0)),
         ] {
-            b.push(Seg::Arc {
+            b.push(Segment::Arc {
                 centre: c,
                 start: s,
                 end: e,
                 sense: scx_num::frame::Sense::Forward,
             });
         }
-        b.push(Seg::Cubic {
-            points: [
-                Point2::new(5.0, -2.0),
-                Point2::new(15.0, 4.0),
-                Point2::new(25.0, -3.0),
-                Point2::new(45.0, 2.0),
-            ],
-        });
+        b.push(Segment::cubic(
+            Point2::new(5.0, -2.0),
+            Point2::new(15.0, 4.0),
+            Point2::new(25.0, -3.0),
+            Point2::new(45.0, 2.0),
+        ));
         let mut budget = Budget::new(1 << 24);
         let found = crossings(&a, &b, &mut budget).unwrap();
         let tested = budget.used();
@@ -1078,7 +1093,7 @@ mod tests {
         for sa in &a {
             for sb in &b {
                 for (u, _) in meetings(sa, sb, &mut every).unwrap() {
-                    let x = sa.point_at(u);
+                    let x = sa.at(u);
                     if brute.iter().all(|c| c.distance(x) > ON_OUTLINE) {
                         brute.push(x);
                     }
@@ -1100,7 +1115,7 @@ mod tests {
     fn two_circles_cross_where_they_should() {
         let circle = |c: Point2| {
             let (e, w) = (c + Vec2::new(1.0, 0.0), c - Vec2::new(1.0, 0.0));
-            [(e, w), (w, e)].map(|(start, end)| Seg::Arc {
+            [(e, w), (w, e)].map(|(start, end)| Segment::Arc {
                 centre: c,
                 start,
                 end,
@@ -1113,8 +1128,8 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         for want in [Point2::new(0.5, h), Point2::new(0.5, -h)] {
             let c = found.iter().find(|c| c.at.distance(want) < 1e-12).unwrap();
-            assert!(a[c.ia].point_at(c.u).distance(want) < 1e-12, "{c:?}");
-            assert!(b[c.ib].point_at(c.v).distance(want) < 1e-12, "{c:?}");
+            assert!(a[c.ia].at(c.u).distance(want) < 1e-12, "{c:?}");
+            assert!(b[c.ib].at(c.v).distance(want) < 1e-12, "{c:?}");
         }
     }
 }

@@ -5,7 +5,7 @@
 //!
 //! | pin | here |
 //! |---|---|
-//! | `Region2` with `Loop2` and `Seg2` | [`Outline`] and [`Seg`]; the edit's loop is checked again by [`Outline::new`] |
+//! | `Region2` with `Loop2` and `Seg2` | [`Outline`] and [`Segment`]; the edit's loop is checked again by [`Outline::new`] |
 //! | `set_back_past` answers `None` for four causes | [`SetBackRefusal`] names each |
 //! | `CornerTailRefusal::CannotSetBack` | [`CornerTailRefusal::CannotSetBack`] carries the [`SetBackRefusal`] |
 //! | tolerances `1e-9`, `1e-12` written in place | [`TAIL_TOL`], [`TAIL_PARALLEL`] |
@@ -24,7 +24,7 @@
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::outline::{Outline, OutlineError};
-use crate::seg::Seg;
+use scx_planar::Segment;
 
 /// Two points within this (scaled by the side's rise, at least 1 mm) are the same place.
 pub const TAIL_TOL: f64 = 1e-9;
@@ -161,8 +161,8 @@ fn compose(input: &[Parents], parents: &Parents) -> Parents {
     Some(out)
 }
 
-fn line(a: Point2, b: Point2) -> Seg {
-    Seg::Line { start: a, end: b }
+fn line(a: Point2, b: Point2) -> Segment {
+    Segment::Line { start: a, end: b }
 }
 
 /// Sets a straight side of `outline` back, keeping its holes.
@@ -203,18 +203,19 @@ pub fn set_back_past_with_history(
         .map(|k| Some(identity(k)))
         .collect();
     let (outer, parents) = set_back_loop(outline.outer(), &input, from, m, rise, h, into, by)?;
-    let outline = Outline::new(outer, outline.holes().to_vec()).map_err(SetBackRefusal::Outline)?;
+    let outline =
+        Outline::of_segments(outer, outline.holes().to_vec()).map_err(SetBackRefusal::Outline)?;
     Ok(CornerTailEdit { outline, parents })
 }
 
 /// A loop with its segments' parents.
-type Traced = (Vec<Seg>, Vec<Parents>);
+type Traced = (Vec<Segment>, Vec<Parents>);
 
 /// The set-back of `segs`, whose segments came from `origins`: each new segment's parents
 /// read back through them.
 #[allow(clippy::too_many_arguments)]
 fn set_back_loop(
-    segs: &[Seg],
+    segs: &[Segment],
     origins: &[Parents],
     from: Point2,
     m: Vec2,
@@ -231,17 +232,17 @@ fn set_back_loop(
         .iter()
         .enumerate()
         .find(|(_, g)| {
-            matches!(**g, Seg::Line { start, end }
+            matches!(**g, Segment::Line { start, end }
                 if (same(start, from) && same(end, top)) || (same(start, top) && same(end, from)))
         })
         .ok_or(SetBackRefusal::NoSide)?;
-    let up = matches!(*side, Seg::Line { start, .. } if same(start, from));
+    let up = matches!(*side, Segment::Line { start, .. } if same(start, from));
     let past_at = if up {
         k.checked_add(1).filter(|next| *next < n).unwrap_or(0)
     } else {
         previous(k, n).unwrap_or(0)
     };
-    let Some(&Seg::Line { start: pa, end: pb }) = segs.get(past_at) else {
+    let Some(&Segment::Line { start: pa, end: pb }) = segs.get(past_at) else {
         return Err(SetBackRefusal::PastNotLine);
     };
     let (p, q) = (from + m * h, from + m * h + into * by);
@@ -270,7 +271,7 @@ fn set_back_loop(
     if !up {
         pts.reverse();
     }
-    let step: Vec<Seg> = pts
+    let step: Vec<Segment> = pts
         .windows(2)
         .filter_map(|pair| match pair {
             [a, b] => Some(line(*a, *b)),
@@ -383,8 +384,8 @@ pub fn retarget_corner_tail_with_history(
         old_cut,
         new_cut,
     )?;
-    let outline =
-        Outline::new(outer, outline.holes().to_vec()).map_err(CornerTailRefusal::Outline)?;
+    let outline = Outline::of_segments(outer, outline.holes().to_vec())
+        .map_err(CornerTailRefusal::Outline)?;
     Ok(CornerTailEdit { outline, parents })
 }
 
@@ -393,7 +394,7 @@ fn unit(v: Vec2) -> Option<Vec2> {
 }
 
 fn replace_setback(
-    segs: &[Seg],
+    segs: &[Segment],
     from: Point2,
     end: Point2,
     into: Vec2,
@@ -413,10 +414,10 @@ fn replace_setback(
             .iter()
             .enumerate()
             .filter_map(|(index, segment)| match *segment {
-                Seg::Line { start, end: stop } if same(start, end) && same(stop, old_end) => {
+                Segment::Line { start, end: stop } if same(start, end) && same(stop, old_end) => {
                     Some((index, true))
                 }
-                Seg::Line { start, end: stop } if same(start, old_end) && same(stop, end) => {
+                Segment::Line { start, end: stop } if same(start, old_end) && same(stop, end) => {
                     Some((index, false))
                 }
                 _ => None,
@@ -427,19 +428,19 @@ fn replace_setback(
             }
             let count = segs.len();
             let first_index = previous(step, count).ok_or(CornerTailRefusal::MissingContour)?;
-            let mut segments: Vec<Seg> = segs
+            let mut segments: Vec<Segment> = segs
                 .iter()
                 .cycle()
                 .skip(first_index)
                 .take(count)
-                .cloned()
+                .copied()
                 .collect();
             let (
-                Some(&Seg::Line {
+                Some(&Segment::Line {
                     start: first_start,
                     end: first_end,
                 }),
-                Some(&Seg::Line {
+                Some(&Segment::Line {
                     start: last_start,
                     end: last_end,
                 }),
@@ -459,7 +460,7 @@ fn replace_setback(
                 )
             };
             let past = if forward { 3 } else { count - 1 };
-            let Some(&Seg::Line {
+            let Some(&Segment::Line {
                 start: past_start,
                 end: past_end,
             }) = segments.get(past)
@@ -529,7 +530,7 @@ fn replace_setback(
         }
     }
     let mut sides = restored.iter().filter_map(|segment| {
-        let Seg::Line { start, end: stop } = *segment else {
+        let Segment::Line { start, end: stop } = *segment else {
             return None;
         };
         let top = if same(start, from) {
@@ -571,7 +572,7 @@ fn replace_setback(
 mod tests {
     use super::*;
 
-    fn loop_of(points: &[[f64; 2]]) -> Vec<Seg> {
+    fn loop_of(points: &[[f64; 2]]) -> Vec<Segment> {
         points
             .iter()
             .zip(points.iter().cycle().skip(1))
@@ -598,7 +599,7 @@ mod tests {
             for reversed in [false, true] {
                 let mut segs = loop_of(&points);
                 if reversed {
-                    segs = segs.iter().rev().map(Seg::reversed).collect();
+                    segs = segs.iter().rev().map(Segment::reversed).collect();
                 }
                 let got = replace_setback(
                     &segs,
