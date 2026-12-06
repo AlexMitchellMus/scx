@@ -1,0 +1,683 @@
+// Written for solidcorex. Apache-2.0.
+//! A plane cutting a screw-swept wall of a line, in closed form on the wall's net (row
+//! PF1572, the plane part; PF1577: the bar end plane of a screwed polygon body). Beyond the
+//! pin, whose SMLib general intersector reads the pair on the net.
+//!
+//! The wall's net turns every profile point on an exact rational quadratic arc about the axis
+//! and lifts it by a rational quadratic, the same map for every point at one net parameter
+//! `t` (the screw at a fixed angle is affine in the point). For a line profile
+//! `P(v) = o + v d` the net is therefore affine in `v`: with the rows `O(t)` of `o` and
+//! `D(t)` of `o + d` ([`Screw::path`], homogeneous `O_h / w`, `D_h / w`, one weight `w`),
+//! `B(v, t) = O(t) + v (D(t) - O(t))`.
+//!
+//! A plane `n . x = c` (unit `n`) meets it where `f = n . B - c = 0`, and `w f` is affine in
+//! `v` with quadratic coefficients: `w f = g_o + v (g_d - g_o)`, `g_o = n . O_h - c w`,
+//! `g_d = n . D_h - c w`, scalar quadratics in each span's Bernstein form. So
+//!
+//! - on a boundary row `v = v_k`, `q_k = g_o + v_k (g_d - g_o)` is `w` times the row's signed
+//!   distance from the plane; the section lies inside `[v_0, v_1]` exactly where `q_0` and
+//!   `q_1` have opposite signs, and its ends on the rows are their roots ([`bernstein_roots`]);
+//! - there `v(t) = -g_o / (g_d - g_o)`, and the section's point is the rational quartic
+//!   `(g_d O_h - g_o D_h) / (w (g_d - g_o))`, built per span by the Bernstein product, exact on
+//!   the net to rounding (and within the net's bound of the definition);
+//! - where `q_0` and `q_1` vanish together the whole ruling at that `t` lies in the plane: a
+//!   line, cut where the wall's normal is the plane's (`(N x n) . d` changes sign, affine in
+//!   `v`), the only places the section branches; the quartics ending there share the factor
+//!   `t - t*`, divided out of both.
+//!
+//! Every value tested is a sign of an exact polynomial of the net's control data; nothing is
+//! sampled. Curves are clipped to the plane's extent by the roots of its sides along them.
+//! `Empty` only where `|q_k| > (tol + bound) w` on both rows by the Bernstein coefficients
+//! (with `f` affine in `v`, every point of the patch is then that far from the plane).
+//! `None` (the general way) for a law, another generator or motion, a near ruling (both rows
+//! within the tolerance but not the rounding of the plane), a weight that does not keep one
+//! sign, or a net bound over the tolerance.
+
+// `!(x <= bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use std::sync::Arc;
+
+use scx_algo::bernstein::{RootLimits, bernstein_roots};
+use scx_curve::{Curve, Line};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::bezier::{elevate, split};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::{Definition, Generator, Motion, Plane, Procedural};
+
+use super::section::Order;
+use super::{Contact, Intersection, IntersectionCurve};
+
+/// One span of the rows: its parameters and, per control point, `(g_o, g_d, O_h, D_h, w)`.
+struct Span {
+    t: [f64; 2],
+    go: [f64; 3],
+    gd: [f64; 3],
+    oh: [[f64; 3]; 3],
+    dh: [[f64; 3]; 3],
+    w: [f64; 3],
+}
+
+impl Span {
+    /// `q_k` at the boundary row `v`, in Bernstein form.
+    fn q(&self, v: f64) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for ((x, &o), &d) in out.iter_mut().zip(&self.go).zip(&self.gd) {
+            *x = o + v * (d - o);
+        }
+        out
+    }
+
+    /// The section's homogeneous quartic `(g_d O_h - g_o D_h, w (g_d - g_o))` over the span.
+    fn quartic(&self) -> [[f64; 4]; 5] {
+        // C(2, i) C(2, j) / C(4, i + j)
+        const C: [[f64; 3]; 3] = [
+            [1.0, 0.5, 1.0 / 6.0],
+            [0.5, 2.0 / 3.0, 0.5],
+            [1.0 / 6.0, 0.5, 1.0],
+        ];
+        let mut out = [[0.0; 4]; 5];
+        for (i, ((&gd, &go), row)) in self.gd.iter().zip(&self.go).zip(&C).enumerate() {
+            for (j, (((oh, dh), &w), &c)) in self
+                .oh
+                .iter()
+                .zip(&self.dh)
+                .zip(&self.w)
+                .zip(row)
+                .enumerate()
+            {
+                let Some(k) = out.get_mut(i + j) else {
+                    continue;
+                };
+                for ((x, &o), &d) in k.iter_mut().zip(oh).zip(dh) {
+                    *x += c * (gd * o - go * d);
+                }
+                if let Some(x) = k.get_mut(3) {
+                    *x += c * (gd - go) * w;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The value at `s` in `[0, 1]` of a quadratic in Bernstein form.
+fn at2(c: [f64; 3], s: f64) -> f64 {
+    let r = 1.0 - s;
+    c[0] * r * r + 2.0 * c[1] * r * s + c[2] * s * s
+}
+
+/// The wall `wall` over `we` cut by `plane` over `pe`, within `tol` mm (module docs). The
+/// curves run along `n_wall x n_plane` for [`Order::PlaneSecond`], the other way for
+/// [`Order::PlaneFirst`].
+pub(super) fn section(
+    wall: &Procedural,
+    we: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+    order: Order,
+) -> Option<Intersection> {
+    let Definition::Sweep(sweep) = wall.definition() else {
+        return None;
+    };
+    let Motion::Screw(m) = sweep.motion() else {
+        return None;
+    };
+    let Generator::Line { origin, direction } = sweep.generator() else {
+        return None;
+    };
+    if m.law().is_some() || !(tol > 0.0) {
+        return None;
+    }
+    let range = sweep.range();
+    let (v0, v1) = (we.min().y.max(range.min()), we.max().y.min(range.max()));
+    let turn = m.turn();
+    let (u0, u1) = (we.min().x.max(turn.min()), we.max().x.min(turn.max()));
+    if !(v1 > v0 && u1 > u0) {
+        return None;
+    }
+    let (n, p0) = (plane.frame().z().as_vec(), plane.frame().origin());
+    let c = n.dot(p0.to_vec());
+    let rows = [m.path(origin).ok()?, m.path(origin + direction).ok()?];
+    let spans = spans_of(&rows, n, c)?;
+    // The rounding of the rows' points and of the plane's offset: what a value tested
+    // against zero carries.
+    let reach = [origin, origin + direction, p0]
+        .iter()
+        .map(|p| p.to_vec().length())
+        .fold(0.0_f64, f64::max)
+        + (v0.abs().max(v1.abs()) * direction.length());
+    let rounding = 64.0 * f64::EPSILON * reach;
+    if !(wall.bound() + rounding <= tol) {
+        return None;
+    }
+    let ctx = Ctx {
+        spans: &spans,
+        rows: &rows,
+        v: [v0, v1],
+        wall,
+        n,
+        plane,
+        pe,
+        tol,
+        rounding,
+        order,
+    };
+    // Apart: every patch point farther than the tolerance (and the net's bound) on one side.
+    let far = tol + wall.bound();
+    if [v0, v1].iter().all(|&v| ctx.clear(v, far, 1.0))
+        || [v0, v1].iter().all(|&v| ctx.clear(v, far, -1.0))
+    {
+        return Some(Intersection::Empty);
+    }
+    let (cuts, rulings) = ctx.breakpoints(u0, u1)?;
+    let mut curves = Vec::new();
+    for &t in &rulings {
+        ctx.ruling(t, t < u1, &mut curves)?;
+    }
+    for w in cuts.windows(2) {
+        let &[a, b] = w else {
+            continue;
+        };
+        let mid = 0.5 * (a + b);
+        let (q0, q1) = (ctx.q_at(v0, mid)?, ctx.q_at(v1, mid)?);
+        if !(q0 * q1 < 0.0) {
+            continue;
+        }
+        let ends = [rulings.contains(&a), rulings.contains(&b)];
+        ctx.curve([a, b], ends, &mut curves)?;
+    }
+    // Nothing inside both extents: the general intersector decides.
+    if curves.is_empty() {
+        return None;
+    }
+    Some(Intersection::Pieces {
+        curves,
+        points: Vec::new(),
+    })
+}
+
+/// The rows' spans with the plane's scalars; `None` where the rows do not split alike.
+fn spans_of(rows: &[NurbsCurve<3>; 2], n: Vec3, c: f64) -> Option<Vec<Span>> {
+    let [so, sd] = rows.each_ref().map(scx_nurbs::bezier::bezier_spans);
+    let (so, sd) = (so?, sd?);
+    let knots: Vec<f64> = rows[0]
+        .knot_vector()
+        .breakpoints()
+        .map(|(k, _)| k)
+        .collect();
+    if so.len() != sd.len() || knots.len() != so.len() + 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(so.len());
+    for (i, (a, b)) in so.iter().zip(&sd).enumerate() {
+        let a: [([f64; 3], f64); 3] = a.as_slice().try_into().ok()?;
+        let b: [([f64; 3], f64); 3] = b.as_slice().try_into().ok()?;
+        let g = |(p, w): ([f64; 3], f64)| n.dot(Vec3::from_array(p)) - c * w;
+        out.push(Span {
+            t: [*knots.get(i)?, *knots.get(i + 1)?],
+            go: a.map(g),
+            gd: b.map(g),
+            oh: a.map(|x| x.0),
+            dh: b.map(|x| x.0),
+            w: a.map(|x| x.1),
+        });
+    }
+    out.iter()
+        .zip(&sd)
+        .all(|(s, b)| b.iter().map(|x| x.1).eq(s.w.iter().copied()))
+        .then_some(out)
+}
+
+/// What the pieces of one pair share.
+struct Ctx<'a> {
+    spans: &'a [Span],
+    rows: &'a [NurbsCurve<3>; 2],
+    v: [f64; 2],
+    wall: &'a Procedural,
+    n: Vec3,
+    plane: &'a Plane,
+    pe: &'a Extent2d,
+    tol: f64,
+    rounding: f64,
+    order: Order,
+}
+
+impl Ctx<'_> {
+    /// The span holding `t` and `t`'s place in it.
+    fn locate(&self, t: f64) -> Option<(&Span, f64)> {
+        let i = self.spans.partition_point(|s| s.t[1] < t);
+        let s = self.spans.get(i.min(self.spans.len().checked_sub(1)?))?;
+        Some((s, (t - s.t[0]) / (s.t[1] - s.t[0])))
+    }
+
+    /// The row `v`'s signed distance from the plane at `t`.
+    fn q_at(&self, v: f64, t: f64) -> Option<f64> {
+        let (s, x) = self.locate(t)?;
+        Some(at2(s.q(v), x) / at2(s.w, x))
+    }
+
+    /// Whether the row `v` stands more than `far` from the plane on the side `sign` over
+    /// the whole turn, by the Bernstein coefficients of `sign q - far w`.
+    fn clear(&self, v: f64, far: f64, sign: f64) -> bool {
+        self.spans.iter().all(|s| {
+            let q = s.q(v);
+            q.iter().zip(&s.w).all(|(&q, &w)| sign * q - far * w > 0.0)
+        })
+    }
+
+    /// The parameters in `[u0, u1]` where the section meets a boundary row or a span
+    /// ends, in order, and those where a whole ruling lies in the plane. `None` for a near
+    /// ruling or a row lying in the plane.
+    fn breakpoints(&self, u0: f64, u1: f64) -> Option<(Vec<f64>, Vec<f64>)> {
+        let mut cuts = vec![u0, u1];
+        for s in self.spans {
+            let [ta, tb] = s.t;
+            if tb <= u0 || ta >= u1 {
+                continue;
+            }
+            for k in [ta, tb] {
+                if k > u0 && k < u1 {
+                    cuts.push(k);
+                }
+            }
+            for v in self.v {
+                let q = s.q(v);
+                if q.iter().all(|&x| x == 0.0) {
+                    return None;
+                }
+                let roots = bernstein_roots(&q, 0.0, 1.0, RootLimits::DEFAULT);
+                if !roots.isolated {
+                    return None;
+                }
+                // Only where the row crosses the plane: a touch (a root of even
+                // multiplicity, the row's point turning about through the plane's foot of the
+                // axis) bounds no stretch of the section and is found only to the square root
+                // of the rounding, as one root or a pair a hair apart. A side within the
+                // rounding of the plane has no sign; a run of roots between two sides of one
+                // sign is a touch, between opposite signs one crossing, its first root kept.
+                let mut ends = vec![0.0];
+                ends.extend(&roots.places);
+                ends.push(1.0);
+                let signs: Vec<f64> = ends
+                    .windows(2)
+                    .map(|e| {
+                        let x = e
+                            .first()
+                            .zip(e.last())
+                            .map_or(f64::NAN, |(a, b)| 0.5 * (a + b));
+                        let (qx, wx) = (at2(q, x), at2(s.w, x));
+                        if qx.abs() <= self.rounding * wx {
+                            0.0
+                        } else {
+                            qx.signum()
+                        }
+                    })
+                    .collect();
+                let mut crossing = Vec::new();
+                let mut last = signs.first().copied().unwrap_or(0.0);
+                let mut run: Option<f64> = None;
+                for (&x, &after) in roots.places.iter().zip(signs.iter().skip(1)) {
+                    run = run.or(Some(x));
+                    if after == 0.0 {
+                        continue;
+                    }
+                    // A run from a side on the plane (the span's start) needs no cut: the
+                    // start is one.
+                    if last != 0.0
+                        && after != last
+                        && let Some(first) = run
+                    {
+                        crossing.push(first);
+                    }
+                    last = after;
+                    run = None;
+                }
+                for x in crossing {
+                    let t = ta + x * (tb - ta);
+                    if t > u0 && t < u1 {
+                        cuts.push(t);
+                    }
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        // A ruling in the plane is a root of both rows' functions, each found to its own
+        // rounding: neighbouring places on the plane with the plane between them too are one
+        // ruling, the first kept.
+        let on = |t: f64| -> Option<[f64; 2]> {
+            Some([
+                self.q_at(self.v[0], t)?.abs(),
+                self.q_at(self.v[1], t)?.abs(),
+            ])
+        };
+        let mut kept: Vec<f64> = Vec::with_capacity(cuts.len());
+        let mut rulings = Vec::new();
+        for &t in &cuts {
+            let [d0, d1] = on(t)?;
+            let ruled = d0 <= self.rounding && d1 <= self.rounding;
+            if ruled {
+                if let (Some(&prev), Some(&last)) = (rulings.last(), kept.last())
+                    && prev == last
+                    && on(0.5 * (prev + t))?.iter().all(|&d| d <= self.rounding)
+                {
+                    continue;
+                }
+                rulings.push(t);
+            } else if d0 <= self.tol && d1 <= self.tol {
+                // A ruling within the tolerance of the plane, not on it: the general way.
+                return None;
+            }
+            kept.push(t);
+        }
+        // The window's far end stays its end.
+        if let Some(last) = kept.last_mut()
+            && *last < u1
+        {
+            if rulings.last() == Some(last) {
+                *rulings.last_mut()? = u1;
+            }
+            *last = u1;
+        }
+        let cuts = kept;
+        Some((cuts, rulings))
+    }
+
+    /// The direction the curves run along at `p` on the wall at `(t, v)`: `n_first x
+    /// n_second`, its normal read from the side `side` of `t`.
+    fn along(&self, t: f64, v: f64, side: Approach) -> Option<Vec3> {
+        let nw = self
+            .wall
+            .normal(Point2::new(t, v), [side, Approach::Above])?
+            .as_vec();
+        Some(match self.order {
+            Order::PlaneSecond => nw.cross(self.n),
+            Order::PlaneFirst => self.n.cross(nw),
+        })
+    }
+
+    /// The row points at `t` from the side `side`.
+    fn rows_at(&self, t: f64, side: Approach) -> Option<[Point3; 2]> {
+        let [o, d] = self.rows.each_ref().map(|r| r.point(t, side));
+        Some([Point3::from_array(o.ok()?), Point3::from_array(d.ok()?)])
+    }
+
+    /// The whole ruling at `t` (from the side `above` picks), cut at its branch point,
+    /// each piece clipped to the plane's extent.
+    fn ruling(&self, t: f64, above: bool, out: &mut Vec<IntersectionCurve>) -> Option<()> {
+        let side = if above {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let [o, d] = self.rows_at(t, side)?;
+        let [v0, v1] = self.v;
+        let at = |v: f64| o + (d - o) * v;
+        let ruling = d - o;
+        // `(N x n) . r` (the curve's sense along the ruling `r`, `N = S_t x r` the wall's
+        // normal there unscaled, the plane's `n`), affine in `v` as `S_t` is.
+        let [od, dd] = self.rows.each_ref().map(|row| {
+            row.derivs::<2>(t, side)
+                .ok()
+                .map(|[_, x]| Vec3::from_array(x))
+        });
+        let (od, dd) = (od?, dd?);
+        let sense = match self.order {
+            Order::PlaneSecond => 1.0,
+            Order::PlaneFirst => -1.0,
+        };
+        let alpha = |v: f64| sense * (od + (dd - od) * v).cross(ruling).cross(self.n).dot(ruling);
+        let (a0, a1) = (alpha(v0), alpha(v1));
+        if !(a0.is_finite() && a1.is_finite()) || (a0 == 0.0 && a1 == 0.0) {
+            return None;
+        }
+        let len = ruling.length() * (v1 - v0);
+        let mut pieces = Vec::new();
+        // The branch point where the sense turns; one within the tolerance of an end leaves
+        // the other end's sense over the whole ruling.
+        let vb = (a0.signum() != a1.signum()).then(|| v0 + (v1 - v0) * (a0 / (a0 - a1)));
+        match vb {
+            Some(vb)
+                if (vb - v0) / (v1 - v0) * len > self.tol
+                    && (v1 - vb) / (v1 - v0) * len > self.tol =>
+            {
+                pieces.push(if a0 > 0.0 { [v0, vb] } else { [vb, v0] });
+                pieces.push(if a1 > 0.0 { [vb, v1] } else { [v1, vb] });
+            }
+            Some(vb) => {
+                let up = if (vb - v0) < (v1 - vb) { a1 } else { a0 } > 0.0;
+                pieces.push(if up { [v0, v1] } else { [v1, v0] });
+            }
+            None => pieces.push(if a0 > 0.0 || a1 > 0.0 {
+                [v0, v1]
+            } else {
+                [v1, v0]
+            }),
+        }
+        for [va, vb] in pieces {
+            let (pa, pb) = (at(va), at(vb));
+            let Some([s0, s1]) = self.clip_line(pa, pb) else {
+                continue;
+            };
+            out.push(IntersectionCurve {
+                curve: Curve::Line(Line::through(pa, pb).ok()?),
+                span: Extent1d::new(s0, s1)?,
+                contact: Contact::Transversal,
+                near: Length::ZERO,
+            });
+        }
+        Some(())
+    }
+
+    /// The plane extent's local `(x, y)` of `p`.
+    fn local(&self, p: Point3) -> [f64; 2] {
+        let f = self.plane.frame();
+        let w = p - f.origin();
+        [w.dot(f.x().as_vec()), w.dot(f.y().as_vec())]
+    }
+
+    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent, within the
+    /// tolerance; `None` for none of length.
+    fn clip_line(&self, pa: Point3, pb: Point3) -> Option<[f64; 2]> {
+        let (a, b) = (self.local(pa), self.local(pb));
+        let lo = [self.pe.min().x, self.pe.min().y];
+        let hi = [self.pe.max().x, self.pe.max().y];
+        let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
+        for (((&ak, &bk), &lk), &hk) in a.iter().zip(&b).zip(&lo).zip(&hi) {
+            let d = bk - ak;
+            let (l, h) = (lk - self.tol, hk + self.tol);
+            if d == 0.0 {
+                if !(ak >= l && ak <= h) {
+                    return None;
+                }
+                continue;
+            }
+            let (x, y) = ((l - ak) / d, (h - ak) / d);
+            s0 = s0.max(x.min(y));
+            s1 = s1.min(x.max(y));
+        }
+        (s1 > s0).then_some([s0, s1])
+    }
+
+    /// The section over `[a, b]`, where it lies inside the rows, as one rational quartic
+    /// (cubic pieces raised where an end is a ruling's, `ends`), clipped to the plane's
+    /// extent.
+    fn curve(
+        &self,
+        [a, b]: [f64; 2],
+        ends: [bool; 2],
+        out: &mut Vec<IntersectionCurve>,
+    ) -> Option<()> {
+        let mut pts: Vec<[f64; 4]> = Vec::new();
+        let mut knots = vec![a; 5];
+        let pieces: Vec<&Span> = self
+            .spans
+            .iter()
+            .filter(|s| s.t[1] > a && s.t[0] < b)
+            .collect();
+        let last = pieces.len().checked_sub(1)?;
+        let mut sign = 0.0;
+        for (i, s) in pieces.iter().enumerate() {
+            let [ta, tb] = s.t;
+            let (lo, hi) = (a.max(ta), b.min(tb));
+            let (xa, xb) = ((lo - ta) / (tb - ta), (hi - ta) / (tb - ta));
+            let q = s.quartic();
+            let right = if xb < 1.0 {
+                split(&q, xb).ok()?.0
+            } else {
+                q.to_vec()
+            };
+            let mut part = if xa > 0.0 {
+                split(&right, xa / xb).ok()?.1
+            } else {
+                right
+            };
+            // A ruling at an end: every coordinate vanishes there; divide by `t - t*`.
+            let mut dropped = 0;
+            if i == 0 && ends[0] {
+                part = divide_left(&part);
+                dropped += 1;
+            }
+            if i == last && ends[1] {
+                part = divide_right(&part);
+                dropped += 1;
+            }
+            if dropped > 0 {
+                part = elevate(&part, dropped).ok()?;
+            }
+            if sign == 0.0 {
+                sign = part.iter().map(|p| p[3]).sum::<f64>().signum();
+            }
+            if !part.iter().all(|p| sign * p[3] > 0.0) {
+                return None;
+            }
+            let skip = usize::from(i > 0);
+            pts.extend(
+                part.iter()
+                    .skip(skip)
+                    .map(|p| [sign * p[0], sign * p[1], sign * p[2], sign * p[3]]),
+            );
+            knots.extend([hi; 4]);
+        }
+        knots.push(b);
+        let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
+        let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        let curve =
+            NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
+                .ok()?;
+        // The direction at the middle: one sense over the whole piece, as the section
+        // branches only at rulings.
+        let mid = 0.5 * (a + b);
+        let [p, dp] = curve.derivs::<2>(mid, Approach::Above).ok()?;
+        let (p, dp) = (Point3::from_array(p), Vec3::from_array(dp));
+        let [o, d] = self.rows_at(mid, Approach::Above)?;
+        let r = d - o;
+        let v = (p - o).dot(r) / r.dot(r);
+        let forward = self.along(mid, v, Approach::Above)?.dot(dp);
+        if !(forward.abs() > 0.0) {
+            return None;
+        }
+        let spans = self.clip_curve(&curve, [a, b])?;
+        let curve = Arc::new(if forward > 0.0 {
+            curve
+        } else {
+            curve.reversed()
+        });
+        for [s0, s1] in spans {
+            let span = if forward > 0.0 {
+                Extent1d::new(s0, s1)?
+            } else {
+                Extent1d::new(-s1, -s0)?
+            };
+            out.push(IntersectionCurve {
+                curve: Curve::Nurbs(curve.clone()),
+                span,
+                contact: Contact::Transversal,
+                near: Length::ZERO,
+            });
+        }
+        Some(())
+    }
+
+    /// The spans of `[a, b]` where `curve` lies inside the plane's extent (within the
+    /// tolerance): cut at the roots of each side's homogeneous function along it.
+    fn clip_curve(&self, curve: &NurbsCurve<3>, [a, b]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
+        let f = self.plane.frame();
+        let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
+        let sides = [
+            (x, self.pe.min().x - self.tol, 1.0),
+            (x, self.pe.max().x + self.tol, -1.0),
+            (y, self.pe.min().y - self.tol, 1.0),
+            (y, self.pe.max().y + self.tol, -1.0),
+        ];
+        let spans = scx_nurbs::bezier::bezier_spans(curve)?;
+        let knots: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        let mut cuts = vec![a, b];
+        for (i, s) in spans.iter().enumerate() {
+            let (ta, tb) = (*knots.get(i)?, *knots.get(i + 1)?);
+            for &(e, at, _) in &sides {
+                let c: Vec<f64> = s
+                    .iter()
+                    .map(|(p, w)| (Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w)
+                    .collect();
+                let roots = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
+                for r in roots.places {
+                    let t = ta + r * (tb - ta);
+                    if t > a && t < b {
+                        cuts.push(t);
+                    }
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for w in cuts.windows(2) {
+            let &[s0, s1] = w else {
+                continue;
+            };
+            if !(s1 > s0) {
+                continue;
+            }
+            let p = Point3::from_array(curve.point(0.5 * (s0 + s1), Approach::Above).ok()?);
+            let inside = sides
+                .iter()
+                .all(|&(e, at, sg)| sg * ((p - o).dot(e) - at) >= 0.0);
+            if !inside {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last[1] == s0 => last[1] = s1,
+                _ => out.push([s0, s1]),
+            }
+        }
+        Some(out)
+    }
+}
+
+/// `p(s) / s` of a Bezier polynomial `p` with `p(0) = 0` (its first coefficient dropped):
+/// `B_k^n(s) / s = n / k B_{k-1}^{n-1}(s)`.
+fn divide_left(c: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    let n = c.len().saturating_sub(1) as f64;
+    c.iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, p)| p.map(|x| x * n / k as f64))
+        .collect()
+}
+
+/// `p(s) / (1 - s)` of a Bezier polynomial `p` with `p(1) = 0` (its last coefficient
+/// dropped): `B_k^n(s) / (1 - s) = n / (n - k) B_k^{n-1}(s)`.
+fn divide_right(c: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    let n = c.len().saturating_sub(1);
+    c.iter()
+        .take(n)
+        .enumerate()
+        .map(|(k, p)| p.map(|x| x * n as f64 / (n - k) as f64))
+        .collect()
+}

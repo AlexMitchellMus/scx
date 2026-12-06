@@ -41,6 +41,8 @@
 //!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
 //!   the radius (`screw.rs`, row `PF19-a4`);
+//! - a screw sweep's wall of a line and a plane: the section on the net, rational quartics
+//!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577);
 //! - a spindle torus part and a cylinder carrying one of its end meridians straight on (a
 //!   leg on a bend): that meridian, tangent (`spindle.rs`, row PF1551);
 //! - two tubes of one radius whose centre lines touch (a ring torus and a cylinder on a
@@ -142,6 +144,7 @@ mod nodal;
 mod overlap;
 mod quadric;
 mod screw;
+mod screw_plane;
 mod section;
 mod spindle;
 mod swept;
@@ -423,6 +426,8 @@ pub fn section_by_plane(
     section::section(s, se, plane, pe, tol.zone(), tol, Order::PlaneSecond)
 }
 
+#[cfg(test)]
+mod screw_plane_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
