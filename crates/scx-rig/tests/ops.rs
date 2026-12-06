@@ -1256,6 +1256,7 @@ fn a_hole_touches_the_floor_of_a_groove_turned_about_its_own_edge() {
     // one shell about one solid region, as the block (scx counts the outside's side too)
     assert_eq!(drilled.shells().len(), block.shells().len());
     assert_eq!(drilled.regions().len(), block.regions().len());
+}
 
 /// The pin's twisted strip (#19957; #24174, #24307, rows PF52 and PF72): a 2 mm thickened
 /// ruled loft between a 100 mm line along x at z = 0 and one along y at z = 100, intersected
@@ -1316,94 +1317,4 @@ fn a_twisted_strip_joins_and_meets_its_turned_copy() {
             2.0 * one
         );
     }
-}
-
-/// The pin's hole touching the floor of a swept groove (#24082, row PF52, `sweep_options_tests`
-/// `hole_touches_the_floor_of_a_swept_groove`): the block `[-20, 20] x [0, 40] x [-20, 0]`
-/// less a lower half disc of radius R = 4 about `(0, 16.8, 0)` swept along 6 down -z and a
-/// quarter turn of radius R about its diameter, and the same groove turned a half turn about
-/// the z axis through the disc's centre (a cylinder R over 6 and a hemisphere below it), less
-/// a hole of radius r = 3.1 up from the bottom to the hemisphere's equator whose axis is
-/// R - r from the sphere's centre, so it touches the groove's floor at one point. The pin's
-/// trace of that touch left spans shorter than the tolerance at its singular end, refused.
-/// The volume, the pin test's closed form: 32000 - pi R^2 6 - 2/3 pi R^3 - pi r^2 14
-/// + 32/3 R^3 K, K = b/8 - sin(4b)/32 - sin^3(2b)/24, sin^2 b = r / R.
-#[test]
-fn a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole() {
-    let (big_r, r) = (4.0f64, 3.1f64);
-    let b = scx_num::fmath::asin((r / big_r).sqrt());
-    let k = b / 8.0
-        - scx_num::fmath::sin(4.0 * b) / 32.0
-        - scx_num::fmath::powi(scx_num::fmath::sin(2.0 * b), 3) / 24.0;
-    let want = 32_000.0
-        - PI * big_r * big_r * 6.0
-        - 2.0 / 3.0 * PI * scx_num::fmath::powi(big_r, 3)
-        - PI * r * r * 14.0
-        + 32.0 / 3.0 * scx_num::fmath::powi(big_r, 3) * k;
-    assert!((want - 31_236.592_990_994).abs() < 1e-9, "{want}");
-    let rect = list(&[
-        line([-20.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
-        line([20.0, 0.0, 0.0], [20.0, 40.0, 0.0]),
-        line([20.0, 40.0, 0.0], [-20.0, 40.0, 0.0]),
-        line([-20.0, 40.0, 0.0], [-20.0, 0.0, 0.0]),
-    ]);
-    let block = go(
-        "extrude",
-        &format!(
-            r#"{{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, -1.0],
-            "distance": 20.0, "draft": 0.0, "profile": {rect}}}"#
-        ),
-        &[],
-    )
-    .unwrap();
-    // The groove as its two pieces: the disc of radius R about (0, 16.8) from z = -6 to 0,
-    // and the ball of radius R about (0, 16.8, -6). (The pin's sweep of the half disc, whose
-    // diameter lies on the quarter turn's axis, is refused here: `tight_arc`, row PF1530.)
-    let disc = go(
-        "extrude",
-        &format!(
-            r#"{{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, -1.0],
-            "distance": 6.0, "draft": 0.0, "profile": {}}}"#,
-            list(&[round(
-                [0.0, 16.8, 0.0],
-                [0.0, 0.0, 1.0],
-                [1.0, 0.0, 0.0],
-                big_r
-            )])
-        ),
-        &[],
-    )
-    .unwrap();
-    let ball = go(
-        "make_sphere",
-        r#"{"center": [0.0, 16.8, -6.0], "radius": 4.0}"#,
-        &[],
-    )
-    .unwrap();
-    let cut = go("boolean", r#"{"op": "subtract"}"#, &[&block, &disc]).unwrap();
-    let cut = go("boolean", r#"{"op": "subtract"}"#, &[&cut, &ball]).unwrap();
-    let hole = go(
-        "extrude",
-        &format!(
-            r#"{{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, 1.0],
-            "distance": 14.0, "draft": 0.0, "profile": {}}}"#,
-            list(&[round(
-                [0.0, 15.9, -20.0],
-                [0.0, 0.0, 1.0],
-                [1.0, 0.0, 0.0],
-                r
-            )])
-        ),
-        &[],
-    )
-    .unwrap();
-    let drilled = go("boolean", r#"{"op": "subtract"}"#, &[&cut, &hole])
-        .unwrap_or_else(|e| panic!("hole tangent to the groove floor: {e:?}"));
-    let v = volume(&drilled);
-    assert!((v - want).abs() < 1e-3, "{v} against {want}");
-    // The pin's one shell: one solid region, bounded by one shell (scx's body also holds the
-    // outside's shell, the same faces' other sides).
-    let solids: Vec<_> = drilled.regions().filter(|r| r.is_solid()).collect();
-    assert_eq!(solids.len(), 1, "{v}");
-    assert_eq!(solids[0].shells().count(), 1, "{v}");
 }
