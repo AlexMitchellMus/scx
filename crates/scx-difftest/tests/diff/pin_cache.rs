@@ -33,8 +33,9 @@
 
 use std::collections::BTreeMap;
 
-/// The pin commit the records must come from (`build.rs` checks the checkout is at it).
-pub const PIN: &str = env!("SCX_PIN_COMMIT");
+// `PIN`, the pin commit the records must come from: `build.rs` writes it (an included file, so
+// a build cache keys the binary by it), and the recorder's build script checks the checkout.
+include!(concat!(env!("OUT_DIR"), "/pin.rs"));
 
 /// The last pin commit that had the code a retired record answers for ([`Pins::retired`]).
 pub const RETIRED_AT: &str = "ca720fa791dbd50fbadcda6916574ae11872b529";

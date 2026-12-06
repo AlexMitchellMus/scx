@@ -6,8 +6,8 @@
 //! a file under solidcore's crate directory does (cargo scans a directory named by
 //! `rerun-if-changed` recursively). Also writes the pin's `geom/krawczyk.rs` items, made
 //! public, for the facade's pin side ([`pin_krawczyk`]); runs the difftest's build script
-//! (`SCX_PIN_COMMIT`, the cfg's declaration) and sets `cfg(scx_pin_recorder)`, under which the
-//! difftest's sources build their pin drivers.
+//! (the pin commit's `pin.rs` in `OUT_DIR`, the cfg's declaration) and sets
+//! `cfg(scx_pin_recorder)`, under which the difftest's sources build their pin drivers.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,9 +99,11 @@ fn pin_krawczyk() -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
-    difftest::main();
     println!("cargo:rustc-cfg=scx_pin_recorder");
-    match check().and_then(|()| pin_krawczyk()) {
+    match difftest::main()
+        .and_then(|()| check())
+        .and_then(|()| pin_krawczyk())
+    {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("scx-pin-record build: {e}");
