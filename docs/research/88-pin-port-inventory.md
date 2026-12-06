@@ -40507,3 +40507,18 @@ Tests (tests/thicken_mixed.rs): `roof_of_two_spline_surfaces_thickened_inward_ha
 Cost: the roof cases were refused on main (`Mixed`, in `Read::of`). scx's op alone on the two-spline roof inward, best of 3, `instructions:u` on one core: 141.1M (143.8M less the sheet 2.7M), the face-crossing check included; the pin's (`OffsetExecutive::shell_brep`, the same patches stitched, d 0.5): 2352.9M (2358.6M less the sheet 5.6M), so scx is 0.06x. The pin's volume is the closed form's (68.2107 inward, 73.2107 outward); it builds 10 faces (the end walls not merged across the crease), scx 8. The pin builds the outward roof, which scx refuses (extension). No rig case changes (SCX_RIG_ONLY=thicken: every line as blessed).
 
 sampled: none new (a crease between nets may take `traced_meet`'s Sampled branch, Owed::TracedSpan, as in slice SO6-3; the roof's meets are certified). retries: none (no new fallback; `reach` refuses a foot past a NURBS image's end, it does not try again). slow-downs: sheets that were refused at once as `Mixed` now run on to their sweep proof, check and build; existing built cases take the same route (the spline-face loop writer is unchanged for faces with no crease); batch case-cost not run (coordinator's). solidcore bugs: none.
+## boolean14 port slice 3 as built (12-06, area-boolean14-3): sliver valley floors at a rim (PF1280 part A, 23492 #6/#10)
+
+Case: booleans/23492-grooved-block-less-a-half-ball-on-the-grooves-end-disc #6 and #10 ([Nurbs, Sphere], SsiPair Unresolved; the pin builds both).
+
+Cause, traced: the net side's extent starts at u 0.49999999999999745, a rounding below the knot at 0.5. The valley pieces between them give sliver floors (0.49999999999999745 to 0.4999999999999987 to 0.5) whose ends `same_line` reads as one grid line. So in `valley::chains` the end at 0.5 of the real floor found three partners (#6), or two (#10), and the floors were refused (`field.rs` `unresolved_at`).
+
+Fix: `valley::chains` drops a floor whose two ends lie on one grid line at one point (`Floor::sliver`: same axis, `same_line` across, along within both slacks; it has no length). An end whose grid line is one with the rim's bound (`same_line`, the rule that already identifies grid lines) is on the rim. With every floor dropped, the floors are still refused.
+
+Mapping: no pin function of its own (the pin's NURBS x analytic route marches from its boundary starts); scx's valley chaining read a rounding-wide square as a floor.
+
+Rows: 23492-grooved-block #6 and #10 unsupported -> built; the whole case unsupported #6 -> built truth. No other booleans/ rig row changed.
+
+Tests added (scx-ssi valley.rs): `sliver_floors_at_the_rim_are_dropped` (the 23492 ends: one chain open at both rims; slivers alone refused). None removed.
+
+sampled: none. retries: none. slow-downs: none added (one filter over the floors); the newly built Booleans' op cost against the pin not measured; corpus: not measured, batch case-cost. solidcore bugs: none.
