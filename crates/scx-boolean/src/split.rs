@@ -136,24 +136,16 @@ pub enum SplitRefusal {
 pub enum SplitUnsupported {
     /// The cutting surface is not one the call takes (its kind given): [`split`] and
     /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere, torus,
-    /// NURBS or procedural surface, so this is a procedural surface whose domain has no end in a direction or with no exact NURBS image, or a NURBS
-    /// or procedural surface whose whole domain's boundary meets itself other than as a
-    /// closed surface's.
+    /// NURBS or procedural surface (one with no exact NURBS image on its fitted net), so this
+    /// is a procedural surface whose domain has no end in a direction, or a NURBS or procedural
+    /// surface whose whole domain's boundary meets itself other than as a closed surface's.
     Surface(SurfaceKind),
     /// Two tools' cuts (by index, ascending) may cross on `face`, where the crossing is not
     /// answered: no closed form or planar crossing applies, and in the face's uv a pair of
     /// ranges stays singular (a touch or a shared stretch), a cut has no pcurve in one piece
-    /// (it crosses the surface's seam or a pole), or the face is procedural.
+    /// (it crosses the surface's seam or a pole, or is a closed form's curve on a procedural
+    /// face).
     Crossing {
-        /// The tools.
-        tools: [usize; 2],
-        /// The face.
-        face: FaceId,
-    },
-    /// Two tools' cuts (by index, ascending) are circles touching on the planar `face`:
-    /// they meet within the resolution of a tangency, and the regions are not traced
-    /// reliably there yet (81 §12), so the split is not answered rather than answered wrong.
-    Touching {
         /// The tools.
         tools: [usize; 2],
         /// The face.
@@ -286,7 +278,12 @@ fn by_horn(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanE
 /// pin's sheet on the tool's domain does not (`O/split.rs:423`).
 fn by_surface_sheet(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
     let (sheet, facing) = iso_tool::sheet(by, *cx.doc)?.ok_or_else(defect)?;
-    by_sheet(body, &sheet, facing, cx)
+    let sides = by_sheet(body, &sheet, facing, cx)?;
+    // A fitted procedural tool divides within its net's bound of it (PF1455).
+    if let Some(owed) = iso_tool::owed(by) {
+        cx.scratch.owe(owed, None);
+    }
+    Ok(sides)
 }
 
 /// The split by `block`, a solid whose faces clear of the body's box are not met: the body's

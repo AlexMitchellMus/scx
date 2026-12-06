@@ -41466,3 +41466,20 @@ solidcore bugs: none. pin-shape: none.
 - retries: none. sampled: none. slow-downs: none (the route runs only where the collapse refused).
 - solidcore bugs: none.
 - pin-shape: the disc keeps PS36's ring-and-cut route (no redesign).
+
+## split2 port slice 3 as built (2026-12-06, area-split2-3): touching circles, crossings on procedural faces, fitted procedural tools (PF1453, PF1454, PF1455)
+
+**Pin route.** `solidcore_ops::split::split_faces` cuts with one tool at a time (`cut_face`): the face's surface meets the tool's in one surface/surface intersection (a procedural tool as its net), and `merge_curves_on_surface_through_surface` merges each curve into the face, meeting it with the curves already there on the face's surface. A second circle touching the first is parted where it reaches it; crossings on any face kind are met on its surface.
+
+**scx.** `split_faces` keeps its one pass over every tool:
+- PF1453: two circles touching on a planar face meet at their touch, a closed form (`imprint_curves::touch`, decided up front from the kinds); each cut is parted there and stage 5 orders the two tangent pairs at that vertex by their curvatures. `SplitUnsupported::Touching` is removed (API change: the variant is gone).
+- PF1454: a procedural face's cuts are met in uv by their traced pcurves, as a NURBS face's are (`uv_meets` no longer refuses procedural faces). A closed traced cut (a loop with no ends and no period) is parted at its span's ends as well as at its marks, so its last arc does not wrap past the span.
+- PF1455: a procedural tool with no exact NURBS image (sweep, in-volume, offset, draft wall; decided from the definition, `iso_tool::fitted`) is written on its fitted net over the net's box, as the pin's `cut_face` intersects it as its net. The result owes `Owed::FitNetRead` (147, widened with one paragraph for this site) through `cx.scratch.owe`, in `split` and `split_faces`.
+
+**Mapping.** `split::split_faces` -> `scx_boolean::split_faces::split_faces` (ported); `split::split_body` -> `scx_boolean::split::split` (ported); `split::cut_face` -> `split_faces` (partial: a cut with no pcurve in one piece on a curved face is still `SplitUnsupported::Crossing`).
+
+**Tests.** scx-boolean `split_faces::a_top_face_by_two_cylinders_touching` (outside and inside touches at five turns, pieces against closed forms; main: Touching), `split_faces::crossings_on_a_procedural_face` (two spheres on a NURBS-generator extrusion sheet: four pieces, matching one tool at a time; main: Crossing), `split::a_box_by_a_fitted_offset_tool_is_split_within_its_nets_bound` (half a cylinder r 7 offset 1: sides within 200 x bound of the r 8 cylinder's split, FitNetRead owed; main: Surface(Procedural)). The pin has no tests for these. Removed: none. t_rig (SCX_RIG_ONLY=split, 62 lines) unchanged against rig_count.txt.
+
+**Cost** (scx-boolean `all`, instructions:u, one pinned core, best of 3, whole test processes; empty run 1.05M): touching test 496M (ten splits with area checks), procedural crossings 2,269M (the one-pass split plus the in-turn comparison and areas), fitted offset 5,730M (the quadric and the net split, volumes). Each case was refused on main; no built case changed route. Pin not measured (no pin case reaches these; the pin's cut_face would need a probe).
+
+Sampled: FitNetRead (147) at `iso_tool::sheet`'s fitted arm, owed by `split.rs` `by_surface_sheet` and `split_faces.rs` `held`; the offset test lands on it; the proof (cuts certified on the definition) is AR-1's. Retries: none (every route is chosen from the kinds up front). Slow-downs: none measured on built cases; added work only where main refused. Solidcore bugs: none. pin-shape: none.

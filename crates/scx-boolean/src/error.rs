@@ -827,10 +827,6 @@ impl fmt::Display for BooleanError {
                     f,
                     "tools {p} and {q} may cross on {face}, where crossings are not computed yet"
                 ),
-                SplitUnsupported::Touching { tools: [p, q], face } => write!(
-                    f,
-                    "tools {p} and {q} cut {face} in circles that touch, which is not traced yet"
-                ),
             },
             Self::Refused(BooleanRefusal::Interference(c)) => match c {
                 InterferenceRefusal::NotSolid(operand) => {

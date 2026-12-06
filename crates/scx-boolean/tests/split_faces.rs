@@ -826,3 +826,124 @@ fn a_top_face_by_a_horn_torus() {
         ]),
     );
 }
+
+fn upright(x: f64, y: f64, r: f64) -> Surface {
+    Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            frame([x, y, 0.0], [0.0, 0.0, 1.0]),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn a_top_face_by_two_cylinders_touching() {
+    // PF1453: two upright cylinders whose circles on the top z = 10 of a box touch at one
+    // point, outside (radii 2 and 3, centres 5 apart) and inside (radii 4 and 1, centres 3
+    // apart). The pin's `cut_face` cuts with one tool, then merges the second's circle into the
+    // face, which meets the first at the touch: the top in three pieces, each against its
+    // closed form, at several turns of the pair about the face.
+    let doc = Document::default();
+    let body = cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    for deg in [0.0_f64, 17.0, 45.0, 90.0, 200.0] {
+        let (c, s) = (
+            scx_num::fmath::cos(deg.to_radians()),
+            scx_num::fmath::sin(deg.to_radians()),
+        );
+        let outside = [
+            upright(-2.0 * c, -2.0 * s, 2.0),
+            upright(3.0 * c, 3.0 * s, 3.0),
+        ];
+        let done = cut(
+            &body,
+            &[top],
+            &[Tool::Surface(&outside[0]), Tool::Surface(&outside[1])],
+        )
+        .unwrap_or_else(|e| panic!("outside at {deg}: {e:?}"));
+        covers(&body, &[top], &done);
+        same(
+            &piece_areas(&done, top),
+            want(&mut [4.0 * PI, 9.0 * PI, 400.0 - 13.0 * PI]),
+        );
+        let inside = [upright(0.0, 0.0, 4.0), upright(3.0 * c, 3.0 * s, 1.0)];
+        let done = cut(
+            &body,
+            &[top],
+            &[Tool::Surface(&inside[0]), Tool::Surface(&inside[1])],
+        )
+        .unwrap_or_else(|e| panic!("inside at {deg}: {e:?}"));
+        covers(&body, &[top], &done);
+        same(
+            &piece_areas(&done, top),
+            want(&mut [PI, 15.0 * PI, 400.0 - 16.0 * PI]),
+        );
+    }
+}
+
+/// A sheet of one procedural face: the cubic Bezier wall through (-10, 0) and (10, 0) in the
+/// plane z = 0, bowing to y = +-0.9, extruded 10 up. Its generator is a NURBS curve, so the
+/// face has no closed-form pcurve: a cut on it is met in uv by its traced one.
+fn procedural_wall_sheet(doc: Document) -> (Brep, FaceId) {
+    let k = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [-10.0, 0.0, 0.0],
+        [-3.0, 2.0, 0.0],
+        [3.0, -2.0, 0.0],
+        [10.0, 0.0, 0.0],
+    ];
+    let n = scx_nurbs::NurbsCurve::new(k, pts, None).unwrap();
+    let e = scx_surface::Extrusion::new(
+        &Curve::Nurbs(std::sync::Arc::new(n)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Vec3::new(0.0, 0.0, 1.0),
+        Extent1d::new(0.0, 10.0).unwrap(),
+    )
+    .unwrap();
+    let s = Surface::Procedural(std::sync::Arc::new(
+        scx_surface::Procedural::new(e).unwrap(),
+    ));
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let net = s.to_nurbs(&over).unwrap();
+    let loops = scx_brep::iso_face::box_loops(&over).unwrap();
+    scx_brep::iso_face::iso_sheet(&s, &net, loops, true, doc).unwrap()
+}
+
+fn ball(o: [f64; 3], r: f64) -> Surface {
+    Surface::Sphere(
+        scx_surface::Sphere::new(
+            frame(o, [0.0, 0.0, 1.0]),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn crossings_on_a_procedural_face() {
+    // PF1454: two spheres of radius 3 about points 3 apart on the wall's centre line cut its
+    // procedural face along two closed curves that cross twice: the pin's merge meets the
+    // second curve with the first on the face's surface. The face goes in four pieces (each
+    // sphere's alone, both, neither) whose areas add up to the face's, and match the pieces
+    // the pin's way gives, one sphere at a time (each a single closed cut, no crossing).
+    let doc = Document::default();
+    let (sheet, wall) = procedural_wall_sheet(doc);
+    assert!(matches!(
+        sheet.face(wall).unwrap().surface(),
+        Surface::Procedural(_)
+    ));
+    let (a, b) = (ball([-1.5, 0.0, 5.0], 3.0), ball([1.5, 0.0, 5.0], 3.0));
+    let done = cut(&sheet, &[wall], &[Tool::Surface(&a), Tool::Surface(&b)])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let got = piece_areas(&done, wall);
+    assert_eq!(got.len(), 4, "{got:?}");
+    let sum: f64 = got.iter().sum();
+    close(sum, area(&sheet, wall));
+    let (seq, groups, _) = in_turn(&sheet, &[wall], &[Tool::Surface(&a), Tool::Surface(&b)]);
+    let mut each: Vec<f64> = groups[0].iter().map(|&p| area(&seq, p)).collect();
+    each.sort_by(f64::total_cmp);
+    same(&got, &each);
+}
