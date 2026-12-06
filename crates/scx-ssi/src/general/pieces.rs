@@ -49,12 +49,12 @@ use scx_surface::{BezierPatch, Hull, Hulls, Surface};
 use super::field;
 use super::implicit::Implicit;
 use crate::error::SsiError;
-
+/// Where [`Candidates::leave_found`] and the survey's split (`loops::halves`, row PF961) cut a piece, as a fraction of its side. Not the middle: a
 /// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
 /// curve that runs along a cut is on a side of the pieces each way, and the survey refuses it
 /// where rounding puts it outside both. Curves along a patch's middle or quarters are common,
 /// along this fraction and its products they are not.
-const OFF_MIDDLE: f64 = 0.4846;
+pub(super) const OFF_MIDDLE: f64 = 0.4846;
 
 /// The pin's smallest side of a surface cache leaf, as a part of the same side of the
 /// surface's uv domain (`min_side_length_ratio_uv`, `surface_cache/p1.rs`): a side under it
@@ -241,6 +241,12 @@ impl<'s> Candidates<'s> {
     #[must_use]
     pub fn piece_of_b(&self, uv: Extent2d) -> Option<Piece> {
         self.piece(1, uv, None)
+    }
+
+    /// The extent of surface `side` (0 or 1) the pairs are over.
+    #[must_use]
+    pub fn extent(&self, side: usize) -> Option<&Extent2d> {
+        self.extents.get(side)
     }
 
     /// The coincidence the proofs use, in mm.

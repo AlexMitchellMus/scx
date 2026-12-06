@@ -183,7 +183,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::patch::{Jet, Jet1, Near, Patch, dot, lift, mid};
-use super::pieces::{Candidates, PiecePair};
+use super::pieces::{Candidates, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, System, meets};
 use crate::error::{SingularKind, SsiError};
 
@@ -682,7 +682,12 @@ impl<'s> Survey<'s> {
             if piece.bbox.max_length() <= self.found.floor() {
                 continue;
             }
-            let Some(halves) = self.surfaces.get(w).and_then(|s| halves(s, &piece.uv)) else {
+            let Some(halves) = self
+                .surfaces
+                .get(w)
+                .zip(self.found.extent(w))
+                .and_then(|(s, e)| halves(s, &piece.uv, e))
+            else {
                 continue;
             };
             let mut out = Vec::with_capacity(2);
@@ -1288,11 +1293,26 @@ fn larger(p: &PiecePair) -> usize {
     usize::from(p.a.bbox.max_length() < p.b.bbox.max_length())
 }
 
-/// The two halves of a piece across the uv direction it is longer in, in 3D (by the first
-/// partials' magnitudes at its middle; by uv width where they cannot be enclosed). `None`
-/// when the middle does not split the side in `f64`.
-fn halves(s: &Surface, uv: &Extent2d) -> Option<[Extent2d; 2]> {
+/// The two parts of a piece across the uv direction it is longer in, in 3D (by the first
+/// partials' magnitudes at its middle; by uv width where they cannot be enclosed). A curve
+/// along a cut lies on an edge of both parts, where no edge solve isolates its seeds, and
+/// curves along a patch's middle are common (row PF961), so the cuts are kept off it: a
+/// piece holding the point [`OFF_MIDDLE`] of the way across `whole` (the surface's extent in
+/// the survey) strictly inside is cut there, and every other piece at its middle. The cuts
+/// are then the middles of the two parts of the extent either side of that point: off the
+/// extent's middle and its dyadic fractions, and still nested alike on two surfaces over
+/// matching extents (a fixed fraction of every piece leaves no such grid, and the pairs
+/// along a shared edge doubled). `None` when the cut does not split the side in `f64`.
+fn halves(s: &Surface, uv: &Extent2d, whole: &Extent2d) -> Option<[Extent2d; 2]> {
     let (lo, hi, m) = (uv.min(), uv.max(), uv.mid());
+    let (wlo, whi) = (whole.min(), whole.max());
+    // perf: SD58 (PF961): the moved grid costs some surveys more pieces (turned-back
+    // shared-edge walls at back 1e-4: 592k -> 1.44M units; others fell, 1.18M -> 721k at -1e-4).
+    // The point off the extent's middle where it lies strictly inside `a..b`, else the middle.
+    let cut = |a: f64, b: f64, wa: f64, wb: f64| {
+        let p = (1.0 - OFF_MIDDLE) * wa + OFF_MIDDLE * wb;
+        if a < p && p < b { p } else { 0.5 * (a + b) }
+    };
     let (du, dv) = (hi.x - lo.x, hi.y - lo.y);
     let speed = Patch::new(s, uv)
         .and_then(|p| p.jet(Ivl::from(m.x), Ivl::from(m.y)))
@@ -1300,17 +1320,19 @@ fn halves(s: &Surface, uv: &Extent2d) -> Option<[Extent2d; 2]> {
         .filter(|(a, b)| a.is_finite() && b.is_finite())
         .unwrap_or((1.0, 1.0));
     if speed.0 * du >= speed.1 * dv {
-        (lo.x < m.x && m.x < hi.x).then(|| {
+        let c = cut(lo.x, hi.x, wlo.x, whi.x);
+        (lo.x < c && c < hi.x).then(|| {
             [
-                Extent2d::from_bounds(lo.x, lo.y, m.x, hi.y),
-                Extent2d::from_bounds(m.x, lo.y, hi.x, hi.y),
+                Extent2d::from_bounds(lo.x, lo.y, c, hi.y),
+                Extent2d::from_bounds(c, lo.y, hi.x, hi.y),
             ]
         })
     } else {
-        (lo.y < m.y && m.y < hi.y).then(|| {
+        let c = cut(lo.y, hi.y, wlo.y, whi.y);
+        (lo.y < c && c < hi.y).then(|| {
             [
-                Extent2d::from_bounds(lo.x, lo.y, hi.x, m.y),
-                Extent2d::from_bounds(lo.x, m.y, hi.x, hi.y),
+                Extent2d::from_bounds(lo.x, lo.y, hi.x, c),
+                Extent2d::from_bounds(lo.x, c, hi.x, hi.y),
             ]
         })
     }
