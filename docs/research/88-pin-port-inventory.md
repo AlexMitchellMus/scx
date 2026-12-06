@@ -44522,6 +44522,15 @@ Row BB2 (turn group), SD50 option (c), second step: cut faces' front pieces join
   op is SolidCraft's kernel over SMLib); scx runs the pin's structure: one strip and one trim when
   the first strip reaches. solidcore bugs: none. pin-shape: none.
 
+## PF1546 ssi29/ssi33/ssi34 slice as built (12-06, area-ssi33-1): uneven piece pairs evened before the plan
+
+- Pin mapping: none. scx's own survey route (`scx_ssi::general::loops::Survey`); the pin marches sampled nets and has no certified piece survey to map. Ledger keys: none.
+- What: `Survey::evened` runs before each pair's plan. When one piece's box is more than twice the other's, the larger piece is halved (`Survey::split_on`, the halving `Survey::split` already used, now shared) and the children not proved apart go back on the stack. A coarse loft span paired with a fine fitted offset was swept down to the fine scale by the critical solve once per fine piece; evened, most parts drop out at `Candidates::apart` on the way down. Decided up front from the two box sizes; the plans then answer the same pieces of the same surfaces. Exact: no answer changes.
+- Measured (budget units = survey work; instructions:u on one pinned core, same host, main fe859938d vs branch):
+  - 16806 shell result faces 1x7 (loft vs its fitted offset), `faces_cross` on that pair alone: main 427,458 units, 131.54 G instructions, 5.6 s; branch 32,684 units, 8.34 G instructions, 0.37 s (15.8x fewer instructions). Same answer on both: no crossings, none undecided.
+  - Spheres, one refined with n extra knots a direction (units main -> branch): off-centre apart n=40 666,786 -> 321,114, n=100 2,050,820 -> 403,714; concentric apart (gap 0.1) n=40 759,860 -> 517,788, n=100 2,963,696 -> 415,442; crossing (centres 0.5 apart) n=40 195,921 -> 111,919, n=100 606,754 -> 329,748; refined sphere through a plane and a small inner sphere: equal within 0.5% (nothing uneven to even).
+- Tests: scx-ssi `a_coarse_surface_over_a_finely_knotted_one_is_evened_first` (off-centre apart and crossing spheres at n=40 with work bounds between main and branch, 450,000 and 150,000 units; the crossing and a refined sphere through a plane held to the closed-form circle within each branch's certified claim, read on the curve). Changed: scx-ssi tests/survey.rs `tiny_loop` moves the plane's origin so the loop sits a third of the way across the plane's square, away from every halving: with evening the plane is split finer and a halving at x = 0.156 ran through the 1e-3 loop, so `a_loop_inside_one_pair_is_never_proved_loop_free` lost its premise (the loop was still seeded, from edges). The ray route it covers is exercised again. Removed: none.
+- sampled: none. retries: none (a route chosen from sizes, not after a failed plan). slow-downs: none measured; every case above is equal or less work. solidcore bugs: none. pin-shape: none.
 ## kc-make6 slice 1 as built (2026-12-06): PF1536 rest, a general segment crossing the mitre next to an arc
 
 `scx_make::sweep_open` refused (`CornerOnArc`) a chain whose cubic, Bézier, hyperbola or ellipse segment crosses the
@@ -44682,3 +44691,34 @@ purpose) becomes a refusal of a chain whose plane holds the path's direction.
 **Cost.** Op alone, instructions:u, one pinned core (scx 1 and 51 calls, the app 1 and 201 or 21): `ll` 317K vs the
 app's 49.6M, `lar` 1.20M vs 402M; both were refused before. sampled: none. retries: none. slow-downs: none.
 solidcore bugs: none. pin-shape: none.
+## check6 port slice 1 as built (12-06)
+
+PF1552 by the 12-06 "exact rational rounds, amended" ruling (R1). The circle-class round (a circular section of
+constant radius on a `Curve::Circle` spine coaxial with its supports' common axis: ring, horn and spindle tori)
+now has an exact rational revolution net, `Blend::to_nurbs_revolved` (scx-surface `blend/net/revolve.rs`),
+decided from the definition by `blend::exact::revolved` (the class's analysis plus the spine's coaxiality). The
+net is the section at the spine's angle 0 (its exact arc or two arcs, as the Hermite net's sections) turned about
+the axis by the pin's NURBS-compatible quarter arcs (`Arcs::turn(2 pi)`, `Arcs::bezier`), one span per quarter, raised
+exactly to cubic in `u` so it has the Hermite net's form (degree 3, interior knots of multiplicity 3). Each span is
+`SpanProof::Certified` with its control data's rounding bound (`gamma(18)` of the terms' magnitudes, step 5's
+`(max dX + R max dw) / w~`); no Owed.
+
+Open choice settled: the spine stays `Curve::Circle` by angle and the net carries a per-span map, not a rational
+NURBS spine with an affine map as the pin. The map is `scx_curve::arcs::Arcs` (`u = arcs.parameter(t)`,
+`t = arcs.angle(u)`), already scx's exact NURBS-compatible angle map: `closed::rigid`, `analytic_rail` and every
+`Curve::Circle` rail stay as they are, and a circle rail's pcurve on the net is an exact `Curve2::AngleLine`
+(no new curve kind). A NURBS spine would change the blend definition, the rails and every `Curve::Circle` match.
+`BlendNet::leader()` (`Leader::Spine` | `Leader::Arcs`) carries the map; `SpanBound::along` stays in spine
+parameters and `SpanBound::uv` in the net's `u`. `BlendNet::edited` rebuilds a revolution net exactly.
+
+Not yet chosen by `Blend::to_nurbs`: slice 2 makes `to_nurbs` take it for the class and moves every consumer
+that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records) holds no leader yet.
+
+- mapping: pin `blend::fillet_solver::p4::c3_try_analytic` -> `Blend::to_nurbs_revolved` (partial: circle class
+  only, not wired); `procedural_blend::exact::ExactClass::of_spine` -> `blend::exact::revolved` (whole);
+  `ExactRound::create` -> `to_nurbs_revolved` (partial); `ExactRound::leader_map` -> `blend::net::Leader` (whole).
+- tests: `a_spindle_rounds_revolution_net_is_exact` (PF1552's post rim, r 6 in a radius-10 cavity: 3 spans for
+  270 deg as the pin, 4 for the turn, points on the spindle to the rounding bound, feet equal to the station's at
+  25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
+- sampled: none. retries: none. slow-downs: none added (not called by any op yet).
+- pin-shape: none.

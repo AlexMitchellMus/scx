@@ -58,8 +58,8 @@ pub use exact::{ExactRound, Still, linear};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub use net::{
-    BALLS_FOLD_BASIS, BlendNet, ExtrusionRound, NetError, NetFit, NetParts, PartsCause, SpanBound,
-    SpanClaim, SpanProof, Undecided,
+    BALLS_FOLD_BASIS, BlendNet, ExtrusionRound, Leader, NetError, NetFit, NetParts, PartsCause,
+    SpanBound, SpanClaim, SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
