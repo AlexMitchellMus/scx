@@ -17,13 +17,13 @@ scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 scx-check = { path = "../scx-check" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-tess = { path = "../scx-tess" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 scx-record = { path = "../scx-record" }

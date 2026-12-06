@@ -42589,6 +42589,14 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
 
+## bench2 port slice 2 as built (12-06, area-bench2-2): BB8 drum-in-a-nurbs-sleeve
+
+- **Cause.** The sleeve's bore is the drum's radius-5 cylinder written as a rational quadratic net (two halves sewn, one face once cut, all the way round). `reading` reads it as the cylinder (PF907), but `own_uv` took only nets under half a turn, so the coincident band went to the general intersector, which refused at the seam (0, 5, 2).
+- **Fix (scx-boolean `reading`, scx's own: the pin's boundary-curve step takes this pair).** Where one side is such a net: each piece's corners are walked into the net's own uv along the polygon's sides, 16 steps a side, each foot the periodic copy nearest the last. A walk that does not come back to its start is refused. Coaxial slivers a rounding wide, where the two seams fall 1e-14 apart, are dropped. A band that runs over the net's seam is cut there into two pieces, the cut placed on the other face by its feet. Two read nets together still go to the general intersector. `classify` now lets a component hold several coincident pieces when all face the same way (one region cut at a seam).
+- **Result.** The runner builds the case: volume 1237.7875055143786 (truth 1237.7875055143786), area 697.4335690969342 (truth 697.4335690969341), valid.
+- Test: scx-make drum_sleeve.rs `a_drum_in_a_sleeve_whose_bore_is_its_cylinder_as_a_net_is_united` (the bench recipe, volume 394 pi and area 222 pi at 1e-9). t_rig: no line moves.
+- sampled: none new (the reading's certified gap stands). retries: none. slow-downs: none on previously built pairs; the walk costs 16 surface feet per polygon side, and only on pairs that went to the general intersector before. solidcore bugs: none. pin-shape: none.
+
 ## blend-law1 port slice 1 as built (12-06): PF1526, laws of up to 100 radii
 
 - `solidcore_ops::blend::law_ok` (count `2..=MAX_LAW_RADII`) -> `scx_blend::EdgeLaw::bspline` (whole): `LAW_VALUES_MAX`
@@ -43013,6 +43021,27 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+
+## blend-roll10 port slice 2 as built (12-06): PF1544
+
+`rim_curves::runs_through` (scx-ssi) charges one budget unit per box it halves and polls the
+stop, and returns `Result<bool, SsiError>`. Its callers pass their budget and stop: the
+`met` closures of `Candidates::leave_found` (now `Fn(&PiecePair, bool, &mut Budget, &Stop)
+-> Result<bool, SsiError>`, type `pieces::Met`), in `rim_curves` `rest` and `tangent`, and
+`interior::passed`. Found on pin #17016's WIP crease Boolean: on a tangent contact the
+sampled fallback's `leave_found` -> `runs_through` -> `Curve::enclose_over` ran for more than
+11 minutes, charging nothing, so neither an op budget nor a stop could end it. Now it ends
+`Budget`/`Stopped` like the rest of the survey.
+- No pin function: the pin's `is_near_curve` box tree has no budget either; this is scx's
+  budget contract (every loop charges), not a port.
+- Tests: `general::tests::rim_curves::runs_through_ends_on_the_budget_and_the_stop` (a line
+  through a point asked with no slack: met, not met away from it, `Budget` one box short,
+  `Stopped`); `leave_found` test: a `met` whose own charges exhaust the budget ends the walk
+  with `Budget`.
+- sampled: none. retries: none. slow-downs: one budget charge and one stop poll per box
+  (a counter add and an atomic load); not measured, no added geometric work. Budgets
+  charged per case rise by the boxes `runs_through` halves, so a case near its budget limit
+  could now exhaust it sooner. pin-shape: none. solidcore bugs: none.
 ## PF1257 as built (12-06, area-ssi25-1, ssi24's corner ball accepted as it stands)
 
 **What.** scx-check `cross/corner.rs`: the corner ball's stated constants (BALL 64, RUNS 64, BINS 1440, inner = (allowed - gap) / 4) are derived. The radius is r = max(beat / sin 1deg, min(4 x, cap / 2, 1 / (4 kappa))), cut to cap, with beat = claim + allowed and x = 2 beat / (g + sqrt(g^2 + 2 k beat)) the reach out to which the faces stay within beat by their second-order height model at the vertex (point height Hessians and slope at the feet, `meet_reach`; sqrt(2 beat / k) at a tangent contact). The reach sizes the ball only; the proof is unchanged. BINS = 4 * 360 / RIM_DEGREES (1440, as before, now stated from the rim angle). RUNS is replaced by `leaving()`, which cuts each edge from the vertex end by its speed bound, first piece r / (2 speed), doubling. The inner disc is the widest whose bound fits the allowance (a closed-form root). Carries ssi23's work: `shared_edge` accepts a neighbour whose surface runs reversed (same slot, opposite turn), `edge_ball` is tried from the sectors before the contact is read, and `corner::hole` grows each side by its own speed bound.
@@ -43280,6 +43309,12 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
   point per cavity. A one-piece solid does no extra work. solidcore bugs: none. pin-shape:
   none.
 
+## bench3 port slice 1 as built (12-06, area-bench3-1): BB8 round_uv sides
+- **Held point.** `reading::round_uv` maps only a polygon's vertices from the cylinder read into the net's uv and joins them straight there. The map is not affine round the turn (a rational quadratic net's parameter, and the cylinder's own D13 `u`, are rational functions of the angle), so a side that is no iso line of the cylinder would be curved in the net's uv.
+- **Proof that the sides are carried exactly.** (1) Every polygon `round_uv` receives is one of the coaxial closed form's `rectangles`: a cylinder read paired with a face that is its own surface reaches `analytic::intersect`'s `coaxial`, whose only coincident answer is `overlap` -> `rectangles`, corners `from_step` at `(u0,v0),(u1,v0),(u1,v1),(u0,v1)`. Each side keeps one of the cylinder's coordinates exactly. Asserted (`iso_sides`, exact equality); a side that is not is refused typed, `BooleanUnsupported::Nurbs { site: NurbsSite::RoundOverlap }` (new site). (2) An iso line of the cylinder is an iso line of the net only where the net's iso lines are the cylinder's. `turned_net` proves it up front from the control net: each control point within `reach` of (its row's angle part, its column's height) and the weights a product per direction (to three ulps, the rounding of the products compared). The net point is then within `reach` of a point whose angle depends on `s` alone and height on `t` alone. A net that fails (a twisted loft, non-product weights) goes to the general intersector, as on main before slice 2: chosen from the geometry before any walk, not a fallback.
+- **WALK_STEPS = 16** kept, with its bound in the doc: a side runs at most a turn; the nearest copy is right while a sixteenth of a turn moves the net's periodic coordinate by under half its period; the pin's quarter-arc nets run within 1.11x their mean rate (0.07 of a period per step). A net at 8x its mean rate or more is not told apart by the walk (stated, not checked).
+- Tests (scx-boolean reading.rs): `a_net_swept_round_the_axis_has_the_cylinders_iso_lines` (the drum's bore net passes; read the other way round, twisted top row by 1e-3 rad, one weight off by 1e-9 each fail), `a_slanted_band_on_a_net_read_round_a_cylinder_is_refused` (a band whose sides climb while they turn refuses RoundOverlap). Drum test unchanged and passing.
+- sampled: none. retries: none (the general-intersector route for non-product nets is decided up front). slow-downs: `turned_net` reads each control point once per polygon (18 for the drum's bore), before the 16-feet-per-side walk; not measured separately. solidcore bugs: none. pin-shape: none.
 ## offset12 port slice 2 as built (12-06): PF1508, Join::Round through the feature split
 
 - Test only. `features::shell_by_features` with `Join::Round` had no test. scx-offset tests/shell_open_features.rs `a_block_with_two_holes_close_together_shells_closed_rounded_to_its_closed_form`: a 60 x 30 x 20 block less two blind holes r 5 to z = 10, 12 apart, shelled closed by 2. The grown holes run into each other, the rounded offset refuses TopologyChanges, the block is no prism, and the feature split builds it: 14052.520810402860 by closed form (tanh-sinh over the rounded floors), held to 1e-9 and checked solid. The pin's rounded `offset_solid` refuses this block (Unsound NotManifoldSolid), so this builds past the pin, held to truth. Companion `a_block_with_two_holes_close_together_shells_closed_to_its_closed_form` (extended, 14114.353091340778; the pin gives 14114.353091340781), which an earlier shell route builds.
@@ -43330,3 +43365,105 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
   3. `on_face`'s edge loop: an edge whose distance cannot be read no longer counts as farther off. If no other edge holds the point, the answer is not on, owing PinRetry (the pin's `classify` erring inside `probe`). If another edge holds it, it is on, decided. A collapsed edge is read at its point. An edge missing from the body is a typed error.
 - **Tests.** Added `tangent_roll::tests::a_contact_is_on_the_face_inside_or_near_an_edge_and_off_far_past_it` (inside, within the reach of an edge, far off, non-finite uv). None removed.
 - **sampled:** none new. **retries:** `tangent_roll.rs` `carried` (seed invert, blend made, asked edge's curve, sections unsolved) and `on_face` (edge distance unread): Owed::PinRetry, the pin's `carried`/`probe` swallow (one RD row asked). **slow-downs:** none added (the same reads; a collapsed edge's point distance is new and costs nothing). **pin-shape:** none. **solidcore bugs:** none new.
+## surfacing4 slice 1 as built (12-06): KC-23, the ruled strip's close arm
+
+The law extension's strip (the pin's SolidCraft kernel `surface_ruled::ruled_surface_close`)
+is now in scx as `scx_surfacing::ruled::ruled_strip_close(body, edges, r, tol, cx)`. Each free
+strip's far curve is fitted to its rulings' ends alone. While it strays past `tol` at the
+sampled parameters, its edge's spans are halved and the fit is made again. The rounds are
+bounded, and past them the strip is refused. Every strip is then checked for folding. This
+is refinement by a stated bound, decided each round by the measured distance, not a retry
+(module and function docs say so).
+
+- Mapping (pin `crates/kernel/src/surface_ruled.rs` -> scx `scx-surfacing/src/ruled.rs`):
+  - `ruled_surface_close` -> `ruled_strip_close` (whole). `tol` must be finite and positive
+    (`StripRefusal::Tolerance`). The pin passes empty handles; scx refuses handles given
+    (`HandlesForClose`) rather than dropping them silently.
+  - `planned(.., refine: Some(tol))`, the halving loop -> `plan` with `Fit::Close(tol)`
+    (whole). The pin's bound is kept: at most `scx_surface::ruled_strip::MAX_HALVINGS` rounds,
+    and `2 * free points <= MAX_FREE`. Past either, the strip is refused
+    `StripRefusal::FarStrays { strip, tol }` (the pin's "can't be made to follow its rulings
+    within tol"). Exact strips' far edges are made once, before the loop: their bases never
+    halve. The pin rebuilt them each round, to the same result.
+  - the fold check (pin l.414-430) -> `plan`, over `scx_surface::ruled_strip::strip_folds` on
+    base and far tangents (whole). It refuses `StripRefusal::Folds { strip }`. A tangent that
+    can't be read is `StripError::Check`.
+  - `far_curves(.., close: true)`, `CLOSE_PER_SPAN` -> `far_curves(.., close, ..)` (whole):
+    closeness at the Greville abscissae and 6 points per span, with no fairness, end-tangent
+    or joint terms.
+  - `halved` (over `curve_knots::halve_spans`) -> `halved` (whole): Boehm insertion once at
+    each `KnotVector::span_midpoints`.
+  - `ruled_strip::strays` call -> `strays_from` (whole). A ruling end that can't be read
+    returns its own error, never a bare "not evaluated".
+  - `built` -> `built` (whole); `ruled_strip` and `ruled_strip_close` share it.
+- No caller in scx yet: the law extension itself (strip + sew, pin `surface_extend.rs`
+  `law_strip`/`sewn_to`) and its rig arm are not ported. `scx_local::extend_sheet` has
+  natural, tangent and curvature only.
+- Tests (`scx-surfacing tests/ruled.rs`):
+  - `a_close_strip_follows_its_rulings_ends` (from the pin's
+    `a_law_extension_of_a_trimmed_curved_edge` far-edge check, on scx's closed-form saddle
+    fixture). At the law tolerance (1.8e-4) it measures 1.04e-4 at the 65 samples and between
+    them. It needed one halving (5 control points). The faired strip strays 8.5e-2.
+  - `a_close_strip_refuses_what_it_cannot_follow`: FarStrays at 1e-13, bad tolerances,
+    handles.
+  - `a_close_strip_off_a_rim_folds_past_its_axis` (from the pin's
+    `a_law_extension_off_a_cylinder` and the fold half of `law_extensions_refused`, strip
+    alone). At 0, 30 and -60 degrees it is exact with closed-form areas. At -60 degrees and
+    15 long it is refused Folds.
+  - Not portable here: the pin's other law-extension tests (up to targets, sewing to the
+    source, trimmed offset fixture). They wait for the law extension's own row.
+- sampled: the close far curve is the existing `Owed::RuledFarCurve` (156) site at `built`.
+  Its doc now covers the close arm (sampled at STRAY_SAMPLES + 1 parameters).
+  `cargo xtask sampled-ledger`: 156 has 1 site (`ruled.rs (built)`) and no cases.
+- retries: none. The halving loop is the pin's bounded refinement by a stated bound (see
+  above), not a retry.
+- slow-downs: not measured against the pin. The pin's close arm is in the SolidCraft kernel
+  with no recorder entry, and scx has no caller. `ruled_strip` (faired) does the same work as
+  before. Work added only in `ruled_strip_close`: per round one fit plus 65 ruling-end reads,
+  and 65 tangent pairs per strip for the fold check.
+- solidcore bugs: none. pin-shape: none.
+
+## surfacing4 slice 2 as built (12-06): KC-24, a split-end line contact refused (TG377)
+
+TG377 asked for a test of a touching sew whose contact line ends split into a vertex per fan.
+The new test found that this path built a body scx's own check rejects. `scx_check`
+(Scope::Import) reported VerticesWithinCoincidence twice: the two split vertices at each end
+of the line sit at the same point, and each wedge's contact edge lies on the other's.
+
+- Ruling 12-06 SEW: SPLIT-END LINE CONTACT (coordinator): refuse typed, as the pinch is.
+  `scx_make::sewn` now refuses with `SewFault::LineContact { a, b }`, naming the line.
+  `pinch` became `contact_line`: for the first contact line, after the fans split, it gives
+  Pinch where the line's two edges share a vertex and LineContact where they don't. So
+  sew_touching builds no edge contact yet. PF1548 (tier P) will make the contact scx's radial
+  edge (one 4-fin edge, one vertex per end, admitted under Contacts::Radial) and build both
+  cases.
+- Pin (SolidCraft kernel `sew.rs` `split_vertex_fans` and after): it keeps the two
+  coincident edges (SMLib's shape). That is not a target (ruling).
+- Test (`scx-make tests/sew.rs`): `a_contact_line_whose_ends_split_into_a_vertex_per_fan_is_refused`.
+  It uses a ring of unit cells, one end at z 0..2 and the other at -1..3 (`cell_faces`
+  builds the faces, with every wall cut at each height used). The plain sew refuses it
+  Nonmanifold and the touching sew refuses it LineContact on (1,1,0)-(1,1,2). Moved off the
+  line, the same ring sews clean (volume 16).
+- Owed 156 (`cargo xtask sampled-ledger`, after slice 1): RuledFarCurve has 1 site
+  (`scx-surfacing/src/ruled.rs (built)`) and no cases. No caller reaches it yet.
+- sampled: none. retries: none. slow-downs: none. Same work as before; the line check now
+  also looks at lines whose ends split. solidcore bugs: none. pin-shape: none.
+### thread-record2 slice 2 as built (12-06)
+
+- Why 06-threads/001 kept three refused runs after slice 1: each run starts at a seam node made by `field::seam_cut`, which placed the cut by interpolating along the step. On the analytic side the cut's seam coordinate came out 8.7e-19, not 0, so `march`'s exact seam test (`on_seam`) missed it, the end stayed the chord point, and `March::branch` refused the first span (about 4e-6 off the seam) as `Uncertified`.
+- Change: `seam_cut` puts the cut's seam coordinate on the extent edge exactly (the edge the step crosses, and the other edge for the continuing piece); the other coordinate is still interpolated. No pin function (scx proof machinery); ledger none.
+- Rows: 10 more booleans rows from `built sampled owed=ScxRetry` to `built truth+pin`: ladder/06-threads 001, 003, 004, 008, 015, 020; threads 1250, 2038-cut-threaded-stud, 2209-m44x1.5-flange-hub, 2406.
+- 06-threads/001: record 3.29 MB -> 2.54 MB, largest edge 1883 -> 211 knots. Op (instructions:u, best of 3, op only): 13.45G main -> 11.88G (0.883x; pin 28.31G). 4726 (27.06G) and 002 (16.95G) are as in slice 1.
+- Tests: the slice 1 field test, the seam_band and pin_move_pm1_5c tests, and all of scx-ssi and scx-local pass (764 tests); t_rig threads passes. None added and none removed: the booleans rows above are the test for this slice.
+- retries: none added; the dense cubic (Owed::ScxRetry) runs on 10 fewer cases. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## ssi26 port slice 1 as built (2026-12-06): PF815, a deep crossing outside the window
+
+**Case.** `tests/tangent.rs`: a wall inside a cylinder r 10 touches it along the line x = 10, y = 0. The wide wall (`INSIDE_WIDE`) also crosses the whole cylinder again at y = 10. That is a quarter turn round, outside the cylinder's window of one radian each side. Its middle net piece holds both. `valley::piece` met a floor vertex below the coincidence (`Test::Deep`) in a square spanning both, and dropped the whole piece. The trace's refusal (`Unresolved`) stood. The pin builds the one line (probed on 303f928276: one curve from (10, 0, 0) to (10, 0, 20)).
+
+**Built.** `Test::Deep` carries the deep floor vertices in the net side's uv. When the square is above `MAX_DEPTH` and every such vertex lies on the net side apart from all the field side's boxes the piece meets (`valley::outside`, the same `boxes_apart` the square screen uses), the square is split instead of ending the piece. The halves that lie outside the window are dropped by their own boxes. A deep vertex near the face still ends the piece at once, as before. So a real crossing inside the face costs what it did, plus one box per deep vertex. The vertex test only chooses between splitting and refusing: what is dropped is dropped by its own certified box. There is no pin counterpart. The valley proof is scx's own (research 73 SM6b), and the pin answers this pair with its tangent march.
+
+**Tests.** `a_wall_touches_a_cylinder_along_a_line`: the wide wall is now the line (was: asserts `Unresolved`). New: `a_wide_wall_crossing_inside_the_window_is_not_left_out`. With the window two radians each side, the second crossing is inside the face, and the answer is refused or holds a crossing, never the tangency alone. Removed: none.
+
+**Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
+
+sampled: none. retries: none. solidcore bugs: none. pin-shape: none.

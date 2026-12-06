@@ -150,8 +150,9 @@ enum Test {
     No,
     /// A valley square whose floor is not yet proved: split.
     Split,
-    /// A crossing below the floor, past the coincidence: no tangency.
-    Deep,
+    /// A crossing below the floor, past the coincidence, beside these floor vertices (in the
+    /// net side's uv): no tangency there.
+    Deep(Vec<Point2>),
     /// A square whose floor lies on its lower edge, which the square below holds.
     Shoulder,
     Floor(Floor),
@@ -208,7 +209,15 @@ pub(super) fn piece(
             for across_t in [true, false] {
                 match test(uv, &q, across_t, coincident, m, budget)? {
                     Test::No | Test::Split => {}
-                    Test::Deep => return Ok(None),
+                    // A crossing outside the field side's face (row PF815: the net piece
+                    // also crosses the field side's extended surface) is no part of the
+                    // faces' intersection: the square is split, so the parts outside go by
+                    // their boxes. One inside the face ends the piece as before.
+                    // perf: SD52 (PF815): the wide wall builds at 0.58G against the
+                    // pin's 0.15G op (3.7x), the deep squares split down until their boxes leave
+                    // the window; it was refused at 0.10G.
+                    Test::Deep(at) if q.depth < MAX_DEPTH && outside(&at, m) => break,
+                    Test::Deep(_) => return Ok(None),
                     Test::Shoulder => {
                         shoulders = true;
                         settled = true;
@@ -281,6 +290,17 @@ pub(super) fn likely(g: &Bounded, wk: &Bounded, coincident: f64) -> bool {
         })
     };
     across(g) || transpose(g).is_some_and(|g| across(&g))
+}
+
+/// Whether every point `at` of the net side lies apart from all the field side's boxes the
+/// piece meets: a deep crossing beside it is outside the faces' intersection. It only picks
+/// splitting over refusing; what is dropped is dropped by its own box.
+fn outside(at: &[Point2], m: &Margins<'_>) -> bool {
+    at.iter().all(|p| {
+        Extent2d::from_corners(*p, *p)
+            .and_then(|r| m.ns.box_over(r))
+            .is_some_and(|b| m.partners.iter().all(|f| boxes_apart(&b, f, m.tol)))
+    })
 }
 
 /// The square's extent in the net side's uv.
@@ -674,11 +694,13 @@ fn test(
                 (u, d, gv, hv)
             })
             .collect();
-        if verts
+        let deep: Vec<Point2> = verts
             .iter()
-            .any(|v| (Ivl::from(v.2) + Ivl::from(eg)).hi < -cw)
-        {
-            return Ok(Test::Deep);
+            .filter(|v| (Ivl::from(v.2) + Ivl::from(eg)).hi < -cw)
+            .map(|v| to_uv(v.0, v.1))
+            .collect();
+        if !deep.is_empty() {
+            return Ok(Test::Deep(deep));
         }
         let mut ok = true;
         let mut sag = 0.0_f64;
