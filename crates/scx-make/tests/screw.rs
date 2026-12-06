@@ -65,6 +65,8 @@ enum Seg {
     /// About the centre, from start to end, counter-clockwise or not.
     Arc([f64; 2], [f64; 2], [f64; 2], bool),
     Circle([f64; 2], f64, bool),
+    /// Any other kind (an ellipse arc, a cubic, a hyperbola arc, a Bézier) as it is.
+    Gen(Segment),
 }
 
 impl Seg {
@@ -75,6 +77,7 @@ impl Seg {
             Self::Line(a, b) => Segment::line(p(a), p(b)),
             Self::Arc(c, a, b, ccw) => Segment::arc(p(c), p(a), p(b), s(ccw)),
             Self::Circle(c, r, ccw) => Segment::circle(p(c), r, s(ccw)),
+            Self::Gen(g) => g,
         }
     }
 
@@ -124,8 +127,59 @@ impl Seg {
                 (fmath::hypot(x - c[0], y - c[1]) - r).abs()
             }
             Self::Circle(c, r, _) => (fmath::hypot(x - c[0], y - c[1]) - r).abs(),
+            // The nearest of 512 points along it, then a golden-section search beside it.
+            Self::Gen(g) => {
+                let d = |t: f64| {
+                    let q = g.point_at(t.clamp(0.0, 1.0));
+                    fmath::hypot(x - q.x, y - q.y)
+                };
+                let n = 512;
+                let i = (0..=n)
+                    .min_by(|&a, &b| {
+                        d(f64::from(a) / f64::from(n)).total_cmp(&d(f64::from(b) / f64::from(n)))
+                    })
+                    .unwrap();
+                let (mut lo, mut hi) = (
+                    f64::from(i.max(1) - 1) / f64::from(n),
+                    f64::from((i + 1).min(n)) / f64::from(n),
+                );
+                for _ in 0..60 {
+                    let (m1, m2) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+                    if d(m1) < d(m2) {
+                        hi = m2;
+                    } else {
+                        lo = m1;
+                    }
+                }
+                d(0.5 * (lo + hi)).min(d(f64::from(i) / f64::from(n)))
+            }
         }
     }
+}
+
+/// The volume a profile sweeps over `turns` with no law, by Pappus and Green: `2 pi turns`
+/// times the integral of `x` over the region, which is the integral of `x^2 / 2 dy`
+/// anticlockwise round it, read on each segment by its shared parameter (Gauss-Legendre on 64
+/// cells each).
+fn pappus(profile: &[Seg], turns: f64) -> f64 {
+    let g = gauss(10);
+    let mut total = 0.0;
+    for seg in profile {
+        let s = seg.segment();
+        let cells = 64;
+        for c in 0..cells {
+            let (a, b) = (
+                f64::from(c) / f64::from(cells),
+                f64::from(c + 1) / f64::from(cells),
+            );
+            for &(x, w) in &g {
+                let t = 0.5 * (a + b) + 0.5 * (b - a) * x;
+                let p = s.point_at(t);
+                total += w * 0.5 * (b - a) * 0.5 * p.x * p.x * s.derivative_at(t).y;
+            }
+        }
+    }
+    TAU * turns * total
 }
 
 fn polygon(p: &[[f64; 2]]) -> Vec<Seg> {
@@ -867,7 +921,7 @@ fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
 /// alone, which no solid holds. The issue's 4 x 2 rectangle across the axis (pitch 8 and -8, 3
 /// turns), the same at pitch 1.5 and for an eighth of a turn, a triangle and a circle across it
 /// and a rectangle 5e-4 past it are [`ScrewFault::Axis`], with either cut of the walls. The
-/// pin's dip and bulge sections are curves scx's profiles do not carry yet (row PF1045).
+/// pin's dip and bulge sections: `the_pins_dip_is_refused_and_its_bulge_builds`.
 #[test]
 fn a_section_across_the_axis_is_refused() {
     let a = 5e-4;
@@ -1274,5 +1328,142 @@ fn three_copies_over_the_height_in_two_turns_build_their_union() {
             [r, z0 + h],
         ])];
         assert_union(&rect, 1.0, pitch, 2.0, want);
+    }
+}
+
+/// Any curve as a profile segment (PF1045; the pin's screw takes any B-spline): an ellipse
+/// arc, a cubic, a hyperbola arc and a quartic Bézier, each closing a region with a line
+/// along `y = 0` (the ellipse two halves of a whole one), sweep coils of the volume Pappus
+/// gives, either cut of the walls, either hand, every edge on the screw for one of them, and
+/// about a tilted frame.
+#[test]
+fn any_curve_sweeps_its_coil() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let base = Seg::Line([5.0, 0.0], [6.0, 0.0]);
+    let ellipse = |a: Point2, b: Point2| {
+        Seg::Gen(Segment::ellipse(
+            p(5.5, 0.5),
+            scx_num::vector2d::Vec2::new(0.4, 0.0),
+            0.75,
+            [a, b],
+            Sense::Forward,
+        ))
+    };
+    let profiles = [
+        (
+            "ellipse",
+            vec![
+                ellipse(p(5.9, 0.5), p(5.1, 0.5)),
+                ellipse(p(5.1, 0.5), p(5.9, 0.5)),
+            ],
+        ),
+        (
+            "cubic",
+            vec![
+                base.clone(),
+                Seg::Gen(Segment::cubic(
+                    p(6.0, 0.0),
+                    p(5.8, 0.8),
+                    p(5.2, 0.8),
+                    p(5.0, 0.0),
+                )),
+            ],
+        ),
+        (
+            "hyperbola",
+            vec![
+                base.clone(),
+                Seg::Gen(Segment::hyperbola(p(6.0, 0.0), p(5.5, 1.0), p(5.0, 0.0), 2.0).unwrap()),
+            ],
+        ),
+        (
+            "bezier",
+            vec![
+                base,
+                Seg::Gen(
+                    Segment::bezier(&[
+                        p(6.0, 0.0),
+                        p(5.9, 0.6),
+                        p(5.5, 0.9),
+                        p(5.1, 0.6),
+                        p(5.0, 0.0),
+                    ])
+                    .unwrap(),
+                ),
+            ],
+        ),
+    ];
+    let ellipse_want = 3.0 * TAU * PI * 0.4 * 0.3 * 5.5;
+    assert!((pappus(&profiles[0].1, 3.0) - ellipse_want).abs() <= 1e-12 * ellipse_want);
+    for (what, profile) in &profiles {
+        let want = pappus(profile, 3.0);
+        for pitch in [2.0, -2.0] {
+            for walls in [Walls::Pieces, Walls::Joined] {
+                let loops = std::slice::from_ref(profile);
+                let b = make(loops, &plain(), &motion(pitch, 3.0, &[], walls));
+                assert_volume(&b, &plain(), want, &format!("{what} {pitch} {walls:?}"));
+                if pitch > 0.0 && walls == Walls::Pieces {
+                    assert_on_screw(&b, &plain(), 1.0, pitch, 3.0, &[], profile, approx());
+                    let b = make(loops, &tilted(), &motion(-pitch, 3.0, &[], Walls::Joined));
+                    assert_volume(&b, &tilted(), want, &format!("{what} tilted"));
+                }
+            }
+        }
+    }
+}
+
+/// From the pin's `a_section_across_the_axis_is_refused_with_the_reason` (#24481), its curved
+/// sections:
+/// - **the dip**: the quadratic from `(0.75, 1)` through the control point `(-63.25, 0)` to
+///   `(3968.75, -1)` (here its exact cubic) lies `(64 t - 1)^2 - 0.25` from the axis, past it
+///   only for `t` within 1/128 of 1/64; lines through `(4000, -1)` and `(4000, 1)` close it.
+///   [`ScrewFault::Axis`], as the pin refuses it.
+/// - **the bulge**: lines `(1, -1)`, `(3, -1)`, `(3, 1)`, `(1, 1)`, then back to `(1, -1)` along
+///   the rational quadratic through `(-2, 0)` of weight 0.4 (an ellipse arc), at least
+///   `0.1 / 0.7` from the axis. Built, at pitch 8 over 3 turns, with the volume Pappus gives
+///   (the pin's own check is within 0.48 mm^3).
+#[test]
+fn the_pins_dip_is_refused_and_its_bulge_builds() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let raise = |a: Point2, m: Point2, b: Point2| {
+        Segment::cubic(a, a + (m - a) * (2.0 / 3.0), b + (m - b) * (2.0 / 3.0), b)
+    };
+    let dip = vec![
+        Seg::Gen(raise(p(0.75, 1.0), p(-63.25, 0.0), p(3968.75, -1.0))),
+        Seg::Line([3968.75, -1.0], [4000.0, -1.0]),
+        Seg::Line([4000.0, -1.0], [4000.0, 1.0]),
+        Seg::Line([4000.0, 1.0], [0.75, 1.0]),
+    ];
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let got = refusal(std::slice::from_ref(&dip), &motion(8.0, 3.0, &[], walls));
+        assert!(matches!(got, ScrewFault::Axis { .. }), "{walls:?}: {got:?}");
+    }
+    let e = scx_planar::conic_ellipse(p(1.0, 1.0), p(-2.0, 0.0), p(1.0, -1.0), 0.4).unwrap();
+    let sense = if e.end > e.start {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let bulge = vec![
+        Seg::Line([1.0, -1.0], [3.0, -1.0]),
+        Seg::Line([3.0, -1.0], [3.0, 1.0]),
+        Seg::Line([3.0, 1.0], [1.0, 1.0]),
+        Seg::Gen(Segment::ellipse(
+            e.centre,
+            e.major,
+            e.ratio,
+            [p(1.0, 1.0), p(1.0, -1.0)],
+            sense,
+        )),
+    ];
+    let want = pappus(&bulge, 3.0);
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(
+            std::slice::from_ref(&bulge),
+            &plain(),
+            &motion(8.0, 3.0, &[], walls),
+        );
+        assert_volume(&b, &plain(), want, &format!("bulge {walls:?}"));
+        assert_on_screw(&b, &plain(), 1.0, 8.0, 3.0, &[], &bulge, approx());
     }
 }

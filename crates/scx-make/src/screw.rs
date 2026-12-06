@@ -19,12 +19,19 @@
 //!   the cylinder exactly and the lines are its rulings. Every other wall is the procedural
 //!   sweep, whose net turns exactly and lifts to within `approx` of the definition.
 //! - **Faces.** A wall's face is a `uv` rectangle of its surface between two stations. It is
-//!   bounded by the profile placed at each station (an exact line, or the arc's or circle's
-//!   rational form) and by the paths of its two vertices. Every wall breaks at the law's
+//!   bounded by the profile placed at each station (an exact line, or the arc's, circle's or
+//!   other curve's rational form) and by the paths of its two vertices. Every wall breaks at the law's
 //!   angles, because the surface creases there. A cylinder face must stay under one turn.
 //!   So when there are cylinders, every wall of [`Walls::Pieces`] and each cylinder wall of
 //!   [`Walls::Joined`] also breaks at the station nearest each half turn. The other walls of
 //!   [`Walls::Joined`] run on, their paths split where a cylinder's are.
+//! - **Any curve** (PF1045; the pin's screw takes any B-spline). An ellipse arc, a cubic, a
+//!   hyperbola arc or a Bézier sweeps the procedural sweep of its exact NURBS form
+//!   (`segment_nurbs`) over `[0, 1]`. Its reach (side of the axis, clearance, height) is the
+//!   certified extent of that form ([`scx_curve::Curve2::extent_over`]) widened by the
+//!   resolution, as the pin decides on Bézier hulls (`reaches_past`). It may not touch the
+//!   axis: one reaching it is [`ScrewFault::Axis`] (the pin also takes one touching only at
+//!   an end).
 //! - **Caps** are the region placed at each end of the turn, in the meridian planes there.
 //! - **The fronts face away from the solid.** A hole sweeps an inner wall of the same
 //!   shell, which the caps join to the outer walls.
@@ -88,6 +95,7 @@ use scx_surface::{
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::extrude::segment_nurbs;
 
 mod meeting;
 
@@ -309,7 +317,9 @@ impl ScrewAxis {
 ///
 /// - [`Refusal::Resolution`] when the region was built at a resolution other than `doc`'s.
 /// - [`Refusal::Screw`] for a motion that is refused ([`ScrewFault`]).
-/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc or a circle.
+/// - [`Unsupported::Segment`] for a segment kind it does not take (every kind is taken: a
+///   line, an arc, a circle, and as its exact NURBS form an ellipse arc, a cubic, a
+///   hyperbola arc or a Bézier).
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn screw(
     region: &Region,
@@ -433,6 +443,41 @@ fn moved_region(region: &Region, plane: &Frame, to: &Frame) -> Result<Region, Ma
                         radius,
                         sense,
                     } => Segment::circle(map(centre), radius, sense),
+                    Segment::Ellipse {
+                        centre,
+                        major,
+                        ratio,
+                        start,
+                        end,
+                        sense,
+                    } => {
+                        let c = map(centre);
+                        Segment::ellipse(
+                            c,
+                            map(centre + major) - c,
+                            ratio,
+                            [map(start), map(end)],
+                            sense,
+                        )
+                    }
+                    Segment::Cubic { start, c1, c2, end } => {
+                        Segment::cubic(map(start), map(c1), map(c2), map(end))
+                    }
+                    Segment::Hyperbola {
+                        start,
+                        apex,
+                        end,
+                        weight,
+                    } => Segment::Hyperbola {
+                        start: map(start),
+                        apex: map(apex),
+                        end: map(end),
+                        weight,
+                    },
+                    Segment::Bezier(b) => {
+                        let moved: Vec<Point2> = b.controls().iter().map(|&p| map(p)).collect();
+                        Segment::bezier(&moved).ok_or(MakeError::Defect(Defect::Interval))?
+                    }
                     _ => {
                         let in_loop = if l == 0 {
                             LoopId::Outer
@@ -618,7 +663,7 @@ fn across(
     let (mut flo, mut fhi) = (f64::INFINITY, f64::NEG_INFINITY);
     for (l, lp) in loops.iter().enumerate() {
         for (i, s) in lp.segments().iter().enumerate() {
-            let (lo, hi) = reach_along(s, grad)
+            let (lo, hi) = reach_along(s, grad, zone)
                 .ok_or_else(|| MakeError::Unsupported(Unsupported::Segment(refs(l, i))))?;
             flo = flo.min(f0 + lo);
             fhi = fhi.max(f0 + hi);
@@ -687,8 +732,10 @@ fn across(
     })
 }
 
-/// The least and greatest of `u . p` a segment reaches; `None` for a kind not swept here.
-fn reach_along(s: &Segment, u: Vec2) -> Option<(f64, f64)> {
+/// The least and greatest of `u . p` a segment reaches: exactly for a line, arc or circle,
+/// and for any other kind an enclosure within `tol` ([`general_reach`]); `None` for a kind
+/// not swept here.
+fn reach_along(s: &Segment, u: Vec2, tol: f64) -> Option<(f64, f64)> {
     let coord = |p: Point2| u.x * p.x + u.y * p.y;
     let size = fmath::hypot(u.x, u.y);
     match *s {
@@ -724,13 +771,14 @@ fn reach_along(s: &Segment, u: Vec2) -> Option<(f64, f64)> {
             let c = coord(centre);
             Some((c - radius * size, c + radius * size))
         }
-        _ => None,
+        _ => general_reach(s, u, tol),
     }
 }
 
-/// The least and greatest of `x` (`dir` 0) or `y` (`dir` 1) a segment reaches; `None` for a
-/// kind not swept here.
-fn reach(s: &Segment, dir: usize) -> Option<(f64, f64)> {
+/// The least and greatest of `x` (`dir` 0) or `y` (`dir` 1) a segment reaches: exactly for a
+/// line, arc or circle, and for any other kind an enclosure within `tol`
+/// ([`general_reach`]); `None` for a kind not swept here.
+fn reach(s: &Segment, dir: usize, tol: f64) -> Option<(f64, f64)> {
     let coord = |p: Point2| if dir == 0 { p.x } else { p.y };
     match *s {
         Segment::Line { start, end } => {
@@ -769,8 +817,32 @@ fn reach(s: &Segment, dir: usize) -> Option<(f64, f64)> {
             let c = coord(centre);
             Some((c - radius, c + radius))
         }
-        _ => None,
+        _ => general_reach(
+            s,
+            if dir == 0 {
+                Vec2::new(1.0, 0.0)
+            } else {
+                Vec2::new(0.0, 1.0)
+            },
+            tol,
+        ),
     }
+}
+
+/// The reach of an ellipse arc, a cubic, a hyperbola arc or a Bézier along `u` (the least and
+/// greatest `u . p`), widened to enclose it: its exact NURBS form carried onto the line along
+/// `u` ([`segment_nurbs`]) and its extent found by the certified search of
+/// [`Curve2::extent_over`] within `tol`, each side then moved out by `tol` (the pin's
+/// `reaches_past` decides on the same Bézier hulls). `None` where the search fails.
+fn general_reach(s: &Segment, u: Vec2, tol: f64) -> Option<(f64, f64)> {
+    let at = SegmentRef {
+        in_loop: LoopId::Outer,
+        segment: 0,
+    };
+    let c = segment_nurbs(s, &|p: Point2| [u.x * p.x + u.y * p.y, 0.0], at).ok()?;
+    let d = c.domain();
+    let e = Curve2::Nurbs(Arc::new(c)).extent_over(d.min(), d.max(), tol)?;
+    Some((e.min().x - tol, e.max().x + tol))
 }
 
 /// Refuses a profile touching the axis in more than one run of vertices joined by lines on
@@ -1075,7 +1147,7 @@ impl Plan {
             for (l, lp) in loops.iter().enumerate() {
                 for (i, s) in lp.segments().iter().enumerate() {
                     let at = refs(l, i);
-                    let (Some(x), Some(y)) = (reach(s, 0), reach(s, 1)) else {
+                    let (Some(x), Some(y)) = (reach(s, 0, zone), reach(s, 1, zone)) else {
                         return Err(MakeError::Unsupported(Unsupported::Segment(at)));
                     };
                     h_lo = h_lo.min(y.0);
@@ -1370,8 +1442,36 @@ fn wall(
                 on_axis: false,
             })
         }
-        _ => Err(MakeError::Unsupported(Unsupported::Segment(at))),
+        // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form (PF1045).
+        // It never touches the axis (the checks refuse that), so no end is on it.
+        _ => {
+            let s = if along { *s } else { s.reversed() };
+            let curve = unit_domain(segment_nurbs(&s, &|p| lift(p).to_array(), at)?)?;
+            Ok(WallPlan {
+                generator: Curve::Nurbs(Arc::new(curve.clone())),
+                range: unit,
+                form: Form::Nurbs(curve),
+                start: lift(s.start()),
+                axial: None,
+                start_on_axis: false,
+                on_axis: false,
+            })
+        }
     }
+}
+
+/// `c` over `[0, 1]`, every wall's profile parameter: its knots scaled, the same curve.
+fn unit_domain(c: NurbsCurve<3>) -> Result<NurbsCurve<3>, MakeError> {
+    let d = c.domain();
+    let (lo, span) = (d.min(), d.max() - d.min());
+    if lo == 0.0 && span == 1.0 {
+        return Ok(c);
+    }
+    let knots = c.knots().iter().map(|&k| (k - lo) / span).collect();
+    let k = KnotVector::new(c.degree(), knots)
+        .map_err(|e| MakeError::Defect(Defect::Curve(CurveError::Nurbs(e))))?;
+    NurbsCurve::new(k, c.points().to_vec(), c.weights().map(<[f64]>::to_vec))
+        .map_err(|e| MakeError::Defect(Defect::Curve(CurveError::Nurbs(e))))
 }
 
 fn nurbs(knots: Vec<f64>, pts: &[Point3], w: Vec<f64>) -> Result<NurbsCurve<3>, MakeError> {

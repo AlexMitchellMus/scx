@@ -14,8 +14,8 @@
 //! edges ([`super::join_edges`]) makes the seam and its run-on one edge.
 //!
 //! Everything is decided before the draft is touched:
-//! - the survivor's surface is a cylinder, and the group holds exactly one seam (an edge used
-//!   twice by one of its faces): a line along the axis, its ends within the zone of one ruling
+//! - the survivor's surface is a cylinder or a cone, and the group holds exactly one seam (an
+//!   edge used twice by one of its faces): a line, its ends within the zone of one ruling
 //!   (the seam's own; the survivor's surface may start its angle elsewhere, and the exact
 //!   writer places the seam's two uses a period apart wherever it lies);
 //! - exactly one end of the seam is inside the group: every other edge there is an edge
@@ -110,10 +110,14 @@ struct Found {
 
 fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<Shape> {
     let survivor = m.draft.face(survivor)?;
-    let Surface::Cylinder(cyl) = survivor.surface() else {
-        return None;
+    // A cylinder or a cone: either's seam ruling is a line in the half-plane through its
+    // axis, so the run-on along it is a line on the surface. A cone's ruling meets the axis
+    // only at the apex, where the crossings stop (no crossing within the zone of the axis).
+    let axis = match survivor.surface() {
+        Surface::Cylinder(cyl) => *cyl.frame(),
+        Surface::Cone(cone) => *cone.frame(),
+        _ => return None,
     };
-    let axis = *cyl.frame();
     // The edges the group's faces use, and those one face uses twice.
     let mut used: BTreeSet<EdgeId> = BTreeSet::new();
     let mut twice: BTreeSet<EdgeId> = BTreeSet::new();
