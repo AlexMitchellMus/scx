@@ -141,6 +141,32 @@ pub enum PatchCause {
         /// The face across the side.
         face: FaceId,
     },
+    /// A cap's support ([`crate::patch_on_face`]) is not a face of the support body, or has
+    /// no outer loop whose run the rim can follow (a whole sphere's face).
+    SupportFace {
+        /// The face asked for.
+        face: FaceId,
+    },
+    /// A cap's rim is not on its support within the allowance: the first rim edge's middle
+    /// is past it from the support face's outer loop, or runs square to the loop there, so
+    /// the cap's side is not decided (the pin's "the cap rim does not follow the support
+    /// boundary"); or a rim edge's certified gap from the support surface is past it.
+    OffSupport {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The edge found off.
+        edge: EdgeId,
+        /// Its distance from the support (millimetres): the boundary's for the first edge's
+        /// middle, the surface's certified upper bound otherwise.
+        gap: f64,
+        /// The allowance asked.
+        within: Length,
+    },
+    /// A cap's allowance is not a finite length above zero.
+    Within {
+        /// The allowance asked.
+        within: Length,
+    },
 }
 
 impl PatchCause {
@@ -153,7 +179,11 @@ impl PatchCause {
             Self::NotALoop { .. } | Self::NotOneLoop { .. } | Self::Neighbour { .. } => {
                 ErrorKind::Unsupported
             }
-            Self::NoEdges | Self::NotOpen { .. } => ErrorKind::Refused,
+            Self::NoEdges
+            | Self::NotOpen { .. }
+            | Self::SupportFace { .. }
+            | Self::OffSupport { .. }
+            | Self::Within { .. } => ErrorKind::Refused,
         }
     }
 
@@ -168,6 +198,9 @@ impl PatchCause {
             Self::NotOpen { .. } => "not_open",
             Self::NotOneLoop { .. } => "not_one_loop",
             Self::Neighbour { .. } => "neighbour",
+            Self::SupportFace { .. } => "support_face",
+            Self::OffSupport { .. } => "off_support",
+            Self::Within { .. } => "within",
         }
     }
 
@@ -179,9 +212,10 @@ impl PatchCause {
             | Self::Patch { edges, .. }
             | Self::Pcurve { edges, .. }
             | Self::NotOneLoop { edges }
-            | Self::Neighbour { edges, .. } => edges,
+            | Self::Neighbour { edges, .. }
+            | Self::OffSupport { edges, .. } => edges,
             Self::NotOpen { edge } => core::slice::from_ref(edge),
-            Self::NoEdges => &[],
+            Self::NoEdges | Self::SupportFace { .. } | Self::Within { .. } => &[],
         }
     }
 }
@@ -1035,6 +1069,22 @@ impl fmt::Display for PatchCause {
             Self::Neighbour { face, .. } => write!(
                 f,
                 "a hole of {n} edges: {face} is not a plane or a cylinder to be tangent to"
+            ),
+            Self::SupportFace { face } => write!(
+                f,
+                "{face}: not a face of the support with an outer loop for a cap to follow"
+            ),
+            Self::OffSupport {
+                edge, gap, within, ..
+            } => write!(
+                f,
+                "{edge}: {gap:e} mm off the cap's support, past the allowance {:e} mm",
+                within.mm()
+            ),
+            Self::Within { within } => write!(
+                f,
+                "a cap's allowance {:e} mm is not a finite length above zero",
+                within.mm()
             ),
         }
     }
