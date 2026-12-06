@@ -65,6 +65,7 @@ mod sweep_screw;
 mod sweep_selected;
 mod sweep_solid;
 mod sweep_turn;
+mod sweep_turn_planes;
 mod torus;
 
 pub use arc_runs::{ArcRun, join_circle_arcs};
