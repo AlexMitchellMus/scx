@@ -128,6 +128,15 @@
 //! are the boxes less the holes (`corner::less`, at most four boxes a face). A vertex whose
 //! ball is not proved leaves the asks whole, as before.
 //!
+//! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
+//! surface and refuses one before any work. A blend's procedural surface is exactly its
+//! placed net (its points are the net's at the same parameters), so a blend face is asked
+//! as that NURBS net: the same points, no tolerance added. Other procedural surfaces (fits
+//! within a bound) are still refused, and so is a blend face whose pair shares an edge it
+//! parts from slowly (a smooth joint, as a blend meets its supports): asked as nets, those
+//! pairs ran to the budget (1207 after-boss round 1.7 s -> 154 s, two pairs Exhausted)
+//! where the refusal was immediate; the joint's proof is G-25's (PF1483, PF1487).
+//!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
@@ -190,7 +199,9 @@
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, BinaryHeap};
+use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, face_uv};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
@@ -510,18 +521,12 @@ fn pair(
             }
         }
         let mut all = Vec::with_capacity(asked.len());
+        // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
+        // except beside a slow parting: decided from the pair's shared edges (PF1501).
+        let route = Asked::of_pair(slow);
+        let (sa, sb) = (route.surface(a.surface()), route.surface(b.surface()));
         for (ea, eb) in asked {
-            let t = general::intersect(
-                a.surface(),
-                &ea,
-                b.surface(),
-                &eb,
-                accs,
-                res,
-                within,
-                budget,
-                stop,
-            );
+            let t = general::intersect(&sa, &ea, &sb, &eb, accs, res, within, budget, stop);
             match t {
                 Ok(t) => all.push(t),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
@@ -769,6 +774,50 @@ fn pair(
 struct Touch {
     curves: Vec<(Curve, Length, Extent1d)>,
     points: Vec<(Point3, f64)>,
+}
+
+/// How a pair's surfaces are handed to the general intersector, decided up front from the
+/// pair's shared edges before anything is asked (module doc, "Blend faces"; PF1501).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Asked {
+    /// Each blend face as its exact net, every other surface as it is.
+    BlendAsNet,
+    /// Every surface as it is (a blend stays procedural and is refused): the pair shares an
+    /// edge the faces part from slowly (a smooth joint, or a fold whose bends part), whose
+    /// proof is G-25's (PF1483, PF1487), not the general intersector's.
+    AsIs,
+}
+
+impl Asked {
+    /// The route for a pair; `slow` is whether it shares an edge the faces part from slowly.
+    fn of_pair(slow: bool) -> Self {
+        if slow { Self::AsIs } else { Self::BlendAsNet }
+    }
+
+    /// The surface asked for a face on `s`.
+    fn surface(self, s: &Surface) -> Cow<'_, Surface> {
+        match self {
+            Self::BlendAsNet => as_asked(s),
+            Self::AsIs => Cow::Borrowed(s),
+        }
+    }
+}
+
+/// The surface the general intersector is asked about for a face on `s`: a procedural
+/// surface that is exactly its net (a blend, [`Procedural::exact_net`]) as that net, whose
+/// points it is at the same parameters, so the answer is the face's own; every other
+/// surface as it is (PF1501).
+///
+/// [`Procedural::exact_net`]: scx_surface::Procedural::exact_net
+fn as_asked(s: &Surface) -> Cow<'_, Surface> {
+    match s {
+        // perf: one copy of the net a blend pair (not one an ask); measured on the rig's
+        // blend outputs in docs/research/88 "ssi20 slice 1".
+        Surface::Procedural(p) => p.exact_net().map_or(Cow::Borrowed(s), |net| {
+            Cow::Owned(Surface::Nurbs(Arc::new(net.clone())))
+        }),
+        _ => Cow::Borrowed(s),
+    }
 }
 
 /// Whether no shell of face `a` (on either side) is one of face `b`'s.
