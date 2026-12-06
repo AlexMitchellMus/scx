@@ -97,37 +97,18 @@ fn built(doc: Document, b: &Brep) -> (Class, f64) {
     (c, volume(b))
 }
 
-/// Rounds that stay on the strip, or touch past it only where the plane is continued, build
-/// and take the corner's true volume.
+/// Rounds that stay on the strip, touch past it only where the plane is continued, or roll
+/// past it (r 2: the region on the traced wall written over the support continued, and the
+/// Boolean reading the strip's top edge against that wall at the corner, PF1575) build and take
+/// the corner's true volume. solidcore builds all three, r 2 at 118.37944853571307.
 #[test]
 fn a_round_on_a_traced_wall_takes_the_true_corner() {
     let doc = Document::default();
-    for &(r, truth) in &TRUTH[..2] {
+    for &(r, truth) in &TRUTH {
         let (body, edge) = plate(doc, 0.8);
         let b = round(doc, &body, edge, r).unwrap();
         let (c, v) = built(doc, &b);
         assert_eq!(c, Class::Solid, "r {r}");
         assert!((v - truth).abs() < 1e-6, "r {r}: {v} against {truth}");
-    }
-}
-
-/// A round wider than the strip rolls past it onto the plane continued; on the traced wall the
-/// region is written (the support continued, pcurves fitted) but the Boolean takes no NURBS
-/// face against an edge yet, so it is refused by name, not as a wall of the wrong kind.
-#[test]
-fn a_round_past_the_strip_on_a_traced_wall_is_refused_by_name() {
-    let doc = Document::default();
-    let (body, edge) = plate(doc, 0.8);
-    match round(doc, &body, edge, TRUTH[2].0) {
-        Err(InsertError::Unrolled {
-            why: scx_blend::RollWhy::TracedWall { .. },
-            ..
-        }) => {}
-        Ok(b) => {
-            let (c, v) = built(doc, &b);
-            assert_eq!(c, Class::Solid);
-            assert!((v - TRUTH[2].1).abs() < 1e-6, "{v} against {}", TRUTH[2].1);
-        }
-        Err(e) => panic!("{e:?}"),
     }
 }

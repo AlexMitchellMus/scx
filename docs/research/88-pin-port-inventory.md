@@ -45584,3 +45584,43 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 - Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
 - Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
 - sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.
+
+## boolean34 slice 1 as built (12-06, area-boolean34-1): PF1575, a sliver past a knot thin in space
+
+Stacked on blend-port5's PF1302 slice (traced-wall roll-over, `cone_wall`), which wrote the
+region W on the cubic wall continued past its face but refused at `B \ W`:
+`Unsupported(Nurbs{operand 1, at Face 7, site EdgeSurface})`. The pin builds the r 2 round
+(118.37944853571307, 6 faces, check clean; quadrature truth 118.37944853524586).
+
+Cause: stage 2's edge-face read of the strip's top edge (x = 10, z = 3) against W's wall face
+halted `Undecided` at the edge's end, the wall's corner (10, 0.8, 3). The face's uv box reaches
+v = 3 + 5.3e-14 (its cap pcurve read back from points), past the net's knot at 3, so the search
+had a sliver patch v in [3, 3 + 5.3e-14] in which no box halves and Krawczyk neither proves nor
+excludes the corner's root. `merge_slivers` merged such slivers only within 64 units of the
+knot's size (4.3e-14 here): this one is 120 units of 3. Measured in space, though, the wall
+moves 5.3e-14 mm across it among points of size 10, 30 units in their last place.
+
+Fix (scx-surface `nurbs_hits::merge_slivers`): a sliver is also thin where its image across it
+(width times the first partial's largest magnitude, enclosed over the sliver on its own piece
+and on the neighbour's piece continued over it, `image_thin`) is within the same 64 units of
+its points' size. Only patches the clip cuts short in that direction are tested. The parameter
+cutoff stays; both are the rounding of one point on the knot line, neither a tolerance.
+
+- Mapping: no pin function (the pin reads a face's domain by tolerance, with no pieces). Ledger:
+  no keys touched.
+- Tests: `scx-surface nurbs_hits::a_line_to_a_corner_beside_a_sliver_past_a_knot_meets_it_once`
+  (new; the dumped continued wall and uv box; `Undecided` without the fix, checked). scx-blend
+  `traced_wall::a_round_on_a_traced_wall_takes_the_true_corner` now holds r 2 too (at truth within
+  1e-6, Class::Solid). blend-port5's WIP test `a_round_past_the_strip_on_a_traced_wall_is_refused_by_name`
+  (never on main; it accepted either the TracedWall refusal or a build) is folded into it on purpose.
+- Op cost against the pin (instructions:u, one core, best of 3, op alone = run minus the run
+  without the round): r 0.5 scx 359.0M vs pin 236.9M (1.52x); r 1.5 335.3M vs 236.1M (1.42x);
+  r 2 8,046M vs 432.2M (18.6x, newly built; was refused). The r 2 cost is nearly all the
+  Boolean `B \ W` on the continued wall (cycles: scx-boolean ~70%: stage 4 `left_at_rim`'s
+  bisections with `surface_foot` ~29%, stage 2 `ef` ~17%, `runs_along` ~12%). Shrinking the
+  continued net's growth tenfold took it only to 7,538M. Slow-down row requested.
+- sampled: none. retries: none. slow-downs: r 2 18.6x the pin (above); one first-partial
+  enclosure per clip-cut patch in every curve-NURBS search (`// perf:` at merge_slivers);
+  measured on the r 0.5 and r 1.5 rounds (which build without it): 364,400,213 -> 364,399,433
+  and 340,745,595 -> 340,746,084 instructions, within noise.
+  pin-shape: none. solidcore bugs: none.
