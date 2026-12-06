@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! A band along a pcurve that is not a side of the face's box (row `PF1603`; the `band`
 //! module doc, "Tubes").
 //!
