@@ -49,7 +49,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    Bead, BeadEnd, BeadError, BeadRefusal, BeadRun, BeadUnsupported, Crown, Joint, Legs, bead,
+    Bead, BeadEnd, BeadError, BeadRefusal, BeadRun, BeadUnsupported, Crown, Joint, JointError,
+    Legs, bead, inside_corners, pair_angle,
 };
 
 const LENGTH: f64 = 30.0;
@@ -1763,4 +1764,92 @@ fn a_bead_whose_corner_holds_another_face_is_refused() {
         2.0 * fmath::sin(15f64.to_radians()) * LENGTH,
         1e-9,
     );
+}
+
+// ---- joint queries (PF1393) ------------------------------------------------------------
+
+/// `f` given a plain context.
+fn with_cx<T>(f: impl FnOnce(&Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&cx)
+}
+
+/// The reads an application sizes and places a bead by, on a solid corner at 60 and 90
+/// degrees: the angle between the pair's faces is the corner's, named or not, and the edge
+/// has its one inside corner. The solid half of the pin's
+/// `the_pair_angle_and_the_inside_corners_are_read_without_changing_the_part` (the
+/// signatures take `&Brep`, so "without changing the part" needs no test).
+#[test]
+fn the_pair_angle_and_the_inside_corners_of_a_solid_corner() {
+    for alpha in [FRAC_PI_3, FRAC_PI_2] {
+        let c = corner(alpha);
+        with_cx(|cx| {
+            let got = pair_angle(&c.body, c.edge, None, cx).unwrap();
+            assert!((got - alpha).abs() < 1e-12, "{alpha}: {got}");
+            let corners = inside_corners(&c.body, c.edge, cx).unwrap();
+            assert_eq!(corners.len(), 1, "{alpha}: {corners:?}");
+            assert!(corners[0].contains(&c.floor) && corners[0].contains(&c.wall));
+            let got = pair_angle(&c.body, c.edge, Some(corners[0]), cx).unwrap();
+            assert!(
+                (got - alpha).abs() < 1e-12,
+                "{alpha}: {got} on the corner's pair"
+            );
+        });
+    }
+}
+
+/// An outside edge has no inside corner and no angle; a pair not of the edge, or a face
+/// named twice, is refused by name.
+#[test]
+fn an_outside_edge_has_no_corner_and_a_wrong_pair_is_named() {
+    let c = corner(FRAC_PI_2);
+    with_cx(|cx| {
+        assert_eq!(
+            inside_corners(&c.body, c.outside, cx).unwrap(),
+            Vec::<[FaceId; 2]>::new()
+        );
+        assert!(matches!(
+            pair_angle(&c.body, c.outside, None, cx),
+            Err(JointError::NotInsideCorner { .. })
+        ));
+        assert_eq!(
+            pair_angle(&c.body, c.edge, Some([c.floor, c.floor]), cx),
+            Err(JointError::NotOnEdge { face: c.floor })
+        );
+        assert_eq!(
+            pair_angle(&c.body, c.edge, Some([c.floor, c.other]), cx),
+            Err(JointError::NotOnEdge { face: c.other })
+        );
+    });
+}
+
+/// An L of two sheet faces, as made and turned over: its right angle is the corner (the
+/// sheet's faces take the side toward each other); two sheet faces meeting flat have none.
+#[test]
+fn an_l_of_sheets_has_its_right_angle_and_a_flat_sheet_none() {
+    let c = corner(FRAC_PI_2);
+    for turned in [false, true] {
+        let body = sheet_of(&c, [c.floor, c.wall], turned);
+        with_cx(|cx| {
+            let got = pair_angle(&body, c.edge, None, cx).unwrap();
+            assert!((got - FRAC_PI_2).abs() < 1e-12, "turned {turned}: {got}");
+            assert_eq!(
+                inside_corners(&body, c.edge, cx).unwrap().len(),
+                1,
+                "turned {turned}"
+            );
+        });
+    }
+    let flat = corner(PI - 1e-12);
+    let body = sheet_of(&flat, [flat.floor, flat.wall], false);
+    with_cx(|cx| {
+        assert_eq!(
+            inside_corners(&body, flat.edge, cx).unwrap(),
+            Vec::<[FaceId; 2]>::new()
+        );
+    });
 }

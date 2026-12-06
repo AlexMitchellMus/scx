@@ -39954,6 +39954,67 @@ sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-
 B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
 
 Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
+### newcalls1 slice 2 as built (12-06, area-newcalls1-2): delete-face cylinder helpers (PF1394)
+
+SolidCraft's Delete Face calls `solidcore_ops::cylinder_circle` (Cylinder, plane_pair_line,
+arc_toward, circle_arc_through) and `cap::three_planes_point`. They are ported whole into
+`scx_algo::geom::cylinder_circle`, on `Point3`/`UnitVec3` so a non-unit axis cannot be passed.
+- `Cylinder::frame_at` gives `None` for a point on the axis; the pin divides by zero there.
+- The pin's `is_ruling` and `runs_along_axis` are one test: `is_ruling`.
+- `line_hits` meets the line with the cylinder's circle by `smgu_LineCoPlanarCircleIntersect`
+  as the pin runs it, with one tolerance and no contact tolerance. It is a private copy:
+  the scx line/circle closed forms (scx-ssi, scx-planar) are private to crates above
+  scx-algo.
+- `three_planes_meet` keeps the pin's `DEPENDENT = 1e-9` on the triple product, then
+  `intersect_three_planes`.
+- Not mapped by PF1394: scx-local's own delete works on the face curves and does not need
+  these helpers. They are for SolidCraft's composed Delete Face.
+- Tests: the pin's 19 cylinder_circle tests and its three_planes_meet test, in `crates/scx-algo/tests/cylinder_circle.rs`, plus a check for a
+  point on the axis.
+- Retries none, sampled none, slow-downs none, solidcore bugs none.
+
+### newcalls1 slice 3 as built (12-06, area-newcalls1-3): the weld joint finder (PF1393)
+
+What SolidCraft reads to place and size a weld bead without building one is now in
+`scx_weld::joints`. All of it is read-only on `&Brep`, with a typed `JointError`, kept apart
+from `BeadError` because these are queries, not builds.
+- `pair_angle(body, edge, pair, cx)` and `inside_corners(body, edge, cx)` (the pin's
+  `weld_bead::pair_angle`, `inside_corners`) read the corner at the edge's middle as the
+  pin's `bead_pair` does:
+  - the direction into each face, square to the edge;
+  - each face's outer side, where a sheet's face takes the side toward the other face;
+  - inside when each face rises on the other's outer side past the angle zero;
+  - and no other face of the edge standing in the corner.
+  
+  No pair named, on an edge without exactly two faces, is `JointError::NoPair`, not NaN.
+- `joints_between(parts, faces, cx)` (the pin's `joints_between` and `overlap_in_part`) takes
+  each edge of either face that `foot::faces_meet` accepts. That is the pin's
+  `FootBlend::of_faces` test, split out of `Joint::of_faces` as `sides_of_faces`, before any
+  legs are set.
+  - Its result is `FaceJoint { curve, interval }`, as `BeadJoint::Faces` takes it.
+  - Repeats are dropped when their ends and middle are within the larger of the two parts'
+    resolution zones.
+  - Joints that overlap only in part are `JointError::OverlapInPart`.
+- `between_angle` and `meet_angle` (the ops' `between_angle`, `meet_angle`, `angle_of`) give
+  the angle at the joint's middle on the sides `of_faces` reads (`foot::faces_angle`).
+
+Tests:
+- `scx-weld/tests/bead.rs`: the solid half of the pin's
+  `the_pair_angle_and_the_inside_corners_are_read_without_changing_the_part` (60 and 90
+  degrees), an outside edge, wrong pairs, an L of sheets and a flat sheet.
+- `scx-weld/tests/beads.rs`:
+  - a web on a base, each side, either order;
+  - a rod on a plate (its foot's circle);
+  - the shared-line half of `joints_overlapping_only_in_part_are_refused_in_either_order`;
+  - meet and between angles.
+
+Not yet ported:
+- the T-of-sheets half of the pin's pair-angle test (needs a three-face sheet fixture);
+- the shortened-foot half of the overlap test (needs an edge interval edit);
+- the pin's edge-fault test.
+
+Retries none, sampled none, slow-downs none (new read-only entry points; `bead_between` calls
+`sides_of_faces` and sets the legs after, the same work). Solidcore bugs none.
 
 ## parity3 slice 1 as built (12-06): scx-rig, the rig suite and its parity rows
 

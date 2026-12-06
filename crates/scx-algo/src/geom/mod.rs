@@ -37,6 +37,7 @@
 //! pin's `geom::polyline` and `geom::segment_band`, #23588).
 
 pub mod align_321;
+pub mod cylinder_circle;
 pub mod datum;
 pub mod endpoint_incidence;
 pub mod fit;
