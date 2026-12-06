@@ -9,3 +9,8 @@ the definition (the net's bound under the zone, or the face offset by the defini
 offset and its edges certified on it), then recorded Certified. A revolution's or extrusion's
 closed-form net, a screw with no approximation and a blend's exact net owe nothing: a kept
 face of those is put back on its own surface.
+A procedural split tool with no exact NURBS image (a sweep, a surface in a volume, an
+offset, a draft wall), written on its fitted net for `scx_boolean::split` and `split_faces`
+(row `PF1455`, `iso_tool::sheet`; the pin's `solidcore_ops::split::cut_face` intersects the
+tool as its net). The cuts lie within `Procedural::bound` of the tool, not on it. Owed: the
+cuts certified on the definition. Recorded on the result where it fires.

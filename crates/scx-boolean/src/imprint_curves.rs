@@ -150,11 +150,6 @@ pub enum CutUnsupported {
     /// of the boundary a stretch of it lies on, is not decided: a touch, or a shared
     /// stretch.
     Undecided(usize),
-    /// Two circles (by index, ascending) touch inside the face: one meets the other within
-    /// the resolution of a tangency, there or a rounding either side of it. Four edges then
-    /// leave the touch in one direction, and the regions are not traced reliably there yet
-    /// (81 §12), so the cut is not answered rather than answered wrong.
-    Touching([usize; 2]),
 }
 
 /// One cut curve read in the face's plane.
@@ -174,7 +169,7 @@ struct Read {
 /// and the face is split into the regions the curves bound: the pieces of `face` in
 /// [`Done::changes`], and as [`Imprinted::regions`] each with a point inside it. A
 /// curve is read over its [`Cut`]: a line of no interval is cut where the face ends, a
-/// circle is whole. Where two curves cross, both are cut there; a stretch along the face's
+/// circle is whole. Where two curves cross, or two circles touch, both are cut there; a stretch along the face's
 /// boundary cuts nothing. On a face that is not a plane (a quadric, a NURBS or another
 /// parametric surface) each curve gets its pcurve from the fitter and meets the boundary in
 /// uv (the `uv` route, `PF105`); its pieces' pcurves are the fitted ones.
@@ -187,8 +182,7 @@ struct Read {
 /// - [`BooleanUnsupported::Cut`]: a procedural face, on a plane a curve that is not a line
 ///   or a circle, on another surface a whole line of no interval, a curve with no pcurve in
 ///   one piece ([`CutUnsupported::Pcurve`]), a meet not decided
-///   ([`CutUnsupported::Undecided`]), two circles touching inside a plane face
-///   ([`CutUnsupported::Touching`]), and as [`planar`](crate::planar) crossings the
+///   ([`CutUnsupported::Undecided`]), and as [`planar`](crate::planar) crossings the
 ///   certified arithmetic cannot settle;
 /// - [`BooleanRefusal::OtherDocument`], exhaustion and stop as the other entries.
 pub fn imprint_curves(
@@ -236,14 +230,19 @@ pub fn imprint_curves(
     }
     let reach = reach_of(&boundary);
     let cuts = read(body, view, curves, &frame, reach, res, &mut budget, stop)?;
-    if let Some(pair) = touching_cuts(&cuts, &frame, reach, res.zone().mm()) {
-        return Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
-            CutUnsupported::Touching(pair),
-        )));
-    }
     let coin = coincidence(body, res);
     let mut pts: Vec<Point2> = Vec::new();
     let mut marks: Vec<Vec<(usize, Point2)>> = vec![Vec::new(); cuts.len()];
+    // Two circles touching meet at their touch, a closed form: each is parted there, as the
+    // pin's merge parts a circle where the next one reaches it, and stage 5 orders the two
+    // tangent pairs at that vertex by their curvatures. The crossings would find the touch
+    // singular, so they are not asked of such a pair.
+    let touching = touching_cuts(&cuts, &frame, reach, res.zone().mm());
+    for &([i, j], p) in &touching {
+        let (at, _) = local(&frame, p);
+        note(&mut marks, &mut pts, i, at, coin);
+        note(&mut marks, &mut pts, j, at, coin);
+    }
     // Each cut against the boundary, then the later cuts.
     for (i, c) in cuts.iter().enumerate() {
         for p in &c.atoms {
@@ -254,6 +253,9 @@ pub fn imprint_curves(
             }
         }
         for (j, d) in cuts.iter().enumerate().skip(i + 1) {
+            if touching.iter().any(|&(pair, _)| pair == [i, j]) {
+                continue;
+            }
             for p in &c.atoms {
                 for q in &d.atoms {
                     for at in meets(p, q, res, &mut budget, stop, Some([i, j]))? {
@@ -400,14 +402,15 @@ pub(crate) fn imprint_kept(
     Ok(Imprinted { done, regions })
 }
 
-/// The first two circles (by index) that touch inside the face's box, the touch on both
-/// their spans.
+/// Each two circles (by index, ascending) that touch inside the face's box, and the touch,
+/// on both their spans.
 fn touching_cuts(
     cuts: &[Read],
     frame: &Frame,
     reach: [Point2; 2],
     zone: f64,
-) -> Option<[usize; 2]> {
+) -> Vec<([usize; 2], Point3)> {
+    let mut out = Vec::new();
     let [lo, hi] = reach;
     let on_span = |r: &Read, p: Point3| {
         r.closed
@@ -430,11 +433,11 @@ fn touching_cuts(
                 && uv.y >= lo.y - zone
                 && uv.y <= hi.y + zone;
             if inside && on_span(a, p) && on_span(b, p) {
-                return Some([i, j]);
+                out.push(([i, j], p));
             }
         }
     }
-    None
+    out
 }
 
 /// Where two coplanar circles touch, outside or inside, when their centres are a sum or a
