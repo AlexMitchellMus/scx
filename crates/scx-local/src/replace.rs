@@ -278,6 +278,7 @@ pub fn replace_faces(
         with,
         (BTreeMap::new(), BTreeMap::new()),
         Finish::Oriented,
+        BTreeSet::new(),
         cx,
     )
 }
@@ -303,7 +304,41 @@ pub fn replace_faces_crossing(
     images: BTreeMap<VertexId, Point3>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_judged(body, with, (given, images), Finish::Crossing, cx)
+    replace_judged(
+        body,
+        with,
+        (given, images),
+        Finish::Crossing,
+        BTreeSet::new(),
+        cx,
+    )
+}
+
+/// [`replace_faces_crossing`] for a shell's cavity, whose faces not replaced include `open`,
+/// the shell's open faces (the pin's shell faces). A wall tangent to a flat open face and
+/// apart from it once moved is stepped to it, whether its round grows or shrinks: the pin
+/// bridges such an edge (`edgeuse_offset`'s `shell_tangent_gap`), as no wall's offset run
+/// straight on meets a flat open face (`reach::opening_crossing`).
+///
+/// # Errors
+///
+/// As [`replace_faces`].
+pub fn replace_faces_opened(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    images: BTreeMap<VertexId, Point3>,
+    open: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    replace_judged(
+        body,
+        with,
+        (given, images),
+        Finish::Crossing,
+        open.clone(),
+        cx,
+    )
 }
 
 /// The public replacements: no loop check here, as a caller such as offset meets faces
@@ -314,6 +349,7 @@ fn replace_judged(
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     finish: Finish,
+    open: BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let carry = if given.is_empty() {
@@ -326,6 +362,7 @@ fn replace_judged(
         given,
         images,
         finish,
+        open,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -447,6 +484,7 @@ pub fn replace_faces_given(
         given,
         images: BTreeMap::new(),
         finish: Finish::Oriented,
+        open: BTreeSet::new(),
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -461,6 +499,8 @@ pub(crate) struct Known {
     pub(crate) images: BTreeMap<VertexId, Point3>,
     /// How the result is finished, as the caller decides.
     pub(crate) finish: Finish,
+    /// A shell's open faces ([`replace_faces_opened`]).
+    pub(crate) open: BTreeSet<FaceId>,
 }
 
 /// How a replacement's result is finished.
@@ -499,6 +539,7 @@ pub(crate) fn replace_carrying(
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
+        open: BTreeSet::new(),
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
     loops_hold(&done.body, &touched)?;
@@ -602,6 +643,7 @@ fn replace_core(
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
+        open: std::mem::take(&mut known.open),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: Feet::default(),
@@ -1114,6 +1156,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
     pub(crate) held: crate::delete::Held,
+    /// A shell's open faces, which stay ([`replace_faces_opened`]).
+    pub(crate) open: BTreeSet<FaceId>,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test

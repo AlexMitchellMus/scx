@@ -144,6 +144,19 @@ pub(crate) fn offset_faces_by(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    offset_faces_opened(body, asks, &BTreeSet::new(), join, cx)
+}
+
+/// [`offset_faces_by`] for a shell's cavity: `open` are the shell's open faces, the faces not
+/// asked that the cavity opens through (the pin's shell faces). A wall tangent to a flat one
+/// is stepped to it, never extended across (`scx_local::replace_faces_opened`).
+pub(crate) fn offset_faces_opened(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    open: &BTreeSet<FaceId>,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
@@ -156,7 +169,7 @@ pub(crate) fn offset_faces_by(
         Err(e) => Err(e),
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
-        Ok(None) => match joined(body, asks, join, cx) {
+        Ok(None) => match joined(body, asks, open, join, cx) {
             Err(e) if !matches!(e, OffsetError::Stopped) => {
                 match crate::smooth::carry(body, asks, cx)? {
                     Some(c) => gate(&c.body, cx)
@@ -169,7 +182,7 @@ pub(crate) fn offset_faces_by(
         Ok(Some(c)) if c.rest.is_empty() => {
             gate(&c.body, cx).map(|()| Done::new(c.body, c.changes, Report::empty(c.work)))
         }
-        Ok(Some(c)) => joined(&c.body, &c.rest, join, cx).map(|done| {
+        Ok(Some(c)) => joined(&c.body, &c.rest, open, join, cx).map(|done| {
             let work = c.work.saturating_add(done.report.work);
             let changes = c.changes.then(done.changes, &done.body, |o| o);
             Done::new(done.body, changes, Report::empty(work))
@@ -197,13 +210,15 @@ pub(crate) fn offset_faces_by(
 fn joined(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    open: &BTreeSet<FaceId>,
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(body, asks, cx)? {
-        Some(done) => Ok(done),
-        None => extend_resolved(body, asks, &[], cx),
-    };
+    let extend =
+        |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(body, asks, open, cx)? {
+            Some(done) => Ok(done),
+            None => extend_resolved(body, asks, &[], open, cx),
+        };
     // A branch that the inward offset erodes away whole is taken off first, and the rest
     // offset (the pin's `extinct_branches`, `crate::extinct`).
     if join == Join::Extend
@@ -214,7 +229,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| cut.body.face(f).is_some())
             .collect();
-        let done = joined(&cut.body, &rest, join, cx)?;
+        let done = joined(&cut.body, &rest, open, join, cx)?;
         let work = cut.report.work.saturating_add(done.report.work);
         let changes = cut.changes.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, Report::empty(work)));
@@ -230,7 +245,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
-        let done = joined(&lens.cut.body, &rest, join, cx)?;
+        let done = joined(&lens.cut.body, &rest, open, join, cx)?;
         lens.inside(&done.body)?;
         let work = lens.cut.report.work.saturating_add(done.report.work);
         let changes = lens.cut.changes.then(done.changes, &done.body, |o| o);
@@ -325,6 +340,7 @@ pub(crate) fn extend_resolved(
     body: &Brep,
     asks: &[(FaceId, Length)],
     rounds: &[FaceId],
+    open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, rounds)?;
@@ -344,12 +360,12 @@ pub(crate) fn extend_resolved(
                 .copied()
                 .filter(|&(f, _)| pre.body.face(f).is_some())
                 .collect();
-            let done = gated(&pre.body, &rest, cx)?;
+            let done = gated(&pre.body, &rest, open, cx)?;
             let work = pre.report.work.saturating_add(done.report.work);
             let changes = pre.changes.then(done.changes, &done.body, |o| o);
             Ok(Done::new(done.body, changes, Report::empty(work)))
         }
-        None => gated(body, asks, cx),
+        None => gated(body, asks, open, cx),
     }
 }
 
@@ -358,10 +374,11 @@ pub(crate) fn extend_resolved(
 fn gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mut budget = cx.budget();
-    let done = match extended(body, asks, &mut budget, cx) {
+    let done = match extended(body, asks, open, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx),
     };
@@ -381,13 +398,14 @@ pub(crate) fn extend(
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, &[])?;
     let mut budget = cx.budget();
-    extended(body, asks, &mut budget, cx)
+    extended(body, asks, &BTreeSet::new(), &mut budget, cx)
 }
 
 /// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one).
 fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    open: &BTreeSet<FaceId>,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -395,7 +413,7 @@ fn extended(
     // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
     // is fitted out to its extension margin (PT80), the one growth.
     let aim = body.resolution().approx().mm();
-    let done = replaced_on_nets(body, asks, aim, budget, cx)?
+    let done = replaced_on_nets(body, asks, open, aim, budget, cx)?
         .map_err(|e| replaced(body, asks, e, budget))?;
     // A plane face whose loops now cross (an inner loop's wall moved past the outer loop's)
     // is rebuilt from the stretches that bound it, as the pin's `resolve_crossing_loops`
@@ -430,6 +448,7 @@ fn extended(
 fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    open: &BTreeSet<FaceId>,
     aim: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
@@ -477,18 +496,19 @@ fn replaced_on_nets(
     // A smooth vertex every face there moves away from alike goes to its image (row `PF6`).
     let images = crate::smooth::vertex_images(body, &alongs);
     if !nets {
-        return Ok(scx_local::replace_faces_crossing(
+        return Ok(scx_local::replace_faces_opened(
             body,
             &with,
             BTreeMap::new(),
             images,
+            open,
             cx,
         ));
     }
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let mut given = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     given.extend(rails);
-    let mut made = scx_local::replace_faces_crossing(body, &with, given, images, cx);
+    let mut made = scx_local::replace_faces_opened(body, &with, given, images, open, cx);
     if let Ok(done) = &mut made
         && !rounds.is_empty()
     {
