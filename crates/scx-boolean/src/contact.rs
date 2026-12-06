@@ -588,15 +588,19 @@ fn meet(ops: Operands<'_>, side: Side, mine: VertexId, theirs: VertexId) -> bool
     vv(ops, va, vb).is_some()
 }
 
-/// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
-fn ve(
+/// PF605: the one verdict on the pair of `side`'s vertex `v` and the other's edge `e`: the
+/// edge's foot and the coincidence distance where the vertex is on the edge, else `None`.
+/// Every stage that asks whether that vertex is on that edge reads this answer (the vertex
+/// test [`ve`], and [`boundary_near`] at a point that is the vertex), so none measures the
+/// pair again from a point of its own a rounding away.
+fn vertex_on_edge(
     ops: Operands<'_>,
     side: Side,
     v: VertexId,
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Contact>, BooleanError> {
+) -> Result<Option<(EdgeFoot, f64)>, BooleanError> {
     let (Some(vx), Some(ed)) = (ops.of(side).vertex(v), ops.of(side.other()).edge(e)) else {
         return Ok(None);
     };
@@ -610,16 +614,37 @@ fn ve(
     }
     // On a curved NURBS edge the vertex is placed through the edge's foot, as the pin's
     // `drop_point` does, and the contact owes `NurbsEdgeFoot` for it.
-    let Some(EdgeFoot {
-        t,
-        point: foot,
-        distance: d,
-        owed,
-    }) = edge_foot(ed, side.other(), p, reach, budget, stop)?
+    Ok(edge_foot(ed, side.other(), p, reach, budget, stop)?
+        .filter(|f| f.distance <= reach)
+        .map(|f| (f, reach)))
+}
+
+/// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
+fn ve(
+    ops: Operands<'_>,
+    side: Side,
+    v: VertexId,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Contact>, BooleanError> {
+    let Some(vx) = ops.of(side).vertex(v) else {
+        return Ok(None);
+    };
+    let p = vx.point();
+    let Some((
+        EdgeFoot {
+            t,
+            point: foot,
+            owed,
+            ..
+        },
+        reach,
+    )) = vertex_on_edge(ops, side, v, e, budget, stop)?
     else {
         return Ok(None);
     };
-    Ok((d <= reach).then(|| {
+    Ok(Some({
         Contact::of(
             side,
             Member {
@@ -671,7 +696,17 @@ fn vf(
         None => Err(undecided(fc, fside, f)),
         Some(UvSide::Outside) => Ok(None),
         Some(s) => {
-            let near = boundary_near(ops, touched, fside, f, foot.point, acc, budget, stop)?;
+            let near = boundary_near(
+                ops,
+                touched,
+                fside,
+                f,
+                foot.point,
+                acc,
+                Some(v),
+                budget,
+                stop,
+            )?;
             match near {
                 Near::Clear if s == UvSide::Inside => Ok(Some(Contact::of(
                     side,
@@ -806,7 +841,16 @@ fn ef(
                 // point within coincidence of a boundary edge or vertex is on it, whatever
                 // the rounding of the uv test says. A crossing at a face's rim in a tilted
                 // frame reads a hair outside the region and was dropped (BO-tilt, 81 §34).
-                let near = boundary_near(ops, touched, fside, f, point, acc, budget, stop)?;
+                // PF605: a hit at an end of the edge is the edge's vertex there, on the
+                // boundary as that vertex is.
+                let end = if t == interval.min() {
+                    Some(ed.ends()[0])
+                } else if t == interval.max() {
+                    Some(ed.ends()[1])
+                } else {
+                    None
+                };
+                let near = boundary_near(ops, touched, fside, f, point, acc, end, budget, stop)?;
                 if s == UvSide::Outside && matches!(near, Near::Clear) {
                     continue;
                 }
@@ -894,7 +938,8 @@ fn ef(
                     // hole's rim 1e-5 inside a cone's top rim, the two seams lined up).
                     Near::Clear => {
                         let foot = fc.surface().point(uv);
-                        let rim = boundary_near(ops, touched, fside, f, foot, acc, budget, stop)?;
+                        let rim =
+                            boundary_near(ops, touched, fside, f, foot, acc, None, budget, stop)?;
                         if matches!(rim, Near::Clear) {
                             return Err(near_without(fside, f));
                         }
@@ -968,7 +1013,7 @@ fn inner_end(
     if !(foot.distance <= reach && foot.side == Some(UvSide::Inside)) {
         return Ok(None);
     }
-    let near = boundary_near(ops, touched, fside, f, foot.point, acc, budget, stop)?;
+    let near = boundary_near(ops, touched, fside, f, foot.point, acc, None, budget, stop)?;
     if !matches!(near, Near::Clear) {
         return Ok(None);
     }
@@ -1061,6 +1106,7 @@ fn boundary_near(
     face: FaceId,
     p: Point3,
     acc: Option<Accuracy>,
+    at: Option<VertexId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Near, BooleanError> {
@@ -1068,13 +1114,32 @@ fn boundary_near(
         return Ok(Near::Clear);
     };
     let body = ops.of(side);
+    // PF605: a point that is the other side's vertex `at` is on a boundary vertex or edge
+    // as that vertex is, by the pair's one verdict ([`vv`], [`vertex_on_edge`]).
+    let mine = side.other();
     for v in parts.vertices.iter().filter_map(|&v| body.vertex(v)) {
         let reach = ops.coincidence(recorded(v.accuracy()), acc);
-        if v.point().distance(p) <= reach {
+        let on = match at {
+            Some(w) => meet(ops, mine, w, v.id()),
+            None => v.point().distance(p) <= reach,
+        };
+        if on {
             return Ok(Near::Vertex(v.id(), v.point(), reach));
         }
     }
     let mut near = Vec::new();
+    if let Some(w) = at {
+        for &e in &parts.edges {
+            if let Some((f, reach)) = vertex_on_edge(ops, mine, w, e, budget, stop)? {
+                near.push((e, f.t, f.point, reach, f.owed));
+            }
+        }
+        return Ok(if near.is_empty() {
+            Near::Clear
+        } else {
+            Near::Edges(near)
+        });
+    }
     for ed in parts.edges.iter().filter_map(|&e| body.edge(e)) {
         let reach = ops.coincidence(recorded(ed.accuracy()), acc);
         if !ed

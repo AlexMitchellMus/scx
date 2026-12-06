@@ -39062,6 +39062,17 @@ Ledger: `procedural_sweep::record::{sweep_of, agrees, adopt_sweeps}` -> not-need
 
 Tests added: `scx-import-sc tests/sweep_threads.rs`, `a_thread_at_solidcrafts_tolerance_keeps_its_nets` and `a_finely_made_thread_keeps_its_nets_and_measures_as_the_pins` (one-turn rods, fixtures in `tests/data`, README there): the walls stay nets, the definitions are stored, and the body and three Booleans (box cut, slab cut, boss union) measure the pin's volumes to 1e-9. No tests removed. retries: none. slow-downs: none (no code path changed). sampled: none. solidcore bugs: none.
 
+## boolean10 port slice 3 as built (12-06): complete_merged_face_seam, the cone case
+
+**Pin route.** As B8-1 (PF1167): `complete_merged_face_seam` after each face merge completes a merged periodic face's seam across it, splitting the boundary edge it crosses. The pin does this for any periodic face; B8-1 ported the cylinder.
+
+**scx.** `scx-boolean` `build::run_on::shape` now takes a cone survivor as it takes a cylinder: the cone's frame gives the axis, and the seam's ruling is a line in the half-plane through the axis, so the run-on from the inner vertex to the crossing is a line on the cone, as on the cylinder. The crossings (`scx_brep::seam::crossings`) count only the half-plane, farther than the zone from the axis, so a run-on never reaches past a cone's apex; an apex vertex on the boundary is on the ruling and makes the group not the shape (slits, as before). Everything else is B8-1's, unchanged: a route chosen up front from topology and places, no retry, no fallback.
+
+**Test.** `scx-boolean` `cone_run_on::a_merged_cones_seam_runs_on_down_the_whole_cone` (new): a block with a half-frustum end (its own seam inside the block) united with a frustum on the same cone standing on it, both orders. On main the cone face kept a slit beside the upper frustum's seam (two edges used twice); now one cone face with one seam from (48, 8, 0) to (46, 8, 20), solid, the closed-form volume to 1e-8.
+
+**Left** (ledger stays partial): sphere and torus (the run-on is an arc); a seam with both ends inside; a boundary vertex on the ruling.
+
+sampled: none. retries: none. slow-downs: none (one more surface kind matched before the same certified count). solidcore bugs: none.
 ## swap threads slice 2 as built (12-06, area-swap-threads1-2): any curve as a screw or along-path profile (PF1045)
 
 The pin's screw sweep takes any B-spline profile curve, and its path sweep any curve; scx's `screw` and the perpendicular path sweep (`sweep::along`) refused an ellipse arc, a cubic, a hyperbola arc or a Bézier as `Unsupported::Segment`. Now:
@@ -39118,6 +39129,32 @@ Branch `area-blend-setback10-2`, on slice 1. `corner::tangent_at` reads a face w
 - Left of PF1274: a general NURBS profile segment (the pin's `Curve::Nurbs`) has no scx `Segment` kind yet (PF1041). Left of PF1273: no split at an axis touch (still `Wall::Split`).
 - Tests: scx-make tests/revolve_conic.rs (a hyperbola of weight 2 and a degree-5 Bezier, each closed by a line, full and quarter turns on a plain and a tilted frame: kernel check, faces, Pappus volume against an independent homogeneous de Casteljau + Gauss quadrature to 1e-8; an inner control point on the axis is refused).
 - retries: none. slow-downs: none on existing paths (the cubic piece now carries a 10-point array instead of 4; batch case-cost). sampled: none. solidcore bugs: none.
+## boolean finish7 slice 2 as built (12-06, area-boolean-finish7-2): PF1301, planar ExclusiveOr and Merge
+
+**Pin.** `primitive_creation::p1::boolean::finish_with` (boolean.rs 234-510) takes `Boolean2d::{Union, Subtract, Intersect, ExclusiveOr, Merge}`; the last two are reached from `boolean_2d` / `boolean_merge` (merge/p3.rs 941-946, 1141-1157). ExclusiveOr keeps what exactly one sheet covers (434-447); Merge keeps every face and leaves the edges between them unstitched (442/486).
+
+**scx.**
+- scx-planar `RegionOp::ExclusiveOr` (`keeps = a != b`) and `RegionOp::Merge`: a stretch is kept wherever the face labels (the faces of each operand) on its two sides differ, once for each covered side, run that side's way; the trace and hole placement are unchanged, so each cell comes out its own region.
+- scx-boolean `PlanarOp` (the three `BooleanOp`s plus `ExclusiveOr`, `Merge`; `From<BooleanOp>`), `planar` takes `impl Into<PlanarOp>` so its callers are unchanged. `BooleanOp` is left alone (ruled 12-06).
+- `sheet`: a segment two built regions share is one edge (keyed by its exact data, either way round), and regions joined so are one shell. Only Merge produces shared segments. Where the pin leaves the cells' edges unstitched, scx stitches them: one edge with a use on each side, so the sheet is connected where it is (more correct than the pin, not identical).
+
+**Tests.** Added scx-boolean `planar::tests::exclusive_or_keeps_what_exactly_one_covers` (overlapping rectangles: two faces of 50; side by side: one face; disc in disc: the ring; equal sheets: empty; two discs: union less lens by area) and `merge_keeps_every_cell_as_its_own_face` (overlapping rectangles: three faces of 50, ten edges with two shared, one shell, lineage naming a's face, b's face, both; disc in disc: ring and disc sharing the small circle; equal sheets: one face; sheets apart: two shells). None removed.
+
+Ledger: `finish_with` partial -> ported. sampled: none. retries: none. slow-downs: `sheet` keys each segment (a Vec per segment and a component pass) for every planar Boolean (linear in segments; case-cost run by the coordinator per gate). solidcore bugs: none new (the unstitched Merge is a pin limit, noted here).
+## boolean finish7 slice 1 as built (12-06, area-boolean-finish7-1): PF523, screw walls' interval normals
+
+**Cause.** The M100 thread's union (scx-paths `thread_union`) left radial orders undecided at the fins' meeting edges: 8 at 2 turns, about 100 at 16, all `RadialOrder { why: Enclosure }`, at the sweep's start and end pieces where three fins meet (the helix edges' first or last 1/32, the flank lines at the shaft and at the crest). scx-check's `leg_normal` asks `Surface::normal_over` of each face over its use's uv box, and the thread's flanks are procedural `Sweep`s with `Motion::Screw`, for which `procedural_normal` had no arm (Revolution and Extrusion only). The pcurve boxes also poked a few ulps past the domain (u min -2e-300, v max 1.0000000000000002).
+
+**Fix.**
+- scx-surface `enclose.rs` `screw_normal`: `S_u x S_v` of a screw sweep over a uv box. `u` is cut where `Procedural::cuts` cuts it, `v` at the generator's quarter arcs. Over each part the generator's point and first derivative are enclosed (a line's closed form; a conic's rational quarter-arc form carried in `Grad`; a NURBS generator's interval jet, as the revolution arm), then carried by the screw.
+- scx-surface `procedural/screw.rs` `Screw::partials_over`: `Screw::place` differentiated in intervals over each station span `u` meets (joined, as `Screw::eval` joins them): `S_u = theta' (k lambda - r s + (k x r) c + law terms)`, `S_v = k (P'.k) + R' c + (k x R') s`, `theta' = 2a / (1 + (a (u - m))^2)`. A sweep along a path still has no enclosure (`None`, as before).
+- scx-check `radial.rs` `leg_normal`: the box is cut to the surface's domain (`one_period`) before the normal is asked: an enclosure of a pcurve ending on the domain's edge may poke past it by rounding.
+
+**Mapping.** No pin function: the pin decides radial order by sampled binormals (its `faces within 10 degrees` row of docs/booleans); this is scx-check's certified enclosure, now reaching screw walls.
+
+**Tests.** Added: scx-surface `enclose::tests::procedural_screw_sweep_normal_boxes_hold_the_normal` (a thread flank line, a circle arc, a non-planar cubic; 1.5 turns of pitch 6, with and without a radial law; boxes over part of a span, many spans, both turn ends and a point; the point box along and pointing the way of the f64 normal). scx-paths `thread_union`: both tests now assert `f.undecided` is empty (2 turns; 16 turns is the ignored slow tier). None removed.
+
+sampled: none. retries: none (a route chosen by the surface's kind; no fallback). slow-downs: case-cost not run by the builder (coordinator runs it per gate batch, 12-06); the added work is the screw enclosure per undecided-or-asked leg, where before the leg was left undecided at once. solidcore bugs: none.
 ### Ledger rest 1 port slice 3 as built (12-05): PF1098
 - `smlib_sweeps::run_rails -> scx_paths::path_sweep::Walk::run_rails` with `scx_make::Rails::cut_at`/`Rail::cut_at` (whole): degree 1 rails are cut at the control point on each corner's mitre plane where the rail turns with the path (the pin's tolerances 1e-6 plane and axis and 1e-3 turn, ported with their names). A rail that does not turn there gives `RailFault::NoCorner`; rails along a closed path that closes on a corner give `RailFault::ClosingCorner`.
 - `smlib_sweeps::cornered_controlled -> scx_paths::path_sweep::Walk::stations` (whole): each run's guide (`RailGuide`) starts from its corner, and its placements are composed with the run before's arriving placement turned through the corner (the pin's `at_start`). The rail mitre is the arriving section half-turned and stretched onto the mitre plane, as `placement_at_corner` places a shaped one. `Unsupported::RailsAtCorner` is no longer returned by `sweep_point_path`; `scx_make::sweep`'s own placements API still returns it.
@@ -39138,3 +39175,24 @@ The pin's controlled sweep (`solidcore_ops::sweep::controlled::sweep_controlled`
 - Cost, op alone (instructions:u, best of 3, one core), scx against the pin's `sweep_controlled`, square half-width 5: parallel along a slanted line 3.50M vs 194.1M (0.02x); parallel 60 degrees round radius 30, 201.1M vs 537.3M (0.37x); upright to (0, 1, 1) round the quarter bend, 2308.1M vs 813.6M (2.84x, over 1.5x: the upright frame's interval enclosure, `t` read several times through a square root and a division, loosens the fit's bounds; not profiled further). All three refused on main (NeedsKind). Perpendicular law sweeps take the same code path as before plus one unfitted `PathMotion::new` probe per sweep.
 - retries: none. slow-downs: upright round an arc 2.84x the pin's op (newly built); batch case-cost. sampled: none. solidcore bugs: none (the pin's skin is within 3e-10 of the truth on these; it reads the limits only at stations).
 - Rebased onto ST1-2 as area-swap-sweeps2-0 (12-06): general profile segments (ellipse arcs, cubics, hyperbola arcs, Béziers, PF1045) take every carry on this route; a parallel profile facing back runs their generators with the loop, as it does a line's or an arc's. The tight-arc check reads their reach by `walls::farthest` (hull bound) for upright and perpendicular carries only. Test `sweep_along::a_parallel_ellipse_facing_back_is_the_oblique_cylinder` (12 pi * 40, twisted a quarter turn; 34 s in the test build for both facings, so facing back only).
+## boolean10 port slice 4 as built (12-06): PF605 step 1, one vertex-edge verdict
+
+**Design** (ruled 12-06 by the coordinator, "PF605, the design to start from"): one verdict for each entity pair, decided once from the local size. Runs pass their verdict to their end vertices. Readers only read the verdict. A tie within the rounding of copies counts as touching, because the pin builds every tie (88 table above: the shelf at 1e-5, the pins, the drill with the ball first). This slice is the first step: the vertex-edge pair.
+
+**scx.** `scx-boolean` `contact::vertex_on_edge(side, v, e)` is the one verdict on a vertex and an edge of the other operand: the edge's foot and the coincidence distance, or nothing. Its readers:
+- `ve`, the vertex stage.
+- `boundary_near`, when the point it is asked about is a vertex. That covers `vf`'s foot of a vertex, and `ef`'s hit at an end of the edge, where `t` is the interval's end exactly. The vertex check there is `meet`, the vertex pair's verdict.
+
+Before this, `ef` measured the edge's end point again, 4e-16 from the vertex `ve` measured, and the two disagreed at the tie. The rim re-read at the face's own foot (the #18301 branch) is a different point and still measures that point. A vertex there would turn the hole a hair inside a cone's top rim into `NearWithoutBoundary`, which was tried and backed out.
+
+**Result.** The shelf at exactly d = 1e-5 (#22458 `shifted_shelf_join_succeeds_across_coincidence_tolerance_window`) now builds upright as the pin does: 3968, 16/36/24. The test takes it into its `within` list. It is better than before, where it was `Defect(Trace)`, and the same as the pin. Every other test of scx-boolean, scx-blend, scx-offset and scx-make keeps its expectation (3259 pass). That includes zone_apart's counted open rows (24 `Trace`, 2 unproven), which need the edge-edge and edge-face verdicts.
+
+**Left** (PF605/PF1179, the next steps on one branch):
+1. Edge-face and edge-edge verdicts from the whole run, passed to the end vertices.
+2. `faceface` `place`/`on_rim`.
+3. `write_loops` miss/gap and `Imprint::met`.
+4. `Event::new` taking its tol from the caller.
+
+The turned shelf, the six pin rows, the drill at the ties and PF1179's exact 1e-5 overhang are those steps' tests.
+
+sampled: none. retries: none. slow-downs: a vertex at an edge end now asks the vertex-edge pair, the same foot `ve` computes, in place of a point-edge foot; no added pass (batch case-cost). solidcore bugs: none.

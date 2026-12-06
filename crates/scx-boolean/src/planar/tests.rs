@@ -25,7 +25,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
-use super::{Built, Pair, Piece, planar, read, sheet};
+use super::{Built, Pair, Piece, PlanarOp, planar, read, sheet};
 use crate::geom::Side;
 use crate::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported};
 
@@ -609,4 +609,125 @@ fn a_disc_cut_from_a_plate_leaves_an_arc_of_the_disc() {
         }
     }
     assert_eq!(arcs, 1);
+}
+
+/// `planar` under one of the pin's planar-only operations (PF1301).
+fn ok2(a: &Brep, b: &Brep, op: PlanarOp, doc: &Document) -> Brep {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    planar(a, b, op, &mut cx).unwrap().body
+}
+
+/// The pin's `Boolean2d::ExclusiveOr` (PF1301): overlapping rectangles leave the two
+/// differences, two faces; rectangles side by side are one face (the differences meet along
+/// the shared side and are stitched into one, as the pin stitches them); a disc inside a
+/// disc is the ring; equal sheets leave nothing.
+#[test]
+fn exclusive_or_keeps_what_exactly_one_covers() {
+    let doc = Document::default();
+    let xor = |a: &Brep, b: &Brep| ok2(a, b, PlanarOp::ExclusiveOr, &doc);
+    let r = xor(
+        &rect(0.0, 0.0, 10.0, 10.0, &doc),
+        &rect(5.0, 0.0, 15.0, 10.0, &doc),
+    );
+    near(area(&r, &doc), 100.0);
+    assert_eq!((r.faces().len(), edges(&r)), (2, 8));
+    let r = xor(
+        &rect(0.0, 0.0, 5.0, 10.0, &doc),
+        &rect(5.0, 0.0, 10.0, 10.0, &doc),
+    );
+    near(area(&r, &doc), 100.0);
+    assert_eq!((r.faces().len(), edges(&r)), (1, 4));
+    let r = xor(&disc(0.0, 0.0, 5.0, &doc), &disc(1.0, 0.0, 2.0, &doc));
+    near(area(&r, &doc), PI * 21.0);
+    assert_eq!((r.faces().len(), edges(&r)), (1, 2));
+    let r = xor(
+        &rect(0.0, 0.0, 4.0, 4.0, &doc),
+        &rect(0.0, 0.0, 4.0, 4.0, &doc),
+    );
+    assert_eq!(r.faces().len(), 0);
+    // The same as the union less the intersection, by area, for two discs.
+    let (a, b) = (disc(0.0, 0.0, 5.0, &doc), disc(6.0, 0.0, 5.0, &doc));
+    near(area(&xor(&a, &b), &doc), 2.0 * (PI * 25.0 - lens(5.0, 6.0)));
+}
+
+/// The pin's `Boolean2d::Merge` (PF1301): every cell either covers is its own face, two
+/// cells along a stretch share its edge, and the faces joined so are one shell. Overlapping
+/// rectangles are three faces of 50 (ten edges, two shared); a disc inside a disc is the
+/// ring and the disc, sharing the small circle; equal sheets are one face; sheets apart are
+/// two shells. Each face's lineage names the faces of each operand covering it.
+#[test]
+fn merge_keeps_every_cell_as_its_own_face() {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let (a, b) = (
+        rect(0.0, 0.0, 10.0, 10.0, &doc),
+        rect(5.0, 0.0, 15.0, 10.0, &doc),
+    );
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = planar(&a, &b, PlanarOp::Merge, &mut cx).unwrap();
+    let r = &done.body;
+    near(area(r, &doc), 150.0);
+    for g in regions(r, &doc) {
+        near(g.area(), 50.0);
+    }
+    assert_eq!((r.faces().len(), edges(r), r.edges().len()), (3, 12, 10));
+    assert_eq!(r.shells().len(), 1);
+    let (fa, fb) = (
+        a.faces().next().unwrap().id(),
+        b.faces().next().unwrap().id(),
+    );
+    let mut covers: Vec<(bool, bool)> = r
+        .faces()
+        .map(|f| {
+            let o = done.changes.faces.origins(f.id()).unwrap();
+            (
+                o.contains(Origin::Operand(
+                    scx_brep::Operand::from_raw(0),
+                    Entity::Face(fa),
+                )),
+                o.contains(Origin::Operand(
+                    scx_brep::Operand::from_raw(1),
+                    Entity::Face(fb),
+                )),
+            )
+        })
+        .collect();
+    covers.sort_unstable();
+    assert_eq!(covers, [(false, true), (true, false), (true, true)]);
+
+    let r = ok2(
+        &disc(0.0, 0.0, 5.0, &doc),
+        &disc(1.0, 0.0, 2.0, &doc),
+        PlanarOp::Merge,
+        &doc,
+    );
+    near(area(&r, &doc), 25.0 * PI);
+    // The arrangement may cut the circles into arcs; every edge of the small disc is one the
+    // ring runs too.
+    assert_eq!((r.faces().len(), r.shells().len()), (2, 1));
+    let inner = r.faces().map(|f| f.uses().count()).min().unwrap();
+    assert_eq!(edges(&r) - r.edges().len(), inner);
+
+    let r = ok2(
+        &rect(0.0, 0.0, 4.0, 4.0, &doc),
+        &rect(0.0, 0.0, 4.0, 4.0, &doc),
+        PlanarOp::Merge,
+        &doc,
+    );
+    near(area(&r, &doc), 16.0);
+    assert_eq!((r.faces().len(), edges(&r)), (1, 4));
+
+    let r = ok2(
+        &rect(0.0, 0.0, 4.0, 4.0, &doc),
+        &rect(6.0, 0.0, 9.0, 4.0, &doc),
+        PlanarOp::Merge,
+        &doc,
+    );
+    near(area(&r, &doc), 28.0);
+    assert_eq!((r.faces().len(), r.shells().len()), (2, 2));
 }

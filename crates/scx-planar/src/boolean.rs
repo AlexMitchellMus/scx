@@ -52,6 +52,14 @@ pub enum RegionOp {
     Subtract,
     /// What both cover.
     Intersect,
+    /// What exactly one covers (the pin's `Boolean2d::ExclusiveOr`): the two differences;
+    /// where they meet along a stretch they are one region.
+    ExclusiveOr,
+    /// Everything either covers, cut into its cells (the pin's `Boolean2d::Merge`): a
+    /// stretch stays wherever the faces on its two sides differ, so each cell is its own
+    /// region, its [`RegionPiece::left`] naming the faces of each operand that cover it, and
+    /// two cells meeting along a stretch share it (each runs it its own way).
+    Merge,
 }
 
 /// Why [`boolean`] has no answer.
@@ -577,7 +585,7 @@ impl Atom {
 }
 
 /// A value for each operand.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pair<T> {
     pub(crate) a: T,
     pub(crate) b: T,
@@ -1539,10 +1547,19 @@ pub(crate) struct Kept {
 
 fn keeps(op: RegionOp, a: bool, b: bool) -> bool {
     match op {
-        RegionOp::Union => a || b,
+        RegionOp::Union | RegionOp::Merge => a || b,
         RegionOp::Subtract => a && !b,
         RegionOp::Intersect => a && b,
+        RegionOp::ExclusiveOr => a != b,
     }
+}
+
+/// The faces of each operand on one side, in order: the cell's label.
+fn label(faces: &Pair<Vec<usize>>) -> Pair<Vec<usize>> {
+    let mut l = faces.clone();
+    l.a.sort_unstable();
+    l.b.sort_unstable();
+    l
 }
 
 fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
@@ -1550,30 +1567,42 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
     for g in &arr.groups {
         let l = keeps(op, !g.left.a.is_empty(), !g.left.b.is_empty());
         let r = keeps(op, !g.right.a.is_empty(), !g.right.b.is_empty());
-        if l == r {
-            continue;
-        }
         let geo = |flip: bool| match g.geo {
             Geo::Arc { c, r, ccw } if flip => Geo::Arc { c, r, ccw: !ccw },
             other => other,
         };
-        out.push(if l {
-            Kept {
-                from: g.from,
-                to: g.to,
-                geo: geo(false),
-                faces: g.left.clone(),
-                srcs: g.srcs.clone(),
+        let forward = || Kept {
+            from: g.from,
+            to: g.to,
+            geo: geo(false),
+            faces: g.left.clone(),
+            srcs: g.srcs.clone(),
+        };
+        let backward = || Kept {
+            from: g.to,
+            to: g.from,
+            geo: geo(true),
+            faces: g.right.clone(),
+            srcs: g.srcs.clone(),
+        };
+        if op == RegionOp::Merge {
+            // A cell's boundary wherever the faces on the two sides differ: each covered
+            // side keeps the stretch its own way.
+            if label(&g.left) == label(&g.right) {
+                continue;
             }
-        } else {
-            Kept {
-                from: g.to,
-                to: g.from,
-                geo: geo(true),
-                faces: g.right.clone(),
-                srcs: g.srcs.clone(),
+            if l {
+                out.push(forward());
             }
-        });
+            if r {
+                out.push(backward());
+            }
+            continue;
+        }
+        if l == r {
+            continue;
+        }
+        out.push(if l { forward() } else { backward() });
     }
     out
 }
