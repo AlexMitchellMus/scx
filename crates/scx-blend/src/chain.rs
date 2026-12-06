@@ -1008,12 +1008,10 @@ pub(crate) fn side_chain(body: &Brep, e: EdgeId, v: VertexId) -> Result<Vec<Seam
 /// (`fillet_executive::session::runs_on_across_seams`): a seam is the surface's
 /// parameterisation, not a feature, so a round never ends at one.
 ///
-/// Unlike the pin, a walk is kept only where it closes: it comes back to an edge already
-/// taken (the asked run's own, or one an earlier walk took), or stops at a vertex of one,
-/// so no End is left on the run.
-/// A walk that stops at a vertex that is not a seam's only moves the End there, and the
-/// blend asked again is paid for twice (every-block's partial chain: 1.47G to 2.39G
-/// instructions for a refusal by another name, measured 12-02); its End stays the corner's.
+/// Every walk is kept, as the pin keeps it: one that stops at a vertex that is not a seam's
+/// (the far end of the rest of the curve) moves the round's End there, where the pin ends it
+/// too (pin #21938's open shaft flat: a round of 3 on one piece of its side edge runs on into
+/// the other, at the pin's volume).
 pub(crate) fn across_seam_vertices(
     body: &Brep,
     edges: &[EdgeId],
@@ -1027,22 +1025,10 @@ pub(crate) fn across_seam_vertices(
             let mut walk = Vec::new();
             for _ in 0..SEAM_STEPS {
                 let Some(n) = across_seam_vertex(body, cur, at)? else {
-                    // closed too where the walk's far vertex is on the run already
-                    let back = body.vertex(at).is_some_and(|vx| {
-                        vx.edges().any(|x| {
-                            x.id() != cur && (taken.contains(&x.id()) || walk.contains(&x.id()))
-                        })
-                    });
-                    if back {
-                        taken.extend(walk.iter().copied());
-                        added.append(&mut walk);
-                    }
                     break;
                 };
                 if taken.contains(&n) || walk.contains(&n) {
-                    // closed: every piece the walk named is kept
-                    taken.extend(walk.iter().copied());
-                    added.append(&mut walk);
+                    // closed: it came back to the run
                     break;
                 }
                 walk.push(n);
@@ -1054,6 +1040,8 @@ pub(crate) fn across_seam_vertices(
                 };
                 (cur, at) = (n, far);
             }
+            taken.extend(walk.iter().copied());
+            added.append(&mut walk);
         }
     }
     if added.is_empty() {
