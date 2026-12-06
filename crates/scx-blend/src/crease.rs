@@ -724,16 +724,58 @@ const fn overflow_chain(o: &Overflow) -> usize {
     }
 }
 
-/// Every check of the crease trim, and the regions: no Boolean yet.
-fn prepare(
+/// Row `PF1204`: whether the crease trim, entered by `overflow`, a leave past its planar end
+/// face ([`Plan::beyond`]), refuses that leave at its rounds' sections or end cuts: an end cut
+/// with a gap (an uneven turn) or a run-on past the end face, or any other refusal of the
+/// rounds and cuts before a region is made ([`cut_rounds`]). Such a leave runs out at its end
+/// face instead ([`crate::plan::plan_run_out`]), decided here before anything is built, as the
+/// pin decides an end face's trim from the corner's rails up front (`fillet_corner/p3.rs`
+/// `adjust_topology_nx2_with`). Reads only: sections and cut planes, no region or Boolean.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out, the call is stopped or an edge is not read.
+pub(crate) fn beyond_refused(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    match cut_rounds(body, plan, asks, overflow, Entry::Overflow, budget, cx) {
+        // a cone wall's refusal may still be built by [`crate::cone_wall`] ([`crease`])
+        Ok(_)
+        | Err(InsertError::Unrolled {
+            why: RollWhy::ConeWall { .. },
+            ..
+        }) => Ok(false),
+        Err(InsertError::Unrolled { .. }) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// The crease trim's rounds and their end cuts, every check of them passed ([`prepare`]'s
+/// first half).
+struct Cuts {
+    rounds: Vec<Round>,
+    ends_of: Vec<[Option<Cut>; 2]>,
+    flats: Flats,
+    fill: bool,
+    /// A chain whose round is off a face another chain rounds: the regions are proved apart.
+    near: Option<usize>,
+}
+
+/// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
+fn cut_rounds(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
     entry: Entry,
     budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Ready, InsertError> {
+    cx: &Cx<'_>,
+) -> Result<Cuts, InsertError> {
     let refuse = |why| InsertError::Unrolled {
         overflow: Box::new(overflow),
         why,
@@ -901,6 +943,37 @@ fn prepare(
         }
         ends_of.push(cuts);
     }
+    Ok(Cuts {
+        rounds,
+        ends_of,
+        flats,
+        fill,
+        near,
+    })
+}
+
+/// Every check of the crease trim, and the regions: no Boolean yet.
+fn prepare(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    entry: Entry,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Ready, InsertError> {
+    let refuse = |why| InsertError::Unrolled {
+        overflow: Box::new(overflow),
+        why,
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    let Cuts {
+        rounds,
+        ends_of,
+        flats,
+        fill,
+        near,
+    } = cut_rounds(body, plan, asks, overflow, entry, budget, cx)?;
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     if let Some(chain) = near

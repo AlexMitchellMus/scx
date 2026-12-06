@@ -38887,3 +38887,51 @@ retries: none (the diff was checked for retry shapes; the runout arm is decided 
 - No pin test: the pin's trim is internal to SMLib and has no test of its own.
 
 Ledger: none (PF801 is a pin-fix row). sampled: none. retries: none (a move `end_moved` cannot write or `lifted` cannot bound, or past the zone, leaves the joint as written: decided before anything is written, nothing tried and undone). slow-downs: one pass over the result's uses per boolean (a vertex lookup per use; the move's arithmetic only at a recorded vertex with a gap); case-cost in the slice report. solidcore bugs: none.
+
+## blend-exec11 port slice 1 as built (12-06): the BL23 run-out decided up front (PF1204, RD2 closed)
+
+`insert.rs` `passes()` no longer re-plans after a refused first pass. `runs_out_first` decides, before anything is
+built, whether `once` would refuse a leave past its planar end face (`Plan::beyond`); if so the plan is made with
+the leaves run out (`plan::plan_run_out`) and passed once. This is the pin's order: its corner decides the end
+face's trim from the rails up front (`fillet_corner/p3.rs` `adjust_topology_nx2_with`, research 88 PF985). The rule
+follows the route `once` takes:
+- the analytic roll (`plan_overflow`) takes overflows in order and refuses the first leave it does not cut off
+  (`RollWhy::Partway`); the decider asks that this leave is past its end face and comes before any round off its
+  face (`Overflow::Off`, rolled first) or an end overflow;
+- crease route (every corner built here, `crease::leaves` is that leave): `crease::beyond_refused` runs the trim's
+  rounds and end cuts only (`crease::cut_rounds`, split out of `prepare`; no region, no Boolean) and answers
+  true where they refuse the leave: a gap at an uneven turn (NotMirror), a run-on past the end face (Cap), a
+  concave fill's past/gap/cliff cut (Concave, the touching_rails full round), a missing corner (Corner), a section
+  that is not a line (NotLine). A cone wall's refusal answers false (`crease` may still build it by `cone_wall`);
+- routed path (a corner not built here, or no leave the trim is for): true unless a setback corner's fill comes
+  first or the refusal would be renamed at two end faces or a plane turn;
+- false for an unsupported corner, a corner refusal, or one tangent-cliff corner, where `once` decides as before.
+Where the run-out plan has a Mixed corner, the plan as made answers (as the re-plan did).
+
+Checked against the old retry with a probe over every scx-blend test and the whole difftest suite: every pass the
+re-plan took (bands_cross skewed land and wider-than-half, basin uneven corners incl. the NURBS-wall ones,
+chain_beside_a_window, corner 3-2 mixed, full_round one plate (2), l_prism_turn (2), past_split, pocket_rims both
+rims and meeting-another-round, rails_along longer rail, side_edge_turn fin root, touching_rails (2),
+unequal_turn) is now decided true up front, and no pass decided true had built on its first pass. With the retry
+removed, no pass anywhere is refused at a leave past its end face that the decider left alone (0 leftovers), so
+the retry and its Owed::ScxRetry tag are gone, not kept for a remainder. `past_end_face` is removed.
+
+Counts: blend_replay `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1 rev0/rev1 r0.4999/r0.5 and
+fillets 1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3, 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3,
+5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3: built sampled owed=ScxRetry -> built truth (blessed).
+
+Tests: `basin_walls::rounds_run_out_at_uneven_corners_by_a_re_plan_record_the_retry` replaced on purpose by
+`rounds_run_out_at_uneven_corners_decided_up_front_owe_no_retry` (it proved the retry was recorded; the retry no
+longer exists, so the test now proves nothing is owed and the result is sound). basin_walls/rails_along `sound`
+and touching_rails `a_touch_too_flat_to_prove_is_owed_by_the_finished_body` assert no ScxRetry again (as before
+BE10-2). No pin tests: the re-plan was scx's own.
+
+Cost (instructions:u, one pinned core, best of 3, whole test program run of one test, one host): basin fit-rim far
+from origin 2,953,892,023 -> 2,953,171,136; touching_rails flat touch 819,481,586 -> 819,631,246 (+0.02%);
+full_round one plate 92,968,645 -> 92,960,032; bands_cross wider than half 5,607,164,769 -> 5,607,017,039; basin
+mirrored corners (decided false, first pass builds) 15,417,521,319 -> 15,412,128,931; arm_foot_corner taller boss
+(decided false on 25 passes) 35,117,370,230 -> 35,122,640,765 (+5.3M, about 0.2M per decision, +0.015%).
+
+retries: removed PF1204 (RD2, Owed::ScxRetry in passes()); none added. slow-downs: the decision re-reads a beyond
+leave's rounds and end cuts on passes that then build on the first route (+0.2M instructions per pass, measured
+above, `// perf:` at the site); case-cost not run (batch case-cost). sampled: none. solidcore bugs: none.
