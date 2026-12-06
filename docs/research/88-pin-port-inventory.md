@@ -39552,3 +39552,17 @@ The pin's `chamfer_side::faces_along` puts the face of the edge's blend edge use
 
 Tests: `the_first_face_is_the_pins_the_one_whose_outer_loop_runs_against_the_edge` checks the rule on all 12 edges of a block. None removed.
 sampled: none. retries: none. slow-downs: one fin lookup per face (two per edge) on an already-read edge; no new geometry work. solidcore bugs: none.
+
+## swap seg1 slice 2 as built (12-06, area-swap-seg1-2): a revolve's runs of one curve as one wall (PF1041, PF1274)
+
+SolidCraft's revolve (`kernel::smlib_sweeps::revolve` -> `revolution_curves` -> `curves`) joins each run of pieces of one drawn curve into one B-spline (the pin's `ops::sweep::join_profile_pieces`) before the pin turns it, so the run is one wall. scx's revolve took no joins: each piece turned as its own wall.
+
+**Built.** `scx_make::revolve_joined(region, joins, frame, turn, options, cx)` (`revolve_with` is it with no joins), joins as `extrude_joined` takes them. A run of segments of one curve (not all in one run of arcs of one circle, which keeps the circle's exact sphere or torus wall, `RevolveOptions::join_arcs`) is one piece `Shape::Spline`: the pieces in the half-plane's `(rho, h)` (an affine lift, so each piece's form is exact, `extrude::piece_nurbs`, split out of the extrusion's `piece_curve`), joined by `loft::joined_pieces` within the zone, its ends put exactly at the run's ends (on the axis within the zone, as every revolve point), its knots moved to start at 0. It turns as the exact procedural revolution of that curve (the route an ellipse arc, a cubic or a Bezier already took), its generator parameter `[0, len]`, its meridians the curve placed at each cap angle. An inner control point within the zone of the axis or across it is `Unsupported::Segment` at the run's first segment (the Bezier route's rule, made strict: an inner point across the axis is refused too). `RevolveFaces::walls` names the run's wall for each of its segments.
+
+**Differs from the pin.** A loop that is one run all round turns as its two halves (two walls, each with two ends); the pin makes one closed wall with one seam. No traced case has one (a closed profile curve on a revolve); recorded here, no row unless one appears.
+
+Mapping: pin `solidcore_ops::sweep::join_profile_pieces` (revolve's runs) -> `scx_make::revolve::revolve_joined` (whole except the closed one-run loop above; ledger key already `ported` to `joined_pieces`/`extrude_joined`, target extended).
+
+Tests added: scx-make tests/revolve_runs.rs: `a_spline_of_two_cubics_turns_as_one_wall` (two frames, full and quarter turn: check, faces, Pappus volume by independent Gauss quadrature, walls per given segment), `no_joins_is_revolve` (walls and volume to the bit; procedural walls compare by address, so not `same_content`), `half_an_ellipse_traced_as_nurbs_turns_to_one_spheroid_wall` (rational quarters cut by `nurbs_segments`, poles at both ends, volume 4/3 pi a^2 b), `an_inner_control_point_on_the_axis_is_refused`. The pin has no test for joined revolve runs. Tests removed: none.
+
+sampled: none. retries: none. slow-downs: `revolve_with` now runs `curve_runs` per loop (one `runs_of` over the loop, nothing when no joins are given); a joined run makes one procedural wall where the pieces made one each (fewer faces); not measured, batch case-cost. solidcore bugs: none.
