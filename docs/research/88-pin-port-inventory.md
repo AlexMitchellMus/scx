@@ -48224,3 +48224,22 @@ print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals 
 `Cause`s over scx-step's types) and every check; the optional std-only validity check of the
 request is not built here (it needs its own cause type and is a design of its own; a row if
 SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
+
+## cadir-model1 slice 2 as built (12-06): PF1646, CADIR key maps
+
+SolidCraft's handover keeps a face/edge map through CADIR, so it needs each scx `FaceId`,
+`EdgeId` and `VertexId` and the model key it is written as or read from, both ways.
+`scx_cadir::KeyMap` (crates/scx-cadir/src/keys.rs) holds every (body entity, key) pair sorted
+both ways: `key_of(id) -> &[u64]` and `id_of(key) -> &[Entity]`, each a binary search, each
+many-valued (one key to several edges after a sew, several keys to one entity if a writer ever
+gives them; today's writer gives one). `Written::key_map()` builds it from `faces`/`edges`/
+`vertices` (the `i`th of each is the model's `i`th entity of its kind, `key(kind, i)`);
+`Loaded::key_map()` from its key lists. Built only when called, so `write` and `read` do no
+added work; the map is a value the caller keeps (no cache inside `Written`/`Loaded`, whose
+fields are public and could go stale under one). The request's names are kept as the map's
+methods (`key_of`, `id_of`); the map is a separate value so a whole body's lookups cost one sort.
+
+Tests: `keys::tests::both_directions_are_many_valued` (unit); `every_entity_follows_its_key_through_a_round_trip`
+(tests/write.rs: a block written, each entity's key names its written id, the key map read back
+gives one body entity per key and vertices land where they were); the closing-gaps read test
+checks every sewn edge pair is in the map. No pin function (scx-only API).
