@@ -66,6 +66,7 @@ mod sweep_solid;
 mod sweep_turn;
 mod torus;
 
+pub use arc_runs::{ArcRun, join_circle_arcs};
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
 pub use block::{BlockFaces, block};
 pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
@@ -100,7 +101,10 @@ pub use revolve::{
     revolve_open, revolve_sheet, revolve_with,
 };
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
-pub use screw::{LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw};
+pub use screw::{
+    LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw,
+    screw_holds_axis,
+};
 pub use sheet::{SheetFaces, sheet};
 pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,

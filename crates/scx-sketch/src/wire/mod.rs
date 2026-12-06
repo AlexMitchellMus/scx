@@ -19,7 +19,7 @@
 
 mod fillet;
 mod kind;
-mod num;
+pub mod num;
 mod solve;
 
 #[cfg(test)]

@@ -41615,3 +41615,45 @@ Sampled: none. Retries: none. Slow-downs: none (one closed form per circle pair,
 **Tests.** The rig line itself (`rig_count.txt`); scx-blend `rails_cross::the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time` already holds the volume. None removed.
 
 sampled: none. retries: none. slow-downs: none (a table lookup per rig line off the rig). solidcore bugs: `chamfer-corner-together-fill` (a difference by choice). pin-shape: none.
+### dc-scx1 port slice 1 as built (12-06)
+
+Direct calls (rulings 12-06 DIRECT CALLS, NOT FEATURE LOGIC): helpers SolidCraft calls on solidcore outside its kernel
+router, made public in scx with tests and doc comments naming the SolidCraft call site. Work groups A, C (ray part), G
+of coord's direct-call note.
+- DC-407/454 `sweep::join_profile_arcs` / `join_circle_runs` -> `scx_make::join_circle_arcs` + `ArcRun` (was
+  `pub(crate)`; revolve's own join). Partial for `join_circle_runs`: scx joins arcs that share a circle and meet
+  exactly (a planar loop's segments share their vertices); the pin proves the meeting to a tolerance.
+- DC-461 `sweep::screw_section_holds_axis` (solidcore-sweep `screw::holds_axis`) -> `scx_make::screw_holds_axis`:
+  the axis in the region's plane (screw()'s own test, now one helper `ScrewAxis::in_plane`) and the region on one side
+  of it by each segment's exact reach (`reach_along`); a region across it is `ScrewFault::Axis` at the first segment
+  past it, as screw() refuses. Not `axis_runs` (that counts runs of vertices on the axis). The pin reads the side
+  from control points, so an arc bulging toward the axis but clear of it is held here and not there.
+- DC-250 `sweep::SCREW_MAX_TURNS` -> `scx_make::Screw::MAX_TURNS` = `scx_surface::Screw::MAX_SPANS / 8` (1500, the
+  pin's station bound over the widest span, an eighth of a turn) and the typed refusal `ScrewFault::TooManyTurns`,
+  decided in `Plan::decide` before anything is placed. Past it the turn needed more than `MAX_SPANS` spans and was
+  `TooFine` after building the screw's stations; now it refuses earlier and cheaper.
+- DC-554 `sweep::railed::segment_segment_closest` -> `scx_make::loft::segment_nearest` + `SegmentsNearest {along,
+  distance}` (was private, tuple).
+- DC-301 `curve::closest_to_ray` (kernel `query::curve::closest_point_to_ray`) -> `scx_curve::Curve::nearest_to_ray`
+  + `RayNearest {at, point, on_ray, depth, distance}`: the pin's route, the global nearest pair of the curve and the
+  ray closed into a segment past the farthest point of the curve's enclosure plus the pin's 1 mm
+  (`Curve::pair_extreme`, `PairGoal::Nearest`), the distance proved within `tol`. `scx_bodyq::pick` is not changed:
+  it answers every stretch of an edge within an aperture (a tube intersection in scx-surface, above scx-curve), not
+  the one nearest point.
+- DC-792/793 `eval::plan::MAX_EVAL_KNOTS`, `MAX_EVAL_POINTS` -> `scx_forms::fill::rechart::chart::{MAX_EVAL_KNOTS,
+  MAX_EVAL_POINTS}` made public, values unchanged. scx's knot bound is `1 << 12`, the pin's value up to 08ddd4cd09;
+  the pin's #25446 (STEP import: splines of up to 131072 controls) raised it to `1 << 18` at 303f928276. Proposed:
+  raise scx's to `1 << 18` with the re-pin (Source::new then takes the nets #25446 imports), so SolidCraft refuses at
+  the pin's bound; left for a ruling.
+- DC-839/842 `eval::constraint::{Num, N}` -> `scx_sketch::wire::num` made a public module (`Num`, `N`, `Dual`, `V`
+  and the residual helpers).
+- Tests added: scx-make `direct_calls` (7: arcs joined through the public helper, segment nearest skew / ends /
+  parallel / point, holds-axis beside / out of plane / across and no direction, the turn cap), scx-curve
+  `ray_nearest` (3, closed forms), scx-sketch `wire_num` (value and exact gradient of a residual), scx-forms
+  `a_source_past_the_evaluator_s_knot_bound_is_too_large`. Pin tests: join_profile_arcs' (#18538) already covered by
+  arc_runs' unit tests; smlib "too many turns" ported. None removed.
+- Cost: no op gets slower; screw refuses past 1500 turns before building its stations (cheaper). The new helpers are
+  new entry points.
+- retries: none. sampled: none. slow-downs: none (screw's added check is one comparison).
+- solidcore bugs: none.
+- pin-shape: none.

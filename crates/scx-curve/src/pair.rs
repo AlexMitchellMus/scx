@@ -46,12 +46,14 @@ use crate::property::{PropertyError, charge, pieces, tolerance};
 mod diff;
 mod extremes;
 mod least;
+mod ray;
 mod stretch;
 
 use stretch::Stretch;
 
 pub use extremes::PairExtreme;
 pub use least::{PairLeast, PairValue};
+pub use ray::RayNearest;
 
 type Result<T> = core::result::Result<T, PropertyError>;
 

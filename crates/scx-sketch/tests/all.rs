@@ -15,3 +15,4 @@ mod pin_pattern_smooth;
 mod rank;
 mod residual;
 mod solve;
+mod wire_num;

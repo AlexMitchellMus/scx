@@ -137,6 +137,18 @@ pub struct Screw {
     pub walls: Walls,
 }
 
+impl Screw {
+    /// The most turns a screw takes: as many as the most spans of a turn
+    /// ([`scx_surface::Screw::MAX_SPANS`]) hold at the widest span, an eighth of a turn, so
+    /// more turns always need more spans than are built. The pin's `sweep::SCREW_MAX_TURNS`
+    /// (1500, solidcore-sweep `screw::MAX_TURNS`, its station bound over eight); a motion past
+    /// it is [`ScrewFault::TooManyTurns`], decided before anything is placed.
+    ///
+    /// Public for SolidCraft's helix and screw sweeps (kernel `helix::MAX_HELIX_TURNS`, smlib
+    /// `core::sweep`), which bound the turns they hand on by it.
+    pub const MAX_TURNS: f64 = scx_surface::Screw::MAX_SPANS as f64 / 8.0;
+}
+
 /// Why a screw's motion is refused.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -149,6 +161,12 @@ pub enum ScrewFault {
     /// The turns are not finite or not above zero, or they move the profile's farthest
     /// point no more than the resolution.
     Turns {
+        /// The turns given.
+        turns: f64,
+    },
+    /// The turns are more than [`Screw::MAX_TURNS`]: the turn would need more spans than are
+    /// built, however coarse the resolution.
+    TooManyTurns {
         /// The turns given.
         turns: f64,
     },
@@ -207,6 +225,7 @@ impl ScrewFault {
         match self {
             Self::Pitch { .. } => "pitch",
             Self::Turns { .. } => "turns",
+            Self::TooManyTurns { .. } => "too_many_turns",
             Self::Law { .. } => "law",
             Self::Axis { .. } => "axis",
             Self::Coils { .. } => "coils",
@@ -230,6 +249,11 @@ impl fmt::Display for ScrewFault {
             Self::Turns { turns } => write!(
                 f,
                 "{turns} turns is not finite and above zero, or moves the profile no more than the resolution"
+            ),
+            Self::TooManyTurns { turns } => write!(
+                f,
+                "{turns} turns is more than the {} a screw takes",
+                Screw::MAX_TURNS
             ),
             Self::Law { index } => write!(
                 f,
@@ -302,6 +326,109 @@ impl ScrewAxis {
             direction: *frame.y(),
         }
     }
+
+    /// The unit direction; [`ScrewFault::AxisLine`] when it has no direction or its point or
+    /// direction is not finite.
+    fn unit(self) -> Result<Vec3, MakeError> {
+        Ok(self
+            .direction
+            .normalized()
+            .filter(|_| self.origin.is_finite() && self.direction.is_finite())
+            .ok_or_else(|| refused(ScrewFault::AxisLine))?
+            .as_vec())
+    }
+
+    /// Whether the axis (unit direction `k`) lies in `plane`'s `x, y` plane: square to its
+    /// normal, and its point within `zone` of the plane. [`screw`] turns a region about such
+    /// an axis in its meridian frame.
+    fn in_plane(self, plane: &Frame, k: Vec3, zone: f64) -> bool {
+        k.dot(*plane.z()).abs() <= 1e-9
+            && (self.origin - plane.origin()).dot(*plane.z()).abs() <= zone
+    }
+}
+
+/// Whether `region`, placed in `plane`'s `x, y` plane, lies in one half-plane through `axis`:
+/// the axis is in the region's plane and the region reaches it from one side only, touching it
+/// at most (within the region's resolution). An axis out of the plane holds no section.
+///
+/// This is [`screw`]'s own reading: the same test of the axis against the plane, and the
+/// side read from each segment's exact reach across the axis, so a caller's check and the
+/// screw judge a region alike. The pin's `sweep::screw_section_holds_axis` (solidcore-sweep
+/// `screw::holds_axis`) reads the side from control points, so an arc bulging towards the
+/// axis but keeping clear of it is held here and not there.
+///
+/// Public for SolidCraft's helix sweep (kernel `helix`: `require_unfolded_screw_section` and
+/// `check_turns` skip their turn checks for a section that holds the axis, through smlib
+/// `screw_section_holds_axis`).
+///
+/// # Errors
+///
+/// - [`Refusal::Screw`] with [`ScrewFault::AxisLine`] for an axis with no direction or one
+///   that is not finite, and with [`ScrewFault::Axis`] at the first segment reaching past the
+///   axis, by more than the resolution, on the side away from the region's farthest point:
+///   a region across the axis, which [`screw`] refuses so too.
+/// - [`Unsupported::Segment`] for a segment whose reach is not read.
+pub fn screw_holds_axis(
+    region: &Region,
+    plane: &Frame,
+    axis: ScrewAxis,
+) -> Result<bool, MakeError> {
+    let zone = region.resolution().zone().mm();
+    let k = axis.unit()?;
+    if !axis.in_plane(plane, k, zone) {
+        return Ok(false);
+    }
+    // The signed radius, `(p - o) . r` with `r` the meridian frame's x (`k x n`), is affine in
+    // the plane's coordinates: `f0 + grad . p`.
+    let r = k
+        .cross(*plane.z())
+        .normalized()
+        .ok_or_else(|| refused(ScrewFault::AxisLine))?
+        .as_vec();
+    let grad = Vec2::new(plane.x().dot(r), plane.y().dot(r));
+    let f0 = (plane.origin() - axis.origin).dot(r);
+    let loops: Vec<_> = core::iter::once(region.outer())
+        .chain(region.holes())
+        .collect();
+    let mut reaches = Vec::new();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (l, lp) in loops.iter().enumerate() {
+        for (i, s) in lp.segments().iter().enumerate() {
+            let at = given_ref(region, l, i);
+            let (a, b) = reach_along(s, grad, zone)
+                .ok_or(MakeError::Unsupported(Unsupported::Segment(at)))?;
+            lo = lo.min(f0 + a);
+            hi = hi.max(f0 + b);
+            reaches.push((at, f0 + a, f0 + b));
+        }
+    }
+    if hi <= zone || lo >= -zone {
+        return Ok(true);
+    }
+    let across = reaches
+        .into_iter()
+        .find(|&(_, a, b)| if hi >= -lo { a < -zone } else { b > zone });
+    Err(refused(ScrewFault::Axis {
+        at: across.map_or_else(|| given_ref(region, 0, 0), |(at, _, _)| at),
+    }))
+}
+
+/// Segment `i` of `region`'s stored loop `l` (the outer loop, then the holes), named in the
+/// order the region was given (a loop the region turned is counted from its other end).
+fn given_ref(region: &Region, l: usize, i: usize) -> SegmentRef {
+    let lp = core::iter::once(region.outer())
+        .chain(region.holes())
+        .nth(l);
+    let n = lp.map_or(0, |lp| lp.segments().len());
+    let turned = turned_loops(region).get(l).copied().unwrap_or(false);
+    SegmentRef {
+        in_loop: if l == 0 {
+            LoopId::Outer
+        } else {
+            LoopId::Hole(l - 1)
+        },
+        segment: if turned { n - 1 - i } else { i },
+    }
 }
 
 /// Turns `region`, placed in `plane`'s `x, y` plane, about `axis` by `motion`: a solid
@@ -331,17 +458,12 @@ pub fn screw(
     let doc = cx.doc;
     cx.stop.check()?;
     let zone = doc.resolution().zone().mm();
-    let k = axis
-        .direction
-        .normalized()
-        .filter(|_| axis.origin.is_finite() && axis.direction.is_finite())
-        .ok_or_else(|| refused(ScrewFault::AxisLine))?
-        .as_vec();
+    let k = axis.unit()?;
     let n = *plane.z();
     if axis.origin == plane.origin() && axis.direction == *plane.y() {
         return build(region, plane, None, motion, cx);
     }
-    if k.dot(n).abs() <= 1e-9 && (axis.origin - plane.origin()).dot(n).abs() <= zone {
+    if axis.in_plane(plane, k, zone) {
         // In the plane: the region moved into the meridian frame, its walls given back in the
         // caller's segment order.
         let frame =
@@ -1147,6 +1269,9 @@ impl Plan {
         if !(turns.is_finite() && turns > 0.0) {
             return Err(refused(ScrewFault::Turns { turns }));
         }
+        if turns > Screw::MAX_TURNS {
+            return Err(refused(ScrewFault::TooManyTurns { turns }));
+        }
         let mut before = f64::NEG_INFINITY;
         for (index, p) in law.iter().enumerate() {
             let ok = p.turn.is_finite()
@@ -1171,23 +1296,7 @@ impl Plan {
         let loops: Vec<_> = core::iter::once(region.outer())
             .chain(region.holes())
             .collect();
-        let turned: Vec<bool> = core::iter::once(region.outer_reversed())
-            .chain(region.holes_reversed().iter().copied())
-            .collect();
-        let ids: Vec<LoopId> = core::iter::once(LoopId::Outer)
-            .chain((0..region.holes().len()).map(LoopId::Hole))
-            .collect();
-        let refs = |l: usize, i: usize| {
-            let n = loops.get(l).map_or(0, |lp| lp.segments().len());
-            SegmentRef {
-                in_loop: ids.get(l).copied().unwrap_or(LoopId::Outer),
-                segment: if turned.get(l).copied().unwrap_or(false) {
-                    n - 1 - i
-                } else {
-                    i
-                },
-            }
-        };
+        let refs = |l: usize, i: usize| given_ref(region, l, i);
         let total = TAU * turns;
         let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
         let (origin, axis, radial, along, cap) = if let Some(t) = tilt {
