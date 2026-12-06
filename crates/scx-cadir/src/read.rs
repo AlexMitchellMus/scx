@@ -24,6 +24,13 @@
 //! vertex. An edge is bounded by its vertices (the edge's stated interval is not read, as the
 //! STEP build does not read a file's trims).
 //!
+//! A coedge's pcurve (PF1649) is taken where the face's chart is the kernel's uv (a plane or a
+//! NURBS surface stated directly, in millimetres, not recognized as another kind): it is handed
+//! to the finishing step as given, which takes it in place of a fit where the exact writer has
+//! no closed form, and only while the edge made runs the model edge's curve its own way. A
+//! pcurve there that is not a curve refuses the face ([`Cause::Pcurve`]). Elsewhere it is not
+//! read: the exact writer's closed forms (or the fitter, as without one) make the pcurve.
+//!
 //! The work is linear in the model: each id kind is indexed once, each face, loop, coedge, shell
 //! and region is read at most once (the owner and once-only checks), and each vertex, edge and
 //! carrier is made once and shared.
@@ -34,7 +41,7 @@ use std::collections::HashMap;
 use scx_brep::op::{Cx, Outcome};
 use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
 use scx_check::{Findings, Scope};
-use scx_curve::Curve as MadeCurve;
+use scx_curve::{Curve as MadeCurve, Curve2 as MadeCurve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::frame::Sense as Way;
@@ -53,7 +60,9 @@ use crate::cause::{Cause, ModelError};
 use crate::index::Index;
 use crate::key::{Kind, key};
 use crate::keys::KeyMap;
-use crate::{BodyKind, Boundary, EdgeCarrier, FaceLoops, Model, Sense};
+use crate::{
+    BodyKind, Boundary, EdgeCarrier, FaceLoops, LengthUnit, Model, Pcurve, Sense, SurfaceCarrier,
+};
 
 /// What to do with a region whose topology does not close.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +244,9 @@ struct Plan {
     deviation: Option<Length>,
     natural: bool,
     bounds: Vec<(Vec<(usize, Sense)>, bool)>,
+    /// Each bound's uses' pcurves as the model gives them, where the face's chart is the
+    /// kernel's uv (PF1649); empty where it is not.
+    pcurves: Vec<Vec<Option<MadeCurve2>>>,
     points: Vec<usize>,
 }
 
@@ -476,6 +488,17 @@ impl<'m> Reader<'m> {
             surfaces.insert(si, r.clone());
             r?
         };
+        // The model's pcurves are taken where its chart is the kernel's uv: a plane or a NURBS
+        // surface stated directly (not placed, not recognized as another kind), in millimetres
+        // (PF1649). Elsewhere the exact writer's closed forms (or the fitter) make them.
+        let charted = m.units == LengthUnit::Millimetre
+            && deviation.is_none()
+            && matches!(
+                (m.surfaces.get(si).map(|s| &s.carrier), &made),
+                (Some(SurfaceCarrier::Plane { .. }), MadeSurface::Plane(_))
+                    | (Some(SurfaceCarrier::Nurbs(_)), MadeSurface::Nurbs(_))
+            );
+        let mut pcurves = Vec::new();
         let loops: Vec<(&String, bool)> = match &f.loops {
             FaceLoops::Unspecified(v) => v.iter().map(|l| (l, false)).collect(),
             FaceLoops::Classified { outer, inner } => core::iter::once((outer, true))
@@ -506,6 +529,7 @@ impl<'m> Reader<'m> {
                 return Err(Cause::EmptyLoop { id: lid.clone() });
             }
             let mut uses = Vec::with_capacity(ring.len());
+            let mut given = Vec::new();
             let mut pole = None;
             for cid in ring {
                 let ci = self.ids.get(Kind::Coedge, cid)?;
@@ -518,7 +542,18 @@ impl<'m> Reader<'m> {
                 }
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
                 match self.edge(ei)? {
-                    EdgeIs::Curve { .. } => uses.push((ei, c.sense)),
+                    EdgeIs::Curve { .. } => {
+                        uses.push((ei, c.sense));
+                        if charted {
+                            let p = match &c.pcurve {
+                                Some(p) => Some(
+                                    pcurve2(p).ok_or_else(|| Cause::Pcurve { id: cid.clone() })?,
+                                ),
+                                None => None,
+                            };
+                            given.push(p);
+                        }
+                    }
                     EdgeIs::Collapsed { start, end } => {
                         self.collapse(ei, start, end, allowance, joined)?;
                         pole.get_or_insert(start);
@@ -530,6 +565,7 @@ impl<'m> Reader<'m> {
                 points.extend(pole);
             } else {
                 bounds.push((uses, outer));
+                pcurves.push(given);
             }
         }
         Ok(Plan {
@@ -540,6 +576,7 @@ impl<'m> Reader<'m> {
             deviation,
             natural: f.sense == Sense::Forward,
             bounds,
+            pcurves,
             points,
         })
     }
@@ -830,18 +867,30 @@ impl<'m> Reader<'m> {
                 ));
             }
             let mut bounds = Vec::with_capacity(p.bounds.len());
-            for (ring, outer) in &p.bounds {
+            for (b, (ring, outer)) in p.bounds.iter().enumerate() {
                 let mut uses = Vec::with_capacity(ring.len());
-                for &(e, sense) in ring {
+                let mut pcurves = Vec::new();
+                let given = p.pcurves.get(b).map_or(&[][..], Vec::as_slice);
+                for (i, &(e, sense)) in ring.iter().enumerate() {
                     let (eid, way) = self.commit_edge(&mut asm, e, budget, stop)?;
                     let forward = (sense == Sense::Forward) == (way == Way::Forward);
                     let along = if forward { Way::Forward } else { Way::Reversed };
                     asm.copy_use(key(Kind::Edge, e), along);
                     uses.push((eid, along));
+                    // A given pcurve is over the model edge's curve: taken only where the edge
+                    // made runs that curve its own way (not turned, not a copy of another).
+                    if let Some(Some(pc)) = given.get(i) {
+                        let runs = way == Way::Forward
+                            && matches!(self.edge(e), Ok(EdgeIs::Curve { made, .. })
+                                if asm.edge_curve(eid).as_ref() == Some(&made));
+                        pcurves.resize(i, None);
+                        pcurves.push(runs.then(|| pc.clone()));
+                    }
                 }
                 bounds.push(BoundSpec {
                     uses,
                     outer: *outer,
+                    pcurves,
                 });
             }
             let mut points = Vec::with_capacity(p.points.len());
@@ -909,4 +958,57 @@ impl<'m> Reader<'m> {
             stop,
         )
     }
+}
+
+/// A model pcurve as the kernel's 2-D curve, at the same parameter; `None` where it is not
+/// one (a number not finite, a zero direction or axis, a radius not positive, knots or weights
+/// that do not make a NURBS curve).
+fn pcurve2(p: &Pcurve) -> Option<MadeCurve2> {
+    use scx_curve::{Circle2, Ellipse2, Line2};
+    use scx_num::frame::Frame2;
+    use scx_num::vector2d::{Point2, Vec2};
+    let pt = |a: [f64; 2]| Point2::new(a[0], a[1]);
+    let way = |s: Sense| match s {
+        Sense::Forward => Way::Forward,
+        Sense::Reversed => Way::Reversed,
+    };
+    Some(match p {
+        Pcurve::Line { origin, direction } => {
+            MadeCurve2::Line(Line2::new(pt(*origin), Vec2::new(direction[0], direction[1])).ok()?)
+        }
+        Pcurve::Circle {
+            centre,
+            x,
+            radius,
+            sense,
+        } => MadeCurve2::Circle(
+            Circle2::new(
+                Frame2::new(pt(*centre), Vec2::new(x[0], x[1]))?,
+                Length::from_mm(*radius),
+                way(*sense),
+            )
+            .ok()?,
+        ),
+        Pcurve::Ellipse {
+            centre,
+            x,
+            major,
+            minor,
+            sense,
+        } => MadeCurve2::Ellipse(
+            Ellipse2::new(
+                Frame2::new(pt(*centre), Vec2::new(x[0], x[1]))?,
+                Length::from_mm(*major),
+                Length::from_mm(*minor),
+                way(*sense),
+            )
+            .ok()?,
+        ),
+        Pcurve::Nurbs(n) => {
+            let kv = scx_nurbs::KnotVector::new(usize::try_from(n.degree).ok()?, n.knots.clone())
+                .ok()?;
+            let c = scx_nurbs::NurbsCurve::new(kv, n.points.clone(), n.weights.clone()).ok()?;
+            MadeCurve2::Nurbs(std::sync::Arc::new(c))
+        }
+    })
 }

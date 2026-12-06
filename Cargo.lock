@@ -288,6 +288,8 @@ dependencies = [
  "scx-make",
  "scx-mass",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
  "scx-step",

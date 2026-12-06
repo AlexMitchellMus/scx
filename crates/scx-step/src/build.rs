@@ -676,7 +676,11 @@ impl Reading<'_> {
             for (&key, &(_, sense)) in keys.iter().zip(&uses) {
                 self.asm.copy_use(key, sense);
             }
-            loops.push(BoundSpec { uses, outer });
+            loops.push(BoundSpec {
+                uses,
+                outer,
+                pcurves: Vec::new(),
+            });
         }
         // The face's vertices, where a spline side close to one is made a pole at it.
         let corners: Vec<Point3> = loops

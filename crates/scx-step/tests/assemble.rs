@@ -103,7 +103,11 @@ fn assemble_box(inward: bool) -> (Brep, Assembled, f64, bool) {
                 shell: 0,
                 surface: Surface::Plane(Plane::new(frame)),
                 natural: !inward,
-                bounds: vec![BoundSpec { uses, outer: true }],
+                bounds: vec![BoundSpec {
+                    uses,
+                    outer: true,
+                    pcurves: Vec::new(),
+                }],
                 points: Vec::new(),
             });
         }
@@ -367,7 +371,11 @@ fn a_thin_ring_with_one_long_outer_arc_is_not_turned_over() {
             shell: 0,
             surface: Surface::Plane(Plane::new(z)),
             natural: true,
-            bounds: vec![BoundSpec { uses, outer: true }],
+            bounds: vec![BoundSpec {
+                uses,
+                outer: true,
+                pcurves: Vec::new(),
+            }],
             points: Vec::new(),
         });
         let (body, parts) = asm.finish(cx).unwrap();

@@ -35,8 +35,8 @@ pub use read::{BodyRead, Gaps, Joined, Loaded, Read, ReadBody, Refusal, RegionRe
 // name them without this crate's kernel dependencies; every path through this crate stays.
 pub use scx_cadir_model::{
     Body, BodyKind, Boundary, Coedge, Curve, CurveCarrier, Edge, EdgeCarrier, Face, FaceLoops,
-    Frame, Kind, LengthUnit, Loop, Model, NurbsCurve, NurbsSurface, Placement, Region, Sense,
-    Shell, Surface, SurfaceCarrier, Vertex, geometry, key, model,
+    Frame, Kind, LengthUnit, Loop, Model, NurbsCurve, NurbsPcurve, NurbsSurface, Pcurve, Placement,
+    Region, Sense, Shell, Surface, SurfaceCarrier, Vertex, geometry, key, model,
 };
 /// The finishing step this crate's reader shares with the STEP build.
 pub use scx_step::assemble;

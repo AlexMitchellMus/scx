@@ -154,6 +154,7 @@ fn polyhedron(units: LengthUnit, points: &[[f64; 3]], faces: &[&[usize]]) -> Mod
                 } else {
                     Sense::Reversed
                 },
+                pcurve: None,
             });
             ring.push(c);
         }
@@ -464,6 +465,7 @@ fn cylinder(r: f64, h: f64, p: Placement) -> Model {
                 owner_loop: lid.clone(),
                 edge: e.into(),
                 sense: s,
+                pcurve: None,
             });
             ring.push(c);
         }
@@ -795,6 +797,7 @@ fn split_tetrahedron(gap: f64) -> Model {
         owner_loop: "o2".into(),
         edge: "ex".into(),
         sense: Sense::Forward,
+        pcurve: None,
     });
     if let Boundary::Ring(r) = &mut m.loops[2].boundary {
         // Face 2's ring is 1 -> 2, 2 -> 3, 3 -> 1; the collapsed coedge goes between the second

@@ -48644,3 +48644,42 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 - Tests: the two count rows (refused -> built truth) with their closed-form TRUTHS; `pin_move_pm1_3a` (scx's own construction of the same sphere cases) unchanged and passing. Not portable as a scx-blend test: the pin body's topology (two-edge rim, no touch, no collapsed pole) comes from the pin's Boolean; scx's Boolean records the touch and the pole's edge. Seen on the way: `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_little_builds` is `#[ignore]`d but passes on main too.
 - Cost: scx op (difftest run of the case less one matching nothing, instructions:u, one pinned core, best of 3, includes volume and checks): 457.9M (pt-8645), 446.7M (pt-92f9); main refused both. Pin op: not measured (pin-cost.sh has no driver for the pin-test captures).
 - sampled: none. retries: none (the up-front plan choice, no fallback). slow-downs: not measured beyond the op above (batch case-cost); the added work is one chain lookup at a two-link Join and one axis check per pole. solidcore bugs: none. pin-shape: none.
+
+## cadir-model2 slice 1 as built (12-06): PF1649, coedge pcurves in the CADIR model
+
+SolidCraft's exact export (scx body -> CADIR -> other formats) needs each coedge's pcurve; the
+model had none. scx-cadir-model: `Coedge::pcurve: Option<Pcurve>`; `Pcurve` is a 2-D carrier
+(`Line`, `Circle`, `Ellipse` with a `Sense`, `Nurbs(NurbsPcurve)`), std only, plain data, no
+serde, no Display. Its chart is the surface carrier's own (STEP's: radians on quadrics, knots on
+NURBS), as cadmpeg's neutral model states pcurves; its parameter is the edge's 3-D curve's.
+
+Write (crates/scx-cadir/src/write/pcurve.rs): a use's pcurve goes on its coedge only where it is
+exact (`Use::bound` is `None`) and the chart states it exactly. Plane and NURBS: the kernel's uv
+is the chart, so a `Line2`, `Circle2`, `Ellipse2` or 2-D NURBS is written as it is. Cylinder,
+cone, sphere, torus: the kernel's uv is the pin's NURBS-compatible one (63 D13), STEP's is
+radians; an `AngleLine2` (angle `start + s t`) is the line it is in STEP's chart, and a `Line2`
+is written where it runs along a length coordinate only. Signs: the kernel's axes are
+`(x, y, s z)` (scx-surface `Axes`), STEP's are about the written axis `w` (the STEP writer turns
+a narrowing cone's axis); the angle round the axis is negated where `w = -z`, the height (or the
+angle towards the axis) where `w != s z`. Left out, never fitted: fitted pcurves, procedural
+faces (written by definition or as nets, whose uv is not the written chart's), `AngleWave2`,
+`BoostLine2`, `OnChart`, conics on quadrics, single-arc angle lines.
+
+Read: model pcurves are taken where the chart is the kernel's uv (a plane or a NURBS carrier
+stated directly, not recognized, in millimetres), handed to scx-step's finishing step as
+`BoundSpec::pcurves`, and given to the fitting writer (PF1577 ruling A: exact pcurves pass as
+`given`) only where the exact writer has no closed form, in place of the uv-line or the fit, and
+only while the edge runs the model edge's curve its own way (not turned, not a copy; a surface
+the seam pass moves, swaps or seats drops them). A model with no pcurves reads exactly as before
+(the `given` list is empty, so `givens` does what it did). A pcurve there that is not a curve
+refuses the face (`Cause::Pcurve`). Quadric-face pcurves are not read (the exact writer's
+closed forms make them); a row if an outside model needs them.
+
+Tests (crates/scx-cadir/tests/pcurve.rs): every written pcurve evaluated by its kind's formula
+and the carrier's STEP formula lands on the body's edge at five parameters within 1e-9 mm
+(block; tilted cylinder, sphere, torus, widening and narrowing cone: every coedge written; block
+less a cylinder: circles on planes; NURBS ball; screw: its reversed-sense cylinder, nets left
+out); reading with and without the pcurves gives the same bodies; the bilinear saddle's uneven
+side, fitted without a pcurve, takes its exact given pcurve (no `Note::Fitted`, the given NURBS on
+the use); a NaN pcurve on a plane face refuses with `Cause::Pcurve`. No pin function (scx-only
+API); no tests removed.
