@@ -38815,6 +38815,20 @@ The segment kinds added in sweep-surf3 (hyperbola arcs, Béziers past degree 3) 
 Tests: scx-make `sweep_turn::tests::arc_form_refuses_a_kind_it_does_not_read_by_name`, `sweep_revolved::tests::remapped_refuses_a_kind_it_does_not_read_by_name`, `loft::a_section_with_a_hyperbola_is_refused_by_kind`; scx-teeth `pair::a_part_of_a_segment_kind_not_read_is_refused_by_kind`; scx-sheetmetal `seg::a_planar_cubic_is_refused_by_kind`. None removed.
 
 sampled: none. retries: none. slow-downs: none measured. No corpus case carries a hyperbola or a Bézier section; `Outline::new` reads each piece's shape once (a few per tooth), work `Body::of_outline` did before.
+
+## sweep-surf5 port slice 2 as built (12-06): PF1203, a Gⁿ blend continued across its section past a foot
+
+The pin's `blend_extended` across `t` for a Gⁿ section, the arm sweep-surf4 slice 2 refused by name.
+
+- `BlendNet::thumbweight` (the pin's `surface::extend::blend::thumbweight` and, for it, `recertify_with_thumbweight`'s enclosure): the equal-area weight enclosed at every station of the net, the hull over its spans of the constant term of the weight's series along the spine parameter. That series is the one the span's certificate reads (`smooth::weight_over`, through `SectionMemo::weight_series` of the cosine between the radii). The span's station series is `span_solved`, factored out of `certify` so both read one route. It is worked out again on each ask, as the pin's recertify is; nothing is stored, and the record is unchanged.
+- `section_weight_range` takes the thumbweight and has the Gⁿ arm; `gn_weight_range` is ported as is (`A B^n C^n` at the interval's far and near points and the box's corners, rounded by `gamma_(4n+8)`). A weight that vanishes past the foot gives no face (`WeightVanishes`, as a continued net's weight that is not positive); bounds not finite and positive are `NotExact`.
+- The growth's degree is `m = 3 n + 1 + q`, as the pin's `section_degree`.
+- Refused by name: a middle-radius Gⁿ section (scx-only fullness, its weight solved station by station, no enclosure), a net with joints, a span not certified (sampled, unproven, closing piece). The pin has no middle-radius fullness. Its constant thumbweight has no scx twin.
+- Two-arc circles and conics stay refused by name.
+
+Tests: scx-surface `extend::a_gn_round_grown_past_a_foot_has_its_bound_grown_over_its_thumbweight` (ports both pin G^n tests: the enclosure is narrow, and below 0 for the square corner; the bound is the closed form `eps T_m(2te-1) vhi / vlo ((1 - w) / (1 + w (te - 1)))^2`; the source part is kept bit for bit; a long ask stops short of `C = 0` or is refused); `extend::a_middle_radius_gn_round_past_a_foot_is_refused_by_name`. Removed on purpose: `extend::a_gn_round_past_a_foot_is_refused_by_name`. It asserted the refusal this slice lifts, and the new G² test covers the same round.
+
+sampled: none (the thumbweight is the certificate's proved enclosure). retries: none. slow-downs: a Gⁿ face continued across re-solves its spans' station series once per ask (only on that path, which refused before).
 ### Ledger rest 1 port slice 2 as built (12-05): PF946
 - `solidcore_ops::sweep::loft_sheet -> scx_make::loft::sheet::loft_sheet` (whole for this case). Where every section passes through one point at a joint of its curves, the sheet is no longer refused (`SectionsMeet`): the joint's parameter joins the grid's columns and the walls on either side are written as faces meeting only at that vertex. This matches the pin, which builds 2 faces / 6 edges / 5 vertices for two sections and 4 / 10 / 7 for three at degree 1. A point that is not a joint (inside a wall, or at an end of only some sections) is still `SectionsMeet`.
 - The body touching itself at a vertex with no shared edge is the CF1 form the contract admits under `Contacts::Refused`/`Radial`. `scx_check::check` reports it as one finding, `VertexNotManifold { pieces: 2 }` at the point, as it does for the washer outset in `offset_round`. No new rule or exemption.

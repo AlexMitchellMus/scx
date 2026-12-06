@@ -22,12 +22,13 @@
 // `!(x < 0.0)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
-use super::ser::{D1, Ser};
+use super::ser::{D1, K, Ser};
 use super::{Hom, Solved, station};
 use crate::Surface;
 use crate::blend::section::SectionMemo;
@@ -246,6 +247,30 @@ pub(super) fn has_series(blend: &Blend) -> bool {
         )
 }
 
+/// The equal-area weight of order `n` over the span the series `sol` is about: its series
+/// along the spine parameter, from the cosine between the radii (the normals' dot product,
+/// free of the feet's travel), and that cosine. `None` where the weight is not decided.
+fn weight_series(n: usize, sol: &Solved, memo: &mut SectionMemo) -> Option<([Ivl; K], Ser)> {
+    let [m1, m2] = sol.feet.m;
+    let cos = m1.dot(m2);
+    Some((memo.weight_series(n, cos.c)?, cos))
+}
+
+/// An interval holding the equal-area weight of order `n` (the pin's thumbweight) at every
+/// `t` of the span the series `sol` is about: its series' constant term. `None` where the
+/// section has no series or the weight is not decided.
+pub(super) fn weight_over(
+    blend: &Blend,
+    n: usize,
+    sol: &Solved,
+    memo: &mut SectionMemo,
+) -> Option<Ivl> {
+    if !has_series(blend) {
+        return None;
+    }
+    weight_series(n, sol, memo).and_then(|(ws, _)| ws.first().copied())
+}
+
 /// The homogeneous control points of the Gⁿ section of order `n` over the span the series
 /// `sol` is about, relative to the origin `o`, each coefficient enclosing the exact one at
 /// every `t` of the span.
@@ -341,9 +366,7 @@ pub(super) fn controls(
         return Err(Fail::Over);
     }
 
-    // the weight's series along the spine parameter, from the cosine between the radii (the normals' dot product, free of the feet's travel)
-    let cos = m1.dot(m2);
-    let ws = memo.weight_series(n, cos.c).ok_or(Fail::Over)?;
+    let (ws, cos) = weight_series(n, sol, memo).ok_or(Fail::Over)?;
     // coefficient `k` of the weight reads the cosine's to `k` only, so it holds as far as the cosine does
     let form = form_in(n, Ser::of(ws).to_order(cos.order()));
     let [fa, fb] = &form.g;

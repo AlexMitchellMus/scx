@@ -31,11 +31,15 @@
 //! largest value there times `T_m(x)`; and `|S - B| = |E| / (W V)` with every weight
 //! positive (the continued net's least weight is checked, its convex hull bounds `V` from
 //! below; `W` is 1 for the chord, `1 - 2 t (1 - t) (1 - c)` for the circle, at least 1 off
-//! `(0, 1)`). So `G` rests on three things: `eps` certified (an unproven net's bound stays
-//! infinite), `S` and `B` single polynomials in `t` of those degrees over the source (an
-//! exact chord or single circular arc, a net of one span down `v`), and the weights
-//! positive. A Gⁿ section (its thumbweight's enclosure is owed), a two-arc circle and a
-//! conic are refused by name.
+//! `(0, 1)`; a Gⁿ section's `A(t) B(t)^n C(t)^n`, bounded over the thumbweight's proved
+//! interval by [`gn_weight_range`]). So `G` rests on three things: `eps` certified (an
+//! unproven net's bound stays infinite), `S` and `B` single polynomials in `t` of those
+//! degrees over the source (an exact chord, single circular arc or Gⁿ section of degree
+//! `3 n + 1`, a net of one span down `v`), and the weights positive. A Gⁿ section's
+//! thumbweight is the equal-area weight, enclosed over the face from the series its
+//! certificate reads ([`BlendNet::thumbweight`], the pin's `recertify_with_thumbweight`); a
+//! section whose weight is not enclosed (a middle-radius fullness, a net with joints or a
+//! span not certified), a two-arc circle and a conic are refused by name.
 
 use std::sync::Arc;
 
@@ -43,6 +47,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::math::Affine;
 use scx_num::trig::Trig;
@@ -56,7 +62,8 @@ use scx_nurbs_surface::{Boundary, ExactContinuity, Growth, SideRows};
 
 use super::ProceduralError;
 use super::base::mapped_net;
-use crate::blend::{BlendNet, Section};
+
+use crate::blend::{BlendNet, Section, order_of};
 use crate::error::SurfaceError;
 
 /// A blend's face: its net, placed (module docs).
@@ -180,16 +187,23 @@ impl BlendSurface {
         let (order, section_degree) = match self.base.blend().section() {
             Section::Chord => (0, 1),
             Section::Circle => (1, 2),
-            Section::Smooth { .. } => {
-                return Err(refuse(
-                    "blend section past its feet, a G^n one (its thumbweight's enclosure is owed)",
-                ));
+            Section::Smooth { order, .. } => {
+                let n = order_of(order);
+                (n, 3 * n + 1)
             }
             Section::Conic(_) => {
                 return Err(refuse("blend section past its feet, a conic one"));
             }
         };
         let m = section_degree + kv.degree();
+        // a Gⁿ section's thumbweight, enclosed over the face (worked out once per ask)
+        let thumbweight = if order >= 2 {
+            Some(self.base.thumbweight().ok_or_else(|| {
+                refuse("blend section past its feet, a G^n one whose thumbweight is not enclosed")
+            })?)
+        } else {
+            None
+        };
         let eps = self.bound;
         let (v_hi, _) = net_weights(source);
         let mut net = source.clone();
@@ -223,7 +237,13 @@ impl BlendSurface {
         for (te, extension) in grown {
             let x = (2.0 * te - t0 - t1).abs() / (t1 - t0);
             let ext = if te < t0 { [te, t0] } else { [t1, te] };
-            let w = section_weight_range(order, [t0, t1], ext);
+            let w = match section_weight_range(order, [t0, t1], ext, thumbweight) {
+                Ok(w) => w,
+                Err(SectionWeight::Vanishes) => return Ok(None),
+                Err(SectionWeight::NotProved) => {
+                    return Err(SurfaceError::NotExact { workable: None });
+                }
+            };
             let g = growth(m, x, w, (v_hi, v_lo));
             bound = bound.max(eps.max(eps * g + extension) * (1.0 + gamma(2)));
         }
@@ -428,23 +448,103 @@ fn growth(m: usize, x: f64, (w_hi, w_lo): (f64, f64), (v_hi, v_lo): (f64, f64)) 
     chebyshev(m, x) * (w_hi * v_hi) / (w_lo * v_lo) * (1.0 + gamma(4 * m + 16))
 }
 
-/// The section's weight `W(t)` of order `order` (0 the chord, 1 the circle; the pin's
-/// `continuation::section_weight_range` for those): its largest value over `certified`, the
-/// `t` range the distance is proved on, and its least over `ext`, the continuation's. The
-/// chord's is 1; the circle's `1 - 2 t (1 - t) (1 - c)` is at most `1 + 2 max(0, t (t - 1))`
-/// (1 on `[0, 1]`) and at least 1 off `(0, 1)`, above 1/2 on it.
-fn section_weight_range(order: u32, certified: [f64; 2], ext: [f64; 2]) -> (f64, f64) {
-    if order == 0 {
-        return (1.0, 1.0);
+/// Why a section's weight has no range past its feet.
+enum SectionWeight {
+    /// It vanishes there (the pin's `ExtendRefusal::WeightVanishes`).
+    Vanishes,
+    /// Its bounds are not finite and positive (the pin's `SectionWeightPositive` not proved).
+    NotProved,
+}
+
+/// The section's weight `W(t)` of order `order` (0 the chord, 1 the circle, `n >= 2` a Gⁿ
+/// section; the pin's `continuation::section_weight_range`): its largest value over
+/// `certified`, the `t` range the distance is proved on, and its least over `ext`, the
+/// continuation's. The chord's is 1; the circle's `1 - 2 t (1 - t) (1 - c)` is at most
+/// `1 + 2 max(0, t (t - 1))` (1 on `[0, 1]`) and at least 1 off `(0, 1)`, above 1/2 on it; a
+/// Gⁿ section's is [`gn_weight_range`] over `thumbweight`, the thumbweight's proved interval
+/// (given for a Gⁿ section only).
+fn section_weight_range(
+    order: usize,
+    certified: [f64; 2],
+    ext: [f64; 2],
+    thumbweight: Option<Ivl>,
+) -> Result<(f64, f64), SectionWeight> {
+    match (order, thumbweight) {
+        (0, _) => Ok((1.0, 1.0)),
+        (1, _) => {
+            let off = |t: f64| (t * (t - 1.0)).max(0.0);
+            let hi = 1.0 + 2.0 * off(certified[0]).max(off(certified[1]));
+            let lo = if ext[0] < 1.0 && ext[1] > 0.0 {
+                0.5
+            } else {
+                1.0
+            };
+            Ok((hi, lo))
+        }
+        (n, Some(w)) if w.lo.is_finite() && w.hi.is_finite() && w.lo <= w.hi => {
+            gn_weight_range(n, certified, ext, [w.lo, w.hi])
+        }
+        _ => Err(SectionWeight::NotProved),
     }
-    let off = |t: f64| (t * (t - 1.0)).max(0.0);
-    let hi = 1.0 + 2.0 * off(certified[0]).max(off(certified[1]));
-    let lo = if ext[0] < 1.0 && ext[1] > 0.0 {
-        0.5
-    } else {
-        1.0
+}
+
+/// A Gⁿ section's weight `W(t) = A(t) B(t)^n C(t)^n` (`A = (1 - t)^(n+1) + t^(n+1)`,
+/// `B = 1 - w + w t`, `C = 1 - w t`, `w` the thumbweight in `w`; the pin's
+/// `continuation::gn_weight_range`): its largest value over the source's `t` range `src` and
+/// its least over the continuation's `ext`, rounded outward. `A` grows with `|t - 1/2|`
+/// (`A' = (n + 1) (t^n - (1 - t)^n)`, of the sign of `t - 1/2`), so its extremes on an
+/// interval are at the points farthest from and nearest to 1/2; `B` and `C` are bilinear in
+/// `(t, w)`, so their extremes on a box are at its corners. A corner of the continuation's
+/// box where `B` or `C` is not positive is a weight that vanishes there.
+fn gn_weight_range(
+    n: usize,
+    src: [f64; 2],
+    ext: [f64; 2],
+    w: [f64; 2],
+) -> Result<(f64, f64), SectionWeight> {
+    let exp = i32::try_from(n).map_err(|_| SectionWeight::NotProved)?;
+    let a = |t: f64| fmath::powi(1.0 - t, exp + 1) + fmath::powi(t, exp + 1);
+    let far = |[x, y]: [f64; 2]| {
+        if (x - 0.5).abs() >= (y - 0.5).abs() {
+            x
+        } else {
+            y
+        }
     };
-    (hi, lo)
+    let near = |[x, y]: [f64; 2]| {
+        if x <= 0.5 && y >= 0.5 {
+            0.5
+        } else if (x - 0.5).abs() <= (y - 0.5).abs() {
+            x
+        } else {
+            y
+        }
+    };
+    // `B` and `C` at the box's corners `(t, w)`
+    let corners = |[t0, t1]: [f64; 2]| {
+        let at = [(t0, w[0]), (t0, w[1]), (t1, w[0]), (t1, w[1])];
+        (
+            at.map(|(t, wt)| 1.0 - wt + wt * t),
+            at.map(|(t, wt)| 1.0 - wt * t),
+        )
+    };
+    let (bs, cs) = corners(src);
+    let mag = |x: &[f64; 4]| x.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let hi = a(far(src)) * fmath::powi(mag(&bs), exp) * fmath::powi(mag(&cs), exp);
+    let (be, ce) = corners(ext);
+    let least = |x: &[f64; 4]| x.iter().fold(f64::INFINITY, |m, &v| m.min(v));
+    let (bl, cl) = (least(&be), least(&ce));
+    if !(bl > 0.0 && cl > 0.0) {
+        return Err(SectionWeight::Vanishes);
+    }
+    let lo = a(near(ext)) * fmath::powi(bl, exp) * fmath::powi(cl, exp);
+    // each a product of 3 n + 2 roundings at most: up and down by gamma_(4 n + 8)
+    let g = gamma(4 * n + 8);
+    let (hi, lo) = (hi * (1.0 + g), lo * (1.0 - g));
+    if !(hi.is_finite() && lo > 0.0) {
+        return Err(SectionWeight::NotProved);
+    }
+    Ok((hi, lo))
 }
 
 /// `T_m(x)` for `x >= 1` (`|x|` taken), by its recurrence (every term positive and
