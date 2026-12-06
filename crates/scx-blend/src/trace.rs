@@ -3075,6 +3075,7 @@ fn centre_spine(
             uv_seed,
             offsets,
             past,
+            [None, None],
             aim,
             budget,
             stop,
@@ -3164,7 +3165,10 @@ struct Centres {
 /// pin runs the trace's extension past an end on the centre curve itself, where the rails
 /// cross the End's plane. An extension stops at a centre not found, and short of meeting the
 /// other end's (a centre curve that closes). `None` where a centre between the ends is not
-/// found or the march does not reach the end.
+/// found or the march does not reach the end. An end's `planes` entry, where given, is the
+/// plane (a point on it and its normal, forward along the link) its centre is found in,
+/// in place of the edge's normal plane there (a roll-on piece's first plane, the run's own
+/// station plane at the crossing: [`roll_on`]).
 #[allow(clippy::too_many_arguments)]
 fn open_centre_spine(
     curve: &Curve,
@@ -3173,6 +3177,7 @@ fn open_centre_spine(
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
+    planes: [Option<(Point3, Vec3)>; 2],
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -3184,10 +3189,16 @@ fn open_centre_spine(
     });
     let h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
-    let (start, end) = (
+    let (mut start, mut end) = (
         curve.jet::<1>(ta, Approach::Above),
         curve.jet::<1>(tb, Approach::Below),
     );
+    for (jet, plane) in [&mut start, &mut end].into_iter().zip(planes) {
+        if let Some((point, normal)) = plane {
+            jet.point = point;
+            jet.d = [normal];
+        }
+    }
     let mut uv = uv_seed;
     let (x0, mut tan) = centre_on(
         supports,
@@ -3290,8 +3301,11 @@ fn open_centre_spine(
     let unit = |d: Vec3| d * (1.0 / d.length());
     // its end planes are the edge's own there, so the link's end sections are the ones its
     // neighbours and caps meet; run on past the ends, its tangents are the centre curve's
-    let (mut d_lo, mut d_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
+    let (edge_lo, edge_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
+    let (mut d_lo, mut d_hi) = (edge_lo, edge_hi);
     let mut lims = [ta, tb];
+    // the indices of the link's end centres in `path` (they move once the run past is added)
+    let mut ends = [0, path.len() - 1];
     if let Some([back, on]) = past {
         // on past `tb` and back past `ta` a step at a time each, by turns, each to its own
         // length, both stopping where they come within a step and a half of each other (a
@@ -3339,6 +3353,7 @@ fn open_centre_spine(
             }
         }
         behind.reverse();
+        ends = [behind.len(), behind.len() + path.len() - 1];
         behind.append(&mut path);
         behind.append(&mut ahead);
         path = behind;
@@ -3351,13 +3366,32 @@ fn open_centre_spine(
     // the end centres' parameters are the link's ends exactly (row `PF1138`): `ta + s / rate`
     // rounds to an ulp short of `tb`, and a trace run on the spine to `tb` then closes with a
     // span an ulp long, on which no enclosure is finite
-    if past.is_none()
-        && let Some(last) = ts.last_mut()
-    {
-        *last = tb;
-    }
+    let [lo, hi] = ends;
+    *ts.get_mut(lo)? = ta;
+    *ts.get_mut(hi)? = tb;
     let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
-    let fit = centre_fit(&pts, &ts, [d_lo, d_hi], aim, budget, stop)?;
+    // row `PF1568`: run on past its ends, the spine keeps the edge's own planes at them, as
+    // without the run past: the link's end sections, where an End's cap and a roll-on piece
+    // to the End meet the round (`roll_on`'s limit and `geom`'s cap read the station at `tb`
+    // as the End's plane), are the edge's. The run past is fitted as its own piece on each
+    // side, leaving the end centre along the edge's tangent and running on along the centre
+    // curve's; the pieces join there with one derivative, so the spine is C1. Without this
+    // the end centre was an interior point of one fit and its plane the centre curve's
+    // (the rollover ends of `end_rail_rollover`, 0.09 to 1.3 rad off the End's plane).
+    let piece = |a: usize, b: usize, d: [Vec3; 2], budget: &mut Budget| {
+        centre_fit(pts.get(a..=b)?, ts.get(a..=b)?, d, aim, budget, stop)
+    };
+    let mut fit = piece(lo, hi, [edge_lo, edge_hi], budget)?;
+    if lo > 0 {
+        fit = piece(0, lo, [d_lo, edge_lo], budget)?
+            .joined(&fit, aim)
+            .ok()?;
+    }
+    if hi + 1 < pts.len() {
+        fit = fit
+            .joined(&piece(hi, pts.len() - 1, [edge_hi, d_hi], budget)?, aim)
+            .ok()?;
+    }
     Some(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),
         lims,

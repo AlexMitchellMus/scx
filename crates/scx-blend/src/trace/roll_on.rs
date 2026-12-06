@@ -209,7 +209,7 @@ fn march_piece(
     } else {
         [at.onto, kept]
     };
-    let (_, edge_t) = curve_of(body, e)?;
+    let (edge_curve, edge_t) = curve_of(body, e)?;
     let kept_end = pick(&run.ends(), keep).get(at.end).copied();
     let limit = match at.to {
         // the run's rail on the shared face runs on to the join: the ball crosses there whole,
@@ -283,7 +283,45 @@ fn march_piece(
     } else {
         [round_s, kept_s]
     };
-    let blend = Blend::new(pair, own.spine().clone(), size, own.section())
+    // row `PF1568`: a piece to the End's plane off a run on a centre spine (not the edge's own
+    // curve: the run's supports' centre curve, rows `PF1087`, `PF1144`) runs on its own
+    // supports' centre curve, from the run's station plane at the crossing to the End's plane,
+    // the edge's at its end: the pin retraces the new pair's intersection after the rollover
+    // (`ProcessRollOver`). The run's centre curve past the crossing is the ball's on the
+    // support it has left, and its planes fold about the rolled ball's centre (the rollover
+    // ends of `end_rail_rollover`, r 1.75). The run's own spine where the run is on the edge's.
+    let spine = if at.to == Toward::End && !free && own.spine() != edge_curve {
+        let side = if dir > 0.0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let from = own.spine().jet::<1>(at.t, side);
+        let plane = Some((from.point, from.d[0]));
+        let (span, planes) = if dir > 0.0 {
+            ([at.t, limit], [plane, None])
+        } else {
+            ([limit, at.t], [None, plane])
+        };
+        match super::open_centre_spine(
+            edge_curve,
+            span,
+            &pair,
+            seeds,
+            before.offsets(),
+            None,
+            planes,
+            tol,
+            budget,
+            stop,
+        ) {
+            Some(centres) => centres.spine,
+            None => return Ok(None),
+        }
+    } else {
+        own.spine().clone()
+    };
+    let blend = Blend::new(pair, spine, size, own.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         body,
