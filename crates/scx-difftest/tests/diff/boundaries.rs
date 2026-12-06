@@ -234,3 +234,40 @@ pub fn settle(suite: &'static str) -> Vec<String> {
     });
     new.chain(gone).chain(seen.turned.iter().cloned()).collect()
 }
+
+/// PF1450: what one suite enters and looks at stays in its own record, however many suites
+/// run in one process (the pin-tests suites once entered as their corpus's, and failed it on
+/// their findings; each suite now names itself).
+#[test]
+fn two_suites_in_one_process_keep_their_own_records() {
+    use scx_testkit::bodies::{Kind, generate};
+    let body = |seed| {
+        let doc = Document::default();
+        generate(Kind::Block, seed, 1)
+            .unwrap()
+            .draft
+            .finish(&doc)
+            .unwrap()
+            .0
+    };
+    let (a, b) = (body(1), body(2));
+    thread::scope(|s| {
+        s.spawn(|| {
+            enter("pf1450_a", "one");
+            look(&a);
+            enter("pf1450_a", "two");
+            look(&a);
+        });
+        s.spawn(|| {
+            enter("pf1450_b", "other");
+            look(&b);
+        });
+    });
+    let all = SEEN.lock().unwrap();
+    let (sa, sb) = (&all["pf1450_a"], &all["pf1450_b"]);
+    assert_eq!(sa.entered, BTreeSet::from(["one".into(), "two".into()]));
+    assert_eq!(sb.entered, BTreeSet::from(["other".into()]));
+    assert_eq!((sa.bodies, sb.bodies), (2, 1));
+    drop(all);
+    assert!(settle("pf1450_a").is_empty() && settle("pf1450_b").is_empty());
+}

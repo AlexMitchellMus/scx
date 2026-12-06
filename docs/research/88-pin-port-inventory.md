@@ -41623,3 +41623,57 @@ sampled: none. retries: none. slow-downs: none (a table lookup per rig line off 
 - **Tube test** (ruling "PF1256 tube"): scx-boolean nurbs `a_tube_is_read_as_a_cylinder_up_to_half_the_zone`, the dent at 1.5 half-zones now builds in both orders: the union's volume is held within `d` times the dented wall's area of the closed form (one control point moved `d`, its basis at most 1), the full check has no finding and four undecided pairs (`SsiRefused Unresolved` at the two tangency points), asked in one order only (about 50 s).
 - Tests: changed `a_tube_is_read_as_a_cylinder_up_to_half_the_zone` (the outside case's ssi_pair refusal is replaced by the build and its bounds, on purpose, per the ruling); scx-ssi `solve` unit test for `roots_deciding` and `survey.rs` heights -2..2 (ssi16). Removed: none.
 - sampled: the two cubic_end cases above now land on the existing `Owed::RibTrace` site (`marched_rib`); no new site. retries: none (the route is chosen from `EndBox::off` before any cut; the old Unresolved -> march fallback on a continuation is gone). slow-downs: the cubic-end ribs skip the general intersector now (less work), not measured; the tube test's outside case now runs a full check (about 50 s, debug-opt test profile). solidcore bugs: none. pin-shape: PS for the up-front march (the pin marches end ribs; the scx-idiom alternative is a certified trace to the caller's bound, PF1505, which would make these ribs certified, not sampled).
+## swap hlr 2 slice 1 as built (12-06, area-swap-hlr2-1): torus contour lines in hidden lines (PF1506)
+
+- **Pin**: `hlr::silhouette::silhouettes` traces a torus's silhouette with `S3::rev_silhouette` (`hlr/surface.rs` `Rev::silhouette`): 720 profile samples, each chord halved (up to 40 passes, 65 536 points) until its middle lies within `1e-7 (1 + rmax + h)` of it, as a `C3::Polyline` whose accuracy is `Sampled` by that deviation; below `rho <= 1e-12` (the view along the axis) it gives the equators as exact arcs.
+- **scx**: `scx_hlr::contour::TorusContour` already gives both branches in closed form. Before, hidden lines left every span on them `Pending::TorusContour` and marked the face's outline unknown (so spans behind its box were `Pending::Outline`). Now `project::chorded` takes a `project::Drawn` (a kernel curve, or a torus contour) and chords the contour between its exact points by their middles, as it already chords an edge-on conic; crossings, the sub-chord refinement, classification and cuts use the exact points. Piercings by another body's faces are found along the chords (a body whose faces all miss the torus's box is skipped). A drawing with such chords owes `Owed::TorusChords` (155), recorded on the op and listed in `Drawing::owed`. `Pending::TorusContour` is removed (nothing makes it).
+- **Along the axis to rounding**: `contour::candidates` now takes the view as along the axis when `|(d1, d2)| <= PARALLEL`, the rule cylinders and cones follow (the pin's `1e-12`). The branches then lie within `r |(d1, d2)| / |da|` of the equators, under one rounding error of `r`. Before, an exact zero was needed; a bore fillet (R 69.2, r 1) of crashes/1219 seen from the top had `(d1, d2)` of 9e-17 from its frame's rounding, and its contour, rounding off the fillet's boundary circle, was drawn as 8192 chords, each overlapping the circle: 278 s for the case's six drawings, now 1.8 s. `silhouettes::a_torus_seen_along_its_axis_shows_its_equators` now expects circles on the tilted axis too (it pinned the old exact-zero rule).
+- **Chords bounded once**: `project::chorded` computes each chord's bound (and its middle) once, when the chord is made, instead of on every halving pass. Its output is bit-identical; the probe below fell from 238.4M to 196.0M instructions.
+- **Census** (`t_hlr::hlr_census`, every 10th rig case, budget 5M a drawing; it now also tallies pending spans on bodies with no NURBS or procedural face, which the pin draws under SolidCraft's `freeform: false`). Main after SH1-1: `Outline` 155 spans, `TorusContour` 12, `Occluder` 7, `Crossing` 2; 18 exhausted, 11 refused. This slice: `Outline` 114, `TorusContour` 0, `Occluder` 7, `Crossing` 2; 18 exhausted, 11 refused. On all-analytic bodies only the 2 `Crossing` spans remain; `Outline` and `Occluder` are all on bodies with NURBS or procedural faces.
+- **Cost** (instructions:u, one core, best of 3, less the empty run). Probe (torus R 3, r 1 and a block, 3 views): main 38.4M (contour left pending), branch 133.3M (contour drawn). The pin's `a_torus_seen_obliquely_spans_its_outer_diameter` (prepare and 3 drawings of R 20, r 5): pin 2762.7M, scx's port of it 135.3M.
+
+Mapping: pin `hlr::surface::Rev::silhouette` and `hlr::surface::S3::rev_silhouette` (torus) -> `scx_hlr::contour::TorusContour` (closed form) + `scx_hlr::project::chorded` (`Drawn::Torus`), whole for a torus; the general revolution has no scx route here (scx has no revolved analytic face besides the quadrics and the torus).
+
+Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_rays` (8 views, torus and block, each span's middle against a ray marched through the torus's implicit function and the block), `visibility::a_torus_seen_obliquely_spans_its_outer_diameter` (ported from the pin's test of that name). Removed on purpose: `visibility::a_torus_waits_on_step_five_where_its_contour_may_cross`, which asserted the contour stays `Pending::TorusContour`; the new ray test covers its scene. `drawings::the_named_parts_draw_with_no_uncertain_span` now requires no pending span on any part (the torus parts included). Not portable: the pin's `a_torus_in_two_halves_keeps_whole_outlines_with_fine_trims` (its `trim_samples` option has no scx twin).
+
+- sampled: `crates/scx-hlr/src/visibility.rs` (`hidden_lines_without`) owes `Owed::TorusChords` (155) whenever a torus contour is chorded: the chords' sag is checked at their middles only, as the pin's `Rev::silhouette` does; a certified bound needs the curvature of the offset-ellipse image over each chord, not built.
+- retries: none. slow-downs: a drawing that shows a torus contour now chords and classifies it (probe 38.4M -> 133.3M, 3.5x main, where main drew nothing); 0.05x the pin's op on the ported pin test. Census time 363 s (budgets cap it). Corpus case-cost: not measured, batch case-cost.
+- solidcore bugs: none.
+- pin-shape: the torus contour drawn as chords between exact points (the pin's sampled polylines); the scx-idiom alternative is certified crossings of the exact offset-ellipse image, which would drop Owed::TorusChords.
+## check1 slice 1 as built (12-06): PF1488 measured on shell/offset and booleans, PF1499/PF1500 triaged, PF1503 cost
+
+- **Measure (PF1488).** scx_check `Scope::Full` (budget 2^24 units per body) on every operand and every made body of
+  the rig's calls, against the pin's `check(All)` on the same recorded operands (`Body::from_record(.., true)`) and on
+  the pin's own results (its `kernel_cases` run). Offset family (shell, offset_faces, thicken, every area): operands
+  85 recorded, 79 clean, 6 not; results 81, 71 clean, 10 not. Booleans area (boolean, boolean_tagged, union_all,
+  split_body*): operands 513 recorded, 504 clean, 9 not (plus 41 built, 13 not); results 193, 169 clean, 24 not.
+  The pin: all 85 and all 513 operands valid; all 67 shell results valid; booleans 182 of 185 results valid. Every
+  scx miss is undecided except VertexNotManifold (see below), one FacesCross finding on scx's 3604 boolean result and
+  one budget stop (13462 #16 result, 2^24 units, 108 s). Time per body (wall, parallel rig run): offset operands
+  median 0.006 s, max 55 s (1525 b20); offset results median 0.014 s, max 74 s (15513 thicken x3, 67-74 s); boolean
+  operands median 0.001 s, max 180 s (4879 b14, clean); boolean results median 0.005 s, max 108 s. The pin checks
+  the 85 offset operands in 0.84 s and the 513 boolean operands in 8.7 s in all.
+- **Fillets re-run** (blend ops, every area; the predecessor's scx side was not kept): operands 390, 25 not clean;
+  results 380, 118 not clean (108 with SsiRefused). SsiRefused causes: `Procedural` (a blend's procedural face, which
+  the general intersector does not take) in 62 cases, `Unresolved` in 36, both in 15. Definite findings on results:
+  SurfaceFlaw (14283 chamfer, 22151 wing cusps), WideVertex (16654 tube joint), VerticesWithinCoincidence (16654
+  drum rim), as PF1502 lists.
+- **PF1499 (VertexNotManifold, 1390 b13 and the joined squares b12).** Real: from the record alone, the face corners
+  at each vertex make two cycles of three faces (a hole rim touching the bottom at two points; two blocks joined at
+  one point). The pin's `check(All)` has no vertex-manifold test. Recorded as `bug:check-passes-non-manifold-vertex`
+  (differences by choice); the same finding is on 307 (6 vertices), 24992 and the shell joined squares. No check
+  change.
+- **PF1500 (VerticesWithinCoincidence on 8 G2 corner inputs).** Not a defect of SolidCraft's bodies: every one is
+  the input of the `stitch` that closes a G2 corner patch inside the same fillet feature (`blend_setback_open`, then
+  `stitch`); the patch is a second shell whose vertices sit at distance 0 from the open rim's, unshared until the
+  stitch. SolidCraft's EachFeature check never sees that body. scx's finding is true; no change.
+- **PF1503 (233 s on report-fillet-curvature-three-edges-at-bar-corner b18).** perf: half the check's time was
+  `scx_ssi::general::valley::chains`, whose partner search asked every floor end for each end (quadratic in the
+  floors of the G2 patch's fields). Now the ends are sorted by axis and grid line and each asks only a window holding
+  every line `same_line` can match, then the same exact test. Four checks of that case (operand and result, plain and
+  solver-residues): 7827 G -> 3036 G instructions:u (-61%), same findings and units; the case's ops alone 138.55 G ->
+  138.58 G (noise). Still about 760 G per body against the pin's 1.7 G for both operands (SD row asked); what remains
+  is NURBS enclosure in the general intersector on the patch pairs (faces_cross, G-25).
+- Tests: scx-ssi `valley::tests::a_long_row_of_floors_chains_through_lines_a_rounding_apart`. None removed.
+- sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
+- solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.

@@ -72,6 +72,9 @@ struct Tally {
     pending_lines: usize,
     errors: BTreeMap<String, usize>,
     reasons: BTreeMap<String, usize>,
+    /// The same, on bodies whose faces are all analytic (no NURBS or procedural face): the
+    /// pin draws these with `freeform: false`, as SolidCraft calls it, so every one is a swap gap.
+    analytic: BTreeMap<String, usize>,
     /// Bodies with at least one pending line, by case.
     worst: Vec<(String, usize)>,
 }
@@ -101,12 +104,18 @@ fn draw(body: &Brep, view: &View, doc: &Document, t: &mut Tally) -> usize {
         }
         Ok(Ok(d)) => {
             let mut pending = 0;
+            let analytic = body
+                .faces()
+                .all(|f| !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)));
             for l in &d.lines {
                 t.lines += 1;
                 let mut seen = false;
                 for s in &l.spans {
                     if let Visibility::Pending(p) = &s.visibility {
                         *t.reasons.entry(reason(p)).or_default() += 1;
+                        if analytic {
+                            *t.analytic.entry(reason(p)).or_default() += 1;
+                        }
                         seen = true;
                     }
                 }
@@ -164,6 +173,9 @@ fn hlr_census() {
     );
     for (r, n) in &t.reasons {
         eprintln!("  pending {r}: {n} spans");
+    }
+    for (r, n) in &t.analytic {
+        eprintln!("  pending on an all-analytic body {r}: {n} spans");
     }
     for (e, n) in &t.errors {
         eprintln!("  error {e}: {n}");

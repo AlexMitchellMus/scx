@@ -413,11 +413,12 @@ fn a_generator_on_a_shared_edge_is_held_by_both_faces() {
 #[test]
 fn a_torus_seen_along_its_axis_shows_its_equators() {
     let doc = Document::default();
-    // Along the world's z the view's components across the axis are exact zeros, and the
-    // equators come as circles; along a tilted axis they are rounding noise, and the general
-    // contour gives the same equators (the special forms are taken only on exact zeros).
+    // Along the world's z the view's components across the axis are exact zeros; along a
+    // tilted axis they are rounding noise, below `PARALLEL`, and the view is taken as along
+    // the axis there too (PF1506; the general contour would be drawn as thousands of chords
+    // rounding off the equators). Both come as the equators' circles.
     let level = frame(p(1.0, 1.0, 1.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
-    for (f, circles) in [(level, true), (tilted(p(1.0, 1.0, 1.0)), false)] {
+    for (f, circles) in [(level, true), (tilted(p(1.0, 1.0, 1.0)), true)] {
         let body = torus(&f, mm(3.0), mm(1.0), &doc).unwrap().body;
         for d in [*f.z(), -*f.z()] {
             let w = view(d);
