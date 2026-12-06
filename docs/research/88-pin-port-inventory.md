@@ -46928,3 +46928,20 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+## mass1 port slice 2 as built (12-06, area-mass1-2): PF1583 crest vertices record their own gap
+
+**Cause.** On the lobed disc rounded at r 0.5, bulge 49.5 to 49.9 (the round capped past each vertex, its trace run on to the crest), the two crest vertices recorded Sampled `RailEnd` accuracies of 0.2019 (49.5), 0.2098, 0.2415 and 0.2656 mm. The figure came from `Insert::open_rails`: the rail end's distance from the side edge it was read against (`foot_on` of the end on that edge). It is the vertex's own gap only where the vertex ends on that edge. Here the cap closes from the rail's end to the side edge, and the cap's top edge is exactly that long (0.20194 mm at 49.5). Measured at 49.5: each crest vertex lies on the ends of its edges' curves within 0 (rail), 1.1e-12 (cap edge) and 2.29e-10 (the cap's rib), and on the lifts of their uses' pcurve ends within the same.
+
+**Change.** `Insert::owe` notes each vertex it first records with `RailEnd`. Once the insert is done (after the continued side edges are joined, before `finish`), `insert::remeasured` sets the accuracy of each such vertex that still owes only `RailEnd` to the largest distance from its point to the ends of its edges' curves and of their uses' lifted pcurves, as built (floor `f64::EPSILON`, as `owe`'s). The basis stays `Sampled { RailEnd }`: the place is still not proved to be the rail's only crossing; what changes is the size, now the built gap at the vertex and not a distance the cap spans. Where a vertex does end on the side edge, the built gap is the same distance the old record measured.
+
+| pin | scx |
+|---|---|
+| `blend::fillet_solver::p3::calc_rail_x_edge_with_ops` (the rail end found at samples; the pin keeps no vertex tolerance from it) | `scx_blend::insert::remeasured` (new): the owed end's vertex records its built gap |
+
+**Results.** Crest vertices at 49.5 to 49.9: 0.2019..0.2656 mm -> under 1e-9 (the built gap, 2.29e-10 at 49.5), still owing `RailEnd`. Volumes are unchanged (the vertex record is not read by the volume). scx-blend: every test passes except `end_rail_rollover::the_middle_edge_r1_9_is_not_refused_as_rolling_past_an_end`, which I stopped after 1890 s on the server (it takes 1037 to 1162 s on CI on main too). t_blend_replay passes.
+
+**Tests.** scx-difftest `t_blend_replay::the_lobed_disc_s_crest_vertices_record_their_own_gap`: bulges 49.5, 49.55, 49.75, 49.9. Each has two vertices owing `RailEnd`; each record holds the vertex's built gap and is at most 1e-9. It fails on main (0.2019 mm). Removed: none.
+
+**Cost.** One pass over the vertices first recorded with `RailEnd` (two in these cases), each reading its edges' end points and uses' end lifts; over a draft, `Vertex::edges` scans the edge table, so this is O(edges) per such vertex. Not measured with perf: it is a few point evaluations per insert next to a blend.
+
+retries: none. sampled: the existing `Owed::RailEnd` sites, now holding the built gap (insert.rs `remeasured`); no new sampled site. solidcore bugs: none. pin-shape: none. slow-downs: the pass above, not measured (a few point evaluations per owed vertex); case-cost not run (the coordinator's, per gate batch). Ledger: no pin fn decided.
