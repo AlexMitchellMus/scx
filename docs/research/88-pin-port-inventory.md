@@ -48926,3 +48926,45 @@ sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. p
 - Tests: scx-boolean `tangent_block::a_block_a_hair_off_a_cylinders_tangent_plane_joins_it` (18 standoffs, both sides of the reach, each class Solid at the closed form `pi R^2 H + L (2R - d) T - (pi R^2 / 2 - segment / 2) T` within 1e-9); scx-blend `hair_off_end` gains its 9e-6 and 1e-5 rows (the round builds at the pin\x27s closed form). None removed. t_rig (whole, server lane): passes, identical to rig_count.txt.
 - Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
 - sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
+
+## PF1179 boolean46 slice 1 as built (12-06, area-boolean46-1): kept faces' touches, PF1652 tag, PF1657
+
+boolean44's slice 2 (WIP f296ba216) rebased onto main, finished, plus PF1657.
+
+- `scx_local::replace::kept_touch_parts` ports the pin's `split_kept_face_pinches` (vertex_fans.rs, with
+  the offset's `parts`: `moves(..) > tolerance` read as `within_coincidence_tol`) into `touches_parting`:
+  a face the replacement keeps that passes a vertex twice (one loop twice, or two loops meeting) is
+  parted up front where a replaced face across exactly one side moves off the vertex past the
+  coincidence reach. Partial: a vertex passed three times or more, or at a seam end, is left to
+  `replace_parting`'s refused-then-parted route. `cut_pinches_where` is replaced (the loop is read as
+  it stands, the vertex goes into the parting set); `sides_part` is inline.
+- `replace_parting`'s refused-then-parted rerun (since PF741) is scx's own retry: it now owes
+  `Owed::ScxRetry` where its result is taken (ruling PF1652, removal tier L). Behaviour unchanged.
+  Fire counts (side channel, boolean44's slice-2 code, unchanged here): scx-local/offset/make/blend
+  tests tried 566 / taken 57; t_rig tried 14 / taken 1.
+- Open case decided: `pin_move_pm1_8c::a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex`
+  moved out by 2e-5 to 1e-2. Pin probe (303f928276, `solidcore_ops::offset::offset_faces`): every depth
+  from 1e-5 to 1e-2 refuses `LoopsCross { crossing: Unmerged }`. scx's `offset_faces` (Join::Extend)
+  now parts the touch up front and cuts the two cones along their meet over the lens (the pin's
+  `cut_passing_walls` route, #18301): Solid, the two lens corners at the rims' crossing in closed
+  form (y = (r^2 - 0.07^2) / 0.28), one cone-cone edge between them, and the volume of the union
+  less the lens (lens by quadrature of the two circles' overlap: 2.5e-12 at 3e-5, 5.1e-6 at 1e-2;
+  the 1e-2 check reads the lens at 3e-7 relative, so it is a real check). Most concretely correct
+  wins: the offset's build stands. `move_faces` refuses the crossing loops (`LoopsCross`, as the
+  pin), and at 1e-5 both still refuse. Test rewritten to say so.
+- PF1657: `scx_boolean::geom::Operands::closed_form` refuses `BooleanUnsupported::Unbounded` where
+  the coincidence reach is no accuracy, instead of reading the given accuracies (as PF1632 in
+  scx-check). Callers (faceface, reading, build's `coincide`) carry the refusal. Only reachable with
+  an accuracy near f64::MAX and coordinates past about 3e306; no case changes.
+- Tests: added `pin_move_pm1_8c::a_boss_wall_moved_off_a_notch_corner_it_shares_parts_the_kept_face`
+  (SolidCraft's notch-corner case, 648 closed form) and `scx-boolean tests::apart::
+  a_coincidence_reach_past_every_accuracy_is_refused_unbounded`; changed
+  `a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex` (above). None removed.
+- Cost (instructions:u, one core, best of 3, test alone): a_boss_wall test 42.22M main -> 41.97M
+  (main built it through the rerun); a_touching_pins_side_moved_in 1588.65M -> 1591.34M (+0.17%,
+  the kept-face walk). The tapered boss moved out is newly built; the pin refuses it, so no pin op
+  to compare. Corpora: batch case-cost (coordinator).
+- retries: no new retry; the existing scx retry in replace_parting now carries Owed::ScxRetry
+  (PF1652). slow-downs: +0.17% on the touching-pins test (kept-face walk at every touch vertex);
+  corpora not measured (batch case-cost). sampled: none. solidcore bugs: none (the pin's refusal is
+  a missing route, not a wrong answer). pin-shape: none.
