@@ -1667,6 +1667,15 @@ Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, 
 
 Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Current pin.
 
+### `sheet-arc-corner-sewn-over`
+
+**SolidCraft's open sheet sweep through a corner next to an arc piece sews its runs over gaps that are not within any tolerance, and with the profile along the corner's axis it leaves the runs unsewn and the area 2.2 too large.** Input: `sweep_sheet` on the XY plane, the chain a line from (-1, 0) to (1, 0), the path a quarter arc of radius 5 about -x through (0, 5, 0) from the origin up to (0, 5, 5), then a corner onto a line.
+- The truth: on a corner along +z (line to (0, 5, 15)) the chain lies along the corner's axis, so it lies in the mitre plane and the walls are the arc's (Pappus, 2 x 5 pi / 2) and the line's (2 x 10): 35.707963, one sheet of two faces sharing one edge. On a corner onto the skew direction (1, 0, 1) / sqrt 2, the arc's run reaches the mitre plane on the arc's walls and the line's run on its lead. A chain end 1 out from the joint meets the plane at (1, -0.674, -0.046) on the one side and (1, -0.707, 0) on the other, relative to the joint: 0.056 apart, by closed form.
+- The application (each run swept with leads, cut with whole planes, sewn at ten times the record's tolerance) gives, on the +z corner, 3 faces and 11 edges, 10 of them free, area 37.909965. On the skew corner it gives 3 faces and 11 edges with 2 shared, area 35.718443: it sews edges 0.056 apart.
+- scx (`scx_make::sweep_open`, KC-18 item 1, the 12-06 ruling) builds the +z corner as one sheet, area 35.707963 to 1e-9, its check clean (`scx-make sweep_open::corners_next_to_arcs_where_the_runs_meet`). It refuses the skew corner `CornerOnArc` and never sews over the gap; PF1536 fills it with planar faces on the mitre plane, as the solid sweep's union does.
+
+Evidence: a probe of the application's `sweep_sheet` on the current pin (research 88, "kc-make3 slice 1 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

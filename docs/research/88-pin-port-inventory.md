@@ -42843,3 +42843,42 @@ Rows moved: fillet1019_4 and _7, NotEnclosed -> TangentNeighbours (the pin's rea
   `tests/poles.rs` (+2: order three named `Limit`, order four one `Averaged` node).
 - Not done here (gaps): the B2 capture test on mend/lenient/flat-removal/`replace` corpus cases, LOD approximant
   drop, the pin's `tests/pole.rs` cone apex and closed-spline cases, `mesher/tests.rs` plan fields.
+
+## kc-make3 slice 1 as built (2026-12-06): KC-18 sheet corners next to an arc (where the runs meet)
+
+SolidCraft's `sweep_sheet` through a corner next to an arc piece (pin 303f928276, `crates/kernel/src/surfaces.rs`
+`imp::{cornered, cutting_planes, cut_back}` and `sheet_of`'s stitch) sweeps each smooth run with leads, cuts it with
+whole squares of the bisector planes (imprint, faces kept by side) and sews the runs at ten times the record's tolerance.
+scx refused such a corner by name (`Unsupported::CornerOnArc`).
+
+**Now** (ruling "KC-18 SHEET CORNER NEXT TO AN ARC", 12-06). `sweep/cornered.rs` takes a chain too: the solid route's
+runs, leads and cutter boxes (SG1-1, `walls::Profile` now shared), each run's sheet `scx_boolean::trim`med by each
+box's face on its mitre plane, keeping the region a point of the run's own walls picks (the chain's first segment's
+middle at the station halfway along the run), and the cut runs `scx_stitch::stitch`ed (`Want::Sheets`). Two runs meet
+on one curve of the plane only where every section point reaches it along a line or a lead on both sides; a point an
+arc carries to the plane lands elsewhere on each side. This is decided up front from the arriving section's reach across
+the plane (`meets`: arriving arc needs the section wholly behind, leaving arc wholly ahead, within the zone). A corner
+that fails is `CornerOnArc` and is never sewn over. A section lying in the plane (along the corner's axis) ends its run
+there with no lead and no cut (a trim would only touch the run along that edge: `DoesNotCut`). New unsupported causes:
+`CornerSew` (the stitch refused, its kind and name) and `CornerSeamOpen` (a mitre edge the stitch left open). The
+solid route is unchanged.
+
+- `surfaces.rs imp::cornered (sheet use) -> scx_make::sweep::cornered::open (partial: corners where the runs meet;
+  the others refused CornerOnArc, PF1536 fills them with planar faces)`
+- `surfaces.rs imp::{cutting_planes, cut_back} -> replaced by cornered::mitre_face + scx_boolean::trim (local box
+  face, not a whole plane: a run curling back past its own mitre plane far away keeps what lies there, as the solid's)`
+- `surfaces.rs sheet_of / stitch_joined (cornered sheets) -> replaced by scx_stitch::stitch (no tolerance raised;
+  the app's 10x sew is docs/12 sheet-arc-corner-sewn-over)`
+
+**Tests.** scx-make `sweep_open::corners_next_to_arcs_where_the_runs_meet` (new): arc then corner with the chain along
+the corner's axis (35.707963, the app's probe gives 37.909965 unsewn); line, line, corner, arc (100 + 25 pi, the corner
+`bad_open_sweeps_are_refused` refused before); a chain wholly behind the plane (10 + 6.5 pi / 2 + 1.5 sqrt 2), each to
+1e-9, `scx_check` Full clean, one sheet (shared edges = faces - 1). `bad_open_sweeps_are_refused` keeps CornerOnArc on a
+chain across the corner's axis. None removed. The app has no test of an arc corner on a sheet (test-gaps line added).
+
+Cost (instructions:u, one pinned core, best of 3, 20 calls minus 0): arc-corner case, scx `sweep_open` 0.886M per call
+vs the app's `sweep_sheet` 35.6M (0.025x). t_rig `sweeps/`: pass.
+
+sampled: none. retries: none (trim then stitch, decided up front; the region pick is not a retry). slow-downs: none
+measured; a new route no existing case reaches; the solid route does the same work as before. solidcore bugs:
+sheet-arc-corner-sewn-over. pin-shape: none.

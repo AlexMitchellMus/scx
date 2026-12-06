@@ -289,6 +289,8 @@ pub enum Unsupported {
     /// plane cuts the arc's walls (a cone, sphere or torus) in curves that are not conics.
     /// [`sweep`](crate::sweep()) no longer returns it: it decides such a path up front and
     /// sweeps it run by run, cut back to the mitres and united (module `sweep::cornered`).
+    /// [`sweep_open`](crate::sweep_open) returns it where the two runs' cuts would not be one
+    /// curve of the mitre plane (the section reaches it along the arc's walls).
     /// Corner `j` is [`Stop::Corner`](crate::Stop::Corner)`(j)`; a closed path's closing
     /// corner is the one after the path's last.
     CornerOnArc {
@@ -327,6 +329,22 @@ pub enum Unsupported {
     CornerWallLost {
         /// The path piece.
         piece: usize,
+    },
+    /// The cut runs of an open sweep through a corner next to an arc piece were not
+    /// stitched into one sheet (module `sweep::cornered`, "Sheets"): the stitch's cause,
+    /// whose kind it keeps, by its name.
+    CornerSew {
+        /// The stitch's kind.
+        kind: ErrorKind,
+        /// The stitch's name for its cause.
+        name: &'static str,
+    },
+    /// The cut runs of an open sweep through a corner next to an arc piece, decided up front
+    /// to meet on one curve of each mitre plane, were stitched with `open` edges there left
+    /// open: a seam the stitch could not certify within coincidence (never sewn over).
+    CornerSeamOpen {
+        /// The edges left open.
+        open: usize,
     },
 }
 
@@ -391,6 +409,7 @@ impl MakeError {
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => e.kind(),
+            Self::Unsupported(Unsupported::CornerSew { kind, .. }) => *kind,
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))) => {
                 ErrorKind::Exhausted
             }
@@ -465,6 +484,8 @@ impl MakeError {
             Self::Unsupported(Unsupported::CornerJoin(_)) => "corner_join",
             Self::Unsupported(Unsupported::BendCut(_)) => "bend_cut",
             Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
+            Self::Unsupported(Unsupported::CornerSew { .. }) => "corner_sew",
+            Self::Unsupported(Unsupported::CornerSeamOpen { .. }) => "corner_seam_open",
             Self::Defect(Defect::Station(_)) => "station",
             Self::Defect(Defect::Surface(_)) => "surface",
             Self::Defect(Defect::Curve(_)) => "curve",
@@ -655,6 +676,14 @@ impl fmt::Display for MakeError {
             Self::Unsupported(Unsupported::CornerWallLost { piece }) => write!(
                 f,
                 "the wall along path piece {piece} is lost to a mitre of a sweep through a corner next to an arc piece"
+            ),
+            Self::Unsupported(Unsupported::CornerSew { name, .. }) => write!(
+                f,
+                "the cut runs of an open sweep through a corner next to an arc piece were not stitched: {name}"
+            ),
+            Self::Unsupported(Unsupported::CornerSeamOpen { open }) => write!(
+                f,
+                "{open} edges of the mitres of an open sweep through a corner next to an arc piece were left open by the stitch"
             ),
             Self::Defect(Defect::Station(e)) => write!(f, "a sweep's station: {e}"),
             Self::Defect(Defect::Surface(e)) => write!(f, "a surface of the body: {e}"),
