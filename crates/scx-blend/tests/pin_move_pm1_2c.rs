@@ -149,6 +149,10 @@ fn rim(b: &Brep, r: f64, axis: usize) -> Vec<(EdgeId, f64)> {
 fn one_edge_of_a_rim_through_a_spheres_poles_rounds_alone() {
     let (r, f) = (0.975, 0.3);
     let whole = ring(r, f);
+    // the plan reads the rim's side edges at the poles, where the sphere has no normal: the
+    // tangency there is read as the pin reads it (a refused foot is no tangency, RD18), and
+    // the result records it owing PinRetry
+    let mut owing = 0;
     for (axis, side, op) in [
         (1, 1.0, BooleanOp::Union),
         (1, -1.0, BooleanOp::Union),
@@ -178,6 +182,12 @@ fn one_edge_of_a_rim_through_a_spheres_poles_rounds_alone() {
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"))
                 .done
                 .body;
+            if scx_brep::op::sampled_warnings(&got)
+                .iter()
+                .any(|w| format!("{w:?}").contains("PinRetry"))
+            {
+                owing += 1;
+            }
             let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
             assert_eq!(class, Class::Solid, "{case}");
             let sign = if op == BooleanOp::Union { 1.0 } else { -1.0 };
@@ -189,6 +199,7 @@ fn one_edge_of_a_rim_through_a_spheres_poles_rounds_alone() {
             );
         }
     }
+    assert!(owing > 0, "no rim round owes the pole's tangency read");
 }
 
 /// The straight edge of `b` through `p`, between its ends (a chamfer shortens its neighbours).

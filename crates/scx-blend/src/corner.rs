@@ -868,35 +868,48 @@ pub(crate) fn mixed_rounds(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<MixedRing>, crate::InsertError> {
+) -> Result<Retried<Option<MixedRing>>, crate::InsertError> {
     let v = corner.vertex();
     let Some(ring) = mixed_ring(body, plan, asks, corner) else {
-        return Ok(None);
+        return Ok(Retried::clean(None));
     };
     // G1 at the vertex: the blended edges leave it along one tangent, in either sense (the
     // pin's `test_g1_continuity`)
     let leave = |e: EdgeId| crate::runout::leaving(body, e, v);
     let parallel = |p: Vec3, q: Vec3| p.cross(q).length() <= PIN_TANGENCY_SIN;
     let (Some(lx), Some(lc)) = (leave(ring.convex), leave(ring.concave)) else {
-        return Ok(None);
+        return Ok(Retried::clean(None));
     };
     if !parallel(lx, lc) {
-        return Ok(None);
+        return Ok(Retried::clean(None));
     }
+    let mut retried = None;
     for e in core::iter::once(ring.seam).chain(ring.beyond) {
-        if !straight(body, e, tol) || !smooth_at(body, e, v, budget, stop)? {
-            return Ok(None);
+        if !straight(body, e, tol) || !smooth_at(body, e, v, budget, stop)?.owing(&mut retried) {
+            return Ok(Retried {
+                value: None,
+                retried,
+            });
         }
     }
     if let Some(beyond) = ring.beyond {
         let (Some(down), Some(up)) = (leave(ring.seam), leave(beyond)) else {
-            return Ok(None);
+            return Ok(Retried {
+                value: None,
+                retried,
+            });
         };
         if down.dot(up) >= 0.0 || !parallel(down, up) {
-            return Ok(None);
+            return Ok(Retried {
+                value: None,
+                retried,
+            });
         }
     }
-    Ok(Some(ring))
+    Ok(Retried {
+        value: Some(ring),
+        retried,
+    })
 }
 
 /// Whether edge `e` is a line, or a NURBS curve proved within `tol` of one
@@ -925,26 +938,36 @@ pub(crate) fn smooth_at(
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, crate::InsertError> {
+) -> Result<Retried<bool>, crate::InsertError> {
     tangent_at(body, e, v, budget, stop).map_err(|e| match e {
         TraceError::Exhausted(x) => x.into(),
         _ => crate::InsertError::Stopped,
     })
 }
 
-/// Whether edge `e`'s two faces meet tangentially at its end `v`, to the pin's tangency.
+/// Whether edge `e`'s two faces meet tangentially at its end `v`, to the pin's tangency. An
+/// edge that is gone, has no curve or is not between two faces is decided not tangent (by its
+/// topology). Retry, declared (RD18, PF1205): a face whose foot at `v` is refused
+/// ([`TraceError::NoFoot`]) is read as not tangent, as the pin's
+/// `check_tangential_edgeuse_at_vertex` (`fillet_corner/topology.rs`) reads its failed binormal
+/// evaluation as `FALSE` (`or_false`); the answer is then handed up owing [`Owed::PinRetry`].
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] or [`TraceError::Stopped`] where the read runs out or is
+/// stopped.
 pub(crate) fn tangent_at(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, TraceError> {
+) -> Result<Retried<bool>, TraceError> {
     let Some(edge) = body.edge(e) else {
-        return Ok(false);
+        return Ok(Retried::clean(false));
     };
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return Ok(false);
+        return Ok(Retried::clean(false));
     };
     let t = if edge.start().id() == v {
         interval.min()
@@ -954,10 +977,14 @@ pub(crate) fn tangent_at(
     match crate::chain::read(body, e, t, budget, stop) {
         Ok(r) => {
             let [n0, n1] = r.n;
-            Ok(n0.cross(n1).length() <= PIN_TANGENCY_SIN)
+            Ok(Retried::clean(n0.cross(n1).length() <= PIN_TANGENCY_SIN))
         }
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
-        Err(_) => Ok(false),
+        Err(TraceError::NoFoot { .. }) => Ok(Retried {
+            value: false,
+            retried: Some(Owed::PinRetry),
+        }),
+        Err(_) => Ok(Retried::clean(false)),
     }
 }
 
@@ -6182,5 +6209,66 @@ mod spokes {
         };
         let curve = spoke_on(&plane, &support, on(0.3), on(1.1));
         assert!(matches!(curve, Curve::Ellipse(_)), "{curve:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tangency {
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+    use super::*;
+
+    /// A prism 4 high over the profile through `points`.
+    fn prism(points: &[[f64; 2]]) -> Brep {
+        let doc = Document::default();
+        let n = points.len();
+        let segs = (0..n)
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % n]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body
+    }
+
+    /// The upright edge over `(x, y)`.
+    fn upright(body: &Brep, x: f64, y: f64) -> EdgeId {
+        body.edges()
+            .find(|e| {
+                [e.start().point(), e.end().point()]
+                    .iter()
+                    .all(|p| (p.x - x).abs() < 1e-9 && (p.y - y).abs() < 1e-9)
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// RD18: a decided answer owes nothing. The upright edge in the middle of a straight side
+    /// split in two lies between two faces on one plane, so it is tangent; a corner's is not.
+    /// Neither read refuses a foot, so neither is handed up owing [`Owed::PinRetry`] (the
+    /// refused foot itself is not built here: coord test-gaps).
+    #[test]
+    fn a_decided_tangency_owes_no_retry() {
+        let b = prism(&[[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for ((x, y), want) in [
+            ((5.0, 0.0), true),
+            ((10.0, 0.0), false),
+            ((0.0, 6.0), false),
+        ] {
+            let e = upright(&b, x, y);
+            let v = b.edge(e).unwrap().start().id();
+            let got = tangent_at(&b, e, v, &mut budget, &stop).unwrap();
+            assert_eq!(got, Retried::clean(want), "({x}, {y})");
+        }
     }
 }

@@ -1586,6 +1586,10 @@ struct Ready {
     /// a chain of end faces that holds a face a rail ran past its end face onto (row
     /// `PF953`), whose cut crosses the edge between them past where the rails leave.
     ahead: [bool; 2],
+    /// Per rail and end, the proof owed where its crossing read a refusal as the pin reads it
+    /// ([`crate::runout::crossing`], RD18): the end's vertex records it, as
+    /// [`BlendFace::ends_owed`].
+    owed: [[Option<Owed>; 2]; 2],
 }
 
 impl Ready {
@@ -1657,6 +1661,7 @@ pub(crate) fn square_ended(
         overs,
         exact: None,
         ahead: [true, true],
+        owed: [[None; 2]; 2],
     };
     build(
         body,
@@ -1935,6 +1940,7 @@ fn ready(
         && run.closed().and_then(|c| c.pole).is_none();
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
+    let mut owed: [[Option<Owed>; 2]; 2] = [[None; 2]; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         if kind != Some(CornerKind::End(EndKind::RunsOut))
             || seams.get(end).is_some_and(Option::is_some)
@@ -1982,8 +1988,15 @@ fn ready(
                 reach,
                 budget,
                 stop,
-            )
-            .map(|(t, beyond)| {
+            );
+            if let (Some(o), Some(slot)) = (
+                crossed.retried,
+                owed.get_mut(k)
+                    .and_then(|e: &mut [Option<Owed>; 2]| e.get_mut(end)),
+            ) {
+                *slot = Some(o);
+            }
+            let crossed = crossed.value.map(|(t, beyond)| {
                 if beyond && let Some(slot) = crossed_past.get_mut(end) {
                     *slot = true;
                 }
@@ -2373,6 +2386,7 @@ fn ready(
         overs: [o0, o1],
         exact,
         ahead,
+        owed,
     })
 }
 
@@ -2400,9 +2414,16 @@ fn build(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let turned = r.turned;
+    let (turned, owed) = (r.turned, r.owed);
     let mut face = build_face(body, run, r, tol, fit, net, res, budget, stop)?;
     face.turned = turned;
+    for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
+        for (slot, owed) in slots.iter_mut().zip(owed) {
+            if slot.is_none() {
+                *slot = owed.map(|o| (o, 0.0));
+            }
+        }
+    }
     Ok(face)
 }
 

@@ -3078,21 +3078,19 @@ fn blend_metered(
     // a cusp with an edge beyond, its end face split along a line through it: the splits of
     // one surface taken out first and the asks blended on that body, as the pin's roll-over
     // does (#23441); its answer stands
+    // a ring read through a face whose foot was refused, as the pin reads it (RD18), is
+    // noted on the operation
     if let Some((edited, first)) =
-        crate::rollover::cusp::splits_out(body, &plan, asks, &routes, cx, budget)?
+        crate::rollover::cusp::splits_out(body, &plan, asks, &routes, cx, budget)?.noted(cx)
     {
         return on_edited(&edited, first, asks, opts, cx, budget);
     }
-    let mut corners =
+    let cusps =
         crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
-    corners.extend(crate::rollover::ledge::ledges(
-        body,
-        &plan,
-        asks,
-        tolerance.mm(),
-        budget,
-        cx.stop,
-    )?);
+    let ledges =
+        crate::rollover::ledge::ledges(body, &plan, asks, tolerance.mm(), budget, cx.stop)?;
+    let mut corners = cusps.noted(cx);
+    corners.extend(ledges.noted(cx));
     let mut refused = None;
     if !corners.is_empty() {
         match crate::rollover::cusp::roll(body, &plan, asks, &corners, opts, budget, cx)? {
@@ -3250,6 +3248,7 @@ fn passes(
             .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
             && let Some(ring) =
                 corner::mixed_rounds(body, plan, asks, corner, tolerance.mm(), budget, cx.stop)?
+                    .noted(cx)
         {
             return Err(InsertError::MixedRounds {
                 vertex: at,
