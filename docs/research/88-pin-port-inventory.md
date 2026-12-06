@@ -42503,6 +42503,24 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 - scx's check reports `SurfaceFlaw Folds` (Sampled, `Owed::SurfaceHealth`, the pin's test 5) on the twisted-cubic pipe's wall, whose truth does not fold (inner wall radius 2.3 > 0); the measures are right. Not chased here.
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
+## tess-plan2 port slice 1 as built (12-06): ShapeLimit (DC-567, WG-J)
+
+- `scx_tess::ShapeLimit` and `Unshaped::limits` (the pin's `stats.rs`): each limit once, in the order met, on a
+  face named short of the angle. Variants scx's shaping meets: `Points` (scx bounds points by `shape::ROUNDS`, not a
+  count), `Rounds` (`face::CUT_ROUNDS` ran out with a cut asked), `SidesOnNoEdge` (a side on a pole, a ring side
+  with no off-centre), `Crowded`, `Floor` (no circumcentre), `Corner`, `Narrow` (a side no longer than
+  `shape::SHORTEST` zones, not cut). Left out: `Seeds` (no capped seed lattice), `EdgeNodes` (no per-edge node
+  budget).
+- `Unshaped` is no longer `Copy`. Its `angle` now counts the boundary's own corners (the pin's `smallest_angle`),
+  and a face whose sharpest triangle is such a corner sharper than the angle is now named, with `Corner` (before,
+  scx left it out; the pin names it: `mesh_tests.rs` lips-on-a-base faces 9, 10, 16). The mesh is unchanged.
+- Ledger: `mesher::shape::note` -> `scx_tess::stats::note` (ported); `give_up` -> `scx_tess::shape::points`
+  (ported: scx skips the point instead of flagging the triangle, the reason is noted).
+- Tests: `shaping_a_sliver_ends` now asserts the tip faces' `Corner` + `Rounds` and the angle with corners counted.
+  Pin test `lips_on_a_base` (mesh_tests.rs) not ported: its body is the pin's import fixture; its Corner assertion
+  is covered by the sliver tip. difftest `t_fillets::deviation` (3 tests) unchanged.
+- sampled: none. retries: none. slow-downs: not measured (a `Vec` contains/push per skipped point and a clone per
+  named face; no added pass). solidcore bugs: none. pin-shape: none.
 
 ## boolean20 slice 2: BB4 triage (12-06)
 
