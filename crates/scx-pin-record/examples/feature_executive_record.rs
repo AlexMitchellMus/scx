@@ -252,7 +252,7 @@ fn run(path: &Path, inputs: &Value) -> Value {
 )]
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let pin = root.join("../../../sc-wt/scx-pin-08ddd4cd09/solidcore");
+    let pin = root.join("../../../sc-wt/scx-pin-303f928276/solidcore");
     let fixtures = pin.join("fixtures/blend.feature_executive");
     let files = pin.join("upstream/TestFiles/pt_TestFiles");
     let out = root.join("../scx-difftest/tests/data/defeature-inputs");

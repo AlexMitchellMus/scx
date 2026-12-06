@@ -3721,7 +3721,14 @@ pub fn setbacks(
                 }
                 d.mm()
             }
-            None => default,
+            // the rule's default, held to its room less a quarter of the radius, and refused
+            // where that is under the least: the rounds beside the edge cross past its room,
+            // which also holds the far corner's rail cut (the pin's unasked `fits` false,
+            // `build_setback_fill`'s overflow refusal; row `PF1286`)
+            None => {
+                let largest = room(body, plan, asks, opts, e, v)?;
+                default_within(e, default, largest, r, least)?
+            }
         };
         let foot = at + a * chosen;
         let [p0, p1] = [0, 1].map(|k| {
@@ -3808,6 +3815,28 @@ fn clearing(
         least,
         into,
     })
+}
+
+/// The rule's `default` setback along round `e` of radius `r` held to its `room` less a
+/// quarter of the radius (the pin's `set_backs` unasked: `fit = room - 0.25 r`, the setback
+/// shrunk to it where longer): [`SetbackError::TooLong`] naming the room where that is under
+/// the `least`, where the rounds beside the edge cross past its room (the pin's `fits` false,
+/// refused by `build_setback_fill` as overflowing).
+pub(crate) fn default_within(
+    e: EdgeId,
+    default: f64,
+    room: f64,
+    r: f64,
+    least: f64,
+) -> Result<f64, SetbackError> {
+    let d = default.min(room - 0.25 * r);
+    if !(d >= least) {
+        return Err(SetbackError::TooLong {
+            edge: e,
+            largest: Length::from_mm(room),
+        });
+    }
+    Ok(d)
 }
 
 /// How many of an edge's tolerances a setback keeps short of its room ([`room`]): the

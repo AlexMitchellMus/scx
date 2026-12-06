@@ -53,24 +53,31 @@
 
 use core::f64::consts::{SQRT_2, TAU};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, FaceId, ShellId, VertexId};
-use scx_curve::{Circle, Curve, Ellipse};
+use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Ellipse, Line2};
 use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::tol::zone_for_size;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_planar::{LoopId, Region, Segment, SegmentRef};
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{
+    Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
+    Torus,
+};
 
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::{given, loops_of};
+use crate::extrude::{general_reach, given, loops_of, ruled_loop, ruled_net, segment_nurbs};
+use crate::face_nurbs::face_surface;
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
 
@@ -113,7 +120,7 @@ pub struct SweepFaces {
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
 ///   closed path that doubles back where it closes.
 /// - [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`], [`Unsupported::Segment`] for
-///   a profile segment that is not a line, arc or circle, and [`Unsupported::SpindleTorus`]
+///   a profile segment of a kind with no exact NURBS form, and [`Unsupported::SpindleTorus`]
 ///   for a profile arc whose circle crosses an arc piece's axis outside it.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub(crate) fn build(
@@ -502,10 +509,12 @@ impl Plan {
             .collect();
         for lp in &loops {
             for (i, s) in lp.segments.iter().enumerate() {
-                if !matches!(
-                    s,
-                    Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
-                ) {
+                if !(s.is_general()
+                    || matches!(
+                        s,
+                        Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
+                    ))
+                {
                     return Err(MakeError::Unsupported(Unsupported::Segment(lp.at(i))));
                 }
             }
@@ -625,7 +634,7 @@ impl Plan {
                         near,
                     } = AxisReach::of(centre, axis, start, &place, zone)?;
                     let radial = u * radius;
-                    let inward = reach(outer, toward);
+                    let inward = reach(outer, toward, zone);
                     let tight = || {
                         MakeError::Refused(Refusal::TightArc {
                             piece: i,
@@ -639,9 +648,11 @@ impl Plan {
                     if radius - inward <= near {
                         let holes = loops.get(1..).unwrap_or_default();
                         on_axis.resize_with(i, Vec::new);
-                        on_axis.push(touch(outer, holes, toward, radius, near).ok_or_else(tight)?);
+                        on_axis.push(
+                            touch(outer, holes, toward, radius, near, zone).ok_or_else(tight)?,
+                        );
                     }
-                    let widest = radius + reach(outer, place.coords(u));
+                    let widest = radius + reach(outer, place.coords(u), zone);
                     let whole = closed && n == 1;
                     let fits = if whole {
                         (angle - TAU).abs() * widest <= zone
@@ -695,7 +706,7 @@ impl Plan {
                 corner_normals.get(i + 1).copied().flatten()
             });
             let g = n_out - n_in;
-            let room = from.distance(to) - reach(outer, place.coords(g));
+            let room = from.distance(to) - reach(outer, place.coords(g), zone);
             if room.is_nan() || room <= zone {
                 return Err(MakeError::Refused(Refusal::MitresMeet { piece: i }));
             }
@@ -760,6 +771,12 @@ impl Plan {
         let mut surfaces = Vec::with_capacity(n);
         for (p, (&run, &(place, t))) in runs.iter().zip(&rigid).enumerate() {
             let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
+            let ends = [
+                sections.get(p).ok_or(MakeError::Defect(Defect::Interval))?,
+                sections
+                    .get((p + 1) % count)
+                    .ok_or(MakeError::Defect(Defect::Interval))?,
+            ];
             let mut per_loop = Vec::with_capacity(loops.len());
             for (l, lp) in loops.iter().enumerate() {
                 let mut walls = Vec::with_capacity(lp.segments.len());
@@ -769,7 +786,7 @@ impl Plan {
                     walls.push(if on(i) && on(i + 1) {
                         None
                     } else {
-                        Some(wall(run, &place, t, s, lp.at(i), zone)?)
+                        Some(wall(run, &place, ends, t, s, lp.at(i), zone)?)
                     });
                 }
                 per_loop.push(walls);
@@ -841,14 +858,48 @@ pub(super) fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
 /// The wall surface of profile segment `s` on a piece of `run` from the rigid `place`
 /// (tangent `t`), its front away from the solid: right of the segment's travel, which is
 /// outward for the counter-clockwise outer loop and into the hole for a clockwise hole.
+/// `ends` are the piece's start and end sections (mitres or stations).
+///
+/// Any other curve (an ellipse arc, a cubic, a hyperbola arc or a Bézier, PF1045) is swept
+/// as its exact NURBS form ([`segment_nurbs`]): on a line piece the ruled surface from its
+/// form in the start section to its form in the end section ([`ruled_net`]; both sections
+/// are affine images of the profile, so the rulings are the piece's direction and the
+/// surface is the extrusion between the mitres), on an arc piece the revolution of its form
+/// in the start section about the piece's axis, run against the segment ([`general_rim`]
+/// reversed) so the surface's normal is the wall's front.
+#[allow(clippy::too_many_arguments)]
 fn wall(
     run: Run,
     place: &Place,
+    [from, to]: [&Place; 2],
     t: Vec3,
     s: &Segment,
     at: SegmentRef,
     zone: f64,
 ) -> Result<Surface, MakeError> {
+    if s.is_general() {
+        return match run {
+            Run::Line => {
+                let net = ruled_net(
+                    [&general_rim(from, s, at)?, &general_rim(to, s, at)?],
+                    [0.0, 1.0],
+                )?;
+                Ok(face_surface(Arc::new(net)))
+            }
+            Run::Arc { foot, axis, .. } => {
+                let generator = general_rim(place, s, at)?.reversed();
+                let range = generator.domain();
+                let defect = |e: ProceduralError| {
+                    MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e)))
+                };
+                let rev = Revolution::new(&Curve::Nurbs(Arc::new(generator)), range, foot, axis)
+                    .map_err(defect)?;
+                Ok(Surface::Procedural(Arc::new(
+                    Procedural::new(rev).map_err(defect)?,
+                )))
+            }
+        };
+    }
     let frame = |o: Point3, z: Vec3, x: Vec3| {
         Frame::new(o, z, x).ok_or(MakeError::Defect(Defect::PlaneFrame))
     };
@@ -948,6 +999,13 @@ fn wall(
             }
         }
     }
+}
+
+/// A general segment placed by `place` (a rigid station or a mitre, both affine) as the exact
+/// NURBS curve it is ([`segment_nurbs`]), running the segment's way: the rim edge in that
+/// section, and on a line piece the ruled wall's iso curve to the bit.
+fn general_rim(place: &Place, s: &Segment, at: SegmentRef) -> Result<NurbsCurve<3>, MakeError> {
+    segment_nurbs(s, &|q| place.point(q).to_array(), at)
 }
 
 /// A profile arc's or circle's circle: counter-clockwise from `from` (the offset of its
@@ -1118,9 +1176,10 @@ fn touch(
     d: (f64, f64),
     radius: f64,
     near: f64,
+    zone: f64,
 ) -> Option<Vec<bool>> {
     let inside = radius - near;
-    if holes.iter().any(|h| reach(&h.segments, d) > inside) {
+    if holes.iter().any(|h| reach(&h.segments, d, zone) > inside) {
         return None;
     }
     let line = |s: &Segment| matches!(s, Segment::Line { .. });
@@ -1136,7 +1195,7 @@ fn touch(
     for (j, here) in outer.iter().enumerate() {
         let before = outer.get((j + m - 1) % m)?;
         if !line(here)
-            && reach(&[*here], d) > inside
+            && reach(&[*here], d, zone) > inside
             && !(tangent_at(here, here.start()) || tangent_at(here, here.end()))
         {
             return None;
@@ -1298,13 +1357,19 @@ fn split_touches(lp: &mut Lp, axes: &[AxisReach]) {
 
 /// The most `d . q` over the points `q` of the loop `segments` (a region's outer loop
 /// bounds it): at a vertex, or inside an arc where its normal is along `d`.
-fn reach(segments: &[Segment], d: (f64, f64)) -> f64 {
+fn reach(segments: &[Segment], d: (f64, f64), zone: f64) -> f64 {
     let len = fmath::hypot(d.0, d.1);
     let phi = fmath::atan2(d.1, d.0);
     let mut most = f64::MIN;
     for s in segments {
         let p = s.start();
         most = most.max(d.0 * p.x + d.1 * p.y);
+        if s.is_general() {
+            // Any other curve (PF1045): its certified extent along `d`, widened by `zone`;
+            // where the search fails, unbounded, which every check reads as too far.
+            let hi = general_reach(s, Vec2::new(d.0, d.1), zone).map_or(f64::INFINITY, |r| r.1);
+            most = most.max(hi);
+        }
         if let Some(g) = arc2(s)
             && len > 0.0
             && within(phi, g.a0, g.sweep)
@@ -1402,6 +1467,15 @@ impl<'p, 'd> Build<'p, 'd> {
         self.plan.loops.get(l).map_or(0, |lp| lp.segments.len())
     }
 
+    /// Stored segment `i` of loop `l` as the region numbers it.
+    fn at(&self, l: usize, i: usize) -> Result<SegmentRef, MakeError> {
+        self.plan
+            .loops
+            .get(l)
+            .map(|lp| lp.at(i))
+            .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
     fn section(&self, k: usize) -> Result<(usize, Place), MakeError> {
         let k = k % self.plan.sections.len().max(1);
         let place = self
@@ -1479,6 +1553,17 @@ impl<'p, 'd> Build<'p, 'd> {
         }
         let s = self.segment(l, i)?;
         let (va, vb) = (self.vertex(k, l, i)?, self.vertex(k, l, i + 1)?);
+        if s.is_general() {
+            let curve = general_rim(&place, &s, self.at(l, i)?)?;
+            let along = curve.domain();
+            let e = (
+                self.asm
+                    .edge(Curve::Nurbs(Arc::new(curve)), along, [va, vb])?,
+                Sense::Forward,
+            );
+            self.rims.insert((k, l, i), e);
+            return Ok(e);
+        }
         let e = match arc2(&s) {
             // A line to a vertex turning in place ends at its merged place, which lies on
             // the line's walls either side (the walls' common line through the section).
@@ -1666,6 +1751,9 @@ impl<'p, 'd> Build<'p, 'd> {
             .get(l)
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))?;
+        if self.segment(l, i)?.is_general() {
+            return self.general_wall(p, l, i, surface, sides);
+        }
         let whole = self.plan.sections.len() == 1;
         if whole && matches!(surface, Surface::Plane(_)) {
             // A whole turn's plane is an annulus: a ring per end, the wider first.
@@ -1715,6 +1803,100 @@ impl<'p, 'd> Build<'p, 'd> {
         Ok(Wall::Face(self.asm.face_between(
             surface,
             &[uses],
+            sides,
+        )?))
+    }
+
+    /// The wall of a general segment (its surface from [`wall`]), with its pcurves written out:
+    /// its rims are its NURBS form in the piece's two sections, its rails lines or circles
+    /// about the arc piece's axis, and the loop runs as [`Self::wall`]'s. A general segment
+    /// keeps off an arc piece's axis (`touch` refuses it there), so no rail is missing.
+    ///
+    /// - **A line piece**: the ruled surface's `u` is the rim curves' own parameter and its
+    ///   `v` runs `[0, 1]` from the start section to the end ([`ruled_loop`]).
+    /// - **An arc piece**: the revolution's `u` is the turn's rational arc parameter
+    ///   ([`Arcs::turn`], a whole turn ending at 1) from the start section, its `v` the
+    ///   reversed generator's, `-t` at the rim curve's `t`. Seen from the front, counter-clockwise
+    ///   in uv: down the start rim (`u = 0`), along the end's rail, up the end rim, back
+    ///   along the start's rail.
+    fn general_wall(
+        &mut self,
+        p: usize,
+        l: usize,
+        i: usize,
+        surface: Surface,
+        sides: [ShellId; 2],
+    ) -> Result<Wall, MakeError> {
+        let run = self
+            .plan
+            .runs
+            .get(p)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let bottom = self.rim(p, l, i)?;
+        let top = self.rim(p + 1, l, i)?;
+        let start = self.rail(p, l, i)?;
+        let end = self.rail(p, l, i + 1)?;
+        let (_, place) = self.section(p)?;
+        let along = general_rim(&place, &self.segment(l, i)?, self.at(l, i)?)?.domain();
+        let record = match run {
+            Run::Line => ruled_loop(along, [0.0, 1.0], [bottom, top], [start, end])?,
+            Run::Arc { angle, .. } => {
+                let arcs = Arcs::turn(1.0);
+                let end_u = if self.plan.sections.len() == 1 {
+                    1.0
+                } else {
+                    arcs.parameter(angle)
+                };
+                let turn = Extent1d::new(0.0, angle).ok_or(MakeError::Defect(Defect::Interval))?;
+                let defect = |e| MakeError::Defect(Defect::Curve(e));
+                // A rim at `u`: `v = -t` over the rim curve's domain.
+                let rim = |(e, sense): (EdgeId, Sense), u: f64, use_sense: Sense| {
+                    Ok::<_, MakeError>(EdgeUse::new(
+                        e,
+                        if use_sense == Sense::Forward {
+                            sense
+                        } else {
+                            sense.reversed()
+                        },
+                        UseGeom::Pcurve {
+                            curve: Curve2::Line(
+                                Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, -1.0))
+                                    .map_err(defect)?,
+                            ),
+                            interval: along,
+                        },
+                    ))
+                };
+                // A rail at `v`, in its own parameter (the angle from the start section).
+                let rail = |(e, sense): (EdgeId, Sense), v: f64, use_sense: Sense| {
+                    Ok::<_, MakeError>(EdgeUse::new(
+                        e,
+                        if use_sense == Sense::Forward {
+                            sense
+                        } else {
+                            sense.reversed()
+                        },
+                        UseGeom::Pcurve {
+                            curve: Curve2::AngleLine(
+                                AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, v, 0.0)
+                                    .map_err(defect)?,
+                            ),
+                            interval: turn,
+                        },
+                    ))
+                };
+                LoopRecord::new(vec![
+                    rim(bottom, 0.0, Sense::Forward)?,
+                    rail(end, -along.max(), Sense::Forward)?,
+                    rim(top, end_u, Sense::Reversed)?,
+                    rail(start, -along.min(), Sense::Reversed)?,
+                ])
+            }
+        };
+        Ok(Wall::Face(self.asm.face_records_between(
+            surface,
+            vec![record],
             sides,
         )?))
     }

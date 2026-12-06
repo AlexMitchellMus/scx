@@ -393,6 +393,30 @@ fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the
     }
 }
 
+/// PF1284: the same cylinder shelled 1 inward open at its bottom: the round's offset torus
+/// steps down to the bottom along the cylinder r 3 (a ring step), then the cylinder r 4 up to
+/// z = 9 less its bottom rim rounded r 1. (Moved here from the removed bridge's own tests.)
+#[test]
+fn a_cylinder_rounded_at_its_bottom_shelled_open_there_steps_down_round_the_torus() {
+    let off = |r: f64, q: f64| {
+        2.0 * PI * (q * q * (r - 0.5 * q) - 0.25 * PI * q * q * (r - q) - q * q * q / 3.0)
+    };
+    for seam in SEAMS {
+        let b = rounded(&cylinder([0.0; 3], 5.0, 10.0, seam), 2.0, |p| {
+            p.z.abs() < 1e-9
+        });
+        let solid = 250.0 * PI - off(5.0, 2.0);
+        let cavity = 9.0 * PI + 128.0 * PI - off(4.0, 1.0);
+        shelled(
+            &b,
+            &level(&b, 0.0),
+            1.0,
+            solid - cavity,
+            &format!("seam {seam}"),
+        );
+    }
+}
+
 /// The volume of [`rounded_block`]'s shell by 1, open at its top: the cavity's section is 18 by
 /// 9, less what the round r - 1 and the wall up to the round's crest keep.
 fn open_top(r: f64) -> f64 {
