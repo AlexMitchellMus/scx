@@ -178,7 +178,8 @@ fn vol(b: &Brep) -> f64 {
 /// The volume of `out`, measured about `about`, and the most it may stand from the true
 /// solid's by what the kernel claims of the faces and edges the blend made (those not in
 /// `body`). Each such face is within the resolution's zone of its true surface (none records a
-/// wider accuracy), which moves the volume by at most the zone times its area. Each such edge
+/// wider accuracy; a traced cut's uses record their certified bound inside it, row PF1562),
+/// which moves the volume by at most the zone times its area. Each such edge
 /// is within the zone of both its faces, so the boundary may be open along it by up to the zone;
 /// the integrator closes that gap about its reference point, which moves the volume by at most
 /// the zone times the edge's length times its farthest distance from that point. Measured
@@ -190,7 +191,12 @@ fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
     let made = |f: FaceId| body.face(f).is_none();
     let mut off = 0.0;
     for f in out.faces().filter(|f| made(f.id())) {
-        assert!(f.accuracy().is_none(), "{:?} records an accuracy", f.id());
+        // a traced cut's uses record their certified bound (row PF1562), inside the zone
+        assert!(
+            f.accuracy().is_none_or(|a| a.length().mm() <= zone),
+            "{:?} records an accuracy past the zone",
+            f.id()
+        );
         let (mut s, mut b, stop) = one();
         off += zone
             * face_area(f, RelAccuracy::new(1e-11).unwrap(), &mut s, &mut b, &stop)

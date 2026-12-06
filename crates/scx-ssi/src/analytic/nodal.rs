@@ -47,7 +47,8 @@
 //! ([`Expansion`]): the axis's squared distance from the centre (or between the axes) equals
 //! `(R - r)^2`, and two cylinders' axes are square. An input off the class by any rounding
 //! falls through to the next closed form or the general path, which traces it, but for the
-//! torus's near planes (below). The control
+//! torus's near planes and cylinders near the tee (below), which state how far. The
+//! control
 //! points are computed in interval arithmetic ([`Ivl`]); their widths bound how far the
 //! rounded curve can stand from the exact one (a rational curve with positive weights is a
 //! convex combination of its control points), and a bound past a sixteenth of the tolerance
@@ -65,6 +66,25 @@
 //! this, rounded up, is within the tolerance and a [`SMALL`]th of `r` and `d`. Each curve
 //! states it ([`IntersectionCurve::near`]), and whatever keeps the curve records it. Any other
 //! plane is the next closed form's.
+//!
+//! **Cylinders near the tee.** Two cylinders whose axes stand `R - r + gap` apart and
+//! `tilt` off square (a model's radii and placements rarely sum to the bit: PF1542's
+//! `LShape_I` walls are off by `1.1e-14` and `1.3e-29` rad) cross near the node in two
+//! branches that pass it, not through it. In the frame of the common perpendicular `n` (the
+//! larger's axis `a`, `b_0` square to both), with the smaller's point at angle `psi` from the
+//! node and `L` along its axis, both cylinders' equations in `n` and `b_0` are those of the
+//! square pair: `y^2 = R^2 - (R - r + gap + r cos psi)^2`, `y` the point's `b_0`. So turning
+//! the smaller square about `n` moves each point of the section only along `a`, by `L
+//! sin(tilt) + r (1 - cos(tilt))`, with `|L| <= (R + r sin(tilt)) / cos(tilt)`. Moving it then
+//! by `gap` along `n` puts the pair on the class, whose `y_0^2` (the same at `gap = 0`) is never
+//! negative. Where both are real at one `psi` they differ by `|gap|` across and by at most
+//! `sqrt(|y^2 - y_0^2|) <= sqrt((2 R + |gap|) |gap|)` along `b_0`. Where the section has no
+//! point at `psi` (`r (1 - cos psi) < gap`), `y_0` is within that same root, and the
+//! section's point at the end of that range (`y = 0`) lies within `r psi <= pi sqrt(r gap /
+//! 2) <= sqrt(5 r gap)` along the circle (`1 - cos psi >= 2 psi^2 / pi^2`). So the curve
+//! stands within `near = |gap| + sqrt((2 R + |gap|) |gap|) + sqrt(5 r |gap|) + sin(tilt) (R +
+//! r sin(tilt)) / cos(tilt) + r (1 - cos(tilt))` of the section. Each curve states it, as the
+//! torus's near planes do; the node stays an answer point.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -112,10 +132,10 @@ pub(super) fn nodal(
         (Form::Sphere { r: big }, Form::Cylinder { r }) => sphere_cylinder(ra, big, rb, r)?,
         (Form::Cylinder { r }, Form::Sphere { r: big }) => sphere_cylinder(rb, big, ra, r)?,
         (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) if r1 > r2 => {
-            square_cylinders(ra, r1, rb, r2)?
+            return square_cylinders(ra, r1, rb, r2, clip, tol);
         }
         (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) if r2 > r1 => {
-            square_cylinders(rb, r2, ra, r1)?
+            return square_cylinders(rb, r2, ra, r1, clip, tol);
         }
         _ => return None,
     };
@@ -546,10 +566,21 @@ fn tee([(oa, za), (ob, zb)]: [(Point3, Vec3); 2], big: f64, r: f64) -> Option<Ex
 }
 
 /// The cylinder of radius `big` (`a`'s) against the smaller one of radius `r` (`b`'s),
-/// when they are the tangent tee ([`tee`]): the lobes' form and the node.
-fn square_cylinders(a: &Revolution, big: f64, b: &Revolution, r: f64) -> Option<(Trig, V)> {
+/// when they are the tangent tee ([`tee`]) or the near tee ([`near_tee`]): the lobes,
+/// clipped (`None` for any other pair, `General` as [`nodal`]'s).
+fn square_cylinders(
+    a: &Revolution,
+    big: f64,
+    b: &Revolution,
+    r: f64,
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
     let (oa, za, ob, zb) = (a.axes.o, a.axes.z, b.axes.o, b.axes.z);
-    let triple = tee([(oa, za), (ob, zb)], big, r)?;
+    let (triple, near) = match tee([(oa, za), (ob, zb)], big, r) {
+        Some(t) => (t, 0.0),
+        None => near_tee([(oa, za), (ob, zb)], big, r, tol)?,
+    };
     let one = Ivl::from(1.0);
     let unit = |v: V| scale(v, one / dot(v, v).sqrt());
     let (ah, bh) = (unit(ivv(za)), unit(ivv(zb)));
@@ -557,7 +588,15 @@ fn square_cylinders(a: &Revolution, big: f64, b: &Revolution, r: f64) -> Option<
     let nn = cross(ah, bh);
     let side = if triple.sign() > 0 { 1.0 } else { -1.0 };
     let n = unit(nn).map(|x| x.times_point(side));
-    let foot = add(ivp(oa), scale(ah, dot(wv, ah)));
+    // Near the tee, the frame of the common perpendicular: its foot on `a`'s axis, and `b`'s
+    // axis turned square about it (module docs).
+    let (foot, bh) = if near > 0.0 {
+        let k = dot(ah, bh);
+        let along = (dot(wv, ah) - dot(wv, bh) * k) / (one - k * k);
+        (add(ivp(oa), scale(ah, along)), unit(sub(bh, scale(ah, k))))
+    } else {
+        (add(ivp(oa), scale(ah, dot(wv, ah))), bh)
+    };
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
     let e = bi - ri;
     let p = add(foot, scale(n, bi));
@@ -577,13 +616,72 @@ fn square_cylinders(a: &Revolution, big: f64, b: &Revolution, r: f64) -> Option<
         neg(scale(ah, ri * (bi * e).sqrt())),
     ];
     let z = Ivl::from(0.0);
-    Some((
-        Trig {
-            n: n_,
-            w: [d0, z, z, d2, z],
-        },
-        p,
-    ))
+    let trig = Trig {
+        n: n_,
+        w: [d0, z, z, d2, z],
+    };
+    Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
+}
+
+/// Two cylinders whose axes stand `R - r + gap` apart and `tilt` off square, not both zero
+/// (the tee on the input doubles is [`tee`]'s): the tee's curve, made in the frame of the
+/// common perpendicular with the smaller cylinder turned square about it and moved by `gap`
+/// along it, stands within `near` of the section (module docs, "Cylinders near the tee").
+/// `Some((triple, near))` where `near`, rounded up, is within the tolerance and a
+/// [`SMALL`]th of `r` and `R - r`; `None` otherwise (the general path's).
+fn near_tee(
+    [(oa, za), (ob, zb)]: [(Point3, Vec3); 2],
+    big: f64,
+    r: f64,
+    tol: f64,
+) -> Option<(Expansion, f64)> {
+    let inner = big - r;
+    if inner <= 0.0 {
+        return None;
+    }
+    // Most pairs stand far off the class, so it is asked in plain arithmetic first: the
+    // opening is at least `sqrt(2 R |gap|)`, the tilt's share `R sin(tilt)`.
+    let (ua, ub) = (za / za.length(), zb / zb.length());
+    let normal = ua.cross(ub);
+    let w = ob - oa;
+    let rough_gap = (w.dot(normal).abs() / normal.length() - inner).abs();
+    if !(rough_gap * big <= tol * tol && ua.dot(ub).abs() * big <= tol) {
+        return None;
+    }
+    let ae = [za.x, za.y, za.z].map(Expansion::of);
+    let be = [zb.x, zb.y, zb.z].map(Expansion::of);
+    let [a0, a1, a2] = &ae;
+    let [b0, b1, b2] = &be;
+    let axb = [
+        a1.mul(b2).sub(&a2.mul(b1)),
+        a2.mul(b0).sub(&a0.mul(b2)),
+        a0.mul(b1).sub(&a1.mul(b0)),
+    ];
+    let we = [
+        Expansion::difference(ob.x, oa.x),
+        Expansion::difference(ob.y, oa.y),
+        Expansion::difference(ob.z, oa.z),
+    ];
+    let triple = dot_e(&we, &axb);
+    if triple.sign() == 0 {
+        return None;
+    }
+    let (av, bv, wv) = (ivv(za), ivv(zb), sub(ivp(ob), ivp(oa)));
+    let cr = cross(av, bv);
+    let dist = Ivl::from(dot(wv, cr).mag()) / dot(cr, cr).sqrt();
+    let (bi, ri) = (Ivl::from(big), Ivl::from(r));
+    let gap = Ivl::from((dist - bi + ri).mag());
+    let one = Ivl::from(1.0);
+    let sn = Ivl::from((dot(av, bv) / (dot(av, av) * dot(bv, bv)).sqrt()).mag());
+    let cs = (one - sn * sn).sqrt();
+    let two = Ivl::from(2.0);
+    let near = (gap
+        + ((two * bi + gap) * gap).sqrt()
+        + (Ivl::from(5.0) * ri * gap).sqrt()
+        + sn * (bi + ri * sn) / cs
+        + ri * (one - cs))
+        .hi;
+    (near.is_finite() && near <= tol && near * SMALL <= inner.min(r)).then_some((triple, near))
 }
 
 fn dot_e(a: &[Expansion; 3], b: &[Expansion; 3]) -> Expansion {

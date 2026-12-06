@@ -461,6 +461,7 @@ pub(crate) fn corner(
                     on_face: None,
                     sampled: Some(rec.unwrap_or_else(|| fitted.clone())),
                     grown: None,
+                    stands: None,
                 },
             };
         }

@@ -89,10 +89,14 @@ fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
     }
 }
 
+/// The pin probe's chamfer of distance `d` on the octahedron: its ball of radius `d` (the
+/// pin's constant radius with a `Linear` section), which touches each face `d cot(phi / 2)`
+/// from the edge, `phi` the octahedron's dihedral angle (`cos phi = -1/3`), so the setback is
+/// `d / sqrt 2`.
 fn chamfer(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
     BlendAsk {
         edges,
-        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d / 2f64.sqrt()))),
         section: Section::Chord,
     }
 }
@@ -245,7 +249,6 @@ fn three_of_four_rounds_at_an_octahedron_vertex_build_as_the_pin_s() {
 /// them (`chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew`). The
 /// pin builds it (26 faces; its `classify_chamfer` takes a bilinear patch there).
 #[test]
-#[ignore = "PF1298: scx refuses Corner Meet (convex) at the top (route Unsupported Facet, row BL22b), the pin builds it"]
 fn a_skew_facet_of_four_chamfers_builds_as_the_pin_s() {
     let (body, v) = octa(10.0);
     let mut deep = Vec::new();

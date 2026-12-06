@@ -2286,35 +2286,44 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The new seam `e` of a face on a net `f`: the net's line at the start of `u`, where the
-    /// net repeats (its end lines proved one curve, `NurbsSurface::with_period`). A net that
-    /// does not repeat, one that repeats in `v` too (its face has a second seam), and an old
-    /// seam that does not run along `v` have no rule.
+    /// The new seam `e` of a face on a net `f`: the net's line at the start of the direction
+    /// it repeats in (its end lines proved one curve, `NurbsSurface::with_period`), `u` or `v`.
+    /// A net that repeats in neither, one that repeats in both (its face has a second seam),
+    /// and an old seam that does not run along the other direction have no rule.
     fn net_seam(&mut self, f: FaceId, e: EdgeId) -> Result<Curve, LocalError> {
         let refused = || LocalError::from(ReplaceUnsupported::Seam { face: f });
         let Surface::Nurbs(n) = self.surface_of(f)? else {
             return Err(refused());
         };
         let repeats = |axis| n.param_domain(axis).period().is_some();
-        if !repeats(ParamAxis::U) || repeats(ParamAxis::V) {
-            return Err(refused());
-        }
+        let across = match (repeats(ParamAxis::U), repeats(ParamAxis::V)) {
+            (true, false) => ParamAxis::U,
+            (false, true) => ParamAxis::V,
+            _ => return Err(refused()),
+        };
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let along_v = face.uses().filter(|u| u.record().edge == e).all(|u| {
+        let along = face.uses().filter(|u| u.record().edge == e).all(|u| {
             let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return false;
             };
             let [a, m, b] =
                 [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-            let slack = 1.0e-6 * (b.y - a.y).abs();
-            (a.x - m.x).abs() <= slack && (b.x - m.x).abs() <= slack
+            // (the coordinate held, the coordinate run)
+            let [a, m, b] = [a, m, b].map(|p| match across {
+                ParamAxis::U => (p.x, p.y),
+                ParamAxis::V => (p.y, p.x),
+            });
+            let slack = 1.0e-6 * (b.1 - a.1).abs();
+            (a.0 - m.0).abs() <= slack && (b.0 - m.0).abs() <= slack
         });
-        if !along_v {
+        if !along {
             return Err(refused());
         }
-        let line = n
-            .iso(ParamAxis::U, n.domain().min().x)
-            .map_err(|_| refused())?;
+        let start = match across {
+            ParamAxis::U => n.domain().min().x,
+            ParamAxis::V => n.domain().min().y,
+        };
+        let line = n.iso(across, start).map_err(|_| refused())?;
         Ok(Curve::Nurbs(Arc::new(line)))
     }
 

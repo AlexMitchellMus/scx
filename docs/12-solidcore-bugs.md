@@ -1727,6 +1727,19 @@ Evidence: the pin's volumes on its own model (research 88, "blend-cases8 port sl
 
 Evidence: reading of the pin's solver and generator at the current pin (research 88, "blend-port3 port slice 2 as built"; the options in the PF1289 note).
 
+### `chamfer-corner-type-ignored-at-skew`
+
+**Where four or more chamfers meet at a vertex and their rails' crossings are skew, the pin builds its bilinear corner patch whatever corner type is asked, so a Mitre that was asked is ignored.** `classify_chamfer` (`blend_corner/chamfer.rs`, the four-or-more branch) calls `corner_patch` before it looks at the type asked. solidcore_ops always asks a type (the default is the Mitre, `solidcore-ops/src/blend.rs` 1422 `set_chamfer_corner`), so a SolidCraft Mitre gets the patch.
+- The truth: a mitre is the corner the chamfers' own planes cut, each running on until it meets its neighbours along the mitre lines. At skew crossings that corner exists and is exact: planar faces only, with no new face. The bilinear patch is a different corner, one the caller did not ask for.
+- The pin's test asserts it: `wr697_ball_corner.rs` `an_irregular_apex_of_four_chamfers_is_a_corner_patch` builds the patch (1251) for both `Facet` and `Mitre`.
+- scx (row `PF1298`, blend-corner1 slice 1, ruled 12-06): builds the mitre asked (`corner::apex`, `chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew`). It builds the pin's patch where the Facet is asked, because no planar facet exists there (`corner::patch`, `scx-blend chamfer_patch`).
+
+Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built").
+
+### `roll-over-across-end-face-refused`
+
+**A round whose roll-over crosses the end face is refused as too large, naming the radius at which it reaches its side edge, though the round exists.** The part is the pin's `narrowing_wall_between(a, b)`: a bar 32 long, its section 10 by 7 with the top outer corner rounded 3, cut below a plane rising from height a at one end face to b at the other. The edge between that plane and the outer wall is rounded r. Near the high end the round rolls onto the corner's arc, and the end face cuts it there. The pin refuses all six of its test's sizes (`TooLarge`, its own `tangent_rollover.rs` `a_round_whose_roll_over_crosses_the_end_face_stays_refused_naming_the_radius_reaching_its_side_edge`, SolidCraft #15767): (a, b, r) = (0, 3.8, 0.2), (0, 3, 1), (0, 3.95, 0.05), (1, 3.9, 0.1), (0, 2, 2), (2, 3.6, 0.4). The ball fits everywhere along the edge, and the end face only cuts the round, as an end face cuts any round. scx builds all six. Their removed volumes meet an independent integral of the rolling ball's envelope to 2.2e-11 (`crates/scx-difftest/tests/diff/t_fillets/rollover.rs`). A refusal by solidcore is not a bug where it does not claim the input. This one is listed because scx answers differently on purpose. Evidence: row PF1377, research 88, "blend-wrong2 port slice 2 as built". Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

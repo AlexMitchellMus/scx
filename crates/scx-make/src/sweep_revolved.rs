@@ -311,7 +311,7 @@ fn cut_regions(
     let cut = section(body, &Surface::Plane(Plane::new(*frame)), cx)?;
     let mut faces = Vec::new();
     for face in cut.body.faces() {
-        faces.push(face_region(face, frame, res, cx.scratch)?);
+        faces.push(face_region(face, frame, res)?);
     }
     planar(&faces, &[], RegionOp::Union, cx)
 }

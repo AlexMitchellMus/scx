@@ -209,6 +209,17 @@ impl Segment {
         }
     }
 
+    /// The whole circle about `centre` of `radius` seamed in the direction of `at` from the
+    /// centre, counter-clockwise when `sense` is [`Sense::Forward`]: a whole circle read from a
+    /// body's closed circle edge, `at` the edge's vertex, so the circle starts where the edge
+    /// does, as the pin's readers start a whole turn at its vertex (PF1373). `None` where `at`
+    /// gives no direction (at the centre, or not finite).
+    #[must_use]
+    pub fn circle_seamed_at(centre: Point2, radius: f64, at: Point2, sense: Sense) -> Option<Self> {
+        let seam = (at - centre).normalized()?;
+        Some(Self::circle_from(centre, radius, seam, sense))
+    }
+
     /// The arc of the ellipse about `centre` with semi-axis `major` and the other semi-axis
     /// `ratio` times its length, from `start` to `end`, counter-clockwise when `sense` is
     /// [`Sense::Forward`].

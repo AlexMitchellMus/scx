@@ -122,6 +122,7 @@ mod lens;
 mod mouths;
 mod prism;
 mod rebuild;
+mod sections;
 #[cfg(test)]
 mod tests;
 
@@ -794,8 +795,9 @@ fn plan(
         let added = if rebuild == Rebuild::PlanarCap {
             capped(work, &faces, cycles, (reach, strict), &mut plan, cx)?
         } else {
+            let tol = work.tol;
             match close(work, &faces, cycles, (reach, strict), &mut plan, cx) {
-                Err(e) if no_meet(&e) && never_closes(body, &faces, cycles)? => {
+                Err(e) if no_meet(&e) && never_closes(body, &faces, cycles, tol)? => {
                     return Err(DeleteRefusal::GapDoesNotClose {
                         faces: faces.clone(),
                         why: NoClosure::NotEnclosed,
@@ -1939,14 +1941,24 @@ fn no_meet(e: &LocalError) -> bool {
 /// Whether one of a piece's gap cycles is proved to close on no patch of its neighbours
 /// (the pin's `open_piece_limit` cause `NotEnclosed`): for one cycle, its neighbours all
 /// hold one direction and the deleted planes face one strict side of it
-/// ([`prism::never_encloses`]); for several, a cycle that is one loop of a deleted plane
+/// ([`prism::never_encloses`]), or its plane neighbours hold one direction the cycle winds
+/// round ([`prism::walls_never_enclose`]), or a section across it parts its crossings
+/// ([`sections::never_encloses`], within the pin's extension distance, judged with the
+/// delete's tolerance `tol`); for several, a cycle that is one loop of a deleted plane
 /// so held ([`prism::cycle_never_encloses`]) or the whole outer loop of one plane
 /// neighbour ([`prism::lone_plane`]). Asked only once the closures refused the gap
-/// `NoMeet` (PF1228 slice 2): the proof names the pin's cause, it builds nothing.
-fn never_closes(body: &Brep, faces: &[FaceId], cycles: &[Vec<Bound>]) -> Result<bool, LocalError> {
+/// `NoMeet` (PF1228 slice 2, PF1566): the proof names the pin's cause, it builds nothing.
+fn never_closes(
+    body: &Brep,
+    faces: &[FaceId],
+    cycles: &[Vec<Bound>],
+    tol: f64,
+) -> Result<bool, LocalError> {
     if let [c] = cycles {
         let neighbours: BTreeSet<FaceId> = c.iter().map(|b| b.face).collect();
-        return prism::never_encloses(body, faces, &neighbours);
+        return Ok(prism::never_encloses(body, faces, &neighbours)?
+            || prism::walls_never_enclose(body, c, tol)?
+            || sections::never_encloses(body, c, extended::extension(body, c)?, tol)?);
     }
     for c in cycles {
         if prism::cycle_never_encloses(body, faces, c)? || prism::lone_plane(body, c)? {
@@ -1992,9 +2004,17 @@ fn close(
                     {
                         return Ok(Reach::whole(cover));
                     }
+                    // The whole outer loop of one plane: the pin's patch for it is that plane
+                    // grown less the face, open off the loop (PF1566,
+                    // `single_face_cyl_on_box_w_fillet_3`: a boss's top disc).
+                    let why = if prism::lone_plane(body, c)? {
+                        NoClosure::NotEnclosed
+                    } else {
+                        NoClosure::OuterBoundary
+                    };
                     return Err(DeleteRefusal::GapDoesNotClose {
                         faces: faces.to_vec(),
-                        why: NoClosure::OuterBoundary,
+                        why,
                     }
                     .into());
                 }

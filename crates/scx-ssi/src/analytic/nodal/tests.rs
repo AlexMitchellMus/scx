@@ -217,7 +217,8 @@ fn the_tee_is_decided_before_asking() {
     }
 }
 
-/// Off the class by one rounding step: not this closed form (the general path traces it).
+/// Off the class by one rounding step: not this closed form (the general path traces it),
+/// but for cylinders near the tee ([`cylinders_near_the_tee_state_how_far`]).
 #[test]
 fn off_by_a_rounding_is_not_the_class() {
     let a = 5.0;
@@ -230,15 +231,67 @@ fn off_by_a_rounding_is_not_the_class() {
         [-3.0 * a, 3.0 * a],
     );
     assert!(matches!(solve(&s, &c), Closed::General));
-    let small = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 3.0, [-9.0, 9.0]);
-    let tilted = cylinder(
-        [-10.0, 2.0, 0.0],
-        [1.0, 0.0, 1e-12],
-        [0.0, 1.0, 0.0],
-        5.0,
-        [0.0, 20.0],
-    );
-    assert!(matches!(solve(&small, &tilted), Closed::General));
+}
+
+/// Cylinders near the tee (row `PF1542`): the radius-5 axis off `R - r` by a gap whose
+/// opening `sqrt(2 R gap)` is a part of the tolerance, or off square by a tilt whose share
+/// `R tilt` is, or both. The two lobes and the node are answered, the lobes stating how far
+/// they stand, and every sample of them lies within that of both cylinders. Past the
+/// tolerance the pair is not this closed form's. The tilt of `1e-12` that
+/// `off_by_a_rounding_is_not_the_class` sent to the general path is answered here.
+#[test]
+fn cylinders_near_the_tee_state_how_far() {
+    let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
+    let none = [Accuracy::ZERO; 2];
+    let tol = coincident(res, none[0], none[1]).mm();
+    let (big, r) = (5.0, 3.0);
+    let small = cylinder([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r, [-9.0, 9.0]);
+    let gap = |part: f64| part.signum() * (part * tol) * (part * tol) / (2.0 * big);
+    for (gap_part, tilt, built) in [
+        (0.3, 0.0, true),
+        (-0.3, 0.0, true),
+        (0.0, 0.3 * tol / big, true),
+        (0.0, 1e-12, true),
+        (0.2, 0.2 * tol / big, true),
+        (1.5, 0.0, false),
+        (0.0, 1.5 * tol / big, false),
+    ] {
+        let axis = Vec3::new(1.0, 0.0, tilt);
+        let other = cylinder(
+            [-10.0, 2.0 + gap(gap_part), 0.0],
+            [1.0, 0.0, tilt],
+            [0.0, 1.0, 0.0],
+            big,
+            [0.0, 20.0],
+        );
+        let o = Point3::new(-10.0, 2.0 + gap(gap_part), 0.0);
+        let off_big = |p: Point3| {
+            let w = p - o;
+            let along = w.dot(axis) / axis.dot(axis);
+            ((w - axis * along).length() - big).abs()
+        };
+        let off_small = |p: Point3| (fmath::hypot(p.x, p.y) - r).abs();
+        let what = format!("{gap_part} {tilt}");
+        for (a, b) in [(&small, &other), (&other, &small)] {
+            let got = intersect(&a.0, &a.1, &b.0, &b.1, none, res);
+            if !built {
+                assert!(matches!(got, Closed::General), "{what}: {got:?}");
+                continue;
+            }
+            let (curves, points) = pieces(&got);
+            assert_eq!((curves.len(), points.len()), (2, 1), "{what}");
+            for c in curves {
+                let stated = c.near.mm();
+                assert!(stated > 0.0 && stated <= tol, "{what}: {stated}");
+                let (t0, t1) = (c.span.min(), c.span.max());
+                for i in 0..=2000 {
+                    let p = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 2000.0);
+                    let off = off_big(p).max(off_small(p));
+                    assert!(off <= stated, "{what}: {p:?} off by {off} past {stated}");
+                }
+            }
+        }
+    }
 }
 
 /// A cylinder shorter than the curve's height: each lobe is cut at the cylinder's ends, the
