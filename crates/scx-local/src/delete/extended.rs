@@ -53,11 +53,13 @@
 //!
 //! A cylinder face round the whole turn, its one loop crossing the seam, has the turn
 //! closed already: its ring runs on along the axis only, a band beyond the side of the face
-//! the gap is on ([`turned`]).
+//! the gap is on ([`turned`]). A sphere face round the whole turn alone on a gap of one
+//! closed edge (a ball's flat) runs on to its pole ([`pole`]), from `close`'s one-neighbour
+//! arm.
 //!
-//! Not yet: the rings of cones, spheres, tori and NURBS faces; a whole-turn face alone on
-//! its gap (a ball's flat), or with others on its surface; neighbours on one surface that
-//! touch; a disc sharing its surface with another neighbour.
+//! Not yet: the rings of cones, spheres, tori and NURBS faces otherwise; a whole-turn
+//! cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
+//! one surface that touch; a disc sharing its surface with another neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -725,6 +727,114 @@ fn ring(
         surface,
         flip,
     }))
+}
+
+/// The pin's extended-surface rebuild for a cycle of one closed edge on one neighbour that
+/// lies round a sphere's whole turn, its one loop crossing the seam (a ball's flat): the pin
+/// extends the sphere along its meridians only, capped at the poles
+/// (`analytic_extended_sides`), and the band beyond the gap holds the one kept piece; where
+/// it reaches the pole that piece closes the gap, and the neighbour runs on over it. So the
+/// gap use gives way to the seam run on from its end to the pole (the meridian the band's own
+/// seam is), the pole, and back. Where the pin's band (out to twice the gap edge's box,
+/// `extension_distance`) stops short of the pole it keeps no piece that closes the gap and
+/// refuses; the sphere run on to its pole is the one closure all the same, and is made
+/// (beyond the pin). `None` where the cycle is not such a one, or the gap edge is not the
+/// whole of the loop on its side of the seam.
+pub(super) fn pole(
+    work: &mut Work<'_, '_>,
+    c: &[Bound],
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Reach>, LocalError> {
+    let body = work.body;
+    let [b] = c else { return Ok(None) };
+    let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
+    let surface = face.surface().clone();
+    let Surface::Sphere(ball) = &surface else {
+        return Ok(None);
+    };
+    let Some((i, j)) = seam_uses(face.record()) else {
+        return Ok(None);
+    };
+    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+    let n = lp.uses.len();
+    // The gap use alone between the seam's two uses, one way round.
+    let s = if (i + 2) % n == j && (i + 1) % n == b.pos {
+        i
+    } else if (j + 2) % n == i && (j + 1) % n == b.pos {
+        j
+    } else {
+        return Ok(None);
+    };
+    // The seam's end at the gap, in uv, and the pole the band runs to.
+    let su = nth(&lp.uses, s)?;
+    let UseGeom::Pcurve { curve, interval } = &su.geom else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let (t_end, t_start) = match su.sense {
+        Sense::Forward => (interval.max(), interval.min()),
+        Sense::Reversed => (interval.min(), interval.max()),
+    };
+    let (vx, vy) = (curve.point(t_end).y, curve.point(t_start).y);
+    let [south, north] = ball.poles();
+    let to = if vx > vy { north } else { south };
+    let x = body
+        .edge(su.edge)
+        .ok_or_else(|| absent(su.edge.into()))?
+        .geometry()
+        .end(su.sense);
+    let at = body.vertex(x).ok_or_else(|| absent(x.into()))?.point();
+    // The band's seam: the meridian from the gap to the pole, as the sphere's face makes it.
+    let ParamDomain::Periodic { period, base, .. } = surface.domain().u else {
+        return Ok(None);
+    };
+    let (lo, hi) = (vx.min(to.v), vx.max(to.v));
+    let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
+        .ok_or(LocalDefect::NoBox)?;
+    let made = scx_make::face(&surface, &Trim::Box(band), cx)
+        .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+    let tol = work.tol;
+    let mut meridian = None;
+    for e in made.body.edges() {
+        let g = e.geometry();
+        let [v0, v1] = g.ends;
+        if let (EdgeShape::Curve { curve, interval }, true) = (&g.shape, v0 != v1) {
+            let p0 = made.body.vertex(v0).ok_or(LocalDefect::Boundary)?.point();
+            let p1 = made.body.vertex(v1).ok_or(LocalDefect::Boundary)?.point();
+            if p0.distance(at) <= tol && p1.distance(to.point) <= tol {
+                meridian = Some((curve.clone(), *interval, Sense::Forward));
+            } else if p1.distance(at) <= tol && p0.distance(to.point) <= tol {
+                meridian = Some((curve.clone(), *interval, Sense::Reversed));
+            }
+        }
+    }
+    let Some((curve, ivl, up)) = meridian else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    let idx = plan.edges.len();
+    let pole_slot = match up {
+        Sense::Forward => 1,
+        Sense::Reversed => 0,
+    };
+    // The pole end is a new vertex (`fresh`), the other the gap's end.
+    plan.edges.push((curve, ivl, [x; 2]));
+    plan.fresh.push((to.point, vec![(idx, pole_slot)]));
+    let pole_idx = plan.poles.len();
+    plan.poles.push((idx, pole_slot));
+    let ed = plan.edits.entry((b.face, b.lp)).or_default();
+    ed.out.insert(b.pos);
+    ed.new.entry(b.pos).or_default().extend([
+        (Ins::New(idx), up),
+        (Ins::Pole(pole_idx), Sense::Forward),
+        (Ins::New(idx), up.reversed()),
+    ]);
+    plan.touched.insert(b.face);
+    let reach = made
+        .body
+        .face(made.faces)
+        .and_then(scx_brep::Face::bounding_box)
+        .ok_or(LocalDefect::NoBox)?;
+    Ok(Some(Reach::whole(reach)))
 }
 
 /// `uses` of the body copied into `draft` in reverse, each use turned: the edges, vertices

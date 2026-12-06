@@ -41753,6 +41753,27 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 - Cost: the whole test (Boolean build, delete, volume) 65M instructions:u; work added only where the route refused.
 - retries: none. sampled: none. slow-downs: none. solidcore bugs: none.
 - pin-shape: the band keeps PS36's ring-and-cut route (no redesign).
+- Left: edit/ball-flat-deleted (slice 3).
+
+## local5 port slice 3 as built (12-06, area-local5-3): BB6, a ball's flat runs on to the pole
+- `solidcore::blend::feature_executive::ext_surface_rebuild` for one neighbour round a sphere's whole turn, alone on a
+  gap of one closed edge -> `scx_local::delete::extended::pole`, from `close`'s one-neighbour arm (which refused
+  NeighbourCount before). The pin extends the sphere along its meridians only, capped at the poles, so the band beyond
+  the gap ends at the pole and the face runs on over it: the gap use gives way to the seam run on to the pole (the
+  band's meridian), a new collapsed pole edge, and the seam back. The loop-edit plan gains collapsed edges
+  (`Plan::poles`, `Ins::Pole`), written with the face's pcurves as any new edge.
+- Beyond the pin: where the pin's band (twice the gap edge's box) stops short of the pole, it keeps no closing piece;
+  scx closes to the pole regardless (the surface's one closure). Not checked on the pin.
+- Built in scx where the pin refuses (accepted 12-06, truth over pin): a small cap's flat deleted, as in
+  delete_gaps a_small_cap_s_flat_deleted_gives_the_ball (a ball of radius 5 below `z = -4.5`): the pin's band runs
+  `4 sqrt(4.75)` (about 8.7) up the meridian, short of the pole `5 acos(-0.9)` (about 13.5) away, and its rebuild
+  leaves the gap open; scx gives the whole ball.
+- Moved: brep-bench edit/ball-flat-deleted refused NeighbourCount -> built.
+- Tests: scx-local delete_gaps a_ball_s_flat_deleted_gives_the_ball, a_ball_s_flat_below_deleted_gives_the_ball,
+  a_small_cap_s_flat_deleted_gives_the_ball. None removed.
+- retries: none. sampled: none. slow-downs: none (only cycles that refused). solidcore bugs: none.
+- pin-shape: none (the closure writes the face's run-on directly; no ring is cut: the band face is made only to read
+  its meridian edge exactly as the sphere's faces carry it).
 - Left: edit/ball-flat-deleted (one neighbour alone round its whole turn: the seam must run on to the pole, an edge
   change the loop-edit plan does not make yet).
 ## dc-scx4 slice 1 as built (12-06): DC-740, triangle-mesh repair (WG-F, G-39)
