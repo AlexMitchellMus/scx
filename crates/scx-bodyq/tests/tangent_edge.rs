@@ -504,3 +504,91 @@ fn a_rims_tube_folds_past_its_radius_on_the_axis_side_only() {
         }))
     );
 }
+
+/// `tangent_between` (two faces read before they are sewn, the defeature's extended
+/// neighbours) gives `tangent_all_along`'s answer on every edge of a closed block: each
+/// face's front is its way out, so no face is turned.
+#[test]
+fn tangent_between_agrees_with_the_edges_of_a_block() {
+    use scx_bodyq::tangent_between;
+    use scx_brep::EdgeShape;
+    let m = block(
+        &Frame::WORLD,
+        [
+            Length::from_mm(10.0),
+            Length::from_mm(6.0),
+            Length::from_mm(4.0),
+        ],
+        &doc(),
+    )
+    .unwrap();
+    for e in m.body.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("collapsed edge")
+        };
+        let f: Vec<_> = e.fins().map(|f| f.face).collect();
+        let face = |i: usize| (m.body.face(f[i]).unwrap().surface(), f[i], false);
+        for angle in [SMOOTH, FRAC_PI_2 + 1e-12] {
+            let got = tangent_between(
+                curve,
+                *interval,
+                [face(0), face(1)],
+                angle,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let want = tangency(&m.body, e.id(), angle);
+            assert_eq!(
+                matches!(got, Tangency::Tangent { .. }),
+                matches!(want, Tangency::Tangent { .. }),
+                "{}: {got:?} vs {want:?}",
+                e.id()
+            );
+        }
+    }
+}
+
+/// A plane touching a cylinder along a ruling: tangent there with both fronts outward, and
+/// folded back (the angle pi) with one of them turned.
+#[test]
+fn tangent_between_a_plane_and_a_cylinder_along_a_ruling() {
+    use scx_bodyq::tangent_between;
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cylinder, Plane, Surface};
+    let cyl = Surface::Cylinder(
+        Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap(),
+    );
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(2.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+    ));
+    let ruling = Curve::Line(Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::Z).unwrap());
+    let span = Extent1d::new(0.0, 5.0).unwrap();
+    let run = |turned: bool| {
+        tangent_between(
+            &ruling,
+            span,
+            [
+                (&cyl, FaceId::from_raw(0), false),
+                (&plane, FaceId::from_raw(1), turned),
+            ],
+            SMOOTH,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(run(false), Tangency::Tangent { .. }),
+        "{:?}",
+        run(false)
+    );
+    match run(true) {
+        Tangency::NotTangent { angle, .. } => assert!(angle.hi >= PI - 1e-9, "{angle:?}"),
+        other => panic!("expected NotTangent, got {other:?}"),
+    }
+}

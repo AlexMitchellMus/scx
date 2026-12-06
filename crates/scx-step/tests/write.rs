@@ -1242,3 +1242,64 @@ fn a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation() {
         }
     }
 }
+
+/// `b` written, with its first `ADVANCED_FACE`'s surface wrapped in a
+/// `RECTANGULAR_TRIMMED_SURFACE` of senses `(us, vs)`, the face's `same_sense` turned when the
+/// senses differ (the trimmed surface's normal is then the basis's reversed).
+fn trimmed_face(b: &Brep, us: bool, vs: bool) -> String {
+    let text = written(b, "trimmed").text;
+    let next = text
+        .split('#')
+        .filter_map(|s| s.split('=').next()?.trim().parse::<u64>().ok())
+        .max()
+        .unwrap()
+        + 1;
+    let at = text.find("ADVANCED_FACE(").unwrap();
+    let end = at + text[at..].find(';').unwrap();
+    let face = &text[at..end];
+    // ADVANCED_FACE('',(bounds),#surface,.T.)
+    let (head, sense) = face.rsplit_once(',').unwrap();
+    let (bounds, surface) = head.rsplit_once(',').unwrap();
+    let same = sense.starts_with(".T.");
+    let turned = same == (us == vs);
+    let flag = |b: bool| if b { ".T." } else { ".F." };
+    let new_face = format!("{bounds},#{next},{})", flag(turned));
+    let wrap = format!(
+        "#{next}=RECTANGULAR_TRIMMED_SURFACE('',{surface},-1.E3,1.E3,-1.E3,1.E3,{},{});\n",
+        flag(us),
+        flag(vs)
+    );
+    let mut out = String::with_capacity(text.len() + wrap.len());
+    out.push_str(&text[..at]);
+    out.push_str(&new_face);
+    out.push_str(&text[end..]);
+    let data = out.find("DATA;").unwrap() + "DATA;".len();
+    out.insert_str(data, &format!("\n{wrap}"));
+    out
+}
+
+/// PF1476: a face on a `RECTANGULAR_TRIMMED_SURFACE` is built on its basis (the pin's
+/// `map_surface_in`), where the import used to wait (`step_waits_trimmed_surface`). Senses that
+/// differ turn the trimmed surface's normal (ISO 10303-42), so the file's turned `same_sense`
+/// still faces out; equal senses keep it. Each reads back as the block, its closed-form volume.
+#[test]
+fn a_face_on_a_rectangular_trimmed_surface_is_built_on_its_basis() {
+    let b = block([1.0, -2.0, 4.0], [2.0, 3.0, 5.0]);
+    for (us, vs) in [(true, true), (false, true), (true, false), (false, false)] {
+        let text = trimmed_face(&b, us, vs);
+        assert!(text.contains("RECTANGULAR_TRIMMED_SURFACE"), "{text}");
+        let (_, imp) = read_back(&text);
+        assert!(imp.unbuilt.is_empty(), "{us} {vs}: {:?}", imp.unbuilt);
+        assert_eq!(imp.built.len(), 1);
+        // read as written: no face turned to agree with its loops
+        let turned: Vec<_> = imp.built[0]
+            .notes
+            .iter()
+            .filter(|n| !matches!(n, Note::PastRatio { .. }))
+            .collect();
+        assert!(turned.is_empty(), "{us} {vs}: {turned:?}");
+        let (v, a, _) = measure(&imp.built[0].body);
+        close(v, 30.0, 1e-9);
+        close(a, 2.0 * (6.0 + 10.0 + 15.0), 1e-9);
+    }
+}

@@ -2,9 +2,12 @@
 //! [`tangent_all_along`]: whether the two faces across an edge meet within an angle at
 //! every point of it (research 74 §25).
 
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_surface::Surface;
 
 use crate::along::{Edge, Faces, Proof, angle_claim};
 use crate::error::BodyqError;
@@ -82,9 +85,55 @@ pub fn tangent_all_along(
         },
         Faces::Uses { sides, net } => claim.along_uses(&e, sides, *net, budget, stop)?,
     };
-    Ok(match proof {
+    Ok(answer(&proof))
+}
+
+/// Whether two faces not yet joined in one body meet within `max_angle` (radians, in
+/// `[0, pi)`) all along `curve` over `interval`, a curve lying on both their surfaces:
+/// [`tangent_all_along`] for an edge they will share once sewn (the pin's
+/// `tangent_all_along` on a merged patch's edge, read before the merge).
+///
+/// Each of `faces` is its surface, the face it names (for errors only) and whether its
+/// oriented normal is the surface's normal reversed; the angle is between the two oriented
+/// normals, so two faces of one sheet across a smooth edge make 0. The proof is
+/// [`tangent_all_along`]'s, over the closed-form normal fields: one analytic surface
+/// oriented alike on both sides is `Tangent` with bound 0.
+///
+/// # Errors
+///
+/// Refused for an angle not finite, negative or not below pi
+/// ([`Tolerance`](crate::BodyqRefusal::Tolerance)). Unsupported for a surface with no
+/// closed-form normal field (a NURBS or procedural surface,
+/// [`Nurbs`](crate::BodyqUnsupported::Nurbs) naming its face). Exhausted or cancelled by
+/// `budget` and `stop`.
+pub fn tangent_between(
+    curve: &Curve,
+    interval: Extent1d,
+    faces: [(&Surface, FaceId, bool); 2],
+    max_angle: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Tangency, BodyqError> {
+    let claim = angle_claim(max_angle)?;
+    let [(sa, fa, ra), (sb, fb, rb)] = faces;
+    let turn = if ra == rb { 1.0 } else { -1.0 };
+    let pair = Faces::between([(sa, fa), (sb, fb)], turn)?;
+    let e = Edge::across(curve, interval.min(), interval.max(), pair);
+    let proof = match &e.faces {
+        Faces::Two(f) => match claim.turned(&e, f, budget, stop)? {
+            Some(proof) => proof,
+            None => claim.along(&e, f, budget, stop)?,
+        },
+        _ => return Ok(Tangency::Tangent { bound: 0.0 }),
+    };
+    Ok(answer(&proof))
+}
+
+/// A proof read as a [`Tangency`].
+fn answer(proof: &Proof) -> Tangency {
+    match *proof {
         Proof::Holds(r) => Tangency::Tangent { bound: r.hi },
         Proof::Fails(at, angle) => Tangency::NotTangent { at, angle },
         Proof::Open(at, angle) => Tangency::Undecided { at, angle },
-    })
+    }
 }

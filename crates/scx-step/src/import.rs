@@ -41,8 +41,6 @@ pub enum Waits {
     Extrusion,
     /// An `OFFSET_SURFACE` face (SP6).
     OffsetSurface,
-    /// A `RECTANGULAR_TRIMMED_SURFACE` face.
-    TrimmedSurface,
     /// A surface kind not listed here.
     OtherSurface,
     /// A face with a loop that winds round its surface and no seam edge (the writer
@@ -69,7 +67,6 @@ impl Waits {
             Self::Revolution => "step_waits_revolution",
             Self::Extrusion => "step_waits_extrusion",
             Self::OffsetSurface => "step_waits_offset_surface",
-            Self::TrimmedSurface => "step_waits_trimmed_surface",
             Self::OtherSurface => "step_waits_other_surface",
             Self::Seamless => "step_waits_seamless",
             Self::VertexLoop => "step_waits_vertex_loop",

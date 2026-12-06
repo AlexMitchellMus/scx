@@ -449,7 +449,14 @@ fn a_revolution_box_a_hair_past_the_seam_is_read_through_its_net() {
             "{hair}: {read:?}"
         );
         // `|S_u|` is at most `2 pi r` on the period's other end; its enclosure a little more.
+        // A window a rounding past the seam is cut back to it (`one_period`, PF1280), so it
+        // adds no strip; a wider one is read through the net with the strip in its gap.
         let strip = bound - base;
+        if hair.abs() <= 16.0 * f64::EPSILON {
+            assert_eq!(scx_surface::one_period(&s, past).x_min(), 0.0, "{hair}");
+            assert_eq!(strip, 0.0, "{hair}: {bound} {base}");
+            continue;
+        }
         assert!(strip > 0.0, "{hair}: {bound} {base}");
         assert!(
             strip <= 2.0 * hair.abs() * core::f64::consts::TAU * r,
