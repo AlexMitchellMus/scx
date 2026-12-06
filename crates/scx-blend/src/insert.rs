@@ -3262,7 +3262,10 @@ fn blend_metered(
 /// The pin's lead is each ask that overflows alone and in the call of every ask. An Off
 /// chain is read at its edge's middle from its own edge, faces and size (the trace's first
 /// station), so it is off alone exactly where it is off in `plan`: the two are one test
-/// here, decided before anything is built.
+/// here, decided before anything is built. The pin's unclassified lead (#10843: an edge whose
+/// blend alone fails in its trace, not a refusal, goes as the call of every edge found it)
+/// has no counterpart: nothing is blended alone to classify, so no ask is unclassified (the
+/// #10843 plate, `tests/overflow_first.rs`).
 ///
 /// Not yet the pin's: its second pass is handed the lead's faces, so where what is left
 /// meets them it is blended as one blend with them; here the second pass is a blend of its
@@ -3441,14 +3444,16 @@ fn overflow_first(
 /// The pairs of asks (their indices in `asks`) whose rounds are mitred at a face's concave
 /// corner: the fork's mitred pairs (tangency-labs/smlib `9ba2b12`, the pin's `mitred_edges`, an
 /// Nx2 corner whose `IsMitre` is set by the mixed-convexity mitre, WR-642). Here a
-/// [`CornerKind::Turn`] of two asks whose sharp edges all bend the other way from the two
-/// rounds, read from the plan before anything is built.
+/// [`CornerKind::Turn`] of two asks at a vertex of three edges whose third edge is sharp and
+/// bends the other way from the two rounds, read from the plan before anything is built. The
+/// pin sets `IsMitre` only there (`FilletCorner` topology, `total == 3` with
+/// `mixed_convexity`): a turn at a vertex of four or more edges is two rounds mitred on one
+/// fillet-by-fillet edge, not paired (row `PF1271`, slice 3).
 ///
-/// Not the pin's: a corner set to bevel, whose mitre the pin pairs too, and the pin's
-/// `overflow_end_pairs` (an overflowing round's end section running off its end face past a
+/// Not the pin's: the pin's `overflow_end_pairs` (an overflowing round's end section running off its end face past a
 /// side run's far vertex, paired with the asked edge there on the rail's face), which the pin
 /// reads from its classified rails and scx finds only once the ends are built
-/// ([`crate::end_fits`]). Both are row `PF1438`'s rest.
+/// ([`crate::end_fits`]). It is row `PF1438`'s rest.
 ///
 /// # Errors
 ///
@@ -3469,7 +3474,8 @@ fn mitred_asks(
         else {
             continue;
         };
-        if pa.ask() == pb.ask() || pa.bend() != pb.bend() {
+        // the pin's mitre: a vertex of three edges, the third bending the other way
+        if pa.ask() == pb.ask() || pa.bend() != pb.bend() || c.others().len() != 1 {
             continue;
         }
         let size = asks.get(pa.ask()).map_or(0.0, |x| x.size.scale().mm());

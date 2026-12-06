@@ -1,0 +1,249 @@
+//! Row `PF1271`, the pin's overflow-first route (solidcore-ops `blend.rs` `overflow_first`):
+//! its tests in `wr634_overflow_first.rs` and `blend_overflow_first.rs` carried to scx.
+//!
+//! The pin classifies each asked edge alone in a probe session (`set_classify_only`, read back
+//! with `overflow_edges`) and blends the edges whose rounds overflow both alone and in the
+//! call of every edge first. scx reads the same from [`plan`]: a chain whose round is wider
+//! than its faces all across is [`Overflow::Off`], read from its own edge, faces and size, so
+//! the plan of one ask is the pin's classification alone and the plan of all asks its
+//! classification together, with nothing built.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{BlendAsk, InsertError, Overflow, Size, blend, plan};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Span, extrude};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings, mut scratch, stop) = (
+        Document::default(),
+        Settings::new(),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }
+}
+
+/// The edges of `body` whose middle passes `at`.
+fn edges_where(body: &Brep, at: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [interval.min(), interval.mid(), interval.max()]
+                .iter()
+                .all(|t| at(curve.point(*t)))
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+fn vol(body: &Brep) -> f64 {
+    volume(
+        body,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The chains of `asks` on `body` that `plan` names [`Overflow::Off`], by ask.
+fn off_asks(body: &Brep, asks: &[BlendAsk]) -> Vec<usize> {
+    let p = plan(
+        body,
+        asks,
+        Length::from_mm(1e-6),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let mut off: Vec<usize> = p
+        .overflows()
+        .iter()
+        .filter_map(|o| match *o {
+            Overflow::Off { chain, .. } => p.chains().get(chain).map(scx_blend::Planned::ask),
+            _ => None,
+        })
+        .collect();
+    off.sort_unstable();
+    off.dedup();
+    off
+}
+
+/// The cube [0, 20]^3 and its edges at the origin along x, y and z.
+fn cube_corner() -> (Brep, [Vec<EdgeId>; 3]) {
+    let doc = Document::default();
+    let q = Point2::new;
+    let square = vec![
+        Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, 0.0)),
+    ];
+    let region = Region::new(square, vec![], doc.resolution()).unwrap();
+    let cube = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let x = edges_where(&cube, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let y = edges_where(&cube, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+    let z = edges_where(&cube, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    (cube, [x, y, z])
+}
+
+/// The pin's `classify_only_stops_after_classification_and_reports_overflowing_edges`: each
+/// of the cube corner's edges alone, only the R21 on x overflows its faces; R5 on y or z fits.
+/// The pin's probe session stops after classifying and builds nothing; scx's plan builds
+/// nothing by construction (the body is borrowed), so the cube is unchanged.
+#[test]
+fn each_edge_alone_only_the_round_wider_than_its_faces_overflows() {
+    let (cube, [x, y, z]) = cube_corner();
+    assert_eq!(off_asks(&cube, &[round(x, 21.0)]), [0]);
+    for e in [y, z] {
+        assert!(off_asks(&cube, &[round(e, 5.0)]).is_empty());
+    }
+    assert_eq!(cube.faces().count(), 6);
+    assert!((vol(&cube) - 8000.0).abs() < 1e-6);
+}
+
+/// The pin's `overflow_first_stops_when_blends_of_several_edges_overflow` and
+/// `hooks_off_change_nothing`: the corner's three asks together name the R21 as overflowing,
+/// and one edge alone is never held back by overflow-first: R21 alone on x is built. (The
+/// pin's hooks-off run blends the three without the stop; scx has no hooks, its one call is
+/// `consumed.rs`'s `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes`.)
+#[test]
+fn several_asks_together_name_the_overflowing_round_and_one_alone_builds() {
+    let (cube, [x, y, z]) = cube_corner();
+    let asks = [round(x.clone(), 21.0), round(y, 5.0), round(z, 5.0)];
+    assert_eq!(off_asks(&cube, &asks), [0]);
+    let made = with_cx(|cx| blend(&cube, &[round(x, 21.0)], cx).unwrap());
+    assert!(made.removed.is_empty());
+    assert!(vol(&made.done.body) < 8000.0);
+}
+
+/// A 60 x 40 plate with corners of radius 8, `h` thick, and its top outline: four sides and
+/// four corner arcs, one tangent chain (the pin's `rounded_plate`, solidcraft #10843: a mask's
+/// 1.1 rim with a 1.3 round round its top).
+fn rounded_plate(h: f64) -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let q = Point2::new;
+    let arc = |c: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        Segment::arc(q(c[0], c[1]), q(a[0], a[1]), q(b[0], b[1]), Sense::Forward)
+    };
+    let outline = vec![
+        Segment::line(q(-22.0, -20.0), q(22.0, -20.0)),
+        arc([22.0, -12.0], [22.0, -20.0], [30.0, -12.0]),
+        Segment::line(q(30.0, -12.0), q(30.0, 12.0)),
+        arc([22.0, 12.0], [30.0, 12.0], [22.0, 20.0]),
+        Segment::line(q(22.0, 20.0), q(-22.0, 20.0)),
+        arc([-22.0, 12.0], [-22.0, 20.0], [-30.0, 12.0]),
+        Segment::line(q(-30.0, 12.0), q(-30.0, -12.0)),
+        arc([-22.0, -12.0], [-30.0, -12.0], [-22.0, -20.0]),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let plate = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = edges_where(&plate, |p| (p.z - h).abs() < 1e-9);
+    assert_eq!(top.len(), 8);
+    (plate, top)
+}
+
+/// The pin's `round_section`: the area a round of radius `r` takes off a right-angled edge of
+/// a wall `h` high, and its first moment about the wall, the arc cut at the wall's foot past
+/// `r = h`.
+fn round_section(r: f64, h: f64) -> (f64, f64) {
+    let a = (r - h).max(0.0);
+    let f = |t: f64| (t * (r * r - t * t).sqrt() + r * r * fmath::asin(t / r)) / 2.0;
+    let under = std::f64::consts::PI * r * r / 4.0 - f(a);
+    let area = r * (r - a) - under;
+    let moment = (2.0 * r * r * (r - a) - (r * r * r - a * a * a) / 3.0 - 2.0 * r * under) / 2.0;
+    (area, moment)
+}
+
+/// The pin's `rounded_plate_volume`: the sides, 136 long, each lose the section; the corner
+/// arcs lose it turned about their axes (Pappus).
+fn rounded_plate_volume(r: f64, h: f64) -> f64 {
+    use std::f64::consts::PI;
+    let (area, moment) = round_section(r, h);
+    h * (2400.0 - (4.0 - PI) * 64.0) - 136.0 * area - 2.0 * PI * (8.0 * area - moment)
+}
+
+/// The pin's `a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom`
+/// (solidcraft #10843): the 1.1 plate's top outline rounded in one call, asked as one ask of
+/// the chain and (as the pin asks it) one ask per edge. In the pin a corner arc classified
+/// alone fails in its trace (unclassified) and so goes as the whole call found it, with the
+/// others, in one pass. scx reads each chain's overflow from its own geometry in the plan,
+/// so no ask is unclassified and the asks go together: at 1.0 and 1.1 (the round on the
+/// walls) the body is the closed form, nothing removed.
+///
+/// Past the thickness (1.3, 2.0) the pin builds each round over the wall's foot, trimmed
+/// where it crosses the bottom face, at the closed form. scx refuses it today: the cliff roll
+/// takes one straight edge between planes, not the outline's chain with its cylindrical
+/// corner walls, and the refusal names the radius that fits, 1.09 (row `PF1299`). The same
+/// rounds on a plate without the corner arcs build.
+#[test]
+fn a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom() {
+    let h = 1.1;
+    for r in [1.0, 1.1, 1.3, 2.0] {
+        let (plate, top) = rounded_plate(h);
+        let one = vec![round(top.clone(), r)];
+        let each: Vec<BlendAsk> = top.iter().map(|&e| round(vec![e], r)).collect();
+        for asks in [one, each] {
+            let n = asks.len();
+            let got = with_cx(|cx| {
+                let made = blend(&plate, &asks, cx)?;
+                let report = scx_check::check(&made.done.body, cx, Scope::Import).unwrap();
+                assert_eq!(report.class, Class::Solid, "r {r} x{n}: {report:?}");
+                Ok::<_, InsertError>(made)
+            });
+            if r > h {
+                // row PF1299: the pin builds it
+                let Err(InsertError::TooLarge { fits, .. }) = got else {
+                    panic!("r {r} x{n}: {:?}", got.map(|m| vol(&m.done.body)));
+                };
+                assert!((fits - 1.09).abs() < 1e-12, "r {r} x{n}: {fits}");
+                continue;
+            }
+            let made = got.unwrap_or_else(|e| panic!("r {r} x{n}: {e:?}"));
+            assert!(made.removed.is_empty(), "r {r} x{n}");
+            let (v, want) = (vol(&made.done.body), rounded_plate_volume(r, h));
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "r {r} x{n}: {v}, want {want}"
+            );
+        }
+    }
+}
