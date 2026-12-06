@@ -750,3 +750,124 @@ fn arcs_rounding_apart_with_one_end_shared_are_one_overlap() {
         }
     }
 }
+
+/// The hlr drawing of 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4 (PF1533): the
+/// drum's rim, a quarter of the circle of radius 30 about (0, -6), and the tube's outlines,
+/// which end on it at (-sqrt 138.24, 21.6) and (sqrt 138.24, 21.6) (`30^2 = 138.24 + 27.6^2`)
+/// and cross it there. An outline's end lies on the rim, or on the next outline's end, to
+/// rounding (`F` there about `1e-17`, not an exact zero), so no halving puts the crossing
+/// before or after the end: it is one simple meet at the end, in both orders and both
+/// directions, not a cluster left undecided.
+#[test]
+fn an_arc_ending_on_another_to_rounding_meets_it_at_its_end() {
+    let conic = |s: [f64; 2], a: [f64; 2], e: [f64; 2], weight: f64| Curve2::Conic {
+        start: p(s[0], s[1]),
+        apex: p(a[0], a[1]),
+        end: p(e[0], e[1]),
+        weight,
+    };
+    let rim = conic(
+        [24.536_045_794_739_32, 11.262_168_367_805_215],
+        [7.273_877_426_934_105, 35.798_214_162_544_525],
+        [-17.262_168_367_805_216, 18.536_045_794_739_316],
+        FRAC_1_SQRT_2,
+    );
+    // An outline from the rim's middle, down to the tube's axis.
+    let down = conic(
+        [-11.757_550_765_359_255, 21.6],
+        [-9.797_958_971_132_706, 12.000_000_000_000_012],
+        [1.776_356_839_400_250_5e-15, 12.000_000_000_000_012],
+        0.774_596_669_241_483_5,
+    );
+    // The top outline, whose end is the down outline's start, `4e-15` apart.
+    let top = conic(
+        [11.757_550_765_359_257, 21.599_999_999_999_994],
+        [-3.861_645_303_044_022_5e-15, 26.608_695_652_173_914],
+        [-11.757_550_765_359_259, 21.6],
+        0.92,
+    );
+    let truth = p(-(138.24_f64).sqrt(), 21.6);
+    let rev = |c: &Curve2| match *c {
+        Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } => Curve2::Conic {
+            start: end,
+            apex,
+            end: start,
+            weight,
+        },
+        _ => unreachable!(),
+    };
+    let zone = Resolution::DEFAULT.zone().mm();
+    for (a, b) in [(&rim, &down), (&top, &down)] {
+        for back in [false, true] {
+            let b = if back { rev(b) } else { b.clone() };
+            for (x, y, end) in [(a, &b, 1), (&b, a, 0)] {
+                let c = crossings(
+                    x,
+                    y,
+                    Resolution::DEFAULT,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(c.overlaps.is_empty(), "{back} {c:?}");
+                assert_eq!(c.meets.len(), 1, "{back} {c:?}");
+                let m = c.meets[0];
+                assert_eq!(m.multiplicity, 1, "{back} {m:?}");
+                // The outline's bracket holds its end.
+                let t = if end == 1 { m.b } else { m.a };
+                let tip = if back { 1.0 } else { 0.0 };
+                assert!(t[0] <= tip && tip <= t[1], "{back} {m:?}");
+                assert!(dist(m.at, truth) <= zone, "{back} {m:?}");
+            }
+        }
+    }
+}
+
+/// Two arcs end to end, tangent at their shared joint (the quarter circle of radius 1 about
+/// the origin up to (0, 1), then the quarter of radius 2 about (0, -1) on from it): contact of
+/// order 2 at the joint and nowhere else. With the joint exact it is an exact zero of `F`;
+/// turned by an angle whose sine and cosine round, the two ends are rounding apart and `F`
+/// there is unsigned. Either way the call is decided, and the curves meet at the joint
+/// alone, at most twice counted with multiplicity (a double root the rounding splits may be
+/// two simple meets, an isolation apart); with the joint exact they meet there, with the ends
+/// rounding apart they may also be a touch the rounding misses (closer than the resolution,
+/// no meet).
+#[test]
+fn arcs_tangent_end_to_end_meet_once_at_their_joint() {
+    let quarter = |s: Point2, a: Point2, e: Point2| Curve2::Conic {
+        start: s,
+        apex: a,
+        end: e,
+        weight: FRAC_1_SQRT_2,
+    };
+    for turn in [0.0, 0.3, 1.1, 2.5] {
+        let (sn, cs) = (sin(turn), cos(turn));
+        let r = |x: f64, y: f64| p(cs * x - sn * y, sn * x + cs * y);
+        let joint = r(0.0, 1.0);
+        // The same joint by another rounding: the ends rounding apart.
+        let other = p(cos(turn + PI / 2.0), sin(turn + PI / 2.0));
+        let big = quarter(joint, r(-2.0, 1.0), r(-2.0, -1.0));
+        let exact = quarter(r(1.0, 0.0), r(1.0, 1.0), joint);
+        let apart = quarter(r(1.0, 0.0), r(1.0, 1.0), other);
+        for (x, y, shared) in [
+            (&exact, &big, true),
+            (&big, &exact, true),
+            (&apart, &big, false),
+            (&big, &apart, false),
+        ] {
+            let c = crossings(x, y, res(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert!(c.overlaps.is_empty(), "{turn} {c:?}");
+            assert!(!shared || !c.meets.is_empty(), "{turn} {c:?}");
+            let total: u32 = c.meets.iter().map(|m| m.multiplicity).sum();
+            assert!(total <= 2, "{turn} {c:?}");
+            for m in &c.meets {
+                assert!(dist(m.at, joint) <= RES, "{turn} {m:?}");
+            }
+        }
+    }
+}
