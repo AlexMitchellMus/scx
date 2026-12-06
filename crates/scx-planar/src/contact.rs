@@ -407,9 +407,18 @@ fn line_arc(l: &LineG, c: &ArcG, res: Iv, acc: &mut Acc<'_>) {
 /// The events of two arcs; `true` when they are proved apart outright (concentric, radii
 /// more than the resolution apart).
 fn arc_arc(p: &ArcG, q: &ArcG, res: Iv, acc: &mut Acc<'_>) -> bool {
-    if p.c == q.c {
+    let v = IP::exact(q.c).sub(p.ic);
+    let d2 = v.norm2();
+    let d = d2.sqrt();
+    // Centres within the resolution are one centre (PF1451: the quarters of a circle read
+    // from a rational NURBS put their centres a rounding apart, where the crossing of the
+    // two circles below is undecided everywhere). Moving `q` onto `p`'s centre moves each
+    // of its points by `d`, so the concentric test holds at the band `res + d`; equal
+    // centres are `d = 0`.
+    if p.c == q.c || greater(res.sq(), d2) == Verdict::Yes {
+        let band = res + Iv::exact(d.hi());
         let dr = p.r - q.r;
-        let far = or(greater(dr, res), greater(-dr, res));
+        let far = or(greater(dr, band), greater(-dr, band));
         if far == Verdict::Yes {
             return true;
         }
@@ -423,9 +432,6 @@ fn arc_arc(p: &ArcG, q: &ArcG, res: Iv, acc: &mut Acc<'_>) -> bool {
         }
         return false;
     }
-    let v = IP::exact(q.c).sub(p.ic);
-    let d2 = v.norm2();
-    let d = d2.sqrt();
     let (r1, r2) = (p.r, q.r);
     let k = d2 + r1.sq() - r2.sq();
     let disc = Iv::exact(4.0) * r1.sq() * d2 - k.sq();

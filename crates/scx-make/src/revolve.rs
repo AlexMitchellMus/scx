@@ -49,11 +49,11 @@ use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_planar::{LoopId, MAX_BEZIER_CTRL, Region, Segment, SegmentRef};
+use scx_planar::{LoopId, MAX_BEZIER_CTRL, Polycurve, Region, Segment, SegmentRef};
 use scx_surface::{
     Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
     Torus,
@@ -213,7 +213,15 @@ pub fn revolve_joined(
 ) -> Result<Made<RevolveFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, joins, frame, turn, false, options, *doc)?;
+    let plan = Plan::new(
+        &Loops::of_region(region),
+        joins,
+        frame,
+        turn,
+        false,
+        options,
+        *doc,
+    )?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
     let walls = build.walls()?;
     let (start, end) = if plan.partial {
@@ -242,7 +250,7 @@ pub fn revolve_sheet(
     let doc = cx.doc;
     cx.stop.check()?;
     let plan = Plan::new(
-        region,
+        &Loops::of_region(region),
         &[],
         frame,
         turn,
@@ -258,6 +266,85 @@ pub fn revolve_sheet(
     })
 }
 
+/// The open (uncapped) revolve of `profile`, placed in `frame`'s `x, y` plane, about
+/// `frame`'s y axis by `turn`: its walls alone, as one sheet (the outside on both sides of
+/// each face), the pin's `revolve` with `cap` false (`create_rotational_sweep`, a face per
+/// curve). Each segment turns to the wall [`revolve`] gives it, a run of arcs of one circle
+/// one wall, and `joins[i]` where segment `i` goes on the curve of segment `i - 1` (the
+/// pieces of one spline: one wall, as [`revolve_joined`]); an open chain's first segment
+/// always starts a run. An open chain's ends each sweep a parallel (or are a pole on the
+/// axis), the sheet's free boundary with, for a partial turn, the profile at each end
+/// angle; a closed one sweeps a band with no ends, open only at a partial turn's ends.
+///
+/// # Errors
+///
+/// As [`revolve`], the polycurve's resolution checked as a region's.
+pub fn revolve_open(
+    profile: &Polycurve,
+    joins: &[bool],
+    frame: &Frame,
+    turn: Turn,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
+    let plan = Plan::new(
+        &Loops::of_chain(profile),
+        &[joins.to_vec()],
+        frame,
+        turn,
+        false,
+        RevolveOptions::default(),
+        *doc,
+    )?;
+    let mut build = Build::new(&plan, Assembly::sheets(doc), true);
+    let walls = build.walls()?;
+    Ok(Made {
+        body: build.asm.finish()?,
+        faces: RevolveSheetFaces { walls },
+    })
+}
+
+/// What a revolve turns: a region's loops (the outer one first, each as the region stores it,
+/// and whether the region turned it from the order given), or one chain of segments.
+struct Loops<'a> {
+    segments: Vec<&'a [Segment]>,
+    turned: Vec<bool>,
+    ids: Vec<LoopId>,
+    /// Whether the one loop is an open chain.
+    open: bool,
+    resolution: Resolution,
+}
+
+impl<'a> Loops<'a> {
+    fn of_region(region: &'a Region) -> Self {
+        Self {
+            segments: core::iter::once(region.outer())
+                .chain(region.holes())
+                .map(scx_planar::Loop::segments)
+                .collect(),
+            turned: core::iter::once(region.outer_reversed())
+                .chain(region.holes_reversed().iter().copied())
+                .collect(),
+            ids: core::iter::once(LoopId::Outer)
+                .chain((0..region.holes().len()).map(LoopId::Hole))
+                .collect(),
+            open: false,
+            resolution: region.resolution(),
+        }
+    }
+
+    fn of_chain(chain: &'a Polycurve) -> Self {
+        Self {
+            segments: vec![chain.segments()],
+            turned: vec![false],
+            ids: vec![LoopId::Outer],
+            open: !chain.closed(),
+            resolution: chain.resolution(),
+        }
+    }
+}
+
 /// The walls of `region` turned a whole turn as the lining of a hollow in the solid `asm` is
 /// writing: the same walls [`revolve`] makes, each facing into the region (its front the
 /// void, its back the solid), in a void region of their own. Returns the assembly with the
@@ -270,7 +357,7 @@ pub(crate) fn revolve_cavity<'d>(
     doc: Document,
 ) -> Result<(Assembly<'d>, Vec<Wall>, Reach), MakeError> {
     let plan = Plan::new(
-        region,
+        &Loops::of_region(region),
         &[],
         frame,
         Turn::Full,
@@ -468,6 +555,10 @@ struct Plan {
     facing: f64,
     /// Whether the region is a cavity: its walls line a hollow of a solid made apart.
     cavity: bool,
+    /// Whether the profile is an open chain ([`revolve_open`]): its one loop's last piece
+    /// does not end where its first starts, so the piece after the last is the chain's end
+    /// (index `count`), with vertices and a parallel of its own.
+    open: bool,
     /// The pieces of each loop, in the region's stored order.
     loops: Vec<Vec<Piece>>,
     /// Each loop's segment count and whether the region turned it.
@@ -482,7 +573,7 @@ struct Plan {
 impl Plan {
     #[allow(clippy::too_many_lines)]
     fn new(
-        region: &Region,
+        profile: &Loops<'_>,
         joins: &[Vec<bool>],
         frame: &Frame,
         turn: Turn,
@@ -490,24 +581,16 @@ impl Plan {
         options: RevolveOptions,
         doc: Document,
     ) -> Result<Self, MakeError> {
-        if region.resolution() != doc.resolution() {
+        if profile.resolution != doc.resolution() {
             return Err(MakeError::Refused(Refusal::Resolution {
-                region: region.resolution(),
+                region: profile.resolution,
                 document: doc.resolution(),
             }));
         }
         let zone = doc.resolution().zone().mm();
-        let loops: Vec<_> = core::iter::once(region.outer())
-            .chain(region.holes())
-            .collect();
-        let turned: Vec<bool> = core::iter::once(region.outer_reversed())
-            .chain(region.holes_reversed().iter().copied())
-            .collect();
-        let ids: Vec<LoopId> = core::iter::once(LoopId::Outer)
-            .chain((0..region.holes().len()).map(LoopId::Hole))
-            .collect();
+        let (loops, turned, ids) = (&profile.segments, &profile.turned, &profile.ids);
         let refs = |l: usize, i: usize| {
-            let n = loops.get(l).map_or(0, |lp| lp.segments().len());
+            let n = loops.get(l).map_or(0, |lp| lp.len());
             SegmentRef {
                 in_loop: ids.get(l).copied().unwrap_or(LoopId::Outer),
                 segment: if turned.get(l).copied().unwrap_or(false) {
@@ -519,8 +602,8 @@ impl Plan {
         };
         // Which side of the axis the region is on, and whether it reaches across.
         let mut reaches = Vec::new();
-        for (l, lp) in loops.iter().enumerate() {
-            for (i, s) in lp.segments().iter().enumerate() {
+        for (l, &lp) in loops.iter().enumerate() {
+            for (i, s) in lp.iter().enumerate() {
                 let at = refs(l, i);
                 reaches.push((
                     at,
@@ -570,33 +653,33 @@ impl Plan {
         let mut pieces = Vec::with_capacity(loops.len());
         let mut shared = Vec::with_capacity(loops.len());
         let mut splines = Vec::new();
-        for (l, lp) in loops.iter().enumerate() {
-            let mut out = Vec::with_capacity(lp.segments().len());
+        for (l, &lp) in loops.iter().enumerate() {
+            let mut out = Vec::with_capacity(lp.len());
             let mut same = Vec::new();
             let runs = if options.join_arcs {
-                arc_runs::join_circle_arcs(lp.segments())
+                arc_runs::join_circle_arcs(lp)
             } else {
-                arc_runs::lone(lp.segments())
+                arc_runs::lone(lp)
             };
-            let n = lp.segments().len();
+            let n = lp.len();
             let given_joins = joins.get(l).map_or(&[][..], Vec::as_slice);
-            let joined = crate::extrude::joins_in_loop(
+            let mut joined = crate::extrude::joins_in_loop(
                 given_joins,
                 turned.get(l).copied().unwrap_or(false),
                 n,
             );
-            for item in curve_runs(runs, &joined, lp.segments()) {
+            // An open chain's first segment starts a run: nothing comes before it.
+            if profile.open
+                && let Some(first) = joined.first_mut()
+            {
+                *first = false;
+            }
+            for item in curve_runs(runs, &joined, lp, profile.open) {
                 let run = match item {
                     Item::Arcs(run) => run,
                     Item::Curve(members) => {
-                        let piece = spline_piece(
-                            lp.segments(),
-                            &members,
-                            &|i| refs(l, i),
-                            side,
-                            zone,
-                            &mut splines,
-                        )?;
+                        let piece =
+                            spline_piece(lp, &members, &|i| refs(l, i), side, zone, &mut splines)?;
                         let first = piece.at.segment;
                         same.extend(members.iter().skip(1).map(|&i| (refs(l, i).segment, first)));
                         out.push(piece);
@@ -617,10 +700,7 @@ impl Plan {
                     }
                 }
                 for &i in &run.members {
-                    let s = lp
-                        .segments()
-                        .get(i)
-                        .ok_or(MakeError::Defect(Defect::Interval))?;
+                    let s = lp.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
                     pieces_of(s, refs(l, i), side, zone, &mut out)?;
                 }
             }
@@ -629,8 +709,8 @@ impl Plan {
         }
         let given = loops
             .iter()
-            .zip(&turned)
-            .map(|(lp, &t)| (lp.segments().len(), t))
+            .zip(turned.iter())
+            .map(|(lp, &t)| (lp.len(), t))
             .collect();
         Ok(Self {
             origin: frame.origin(),
@@ -640,6 +720,7 @@ impl Plan {
             sweep,
             facing: if cavity { -side } else { side },
             cavity,
+            open: profile.open,
             loops: pieces,
             given,
             shared,
@@ -1176,11 +1257,17 @@ enum Item {
 }
 
 /// The loop of `n` segments' runs of arcs `arcs` with the runs of one curve that `joins` (in
-/// loop order) asks for laid over them, in loop order. A run of one curve whose segments are
+/// loop order) asks for laid over them, in loop order (an `open` chain's from its first
+/// segment). A run of one curve whose segments are
 /// all in one run of arcs is left to that run (the circle's exact wall); a run of arcs that
 /// shares a segment with a run of one curve is broken into its segments. A loop that is one
 /// run all round is its two halves, so every run has two ends.
-fn curve_runs(arcs: Vec<arc_runs::Run>, joins: &[bool], segments: &[Segment]) -> Vec<Item> {
+fn curve_runs(
+    arcs: Vec<arc_runs::Run>,
+    joins: &[bool],
+    segments: &[Segment],
+    open: bool,
+) -> Vec<Item> {
     let n = segments.len();
     let mut curves: Vec<Vec<usize>> = crate::extrude::runs_of(joins, n)
         .into_iter()
@@ -1227,6 +1314,8 @@ fn curve_runs(arcs: Vec<arc_runs::Run>, joins: &[bool], segments: &[Segment]) ->
             items.push((first, Item::Curve(run)));
         }
     }
+    // An open chain's runs never cross its start: they stay in the chain's order.
+    let base = if open { 0 } else { base };
     items.sort_by_key(|&(first, _)| (first + n - base) % n.max(1));
     items.into_iter().map(|(_, item)| item).collect()
 }
@@ -1446,9 +1535,28 @@ impl<'p, 'd> Build<'p, 'd> {
         self.plan.loops.get(l).map_or(0, Vec::len)
     }
 
+    /// The piece after piece `j` of loop `l`: round the loop, or for an open chain's last
+    /// piece the chain's end, `count`.
+    fn next(&self, l: usize, j: usize) -> usize {
+        if self.plan.open {
+            j + 1
+        } else {
+            (j + 1) % self.count(l)
+        }
+    }
+
+    /// Where piece `j` of loop `l` starts; an open chain's end (`j` its count) is where its
+    /// last piece ends.
+    fn start(&self, l: usize, j: usize) -> Result<Rh, MakeError> {
+        if self.plan.open && j > 0 && j == self.count(l) {
+            return Ok(self.piece(l, j - 1)?.b);
+        }
+        Ok(self.piece(l, j)?.a)
+    }
+
     /// The vertex at piece `j`'s start, at angle `k`.
     fn vertex(&mut self, l: usize, j: usize, k: usize) -> Result<VertexId, MakeError> {
-        let p = self.piece(l, j)?.a;
+        let p = self.start(l, j)?;
         let k = if p.r == 0.0 { 0 } else { k };
         if let Some(&v) = self.vertices.get(&(l, j, k)) {
             return Ok(v);
@@ -1464,7 +1572,7 @@ impl<'p, 'd> Build<'p, 'd> {
         if let Some(&e) = self.parallels.get(&(l, j)) {
             return Ok(e);
         }
-        let p = self.piece(l, j)?.a;
+        let p = self.start(l, j)?;
         let [k0, k1] = self.plan.ends();
         let ends = [self.vertex(l, j, k0)?, self.vertex(l, j, k1)?];
         let circle = Circle::new(self.plan.axial(p.h)?, Length::from_mm(p.r), Sense::Forward)?;
@@ -1482,7 +1590,7 @@ impl<'p, 'd> Build<'p, 'd> {
             return Ok(m);
         }
         let p = self.piece(l, j)?;
-        let next = (j + 1) % self.count(l);
+        let next = self.next(l, j);
         let (va, vb) = (self.vertex(l, j, k)?, self.vertex(l, next, k)?);
         let m = match p.shape {
             Shape::Line => self.asm.line(va, vb)?,
@@ -1605,7 +1713,7 @@ impl<'p, 'd> Build<'p, 'd> {
         if let Some(phi) = p.shape.phi() {
             return self.ellipse_wall(l, j, p, surface, phi);
         }
-        let next = (j + 1) % self.count(l);
+        let next = self.next(l, j);
         let flip = self.plan.facing < 0.0;
         let turn = |s: Sense| if flip { s.reversed() } else { s };
         let plane = matches!(p.kind, Kind::Plane { .. });
@@ -1656,7 +1764,7 @@ impl<'p, 'd> Build<'p, 'd> {
         phi: [f64; 2],
     ) -> Result<FaceId, MakeError> {
         let plan = self.plan;
-        let next = (j + 1) % self.count(l);
+        let next = self.next(l, j);
         let s = (phi[1] - phi[0]).signum() * plan.facing;
         let mirrored = plan.facing < 0.0;
         // `v` is the generator's parameter over `[0, n]`, which runs up the ellipse's `phi`
@@ -1751,7 +1859,8 @@ impl<'p, 'd> Build<'p, 'd> {
 
     /// Loop `l`'s pieces numbered by run: a run is the pieces between two pieces on the axis
     /// (those are numbered 0, unused: they have no wall). A loop with at most one piece on the axis is
-    /// one run, 0.
+    /// one run, 0. An open chain's runs are numbered from its start, a run ending at each piece
+    /// on the axis.
     fn axis_runs(&self, l: usize) -> Result<Vec<usize>, MakeError> {
         let n = self.count(l);
         let on = |j: usize| self.piece(l, j).map(|p| p.kind == Kind::OnAxis);
@@ -1766,6 +1875,20 @@ impl<'p, 'd> Build<'p, 'd> {
         let Some(first) = first else {
             return Ok(runs);
         };
+        if self.plan.open {
+            // An open chain's runs are in its order: nothing joins its end to its start.
+            let (mut r, mut seen) = (0, false);
+            for (j, slot) in runs.iter_mut().enumerate() {
+                if on(j)? {
+                    r += usize::from(seen);
+                    seen = false;
+                } else {
+                    *slot = r;
+                    seen = true;
+                }
+            }
+            return Ok(runs);
+        }
         let mut r = 0;
         let mut seen = false;
         for j in (first + 1..n).chain(0..=first) {

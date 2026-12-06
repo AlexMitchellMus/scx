@@ -352,6 +352,24 @@ impl Path {
         Self::build(pieces, res, self.smooth)
     }
 
+    /// The path of `pieces` under the G1 rule `smooth` (the most `|t1 - t0|` of two unit
+    /// tangents read as one at a joint, [`Path::smooth`]): a path stated as a record holds
+    /// it, rebuilt to the bit.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Path::new`].
+    pub fn with_smooth(pieces: &[Piece], res: Resolution, smooth: f64) -> Result<Self, FrameError> {
+        Self::build(pieces, res, smooth)
+    }
+
+    /// The path's G1 rule: the most `|t1 - t0|` of two unit tangents read as one at a joint
+    /// ([`G1_TANGENTS`], or more for a path built [`Path::reaching`]).
+    #[must_use]
+    pub const fn smooth(&self) -> f64 {
+        self.smooth
+    }
+
     fn build(pieces: &[Piece], res: Resolution, smooth: f64) -> Result<Self, FrameError> {
         if pieces.is_empty() || pieces.len() > MAX_PIECES {
             return Err(FrameError::Pieces(pieces.len()));
