@@ -80,7 +80,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Surface, TangentField, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm};
@@ -90,7 +90,8 @@ use super::three_two::on_line;
 use super::{MixedError, Solved, inside, run_faces, surface, trim_to};
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::open_end::Interpolant;
-use crate::{BlendFace, FaceEnd, Plan, Rib};
+use crate::{BlendAsk, BlendFace, FaceEnd, Plan, Rib};
+use scx_surface::blend::Section;
 
 /// The step of the concave N x N corner that refuses ([`MixedError::ConcaveNxN`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,16 @@ pub enum ConcaveNxNStep {
     },
     /// Two of the corner's points coincide.
     NoRoom,
+    /// `K` is a chamfer: the pin's rail-rail interpolation for a `Linear` opposite edge is the
+    /// line between the mates (`calc_rail_rail_interpolation`'s `create_line_segment`), and
+    /// its concave N x N corner then tests the line's side at the corner vertex
+    /// (`test_rail_rail_interpolation_curve`), whose unitize of the line's zero curvature
+    /// refuses: the pin refuses every such corner (row `PF1288`; docs/12
+    /// `concave-nxn-chamfer-k-refuses`). Decided up front from the asks.
+    ChamferK {
+        /// `K`'s edge.
+        edge: EdgeId,
+    },
     /// The patch's algebra refuses (a side's tangent off its neighbour's plane at a
     /// corner, twists that do not agree, a weight not positive).
     Patch {
@@ -138,6 +149,7 @@ impl ConcaveNxNStep {
             Self::Crossing { .. } => "concave_nxn_crossing",
             Self::Mate { .. } => "concave_nxn_mate",
             Self::NoRoom => "concave_nxn_no_room",
+            Self::ChamferK { .. } => "concave_nxn_chamfer_k",
             Self::Patch { .. } => "concave_nxn_patch",
         }
     }
@@ -160,7 +172,8 @@ const fn patch(step: MixedStep) -> CornerError {
 ///
 /// # Errors
 ///
-/// [`CornerError::Mixed`] with [`MixedError::ConcaveNxN`] naming the step, or the round
+/// [`CornerError::Mixed`] with [`MixedError::ConcaveNxN`] naming the step
+/// ([`ConcaveNxNStep::ChamferK`] where `K` is a chamfer, the pin's refusal), or the round
 /// patch's [`MixedError::NotClosedForm`]; [`CornerError::Faces`] where the rounds' face
 /// ends are not the corner's three; [`CornerError::Trim`] where a rail does not reach its
 /// new end; [`CornerError::Pcurve`] for a pcurve.
@@ -168,6 +181,7 @@ const fn patch(step: MixedStep) -> CornerError {
 pub(crate) fn corner(
     body: &Brep,
     plan: &Plan,
+    asks: &[BlendAsk],
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     tolerance: Length,
@@ -236,6 +250,11 @@ pub(crate) fn corner(
     let (&[k], true) = (odd.as_slice(), bends.iter().all(Option::is_some)) else {
         return Err(refuse(ConcaveNxNStep::Roles));
     };
+    // the pin's Linear opposite edge: its line side refuses at the corner test (the step's doc)
+    let ek = edges.get(k).copied().ok_or(CornerError::Faces)?;
+    if crate::corner::ask_of(plan, asks, ek).is_some_and(|x| x.section == Section::Chord) {
+        return Err(refuse(ConcaveNxNStep::ChamferK { edge: ek }));
+    }
     let (a, b) = match k {
         0 => (1, 2),
         1 => (0, 2),
@@ -346,7 +365,7 @@ pub(crate) fn corner(
         let u1 = u_of(plan, e, &srf, to).map_err(CornerError::Mixed)?;
         Ok((srf, u0, u1))
     };
-    let (ek, ea, eb) = (edge_of(k)?, edge_of(a)?, edge_of(b)?);
+    let (ea, eb) = (edge_of(a)?, edge_of(b)?);
     let (srf_k, uk0, uk1) = patch_of(ek, fb, fa)?;
     let (srf_a, ua, _) = patch_of(ea, fa, ta)?;
     let (srf_b, ub, _) = patch_of(eb, fb, tb)?;
@@ -822,51 +841,21 @@ impl TSide {
             .map(|c| Curve2::Nurbs(Arc::new(c)))
     }
 
-    /// The point, first and second derivative of the side at `t` (in piece `i`'s parameter).
-    fn jet(&self, i: usize, t: f64) -> Option<(Point2, Vec2, Vec2)> {
-        let (p, w) = self.pieces.get(i)?;
-        // homogeneous Bezier, its value and two derivatives by de Casteljau on the hodographs
-        let h: Vec<[f64; 3]> = p
-            .iter()
-            .zip(w)
-            .map(|(q, &x)| [q.x * x, q.y * x, x])
-            .collect();
-        let eval = |c: &[[f64; 3]]| -> [f64; 3] {
-            let mut b = c.to_vec();
-            while b.len() > 1 {
-                b = b
-                    .iter()
-                    .zip(b.iter().skip(1))
-                    .map(|(a, c)| {
-                        [
-                            a[0] + (c[0] - a[0]) * t,
-                            a[1] + (c[1] - a[1]) * t,
-                            a[2] + (c[2] - a[2]) * t,
-                        ]
-                    })
-                    .collect();
-            }
-            b.first().copied().unwrap_or([f64::NAN; 3])
+    /// The point, first and second derivative of the side at `t` in piece `i`'s parameter,
+    /// read off `curve`, the side's [`TSide::chart_curve`], by scx-curve's evaluator (piece
+    /// `i` covers `brk[i]..brk[i + 1]` of it; an interior break is read from piece `i`'s
+    /// side). `None` where the piece is not one of the side's.
+    fn jet(&self, curve: &Curve2, i: usize, t: f64) -> Option<(Point2, Vec2, Vec2)> {
+        let (&b0, &b1) = (self.brk.get(i)?, self.brk.get(i + 1)?);
+        let len = b1 - b0;
+        let side = if t >= 1.0 && i + 2 < self.brk.len() {
+            Approach::Below
+        } else {
+            Approach::Above
         };
-        let hodo = |c: &[[f64; 3]]| -> Vec<[f64; 3]> {
-            let d = c.len().saturating_sub(1) as f64;
-            c.iter()
-                .zip(c.iter().skip(1))
-                .map(|(a, b)| [(b[0] - a[0]) * d, (b[1] - a[1]) * d, (b[2] - a[2]) * d])
-                .collect()
-        };
-        let d1 = hodo(&h);
-        let d2 = hodo(&d1);
-        let (h0, h1) = (eval(&h), eval(&d1));
-        let h2 = if d2.is_empty() { [0.0; 3] } else { eval(&d2) };
-        let w0 = h0[2];
-        let pt = Point2::new(h0[0] / w0, h0[1] / w0);
-        let v1 = Vec2::new((h1[0] - h1[2] * pt.x) / w0, (h1[1] - h1[2] * pt.y) / w0);
-        let v2 = Vec2::new(
-            (h2[0] - 2.0 * h1[2] * v1.x - h2[2] * pt.x) / w0,
-            (h2[1] - 2.0 * h1[2] * v1.y - h2[2] * pt.y) / w0,
-        );
-        Some((pt, v1, v2))
+        let j = curve.jet::<2>(b0 + len * t, side);
+        let [d1, d2] = j.d;
+        Some((j.point, d1 * len, d2 * (len * len)))
     }
 
     /// The pin's `test_rail_rail_interpolation_curve`: `vertex` dropped onto the side (its
@@ -877,7 +866,9 @@ impl TSide {
     /// a retry). `None` where the side does not evaluate.
     fn vertex_on_convex_side(&self, vertex: Point2) -> Option<bool> {
         const CANDIDATES: usize = 64;
-        let dist = |i: usize, t: f64| -> Option<f64> { Some(self.jet(i, t)?.0.distance(vertex)) };
+        let curve = self.chart_curve()?;
+        let dist =
+            |i: usize, t: f64| -> Option<f64> { Some(self.jet(&curve, i, t)?.0.distance(vertex)) };
         let mut best = (f64::INFINITY, 0, 0.0);
         for i in 0..self.pieces.len() {
             for j in 0..=CANDIDATES {
@@ -900,7 +891,7 @@ impl TSide {
                 lo = m1;
             }
         }
-        let (p, d1, d2) = self.jet(i, 0.5 * (lo + hi))?;
+        let (p, d1, d2) = self.jet(&curve, i, 0.5 * (lo + hi))?;
         let tt = d1.dot(d1);
         if tt.is_nan() || tt == 0.0 {
             return None;
@@ -1151,6 +1142,7 @@ mod tests {
             panic!("a curve");
         };
         assert_eq!(c.weights(), None);
+        assert!(one(&[1.0; 3]).jet(&Curve2::Nurbs(c), 1, 0.5).is_none());
         assert!(tangent_numerator(&[Point3::ORIGIN; 4], &[1.0, 2.0, 1.0, 1.0]).is_none());
     }
 
@@ -1182,18 +1174,65 @@ mod tests {
         let x = meeting(s, ds, e, de).unwrap();
         assert!(x.distance(Point2::new(-1.0, -1.0)) < 1e-15);
         let c = wr300_cubic(s, ds, e, de, x).unwrap();
-        let (p0, d0, _) = c.jet(0, 0.0).unwrap();
-        let (p1, d1, _) = c.jet(1, 1.0).unwrap();
+        let cc = c.chart_curve().unwrap();
+        let (p0, d0, _) = c.jet(&cc, 0, 0.0).unwrap();
+        let (p1, d1, _) = c.jet(&cc, 1, 1.0).unwrap();
         assert!(p0.distance(s) < 1e-15 && p1.distance(e) < 1e-15);
         assert!((d0.x * ds.y - d0.y * ds.x).abs() < 1e-12 && d0.dot(ds) > 0.0);
         assert!((d1.x * de.y - d1.y * de.x).abs() < 1e-12 && d1.dot(de) < 0.0);
         // C2 at the knot (each piece's parameter is half the curve's)
-        let ((a, da, dda), (b, db, ddb)) = (c.jet(0, 1.0).unwrap(), c.jet(1, 0.0).unwrap());
+        let ((a, da, dda), (b, db, ddb)) =
+            (c.jet(&cc, 0, 1.0).unwrap(), c.jet(&cc, 1, 0.0).unwrap());
         assert!(a.distance(b) < 1e-15 && (da - db).length() < 1e-12);
         assert!((dda - ddb).length() < 1e-12);
         // the first arm is 0.3 of the way to the crossing
         let (q, _) = c.pieces.first().unwrap();
         assert!(q[1].distance(Point2::new(1.8, -1.0)) < 1e-15);
         assert!(c.chart_curve().is_some());
+    }
+
+    /// The side's jet is scx-curve's (row `PF1633`): on the arc side (a quarter circle of
+    /// radius 2 about `(2, -2)`) every point is on the circle, the first derivative square to
+    /// the radius and the curvature `1/2` toward the centre; on two pieces each piece's
+    /// derivatives are in its own parameter.
+    #[test]
+    fn the_sides_jet_is_scx_curves_in_each_pieces_parameter() {
+        let (s, e) = (Point2::new(0.0, -2.0), Point2::new(2.0, 0.0));
+        let (pts, w) = interpolant(s, e, Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap();
+        let arc = TSide {
+            brk: vec![0.0, 1.0],
+            pieces: vec![(pts, w)],
+        };
+        let cc = arc.chart_curve().unwrap();
+        let o = Point2::new(2.0, -2.0);
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let (p, d1, d2) = arc.jet(&cc, 0, t).unwrap();
+            assert!((p.distance(o) - 2.0).abs() < 1e-14, "t {t}");
+            assert!((p - o).dot(d1).abs() < 1e-13 * d1.length(), "t {t}");
+            let k = (d1.x * d2.y - d1.y * d2.x) / (d1.length() * d1.dot(d1));
+            assert!((k.abs() - 0.5).abs() < 1e-12, "t {t}: {k}");
+            assert!((o - p).dot(d2 - d1 * (d2.dot(d1) / d1.dot(d1))) > 0.0);
+        }
+        // two pieces of one line over [0, 0.25, 1]: the derivative is the piece's chord
+        let line = TSide {
+            brk: vec![0.0, 0.25, 1.0],
+            pieces: vec![
+                (
+                    vec![Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)],
+                    vec![1.0; 2],
+                ),
+                (
+                    vec![Point2::new(1.0, 0.0), Point2::new(4.0, 0.0)],
+                    vec![1.0; 2],
+                ),
+            ],
+        };
+        let cl = line.chart_curve().unwrap();
+        let (p, d1, d2) = line.jet(&cl, 1, 0.5).unwrap();
+        assert!(p.distance(Point2::new(2.5, 0.0)) < 1e-15);
+        assert!((d1 - Vec2::new(3.0, 0.0)).length() < 1e-14 && d2.length() < 1e-14);
+        let (p, d1, _) = line.jet(&cl, 0, 1.0).unwrap();
+        assert!(p.distance(Point2::new(1.0, 0.0)) < 1e-15);
+        assert!((d1 - Vec2::new(1.0, 0.0)).length() < 1e-14);
     }
 }

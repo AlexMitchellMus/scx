@@ -1829,6 +1829,14 @@ Evidence: the pin's sweep table and `the_profile_check_holds_the_building_kernel
 
 Evidence: the pin's source at the current pin, read with `create_canonical`'s knot handling (`b_spline_curve/p1.rs`). No pin probe has been run (research 88, "blend-rails1 port slice 2 as built").
 
+### `concave-nxn-chamfer-k-refuses`
+
+**The pin refuses every concave N x N corner whose opposite edge `K` is a chamfer.** For a `Linear` opposite edge, `calc_rail_rail_interpolation_with_solvers` (`fillet_geom/p2.rs`) makes the side on `T` the line between the two mates (`create_line_segment`). At an `NByNConcave` corner it then calls `test_rail_rail_interpolation_curve` (`fillet_corner/p1.rs`) on that line, which unitizes the curve's second derivative at the corner vertex's foot. A line has none, so the unitize refuses (`Vec3::unitize: zero-length vector`, surfacing as `corner_edges_not_computed` / `EdgeGeometryNotCalculated`), and the corner never builds. The `Linear` branch is dead at this corner.
+- The truth: such a corner exists (a straight side on the plane `T`, the chamfer's cut, the rounds' sections) and could be filled; the refusal is a defect of the corner test, not of the shape.
+- scx (row `PF1288`, blend-rails2 slice 1): refuses the same corners by name, up front from the asks: `ConcaveNxNStep::ChamferK` (`concave_nxn_chamfer_k`, kind Unsupported). Building it would be beyond the pin (a chamfer patch for `K` and a G1 fill to a ruled side), left for after parity.
+
+Evidence: pin probe (blend-rails2), `FilletSession::prepare_per_edge_constant_radius` with `Linear` on `K`: `box_diff_cyl`'s body with the groove's end arcs chamfered 0.05 to 1.5 over the other edges rounded 0.1, and an L-shaped step (`[-5, 5]^3` less `[0, 6]^3`) with its step edge chamfered 0.3 and 1.0 over 0.5 rounds: all refuse at `calc_corner_edge_geom`. The same bodies with `K` rounded build (953.650086638743 for the groove at 1.0; 868.590427536917 for the step at 0.3 over 0.5).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

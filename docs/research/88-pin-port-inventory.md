@@ -48554,3 +48554,52 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 - Tests: the two count rows (refused -> built truth) with their closed-form TRUTHS; `pin_move_pm1_3a` (scx's own construction of the same sphere cases) unchanged and passing. Not portable as a scx-blend test: the pin body's topology (two-edge rim, no touch, no collapsed pole) comes from the pin's Boolean; scx's Boolean records the touch and the pole's edge. Seen on the way: `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_little_builds` is `#[ignore]`d but passes on main too.
 - Cost: scx op (difftest run of the case less one matching nothing, instructions:u, one pinned core, best of 3, includes volume and checks): 457.9M (pt-8645), 446.7M (pt-92f9); main refused both. Pin op: not measured (pin-cost.sh has no driver for the pin-test captures).
 - sampled: none. retries: none (the up-front plan choice, no fallback). slow-downs: not measured beyond the op above (batch case-cost); the added work is one chain lookup at a two-link Join and one axis check per pole. solidcore bugs: none. pin-shape: none.
+
+## blend-rails2 port slice 1 as built (12-06, PF1633 + PF1288)
+
+Branch `area-blend-rails2-1`. Three pieces.
+
+**PF1633.** `mixed::concave_nxn::TSide::jet` no longer evaluates the side's rational Bezier pieces with its own de
+Casteljau on homogeneous hodographs (which answered NaN for an empty piece). It reads the side's `chart_curve` (one
+`Curve2` over `[0, 1]`, interior breaks at full multiplicity) with scx-curve's `Curve2::jet`, mapped to the piece's
+parameter (derivatives times the piece's length, an interior break read from the piece's own side). One evaluator.
+`vertex_on_convex_side` builds the curve once per call.
+
+**PF1288, chamfer `K`.** The pin's `Linear` branch (`calc_rail_rail_interpolation_with_solvers`: the side on `T` is the
+line between the mates) cannot build at a concave N x N corner: the corner then runs `test_rail_rail_interpolation_curve`
+on the line, whose unitize of a zero curvature refuses. Probed at 303f928276: `box_diff_cyl`'s body with its end arcs
+chamfered 0.05 to 1.5 (rest rounded 0.1) and an L-step with its step edge chamfered all refuse
+(`corner_edges_not_computed`). scx refused it as `NotClosedForm` (K's round patch); it now refuses up front by name,
+`ConcaveNxNStep::ChamferK` (`concave_nxn_chamfer_k`, Unsupported), read from the asks (`Section::Chord` on `K`); docs/12
+`concave-nxn-chamfer-k-refuses`. Building it is beyond the pin.
+
+**PF1288, built-corner tests (test-gaps line).** A leaning L-step (the block `[-5, 5]^3` less a block cut from its
+corner, turned about an axis through the top's corner) puts a concave N x N corner on the top. Leaning both walls alike
+gives the circular-arc side, one wall the parabola; both build in scx and the pin, Solid and clean, within `1e-5` of the
+pin's volume (arc 813.620213171218 vs pin 813.627690156889, 9.2e-6; parabola 897.576077815457 vs 897.575262748241,
+9.1e-7: the corner face's interior is not the pin's). No constructed case reaches the cubic Hermite.
+
+**Found on the way (not fixed here; rows asked of the coordinator).** On the same leaning-step family the pin builds
+and scx refuses: lean 30 / 45 about `x` and 45 about `(1, -3, 0)` (`NotClosedForm` from a round patch; pin 920.997950154457,
+921.049401963910, 940.829096047214, 954.537147721052); lean -25 and -20 with K 0.1 / r 1 about `(1, -1, 0)` (`concave_nxn_patch`
+`Table`; pin 759.767913926005, 768.775183094849); lean -25 about `(1, -3, 0)` (`Finish SidesDisagree`; pin 773.811178188267).
+Two WR-300 bodies about `x` (lean -25 K 0.2 r 0.5; lean -20 K 0.1 r 1) build Solid but with check findings. A curved `T`
+(a block with its `+x` side a cylinder of radius 20 or 8, an L-step cut into it, K 0.3 / 1.0 over 0.5) builds in the pin
+(878.249224135011, 879.248684980870, 852.706879172222, 853.694903446897) and scx refuses `concave_nxn_faces`: the
+curved-`T` piece needs mates on non-cylinder rounds and a Sampled fill, a design job.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers`: partial. Linear now the pin's refusal by
+  name; curved `T` left.
+- `fillet_corner::p1::FilletCorner::test_rail_rail_interpolation_curve` -> `TSide::vertex_on_convex_side` (whole; its
+  jet now scx-curve's).
+
+Tests: added unit `the_sides_jet_is_scx_curves_in_each_pieces_parameter`; difftest
+`a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face` (about 45 s locally) and
+`a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it`; the WR-300 unit test reads the new jet.
+None removed. `box_diff_cyl` replay rows: 6 built, unchanged.
+
+sampled: none. retries: none. slow-downs: the jet now goes through `Curve2::jet` on a NURBS curve (a knot span search
+per evaluation) instead of a direct Bezier evaluation, at most 64 + 160 evaluations per concave N x N corner: not
+measured, well under a millisecond; nothing else added. solidcore bugs: `concave-nxn-chamfer-k-refuses` (new).
+pin-shape: none.
