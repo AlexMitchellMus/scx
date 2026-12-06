@@ -44601,3 +44601,38 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+## tess-pole1 port slice 1 as built (12-06, area-tess-pole1-1): a ball dimpled a hair from its cutter's pole meshes (PF1558)
+
+- Case: brep-bench `singular/ball-dimpled-a-hair-from-its-cutters-pole` (BB4). The small ball's
+  pole lies 80 nm inside the large one, so the dimple's rim passes about 0.1 um from it. The
+  rim's samples are spaced by the chord in space, and near the pole two of them a few tenths of
+  a mm apart are more than half a turn apart in the sphere's `u`. The straight side between them
+  in `uv` then runs across the pole from its chord: every centroid refining added beside it lay
+  on that far side, the triangles on it faced out of the ball, and after 32 rounds the face was
+  refused `Refinement` at every chord (5e-5 of the diagonal up to 1 mm).
+- Rule: `scx_tess::curved::Rules::side_fails` on a round surface (sphere, torus) takes a side off
+  the poles spanning half a turn of `u` or more as failing alone, as it already did on a ruled
+  one, so the side is cut on its edge (the PF713 route) instead of points being added beside it.
+  Each half then runs the edge's own `uv`. The rule is read only for a boundary side of a
+  triangle that already fails its bound.
+- Pin: no rule to port. The pin's pole code (`pole.rs` `split_turning`, `PoleNode`, `PoleRule`;
+  `mesher/poles.rs`) gives normals at poles and classifies pole nodes; its boundary sides are
+  never split (`mesher/sag.rs`), and its edge and grid sampling hold each segment to a quarter
+  turn of its own curve or iso-line (`QUARTER_TURN`, `uv::limits`), not of the surface's `u`. A
+  pin probe of `solidcore_tess::plan` on the same body: at 0.01 and 0.1 the dimple is meshed with
+  one triangle at the pole facing out of the small ball (1 of 200, 1 of 23); at the runner's
+  chord and at 1 the dimple is left unmeshed. docs/12 `dimple-near-pole-mesh-fold`. scx meshes
+  every chord with no oracle violation.
+- Mapping: none (beyond the pin; no ledger key changes).
+- Tests: `scx-boolean lens_near_pole::ball_dimpled_a_hair_from_its_cutters_pole_meshes_at_every_chord`
+  (5e-5 of the diagonal, 0.01, 0.1, 1: no `scx_testkit::mesh` violation, volume within the
+  chord's bound of the closed form); `scx-tess curved::tests::a_round_side_half_round_its_pole_fails_alone`.
+  No tests removed. No pin tests to port (the pin has none for this).
+- Cost (instructions:u, one core, best of 3; op = make+mesh minus make): scx's mesh of the
+  dimpled ball 549.2M at 0.01 (pin 692.7M, 0.79x), 44.9M at 0.1 (pin 96.1M, 0.47x), 1666M at
+  the runner's chord (the pin leaves the dimple unmeshed there). On main all three were refused
+  after 32 rounds. Added work: one `u` span compare per boundary side of a triangle that fails
+  its bound; where it cuts, the body's edges are cut and meshed again (the existing cut round).
+- sampled: none. retries: none (a cut asked by a stated bound, the PF713 route). solidcore
+  bugs: `dimple-near-pole-mesh-fold`. pin-shape: none.

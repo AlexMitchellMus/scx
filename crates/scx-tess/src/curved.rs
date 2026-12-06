@@ -361,6 +361,14 @@ impl Rules {
     /// puts inside then does, else at the smaller). No point inside a triangle on such a side
     /// brings the triangle within its bounds: a boundary side is cut instead (PF713, a curved
     /// edge sampled within the chord by its own bound and past it by the face's).
+    ///
+    /// A side off the poles spanning half a turn of `u` or more fails on a round surface too, as
+    /// on a ruled one. Near a sphere's pole an edge's `u` sweeps round
+    /// quickly, so a side short in space can run half round the pole in `uv`: its middle in
+    /// `uv` is then a point across the pole from the chord, every point refining puts beside it
+    /// lies on that far side, and the triangles on the side fold however many are added (PF1558,
+    /// a ball dimpled a hair from its cutter's pole, whose rim passes about 0.1 um from the pole).
+    /// Cut, the side's halves run the edge's own `uv`, each less than half round.
     fn side_fails(&self, c: &Corners, i: usize, j: usize) -> bool {
         let at = |k: usize| Some((*c.uv.get(k)?, *c.at.get(k)?, *c.pole.get(k)?));
         let (Some(a), Some(b), Some(third)) = (at(i), at(j), at(3 - i - j)) else {
@@ -395,6 +403,9 @@ impl Rules {
                 2.0 * rho * s * s
             }
             Kind::Round { rho, pinch, .. } => {
+                if !(a.2 || b.2) && (self.u.angle(b.0.x) - self.u.angle(a.0.x)).abs() >= PI {
+                    return true;
+                }
                 let r2 = long / 4.0;
                 if pinch || r2.is_nan() {
                     return false;
@@ -2446,6 +2457,38 @@ mod tests {
             pole: [true, false, false],
         };
         (c, surface)
+    }
+
+    /// A side of a ball of radius 0.8 near its pole, from `u` 0.08 to `to`, along the row `v`
+    /// 0.03 (0.075 mm round the pole), with a third corner on the pole.
+    fn round_side(to: f64) -> (Rules, Corners) {
+        let surface: Surface =
+            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(0.8), Sense::Forward)
+                .unwrap()
+                .into();
+        let spec =
+            TessSpec::new(Length::from_mm(0.1), scx_num::units::Resolution::DEFAULT).unwrap();
+        let uv = [[0.08, 0.03], [to, 0.03], [0.0, 0.0]].map(|[u, v]| Point2::new(u, v));
+        let c = Corners {
+            uv,
+            at: uv.map(|q| surface.point(q)),
+            pole: [false, false, true],
+        };
+        (Rules::of(&surface, &spec).unwrap(), c)
+    }
+
+    /// PF1558: a ball's side half round its pole in `uv` fails alone though it is short in
+    /// space (no point beside it keeps its triangles from folding), and one less than half round
+    /// does not; a side from the pole is never cut so.
+    #[test]
+    fn a_round_side_half_round_its_pole_fails_alone() {
+        let (rules, c) = round_side(0.59);
+        assert!((c.at[1] - c.at[0]).length() < 0.16);
+        assert!(rules.side_fails(&c, 0, 1));
+        let (rules, c) = round_side(0.5);
+        assert!(!rules.side_fails(&c, 0, 1));
+        let (rules, c) = round_side(0.59);
+        assert!(!rules.side_fails(&c, 0, 2) && !rules.side_fails(&c, 1, 2));
     }
 
     #[test]
