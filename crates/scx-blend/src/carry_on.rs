@@ -1169,11 +1169,11 @@ pub(crate) fn carry_on(
     }
     let warnings = settle(&mut out, cx.scratch, mark);
     let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
-    Ok(Some(Blended {
-        done: Done::new(out, changes, report),
+    Ok(Some(Blended::new(
+        Done::new(out, changes, report),
         made,
-        fills: Vec::new(),
-    }))
+        Vec::new(),
+    )))
 }
 
 /// The composed Booleans' changes as the blend's own: each made face is made from its edge,

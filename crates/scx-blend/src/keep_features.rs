@@ -1255,6 +1255,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         mut fills,
+        removed,
     } = blend_with(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
@@ -1372,9 +1373,8 @@ pub(crate) fn blend_kept(
     }
     let report = reported(&at, work);
     Ok(Blended {
-        done: Done::new(at, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(at, changes, report), made, fills)
     })
 }
 
