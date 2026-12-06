@@ -2237,7 +2237,7 @@ fn ring_grown(
                 pieces.push((c.clone(), lo, hi));
             }
         }
-        each.push((face, bound_curves(body, r)?, pieces));
+        each.push((face, face_curves(body, face)?, pieces));
     }
     grown_reach(work, faces, &each, reach)
 }
@@ -3765,9 +3765,9 @@ fn collapse(
 
 /// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a
 /// reach grows over its spokes' added parts and the new edge between its runs, and must keep
-/// each point of them within its reach of the gap edges it had ([`farthest`]): a distance in
-/// space, from the old edges rather than the whole old face, so never less than the face's own
-/// growth. Where one does not, [`DeleteRefusal::InsufficientReach`] names every run face with
+/// each point of them within its reach of the edges it had ([`farthest`], its whole old
+/// boundary, PF1527): a distance in space, from the old edges rather than the whole old face,
+/// so never less than the face's own growth. Where one does not, [`DeleteRefusal::InsufficientReach`] names every run face with
 /// a reach, each with an upper bound of how far it grows (its own reach where that is enough).
 fn collapse_reach(
     work: &mut Work<'_, '_>,
@@ -3795,14 +3795,37 @@ fn collapse_reach(
                 pieces.push((ne.curve.clone(), cut.ivl.min(), cut.ivl.max()));
             }
         }
-        each.push((r.face, bound_curves(work.body, &r.bounds)?, pieces));
+        each.push((r.face, face_curves(work.body, r.face)?, pieces));
     }
     grown_reach(work, faces, &each, reach)
 }
 
-/// A face, the old edges it grows from (each curve with its interval), and the parts it grows
-/// to (each curve between two parameters): what [`grown_reach`] measures.
+/// A face, the old edges it grows from (each curve with its interval: the face's whole old
+/// boundary, [`face_curves`]), and the parts it grows to (each curve between two parameters):
+/// what [`grown_reach`] measures.
 type Grown = (FaceId, Vec<(Curve, Extent1d)>, Vec<(Curve, f64, f64)>);
+
+/// The curves of every edge face `f`'s loops use in `body`, each with its interval (a
+/// collapsed edge has none).
+fn face_curves(body: &Brep, f: FaceId) -> Result<Vec<(Curve, Extent1d)>, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let mut old: Vec<(Curve, Extent1d)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for u in face.uses() {
+        let e = u.record().edge;
+        if !seen.insert(e) {
+            continue;
+        }
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        if let EdgeShape::Curve {
+            curve, interval, ..
+        } = &edge.geometry().shape
+        {
+            old.push((curve.clone(), *interval));
+        }
+    }
+    Ok(old)
+}
 
 /// The curves of the edges `bounds` run on, each with its interval.
 fn bound_curves(body: &Brep, bounds: &[Bound]) -> Result<Vec<(Curve, Extent1d)>, LocalError> {
@@ -3822,6 +3845,9 @@ fn bound_curves(body: &Brep, bounds: &[Bound]) -> Result<Vec<(Curve, Extent1d)>,
 
 /// [`DeleteRefusal::InsufficientReach`] when a face of `each` given a reach grows beyond it:
 /// each entry is a face, the old edges it grows from, and the parts it grows to ([`farthest`]).
+/// The old edges are the face's whole old boundary ([`face_curves`]), each over its own
+/// interval (PF1527: the gap edges alone leave out a hole's mouth the face also grows from,
+/// and an edge read past its ends is nearer than the face is).
 /// The refusal names every face given a reach, sorted, with what it would need.
 fn grown_reach(
     work: &mut Work<'_, '_>,
@@ -3857,6 +3883,8 @@ fn grown_reach(
 /// How far the points of `pieces` (each a curve between two parameters) lie from the nearest
 /// of the curve runs `old`, against `cap`: `None` when every point is within `cap` to the
 /// intersection tolerance, else an upper bound of the farthest, within the tolerance of it.
+/// Each run is read over its own interval only ([`Curve::foot_within`]: a foot past a run's
+/// ends is the nearer end, exact on a line or circle, from above on another kind).
 ///
 /// Branch and bound on the pieces' parameters: a span's middle point gives its distance
 /// exactly (the certified foot on each old run, [`Curve::invert_within`]), and every point of
@@ -3871,6 +3899,7 @@ fn grown_reach(
 /// rail it grew from, is halved only to the square root of the tolerance.
 ///
 /// [`Curve::invert_within`]: scx_curve::Curve::invert_within
+/// [`Curve::foot_within`]: scx_curve::Curve::foot_within
 fn farthest(
     work: &mut Work<'_, '_>,
     pieces: &[(Curve, f64, f64)],
@@ -3891,8 +3920,11 @@ fn farthest(
         let mut d = Vec::with_capacity(old.len());
         for (c, ivl) in old {
             work.calls += 1;
-            let foot = work.foot_within(c, p, Some(ivl))?;
-            d.push((foot.foot().distance, foot.foot().point));
+            // Bounded to the edge's own stretch: a foot past its ends is its nearer end
+            // (PF1527; an unbounded foot read a skewed notch's cap as nearer than it is).
+            let inv = work.foot_within(c, p, Some(ivl))?;
+            let foot = c.foot_within(ivl, p, inv);
+            d.push((foot.distance, foot.point));
         }
         Ok::<_, LocalError>(d)
     };
@@ -4181,7 +4213,7 @@ fn round_ends(
                     pieces.push((curve.clone(), ivl.min(), ivl.max()));
                 }
             }
-            each.push((run.face, bound_curves(body, &run.bounds)?, pieces));
+            each.push((run.face, face_curves(body, run.face)?, pieces));
         }
         grown_reach(work, faces, &each, reach)?;
     }
@@ -4438,7 +4470,7 @@ fn corner(
             let (c, ivl, _) = nth(&plan.edges, idx)?;
             pieces.push((c.clone(), ivl.min(), ivl.max()));
         }
-        each.push((r.face, bound_curves(body, &r.bounds)?, pieces));
+        each.push((r.face, face_curves(body, r.face)?, pieces));
     }
     grown_reach(work, faces, &each, reach)?;
     plan.fresh
@@ -4574,7 +4606,7 @@ fn band(
         .any(|(f, _)| reach.contains_key(f))
     {
         let mut each = Vec::with_capacity(found.out.len() + 1);
-        for (face, bounds) in found.out.iter().chain([&found.cap]) {
+        for (face, _) in found.out.iter().chain([&found.cap]) {
             let mut pieces = Vec::new();
             for (e, curve, lo, hi, _) in &grown {
                 if work.fins(*e)?.contains(face) {
@@ -4586,7 +4618,7 @@ fn band(
                     pieces.push((curve.clone(), ivl.min(), ivl.max()));
                 }
             }
-            each.push((*face, bound_curves(body, bounds)?, pieces));
+            each.push((*face, face_curves(body, *face)?, pieces));
         }
         grown_reach(work, faces, &each, reach)?;
     }
@@ -5139,13 +5171,13 @@ fn fuse_pair(
         }
     }
     let [ub, ud] = up;
-    let mut pair = bound_curves(body, &a.bounds)?;
-    pair.extend(bound_curves(body, &c.bounds)?);
+    let mut pair = face_curves(body, a.face)?;
+    pair.extend(face_curves(body, c.face)?);
     let each = [
         (a.face, pair.clone(), vec![pb.clone(), pd.clone()]),
-        (b.face, bound_curves(body, &b.bounds)?, ub),
+        (b.face, face_curves(body, b.face)?, ub),
         (c.face, pair, vec![pb, pd]),
-        (d.face, bound_curves(body, &d.bounds)?, ud),
+        (d.face, face_curves(body, d.face)?, ud),
     ];
     grown_reach(work, faces, &each, reach)?;
     let held = work.held;

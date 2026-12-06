@@ -573,3 +573,127 @@ fn a_spindle_toruss_apple_and_lemon_touch_at_its_apexes() {
         ));
     }
 }
+
+/// A plane through a spindle torus's axis cuts each part (the procedural revolution of its
+/// arc) along the torus's meridians (PF1529, rig 23057 tilted: b10's end cap against the
+/// lemon): the whole apple in two arcs from apex to apex, one on each side of the axis; a
+/// lemon wedge at its end meridian in that meridian only; a wedge the plane misses in
+/// nothing. Each piece lies on both surfaces and runs along `n_s x n_plane`. A plane off the
+/// axis by a share of the tolerance is still read so; one off it by far more is not.
+#[test]
+fn a_plane_through_a_spindle_toruss_axis_cuts_its_parts_along_meridians() {
+    use scx_surface::{SpindlePart, TorusPart};
+    let tilted = frame([2.0, 0.6, -0.1], [0.1, 0.2, 1.0], [1.0, 0.0, 0.0]);
+    let world = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for f in [world, tilted] {
+        let (o, z) = (f.origin(), f.z().as_vec());
+        let part = |p: TorusPart| {
+            let s = SpindlePart::new(&f, Length::from_mm(0.6), Length::from_mm(1.0), p).unwrap();
+            (Surface::Procedural(Arc::new(s.surface().clone())), s.over())
+        };
+        let on_torus = |q: Point3| {
+            let w = q - o;
+            let h = w.dot(z);
+            let rho = (w - z * h).length();
+            let apple = (fmath::hypot(rho - 0.6, h) - 1.0).abs();
+            let lemon = (fmath::hypot(rho + 0.6, h) - 1.0).abs();
+            apple.min(lemon)
+        };
+        // The plane holding the axis and the surface's point at (u, its middle v), moved
+        // `off` along its normal.
+        let through = |s: &Surface, e: &Extent2d, u: f64, off: f64| {
+            let q = s.point(Point2::new(u, 0.5 * (e.y_min() + e.y_max())));
+            let w = q - o;
+            let radial = (w - z * w.dot(z)).normalized().unwrap();
+            let n = radial.cross(z);
+            let fr = Frame::new(o + n * off, n, radial.as_vec()).unwrap();
+            Plane::new(fr)
+        };
+        let big = square(3.0);
+        let pieces = |s: &Surface, e: &Extent2d, p: &Plane, lemon: bool| {
+            let got = intersect(s, e, &Surface::Plane(*p), &big, acc(), res());
+            let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                panic!("{got:?}");
+            };
+            assert!(points.is_empty(), "{points:?} {curves:?}");
+            for c in &curves {
+                assert_eq!(c.contact, super::Contact::Transversal);
+                for k in 0..=8 {
+                    let t = c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+                    let q = c.curve.point(t);
+                    assert!(on_torus(q) < 1e-12, "{q:?}");
+                    let d = (q - p.frame().origin()).dot(p.frame().z().as_vec()).abs();
+                    assert!(d < 1e-9, "{d}");
+                }
+                // along n_s x n_plane at the middle
+                let t = 0.5 * (c.span.min() + c.span.max());
+                let (q, h) = (c.curve.point(t), 1e-6);
+                let tangent = c.curve.point(t + h) - c.curve.point(t - h);
+                // the torus formula's normal, the parts' own (scx_surface::spindle)
+                let w = q - o;
+                let d = (w - z * w.dot(z)).normalized().unwrap().as_vec();
+                let ns = if lemon {
+                    (o - d * 0.6) - q
+                } else {
+                    q - (o + d * 0.6)
+                };
+                assert!(tangent.dot(ns.cross(p.frame().z().as_vec())) > 0.0);
+            }
+            curves
+        };
+        let ends = |c: &super::IntersectionCurve| {
+            let mut e = [c.span.min(), c.span.max()].map(|t| (c.curve.point(t) - o).dot(z));
+            e.sort_by(f64::total_cmp);
+            e
+        };
+        let (apple, ao) = part(TorusPart::Apple);
+        let got = pieces(&apple, &ao, &through(&apple, &ao, 0.3, 0.0), false);
+        assert_eq!(got.len(), 2, "{got:?}");
+        for c in &got {
+            let [lo, hi] = ends(c);
+            assert!(
+                (lo + 0.8).abs() < 1e-9 && (hi - 0.8).abs() < 1e-9,
+                "{lo} {hi}"
+            );
+        }
+        let (lemon, lo) = part(TorusPart::Lemon);
+        let wedge = Extent2d::from_bounds(0.1, lo.y_min(), 0.32, lo.y_max()).unwrap();
+        for off in [0.0, 3e-10, -3e-10] {
+            let got = pieces(&lemon, &wedge, &through(&lemon, &wedge, 0.1, off), true);
+            assert_eq!(got.len(), 1, "{got:?}");
+            let [a, b] = ends(&got[0]);
+            assert!((a + 0.8).abs() < 1e-9 && (b - 0.8).abs() < 1e-9, "{a} {b}");
+        }
+        // a wedge the plane misses but at the apexes: a touch at each
+        let miss = intersect(
+            &lemon,
+            &wedge,
+            &Surface::Plane(through(&lemon, &wedge, 0.5, 0.0)),
+            &big,
+            acc(),
+            res(),
+        );
+        let Closed::Solved(Intersection::Pieces { curves, points }) = miss else {
+            panic!("{miss:?}");
+        };
+        assert!(curves.is_empty(), "{curves:?}");
+        assert_eq!(points.len(), 2, "{points:?}");
+        for (p, s) in points.iter().zip([1.0, -1.0]) {
+            assert_eq!(p.contact, super::Contact::Tangent);
+            assert!((p.point - (o + z * (0.8 * s))).length() < 1e-12, "{p:?}");
+        }
+        // far off the axis: not the meridians (the section leaves the closed forms)
+        let off = intersect(
+            &lemon,
+            &wedge,
+            &Surface::Plane(through(&lemon, &wedge, 0.1, 1e-3)),
+            &big,
+            acc(),
+            res(),
+        );
+        assert!(
+            !matches!(&off, Closed::Solved(Intersection::Pieces { curves, .. }) if curves.len() == 1),
+            "{off:?}"
+        );
+    }
+}
