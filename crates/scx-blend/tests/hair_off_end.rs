@@ -136,13 +136,16 @@ fn tangent_box_round_volume(d: f64) -> f64 {
 /// (5e-6) the rib is the rib of that standoff; each row builds one valid solid with the
 /// closed-form volume within 1e-9 relative (the round's end moves by at most the standoff,
 /// 1e-5 over an end face under 15 mm^2: 3e-9 of the volume at most). The pin's rows on
-/// scx's own join, but 9e-6 and 1e-5, which it refuses (`LooseSpan`), and -1.1e-5, past its
-/// contact rule outside, which ends the round otherwise; the pin's own joins of all twelve are
+/// scx's own join (9e-6 and 1e-5 since PF1654 bridged the rim's grazing gap to the block's
+/// corner), but -1.1e-5, past its contact rule outside, which ends the round otherwise
+/// (`End(RunsOut)`, PF1654's second part); the pin's own joins of all twelve are
 /// the difftest's `fillets_pin_tests` cases (pt-10898b49, 13e58fe4, 7f6f21ee, ec4d5a98 among
 /// them), built at the pin's volume.
 #[test]
 fn a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane() {
-    for d in [0.0, 1e-10, 1e-9, 1e-7, 1e-6, -1e-9, -1e-7, -1e-6, -9e-6] {
+    for d in [
+        0.0, 1e-10, 1e-9, 1e-7, 1e-6, 9e-6, 1e-5, -1e-9, -1e-7, -1e-6, -9e-6,
+    ] {
         let b = tangent_box(d);
         let edges = top_arcs(&b);
         assert!(!edges.is_empty(), "{d:e}");

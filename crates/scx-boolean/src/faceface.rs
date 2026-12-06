@@ -4627,9 +4627,10 @@ fn bridged(
     }
     // A circle or ellipse: where the edge's line lies in the conic's plane, the gap's
     // distance from that line is a sinusoid of the angle, so its farthest is at an end or at
-    // a turn inside the gap, read exactly ([`conic_off_line`]); otherwise the gap's arc
-    // stays within its sagitta of its chord, and the chord within its ends' farthest
-    // distance of the edge's segment (convex along it). Either within the edge's
+    // a turn inside the gap, read exactly ([`conic_off_line`], with its feet's overshoot past
+    // the segment); also the gap's arc stays within its sagitta of its chord, and the chord
+    // within its ends' farthest distance of the edge's segment (convex along it). Both are
+    // bounds on the gap's distance from the segment, so the smaller holds. Within the edge's
     // coincidence, read as every contact is (the rounding of the copies past it, the one
     // contact rule), holds the whole gap on that edge. Any other curve is not bridged.
     if !matches!(curve, Curve::Line(_)) {
@@ -4661,7 +4662,7 @@ fn bridged(
                     .max(segment_point_distance(a, b, q).0);
                 let far = gap
                     .and_then(|g| conic_off_line(frame, sx, sy, g, a, b))
-                    .map_or(ends + sagitta, |arc| arc.max(ends));
+                    .map_or(ends + sagitta, |arc| arc.max(ends).min(ends + sagitta));
                 let size = big(a).max(big(b)).max(big(p)).max(big(q));
                 far <= coincidence_reach_3d(
                     ops.a.resolution(),
@@ -4683,14 +4684,19 @@ fn bridged(
     })
 }
 
-/// How far the conic `o + sx cos t x + sy sin t y` (`frame`'s axes) strays over `gap` from
-/// the line through `a` and `b`, where that line lies in the conic's plane (its direction
-/// square to the plane's normal to the rounding of a unit vector) and the conic's feet on it
-/// stay between `a` and `b`; `None` otherwise. In the plane the distance from the line is
-/// `|n . (p - a)|` with `n` the in-plane normal, a sinusoid of `t`, so its farthest over
-/// `gap` is at an end or at a turn inside it; across the plane it is the constant height
-/// `z . (o - a)`. The foot along the line, `d . (p - a)`, is a sinusoid too, held between
-/// `0` and the segment's length the same way. Closed forms: nothing is sampled.
+/// A bound on how far the conic `o + sx cos t x + sy sin t y` (`frame`'s axes) strays over
+/// `gap` from the segment from `a` to `b`, where its line lies in the conic's plane (its
+/// direction square to the plane's normal to the rounding of a unit vector); `None`
+/// otherwise. In the plane the distance from the line is `|n . (p - a)|` with `n` the
+/// in-plane normal, a sinusoid of `t`, so its farthest over `gap` is at an end or at a turn
+/// inside it; across the plane it is the constant height `z . (o - a)`. The foot along the
+/// line, `d . (p - a)`, is a sinusoid too, its extremes read the same way: a point whose foot
+/// falls past an end of the segment by `e` is `sqrt(r^2 + e^2)` from it, `r` its distance
+/// from the line, so the farthest overshoot of the feet adds in quadrature (`PF1654`: a
+/// cylinder's rim grazing a block's side a hair inside its tangent, the gap running to the
+/// block's corner, where `cos(3 pi / 2)` puts the foot a rounding before the segment's start
+/// and the sagitta bound read the gap 1.1e-5 off an edge it never leaves by more than 9e-6).
+/// Closed forms: nothing is sampled.
 fn conic_off_line(
     frame: &Frame,
     sx: f64,
@@ -4728,13 +4734,11 @@ fn conic_off_line(
         (lo, hi)
     };
     let (f_lo, f_hi) = extremes(d);
-    if f_lo < 0.0 || f_hi > len {
-        return None;
-    }
+    let over = (-f_lo).max(f_hi - len).max(0.0);
     let (n_lo, n_hi) = extremes(n);
     let h = z.dot(w);
     let inplane = n_lo.abs().max(n_hi.abs());
-    Some((inplane * inplane + h * h).sqrt())
+    Some((inplane * inplane + h * h + over * over).sqrt())
 }
 
 /// The kept pieces of one stage-2 span, into `out`.
