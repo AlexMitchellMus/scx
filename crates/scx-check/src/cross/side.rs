@@ -267,7 +267,10 @@ fn within(
 /// where no row lies below the plane. `None` where `t1` would leave the first span.
 fn reach(t: &[f64], p: usize, h_min: f64, h_neg: f64) -> Option<(f64, f64, f64)> {
     let (a, b) = (*t.get(p)?, *t.get(p + 1)?);
-    if !(b > a) || !h_min.is_finite() || !h_neg.is_finite() {
+    if b.partial_cmp(&a) != Some(core::cmp::Ordering::Greater)
+        || !h_min.is_finite()
+        || !h_neg.is_finite()
+    {
         return None;
     }
     if h_neg == 0.0 {
