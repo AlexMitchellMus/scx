@@ -844,3 +844,144 @@ pt-a95835fd563f2c25#0 built - pin=built -
 pt-a9e66980b14e5740#0 refused - pin=refused blend_too_large
 pt-aa2d2735d8eaf4ee#0 built sampled pin=built owed=ScxRetry
 pt-aa3a7ea59b691fcc#0 built - pin=built -
+pt-aa3ff17e72aba38a#0 refused - pin=refused blend_too_large
+pt-aa8042faa906f732#0 built - pin=built -
+pt-aa90e47d52ca1a2a#0 built - pin=built -
+pt-aa93a83b26358649#0 built - pin=built -
+pt-ab10f2c187e98a2c#0 built sampled pin=built owed=RibTrace
+pt-ab51d64378bb9f2a#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 2 off it at the edge: an offset below 1.8413961439122082 fits)
+pt-ab71f1360a99a6cb#0 built - pin=built -
+pt-ab8fa786d4d19d7a#0 built - pin=built -
+pt-aba2dfb55b01aa7d#0 built - pin=built -
+pt-abb563dc6bad65cc#0 built - pin=built -
+pt-abb80b15db43f1bc#0 built - pin=built -
+pt-abc93e84846dbbf3#0 built sampled pin=built owed=ScxRetry
+pt-ac0c19bd6a6d2aad#0 built - pin=built -
+pt-ac4a0329e31fb96d#0 built - pin=built -
+pt-ac94a03d1d037f6b#0 built - pin=built -
+pt-ad48aeefa4d4bbea#0 built - pin=built -
+pt-ada47aa355502601#0 failed - pin=built blend_corner_solve
+pt-ae4bfc9b91e2d579#0 built - pin=built -
+pt-ae6e8a27b7ff1ae4#0 refused - pin=refused blend_too_large
+pt-af0e34452d1f8730#0 failed - pin=built blend_loop
+pt-af7acf2c9e8ea045#0 built - pin=built -
+pt-af8d1a74904a100b#0 built - pin=built -
+pt-af906a0ca32384b8#0 built - pin=built -
+pt-afadb62df1a6422b#0 built - pin=built -
+pt-afc83a69b1cc450e#0 built - pin=built -
+pt-b04595d097071db4#0 built sampled pin=built owed=ScxRetry
+pt-b0950f4e0a8c4368#0 failed - pin=built blend_trim
+pt-b0acbb6e6950b5e4#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
+pt-b0fcc9518e4c6386#0 built - pin=built -
+pt-b113f91d05362b47#0 refused - pin=built blend_bands_cross
+pt-b124ecc43d32997e#0 built - pin=built -
+pt-b1679c8c7c052429#0 refused - pin=built plan_trace trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
+pt-b19a61f7ccbba92c#0 built - pin=built -
+pt-b1c790c4c59ca778#0 built - pin=built -
+pt-b1dc627f77eb35d1#0 refused - pin=built geom_past_side_edge fits 2.0000000
+pt-b1e4915796024ddd#0 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 0.46364760900080615 is not proved (residual 0.6095112710370653))
+pt-b23959b3007bea29#0 built - pin=refused -
+pt-b23ea562cfef912c#0 built - pin=built -
+pt-b25d1a0c0b835fb2#0 built - pin=built -
+pt-b25e9f00ed075d05#0 refused - pin=refused blend_too_small
+pt-b2963f0bea2fb932#0 built sampled pin=built owed=TraceAtSeam
+pt-b2a5b4d0b87ca970#0 built - pin=built -
+pt-b2c0640081badc6c#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
+pt-b2e9d1f0221197ec#0 built - pin=built -
+pt-b2fbd972c4325b4a#0 built - pin=built -
+pt-b3117d1b1a75917f#0 built - pin=built -
+pt-b33e2a96ee902df2#0 built - pin=built -
+pt-b35beecd3c55ed55#0 built - pin=built -
+pt-b394e2870cfd9f29#0 built - pin=built -
+pt-b406494f48a74168#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-b407e343ca9b8224#0 built sampled pin=built owed=RailEnd
+pt-b47bc12bfe5b5f7e#0 built - pin=built -
+pt-b4ad25238911013a#0 built - pin=built -
+pt-b4b16a1efbd0bfc3#0 built - pin=built -
+pt-b4f409cf76cdbb08#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
+pt-b527babfa5f81020#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-b529ebe2e0d058e4#0 built - pin=built -
+pt-b53f05909eae8110#0 built sampled pin=built owed=RibTrace
+pt-b54071a15ab651ab#0 built - pin=built -
+pt-b565a54d9cd12d28#0 built - pin=built -
+pt-b5b64db4d1771235#0 built - pin=built -
+pt-b5c6f94dde00953f#0 built sampled pin=built owed=MitreNet
+pt-b5d4daaaba00a7dc#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 1.9406862682775246 fits)
+pt-b5f4b261899e9165#0 built - pin=built -
+pt-b603116ecb5f2b3e#0 built - pin=built -
+pt-b6360cc1008a2868#0 built - pin=built -
+pt-b64dbae2ea148c72#0 built sampled pin=built owed=RailMeetings
+pt-b64f1088c62516f3#0 built MISSED pin=built owed=RailEnd differs=1e-4
+pt-b66d1ca16293d90b#0 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 2.573995514778714 is not proved (residual 2.2395858504253705))
+pt-b68232f59e7fce5d#0 built - pin=built -
+pt-b6dbe384fadc2b72#0 built - pin=built -
+pt-b6e72e9e6b9c182c#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000
+pt-b6f3c8c384eb5a87#0 built - pin=built -
+pt-b709bf2f421e8bf0#0 failed - pin=built blend_trim
+pt-b7591e77c1de2f90#0 built - pin=built -
+pt-b761e6b2a1b50843#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-b7840156657301bd#0 failed - pin=built blend_trim
+pt-b81895ed076d42bb#0 built - pin=built -
+pt-b8695729c1b64a57#0 built - pin=built -
+pt-b8735a454fba8fe9#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-b89950ac7cfe5cc9#0 built - pin=built -
+pt-b8add0ca4853bfa7#0 built - pin=built -
+pt-b930454d4213a763#0 built - pin=built -
+pt-b9763589aa285719#0 built - pin=built -
+pt-b9977168688d4aec#0 built - pin=built -
+pt-b99f612fcfe86b4e#0 built - pin=built -
+pt-b9c726e217b0ffd0#0 built - pin=built -
+pt-b9d2b646893a9a11#0 refused - pin=refused blend_too_small
+pt-ba2e4e28d3d8076a#0 built - pin=built -
+pt-ba686bef68c30606#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-bab5ba7e466b1415#0 refused - pin=built geom_past_side_edge fits 2.0000000
+pt-baba5fd72096d235#0 refused - pin=refused blend_breaks_through
+pt-bac5d6e398b3ce20#0 built sampled pin=built owed=RibTrace
+pt-bac8e6ead49a6121#0 built - pin=built -
+pt-bb22e7451faf2132#0 built - pin=built -
+pt-bb259223c077cc13#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-bb2d761deeb08922#0 built - pin=built -
+pt-bb740b7d2ccb6979#0 setback - pin=built NotPlanar
+pt-bb810ffd56c38960#0 built - pin=built -
+pt-bbaead607e2269fa#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(11) })
+pt-bcd193ad744c9381#0 built - pin=built -
+pt-bd000aa1c767db13#0 refused - pin=built blend_bands_cross
+pt-bd0da9f55677d1b6#0 refused - pin=refused blend_too_large
+pt-bd13874c68a9a696#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
+pt-bd2cb48e9e635f95#0 refused - pin=refused geom_passes_over_end_face fits 0.4900000
+pt-bd34913b6505b311#0 built - pin=built -
+pt-bd505c9071b39809#0 built - pin=built -
+pt-bd5110dd43e75cc2#0 built - pin=built -
+pt-bda0ef1ec4af12ce#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-bdc4b7ffdec91ad1#0 built - pin=built -
+pt-be1747e82e6a8987#0 built - pin=built -
+pt-bedd2f58a3db02e8#0 built - pin=built -
+pt-bee036778dfb5c51#0 built - pin=built -
+pt-bf221de080bcbdd0#0 built sampled pin=built owed=RibTrace
+pt-bf28a349139807e7#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3.05 off it at the edge: an offset below 3 fits)
+pt-bf895c10384a6910#0 built - pin=built -
+pt-c002da4272df07ed#0 built - pin=built -
+pt-c059b475c0e49685#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-c08db418cedf272e#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-c12231fff7c61ca7#0 refused - pin=built blend_too_large
+pt-c13bfd7da2650490#0 built - pin=built -
+pt-c1c0e8f3a5f621d6#0 built - pin=built -
+pt-c1d8f5bd4bf20215#0 built - pin=built -
+pt-c1deae3fb4973111#0 built - pin=built -
+pt-c1fb2291635b38cc#0 refused - pin=refused blend_too_large
+pt-c244bcd72e2105d1#0 built - pin=refused -
+pt-c24b6e4e6c03f2d6#0 failed - pin=built blend_loop
+pt-c279d2446506f02f#0 built sampled pin=built owed=RailMeetings
+pt-c2cf0262be20a82e#0 built - pin=built -
+pt-c30576cb08a6517b#0 unsupported - pin=built BL7n: geom_rib_trace
+pt-c39a7a3898ae6bd5#0 refused - pin=built geom_past_side_edge fits 2.0000000
+pt-c3b777803ff423a7#0 built - pin=refused -
+pt-c4344db353273337#0 built - pin=built -
+pt-c478b03b15783862#0 built - pin=built -
+pt-c4828513c408f3a4#0 built sampled pin=built owed=ScxRetry
+pt-c4b89f145a2842d4#0 built - pin=built -
+pt-c4d6556196b56cad#0 built - pin=built -
+pt-c54583aa0387168a#0 built - pin=built -
+pt-c5548ccee51562e5#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.49 fits)
+pt-c5a26794e356e226#0 built sampled pin=built owed=RibTrace
+pt-c5f674e03bde3778#0 built - pin=built -
