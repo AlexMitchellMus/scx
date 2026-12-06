@@ -924,3 +924,220 @@ fn a_tilted_chain_along_lines_meets_on_the_mitre_planes() {
     assert_eq!(edges(&body), (12, 8));
     near(area_of(&body), 149.009629446, 1e-10);
 }
+
+/// `v` turned by `phi` about `+x`.
+fn rx(v: Vec3, phi: f64) -> Vec3 {
+    let (s, c) = (fmath::sin(phi), fmath::cos(phi));
+    Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c)
+}
+
+/// A path piece in the `y, z` plane for [`tilted_truth`]: a line, or an arc about `+x` through
+/// `centre` turning `angle` (right-handed) from the piece's start.
+#[derive(Clone, Copy)]
+enum Yz {
+    Line(Point3, Point3),
+    Arc(Point3, Point3, f64),
+}
+
+impl Yz {
+    fn piece(self) -> Piece {
+        match self {
+            Self::Line(a, b) => line(a, b),
+            Self::Arc(start, centre, angle) => Piece::Arc {
+                centre,
+                axis: Vec3::X.normalized().unwrap(),
+                start,
+                angle,
+            },
+        }
+    }
+
+    /// The unit tangents at the start and the end.
+    fn tangents(self) -> (Vec3, Vec3) {
+        match self {
+            Self::Line(a, b) => {
+                let t = (b - a) * (1.0 / (b - a).length());
+                (t, t)
+            }
+            Self::Arc(start, centre, angle) => {
+                let r = start - centre;
+                let t = Vec3::X.cross(r) * (1.0 / r.length());
+                (t, rx(t, angle))
+            }
+        }
+    }
+}
+
+/// A tilted sweep's case: its pieces, whether closed, the application's areas facing the way
+/// and back (`None`: refused) and the faces.
+type TiltCase<'a> = (&'a [Yz], bool, [Option<f64>; 2], usize);
+
+/// The truth of the sheet a tilted chain sweeps along `pieces` (in the `y, z` plane, so every
+/// turn of the section is about `x`): the chain `points` in `frame` at the path's start,
+/// carried rigidly (each piece turning it by the angle between its tangents, an arc piece by
+/// its own turn). A line piece's walls are the planar quadrilaterals between the chain's
+/// points at its two ends: each point moved along the line from the carried section onto the
+/// mitre plane of a corner there (the plane through the joint halving it), else the carried
+/// section itself. An arc piece's wall is the revolution of the section carried to its start,
+/// whose area is the turn times the integral over the segment of `|(x (q - c)) x q'|` (every
+/// point of the generator turns about the axis at that speed). `closed`: the path ends where
+/// it starts, its closing corner a mitre too.
+fn tilted_truth(points: &[[f64; 2]], frame: &Frame, pieces: &[Yz], closed: bool) -> f64 {
+    let q: Vec<Vec3> = points
+        .iter()
+        .map(|p| *frame.x() * p[0] + *frame.y() * p[1])
+        .collect();
+    let n = pieces.len();
+    let joint = |k: usize| match pieces[k % n] {
+        Yz::Line(a, _) | Yz::Arc(a, ..) => a,
+    };
+    let signed = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).x, a.dot(b));
+    // the corner's mitre normal before piece k, if one
+    let mitre = |k: usize| -> Option<Vec3> {
+        if k == 0 && !closed {
+            return None;
+        }
+        let (t1, t2) = (
+            pieces[(k + n - 1) % n].tangents().1,
+            pieces[k % n].tangents().0,
+        );
+        ((t1 - t2).length() > 1e-9).then(|| (t1 + t2) * (1.0 / (t1 + t2).length()))
+    };
+    let quad = |a: Point3, b: Point3, c: Point3, d: Point3| 0.5 * (c - a).cross(d - b).length();
+    let mut phi = 0.0;
+    let mut total = 0.0;
+    for (k, &p) in pieces.iter().enumerate() {
+        if k > 0 {
+            phi += signed(pieces[k - 1].tangents().1, p.tangents().0);
+        }
+        let at = joint(k);
+        let placed: Vec<Point3> = q.iter().map(|&v| at + rx(v, phi)).collect();
+        match p {
+            Yz::Line(a, b) => {
+                let t = p.tangents().0;
+                let onto = |m: Option<Vec3>, c: Point3, x: Point3, far: f64| match m {
+                    Some(m) => x + t * ((c - x).dot(m) / t.dot(m)),
+                    None => x + t * far,
+                };
+                let len = (b - a).length();
+                let from: Vec<Point3> = placed.iter().map(|&x| onto(mitre(k), a, x, 0.0)).collect();
+                let to: Vec<Point3> = placed
+                    .iter()
+                    .map(|&x| onto(mitre(k + 1).filter(|_| closed || k + 1 < n), b, x, len))
+                    .collect();
+                for j in 0..q.len() - 1 {
+                    total += quad(from[j], from[j + 1], to[j + 1], to[j]);
+                }
+            }
+            Yz::Arc(_, centre, angle) => {
+                for j in 0..q.len() - 1 {
+                    let d = placed[j + 1] - placed[j];
+                    let speed =
+                        |s: f64| Vec3::X.cross(placed[j] + d * s - centre).cross(d).length();
+                    total += angle.abs() * simpson(speed, 0.0, 1.0);
+                }
+                phi += angle;
+            }
+        }
+    }
+    total
+}
+
+/// kc-make7 (KC-18): a chain tilted from the path at its start, along paths with arc pieces
+/// and round closed paths, is swept where it lies, as SolidCraft's `sweep_sheet` sweeps it:
+/// each arc piece turns the carried section about its axis, its walls the exact revolutions of
+/// the segments' forms there (a line skew to the axis sweeps a hyperboloid); round a closed
+/// path the section closes on itself, at the closing corner on the mitre. [`tilted`]'s frame
+/// facing the path's way and against it, the bent chain `(0,0)-(0,4)-(3,4)`, each area held to
+/// [`tilted_truth`] and to the application's (its probe, the pin at 303f928276):
+///
+/// - Up 5, over 5 along `-y`, then a quarter on about `x` through `(0, -5, 0)`: `195.709848734`
+///   and `53.931618336`.
+/// - The closed square up 5, along `-y`, down and back: `298.492882111`; facing back the second
+///   corner's mitres meet inside the line (the application finds no faces either).
+/// - The closed stadium up 5, a half turn over, down, a half turn back: `414.545025218` and
+///   `165.211917413`.
+/// - A whole turn about `x` through `(0, -5, 0)`: `344.743537610` and `95.410429804`.
+/// - The chain with a half circle over its top, up, over and a quarter on: the application's
+///   `266.385455358`; facing back its arc reaches past the quarter's axis, the walls folding
+///   (refused [`Refusal::Law`] crossing, as the procedural oblique walls are; the application
+///   builds the folded sheet).
+#[test]
+fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
+    let points = [[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]];
+    let bent = chain(&points);
+    let up = Yz::Line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    let over = Yz::Line(p3(0.0, 0.0, 5.0), p3(0.0, -5.0, 5.0));
+    let on = Yz::Arc(p3(0.0, -5.0, 5.0), p3(0.0, -5.0, 0.0), FRAC_PI_2);
+    let down = Yz::Line(p3(0.0, -5.0, 5.0), p3(0.0, -5.0, 0.0));
+    let back = Yz::Line(p3(0.0, -5.0, 0.0), Point3::ORIGIN);
+    let top = Yz::Arc(p3(0.0, 0.0, 5.0), p3(0.0, -5.0, 5.0), PI);
+    let low = Yz::Line(p3(0.0, -10.0, 5.0), p3(0.0, -10.0, 0.0));
+    let bottom = Yz::Arc(p3(0.0, -10.0, 0.0), p3(0.0, -5.0, 0.0), PI);
+    let ring = Yz::Arc(Point3::ORIGIN, p3(0.0, -5.0, 0.0), TAU);
+    let cases: [TiltCase<'_>; 4] = [
+        (
+            &[up, over, on],
+            false,
+            [Some(195.709848734), Some(53.931618336)],
+            6,
+        ),
+        (
+            &[up, over, down, back],
+            true,
+            [Some(298.492882111), None],
+            8,
+        ),
+        (
+            &[up, top, low, bottom],
+            true,
+            [Some(414.545025218), Some(165.211917413)],
+            8,
+        ),
+        (&[ring], true, [Some(344.743537610), Some(95.410429804)], 2),
+    ];
+    for (k, (yz, closed, apps, faces)) in cases.iter().enumerate() {
+        let pieces: Vec<Piece> = yz.iter().map(|p| p.piece()).collect();
+        for (facing_back, app) in [false, true].into_iter().zip(apps) {
+            let frame = tilted(facing_back);
+            let Some(app) = *app else {
+                assert!(matches!(
+                    refused(&bent, &frame, &pieces),
+                    MakeError::Refused(Refusal::MitresMeet { .. })
+                ));
+                continue;
+            };
+            let (body, f) = swept_procedural(&bent, &frame, &pieces);
+            let want = tilted_truth(&points, &frame, yz, *closed);
+            near(area_of(&body), want, 1e-10);
+            near(want, app, 1e-10);
+            assert_eq!(body.faces().len(), *faces, "case {k} back {facing_back}");
+            assert_eq!(f.walls.len(), pieces.len());
+            // the chain's two end vertices' paths are the sheet's free edges, and its rims
+            // at an open path's two ends
+            let free = 2 * pieces.len() + if *closed { 0 } else { 4 };
+            let (_, open) = edges(&body);
+            assert_eq!(open, free, "case {k}");
+        }
+    }
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let pieces: Vec<Piece> = [up, over, on].iter().map(|p| p.piece()).collect();
+    let (body, _) = swept_procedural(&arched, &tilted(false), &pieces);
+    near(area_of(&body), 266.385455358, 1e-10);
+    assert!(matches!(
+        refused(&arched, &tilted(true), &pieces),
+        MakeError::Refused(Refusal::Law(_))
+    ));
+}
