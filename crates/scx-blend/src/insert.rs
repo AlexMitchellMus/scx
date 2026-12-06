@@ -5274,6 +5274,62 @@ struct OpenRail {
     owed: Owed,
 }
 
+/// The free pieces to splice ([`Insert::splice_piece`]), two on one face that run on from
+/// each other at a new vertex joined into one (row `PF1495`: a sliver's rail and the next
+/// link's piece fill one gap of the face rolled onto, end to end).
+fn joined_on(
+    mut pieces: Vec<(FaceId, Vec<EdgeUse>, [VertexId; 2], VertexId)>,
+) -> Vec<(FaceId, Vec<EdgeUse>, [VertexId; 2], VertexId)> {
+    let mut i = 0;
+    while i < pieces.len() {
+        let mut merged = false;
+        for j in 0..pieces.len() {
+            if i == j {
+                continue;
+            }
+            let (Some(a), Some(b)) = (pieces.get(i), pieces.get(j)) else {
+                continue;
+            };
+            // `a` turned or `b` turned so that `a` runs on into `b`
+            let (turn_a, turn_b) = match (a.2, b.2) {
+                _ if a.0 != b.0 => continue,
+                ([_, a1], [b0, _]) if a1 == b0 => (false, false),
+                ([_, a1], [_, b1]) if a1 == b1 => (false, true),
+                ([a0, _], [b0, _]) if a0 == b0 => (true, false),
+                _ => continue,
+            };
+            let mut b = pieces.remove(j);
+            let k = if j < i { i - 1 } else { i };
+            if turn_b {
+                turned_uses(&mut b.1);
+                b.2.reverse();
+            }
+            if let Some(a) = pieces.get_mut(k) {
+                if turn_a {
+                    turned_uses(&mut a.1);
+                    a.2.reverse();
+                }
+                a.1.extend(b.1);
+                a.2[1] = b.2[1];
+            }
+            merged = true;
+            break;
+        }
+        if !merged {
+            i += 1;
+        }
+    }
+    pieces
+}
+
+/// `uses` run the other way: last to first, each turned.
+fn turned_uses(uses: &mut [EdgeUse]) {
+    uses.reverse();
+    for u in uses {
+        u.sense = u.sense.reversed();
+    }
+}
+
 /// The slot a roll-on's seam rib (row `BL47b`) is shared under at its join vertex, apart
 /// from the join's own section there (`None`) and a solved corner's ribs (small slots).
 const SEAM_RIB: Option<usize> = Some(usize::MAX);
@@ -5688,6 +5744,12 @@ impl Insert<'_> {
                 {
                     continue;
                 }
+                // a sliver's far edge (row PF1495) re-ends where the next link's piece
+                // crosses it, at the vertex made at the rounded edge's other end
+                if let Some(at) = self.rolls.sliver_reend(x, v) {
+                    self.reend(x, v, at, budget)?;
+                    continue;
+                }
                 // a side edge on an end face whose rib ran past it runs on along the face's
                 // continued surface to the rail's end, as one past a bounded side edge's end
                 // (blend-corner-ends slice 20: a cubic end face's edge, the pin's
@@ -5733,7 +5795,7 @@ impl Insert<'_> {
             }
             corners.push(l.lens.end);
         }
-        for (face, news, ends, join) in core::mem::take(&mut self.free_pieces) {
+        for (face, news, ends, join) in joined_on(core::mem::take(&mut self.free_pieces)) {
             self.splice_piece(face, &news, ends, join)?;
         }
         let mut spoke_faces = Vec::new();
@@ -6225,7 +6287,9 @@ impl Insert<'_> {
                     // corner's edges leave once trimmed, and the split it crossed is one of them
                     let free =
                         |e: &FaceEnd| matches!(e, FaceEnd::Cut { .. } | FaceEnd::Cuts { .. });
-                    if f.ends().iter().any(free) {
+                    // a piece onto a sliver's face (row PF1495): spliced with the sliver's
+                    // rail once the far edge is re-ended
+                    if f.ends().iter().any(free) || self.rolls.sliver_onto(r.face()) {
                         self.free_pieces
                             .push((r.face(), news, [first, last], ends[0]));
                         continue;
@@ -6248,6 +6312,12 @@ impl Insert<'_> {
                         self.reend(seam, v, v, budget)?;
                     }
                     self.splice_piece(r.face(), &news, [first, last], ends[0])?;
+                    continue;
+                }
+                // a sliver's rail (row PF1495): spliced once the far edge is re-ended
+                if self.rolls.sliver_rail(r.face(), f.edge()) {
+                    self.free_pieces
+                        .push((r.face(), news, [first, last], ends[0]));
                     continue;
                 }
                 let (old, against) = self.rolls.replaced(r.face(), f.edge());
@@ -6519,8 +6589,13 @@ impl Insert<'_> {
         let mut put: Vec<EdgeUse> = news
             .iter()
             .cloned()
+            // a use turned in `news` stays turned against the rest (`joined_on`)
             .map(|mut x| {
-                x.sense = sense;
+                x.sense = if x.sense == Sense::Forward {
+                    sense
+                } else {
+                    sense.reversed()
+                };
                 x
             })
             .collect();
