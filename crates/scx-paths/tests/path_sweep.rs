@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{MakeError, Orientation, PathFrame, Rail, RailFit, Rails, Shape, Unsupported};
+use scx_make::{
+    MakeError, Orientation, PathFrame, Rail, RailFit, Rails, Refusal, Shape, Unsupported,
+};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -464,9 +466,10 @@ fn a_parallel_rail_along_a_polyline_turns_with_its_corners() {
     // closed path closing on a corner, are refused by name (the pin's `run_rails`).
     let straight = polyline_rail(&[p3(0.0, 2.0, 0.0), p3(0.0, 2.0, 20.0)]);
     let fault = |e: PathSweepCause| match e {
-        PathSweepCause::Make(MakeError::Refused(scx_make::Refusal::Law(
-            scx_make::LawFault::Rail { fault, .. },
-        ))) => fault,
+        PathSweepCause::Make(MakeError::Refused(Refusal::Law(scx_make::LawFault::Rail {
+            fault,
+            ..
+        }))) => fault,
         other => panic!("{other:?}"),
     };
     let e = railed(
@@ -645,12 +648,10 @@ fn a_concentric_rail_carries_the_profile_round_an_arc() {
     assert!(
         matches!(
             e,
-            PathSweepCause::Make(MakeError::Refused(scx_make::Refusal::Law(
-                scx_make::LawFault::Rail {
-                    fault: scx_make::RailFault::Twice,
-                    ..
-                }
-            )))
+            PathSweepCause::Make(MakeError::Refused(Refusal::Law(scx_make::LawFault::Rail {
+                fault: scx_make::RailFault::Twice,
+                ..
+            })))
         ),
         "{e:?}"
     );
@@ -1406,5 +1407,59 @@ fn a_chain_by_laws_runs_along_one_smooth_run() {
     assert_eq!(
         e,
         PathSweepCause::Make(MakeError::Unsupported(Unsupported::OpenFrameAtCorner))
+    );
+}
+
+/// The parabola `y = x^2 / 20` from `x = -20` to `20` (a quadratic span), in the `z = 0`
+/// plane: its least radius of curvature is 10, at its vertex, and its length is
+/// `20 sqrt 5 + 10 asinh 2`.
+fn parabola() -> (PointPath, Frame, f64) {
+    let span = SpaceBezier::weighted(&[
+        (p3(-20.0, 20.0, 0.0), 1.0),
+        (p3(0.0, -20.0, 0.0), 1.0),
+        (p3(20.0, 20.0, 0.0), 1.0),
+    ])
+    .unwrap();
+    // asinh 2 = ln(2 + sqrt 5)
+    let length = 20.0 * 5.0_f64.sqrt() + 10.0 * fmath::ln(2.0 + 5.0_f64.sqrt());
+    (
+        segs(vec![span]),
+        plane(p3(-20.0, 20.0, 0.0), Vec3::new(1.0, -2.0, 0.0)),
+        length,
+    )
+}
+
+/// A free-form span bending tighter than the profile reaches (PF1091): the walls fold at
+/// the vertex, so it is refused up front by the span's certified greatest curvature
+/// (`TightArc`, its radius the least radius of curvature met), as an arc is. Before, a
+/// profile of 12 built a body whose check reported `Folds` and whose mass integration failed;
+/// one of 10.5 built one the check passed, its inner wall folded in a small swallowtail at
+/// the vertex (its signed volume still Pappus's). A profile short of the vertex's radius of
+/// curvature builds, its volume Pappus's.
+#[test]
+fn a_span_bending_tighter_than_the_profile_reaches_is_refused() {
+    let (path, start, length) = parabola();
+    for r in [12.0, 10.5] {
+        let e = sweep(&circle(r), &start, &path, Shape::PLAIN).unwrap_err();
+        let PathSweepCause::Make(MakeError::Refused(Refusal::TightArc {
+            piece,
+            radius,
+            reach,
+        })) = e
+        else {
+            panic!("{r}: {e:?}");
+        };
+        assert_eq!((piece, reach), (0, r));
+        near(radius, 10.0, 1e-6, "least radius of curvature");
+    }
+    // 5% short of the vertex's radius of curvature: a tube.
+    let (body, basis, _) = sweep(&circle(9.5), &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&body);
+    near(
+        volume(&body),
+        PI * 9.5 * 9.5 * length,
+        1e-6,
+        "near the limit",
     );
 }

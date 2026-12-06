@@ -25,6 +25,11 @@
 //!   (`scx_make::loft::loft`), whose certificate bounds the skin's distance from each
 //!   section; the holes of the region are lofted the same way and subtracted in one Boolean
 //!   each.
+//! - **A bend** tighter than the profile reaches is refused up front, before any station:
+//!   a profile square to the path must stay more than the zone short of every piece's centre
+//!   of curvature, a free-form span's read from its certified greatest curvature
+//!   (module `bend`, PF1091; `Refusal::TightArc`, as `scx_make::sweep` reads its arcs). The
+//!   pin skins such a bend and folds the walls (a departure, 04 12-06).
 //! - **A closed path** (its end within the zone of its start; the pin's `ends_meet` and
 //!   `sweep_ends_coincide`) closes smoothly or on a corner (below). Its last section must
 //!   come back onto its first: the frame carried round a path that does not lie in a plane
@@ -112,7 +117,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_curve::{Circle, Curve, CurveError, Line};
+use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
 use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
@@ -175,6 +180,9 @@ pub enum PathSweepCause {
     /// region with its circles cut in halves for rails that stretch it, or the region moved
     /// onto the path's start in its plane, is not a region at the resolution.
     Cap(PlanarError),
+    /// The search for a free-form span's greatest curvature, which decides whether the
+    /// profile reaches its centre of curvature (PF1091), gave no answer.
+    Bend(PropertyError),
 }
 
 impl Caused for PathSweepCause {
@@ -188,6 +196,7 @@ impl Caused for PathSweepCause {
             Self::Boolean(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
             Self::Cap(e) => e.kind(),
+            Self::Bend(e) => e.kind(),
         }
     }
 
@@ -201,6 +210,7 @@ impl Caused for PathSweepCause {
             Self::Boolean(e) => e.name(),
             Self::Stitch(e) => e.name(),
             Self::Cap(e) => e.name(),
+            Self::Bend(e) => e.name(),
         }
     }
 }
@@ -399,6 +409,13 @@ fn swept(
         PathFrame::Shaped(shape) => shape.end_scale.max(1.0),
         PathFrame::Railed { .. } => 1.0,
     };
+    // a profile square to the path must not reach a bend's centre of curvature (PF1091),
+    // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`)
+    if let PathFrame::Shaped(shape) = frame
+        && !matches!(shape.orientation, scx_make::Orientation::Parallel { .. })
+    {
+        crate::bend::clear_of_bends(&segs, reach * most, zone, budget, cx.stop)?;
+    }
     let walk = Walk::new(&segs, res, reach * most)?;
     // a chain by a controlled frame runs along one smooth run only, as SolidCraft's
     // `sweep_sheet_with` refuses it (KC-18 item 4); a region's skins through corners (PF1275)

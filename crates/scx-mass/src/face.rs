@@ -289,17 +289,24 @@ fn pieces(
     Ok((out, corners))
 }
 
-/// The distance within which `u` is closed onto its edge: the largest bound recorded on any
-/// of the edge's uses, or `None` where none has one (every pcurve exact, nothing to close).
+/// The distance within which `u` is closed onto its edge: the largest of the bounds recorded
+/// on the edge's uses and on the edge itself, or `None` where none is recorded (every pcurve
+/// and the curve exact, nothing to close).
 ///
 /// The edge decides, not the use: closing some of its uses and not the others is right only
 /// if those others are exact, and a body from a writer that left an inexact one unrecorded
 /// (or a file from before 01 §2.1) would leak more than with none closed. An exact use's
 /// strip is zero to its rounding.
+///
+/// An edge's own record counts as well (PF1581): a Sampled curve's deviation is recorded on
+/// its edge alone and covers both its pcurves' images (`BO40a`), which lie on their surfaces
+/// but up to that deviation from the curve and from each other, so the faces leak through
+/// the gap as if the uses had recorded it.
 pub(crate) fn closing(u: scx_brep::Use<'_>) -> Option<f64> {
-    u.edge()
-        .uses()
+    let edge = u.edge();
+    edge.uses()
         .filter_map(scx_brep::Use::bound)
+        .chain(edge.accuracy())
         .map(|r| r.acc.length().mm())
         .reduce(f64::max)
 }
