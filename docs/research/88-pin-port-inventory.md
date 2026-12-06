@@ -44090,3 +44090,25 @@ brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 
 - **Cases:** lens Intersect and dimple Subtract give the closed-form lens volumes to 1e-9 (`sphere_lens_volume`; pin 42.245011348187845 and 4188.4725011621595), contract passes.
 - **Tests:** scx-boolean tests/lens_near_pole.rs (new; both refused on main). Removed: none.
 - Mapping: none (scx's own enclosure depth; the pin bounds its loops by sampled polygons, not certified enclosures). sampled: none. retries: none. slow-downs: none on a pcurve enclosed at once; beside a pass, up to 40 levels of the one straddling chain (two enclosures a level) where the old code refused.
+
+## boolean26 port slice 2 as built (12-06): a NURBS window a rounding past a knot line (PF1241)
+
+**Buckets.** On main 8fd9fca4 the 15 blocked feature-body checks of `t_defeature_replay` (BM11-3) are down to 5, all `SsiPair` (the 12 `Unsupported:Nurbs` rows went earlier): `add_by_faces_extrusion`, `multi_feature_extrusion`, `multi_feature_adv_extrusion` (feature 2, one Boolean: the base less the body, its NURBS side wall against the body's bottom plane), `fillet_group_torii_fillet_b_rb23` (zeros::link, on boolean25's branch) and `extended_surface_7_LShape_I` (two skew cylinders touching at a corner point, PF1542). This slice takes the extrusion bucket (3).
+
+**Cause.** The base's side wall is a NURBS extrusion with `v = z` (degree 1, knot lines at `z = 0` and `z = 10`); the body's bottom and top planes hold those knot lines. The wall's window, read from its fitted pcurves, reaches `v = -4.4e-16` and `v = 10 + 2.2e-13`, so the knot line cuts a sliver piece off the window (`[-4.4e-16, 0]` in `v`). On the wall's flat stretch along `y = 10` (the plane's own rim) the whole sliver is within the coincidence, has no area to be a coincident patch (`field::overlap`'s determinant is zero), and its zero set cannot be told from its rim: the trace stalls (`StallWhy::AlongRim`), answered `SsiPair` `Unresolved` at `(9, 10, 0)` size 2.
+
+**Change.** `scx_ssi::general::pieces::onto_knots`, applied to both windows at `general::moved` (so `intersect` and `intersect_sampled`): an end of a NURBS window is moved in onto the nearest knot line inside it when the strip between them is proved within the face's recorded accuracy of the knot line (parameter width times the certified bound of the partial across it, `Surface::jet1_over`, in interval arithmetic). The knot line is then the window's rim and is traced as one. An exact face (accuracy zero) is left as it is; other kinds of surface are left as they are. No new tolerance: the bound is the face's own accuracy.
+
+**Results.** The three extrusion rows go `+features_unsupported_2_Boolean:Unsupported:SsiPair` -> `+features_match` (the pin's feature volumes within 1e-8). The Boolean gives the notch exactly: base less body `10 pi` (31.415926535898), five faces, check Solid; less + common = base. `t_rig` (full, blessed): no row moved.
+
+| pin | scx |
+|---|---|
+| (none: an scx stall in the general intersector's piece cut; the pin's SMLib intersector has no such pieces) | `scx_ssi::general::pieces::onto_knots` (new) |
+
+**Tests.** `scx-ssi` `general::tests::field::a_window_a_rounding_past_the_knot_line_the_plane_holds_traces_it_as_its_rim` (the recorded wall against `z = 0` and `z = 10`; fails on main with the stall). `scx-boolean` `pf1241::the_extrusion_base_less_its_body_on_the_wall_s_knot_lines_is_the_notch` (the operands as `separate` made them, `tests/data/pf1241/`). Removed none.
+
+**Cost** (instructions:u, one pinned core, best of 3, the Subtract alone = run minus the read-only run, test profile): main (refused) 5.760 G -> branch (built) 21.323 G. The pin's op not measured: this Boolean is internal to `separate`, and the pin's counterpart runs inside `into_feature_breps`. Added work on every general call: the knot lines of each NURBS window read, and at most four `jet1_over` enclosures where a window holds a knot line.
+
+retries: none (diff checked for retry shapes; the move is decided up front from the window, the knots and the accuracy).
+slow-downs: the refused-on-main op now builds (5.76 G -> 21.32 G, it does the whole Boolean now); per-call work above, not measured on the corpora (case-cost is the coordinator's per gate batch).
+sampled: none. solidcore bugs: none. pin-shape: none.
