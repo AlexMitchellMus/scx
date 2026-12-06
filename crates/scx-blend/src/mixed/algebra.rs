@@ -50,7 +50,7 @@
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 /// The fork's `BIG_DOUBLE`.
 const BIG: f64 = 1.0e20;
@@ -1379,6 +1379,87 @@ pub fn srf_to_bspline(srf: &Srf) -> Result<NurbsSurface<3>> {
     let pts = Net::new(n_u, n_v, pts).map_err(|_| out_of_table())?;
     let w = Net::new(n_u, n_v, w).map_err(|_| out_of_table())?;
     NurbsSurface::from_homogeneous(ku, kv, pts, w).map_err(|_| out_of_table())
+}
+
+/// A clamped NURBS surface's Bezier patches, the inverse of [`srf_to_bspline`] (row `SD17`,
+/// scx's; the fork's `sm_MxSrfFromBSpline` is not taken): every inner break raised to the
+/// degree in each direction by knot insertion, exact to rounding, a polynomial surface's
+/// weights `1`. [`MixedStep::Table`] for a surface not clamped or of degree 0 in a
+/// direction, or a knot insertion refused.
+pub fn srf_from_nurbs(n: &NurbsSurface<3>) -> Result<Srf> {
+    let mut cut = n.clone();
+    let mut breaks = [Vec::new(), Vec::new()];
+    for (axis, out) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&mut breaks) {
+        let kv = n.knot_vector(axis);
+        let d = kv.degree();
+        if d == 0 || !kv.is_clamped() {
+            return Err(out_of_table());
+        }
+        let (lo, hi) = (kv.domain().min(), kv.domain().max());
+        for (k, mult) in kv.breakpoints() {
+            out.push(k);
+            if k > lo && k < hi && mult < d {
+                cut = cut
+                    .insert_knot(axis, k, d - mult)
+                    .map_err(|_| out_of_table())?;
+            }
+        }
+    }
+    let [ub, vb] = breaks;
+    let (du, dv) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let nus = ub.len().checked_sub(1).ok_or_else(out_of_table)?;
+    let nvs = vb.len().checked_sub(1).ok_or_else(out_of_table)?;
+    let homo = |r: usize, c: usize| -> Result<V4> {
+        if let (Some(wp), Some(w)) = (cut.weighted_points(), cut.weights()) {
+            let (Some(q), Some(&w)) = (wp.get(r, c), w.get(r, c)) else {
+                return Err(out_of_table());
+            };
+            Ok([q[0], q[1], q[2], w])
+        } else {
+            let q = cut.points().get(r, c).ok_or_else(out_of_table)?;
+            Ok([q[0], q[1], q[2], 1.0])
+        }
+    };
+    let mut p = Vec::with_capacity(nus * nvs);
+    for i in 0..nus {
+        for j in 0..nvs {
+            let mut patch = Vec::with_capacity((du + 1) * (dv + 1));
+            for a in 0..=du {
+                for b in 0..=dv {
+                    patch.push(homo(i * du + a, j * dv + b)?);
+                }
+            }
+            p.push(patch);
+        }
+    }
+    Ok(Srf { du, dv, ub, vb, p })
+}
+
+/// A piecewise Bezier curve in homogeneous 3D as one rational B-spline curve: its breaks'
+/// knots ([`bezier_knots`]), each joint's control point the earlier segment's last (row
+/// `SD17`, scx's). [`MixedStep::Table`] where the segments' degrees differ or are 0, or a
+/// weight is not positive.
+pub fn crv_to_nurbs(c: &Crv) -> Result<scx_nurbs::NurbsCurve<3>> {
+    let d = c.deg().ok_or_else(out_of_table)?;
+    if d == 0 || c.brk.len() != c.seg.len() + 1 {
+        return Err(out_of_table());
+    }
+    let mut weighted = Vec::with_capacity(c.seg.len() * d + 1);
+    let mut weights = Vec::with_capacity(c.seg.len() * d + 1);
+    for (s, seg) in c.seg.iter().enumerate() {
+        if seg.len() != d + 1 {
+            return Err(out_of_table());
+        }
+        for q in seg.iter().skip(usize::from(s > 0)) {
+            if q[3].is_nan() || q[3] <= 0.0 {
+                return Err(out_of_table());
+            }
+            weighted.push([q[0], q[1], q[2]]);
+            weights.push(q[3]);
+        }
+    }
+    let knots = bezier_knots(&c.brk, d)?;
+    scx_nurbs::NurbsCurve::from_homogeneous(knots, weighted, weights).map_err(|_| out_of_table())
 }
 
 #[cfg(test)]

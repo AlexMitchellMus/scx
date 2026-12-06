@@ -3537,8 +3537,8 @@ impl Ctx<'_> {
     /// edge toward `vertex` and reaching rail 1's along its free edge away from it (`toward`,
     /// each edge's unit tangent toward the vertex, dropped into uv), as the pin orients its
     /// side edges' tangents. The pcurve is that curve; the 3D curve its image
-    /// ([`crate::open_end::lift`]: exact on a plane, else a fit owing
-    /// [`Owed::OpenEndLift`]).
+    /// ([`crate::open_end::lift`]: exact on a plane and on an exact NURBS form, else a fit
+    /// owing [`Owed::OpenEndLift`]).
     fn open_hermite(
         &self,
         surface: &Surface,
