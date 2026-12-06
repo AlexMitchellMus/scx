@@ -41725,3 +41725,22 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 - Tests: scx-ssi `valley::tests::a_long_row_of_floors_chains_through_lines_a_rounding_apart`. None removed.
 - sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
 - solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.
+
+
+## offset-pf1 slice 3 as built (12-06): PF1221, the shell and offset fallback chain declared (RD54)
+
+Branch `area-offset-pf1-1221`. The retry audit's G4 group: scx-offset routes taken only after the faces' offset (or the direct writer, or the draft) refused. None has a pin twin; each builds cases the pin builds, so none is removed here. Each now notes `Owed::ScxRetry` (RD54) where it builds, recorded on the result by the public op (`shell`, `offset_faces`, `offset_sheet`, `draft_faces`; `thicken` already records):
+
+| Site | Retry | Removal (RD54) |
+|---|---|---|
+| `shell::hollow`, a round wall refused | `by_regions` erosion, then `by_features` | the erosion chosen up front for a prism |
+| `shell::hollow`, a change of topology | `by_regions`, `shell_without_pins`, `shell_without_consumed`, `by_terms`, `by_features` | each route decided from the body and the wall before any offset |
+| `shell::hollow`, a collapsing face | `by_regions`, `shell_without_pins`, `shell_without_consumed` | as above |
+| `shell::hollow`, the direct write's faces pass through each other | `by_boolean` | the direct writer's test decided before it writes |
+| `join::offset_faces_opened`, the face-by-face join refused | `smooth::carry` | the carry decided from the faces and distances |
+| `join::offset_faces_opened`, a collapse, topology, seam or meet refusal | `regions::by_section` | a solid of revolution offset whole read in its section up front |
+| `draft::draft_faces`, a foot on a round's flat | the draft again `without` the round | the flat under a foot found up front |
+
+`by_features` (PF1277) owes too: it runs only after the faces' offset refused, as the other links do, though it is chosen by that refusal's kind and the topology. The inner swallows of routes that now owe (`consumed`, `thin`, `regions::proved_sides`) are covered by their route's note. Not tagged here: `revolved::offset_group` (`Err(_) => Ok(None)`, then the face-by-face join), and `surface::identity` (a blend's moved net refused, then `Definition::Offset`). Neither has a `cx`, so a note would need plumbing; that is left for follow-up rows. `smooth` picking the first of two candidate curves that lies on both surfaces is a candidate test, not a retry.
+
+Tests: `offset_shell::a_block_shells_to_its_closed_forms` (owes none) and `a_ball_whose_wall_seals_its_opening` (owes ScxRetry). Sampled: the fallback-built results now carry Sampled `ScxRetry` on one edge. Retries: the sites above, declared (RD54); none added. Slow-downs: none (a note per fallback). Pin-shape: none. Solidcore bugs: none.

@@ -21,9 +21,10 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, record_owed};
 use scx_brep::{Brep, FaceId};
 use scx_local::{DeleteRefusal, DraftRefusal, Drafted, LocalError, LocalRefusal};
+use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
 use scx_surface::Plane;
@@ -45,6 +46,26 @@ use crate::standing::{holding, over_round, refused, without};
 /// come off and go back); [`OffsetError::Reblend`]
 /// when a blend is not made again; the gate's refusals.
 pub fn draft_faces(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, OffsetError> {
+    let mark = cx.scratch.owed_mark();
+    drafted(body, faces, neutral, pull, angle, cx).map(|mut done| {
+        if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+            done.report.warnings.extend(warnings);
+            done.report.warnings.sort();
+            done.report.warnings.dedup();
+        }
+        done
+    })
+}
+
+/// [`draft_faces`] before its retries' notes are recorded.
+fn drafted(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
@@ -88,8 +109,13 @@ pub fn draft_faces(
     };
     match holding(body, &asked, face) {
         Some(on) if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle)) => Err(e),
+        // scx's own retry (RD54, PF1221): the draft made again without the round owes
+        // `Owed::ScxRetry`. Removal: find the round's flat under a foot up front.
         Some(on) => match without(body, &on, Length::ZERO, cx, follow) {
-            Ok(Some(done)) => Ok(done),
+            Ok(Some(done)) => {
+                cx.scratch.owe(Owed::ScxRetry, None);
+                Ok(done)
+            }
             Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
             // Without it the draft fails too, or it does not come off: the body's own refusal.
             Ok(None) | Err(_) => Err(e),
