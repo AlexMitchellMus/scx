@@ -3249,9 +3249,11 @@ fn blend_metered(
 ///
 /// Not yet the pin's: its second pass is handed the lead's faces, so where what is left
 /// meets them it is blended as one blend with them; here the second pass is a blend of its
-/// own on the lead's body, which meets those faces as faces of the body. And the pin takes
-/// a round mitred to a lead round at a face's concave corner first with it; here that pair
-/// is split. Both are row `PF1271`'s rest.
+/// own on the lead's body, so an asked edge that runs from a lead edge's vertex and is not
+/// taken whole is refused, [`InsertError::Unrolled`] with [`RollWhy::Interacts`] naming its chain,
+/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too). And the pin
+/// takes a round mitred to a lead round at a face's concave corner first with it; here that
+/// pair is split. Both are row `PF1271`'s rest.
 ///
 /// # Errors
 ///
@@ -3294,6 +3296,22 @@ fn overflow_first(
         );
         pieces
     };
+    // an edge left that runs from a lead edge's vertex meets the lead's round there, which
+    // the pin's second pass is handed and blends with it as one blend; that pass is not built
+    // (PF1271's rest)
+    let ends_of = |e: EdgeId| {
+        body.edge(e)
+            .map(|ed| [ed.start().id(), ed.end().id()])
+            .into_iter()
+            .flatten()
+    };
+    let lead_ends: Vec<VertexId> = lead
+        .iter()
+        .filter_map(|&i| asks.get(i))
+        .flat_map(|a| a.edges.iter().copied())
+        .flat_map(ends_of)
+        .collect();
+    let meets = |e: EdgeId| ends_of(e).any(|v| lead_ends.contains(&v));
     let mut removed = Vec::new();
     let (mut second, mut places) = (Vec::new(), Vec::new());
     for &i in &rest {
@@ -3303,6 +3321,20 @@ fn overflow_first(
             let pieces = left(e);
             if pieces.is_empty() {
                 removed.push(e);
+            }
+            if !pieces.is_empty()
+                && meets(e)
+                && let Some(off) = plan
+                    .overflows()
+                    .iter()
+                    .find(|o| matches!(o, Overflow::Off { .. }))
+            {
+                return Err(InsertError::Unrolled {
+                    overflow: Box::new(*off),
+                    why: RollWhy::Interacts {
+                        chain: plan.chains().iter().position(|c| c.ask() == i).unwrap_or(i),
+                    },
+                });
             }
             edges.extend(pieces);
         }
