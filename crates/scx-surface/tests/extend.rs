@@ -1218,15 +1218,96 @@ fn a_chord_blend_grown_past_a_foot_by_a_distance_runs_on_along_its_chord() {
     }
 }
 
-/// A Gⁿ round past a foot is refused by name (its thumbweight's enclosure is owed: PF1203).
+/// Ported from the pin (`surface/extend/tests.rs`,
+/// `a_gn_section_continues_past_a_foot_with_its_bound_grown_over_its_weight_in_closed_form`
+/// and `an_equal_area_gn_section_continues_over_its_thumbweights_proved_enclosure`, PF1203):
+/// an equal-area G² round grown past a foot by a distance builds. Its thumbweight is enclosed
+/// over the face, one narrow interval below 0 (a straight round has one wedge; the
+/// equal-area weight of a square corner is negative). The bound grows by its closed form:
+/// `T_m(2 te - 1)`, `m = 3 n + 1` plus the net's degree across, times the net's weight
+/// ratio, times the section weight's ratio. With `w < 0`, `A`, `B = 1 - w + w t` and
+/// `C = 1 - w t` are at most 1, `1 - w` and `1 - w` on the source; past the foot they are
+/// at least 1, `B(te)` and `1 - w`, so the weight's ratio is `((1 - w) / B(te))^n`. The pin's constant-thumbweight round has no scx twin (scx's Gⁿ fullness is
+/// equal area or a middle radius), so its closed form is checked on the equal-area round.
 #[test]
-fn a_gn_round_past_a_foot_is_refused_by_name() {
+fn a_gn_round_grown_past_a_foot_has_its_bound_grown_over_its_thumbweight() {
     use scx_surface::blend::{Fullness, Section, SmoothOrder};
     let smooth = Section::Smooth {
         order: SmoothOrder::G2,
         fullness: Fullness::EqualArea,
     };
     let (s, dom) = round_of(2.0, 0.0, 4.0, smooth);
+    let src = blend_face(&s);
+    let eps = src.bound();
+    assert!(eps.is_finite(), "{eps}");
+    let w = src
+        .base()
+        .thumbweight()
+        .expect("the thumbweight is enclosed");
+    assert!(
+        w.lo <= w.hi && w.hi < 0.0 && w.hi - w.lo < 1e-6,
+        "{} {}",
+        w.lo,
+        w.hi
+    );
+    let e = extend_by_distance(&s, dom, Boundary::VMax, 0.3, ContinueAs::Natural).unwrap();
+    let out = blend_face(&e.extended.surface);
+    let te = out.across().unwrap().max();
+    assert!(te > 1.0 && te < 2.0, "{te}");
+    let m = 7 + src.net().knot_vector(ParamAxis::V).degree();
+    let x = 2.0 * te - 1.0;
+    let (mut prev, mut cur) = (1.0_f64, x);
+    for _ in 1..m {
+        let next = 2.0 * x * cur - prev;
+        prev = cur;
+        cur = next;
+    }
+    let (vhi, _) = weights(src.net());
+    let (_, vlo) = weights(out.net());
+    let b = 1.0 + w.lo * (te - 1.0);
+    let want =
+        eps * cur * vhi / vlo * fmath::powi(1.0 - w.lo, 4) / (b * b * fmath::powi(1.0 - w.hi, 2));
+    assert!(
+        out.bound() >= want && out.bound() <= (want + e.extension.unwrap()) * (1.0 + 1e-9) + 1e-15,
+        "{} vs {want}",
+        out.bound()
+    );
+    // the part over the section is the source's, bit for bit
+    for (i, j) in [(0, 0), (2, 1), (4, 2)] {
+        let uv = Point2::new(
+            dom.x_min() + dom.x_interval().length() * f64::from(i) / 4.0,
+            dom.y_min() + dom.y_interval().length() * f64::from(j) / 2.0,
+        );
+        assert_eq!(e.extended.surface.point(uv), s.point(uv), "{uv:?}");
+    }
+    // a long ask stays short of the section weight's zero (B = 0 at t = 1 - 1 / w): met
+    // short of it, or refused
+    match extend_by_distance(&s, dom, Boundary::VMax, 50.0, ContinueAs::Natural) {
+        Ok(long) => {
+            let te = blend_face(&long.extended.surface).across().unwrap().max();
+            assert!(1.0 + w.lo * (te - 1.0) > 0.0, "{te}");
+        }
+        Err(e) => assert!(
+            matches!(
+                e,
+                SurfaceError::WeightVanishes { .. } | SurfaceError::NotExtendable { .. }
+            ),
+            "{e:?}"
+        ),
+    }
+}
+
+/// A middle-radius Gⁿ round past a foot is refused by name: its weight is solved station by
+/// station, so it has no enclosure over the face (PF1203).
+#[test]
+fn a_middle_radius_gn_round_past_a_foot_is_refused_by_name() {
+    use scx_surface::blend::{Fullness, Section, SmoothOrder};
+    let smooth = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::MiddleRadius(mm(2.5)),
+    };
+    let (s, dom) = round_of(2.0, 0.0, 4.0, smooth);
+    assert!(blend_face(&s).base().thumbweight().is_none());
     let err = extend_by_distance(&s, dom, Boundary::VMax, 0.5, ContinueAs::Natural).unwrap_err();
     assert!(
         matches!(
