@@ -163,7 +163,7 @@ fn hostile_profiles_are_refused_by_kind() {
 
 /// `the_profile_check_holds_the_building_kernels_zone_tolerance`: an arc of radius 1 and
 /// sweep 5e-6, closed by a line, is refused at a resolution of 1e-5 (its ends are within
-/// it) and accepted at 1e-7. A resolution that is not finite and positive is not a
+/// it) and accepted by the pin at 1e-7 (refused by scx, a sliver). A resolution that is not finite and positive is not a
 /// [`Resolution`].
 #[test]
 fn a_short_arc_against_the_resolution() {
@@ -186,8 +186,11 @@ fn a_short_arc_against_the_resolution() {
         ),
         "{e1:?}"
     );
-    let ok = Region::new(profile(), vec![], res(1e-7));
-    assert!(ok.is_ok(), "{ok:?}");
+    // The pin accepts it at 1e-7; scx refuses it there on purpose (PF1605, docs/12
+    // `arc-chord-sliver-accepted`): the arc's sagitta over its chord, 3e-12, is under the
+    // resolution, so the loop lies within it of itself along its whole length.
+    let e2 = Region::new(profile(), vec![], res(1e-7)).err();
+    assert!(matches!(e2, Some(PlanarError::Touching { .. })), "{e2:?}");
     for zone in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(Resolution::new(Length::from_mm(zone)).is_none(), "{zone}");
     }

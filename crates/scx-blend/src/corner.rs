@@ -1079,7 +1079,10 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// take the facet through their rails' crossings where those lie on one plane
 /// ([`ChamferCorner::Facet`]; at a crowded vertex of one sharp edge, its third corner where
 /// both rails beside that edge reach it, row `PF1297`), or run on until their planes meet, each ending on its chain
-/// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). With a curved support the faces are
+/// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]; at a crowded vertex of one sharp
+/// edge, the ridge between the two chamfers beside it ending where both their rails reach it,
+/// row `PF1297`). Two at a vertex of four edges, across from each other, mitre on the ridge
+/// their planes meet in where it runs from one sharp edge to the other (row `PF1297`). With a curved support the faces are
 /// nets, cones or planes, and two at a turn whose side rails leave at one point
 /// ([`crate::turn::chord_turn`]) mitre on the curve they meet in: two nets' (row `BL9n`) or
 /// two analytic faces' (row `PF901`). An analytic face and a net that share no support, two of
@@ -1136,6 +1139,16 @@ fn chord_corner(
         && crate::turn::stepped(body, plan, corner)
     {
         CornerRoute::Built(event)
+    } else if corner.kind() == CornerKind::Turn
+        && corner.others().len() == 2
+        && !law
+        && !curved()
+        && apex_route(body, plan, asks, corner).is_some()
+    {
+        // two chamfers at a vertex of four edges whose ridge runs from one sharp edge to the
+        // other, both rails beside each reaching it at one point (row PF1297): they mitre on
+        // the line their planes meet in ([`apex_ends`])
+        CornerRoute::Built(CornerEvent::Apex)
     } else if event == CornerEvent::Apex
         && !law
         && curved()
@@ -1149,7 +1162,9 @@ fn chord_corner(
     } else if event == CornerEvent::Setback
         || law
         || (corner.others().len() != sharp
-            && !(event == CornerEvent::Facet && corner.others().len() == 1 && !curved()))
+            && !(matches!(event, CornerEvent::Facet | CornerEvent::Apex)
+                && corner.others().len() == 1
+                && !curved()))
         || (if curved() {
             sharp != 1 || !crate::turn::chord_turn(body, plan, corner)
         } else {
@@ -1214,7 +1229,9 @@ pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
 /// bisected to the build's edge (the closed form's tests are linear in the scale, so the
 /// built scales are an interval). Where no scale of any one chamfer builds, the corner is
 /// not refused for a size and `None` is answered; the least fit of the chamfers is the
-/// one named. Called on a refusal only, never on a corner that builds.
+/// one named. Called on a refusal only, never on a corner that builds. A crowded vertex
+/// (a sharp edge among the chamfers, row `PF1297`) is not refused for a size: its forms need
+/// the rails beside the sharp edge to reach it at one point, one scale and not an interval.
 pub(crate) fn too_large(
     body: &Brep,
     plan: &Plan,
@@ -1222,6 +1239,9 @@ pub(crate) fn too_large(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> Option<(EdgeId, Length)> {
+    if !corner.others().is_empty() {
+        return None;
+    }
     let routes = |at: usize, size: Size| {
         let mut moved = asks.to_vec();
         moved.get_mut(at)?.size = size;
@@ -1442,15 +1462,25 @@ enum Side {
     Far,
     Back,
     Ridge(usize),
+    Cut(FaceId),
+}
+
+/// What lies across one side of a chamfer's end at a mitred corner: the chamfer (by index)
+/// it shares a ridge with, or the support whose plane cuts it there (a chamfer crossing a
+/// sharp edge onto a third support, row `PF1297`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Across {
+    Ridge(usize),
+    Cut(FaceId),
 }
 
 /// The chamfers' ends at a mitred corner ([`apex_ends`]): the ridges' end points, and per
-/// chamfer the chain of point indices from its rail 0's end to its rail 1's, with the
-/// chamfer across each ridge.
+/// chamfer the chain of point indices from its rail 0's end to its rail 1's, with what lies
+/// across each side.
 #[derive(Debug, Clone, PartialEq)]
 struct ApexEnds {
     points: Vec<Point3>,
-    chains: Vec<(Vec<usize>, Vec<usize>)>,
+    chains: Vec<(Vec<usize>, Vec<Across>)>,
 }
 
 /// Solves where chamfers of one convexity mitre at a vertex `at` of as many edges (row
@@ -1461,12 +1491,27 @@ struct ApexEnds {
 /// the chamfer that cut it. The points are merged across chamfers within `reach` (four planes
 /// through one point, an octahedron's equal apex), a ridge shorter than that dropped.
 ///
+/// At a vertex with sharp edges (`sharp`, each with its direction and two supports; row
+/// `PF1297`) the corner is the half-space polytope: the strip is also clipped by each support
+/// at the vertex it does not rest on (`faced`: each support's normal into the cone, which is
+/// convex), so a chamfer may cross a sharp edge and cut a third support (an [`Across::Cut`]).
+/// A rail on a support of a sharp edge may then end on the chamfer or the cut of that edge's
+/// other support: where it reaches the sharp edge (within `reach`), or where a cut of its own
+/// support ends. Each support's cuts must run as one chain between its boundary near the
+/// vertex: rails' ends on it, or points on its sharp edges.
+///
 /// `None` (the corner is not this closed form) where a plane passes through the vertex, a
-/// chain does not run from rail 0 to rail 1 on ridges alone, a rail is cut first by a chamfer
-/// other than the one sharing its support, an inner point leaves the cone the vertex's
-/// edges span (`cone`: each support's normal into it), or a ridge is not met from both of its
-/// chamfers.
-fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<ApexEnds> {
+/// chain does not run from rail 0 to rail 1 on ridges and cuts alone, a rail is cut first
+/// other than as above, an inner point leaves the cone the vertex's edges span (but onto the
+/// support cutting it there), a ridge is not met from both of its chamfers, or a support's
+/// cuts are not one such chain.
+fn apex_ends(
+    at: Point3,
+    strips: &[Strip],
+    faced: &[(FaceId, Vec3)],
+    sharp: &[(Vec3, [FaceId; 2])],
+    reach: f64,
+) -> Option<ApexEnds> {
     let scale = strips
         .iter()
         .flat_map(|s| s.rails.iter().map(|(_, p)| (*p - at).length()))
@@ -1486,6 +1531,20 @@ fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<
         let s = strips.get(j)?;
         Some(signs.get(j)? * s.plane.1.dot(p - s.plane.0))
     };
+    // the supports a chamfer may cross onto: only beside a sharp edge, each once
+    let mut cutting: Vec<(FaceId, Vec3)> = Vec::new();
+    if !sharp.is_empty() {
+        for &(f, c) in faced {
+            if !cutting.iter().any(|(g, _)| *g == f) {
+                cutting.push((f, c));
+            }
+        }
+    }
+    let on_sharp = |p: Point3, f: FaceId| {
+        sharp
+            .iter()
+            .any(|(b, g)| g.contains(&f) && (p - at).cross(*b).length() <= reach)
+    };
     let mut points: Vec<Point3> = Vec::new();
     let mut index = |p: Point3| -> usize {
         if let Some(k) = points.iter().position(|q| (*q - p).length() <= reach) {
@@ -1495,6 +1554,8 @@ fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<
         points.len() - 1
     };
     let mut chains = Vec::with_capacity(strips.len());
+    // per chain, its two ends' points with their rails' supports
+    let mut ends: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(strips.len());
     for (i, s) in strips.iter().enumerate() {
         let foot = |o: Point3| o + s.dir * s.dir.dot(at - o);
         let [(f0, o0), (f1, o1)] = s.rails;
@@ -1505,17 +1566,30 @@ fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<
             (r1 - s.dir * long, Side::Rail(1)),
             (r1 + s.dir * long, Side::Back),
         ];
-        for j in (0..strips.len()).filter(|&j| j != i) {
+        let others = (0..strips.len())
+            .filter(|&j| j != i)
+            .map(|j| (Side::Ridge(j), j, None))
+            .chain(
+                cutting
+                    .iter()
+                    .filter(|(g, _)| *g != f0 && *g != f1)
+                    .map(|&(g, c)| (Side::Cut(g), usize::MAX, Some(c))),
+            );
+        for (label, j, normal) in others {
+            let cut_side = |p: Point3| match normal {
+                Some(c) => Some(c.dot(p - at)),
+                None => side(j, p),
+            };
             let mut out = Vec::with_capacity(poly.len() + 1);
             for (k, &(a, lab)) in poly.iter().enumerate() {
                 let &(b, _) = poly.get((k + 1) % poly.len())?;
-                let (sa, sb) = (side(j, a)?, side(j, b)?);
+                let (sa, sb) = (cut_side(a)?, cut_side(b)?);
                 let cut = || a + (b - a) * (sa / (sa - sb));
                 match (sa >= 0.0, sb >= 0.0) {
                     (true, true) => out.push((a, lab)),
                     (true, false) => {
                         out.push((a, lab));
-                        out.push((cut(), Side::Ridge(j)));
+                        out.push((cut(), label));
                     }
                     (false, true) => out.push((cut(), lab)),
                     (false, false) => {}
@@ -1523,26 +1597,30 @@ fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<
             }
             poly = out;
         }
-        // the chain: from the end of rail 0 to the start of rail 1, on ridges alone
+        // the chain: from the end of rail 0 to the start of rail 1, on ridges and cuts alone
         let m = poly.len();
         let k0 = poly.iter().position(|(_, l)| *l == Side::Rail(0))?;
         let &(p, mut lab) = poly.get((k0 + 1) % m)?;
         let mut chain = vec![index(p)];
+        let mut last = p;
         let mut across = Vec::new();
         let mut step = 1;
         loop {
             match lab {
                 Side::Rail(1) => break,
-                Side::Ridge(_) if step < m => {}
+                Side::Ridge(_) | Side::Cut(_) if step < m => {}
                 _ => return None,
             }
             step += 1;
             let &(q, next) = poly.get((k0 + step) % m)?;
+            last = q;
             let id = index(q);
             if chain.last() != Some(&id) {
                 chain.push(id);
-                if let Side::Ridge(j) = lab {
-                    across.push(j);
+                match lab {
+                    Side::Ridge(j) => across.push(Across::Ridge(j)),
+                    Side::Cut(g) => across.push(Across::Cut(g)),
+                    _ => return None,
                 }
             }
             lab = next;
@@ -1550,56 +1628,125 @@ fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<
         if chain.len() < 2 {
             return None;
         }
-        // each rail is cut first by the chamfer sharing its support
-        let shares = |j: usize, f: FaceId| {
-            strips
-                .get(j)
-                .is_some_and(|t| t.rails.iter().any(|r| r.0 == f))
-        };
-        if !(across.first().is_some_and(|&j| shares(j, f0))
-            && across.last().is_some_and(|&j| shares(j, f1)))
-        {
-            return None;
-        }
         chains.push((chain, across));
+        ends.push([(f0, p), (f1, last)]);
     }
-    // inner points inside the cone; each ridge met from both its chamfers
+    // each support's cuts: (support, from, to) by point index
+    let mut cuts: Vec<(FaceId, usize, usize)> = Vec::new();
+    for (chain, across) in &chains {
+        for (w, a) in chain.windows(2).zip(across) {
+            if let (&[x, y], Across::Cut(g)) = (w, a) {
+                cuts.push((*g, x, y));
+            }
+        }
+    }
+    let cut_end = |k: usize, f: FaceId| cuts.iter().any(|&(g, x, y)| g == f && (x == k || y == k));
+    // each rail is cut first by the chamfer sharing its support, or beside a sharp edge by
+    // what stands on its other support, reaching the sharp edge or a cut of its own support
+    let shares = |j: usize, f: FaceId| {
+        strips
+            .get(j)
+            .is_some_and(|t| t.rails.iter().any(|r| r.0 == f))
+    };
     let tol = 1e-9 * scale;
+    for ((chain, across), rails) in chains.iter().zip(&ends) {
+        let firsts = [
+            (across.first(), chain.first(), rails[0]),
+            (across.last(), chain.last(), rails[1]),
+        ];
+        for (a, k, (f, p)) in firsts {
+            let (Some(&a), Some(&k)) = (a, k) else {
+                return None;
+            };
+            let beside = |g: FaceId| {
+                sharp
+                    .iter()
+                    .any(|(_, h)| h.contains(&f) && h.contains(&g) && f != g)
+            };
+            let fine = match a {
+                Across::Ridge(j) if shares(j, f) => true,
+                Across::Ridge(j) => strips.get(j).is_some_and(|t| {
+                    t.rails.iter().any(|r| beside(r.0)) && (on_sharp(p, f) || cut_end(k, f))
+                }),
+                Across::Cut(g) => beside(g) && on_sharp(p, f),
+            };
+            if !fine {
+                return None;
+            }
+        }
+    }
+    // inner points inside the cone (but on the support cutting there); each ridge met from
+    // both its chamfers
     let mut ridges: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (i, (chain, across)) in chains.iter().enumerate() {
         for &k in chain.iter().skip(1).take(chain.len().saturating_sub(2)) {
             let p = *points.get(k)?;
-            if !cone.iter().all(|c| c.dot(p - at) > tol) {
+            if !faced
+                .iter()
+                .all(|&(f, c)| c.dot(p - at) > tol || (cut_end(k, f) && c.dot(p - at) > -reach))
+            {
                 return None;
             }
         }
-        for (w, &j) in chain.windows(2).zip(across) {
-            let (&[a, b], lo, hi) = (w, i.min(j), i.max(j)) else {
+        for (w, a) in chain.windows(2).zip(across) {
+            let &[x, y] = w else {
                 return None;
             };
-            ridges.push((lo, hi, a.min(b), a.max(b)));
+            if let Across::Ridge(j) = *a {
+                ridges.push((i.min(j), i.max(j), x.min(y), x.max(y)));
+            }
         }
     }
     ridges.sort_unstable();
     let paired = ridges.len().is_multiple_of(2)
         && ridges.chunks(2).all(|c| matches!(c, [x, y] if x == y))
         && ridges.windows(3).all(|w| !matches!(w, [x, _, z] if x == z));
+    // each support's cuts one chain, each of its ends a rail's end on it or on its sharp edge
+    let mut faces: Vec<FaceId> = cuts.iter().map(|c| c.0).collect();
+    faces.sort_unstable();
+    faces.dedup();
+    for g in faces {
+        let mine: Vec<(usize, usize)> = cuts
+            .iter()
+            .filter(|c| c.0 == g)
+            .map(|c| (c.1, c.2))
+            .collect();
+        let mut count: Vec<(usize, usize)> = Vec::new();
+        for &(x, y) in &mine {
+            for k in [x, y] {
+                match count.iter_mut().find(|c| c.0 == k) {
+                    Some(c) => c.1 += 1,
+                    None => count.push((k, 1)),
+                }
+            }
+        }
+        let tips: Vec<usize> = count.iter().filter(|c| c.1 == 1).map(|c| c.0).collect();
+        let [a, b] = tips.as_slice() else {
+            return None;
+        };
+        if count.iter().any(|c| c.1 > 2) || count.len() != mine.len() + 1 {
+            return None;
+        }
+        let bounds = |k: usize| {
+            points.get(k).is_some_and(|&p| {
+                on_sharp(p, g)
+                    || ends
+                        .iter()
+                        .flatten()
+                        .any(|&(f, q)| f == g && (q - p).length() <= reach)
+            })
+        };
+        if !(bounds(*a) && bounds(*b)) {
+            return None;
+        }
+    }
     paired.then_some(ApexEnds { points, chains })
 }
 
 /// The cone the edges `edges` at `v` span: each support's normal into it, the one side of
-/// the support every other edge leaves on. `None` where an edge does not leave strictly
-/// inside a support's side (a cone that is not convex, or a support's edges in line).
-fn cone_of(body: &Brep, v: VertexId, edges: &[EdgeId]) -> Option<Vec<Vec3>> {
-    Some(
-        faced_cone(body, v, edges)?
-            .into_iter()
-            .map(|(_, c)| c)
-            .collect(),
-    )
-}
-
-/// [`cone_of`], each normal with its support: one per edge and support, in edge order.
+/// the support every other edge leaves on, with its support: one per edge and support, in
+/// edge order. `None` where an edge does not leave strictly inside a support's side (a cone
+/// that is not convex, or a support's edges in line).
 fn faced_cone(body: &Brep, v: VertexId, edges: &[EdgeId]) -> Option<Vec<(FaceId, Vec3)>> {
     let mut dirs = Vec::with_capacity(edges.len());
     for &e in edges {
@@ -1838,7 +1985,7 @@ fn mixed_ends(
         let index = |f: FaceId| faces.iter().position(|g| *g == f);
         chains.push((
             vec![index(f0)?, 3, index(f1)?],
-            vec![other(i, f0)?, other(i, f1)?],
+            vec![Across::Ridge(other(i, f0)?), Across::Ridge(other(i, f1)?)],
         ));
     }
     Some(ApexEnds { points, chains })
@@ -1877,10 +2024,22 @@ fn mitre_ends(
             }
         }
     }
-    match (strips.len(), supports.len(), reflex.as_slice()) {
-        (3, 3, &[r]) => mixed_ends(at, strips, &supports, r, gate, reach),
-        (3, _, [_, ..]) => None,
-        _ => apex_ends(at, strips, &cone_of(body, v, edges)?, reach),
+    // a crowded vertex (row PF1297): one sharp edge, its two supports
+    let mut all = Vec::with_capacity(edges.len() + 1);
+    for e in body.vertex(v)?.edges() {
+        if !all.contains(&e.id()) {
+            all.push(e.id());
+        }
+    }
+    let sharp: Vec<(Vec3, [FaceId; 2])> = all
+        .iter()
+        .filter(|e| !edges.contains(e))
+        .map(|&e| away(body, e, v).ok())
+        .collect::<Option<_>>()?;
+    match (strips.len(), supports.len(), reflex.as_slice(), sharp.len()) {
+        (3, 3, &[r], 0) => mixed_ends(at, strips, &supports, r, gate, reach),
+        (..=3, _, [_, ..], _) | (_, _, _, 3..) => None,
+        _ => apex_ends(at, strips, &faced_cone(body, v, &all)?, &sharp, reach),
     }
 }
 
@@ -2002,7 +2161,7 @@ fn suitcase(
 
 /// The shrunk solid's corner at `corner`, a vertex of four or more equal plane rounds of one
 /// convexity on line edges and no other edge ([`shrunk_apex`]); `None` where the cone is not
-/// convex ([`cone_of`]).
+/// convex ([`faced_cone`]).
 fn apex_of(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Apex> {
     let blended = corner.blended();
     let r = size_of(plan, asks, *blended.first()?)?.mm();
@@ -2017,7 +2176,7 @@ fn apex_of(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Opti
 /// sphere patch about each vertex of the shrunk solid there and a round about each edge:
 ///
 /// - [`Apex::One`]: one point `x` at `r` into the cone from every support, `c · (x - at) =
-///   r` for each support's normal `c` into the cone ([`cone_of`]), solved by least squares
+///   r` for each support's normal `c` into the cone ([`faced_cone`]), solved by least squares
 ///   and kept where every support's residual is within [`ONE_BALL`] of `r`: one ball;
 /// - [`Apex::Ridge`]: four supports whose planes `r` inside meet on one edge longer than
 ///   `floor`, two balls and a round along that edge ([`ridge`]);
@@ -5853,7 +6012,11 @@ fn patch(
             vec![(2 * i + 1, rb), (2 * i, ra)]
         };
         if let Some(end) = f.ends.get_mut(x.2) {
-            *end = FaceEnd::Mitred { vertex: v, ribs };
+            *end = FaceEnd::Mitred {
+                vertex: v,
+                ribs,
+                cuts: Vec::new(),
+            };
         }
     }
     let line = |a: Point2, b: Point2| {
@@ -5927,7 +6090,7 @@ pub(crate) fn apex(
 ) -> Result<(), CornerError> {
     let at = ends_at(all, v);
     let n = at.len();
-    if n < 3 {
+    if n < 2 {
         return Err(CornerError::Faces);
     }
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
@@ -5948,21 +6111,35 @@ pub(crate) fn apex(
     }
     let ends =
         mitre_ends(body, v, vertex, &strips, &edges, 0.0, reach).ok_or(CornerError::Shape)?;
+    // a support's plane: through the vertex, as each support at it is
+    let support = |g: FaceId| -> Result<(Point3, Vec3, Surface), CornerError> {
+        let surface = body.face(g).ok_or(CornerError::Faces)?.surface().clone();
+        let Surface::Plane(p) = &surface else {
+            return Err(CornerError::Shape);
+        };
+        Ok((vertex, Vec3::from(p.normal(Point2::new(0.0, 0.0))), surface))
+    };
+    let mut cut_slot = n + n * n;
     for (i, (&x, (chain, across))) in at.iter().zip(&ends.chains).enumerate() {
-        // each rail ends on the plane of the chamfer across its end's ridge
-        let (Some(&j0), Some(&j1), Some(&p0), Some(&p1)) =
+        // each rail ends on the plane across its end: the chamfer's across its end's ridge,
+        // or the support cutting it there (row PF1297)
+        let (Some(&a0), Some(&a1), Some(&p0), Some(&p1)) =
             (across.first(), across.last(), chain.first(), chain.last())
         else {
             return Err(CornerError::Faces);
         };
-        let (Some(c0), Some(c1)) = (strips.get(j0), strips.get(j1)) else {
-            return Err(CornerError::Faces);
+        let plane = |a: Across| -> Result<(Point3, Vec3), CornerError> {
+            match a {
+                Across::Ridge(j) => strips.get(j).map(|c| c.plane).ok_or(CornerError::Faces),
+                Across::Cut(g) => support(g).map(|(q, m, _)| (q, m)),
+            }
         };
+        let (c0, c1) = (plane(a0)?, plane(a1)?);
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
         let [r0, r1] = &mut f.rails;
-        let e0 = trim_rail(body, &surface, r0, x.2, c0.plane.0, c0.plane.1, res, edge)?;
-        let e1 = trim_rail(body, &surface, r1, x.2, c1.plane.0, c1.plane.1, res, edge)?;
+        let e0 = trim_rail(body, &surface, r0, x.2, c0.0, c0.1, res, edge)?;
+        let e1 = trim_rail(body, &surface, r1, x.2, c1.0, c1.1, res, edge)?;
         for (e, k) in [(e0, p0), (e1, p1)] {
             let q = ends.points.get(k).copied().ok_or(CornerError::Faces)?;
             let gap = (e - q).length();
@@ -5970,22 +6147,39 @@ pub(crate) fn apex(
                 return Err(CornerError::Apart { gap });
             }
         }
-        // each ridge one curve for both its faces: from its lower point to its higher
+        // each ridge one curve for both its faces: from its lower point to its higher; each
+        // cut its own, with its curve on the support too
         let mut ribs = Vec::with_capacity(across.len());
-        for (w, &j) in chain.windows(2).zip(across) {
-            let &[a, b] = w else {
+        let mut cuts = Vec::new();
+        for (w, &a) in chain.windows(2).zip(across) {
+            let &[p, q] = w else {
                 return Err(CornerError::Faces);
             };
-            let (lo, hi) = (a.min(b), a.max(b));
+            let (lo, hi) = (p.min(q), p.max(q));
             let (Some(&p), Some(&q)) = (ends.points.get(lo), ends.points.get(hi)) else {
                 return Err(CornerError::Faces);
             };
             let (curve, over) = segment(p, q)?;
-            let slot = n + n * i.min(j) + i.max(j);
-            ribs.push((slot, rib_on(f, &curve, over, res)?));
+            let mut rib = rib_on(f, &curve, over, res)?;
+            let slot = match a {
+                Across::Ridge(j) => n + n * i.min(j) + i.max(j),
+                Across::Cut(g) => {
+                    let (_, _, on) = support(g)?;
+                    rib.on_face =
+                        Some(pcurve_of(&curve, &on, over, res).map_err(CornerError::Pcurve)?);
+                    cut_slot += 1;
+                    cuts.push((cut_slot, g));
+                    cut_slot
+                }
+            };
+            ribs.push((slot, rib));
         }
         if let Some(end) = f.ends.get_mut(x.2) {
-            *end = FaceEnd::Mitred { vertex: v, ribs };
+            *end = FaceEnd::Mitred {
+                vertex: v,
+                ribs,
+                cuts,
+            };
         }
     }
     Ok(())

@@ -3,7 +3,8 @@
 // Upstream record (verbatim from that file): Upstream: `source/SMLib/inc/SmTransform.h`,
 // `source/SMLib/src/SmTransform.cpp`.
 // Changes: the matrix part only (the volume, pseudo-box, solution-array, placement,
-// database and type-code members stay in solidcore); adds `from_matrix`; the 3x3/4x4
+// database and type-code members stay in solidcore); adds `from_matrix`; setters and
+// in-place operations return a new value (`with_*`, `then`, `scaled`, ...); the 3x3/4x4
 // helpers come from `crate::small_matrix`. Tests: `concat_invert_scale` drops its
 // `transform_simple` line (needs a placement); added `singular_axes_do_not_invert` and
 // `predicates_and_domain` (its domain is one `ParamDomain::Unbounded` per direction).
@@ -28,18 +29,18 @@
 //! | [`Transform::natural_param_domain`]               | `GetNaturalParamDomain` (an extent with marked ends)  |
 //! | [`Transform::to_origin`], [`Transform::to_disp`]  | `GetToOrigin`, `GetToDisp`                            |
 //! | [`Transform::to_x_axis`], [`Transform::to_y_axis`], [`Transform::to_z_axis`] | `GetToXAxis`, `GetToYAxis`, `GetToZAxis` |
-//! | [`Transform::set_to_origin`], [`Transform::set_to_disp`] | `SetToOrigin`, `SetToDisp` (vector and three-double forms) |
-//! | [`Transform::set_to_x_axis`], [`Transform::set_to_y_axis`], [`Transform::set_to_z_axis`] | `SetToXAxis`, `SetToYAxis`, `SetToZAxis` (both forms) |
-//! | [`Transform::init_ext`]                           | `InitExt`                                             |
-//! | [`Transform::init`]                               | `Init`                                                |
-//! | [`Transform::set_canonical`]                      | `SetCanonical`                                        |
+//! | [`Transform::with_to_origin`], [`Transform::with_to_disp`] | `SetToOrigin`, `SetToDisp` (vector and three-double forms) |
+//! | [`Transform::with_to_x_axis`], [`Transform::with_to_y_axis`], [`Transform::with_to_z_axis`] | `SetToXAxis`, `SetToYAxis`, `SetToZAxis` (both forms) |
+//! | [`Transform::with_affine_column`]                 | `InitExt`                                             |
+//! | [`Transform::IDENTITY`]                           | `Init`                                                |
+//! | [`Transform::new`]                                | `SetCanonical`                                        |
 //! | [`Transform::transform_vector`]                   | `TransformVector`                                     |
 //! | [`Transform::inv_transform_point`]                | `InvTransformPoint`                                   |
 //! | [`Transform::inv_transform_vector`]               | `InvTransformVector`                                  |
-//! | [`Transform::concat_transform`]                   | `ConcatTransform`                                     |
-//! | [`Transform::scale_simple`]                       | `ScaleSimple`                                         |
-//! | [`Transform::mirror_simple`]                      | `MirrorSimple`                                        |
-//! | [`Transform::invert_simple`]                      | `InvertSimple`                                        |
+//! | [`Transform::then`]                               | `ConcatTransform`                                     |
+//! | [`Transform::scaled`]                             | `ScaleSimple`                                         |
+//! | [`Transform::mirrored`]                           | `MirrorSimple`                                        |
+//! | [`Transform::inverted`]                           | `InvertSimple`                                        |
 //! | [`Transform::evaluate_simple`]                    | `EvaluateSimple`                                      |
 //! | [`Transform::inv_evaluate_guess_point_simple`]    | `InvEvaluateGuessPointSimple`                         |
 //! | [`Transform::is_bounded_simple`]                  | `IsBoundedSimple`                                     |
@@ -64,7 +65,15 @@
 //! - `IsCurveInParamDomainSimple` ignores its curve upstream and takes none here.
 //! - `GetNaturalParamDomain` (an unbounded box, `±SM_INFINITE_PARAMETER` ends) has no
 //!   counterpart: an extent's ends are finite.
-//! - `GetToXAxis` and friends return copies; writes go through the setters.
+//! - `GetToXAxis` and friends return copies. The setters and in-place operations
+//!   (`Set*`, `InitExt`, `Init`, `SetCanonical`, `ConcatTransform`, `ScaleSimple`,
+//!   `MirrorSimple`, `InvertSimple`) return a new transform instead of changing this
+//!   one: `with_*`, [`Transform::IDENTITY`], [`Transform::new`], `then`, `scaled`,
+//!   `mirrored`, `inverted`. A refused `mirrored` or `inverted` leaves the caller's
+//!   value as it was, as upstream does.
+//! - A transform is built from plain numbers with [`Transform::from_matrix`] (or
+//!   `From<[[f64; 4]; 4]>`) and read back with [`Transform::matrix`] (or
+//!   `From<Transform> for [[f64; 4]; 4]`).
 //! - `GetMemoryUsed`, `Dump`, `DrawAxis`, `AssertValid`, `WriteToDB` and the members
 //!   upstream never reaches from the kernel (`TransformPoint`, `MirrorSimple`,
 //!   `RotateAboutAxis*`, `DecomposeToAngles`, ... listed in
@@ -110,13 +119,18 @@ impl Transform {
 
     /// The transform taking the parameter axes to `x_axis`, `y_axis`, `z_axis`
     /// (`x_axis × y_axis` when `None`) and the parameter origin to `origin`
-    /// (`SmTransform(cpContext, ToOrigin, ToXAxis, ToYAxis, cpToZAxis)`).
+    /// (`SmTransform(cpContext, ToOrigin, ToXAxis, ToYAxis, cpToZAxis)`, `SetCanonical`).
+    /// Non-unit or non-orthogonal axes add scaling or shear.
     #[must_use]
     pub fn new(origin: Point3, x_axis: Vec3, y_axis: Vec3, z_axis: Option<Vec3>) -> Self {
-        // SmVolume(cpContext) leaves m_adT uninitialised; SetCanonical writes every entry.
-        let mut t = Self::IDENTITY;
-        t.set_canonical(origin, x_axis, y_axis, z_axis);
-        t
+        // SetCanonical: every entry is written, so the start value does not matter.
+        let z = z_axis.unwrap_or_else(|| x_axis.cross(y_axis));
+        Self::IDENTITY
+            .with_to_origin(origin)
+            .with_to_x_axis(x_axis)
+            .with_to_y_axis(y_axis)
+            .with_to_z_axis(z)
+            .with_affine_column()
     }
 
     /// The 4x4 matrix `m_adT[row][col]`.
@@ -131,12 +145,13 @@ impl Transform {
             .map_or(Vec3::ZERO, |r| Vec3::new(r[0], r[1], r[2]))
     }
 
-    fn set_row(&mut self, i: usize, v: Vec3) {
+    fn with_row(mut self, i: usize, v: Vec3) -> Self {
         if let Some(r) = self.m.get_mut(i) {
             r[0] = v.x;
             r[1] = v.y;
             r[2] = v.z;
         }
+        self
     }
 
     /// Tolerant equality of every matrix entry (`SM_IS_ZERO(a - b)`): the
@@ -188,63 +203,44 @@ impl Transform {
         self.get_row(3)
     }
 
-    /// Sets the projective column to `(0, 0, 0, 1)` (`InitExt`).
-    pub fn init_ext(&mut self) {
+    /// This transform with the projective column set to `(0, 0, 0, 1)` (`InitExt`).
+    #[must_use]
+    pub const fn with_affine_column(mut self) -> Self {
         self.m[0][3] = 0.0;
         self.m[2][3] = 0.0;
         self.m[1][3] = 0.0;
         self.m[3][3] = 1.0;
+        self
     }
 
-    /// Sets row 3 (`SetToOrigin`).
-    pub fn set_to_origin(&mut self, origin: Point3) {
-        self.set_row(3, origin.to_vec());
+    /// This transform with row 3 set to `origin` (`SetToOrigin`).
+    #[must_use]
+    pub fn with_to_origin(self, origin: Point3) -> Self {
+        self.with_row(3, origin.to_vec())
     }
 
-    /// Sets row 0 (`SetToXAxis`).
-    pub fn set_to_x_axis(&mut self, v: Vec3) {
-        self.set_row(0, v);
+    /// This transform with row 0 set to `v` (`SetToXAxis`).
+    #[must_use]
+    pub fn with_to_x_axis(self, v: Vec3) -> Self {
+        self.with_row(0, v)
     }
 
-    /// Sets row 1 (`SetToYAxis`).
-    pub fn set_to_y_axis(&mut self, v: Vec3) {
-        self.set_row(1, v);
+    /// This transform with row 1 set to `v` (`SetToYAxis`).
+    #[must_use]
+    pub fn with_to_y_axis(self, v: Vec3) -> Self {
+        self.with_row(1, v)
     }
 
-    /// Sets row 2 (`SetToZAxis`).
-    pub fn set_to_z_axis(&mut self, v: Vec3) {
-        self.set_row(2, v);
+    /// This transform with row 2 set to `v` (`SetToZAxis`).
+    #[must_use]
+    pub fn with_to_z_axis(self, v: Vec3) -> Self {
+        self.with_row(2, v)
     }
 
-    /// Sets the displacement, row 3 (`SetToDisp`).
-    pub fn set_to_disp(&mut self, v: Vec3) {
-        self.set_row(3, v);
-    }
-
-    /// Resets to the identity transform (`Init`).
-    pub fn init(&mut self) {
-        self.set_to_x_axis(Vec3::new(1.0, 0.0, 0.0));
-        self.set_to_y_axis(Vec3::new(0.0, 1.0, 0.0));
-        self.set_to_z_axis(Vec3::new(0.0, 0.0, 1.0));
-        self.set_to_disp(Vec3::ZERO);
-        self.init_ext();
-    }
-
-    /// Sets the axes and displacement; `z_axis` defaults to `x_axis × y_axis`. Non-unit
-    /// or non-orthogonal axes add scaling or shear (`SetCanonical`).
-    pub fn set_canonical(
-        &mut self,
-        origin: Point3,
-        x_axis: Vec3,
-        y_axis: Vec3,
-        z_axis: Option<Vec3>,
-    ) {
-        let z = z_axis.unwrap_or_else(|| x_axis.cross(y_axis));
-        self.set_to_origin(origin);
-        self.set_to_x_axis(x_axis);
-        self.set_to_y_axis(y_axis);
-        self.set_to_z_axis(z);
-        self.init_ext();
+    /// This transform with the displacement, row 3, set to `v` (`SetToDisp`).
+    #[must_use]
+    pub fn with_to_disp(self, v: Vec3) -> Self {
+        self.with_row(3, v)
     }
 
     /// Maps a parameter-space vector to projection space, ignoring the displacement
@@ -295,15 +291,19 @@ impl Transform {
         Ok(t_inv.transform_vector(v))
     }
 
-    /// Appends `other` to this transform sequence: `T = T * other`
+    /// This transform followed by `other`: the matrix product `self * other`
     /// (`ConcatTransform`).
-    pub fn concat_transform(&mut self, other: &Self) {
-        self.m = mult_4x4(&self.m, &other.m);
+    #[must_use]
+    pub fn then(&self, other: &Self) -> Self {
+        Self {
+            m: mult_4x4(&self.m, &other.m),
+        }
     }
 
-    /// Scales the projection space by `scale` per coordinate, about `center` (the
-    /// origin when `None`) (`ScaleSimple`).
-    pub fn scale_simple(&mut self, scale: Vec3, center: Option<Point3>) {
+    /// This transform with the projection space scaled by `scale` per coordinate, about
+    /// `center` (the origin when `None`) (`ScaleSimple`).
+    #[must_use]
+    pub fn scaled(&self, scale: Vec3, center: Option<Point3>) -> Self {
         let mut x = self.to_x_axis();
         let mut y = self.to_y_axis();
         let mut z = self.to_z_axis();
@@ -327,22 +327,22 @@ impl Transform {
             d.z += -x.z * c.x - y.z * c.y - z.z * c.z;
         }
 
-        self.set_to_x_axis(x);
-        self.set_to_y_axis(y);
-        self.set_to_z_axis(z);
-        self.set_to_disp(d);
+        self.with_to_x_axis(x)
+            .with_to_y_axis(y)
+            .with_to_z_axis(z)
+            .with_to_disp(d)
     }
 
-    /// Appends the mirror about the plane through `plane_pt` with normal
-    /// `plane_normal` (projection space) to this transform (`MirrorSimple`).
+    /// This transform followed by the mirror about the plane through `plane_pt` with
+    /// normal `plane_normal` (projection space) (`MirrorSimple`).
     ///
     /// # Errors
     ///
     /// `InvalidInput` for a normal with no direction ([`Vec3::normalized`] is `None`:
     /// upstream's `SER` on `Unitize`, and here also a normal not finite), or a mirrored
     /// transform with an entry not finite (a plane far enough out that the displacement
-    /// overflows; upstream answers it); the transform is then unchanged.
-    pub fn mirror_simple(&mut self, plane_pt: Point3, plane_normal: Vec3) -> Result<()> {
+    /// overflows; upstream answers it).
+    pub fn mirrored(&self, plane_pt: Point3, plane_normal: Vec3) -> Result<Self> {
         // unitize Plane Normal
         let n = plane_normal.normalized().ok_or(NumError::InvalidInput {
             operation: "geom::transform::Transform::mirror_simple",
@@ -360,48 +360,46 @@ impl Transform {
         } else {
             (plane_pt.to_vec() * 0.125).dot(*n) * 8.0
         };
-        let mut mirror = Self::IDENTITY;
-        mirror.set_to_x_axis(Vec3::new(
-            1.0 - 2.0 * n.x * n.x,
-            -2.0 * n.x * n.y,
-            -2.0 * n.x * n.z,
-        ));
-        mirror.set_to_y_axis(Vec3::new(
-            -2.0 * n.y * n.x,
-            1.0 - 2.0 * n.y * n.y,
-            -2.0 * n.y * n.z,
-        ));
-        mirror.set_to_z_axis(Vec3::new(
-            -2.0 * n.z * n.x,
-            -2.0 * n.z * n.y,
-            1.0 - 2.0 * n.z * n.z,
-        ));
-        // `(d n) 2`, not `(2 d) n`: a plane near `f64::MAX` would overflow on `2 d`.
-        mirror.set_to_disp(*n * d * 2.0);
+        let mirror = Self::IDENTITY
+            .with_to_x_axis(Vec3::new(
+                1.0 - 2.0 * n.x * n.x,
+                -2.0 * n.x * n.y,
+                -2.0 * n.x * n.z,
+            ))
+            .with_to_y_axis(Vec3::new(
+                -2.0 * n.y * n.x,
+                1.0 - 2.0 * n.y * n.y,
+                -2.0 * n.y * n.z,
+            ))
+            .with_to_z_axis(Vec3::new(
+                -2.0 * n.z * n.x,
+                -2.0 * n.z * n.y,
+                1.0 - 2.0 * n.z * n.z,
+            ))
+            // `(d n) 2`, not `(2 d) n`: a plane near `f64::MAX` would overflow on `2 d`.
+            .with_to_disp(*n * d * 2.0);
 
         // Mirror current transform; a mirror whose numbers overflow (a plane far enough out
-        // that its displacement is too large to represent) is refused, the transform unchanged.
-        let mut mirrored = *self;
-        mirrored.concat_transform(&mirror);
+        // that its displacement is too large to represent) is refused.
+        let mirrored = self.then(&mirror);
         if !mirrored.m.iter().flatten().all(|v| v.is_finite()) {
             return Err(NumError::InvalidInput {
                 operation: "geom::transform::Transform::mirror_simple",
                 reason: Invalid::Unrepresentable,
             });
         }
-        *self = mirrored;
-        Ok(())
+        Ok(mirrored)
     }
 
-    /// Inverts the 4x4 matrix in place (`InvertSimple`).
+    /// The inverse of the 4x4 matrix (`InvertSimple`).
     ///
     /// # Errors
     ///
-    /// `SM_ERR` when the matrix is singular; the transform is then unchanged.
-    pub fn invert_simple(&mut self) -> Result<()> {
-        self.m = inverse_4x4(&self.m)
+    /// `SM_ERR` when the matrix is singular.
+    pub fn inverted(&self) -> Result<Self> {
+        let m = inverse_4x4(&self.m)
             .map_err(NumError::call("geom::transform::Transform::invert_simple"))?;
-        Ok(())
+        Ok(Self { m })
     }
 
     /// Position and partial derivatives at `param_point` up to order
@@ -476,6 +474,20 @@ impl Transform {
     }
 }
 
+impl From<[[f64; 4]; 4]> for Transform {
+    /// [`Transform::from_matrix`].
+    fn from(m: [[f64; 4]; 4]) -> Self {
+        Self::from_matrix(m)
+    }
+}
+
+impl From<Transform> for [[f64; 4]; 4] {
+    /// The matrix `m_adT[row][col]` ([`Transform::matrix`]).
+    fn from(t: Transform) -> Self {
+        t.m
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,9 +506,15 @@ mod tests {
         assert_eq!(c.to_z_axis(), v(0.0, 0.0, 1.0));
         assert_eq!(c.to_disp(), v(1.0, 2.0, 3.0));
         assert_eq!(c.matrix()[3], [1.0, 2.0, 3.0, 1.0]);
-        let mut i = c;
-        i.init();
-        assert_eq!(i, Transform::IDENTITY);
+        assert_eq!(
+            Transform::from_matrix([[2.0; 4]; 4]).with_affine_column(),
+            Transform::from([
+                [2.0, 2.0, 2.0, 0.0],
+                [2.0, 2.0, 2.0, 0.0],
+                [2.0, 2.0, 2.0, 0.0],
+                [2.0, 2.0, 2.0, 1.0]
+            ])
+        );
     }
 
     #[test]
@@ -533,18 +551,14 @@ mod tests {
 
     #[test]
     fn concat_invert_scale() {
-        let mut a = Transform::new(p(1.0, 2.0, 3.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0), None);
-        let b = a;
-        a.invert_simple().unwrap();
-        a.concat_transform(&b);
+        let b = Transform::new(p(1.0, 2.0, 3.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0), None);
+        let a = b.inverted().unwrap().then(&b);
         assert!(a.approx_eq(&Transform::IDENTITY));
 
-        let mut s = Transform::IDENTITY;
-        s.scale_simple(v(2.0, 3.0, 4.0), Some(p(1.0, 1.0, 1.0)));
+        let s = Transform::IDENTITY.scaled(v(2.0, 3.0, 4.0), Some(p(1.0, 1.0, 1.0)));
         assert_eq!(s.to_disp(), v(-2.0, -3.0, -4.0));
-        let mut z = Transform::IDENTITY;
-        z.scale_simple(Vec3::ZERO, None);
-        assert!(z.invert_simple().is_err());
+        let z = Transform::IDENTITY.scaled(Vec3::ZERO, None);
+        assert!(z.inverted().is_err());
     }
 
     #[test]
@@ -554,5 +568,6 @@ mod tests {
         assert!(t.is_curve_in_param_domain_simple());
         assert_eq!(t.natural_param_domain(), [ParamDomain::Unbounded; 3]);
         assert_eq!(Transform::from_matrix(*t.matrix()), t);
+        assert_eq!(<[[f64; 4]; 4]>::from(t), *t.matrix());
     }
 }
