@@ -48927,6 +48927,55 @@ sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. p
 - Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
 - sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
 
+## blend-ball1 port slice 1 as built (12-06, area-blend-ball1-1): PF1292, the ball judged along its edge
+
+**What.** The pin's `ball_is_regular_scan` (asked of every blend by `refuse_irregular_balls`)
+is ported as `scx_blend::trace::ball_regular::irregular`, run by the whole-edge trace before
+any march. The ball (a constant radius, a circular section) is judged at the middles of 32
+equal steps of the edge: check 1, each face encloses the centre's offset (`1 - d k > -FOCAL`),
+else `NotEnclosed`; check 2, every point of the section is progressive (`Blend::progress`, over
+the feet and the arc), else `Regressive`. A failing station names its largest regular radius
+(halved from half its own, then 40 bisections; the face's radius of curvature where the face
+did not enclose the ball), least along the edge by the pin's `refine` (doubling bracket, then
+80 golden steps). Where every station is regular, each margin's least between the stations
+is found by golden section and judged too, unless the section moves rigidly
+(`moves_rigidly`, the pin's `section_moves_rigidly`). Unequal offsets (`Size::Offsets`, the
+pin's constant-radius solver of two radii) are judged by check 1 alone and name the face's
+radius of curvature. `NotEnclosed` refuses as `TraceError::TooTight` (now carrying
+`sampled: Some(Owed::BallNotEnclosed)`, code 160, as do the march's first-station and
+roll-on focal tests); `Regressive` refuses as the new `TraceError::BallFolds { radius, fits }`
+(`trace_ball_folds`, sampled `Owed::BallsFold`, widened to any rolling ball).
+
+**Not judged here.** A chamfer's setbacks or chord width (the pin's constant-distance solver,
+whose offsets are its own, not scx's): judging scx's offsets refused a pin-built chamfer row.
+Where the trace's own first station is not found, the scan adds nothing: the march refuses
+it as before. Two planes are not scanned, and a section that moves rigidly along the edge (the pin's
+`section_moves_rigidly`) is judged at the trace's first station alone (`// perf:`; every
+station is the same; the first CI run caught the slice-7 cylinder rim's work 35 -> 132
+before this).
+
+**Left of the pin's.** `dip_pass` (#3459, the wedge dipping between stations) and the #2652
+partial-zone cap in `refuse_irregular_balls`: scx names the face's own least radius of
+curvature, the pin that less its fit margin (0.01).
+
+**Cases where scx differs from main.** (1) The pin's `wr696` pin on a 60-degree slope, r 2.2:
+main built it, a wrong result (its balls fold past the closed form r = 2); now refused
+`BallFolds` naming 2 (the pin: 1.99, its fit margin off). (2) A quarter of an elliptic prism's
+top rim (a 10, b 6), r 3.7 to 5: main refused deep in the trace with no size
+(`Rail { NoBox }`); now `TooTight` naming `b^2 / a = 3.6` (the pin names 3.59: 3.6 less the fit
+margin through its #2652 cap, and 3.58999999999998 at r 4 and 5, rounding of the same).
+
+**Cost** (instructions:u, best of 3, op only, one core). Elliptic quarter r 3.5 (built):
+12.04e9 -> 12.31e9 (+2.3 %; the pin 24.83e9). Slope r 1.8 (built): 9.19e9 -> 9.36e9 (+1.8 %).
+Refusals: elliptic quarter r 5, 12.34e9 -> 8.41e9 (the pin 1.68e9); slope r 2.2 (main built
+it), 9.43e9 -> 5.32e9.
+
+retries: none (the scan's seeds are chosen up front: the edge point dropped on each support,
+else the last section found). slow-downs: the scan's 32 station solves and its margin search
+on every rolled blend whose faces are not two planes, +1.8 to +2.3 % of the op on the built
+cases measured; scx's refusal of the elliptic quarter at r 5 costs 5x the pin's. sampled:
+`TooTight` from a station read owes `BallNotEnclosed`; `BallFolds` owes `BallsFold`.
+solidcore bugs: none. pin-shape: none.
 ## PF1179 boolean46 slice 1 as built (12-06, area-boolean46-1): kept faces' touches, PF1652 tag, PF1657
 
 boolean44's slice 2 (WIP f296ba216) rebased onto main, finished, plus PF1657.

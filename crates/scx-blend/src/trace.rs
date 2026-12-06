@@ -38,6 +38,7 @@ use crate::retried::Retried;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
+mod ball_regular;
 mod centre;
 mod neighbour;
 mod past_end;
@@ -1110,6 +1111,9 @@ trait Reach {
     fn owing(out: Self::Out, _owed: Owed) -> Self::Out {
         out
     }
+    /// Whether the ball is judged along the edge before the trace ([`ball_regular`], the
+    /// pin's `refuse_irregular_balls`, row `PF1292`): only a whole run is.
+    const JUDGES: bool = false;
     /// Whether the trace stops at its first station once solved ([`Self::solved`]), so the
     /// closed-form run, which tells its feet against the faces as it goes, is not tried.
     const SOLVED: bool = false;
@@ -1130,6 +1134,7 @@ struct Whole;
 
 impl Reach for Whole {
     type Out = Run;
+    const JUDGES: bool = true;
     fn ran(run: Run) -> Run {
         run
     }
@@ -2252,6 +2257,32 @@ fn run<R: Reach>(
             return Ok(out);
         }
     }
+    // the ball judged along the edge before any run (row `PF1292`, the pin's
+    // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`)
+    if R::JUDGES {
+        match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
+            None => {}
+            Some(ball_regular::Irregular::NotEnclosed { face, offset, fits }) => {
+                return Err(TraceError::TooTight {
+                    edge: e,
+                    face: {
+                        let [f0, f1] = reading.faces;
+                        if face == 1 { f1 } else { f0 }
+                    },
+                    offset,
+                    fits,
+                    sampled: Some(Owed::BallNotEnclosed),
+                });
+            }
+            Some(ball_regular::Irregular::Folds { radius, fits }) => {
+                return Err(TraceError::BallFolds {
+                    edge: e,
+                    radius,
+                    fits,
+                });
+            }
+        }
+    }
     if law.is_none() && tracer.past == [false; 2] && !R::SOLVED {
         let ask = closed::Ask {
             body,
@@ -2573,11 +2604,12 @@ fn first_station(
             // (the pin's `ball_wider_than_a_face_along_the_edge`)
             let refused =
                 match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size, section) {
-                    Some((face, offset, fits)) => TraceError::TooTight {
+                    Some((face, offset, fits, sampled)) => TraceError::TooTight {
                         edge: e,
                         face,
                         offset,
                         fits,
+                        sampled,
                     },
                     None => TraceError::Station { edge: e, cause },
                 };
@@ -2756,6 +2788,7 @@ fn march_run<R: Reach>(
                 face: *face,
                 offset,
                 fits: 1.0 / kk,
+                sampled: Some(Owed::BallNotEnclosed),
             });
         }
     }
@@ -3601,12 +3634,12 @@ fn wider_than_a_face(
     on_edge: [Point2; 2],
     size: &DefSize,
     section: &Section,
-) -> Option<(FaceId, f64, f64)> {
+) -> Option<(FaceId, f64, f64, Option<Owed>)> {
     let (DefSize::Constant(r), Section::Circle) = (size, section) else {
         return None;
     };
     let r = r.mm();
-    let mut least: Option<(FaceId, f64, f64)> = None;
+    let mut least: Option<(FaceId, f64, f64, Option<Owed>)> = None;
     for (((s, uv), at), face) in tracer
         .blend
         .supports()
@@ -3627,8 +3660,8 @@ fn wider_than_a_face(
             // read where no ball was found to judge): curving tighter than the offset, no ball
             // of that radius touches it there without cutting into it
             let k = curvature_toward(surface, at, off);
-            if 1.0 - r * k < -FOCAL && least.is_none_or(|(_, _, w)| 1.0 / k < w) {
-                least = Some((face, r, 1.0 / k));
+            if 1.0 - r * k < -FOCAL && least.is_none_or(|(_, _, w, _)| 1.0 / k < w) {
+                least = Some((face, r, 1.0 / k, Some(Owed::BallNotEnclosed)));
             }
             continue;
         };
@@ -3639,8 +3672,8 @@ fn wider_than_a_face(
         }
         // how far the ball's centre lies toward the face's centre: past it by more than the
         // tolerance where wider
-        if off.dot(to) / gap - radius > tracer.tol && least.is_none_or(|(_, _, w)| radius < w) {
-            least = Some((face, r, radius));
+        if off.dot(to) / gap - radius > tracer.tol && least.is_none_or(|(_, _, w, _)| radius < w) {
+            least = Some((face, r, radius, None));
         }
     }
     least
