@@ -52,6 +52,7 @@ use crate::carrier::{Carriers, Made, rigid};
 use crate::cause::{Cause, ModelError};
 use crate::index::Index;
 use crate::key::{Kind, key};
+use crate::keys::KeyMap;
 use crate::{BodyKind, Boundary, EdgeCarrier, FaceLoops, Model, Sense};
 
 /// What to do with a region whose topology does not close.
@@ -154,6 +155,17 @@ pub struct Loaded {
     pub unread: Vec<(Kind, String)>,
     /// The stitch's report where the region was sewn ([`Gaps::Closing`]).
     pub stitch: Option<StitchReport>,
+}
+
+impl Loaded {
+    /// Each face, edge and vertex of [`Self::body`] and the key of the model entity it is read
+    /// from, both ways (one key may stand for several edges where the region is sewn). Built on
+    /// each call from [`Self::faces`], [`Self::edges`] and [`Self::vertices`], so build it once
+    /// and keep it.
+    #[must_use]
+    pub fn key_map(&self) -> KeyMap {
+        KeyMap::read(&self.faces, &self.edges, &self.vertices)
+    }
 }
 
 impl Outcome for Loaded {

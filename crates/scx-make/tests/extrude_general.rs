@@ -517,3 +517,42 @@ fn a_hyperbola_arc_and_a_bezier_extrude() {
     );
     truths(&r, &tilted(), [0.0, 3.0], 1e-8);
 }
+
+/// PF513: walls meeting tangentially along shared smooth seams (an ellipse's two halves,
+/// four cubics joined G1 with each wall curved across the join) are decided by the full
+/// check, nothing found and nothing undecided. Their pairs are tangent along each seam, and
+/// the bands beside a smooth joint (scx-check cross, "Shared edges") keep the asks off it.
+/// PF513 measured such pairs on an offset elliptic prism (behind PF508, parked) running to
+/// the rim-strip width, 20 to 170 s a pair; these walls take a few milliseconds a body.
+#[test]
+fn walls_tangent_along_smooth_seams_check_clean() {
+    let shapes = [
+        ("ellipse", ellipse(p(0.0, 0.0), 5.0, 3.0, Sense::Forward)),
+        ("round", four_cubics(1.5, 1.5, 1.0)),
+        ("lopsided", four_cubics(4.0, 0.6, 2.5)),
+    ];
+    for (name, outline) in shapes {
+        let walls = outline.len();
+        let m = make(&region(outline, vec![]), &plain(), [0.0, 10.0]);
+        assert_eq!(m.body.faces().count(), walls + 2, "{name}");
+        let (settings, stop, d) = (Settings::new(), Stop::new(), doc());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&m.body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+        assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+        assert_eq!(found.class, scx_check::Class::Solid, "{name}");
+    }
+}
+
+/// A closed outline of four cubics meeting tangentially, each curved across its joins:
+/// reaching `r` to the right, `l` to the left and `h` up and down.
+fn four_cubics(r: f64, l: f64, h: f64) -> Vec<Segment> {
+    let k = 0.55;
+    vec![
+        Segment::cubic(p(0.0, -h), p(k * r, -h), p(r, -k * h), p(r, 0.0)),
+        Segment::cubic(p(r, 0.0), p(r, k * h), p(k * r, h), p(0.0, h)),
+        Segment::cubic(p(0.0, h), p(-k * l, h), p(-l, k * h), p(-l, 0.0)),
+        Segment::cubic(p(-l, 0.0), p(-l, -k * h), p(-k * l, -h), p(0.0, -h)),
+    ]
+}

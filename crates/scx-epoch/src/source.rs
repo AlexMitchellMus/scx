@@ -18,6 +18,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-boolean",
     "scx-brep",
     "scx-cadir",
+    "scx-cadir-model",
     "scx-check",
     "scx-curve",
     "scx-deform",

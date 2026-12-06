@@ -20,7 +20,7 @@ use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_cadir::{BodyKind, Gaps, Loaded, Model, Read, SurfaceCarrier, Written, read, write};
 use scx_make::{LawPoint, Screw, Walls};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -244,4 +244,55 @@ fn a_screws_procedural_walls_are_nets_with_a_certified_bound() {
     assert_eq!(l[0].body.faces().len(), b.faces().len());
     let (v0, v1) = (volume(&b), volume(&l[0].body));
     assert!((v0 - v1).abs() <= 1e-6 * v0, "{v0} vs {v1}");
+}
+
+/// PF1646: each face, edge and vertex written has one key, naming the model entity of the id
+/// it was written with; reading the model back maps each key to one entity of the read body,
+/// so a body entity follows its key through the round trip (the vertices land where they were).
+#[test]
+fn every_entity_follows_its_key_through_a_round_trip() {
+    let b = scx_make::block(
+        &at([1.0, 2.0, 3.0]),
+        [mm(2.0), mm(3.0), mm(4.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let w = written(&b);
+    let wk = w.key_map();
+    let ids = (w.faces.iter().map(|(f, i)| (Entity::from(*f), i)))
+        .chain(w.edges.iter().map(|(e, i)| (Entity::from(*e), i)))
+        .chain(w.vertices.iter().map(|(v, i)| (Entity::from(*v), i)));
+    for (at, id) in ids {
+        let &[k] = wk.key_of(at) else {
+            panic!("{at:?}: {:?}", wk.key_of(at))
+        };
+        assert_eq!(w.model.id_of(k), Some(id.as_str()));
+        assert_eq!(wk.id_of(k), [at]);
+    }
+    assert_eq!(wk.pairs().count(), 6 + 12 + 8);
+    let r = read_model(&w.model);
+    let l = loaded(&r);
+    let lk = l[0].key_map();
+    let mut seen = Vec::new();
+    for (at, k) in wk.pairs() {
+        let &[got] = lk.id_of(k) else {
+            panic!("{k}: {:?}", lk.id_of(k))
+        };
+        assert_eq!(lk.key_of(got), [k]);
+        if let (Entity::Vertex(a), Entity::Vertex(z)) = (at, got) {
+            assert_eq!(
+                b.vertex(a).unwrap().point(),
+                l[0].body.vertex(z).unwrap().point()
+            );
+        }
+        seen.push(got);
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 6 + 12 + 8);
+    assert!(
+        wk.key_of(Entity::from(FaceId::from_raw(u32::MAX)))
+            .is_empty()
+    );
 }

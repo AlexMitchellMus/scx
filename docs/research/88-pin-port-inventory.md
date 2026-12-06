@@ -48203,3 +48203,84 @@ The four hair-off rows of `a_round_ends_on_a_side_a_hair_off_its_cylinders_tange
 - Rows moved: fillets_pin_tests pt-10898b49 (d -1.1e-5), 13e58fe4 (1e-5), 7f6f21ee (9e-6), ec4d5a98 (-9e-6) unsupported -> built sampled (owed RibTangentEnd), volumes equal to the pin's to the printed digits (49687.373939, .347571, .348827, .371428). No other fillets_pin_tests row changes category.
 - Tests: `scx-blend hair_off_end::a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane` (the pin's test, its closed form within 1e-9, on scx's own join: rows 0, ±1e-10.. ±1e-6 and -9e-6; 9e-6 and 1e-5 the join refuses `Defect(LooseSpan)`, and -1.1e-5 is past scx's contact rule outside and ends the round otherwise (`Corner End(RunsOut)`): reported, not this slice's); `rib_march::tests::a_rib_at_a_standoff_within_what_the_model_allows_is_the_rib_of_that_standoff` (the pin's test on its `standoff_surfaces`, at tolerance 1e-6 under |d| = 4e-6: declined with no or too small an allowance; with it, lambda0 = d, ends exact to 1e-15, every curve within the tolerance of the closed-form rib and its foot, gap holding |d|). Not ported: the pin's `the_surfaces_of_a_standoff_meet_off_the_tangent_end` (it tests the pin's plain point solve, unchanged here) and `a_rib_that_is_certified_takes_no_standoff` (scx's choice is up front: within the tolerance the standoff is never asked). Removed: none.
 - retries: none (the standoff is chosen from the tangent end's feet before any rib is solved; checked the diff for retry shapes). slow-downs: refused cases unchanged in work (the choice reads the end surface once at the tangent end where the plain rib was declined before); the four built rows run the solve where they refused; corpora by the batch case-cost. sampled: none new (the standoff rib is the existing Owed::RibTangentEnd site, geom.rs marched_rib). solidcore bugs: none. pin-shape: the pin's plain-then-standoff retry is replaced by an up-front choice (scx idiom, no deferred alternative).
+## PF1620 check16 slice 2 as built (12-06, area-check16-2): extrusion walls in the full check
+
+- scx-only (no ledger key). CK14-1 asked a procedural revolution face as its net. A procedural extrusion (a NURBS, line or conic generator moved along a vector: the pin's `SurfOfExtrusion`, made by STEP import, `curve_sweep` and `scx-local` extend) was still refused `SsiRefused`, `Procedural` in every pair the closed forms do not answer (anything but a plane, a twin or a coaxial pair). Its net has the same shape as a revolution's: the definition's exact rational image with rounded controls, and `Procedural::bound` is that rounding only (`procedural::build`, research 75 §13.27). So `cross::as_asked` now asks it the same way (one arm added), with the accuracy and branch widening of CK14-1. Rims needed nothing new: an extrusion's rims and seams are iso lines (`Line2`), which `pcurve_edge_gap` already certifies on the net with the bound added.
+- The other procedural kinds are not this shape and stay refused. A screw sweep's net is an approximation of its turn (the bound adds `Screw::approx`). A path sweep's, a draft wall's, an offset's and an in-volume net are fits whose bound is the fit's. The strips and bands read the net at the face's recorded accuracy and do not carry a fit's bound, so those need the strips and bands to carry it, or an ssi-level procedural enclosure (research 75 §13.27). That is not this slice.
+- Moved: seam_turn's extruded spline cylinder under a flat B-spline cap goes from 1 SsiRefused Procedural (wall against cap) to nothing undecided, as the B-spline wall already was. t_rig (`rig_corpus_progress`, local) passes: the gate held, no line worse.
+- Tests: new `seam_turn::an_extruded_wall_under_a_spline_cap_checks_clean` (B-spline and extruded wall, full check: no finding, nothing undecided, Solid). `spline_cylinder_as` now goes through `spline_cylinder_topped(extruded, top)`, with the same body where `top` is None. Removed: none.
+- sampled: none. retries: none (the route is chosen from the definition before any work). slow-downs: extrusion pairs that refused at once are now asked: declared `// perf:` at `as_asked`; the new test's full check takes 0.085 s for both walls. Corpora: not measured (left to the batch case-cost). solidcore bugs: none. pin-shape: none.
+
+## PF513 check16 slice 3 as built (12-06, area-check16-3): tangent walls along smooth seams, test only
+
+- PF513 (from PF508's hand-back): the full check ran tangent NURBS pairs along a shared smooth seam down to the rim-strip width (20 to 170 s, about 4M budget a pair), on PF508's offset elliptic prism. Since then the bands beside a smooth joint (PF1579, PF1603: `band`, "Flat ends") keep the asks off such a seam. Probed on main: an elliptic prism (two NURBS halves) and two outlines of four cubics joined G1, each wall curved across its joins, all decide in 7 to 9 ms a body, nothing found and nothing undecided.
+- The row's own trigger, the offset result, needs PF508 (parked, post-parity: `offset_faces` refuses the elliptic prism). This slice therefore lands the probe as a test and does not close PF513: it should be measured again when PF508 resumes, and closed if those pairs decide as these do.
+- Tests: new `extrude_general::walls_tangent_along_smooth_seams_check_clean` (three outlines; full check: no finding, nothing undecided, Solid; 0.03 s). Removed: none. No kernel change, so CI is skipped. clippy `-p scx-make --all-targets -D warnings` and fmt pass.
+- sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. pin-shape: none.
+## cadir-model1 slice 1 as built (12-06): PF1645, scx-cadir-model
+
+SolidCraft's kernel seam hands a body between kernels as a CADIR `Model` and must build with
+another kernel only, so naming `Model` may not pull in scx's kernel crates. The model's data
+types and keys move to a new crate, `scx-cadir-model`, with no dependencies (std only, layer 0,
+listed in layers.txt right after scx-num): `model.rs`, `geometry.rs` and `key.rs`
+move unchanged (`Model`, `Body`, `BodyKind`, `Region`, `Shell`, `Face`, `FaceLoops`, `Loop`,
+`Boundary`, `Coedge`, `Edge`, `EdgeCarrier`, `Vertex`, `Sense`, `LengthUnit`, `Curve`,
+`CurveCarrier`, `Surface`, `SurfaceCarrier`, `NurbsCurve`, `NurbsSurface`, `Frame`,
+`Placement`, `Kind`, `key`, `entity`, `Model::id_of`). scx-cadir re-exports every type and the
+`geometry`, `key` and `model` modules, so every existing path (`scx_cadir::Model`,
+`scx_cadir::key::key`, `scx_cadir::model::Face`) is unchanged; no code outside scx-cadir changes.
+scx-epoch lists the new crate among the kernel crates (its source can change a body).
+
+A move, not a redesign: no behaviour change. `Kind` keeps its `Display` (scx-cadir's causes
+print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals are scx-cadir
+`Cause`s over scx-step's types) and every check; the optional std-only validity check of the
+request is not built here (it needs its own cause type and is a design of its own; a row if
+SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
+
+## area blend-split-b3 port slice 1 as built (PF1630, 12-06)
+
+The end-face mitre checks BSB2-1 left out are ported in `scx_blend::end_face::mitre`, in the pin's order
+(`blend_corner::end_face_mitre::place_crease_end`, solidcore's own):
+
+- **CreaseLeavesRound.** Each round's rail on its wall is crossed with the other round's patch
+  (`crossing_nearest`: `scx_surface::intersect_curve` over the rail's run; the pin's `rail_crossing_nearest` over
+  `global_curve_intersect`). Where the crossing nearest the vertex lies inside that wall (`inside_face`), the crease
+  leaves the round before the end face and the corner is refused `EndFaceStep::CreaseLeavesRound`.
+- **Q inside F and strictly inside both rounds.** Q must lie inside F off its boundary and strictly inside each
+  round's patch, else `CreaseEndOffEndFace`. A round's patch (`patch`) is the pin's round surface over its natural
+  domain: across from rail to rail (the box of the rails' ends in the parameter each rail's run keeps), along over the
+  run continued past the rails' ends as `turn::face_box` continues it (the pin's rounds run on past the vertex; Q on a
+  slanted F lies past the wall rail's end, 0.0086 along the round in 17600 #12). A net round's patch is its net's domain.
+- `scx_bodyq::face_interior` is new: the pin's `point_3d_classify` answering `PointClassType::Face` (on the surface
+  within coincidence, inside the loops, off every edge).
+- `EndFaceStep` is now exported from scx-blend.
+
+Rows moved: none in the counts (17600 #12 and -r0-3 #12 stay built). Test: scx-blend
+`end_face_mitre::a_crease_that_leaves_the_small_round_inside_its_wall_is_refused`: the cut block of BSB2-1 rounded
+`R` on one top edge and `q = 0.25` on the other. The crease reaches the small round's wall rail at
+`x = R - sqrt(2 R q - q^2)`, inside the wall exactly when `R > q (2 + sqrt 2) = 0.854`: R 0.5, 0.6, 0.8 build Solid,
+R 0.9 and 1.0 refuse CreaseLeavesRound, with either edge the large one. Before this slice scx built R 0.9 (check
+Solid, volume 29.9469), the small round running past its own rail on its wall; the pin's check refuses it. No tests
+removed; the pin has no tests of these checks.
+
+sampled: none new. retries: none. slow-downs: the end-face mitre adds two curve-surface intersections and up to three
+face classifications per corner it takes: the four 17600 calls (two of them end-face mitres) cost 2,658,995,521 -> 2,665,932,312 instructions:u (+6.94M, +0.26%), measured with the checks removed against with them.
+solidcore bugs: none. pin-shape: none.
+## cadir-model1 slice 2 as built (12-06): PF1646, CADIR key maps
+
+SolidCraft's handover keeps a face/edge map through CADIR, so it needs each scx `FaceId`,
+`EdgeId` and `VertexId` and the model key it is written as or read from, both ways.
+`scx_cadir::KeyMap` (crates/scx-cadir/src/keys.rs) holds every (body entity, key) pair sorted
+both ways: `key_of(id) -> &[u64]` and `id_of(key) -> &[Entity]`, each a binary search, each
+many-valued (one key to several edges after a sew, several keys to one entity if a writer ever
+gives them; today's writer gives one). `Written::key_map()` builds it from `faces`/`edges`/
+`vertices` (the `i`th of each is the model's `i`th entity of its kind, `key(kind, i)`);
+`Loaded::key_map()` from its key lists. Built only when called, so `write` and `read` do no
+added work; the map is a value the caller keeps (no cache inside `Written`/`Loaded`, whose
+fields are public and could go stale under one). The request's names are kept as the map's
+methods (`key_of`, `id_of`); the map is a separate value so a whole body's lookups cost one sort.
+
+Tests: `keys::tests::both_directions_are_many_valued` (unit); `every_entity_follows_its_key_through_a_round_trip`
+(tests/write.rs: a block written, each entity's key names its written id, the key map read back
+gives one body entity per key and vertices land where they were); the closing-gaps read test
+checks every sewn edge pair is in the map. No pin function (scx-only API).

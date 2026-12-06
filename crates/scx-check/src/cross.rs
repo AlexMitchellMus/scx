@@ -143,13 +143,17 @@
 //! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
 //! PF1487).
 //!
-//! **Revolution faces** (PF1620). A procedural revolution (a NURBS or conic generator turned
-//! about an axis: a spindle's wall) is not its net, but its net is the definition's exact
-//! rational form with rounded controls, within `Procedural::bound` of it at the same
-//! parameters (a few ulps of its size). Such a face is asked as that net, the same way as a
-//! blend's (the strips and bands read it too), with its accuracy as asked grown by the bound,
-//! and each branch's distance from the intersection, and from the surfaces, grown by both
-//! faces' bounds. Other procedural surfaces (fits) are still refused.
+//! **Revolution and extrusion faces** (PF1620). A procedural revolution (a NURBS or conic
+//! generator turned about an axis: a spindle's wall) or extrusion (a generator moved along a
+//! vector) is not its net, but its net is the definition's exact rational form with rounded
+//! controls, within `Procedural::bound` of it at the same parameters (a few ulps of its
+//! size). Such a face is asked as that net, the same way as a blend's (the strips and bands
+//! read it too), with its accuracy as asked grown by the bound, and each branch's distance
+//! from the intersection, and from the surfaces, grown by both faces' bounds. Other
+//! procedural surfaces are still refused: a sweep's, a draft wall's, an offset's and an
+//! in-volume net are fits or approximations (their bound is of the fit, not of rounding),
+//! which the strips and bands, reading the net at the face's recorded accuracy, do not
+//! carry.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -510,7 +514,7 @@ fn pair(
         let [(net_a, pad_a), (net_b, pad_b)] = [as_asked(a.surface()), as_asked(b.surface())];
         let nets = [net_a, net_b];
         // A revolution's net is within its bound of the face's surface (module doc,
-        // "Revolution faces"): each face's accuracy as asked carries it. A face whose
+        // "Revolution and extrusion faces"): each face's accuracy as asked carries it. A face whose
         // grown accuracy is no accuracy is refused as its surface would be (PF1632).
         let asked_accs = match grown(accs, [pad_a, pad_b]) {
             Ok(asked) => asked,
@@ -608,7 +612,7 @@ fn pair(
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {
                 // A net within a bound of its face widens each branch's distance from the
-                // faces' intersection by both bounds (module doc, "Revolution faces").
+                // faces' intersection by both bounds (module doc, "Revolution and extrusion faces").
                 Ok(t) => all.push(widened(t, pad_a + pad_b)),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
@@ -896,12 +900,16 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
         // slice 1").
         Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
             (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), 0.0),
-            // perf: a revolution face's pairs were refused at once; now they are asked
-            // (row PF1620, docs/research/88 "check14 slice 1").
-            (None, Definition::Revolution(_)) if p.bound().is_finite() => (
-                Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
-                p.bound(),
-            ),
+            // perf: a revolution's or an extrusion's pairs were refused at once; now they
+            // are asked (row PF1620, docs/research/88 "check14 slice 1", "check16 slice 2").
+            (None, Definition::Revolution(_) | Definition::Extrusion(_))
+                if p.bound().is_finite() =>
+            {
+                (
+                    Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
+                    p.bound(),
+                )
+            }
             _ => (Cow::Borrowed(s), 0.0),
         },
         _ => (Cow::Borrowed(s), 0.0),
@@ -909,7 +917,7 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
 }
 
 /// Each face's accuracy grown by its asked net's bound from its surface (module doc,
-/// "Revolution faces"), or the first operand (0 or 1) whose grown accuracy is not one (the
+/// "Revolution and extrusion faces"), or the first operand (0 or 1) whose grown accuracy is not one (the
 /// sum is not finite): that face cannot be asked as its net, so the pair is refused as the
 /// procedural surface itself is ([`SsiError::Procedural`]), never asked at the ungrown
 /// accuracy (row PF1632).
@@ -925,7 +933,7 @@ fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
 
 /// `t` with each crossing branch's distance from the intersection, and its pcurves' distance
 /// from the surfaces, widened by `pad`: the asked nets' bounds from the faces' surfaces
-/// (module doc, "Revolution faces"). Exact where `pad` is zero.
+/// (module doc, "Revolution and extrusion faces"). Exact where `pad` is zero.
 fn widened(mut t: Traced, pad: f64) -> Traced {
     if pad == 0.0 {
         return t;
