@@ -3067,10 +3067,21 @@ pub(crate) fn across_closure(c: &Curve, t0: f64, t1: f64, tol: f64) -> (f64, f64
 
 /// The run of `c` between `a` and `b`, the feet of a run's two ends, that holds `m`, the foot
 /// of a point inside it, read across [`closure`]: where `m` is not between them and the curve
-/// closes on a point, the end at that point is taken at the domain's other end. Otherwise the
-/// run from the lower to the higher.
+/// closes on a point, the end at that point is taken at the domain's other end; where the
+/// curve is periodic (a circle, an ellipse), the run on from the higher to the lower a period
+/// on, which holds `m` (a foot that lands at the period's start, 0 for 2 pi, otherwise turns
+/// the run into the rest of the turn). Otherwise the run from the lower to the higher.
 pub(crate) fn run_holding(c: &Curve, a: f64, b: f64, m: f64, tol: f64) -> (f64, f64) {
     let (lo, hi) = (a.min(b), a.max(b));
+    if let Some(per) = c.domain().period()
+        && (m < lo || m > hi)
+    {
+        return if m > hi {
+            (hi, lo + per)
+        } else {
+            (hi - per, lo)
+        };
+    }
     let Some(d) = closure(c, tol).filter(|_| m < lo || m > hi) else {
         return (lo, hi);
     };

@@ -39858,6 +39858,60 @@ The pin (303f928276) added two ops reads SolidCraft's `carried_on_round` calls a
 - Tests: ported `a_curve_square_to_one_circle_at_both_ends_reads_as_it_where_it_keeps_to_it` (all its cases: one and three quarters, the tight tolerance, a whole turn, an exact circle short of a turn, a wide cubic, a turned end, straight curves, a cornered quarter read on its own span).
 - sampled: none. retries: none. slow-downs: none (a new read; one unit a control point charged). solidcore bugs: none.
 
+## PF1247 as built (12-06)
+
+Branch area-ops-misc4-1 (ops-misc3's two wip commits, then ops-misc4's fixes). scx-import-sc imports a
+record cone of half-angle 0 as `Surface::Cylinder`, exactly (frame and radius as recorded; a cylinder the
+kernel refuses keeps its form). Every delete path that saw the NURBS form and now sees the cylinder was
+checked on the defeature replay; each regression was a separate scx bug the exact surface exposed:
+
+- **Plane cylinder cap** (scx-local delete.rs `close`): the `unbounded()` check moves from collapse's
+  no-runs arm to close()'s NeighbourCount arm, after `prism::never_encloses`, so a plane cap on its
+  cylinder refuses NotEnclosed (the pin's feature-executive cause); only a non-plane cap says Unbounded.
+  defillet_1, flathead_screw_top_0 stay NotEnclosed; delete_face.rs::deleting_a_planar_cylinder_cap moves
+  Unbounded -> NotEnclosed on purpose (renamed scx-local test
+  a_plane_cylinder_cap_deleted_is_refused_as_not_enclosed).
+- **fuse_pair self-pair** (LO12): the 12-06 ruling as first worded (a fuse never pairs a face with
+  itself) also refused scx-local's a_shaft_flat_deleted_gives_the_shaft and
+  a_hub_keyway_deleted_gives_the_hub, which close by fusing the shaft's (hub's) one cylinder face with
+  itself across the gap. So the check, still up front in fuse_pair, is narrower: a self-pair is a fuse
+  only when both new edges run the short way round their spokes' turns (at most half a turn,
+  `past_half_turn`). flathead_screw_top_4/6 (one slot wall deleted, cycle [top, cyl, floor, cyl]) would
+  run the long way round the slot cylinder, through the other wall: they fall to the gap's refusal
+  (NoMeet, as main; pin NotEnclosed).
+- **Conic boxes** (`Curve::enclose_tight_over`, scx-curve extent.rs, used by delete.rs `enclose`): the
+  interval form of `o + a x cos t + b y sin t` takes cos and sin apart, so a turned ellipse arc's box
+  reached a fifth of its radius past the arc; on fillet1019's top round (run-on spoke now an exact
+  ellipse) it reached side plane 6 and the gate refused MeetsOtherFaces. Each coordinate is now enclosed
+  at the ends and at its stationary angles in range (the closed form of `Curve2::extent_over`), certified
+  to rounding. The handoff suspected the hit root; debugging showed the hits identical with both
+  surfaces and the box loose.
+- **Periodic old runs** (replace.rs `run_holding`): a spoke run on along a circle read its old run with one
+  end's foot at 0 for 2 pi, and took the rest of the turn; the growth then reached 6.68 against a reach of
+  5.05 (fillet_each_torii_fillet, InsufficientReach on two features). A periodic curve's run holding the
+  middle foot goes on a period.
+- **Meet-edge arc** (delete.rs `meet_edge`, `arc_near`): the new edge stands for runs t and t + 2, so the
+  arc is the one nearest either run's gap-edge middle. LShape_I's run t is a long plane edge whose middle
+  lies off the bore's side; the half circle chosen was the far half and the bore face's loop wound a whole
+  turn (Defect Pcurves:Winds). With the bore's rim it takes its own half.
+
+Count file (defeature_replay): gains filleted_box_6/7/8/9, fillet_each_filleted_box(_pair),
+fillet1019_3, fillet_each_torii_fillet (features now match), cyl_on_box_w_fillet_4 -> NotEnclosed,
+extended_surface_7_LShape_I_feat_rb0 refused -> match-pin (features match), extended_surface_7_LShape_I
+refused -> match-pin (features unsupported: SsiPair). Cause changes, still refused: flathead_screw_top_1/2
+Surface -> NeighbourCount; torii_b_rb23 Replace:Undecided -> NeighbourCount; LShape_II Replace:Section ->
+Delete:TangentMeet; fillet1019_5 Replace:Section -> GapDoesNotClose:NoMeet. Open: fillet1019_8's base
+still matches the pin (1e-8) and issue_3218 matches truth, but its feature body (separate's filled +
+stood) is 198.968609 against the pin's 198.968329 (rel 1.4e-6, over REL 1e-8); on main it was not
+compared (Boolean on the NURBS form). Not judged against truth.
+Fillets pin tests: pt-6593a05fa998eed9 unsupported -> refused geom_passes_over_end_face (pin refuses
+geom_run_out; the count ranks refused below unsupported, so the row is re-blessed on purpose). The fillets
+corpus and blend replay counts are unchanged.
+Tests: scx-curve a_turned_ellipse_arc_is_enclosed_by_its_extremes; scx-local
+the_run_holding_a_middle_point_on_a_circle_goes_on_past_its_period; the replay rows above.
+sampled: none. retries: none (the fuse check, conic box and arc choice are decided up front; no
+fallback). slow-downs: not measured (batch case-cost); enclose_tight_over evaluates up to 2 + 3x3
+interval points per conic box instead of one interval evaluation. solidcore bugs: none.
 ## swap-proj1 slice 3 as built (12-06): PF1382 the rig's `split_faces` arm
 
 - `scx_rig` maps SolidCraft's `split_faces` (`faces`, `tools`) to `scx_boolean::split_faces` (new module `split`). The rig traces each tool as the pin's bounded patch (a plane over `u`, `v`; a cylinder over an angle and a height); scx's tools are whole surfaces, so a patch maps to its surface only where it covers every picked face (each face box corner inside the plane's ranges; a cylinder of a whole turn whose height spans the boxes). A patch short of the faces, and the traced kinds not mapped yet (cone, sphere, torus, NURBS: none in the rig's cases), land `unsupported split_faces tool <what>`. Faces are picked by record index, so on a body scx built (no index) the call lands `unsupported split_faces faces on a built body`.
