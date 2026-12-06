@@ -484,7 +484,9 @@ pub(crate) fn interferences(
         // the work past a sampled range is not bounded by what the stages read of it: the
         // call is refused at that edge, as it was before the range answered (80 `BO23m`)
         return Err(match (e, found.spans.iter().find(|s| s.ranged)) {
-            (BooleanError::Exhausted { .. }, Some(s)) => crate::geom::nurbs_at(s.edge, s.side),
+            (BooleanError::Exhausted { .. }, Some(s)) => {
+                crate::geom::nurbs_at(s.edge, s.side, crate::error::NurbsSite::Ranged)
+            }
             (e, _) => e,
         });
     }
@@ -1382,6 +1384,7 @@ fn undecided(fc: Face<'_>, side: Side, face: FaceId) -> BooleanError {
         Some(e) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: side.operand(),
             at: Entity::Edge(e.id()),
+            site: crate::error::NurbsSite::PointInFace,
         }),
         None => BooleanError::Defect(BooleanDefect::UvUndecided {
             operand: side.operand(),

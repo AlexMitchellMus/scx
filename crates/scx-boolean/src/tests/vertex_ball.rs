@@ -135,6 +135,6 @@ fn a_failed_curve_query_refuses_rather_than_reading_as_not_along() {
             e,
             Side::B
         ),
-        nurbs_at(e, Side::B)
+        nurbs_at(e, Side::B, crate::error::NurbsSite::CurveSearch)
     );
 }
