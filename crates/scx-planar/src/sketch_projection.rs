@@ -1318,13 +1318,7 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
     if w == 1.0 {
         // at 1 a parabola: the polynomial quadratic of the same control points (the weights
         // only reparametrise it), raised exactly to the cubic
-        let third = |p: Point2, q: Point2| p + (q - p) * (2.0 / 3.0);
-        return Some(Segment::cubic(
-            start,
-            third(start, apex),
-            third(end, apex),
-            end,
-        ));
+        return Some(Segment::parabola(start, apex, end));
     }
     let arc = crate::conic_ellipse(at(h0, w0), apex, at(h2, w2), w)?;
     let sense = if arc.end > arc.start {

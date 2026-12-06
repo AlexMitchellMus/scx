@@ -31,7 +31,10 @@ use crate::tag::{SlotKind, Tag};
 ///   wrote none (a revolution was `NoRecord`), so their layout is the same.
 /// - 7: adds the boost line pcurve kind (a hyperbola's seam on its revolved spline). Earlier
 ///   versions wrote none (it was `NoRecord`), so their layout is the same.
-pub const FORMAT_VERSION: u16 = 7;
+/// - 8: adds the blend face continued past its section's feet (`blend_across`, PF1203): the
+///   blend face's fields, then its `t` range. Earlier versions wrote none (no such face
+///   existed), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 8;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

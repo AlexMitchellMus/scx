@@ -215,3 +215,54 @@ fn a_torus_is_tied_across_both_seams_and_its_four_corners_are_one_point() {
     expected.extend((1..nu - 1).map(|i| vec![(i, 0), (i, nv - 1)]));
     assert_eq!(tied(&n), sorted(expected));
 }
+
+/// A closed net read over a window a whole turn past its domain (a face whose pcurves run on
+/// across the seam): the restriction is the domain's own piece moved by the period, on the
+/// window's ends exactly, with the same points (row PF935). A window across the seam is
+/// still refused.
+#[test]
+fn a_closed_net_restricts_to_a_window_a_turn_past_its_domain() {
+    use scx_nurbs_surface::ParamAxis;
+    use std::sync::Arc;
+    let r = 5.0;
+    let p = TAU * r;
+    let c = Cylinder::new(world(), mm(r), Sense::Forward).unwrap();
+    let n = c
+        .to_nurbs(&whole(p, 0.0, 10.0))
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let s = scx_surface::Surface::Nurbs(Arc::new(n.clone()));
+    let at = |n: &NurbsSurface<3>, u: f64, v: f64| {
+        n.point([u, v], [Approach::Above, Approach::Above]).unwrap()
+    };
+    for (lo, hi) in [
+        (-3.0, -1.0),
+        (-p, -p + 2.0),
+        (p + 1.0, p + 4.0),
+        (-5.0, 0.0),
+    ] {
+        let w = Extent2d::from_bounds(lo, 2.0, hi, 7.0).unwrap();
+        let piece = s.to_nurbs(&w).unwrap();
+        assert_eq!(piece.domain(), w, "window {lo}..{hi}");
+        let turn = ((lo / p).floor()) * p;
+        for k in 0..=4 {
+            let u = lo + (hi - lo) * f64::from(k) / 4.0;
+            let (a, b) = (at(&piece, u, 4.0), at(&n, u - turn, 4.0));
+            for i in 0..3 {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-9,
+                    "window {lo}..{hi} at {u}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+    let across = Extent2d::from_bounds(-1.0, 2.0, 1.0, 7.0).unwrap();
+    assert!(s.to_nurbs(&across).is_err());
+    // A net with no period is refused past its domain as before.
+    let open = scx_surface::Surface::Nurbs(Arc::new(c.to_nurbs(&whole(p, 0.0, 10.0)).unwrap()));
+    assert!(
+        open.to_nurbs(&Extent2d::from_bounds(-3.0, 2.0, -1.0, 7.0).unwrap())
+            .is_err()
+    );
+}

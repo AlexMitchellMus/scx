@@ -236,6 +236,10 @@ pub enum SetbackWhy {
     /// the small ball sweeps about the large round's axis would be a spindle torus, whose
     /// tube crosses the axis (row `BL13`).
     SpindleTorus,
+    /// Rounds that run to zero at the vertex (an end where their faces meet tangentially, or
+    /// a law's zero) leave rails on a face they share that are not proved apart there: they
+    /// would need a corner between them, however narrow (row PF1255).
+    RailsNotApart,
 }
 
 impl fmt::Display for SetbackWhy {
@@ -250,6 +254,7 @@ impl fmt::Display for SetbackWhy {
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
+            Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
         })
     }
 }
@@ -2454,26 +2459,68 @@ pub(crate) fn crossing_in_spans(
     None
 }
 
-/// The plane an open end's free edges lie in, and each rail's spine parameter where it
-/// crosses it (row `BCE3-1`, the pin's `calc_fillet_end` where its end curve is planar): at
-/// the open vertex `v` of `run`'s edge `e` ([`crate::EndKind::Open`]), each support's one
-/// free edge there (an edge of one fin, on that support), and both edges proved within `tol`
-/// of one plane ([`scx_curve::plane_of`]), as the edges a planar cap left when it was taken
-/// off. The round cut by that plane is then the end: its ends are the rails' crossings of the
-/// plane, which lie on the free edges, and it leaves each there along its free edge, since the
-/// round is tangent to its support along the rail. `None` where a support has no one free
-/// edge at `v`, the edges single out no plane, or a rail does not cross it.
-pub(crate) fn open_cut(
+/// How an open end whose free edges leave the vertex's section is ended ([`open_end`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OpenEnd {
+    /// Both free edges on one plane (row `BCE3-1`): the round cut by that plane, and each
+    /// rail's spine parameter where it crosses it.
+    Cut(Frame, [f64; 2]),
+    /// On no one plane (row `BCE5-1`, the pin's `calc_fillet_end_with_lookup`): the pin's uv
+    /// conic or Hermite between the rails' crossings of their free edges. Each rail's spine
+    /// parameter there, and its free edge's unit tangent there, pointing along the edge
+    /// toward the vertex.
+    Hermite([f64; 2], [Vec3; 2]),
+}
+
+impl OpenEnd {
+    /// Each rail's spine parameter where it ends.
+    pub(crate) const fn ts(&self) -> [f64; 2] {
+        match self {
+            Self::Cut(_, ts) | Self::Hermite(ts, _) => *ts,
+        }
+    }
+}
+
+/// The end of an open end whose free edges leave the vertex's section: at the open vertex
+/// `v` of `run`'s edge `e` ([`crate::EndKind::Open`]), each support's one free edge there (an
+/// edge of one fin, on that support). The route is decided once, from the edges:
+///
+/// - both edges proved within `tol` of one plane ([`scx_curve::plane_of`]), as the edges a
+///   planar cap left when it was taken off (row `BCE3-1`, the pin's `calc_fillet_end` where
+///   its end curve is planar): the round cut by that plane is the end. Its ends are the
+///   rails' crossings of the plane, which lie on the free edges, and it leaves each there
+///   along its free edge, since the round is tangent to its support along the rail
+///   ([`OpenEnd::Cut`]). The pin's own end there is its uv curve, off the plane
+///   (`docs/12-solidcore-bugs.md`, `open-end-off-its-cap-plane`).
+/// - on no one plane (row `BCE5-1`): the pin's end, its uv conic or Hermite between the
+///   rails' crossings of their free edges ([`OpenEnd::Hermite`]). Each rail's crossing is the
+///   root of its side of the free edge ([`crate::runout::across`]), the pin's fillet vertex
+///   on its side edge: sought past the vertex's section out to where the trace stopped,
+///   then back toward the spine's middle.
+///
+/// `None` where a support has no one free edge at `v`, the plane test is not decided, a rail
+/// does not cross the plane, or a rail's crossing of its free edge is not found there.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`](crate::GeomError::Exhausted) and
+/// [`GeomError::Stopped`](crate::GeomError::Stopped).
+pub(crate) fn open_end(
     body: &Brep,
     run: &Run,
-    e: EdgeId,
-    v: VertexId,
+    (e, v, end): (EdgeId, VertexId, usize),
     tol: f64,
-) -> Option<(Frame, [f64; 2])> {
-    let vertex = body.vertex(v)?;
-    let edge = body.edge(e)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OpenEnd>, crate::GeomError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
+        return Ok(None);
     };
     let (t, side) = if edge.start().id() == v {
         (interval.min(), Approach::Above)
@@ -2481,32 +2528,118 @@ pub(crate) fn open_cut(
         (interval.max(), Approach::Below)
     };
     let mut pieces = Vec::with_capacity(2);
+    let mut toward = Vec::with_capacity(2);
     for face in run.faces() {
         let mut free = vertex.edges().filter(|x| {
             x.id() != e && x.fins().nth(1).is_none() && x.fins().any(|f| f.face == face)
         });
-        let x = free.next()?;
-        if free.next().is_some() {
-            return None;
-        }
-        let (c, [a, b]) = crate::chain::curve_of(body, x.id()).ok()?;
-        pieces.push((c, Extent1d::new(a, b)?));
+        let (Some(x), None) = (free.next(), free.next()) else {
+            return Ok(None);
+        };
+        let Ok((c, [a, b])) = crate::chain::curve_of(body, x.id()) else {
+            return Ok(None);
+        };
+        let Some(over) = Extent1d::new(a, b) else {
+            return Ok(None);
+        };
+        pieces.push((c, over));
+        // the edge's parameter runs toward `v` where `v` is its end
+        toward.push(if x.end().id() == v { 1.0 } else { -1.0 });
     }
-    let plane = scx_curve::plane_of::plane_of(&pieces, tol).ok()??;
+    let Ok(plane) = scx_curve::plane_of::plane_of(&pieces, tol) else {
+        return Ok(None);
+    };
+    let Some(plane) = plane else {
+        let mid = 0.5 * (interval.min() + interval.max());
+        return hermite_ends(run, (end, t, mid), &pieces, &toward, budget, stop);
+    };
     let n = Vec3::from(plane.normal);
     let point = vertex.point();
     let rate = curve.jet::<1>(t, side).d[0];
     let mut ts = [t; 2];
     for (slot, s) in ts.iter_mut().zip(run.blend().supports()) {
         let rail = |t: f64| s.surface().point(s.rail().point(t));
-        *slot = station_on(rail, (point, n), t, rate, tol)?;
+        let Some(at) = station_on(rail, (point, n), t, rate, tol) else {
+            return Ok(None);
+        };
+        *slot = at;
     }
     let hint = if n.cross(Vec3::X).length() > 0.5 {
         Vec3::X
     } else {
         Vec3::Y
     };
-    Some((Frame::new(point, n, hint)?, ts))
+    Ok(Frame::new(point, n, hint).map(|f| OpenEnd::Cut(f, ts)))
+}
+
+/// [`OpenEnd::Hermite`] at `run`'s end `end`: each rail's crossing of its free edge
+/// (`pieces`, in support order, `toward` the sign that turns each edge's own direction toward
+/// the vertex) inside the bracket where its trace left its face, and the edge's tangent there.
+fn hermite_ends(
+    run: &Run,
+    (end, tv, mid): (usize, f64, f64),
+    pieces: &[(&Curve, Extent1d)],
+    toward: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OpenEnd>, crate::GeomError> {
+    let mut ts = [0.0; 2];
+    let mut dirs = [Vec3::ZERO; 2];
+    let rails = run
+        .blend()
+        .supports()
+        .iter()
+        .zip(run.ends())
+        .zip(pieces)
+        .zip(toward);
+    for ((((s, traced), (c, _)), sign), (t, dir)) in rails.zip(ts.iter_mut().zip(&mut dirs)) {
+        // a stated search, not a retry: past the vertex first, out to where the trace
+        // stopped; then back toward the spine's middle, for a rail that leaves its face short
+        // of the vertex's section. Only `NoCrossing` (the side read with one sign at both
+        // ends of a bracket, decided) moves on to the next bracket; `Unread` (undecided) and
+        // the variants `across` never gives refuse the end. No pin twin: the pin reads the
+        // fillet edge's end vertex its trim already made.
+        let reached = match traced.get(end) {
+            Some(TraceEnd::Boundary { bracket: [_, out] }) => *out,
+            Some(TraceEnd::RunsOut { t }) => *t,
+            _ => return Ok(None),
+        };
+        let mut found = None;
+        for bracket in [[tv, reached], [mid, tv]] {
+            match crate::runout::across(s, c, bracket, budget, stop) {
+                Ok(t) => {
+                    found = Some(t);
+                    break;
+                }
+                Err(crate::runout::Missed::NoCrossing) => {}
+                Err(crate::runout::Missed::Exhausted(x)) => {
+                    return Err(crate::GeomError::Exhausted(x));
+                }
+                Err(crate::runout::Missed::Stopped) => return Err(crate::GeomError::Stopped),
+                Err(
+                    crate::runout::Missed::Unread
+                    | crate::runout::Missed::PastFar(_)
+                    | crate::runout::Missed::Crest(_),
+                ) => return Ok(None),
+            }
+        }
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        *t = found;
+        let p = s.surface().point(s.rail().point(*t));
+        let foot = match c.invert_within(p, None, budget, stop) {
+            Ok(i) => i.foot().at,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(crate::GeomError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(crate::GeomError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let Some(tau) = c.tangent_dir(foot, Approach::Above) else {
+            return Ok(None);
+        };
+        *dir = Vec3::from(tau) * *sign;
+    }
+    Ok(Some(OpenEnd::Hermite(ts, dirs)))
 }
 
 /// Whether the curve `nc`, leaving its vertex at `nt` (from `side`) along a plane square to
@@ -2716,14 +2849,25 @@ pub(crate) fn spoke_curve(
     support: &Surface,
     at: Point3,
     res: Resolution,
-) -> Option<(Curve, Extent1d)> {
+) -> Option<SpokePiece> {
+    // a round's face is read on its exact net, whose points are its own at the same `uv`
+    // (row `PF1250`), so a spoke traced on the net has its pcurve on the round
+    let net = crate::geom::exact_net(support).map(|(n, _)| n);
+    let support = net.as_ref().unwrap_or(support);
+    let closed = |(curve, over): (Curve, Extent1d)| SpokePiece {
+        curve,
+        over,
+        traced: None,
+    };
     if let (SpokeKind::Lean, Surface::Cylinder(c), Surface::Plane(p)) = (kind, support, plane) {
         let axis = Vec3::from(c.frame().z());
         let n = Vec3::from(p.frame().z());
         let o = c.frame().origin();
         if axis.cross(n).length() <= FLUSH {
             let centre = o + axis * (point - o).dot(axis);
-            return arc(centre, axis, c.radius().mm(), at, point).ok();
+            return arc(centre, axis, c.radius().mm(), at, point)
+                .ok()
+                .map(closed);
         }
         // a plane across the axis at a slant cuts the cylinder in an ellipse (row PF973),
         // centred where the plane meets the axis
@@ -2737,7 +2881,7 @@ pub(crate) fn spoke_curve(
                 let over = cut.arc(at, point).ok()?;
                 let start = cut.curve.point(over.min());
                 if start.distance(at) < start.distance(point) {
-                    return Some((cut.curve, over));
+                    return Some(closed((cut.curve, over)));
                 }
             }
             return None;
@@ -2752,7 +2896,7 @@ pub(crate) fn spoke_curve(
         let d = (point - o).dot(n);
         let r = s.radius().mm();
         let rho = (r * r - d * d).max(0.0).sqrt();
-        return arc(o + n * d, n, rho, at, point).ok();
+        return arc(o + n * d, n, rho, at, point).ok().map(closed);
     }
     // another curved support (a cone, a torus): the plane's section of it
     if let (SpokeKind::Lean, Surface::Plane(p)) = (kind, plane)
@@ -2765,7 +2909,39 @@ pub(crate) fn spoke_curve(
         return Some(found);
     }
     let line = Line::through(at, point).ok()?;
-    Some((Curve::Line(line), Extent1d::new(0.0, 1.0)?))
+    Some(closed((Curve::Line(line), Extent1d::new(0.0, 1.0)?)))
+}
+
+/// A cap's spoke ([`spoke_curve`]): its curve over `over`, run from the rail's end to the
+/// vertex, and, where it is the general intersector's branch ([`section_spoke`]), that
+/// branch's pcurve on the support over the same parameter, certified with it to the
+/// approximation tolerance on both surfaces (as the rib's cut keeps its own, `geom`'s
+/// `cut_pieces`). `traced` is `None` for a closed form, whose pcurves are [`pcurve_of`]'s;
+/// the pcurve on the cap's plane is always the plane's closed form.
+#[derive(Debug, Clone)]
+pub(crate) struct SpokePiece {
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    /// The traced pcurve on the support (its exact net for a round, the same `uv`).
+    pub(crate) traced: Option<Curve2>,
+}
+
+/// `e` met with `domain`'s bounded directions (a periodic or open one is left as it is);
+/// `None` where nothing is left.
+fn within_domain(
+    e: scx_num::extent2d::Extent2d,
+    domain: &scx_num::domain::UvDomain,
+) -> Option<scx_num::extent2d::Extent2d> {
+    let meet = |lo: f64, hi: f64, d: &scx_num::domain::ParamDomain| match d {
+        scx_num::domain::ParamDomain::Bounded(b) => (lo.max(b.min()), hi.min(b.max())),
+        _ => (lo, hi),
+    };
+    let (u0, u1) = meet(e.x_min(), e.x_max(), &domain.u);
+    let (v0, v1) = meet(e.y_min(), e.y_max(), &domain.v);
+    if !(u0 < u1 && v0 < v1) {
+        return None;
+    }
+    scx_num::extent2d::Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1))
 }
 
 /// The most work the general intersector may take for one spoke ([`section_spoke`]).
@@ -2789,7 +2965,7 @@ fn section_spoke(
     support: &Surface,
     at: Point3,
     res: Resolution,
-) -> Option<(Curve, Extent1d)> {
+) -> Option<SpokePiece> {
     let (mut budget, stop) = (Budget::new(SECTION_WORK), Stop::new());
     let near = res.approx().mm();
     let mut foot = |p: Point3| -> Option<(Point2, Point2)> {
@@ -2831,17 +3007,21 @@ fn section_spoke(
         let pad = scx_num::vector2d::Vec2::new(wide, wide);
         scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
     };
-    let se = boxed(uv_s, 0.25)?;
+    // within the support's own bounded parameters (row `PF1250`): the spoke lies on the face,
+    // inside them, and a box past a NURBS net's rim has cells the intersector cannot
+    // enclose, so it refused the whole pair (the plane square to a round's end at its rim
+    // corner, where the section leaves along the rim)
+    let se = within_domain(boxed(uv_s, 0.25)?, &domain)?;
     let pe = boxed(uv_p, 1.0)?;
     let fine = Resolution::new(res.approx()).unwrap_or(res);
-    let curves: Vec<Curve> =
+    let curves: Vec<(Curve, Option<Curve2>)> =
         match scx_ssi::analytic::section_by_plane(support, &se, plane, &pe, fine) {
             scx_surface::Closed::Solved(scx_ssi::analytic::Intersection::Pieces {
                 curves, ..
             }) => curves
                 .into_iter()
                 .filter(|c| c.near == Length::ZERO)
-                .map(|c| c.curve)
+                .map(|c| (c.curve, None))
                 .collect(),
             scx_surface::Closed::Solved(_) => return None,
             _ => {
@@ -2868,11 +3048,14 @@ fn section_spoke(
                             !matches!(o, scx_ssi::general::OnSurface::Within(w) if !(*w <= within))
                         })
                     })
-                    .map(|b| Curve::Nurbs(b.curve))
+                    .map(|b| {
+                        let [on_support, _] = b.pcurves;
+                        (Curve::Nurbs(b.curve), Some(on_support))
+                    })
                     .collect()
             }
         };
-    for curve in curves {
+    for (curve, traced) in curves {
         if matches!(curve, Curve::Line(_)) {
             return None;
         }
@@ -2893,13 +3076,18 @@ fn section_spoke(
             let tau = core::f64::consts::TAU;
             tp += tau * ((ta - tp) / tau).round();
         }
-        let (curve, over) = if tp >= ta {
-            (curve, Extent1d::new(ta, tp))
+        let (curve, over, traced) = if tp >= ta {
+            (curve, Extent1d::new(ta, tp), traced)
         } else {
-            (curve.reversed(), Extent1d::new(-ta, -tp))
+            let back = traced.map(|pc| pc.reversed());
+            (curve.reversed(), Extent1d::new(-ta, -tp), back)
         };
         if let Some(over) = over.filter(|o| o.length() > 0.0) {
-            return Some((curve, over));
+            return Some(SpokePiece {
+                curve,
+                over,
+                traced,
+            });
         }
     }
     None
@@ -2927,7 +3115,8 @@ fn spokes_hold(body: &Brep, cap: &Cap) -> bool {
 /// form ([`pcurve_of`]) that lifts onto it within the same. A line on a plane, a ruling, or
 /// the arc or ellipse where the plane cuts a cylinder (row `PF973`); a line's miss from its
 /// plane's or ruling's pcurve is affine along it, so the lifting check's samples at its ends
-/// bound it.
+/// bound it. A spoke traced by the general intersector ([`SpokePiece::traced`]) is held by its
+/// branch's certificate and pcurves, as the rib's cut is, not checked again (row `PF1250`).
 fn spoke_holds(
     plane: &Surface,
     point: Point3,
@@ -2937,20 +3126,29 @@ fn spoke_holds(
     res: Resolution,
 ) -> bool {
     let near = res.approx().mm();
-    spoke_curve(plane, point, kind, support, foot, res).is_some_and(|(curve, over)| {
-        curve.point(over.min()).distance(foot) <= near
-            && curve.point(over.max()).distance(point) <= near
-            && curve_surface_gap(
-                &curve,
-                &over,
-                support,
-                Aim::Against(near),
-                &mut Budget::new(SPOKE_WORK),
-                &Stop::new(),
-            )
-            .is_ok_and(|g| g.upper() <= near)
-            && pcurve_of(&curve, support, over, res).is_ok()
-    })
+    let Some(SpokePiece {
+        curve,
+        over,
+        traced,
+    }) = spoke_curve(plane, point, kind, support, foot, res)
+    else {
+        return false;
+    };
+    let ends = curve.point(over.min()).distance(foot) <= near
+        && curve.point(over.max()).distance(point) <= near;
+    // a traced branch is held by its own certificate, to the same tolerance on both surfaces,
+    // with its pcurves (row `PF1250`); a closed form is checked here
+    ends && (traced.is_some()
+        || curve_surface_gap(
+            &curve,
+            &over,
+            support,
+            Aim::Against(near),
+            &mut Budget::new(SPOKE_WORK),
+            &Stop::new(),
+        )
+        .is_ok_and(|g| g.upper() <= near)
+            && pcurve_of(&curve, support, over, res).is_ok())
 }
 
 /// Whether each rail of `e`'s run that leaves its face at the end away from `v`, where the
@@ -5875,7 +6073,7 @@ mod spokes {
     /// ends where they belong and every point of it on the plane.
     fn spoke_on(plane: &Surface, support: &Surface, point: Point3, foot: Point3) -> Curve {
         assert!(holds(plane, support, point, foot));
-        let (curve, over) =
+        let SpokePiece { curve, over, .. } =
             spoke_curve(plane, point, SpokeKind::Lean, support, foot, res()).unwrap();
         let near = res().approx().mm();
         assert!(curve.point(over.min()).distance(foot) <= near);
