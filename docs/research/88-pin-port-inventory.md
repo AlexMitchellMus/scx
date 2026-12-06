@@ -40219,6 +40219,14 @@ SolidCraft's traced `sweep` and `revolve` calls (the pin's `solidcore_ops::sweep
 - Tests: scx-make `revolve::a_half_annulus_on_the_axis_sweeps_a_hollow_ball` (both frames, whole and partial turns, volume, area, two shells for the whole turn); scx-rig `ops::{a_half_disc_on_its_axis_revolves_to_its_ball, a_ring_sweeps_along_lines_and_an_arc, a_disc_sweeps_along_a_bezier, a_translated_disc_along_a_slant_is_its_oblique_cylinder}`. No pin tests: the rig cases are the pin's traced calls. None removed.
 - retries: none (diff checked for the retry shapes). slow-downs: none added to existing calls; the line-only sweeps now go through `sweep_point_path`, which takes the same exact `scx_make::sweep` (one `sweep_path` and `has_walls` check more, not measured; batch case-cost). sampled: no new site; the NURBS paths land on `Owed::PathSkin` (scx-paths path_sweep.rs, existing). solidcore bugs: none.
 
+## swap-sweeps4 slice 2 as built (12-06): open (uncapped) extrusion (PF1452)
+
+- Built from swap-open1's PF1452 work (area-swap-open1-1, kept as its builder wrote it): `scx_planar::Polycurve` (a checked open or closed chain with `Region::new`'s checks and typed `PlanarError`: Open, Crossing, Touching, Empty), `extrude::ring`'s `closed` flag (the sheet reuses the wall, rim and run code), `scx_make::extrude_sheet`, its tests (including the pin's #18515 `an_uncapped_profile_with_a_short_segment_keeps_every_wall`), and the rig `extrude_open` arm. Its design was kept over swap-sweeps4's own draft (a bare `&[Segment]` checked inside `extrude_sheet`), because open revolve and open sweep need the same checked input type.
+- Added here: `scx_make::extrude_sheet_joined` (`joins` per segment, as `extrude_joined`), so the Bézier spans of one NURBS piece are one run; the rig arm passes the profile's joints from `placed`. Rebased onto parity4-5's drafted extrude arm: a drafted open extrude stays `Unsupported("extrude open draft")`.
+- Mapping: pin `solidcore_ops::sweep::extrude` with `cap` false (`create_linear_sweep`, a wall per curve) -> rig `extrude_open` -> `Polycurve::new` -> `scx_make::extrude_sheet_joined`.
+- Rows moved (rig per-call, pin=built): extrude open 4 (`surfaces/cov-extrude-line-symmetric`, `-legacy-per-side`, `cov-extrude-quarter-arc-is-a-cylinder`, `cov-fair-single-span-face-has-nothing-free-to-move`); all four are built rig as whole cases.
+- retries: none. slow-downs: none to existing calls (one bool per ring). sampled: none. solidcore bugs: none.
+- Left: revolve open (4 rig rows) and sweep open (2), now swap-open1's, on `Polycurve`.
 ### swap offset 5 slice 1 as built (12-06): SO1-3 re-landed, mitred step corners (PF1404)
 
 SO1-3 (the shell's bridge removed, `scx_offset::bridge`) was reverted from main because

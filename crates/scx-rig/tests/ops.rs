@@ -83,6 +83,30 @@ fn a_square_in_a_square_extrudes_as_the_ring_between_them() {
     close(volume(&b), 2.0 * (100.0 - 16.0));
 }
 
+/// An open (uncapped) extrude: the walls alone. An open square of three sides extruded 5 is
+/// three walls (no caps); a square closed but uncapped is a tube
+/// of four walls; a profile with a gap is not one chain, not mapped yet.
+#[test]
+fn an_open_extrude_is_its_walls_as_a_sheet() {
+    let open = |p: &[String], d: f64| extrude(p, d).replace(r#""cap": true"#, r#""cap": false"#);
+    let sq = square(0.0, 10.0, 0.0);
+    let b = go("extrude", &open(&sq[..3], 5.0), &[]).unwrap();
+    assert_eq!(
+        (b.faces().len(), b.edges().len(), b.vertices().len()),
+        (3, 10, 8)
+    );
+    let b = go("extrude", &open(&sq, -5.0), &[]).unwrap();
+    assert_eq!(
+        (b.faces().len(), b.edges().len(), b.vertices().len()),
+        (4, 12, 8)
+    );
+    let gap = [sq[0].clone(), sq[2].clone()];
+    assert!(matches!(
+        go("extrude", &open(&gap, 5.0), &[]),
+        Err(Land::Unsupported(w)) if w == "extrude open several chains"
+    ));
+}
+
 #[test]
 fn a_whole_circle_extruded_is_its_cylinder() {
     let arc = format!(
@@ -202,15 +226,6 @@ fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
         go("extend_sheet", "{}", &[]).err(),
         Some(Land::Unsupported("op extend_sheet".into()))
-    );
-    assert_eq!(
-        go(
-            "extrude",
-            r#"{"cap": false, "direction": [0.0, 0.0, 1.0], "distance": 1.0}"#,
-            &[]
-        )
-        .err(),
-        Some(Land::Unsupported("extrude open".into()))
     );
 }
 
