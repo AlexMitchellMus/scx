@@ -147,7 +147,8 @@ pub enum ShapeLimit {
     /// The point lies nearer a corner around it than a quarter of the triangle's longest side
     /// in space (the pin's `CROWDED`): not added, as it would make a sliver.
     Crowded,
-    /// A triangle too flat to have a circumcentre is still too sharp.
+    /// A triangle too flat to have a circumcentre, or of no more area than `(1e-3 chord)^2`
+    /// (the pin's `floor`), is still too sharp: left as it is.
     Floor,
     /// A triangle's sharpest corner is a corner of the boundary sharper than the angle, between
     /// two of its segments: no point inside the face widens it.

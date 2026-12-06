@@ -45681,3 +45681,41 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 - Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
 - Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
 - sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.
+## tess-shape4 port slice 1 as built (12-06, area-tess-shape4-1): the pin's area floor in shaping (PF1553)
+
+**What.** `scx_tess::shape::points` leaves a sharp triangle of no more area than `(1e-3 chord)^2`
+as it is and names its face `ShapeLimit::Floor`: the pin's `floor` in
+`solidcore_tess::mesher::shape::shape` (#15446), checked after the Corner rule as the pin does.
+scx had only the "no circumcentre" floor.
+
+**Why it closes PF1553's case.** On 16654#12 (drum-rim round beside a boss flush with its top) the
+boss walls' tangent cusp ends at two vertices 4.5e-7 apart. On the drum's top a sliver between them
+and a shaping point (angle 1.6e-7, area far under the floor) asked its edge segments at both
+vertices halved every cut round: 4 segments a round, 16 asks, until `CUT_ROUNDS`; the walls f3/f5,
+whose edges were halved toward the cusp each round, then folded and were refused. With the floor the
+sliver is left (the top is named Floor), the run ends after 4 cut rounds, and no face is left out.
+`scx_testkit::mesh::body_violations` finds nothing (no fold, the cusp strips included) at 0.02
+diag / angle 0.2 and 0.005 diag / angle 0.35. Matched samples along the cusp (PF1553's option B,
+WIP area-tess-shape3-2 / area-tess-shape4-wip 699d8676d) are not needed for this case and are not
+merged: with matching on, the shaped run also converged only once its matched cuts were snapped to
+a sample within the pin's `CROWDED` of the segment and the floor was in; the floor alone is enough.
+
+**Mapping.** `solidcore_tess::mesher::shape::shape -> scx_tess::shape::points (replaced; the area
+floor now ported)`.
+
+**Cost** (instructions:u, one core, best of 3, the two `plan` calls alone: the probe less the
+same probe returning before planning):
+
+| case | main ebe469c3b | branch |
+|---|---|---|
+| 16654#12, 0.02 diag / 0.2 + 0.005 diag / 0.35 | 15,985M, f3/f5 refused Folded (16 cut rounds) | 4,912M, built 6,560 + 7,924 tris |
+
+The pin's tess on this body was not measured (no pin recorder entry for a shaped mesh of it).
+
+**Tests.** Added `shape::tests::a_triangle_within_the_floor_gets_no_point`. Changed
+`t_fillets::deviation::a_round_grazing_a_boss_is_not_cut_without_end`: f3/f5 are now meshed (it
+expected them refused Folded), the oracle finds no fold and the drum top is named Floor. scx-tess:
+195/195 pass.
+
+retries: none (diff checked). slow-downs: none; the measured case is 3.3x cheaper; case-cost not
+run (per gate batch, by the coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
