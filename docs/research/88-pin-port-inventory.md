@@ -42405,6 +42405,39 @@ SolidCraft's kernel crate offset a sketch loop itself (`build.rs` `offset_loop`,
 **Rig.** No rig case reaches the call (the weld-gap trim's cases are not in the rig).
 
 sampled: none (the app's sampled meet is replaced by a proved crossing). retries: none; the swallowed-line rounds are the app's event update (each round removes at least one line, at most as many rounds as lines), not a retry; index defaults (`unwrap_or` on in-range `get`) are not fallbacks. slow-downs: new op; one cubic's certified offset fit costs about 2.0G instructions outward and 0.9G inward (whole test, one core) against the app's 16-sample fit (not measured, far smaller): `// perf:` at the call, SD row asked. solidcore bugs: none. pin-shape: none.
+## kc-make2 slice 1 as built (2026-12-06): KC-20 open loft sections in planes and in space together
+
+SolidCraft's Surface Loft through 3D sketch curves (pin 303f928276, `crates/kernel/src/surfaces.rs`
+`open_space_sections`) matched mixed planar and 3D open sections itself before handing solidcore the runs; it moves
+into scx so the swap adapter only forwards (kernel-crate audit part 2).
+
+**Now.** `scx_make::loft::loft_open_space(&[OpenSection], cx)` lofts open sections each `OpenSection::Flat(Section)`
+(as `loft_open` takes it) or `OpenSection::Space(SpaceSection)` (curves end to end as `PatchSide`s, with optional
+joins: the spans of one 3D sketch curve). Without joins on any section, a section with fewer pieces has its longest
+(the last of equal ones) halved until counts match: a planar piece by length, exactly as `loft_open` does (the app
+halves a segment at its own middle; kept scx's, as kc-make1 noted), a piece in space at the middle of its parameter
+(the app's `split_curve_half`; also scx's `section_runs` halving, now one helper `runs::halves` with `runs::longest`).
+With joins, the runs are matched by `strip_runs` (the app's `loft_runs`). Each section is turned when its ends lie
+nearer the previous section's the other way round (`runs_against`, the app's same test). The rows go to the sheet
+writer `loft_open` uses; sources are (section, given curve). Closed sections are refused `SectionClosed` by name (the
+app refuses them "not supported yet"). `open_space_curves(&[OpenSection], cx)` gives the matched sections as
+`CurveSection`s (plane kept for a planar one) for `loft_rails_space`: the app's rail route (`railed(&matched, ..)`).
+All-planar input gives `loft_open`'s sheet exactly (test).
+
+- `surfaces.rs open_space_sections -> scx_make::loft::mixed::{loft_open_space, open_space_curves} (whole; numbering
+  by (section, curve) instead of the app's running offset)`
+
+**Tests.** scx-make `loft_open_space::{planar_sections_only_are_loft_open, a_planar_section_with_fewer_pieces_is_halved_against_one_in_space,
+a_section_in_space_is_halved_and_turned, the_spans_of_one_curve_in_space_are_one_wall,
+closed_empty_or_lone_sections_are_refused}` (each held to `loft_open` or to `loft_sheet` through the sections
+matched by hand); `loft_rails_space::a_planar_and_a_space_section_matched_follow_two_rails` (the mixed part of the
+app's `loft_sheet_space_follows_one_two_and_three_rails`, now through `open_space_curves`; its bounds kept, certified
+within 1e-3). None removed. Rig: no arm; the rig traces solidcore calls, and the matching ran in SolidCraft before
+them.
+
+sampled: none. retries: none. slow-downs: not measured (a new entry no existing case reaches; the matching is
+`loft_open`'s per piece, plus one Gauss length per piece in space per halving, as `section_runs` does).
+solidcore bugs: none. pin-shape: none.
 
 ## blend-roll7 slice 1 as built (12-06): PF1515, seams run on before the plan
 
