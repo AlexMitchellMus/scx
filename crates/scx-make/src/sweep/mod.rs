@@ -43,20 +43,24 @@
 //! procedural path sweep (`along`): one face per profile segment over the whole path, its
 //! net within the resolution's tolerance of the law, two planar caps; the orientation's
 //! limits (the least crossing, the least sine) are read over every piece in closed form,
-//! not only at the stations (PF1044). Any other frame (rails, a corner, a closed path) it
-//! checks and places at every station the skin would use, then answers
-//! [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`]: those walls need the
-//! procedural kind mitred at corners and carried by rails, not made yet (rails along lines
-//! and arcs, and shape laws through corners or round a closed path, are built by
-//! `scx_paths::sweep_point_path`'s skin, chosen up front by [`has_walls`]). A profile kept upright ([`Orientation::Direction`]) along
-//! a path lying square to its direction (lines across it, arcs about it) is the perpendicular
-//! sweep, and takes its routes (`upright_square`, the pin's `segments_square_to`). A helix piece is refused by name in either route
-//! ([`Unsupported::HelixPiece`]).
+//! not only at the stations (PF1044). Rails, or a helix piece, along a smooth open path take
+//! the skin ([`skin`], PF1044, the pin's `sweep_controlled`): the loft through the profile
+//! placed at every station, Sampled (`Owed::PathSkin`), after the same placement, limit and
+//! centre-of-curvature checks. Any other frame (shape laws or rails through a corner or round
+//! a closed path) it checks and places at every station the skin would use, then answers
+//! [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`] (those are built by
+//! `scx_paths::sweep_point_path`'s skin, chosen up front by [`has_walls`], as SolidCraft's
+//! `cornered_controlled` composes them). A profile kept upright ([`Orientation::Direction`])
+//! along a path lying square to its direction (lines across it, arcs about it) is the
+//! perpendicular sweep, and takes its routes (`upright_square`, the pin's
+//! `segments_square_to`). A helix piece in a path with a corner or a closed path, or under an
+//! oblique plain profile, is refused by name ([`Unsupported::HelixPiece`]).
 
 mod along;
 mod bridges;
 mod ends;
 pub(crate) mod rail;
+pub mod skin;
 mod walls;
 
 pub use bridges::sweep_path;
@@ -71,6 +75,7 @@ use scx_brep::Document;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Region;
 
@@ -793,19 +798,83 @@ fn smooth_open(path: &Path, res: Resolution) -> bool {
     path.corners().next().is_none() && !path.is_closed(res)
 }
 
+/// Whether `path` has a helix piece.
+fn helical(path: &Path) -> bool {
+    path.joints()
+        .any(|(piece, ..)| matches!(piece, Piece::Helix { .. }))
+}
+
+/// The skinned route's checks, then its skin (module `skin`): the profile at the path's
+/// start (square to it but for a parallel profile, which only starts on it); a shape's
+/// orientation limits over every piece in closed form and, for a profile square to the path,
+/// every arc's and helix's centre of curvature beyond its reach at its largest, and every
+/// piece moving the profile farther than the resolution (`along`'s rules); every arc under a
+/// whole turn.
+fn skin_route(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    (at, placed): (&[f64], &[Placement]),
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let res = cx.doc.resolution();
+    let zone = res.zone().mm();
+    let [first] = *frames(path, &[Stop::At(0.0)])
+        .map_err(|e| MakeError::Defect(crate::error::Defect::Station(e)))?
+        .as_slice()
+    else {
+        return Err(MakeError::Defect(crate::error::Defect::Interval));
+    };
+    let parallel = matches!(
+        frame,
+        PathFrame::Shaped(Shape {
+            orientation: Orientation::Parallel { .. },
+            ..
+        })
+    );
+    let offset = plane.origin().distance(first.at);
+    let tilt = if parallel {
+        0.0
+    } else {
+        (*plane.z() - first.tangent.as_vec()).length()
+    };
+    if offset > zone || tilt > crate::frames::G1_TANGENTS {
+        return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
+    }
+    // a piece shorter than the resolution is refused by name, as on the exact route
+    let (x, y) = (*plane.x(), *plane.y());
+    let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
+    along::short_pieces(profile, &lift, path, (at, placed), zone)?;
+    let largest = walls::farthest(profile.outer().segments());
+    let stretch = match frame {
+        PathFrame::Shaped(shape) => {
+            along::carry(path, plane, &first, shape, res)?;
+            along::clear_of_axes(path, largest * shape.end_scale.max(1.0), !parallel, zone)?;
+            false
+        }
+        // a rail sizes the profile as it goes: only the arcs' turns are read up front
+        PathFrame::Railed { fit, .. } => {
+            along::clear_of_axes(path, largest, false, zone)?;
+            *fit == RailFit::Stretch
+        }
+    };
+    skin::build(profile, plane, placed, stretch, cx)
+}
+
 /// Whether [`sweep`] builds the walls of a profile carried along `path` by `frame` (once its
 /// checks pass): the plain sweep's along any path of lines and arcs (a profile kept upright
-/// along a path square to its direction reads as perpendicular), and shape laws' along a
-/// smooth open one. Any other frame it answers [`Unsupported::NeedsKind`] for, decided by
-/// this up front; `scx_paths::sweep_point_path` skins those (corners and closed paths by
-/// shape laws, rails), as SolidCraft's `cornered_controlled` and the pin's `sweep_controlled`
-/// skin their stations.
+/// along a path square to its direction reads as perpendicular), and shape laws' and rails'
+/// along a smooth open one (rails on the skin, module `skin`). Any other frame it answers
+/// [`Unsupported::NeedsKind`] for, decided by this up front; `scx_paths::sweep_point_path`
+/// skins those (corners and closed paths by shape laws or rails), as SolidCraft's
+/// `cornered_controlled` skins its runs.
 #[must_use]
 pub fn has_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
     let frame = upright_square(frame, path).unwrap_or_else(|| frame.clone());
     match frame {
         PathFrame::Shaped(shape) => shape == Shape::PLAIN || smooth_open(path, res),
-        PathFrame::Railed { .. } => false,
+        PathFrame::Railed { .. } => smooth_open(path, res),
     }
 }
 
@@ -846,6 +915,11 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
 ///   axis outside it; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
+/// - Rails or a helix piece along a smooth open path: those of [`placements`] at every
+///   station, [`Refusal::Placement`], a shape's [`Refusal::Law`] between the stations,
+///   [`Refusal::TightArc`] (an arc's axis or a helix's centre of curvature within the
+///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`], and the
+///   skin's ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
 /// - Any other frame's: those of [`placements`] at every station of [`fractions`]. Then,
 ///   for shape laws along a smooth open path, [`Unsupported::HelixPiece`],
 ///   [`Refusal::Placement`] (a parallel profile only off the path's start), a
@@ -875,10 +949,13 @@ pub fn sweep(
     // A plain profile not square at the path's start is carried from where it lies along a
     // smooth open path (PF1046, the pin's `sweep_along_segments`), on the procedural walls.
     let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
-    let oblique = plain
-        && smooth_open(path, doc.resolution())
-        && !along::starts_on(plane, path, doc.resolution().zone().mm())?;
-    if plain && !oblique {
+    let smooth = smooth_open(path, doc.resolution());
+    let oblique = plain && smooth && !along::starts_on(plane, path, doc.resolution().zone().mm())?;
+    // Rails, or a helix piece, along a smooth open path: the skin through the stations
+    // (module `skin`, the pin's `sweep_controlled`), decided up front.
+    let skinned =
+        smooth && !oblique && (matches!(frame, PathFrame::Railed { .. }) || helical(path));
+    if plain && !oblique && !skinned {
         return ends::plain(profile, plane, path, cx);
     }
     if profile.resolution() != doc.resolution() {
@@ -890,6 +967,9 @@ pub fn sweep(
     let at = fractions(path, frame, doc)?;
     let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
     let placed = placements(path, plane.z(), frame, &stops, doc)?;
+    if skinned {
+        return skin_route(profile, plane, path, frame, (&at, &placed), cx);
+    }
     // A profile by shape laws along a smooth open path: its walls on the procedural path
     // sweep, which carries the orientation, the twist and the end scale exactly (module
     // `along`).

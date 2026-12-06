@@ -323,7 +323,24 @@ fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
     else {
         panic!("the wall is procedural");
     };
-    let w = write(&body);
+    // PF1477: the wall's net is exact (a rational net, bound 0), within the resolution, so
+    // the write lists no face's gap and owes nothing for it
+    let (w, owed) = run(|cx| {
+        let mark = cx.scratch.owed_mark();
+        let w = write_bodies(
+            "part",
+            &[Body {
+                name: "loft",
+                body: &body,
+            }],
+            &WriteOptions::default().without_validation(),
+            cx,
+        )
+        .unwrap();
+        (w, cx.scratch.take_owed(mark))
+    });
+    assert!(owed.is_empty(), "{owed:?}");
+    assert!(w.accuracies.is_empty(), "{:?}", w.accuracies);
     parse(&w.text).unwrap();
     assert!(w.text.contains("B_SPLINE_SURFACE_WITH_KNOTS"), "{}", w.text);
     let net = Surface::Nurbs(std::sync::Arc::new(p.net().clone()));

@@ -460,6 +460,21 @@ struct Cut {
     on: Option<FaceId>,
     /// At a turn whose rounds do not mirror: the part of the region past this plane.
     gap: Option<Gap>,
+    /// At a turn of two circular rounds of unequal radii ([`crossed`]): the neighbour and the
+    /// reach of the two regions' common part.
+    crossing: Option<Crossing>,
+}
+
+/// At a turn of two circular rounds of unequal radii ([`crossed`], row `PF1438`): the
+/// region is cut on the neighbour's wall, and the two regions' common part, each run on past
+/// the vertex, is joined to the first one's ([`corner_piece`]).
+#[derive(Clone, Copy)]
+struct Crossing {
+    /// The neighbour's edge.
+    with: EdgeId,
+    /// How far from the vertex, along either round, the two regions may still meet
+    /// ([`Gap::reach`]'s bound).
+    reach: f64,
 }
 
 /// The part of a round's region past the neighbour's wall at a turn of two rounds whose walls
@@ -987,6 +1002,7 @@ fn prepare(
     let mut cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
     // the faces each region runs off across a cliff, by round (row BL16-rest)
     let mut cliffs_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
+    let ends_cuts = ends_of.clone();
     for (r, cuts) in rounds.iter().zip(ends_of) {
         budget.charge(1)?;
         let made = if let Some(t) = r.turned {
@@ -1024,6 +1040,67 @@ fn prepare(
         // across either one's edges are its creases
         let cliff = cuts.iter().flatten().any(|c| c.cliff.is_some());
         cliffs_of.push(if cliff { r.faces.map(Some) } else { [None; 2] });
+    }
+    // two circular rounds of unequal radii at a turn ([`crossed`]): their common part past
+    // the corner joined to the first one's region, once
+    let mut regions = regions;
+    for (i, r) in rounds.iter().enumerate() {
+        for (k, c) in ends_cuts.get(i).into_iter().flatten().enumerate() {
+            let Some(rb) = c.and_then(|c| c.crossing) else {
+                continue;
+            };
+            let Some(&v) = r.ends.get(k) else {
+                continue;
+            };
+            let Some(j) = rounds.iter().position(|o| o.edge == rb.with) else {
+                continue;
+            };
+            let ob = ends_cuts
+                .get(j)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find_map(|c| c.crossing.filter(|b| b.with == r.edge));
+            let (Some(ob), Some(o)) = (ob, rounds.get(j)) else {
+                return Err(refuse(RollWhy::NotMirror { vertex: v }));
+            };
+            if j < i {
+                continue;
+            }
+            budget.charge(1)?;
+            // the cut's point is the vertex ([`crossed`])
+            let at = c.map_or(r.start, |c| c.at);
+            let piece = match corner_piece((r, rb), (o, ob), at, budget, cx) {
+                Ok(Ok(p)) => p,
+                Ok(Err(why)) => return Err(refuse(why)),
+                Err(cause) => {
+                    return Err(InsertError::Crease {
+                        chain: r.chain,
+                        cause,
+                    });
+                }
+            };
+            let Some((w, _)) = regions.get(i) else {
+                continue;
+            };
+            let joined = boolean(w, &piece, BooleanOp::Union, cx)
+                .map_err(|e| InsertError::Crease {
+                    chain: r.chain,
+                    cause: CreaseError::Boolean(e),
+                })?
+                .body;
+            let tol = cx.doc.resolution().approx().mm();
+            let Some(round) = joined.faces().find(|f| on_round(r, f.surface(), tol)) else {
+                return Err(InsertError::Crease {
+                    chain: r.chain,
+                    cause: CreaseError::NoRound,
+                });
+            };
+            let id = round.id();
+            if let Some(slot) = regions.get_mut(i) {
+                *slot = (joined, id);
+            }
+        }
     }
     Ok(Ready {
         overflow,
@@ -1349,6 +1426,7 @@ pub(crate) fn tangent_ring(
         cliff: None,
         on: Some(cliff),
         gap: None,
+        crossing: None,
     };
     let region = turned_region(&r, &t, &[Some(cut), None], budget, cx)
         .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
@@ -2351,6 +2429,11 @@ fn end_cut(
             }) else {
                 return Err(RollWhy::Corner { vertex: v });
             };
+            // two circular rounds of unequal radii are never mirrored: their sheets cross
+            // ([`crossed`]), decided from the radii; otherwise a mitre or an uneven corner
+            if unequal(r, o, v) {
+                return crossed(r, o, at, tol).ok_or(RollWhy::NotMirror { vertex: v });
+            }
             match mitre(r, o, v, at, tol) {
                 Err(why @ RollWhy::NotMirror { .. }) => uneven(r, o, at, tol).ok_or(why),
                 cut => cut,
@@ -2517,6 +2600,7 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         cliff: None,
         on: Some(g),
         gap: None,
+        crossing: None,
     })
 }
 
@@ -2536,6 +2620,7 @@ fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
         cliff: None,
         on: None,
         gap: None,
+        crossing: None,
     }
 }
 
@@ -2608,6 +2693,7 @@ fn line_cap(
             cliff,
             on: Some(g),
             gap: None,
+            crossing: None,
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
@@ -2720,6 +2806,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         cliff: None,
         on: None,
         gap: None,
+        crossing: None,
     })
 }
 
@@ -2885,6 +2972,7 @@ fn crease_end(
             cliff: None,
             on: None,
             gap: None,
+            crossing: None,
         });
     }
     None
@@ -3006,6 +3094,7 @@ fn turned_cap(
         cliff: None,
         on: None,
         gap: None,
+        crossing: None,
     })
 }
 
@@ -3266,6 +3355,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         cliff: None,
         on: None,
         gap: None,
+        crossing: None,
     })
 }
 
@@ -3320,6 +3410,13 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     if with(rc, o.edge) && with(oc, r.edge) {
         return true;
     }
+    // two circular rounds of unequal radii at a turn: each cut on the other's wall, their
+    // common part taken once ([`crossed`])
+    let crossing =
+        |c: &[Cut; 2], e: EdgeId| c.iter().any(|c| c.crossing.is_some_and(|x| x.with == e));
+    if crossing(rc, o.edge) && crossing(oc, r.edge) {
+        return true;
+    }
     let sides = |x: &Round, c: &[Cut; 2]| {
         let [a, b] = x.feet;
         [
@@ -3357,6 +3454,16 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
                 return None;
             }
             (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
+            // a crossing's cut: the corner piece joined to the region runs on past the plane
+            // by its reach ([`corner_piece`])
+            if let Some(x) = c.crossing {
+                let back = if r.dir.dot(c.normal) > 0.0 { -1.0 } else { 1.0 };
+                let h = q.dot(up) + (t + Ivl::from(back * x.reach)) * dir.dot(up);
+                if !h.is_finite() {
+                    return None;
+                }
+                (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
+            }
         }
     }
     for c in cuts {
@@ -3451,7 +3558,125 @@ fn uneven(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
             normal: m,
             reach: 3.1 * longest / d1.cross(d2).length(),
         }),
+        crossing: None,
     })
+}
+
+/// Whether `r` and `o` are circular rounds of unequal radii at their common vertex `v`.
+fn unequal(r: &Round, o: &Round, v: VertexId) -> bool {
+    match (at_end(r, v).2, at_end(o, v).2) {
+        (Some((_, r1)), Some((_, r2))) => (r1 - r2).abs() > f64::EPSILON * r1.max(r2),
+        _ => false,
+    }
+}
+
+/// The end of the straight circular round `r` at a turn (`at`) where the circular round `o`
+/// of another radius meets it (row `PF1438`; the pin's crease trim at an uneven rim corner:
+/// the sloped basin's front rim round 4 and right rim round 3, 50.271551536 off, 13 faces). No
+/// plane mirrors one section onto the other, and the pin's two sheets meet along their
+/// crossing curve, with no corner patch and no mitre plane.
+///
+/// **The body.** With `W1`, `W2` the two regions run on past the vertex and `F1+`, `F2+` the
+/// sides of the two walls (each round's support that is not the shared face) away from the
+/// material, what is taken is `(W1 n F2+) u (W2 n F1+) u (W1 n W2)`:
+/// - in front of the neighbour's wall each region is taken as at an [`uneven`] corner, cut on
+///   that wall (the neighbour's ball lies wholly behind its wall, which it touches);
+/// - behind both walls a point is taken only where it is in both regions: there each sheet is
+///   trimmed by the other along their crossing curve, the higher one bounding what is left,
+///   and each wall is run on to the other's sheet, as the pin extends the supports to the new
+///   boundary before it sews the sheets in.
+///
+/// That is the [`uneven`] corner's form with the crossing left whole: there the two regions'
+/// common part is split by the plane through the crossing of two equal cylinders and each
+/// half joined to its own round; two cylinders of unequal radii cross in no plane, so the
+/// common part ([`corner_piece`]) is joined, whole, to the first round's region. It lies in
+/// both regions, so the body is the same whichever takes it.
+///
+/// Taken, as [`uneven`], where the two share one face that turns back at the vertex (each
+/// round's foot on it lies past the other's wall), so the regions meet only at the corner.
+fn crossed(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
+    if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
+        return None;
+    }
+    if r.taper.is_some() || o.taper.is_some() {
+        return None;
+    }
+    let v = r.ends.into_iter().find(|v| o.ends.contains(v))?;
+    let (d1, rf, _) = at_end(r, v);
+    let (d2, of, _) = at_end(o, v);
+    let mut shared = (0..2).flat_map(|i| (0..2).map(move |j| (i, j)));
+    let (i, j) = shared.find(|(i, j)| r.faces.get(*i) == o.faces.get(*j))?;
+    if shared.any(|(i, j)| r.faces.get(i) == o.faces.get(j)) {
+        return None;
+    }
+    let (rt, rw) = (*rf.get(i)?, *rf.get(1 - i)?);
+    let (ot, ow) = (*of.get(j)?, *of.get(1 - j)?);
+    // a wall's plane, its normal to the other round's edge, the foot across it past it
+    let wall = |d: Vec3, w: Vec3, top: Vec3, other: Vec3| {
+        let n = unit(d.cross(w))?;
+        let n = if n.dot(other) > 0.0 { n } else { -n };
+        (n.dot(other) > 1e-6 && n.dot(top) < -tol).then_some(n)
+    };
+    let n = wall(d2, ow, ot, d1)?;
+    wall(d1, rw, rt, d2)?;
+    let sin = d1.cross(d2).length();
+    if sin.partial_cmp(&1e-6) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let longest = (rf.iter().chain(&of)).fold(0.0_f64, |m, f| m.max(f.length()));
+    Some(Cut {
+        at,
+        normal: n,
+        past: None,
+        cliff: None,
+        on: None,
+        gap: None,
+        crossing: Some(Crossing {
+            with: o.edge,
+            reach: 3.1 * longest / sin,
+        }),
+    })
+}
+
+/// The two regions' common part at a turn of two circular rounds of unequal radii
+/// ([`crossed`]): each region within its reach of the vertex either way (where the two prisms
+/// may meet, [`Gap::reach`]), run on past its end there, and the two intersected.
+fn corner_piece(
+    (r, rb): (&Round, Crossing),
+    (o, ob): (&Round, Crossing),
+    at: Point3,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Check<Brep>, CreaseError> {
+    let past = |x: &Round, reach: f64, cx: &mut Cx<'_>, budget: &mut Budget| {
+        let plane = |at: Point3, normal: Vec3| Cut {
+            at,
+            normal,
+            past: None,
+            cliff: None,
+            on: None,
+            gap: None,
+            crossing: None,
+        };
+        // the start cut keeps what is past it along the edge, the end cut what is before it:
+        // the prism within the reach of the vertex either way
+        let cuts = [
+            plane(at - x.dir * reach, x.dir),
+            plane(at + x.dir * reach, -x.dir),
+        ];
+        region(x, &cuts, budget, cx)
+    };
+    let a = match past(r, rb.reach, cx, budget)? {
+        Ok((a, _)) => a,
+        Err(why) => return Ok(Err(why)),
+    };
+    let b = match past(o, ob.reach, cx, budget)? {
+        Ok((b, _)) => b,
+        Err(why) => return Ok(Err(why)),
+    };
+    Ok(Ok(boolean(&a, &b, BooleanOp::Intersect, cx)
+        .map_err(CreaseError::Boolean)?
+        .body))
 }
 
 /// `slab` with the parts of `r`'s region past its neighbours' walls ([`Gap`]) joined to it.
@@ -4163,6 +4388,7 @@ mod tests {
             cliff: None,
             on: None,
             gap: None,
+            crossing: None,
         };
         let r = Round {
             chain: 0,

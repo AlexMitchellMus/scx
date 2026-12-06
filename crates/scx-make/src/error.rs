@@ -172,7 +172,9 @@ pub enum Refusal {
     /// A sweep's arc piece is too tight for the profile: the profile reaches `reach` mm
     /// towards the arc's axis from the path, more than the arc's `radius` by more than the
     /// corner band, so the swept profile would pass through the axis and itself; or it
-    /// reaches the axis other than at outer-loop vertices between two lines.
+    /// reaches the axis other than at outer-loop vertices between two lines. For a helix
+    /// piece (the skinned sweep), `radius` is its radius of curvature, the profile square to
+    /// the path reaching its centre of curvature.
     TightArc {
         /// The path piece.
         piece: usize,
@@ -269,9 +271,11 @@ pub enum Unsupported {
         /// The segment.
         at: SegmentRef,
     },
-    /// A sweep's helix piece: its walls are not of an analytic kind, and the procedural
-    /// path sweep's net along a helix does not certify in reasonable time (three turns of a
-    /// unit circle: over two minutes, the bound short of the tolerance).
+    /// A sweep's helix piece in a path with a corner or a closed path, or carrying an
+    /// oblique plain profile: its walls are not of an analytic kind, the procedural path
+    /// sweep's net along a helix does not certify in reasonable time (three turns of a unit
+    /// circle: over two minutes, the bound short of the tolerance), and the skin
+    /// (`sweep::skin`) takes smooth open paths only, as the pin's `sweep_controlled` does.
     HelixPiece {
         /// The path piece.
         piece: usize,
@@ -288,6 +292,9 @@ pub enum Unsupported {
     /// back to back sharing area (the pin's `swept_open`, #25022), was not made: the
     /// Boolean's cause, whose kind it keeps.
     EndsJoin(BooleanError),
+    /// A hole's skin was not cut from a skinned sweep's outer one (a sweep by rails or along a
+    /// helix, module `sweep::skin`): the Boolean's cause, whose kind it keeps.
+    SkinHole(BooleanError),
     /// Whether the two ends of a plain sweep share area in the plane they lie in was not
     /// decided ([`scx_planar::regions_overlap`]'s cause, other than its stop; the kind is
     /// the cause's).
@@ -358,7 +365,7 @@ impl MakeError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(Refusal::Screw(ScrewFault::Meeting(e))) => e.kind(),
-            Self::Unsupported(Unsupported::EndsJoin(e)) => e.kind(),
+            Self::Unsupported(Unsupported::EndsJoin(e) | Unsupported::SkinHole(e)) => e.kind(),
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))) => {
                 ErrorKind::Exhausted
             }
@@ -418,6 +425,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
             Self::Unsupported(Unsupported::EndsJoin(_)) => "ends_join",
+            Self::Unsupported(Unsupported::SkinHole(_)) => "skin_hole",
             Self::Unsupported(Unsupported::EndsOverlap(_)) => "ends_overlap",
             Self::Unsupported(Unsupported::EndsWallLost { .. }) => "ends_wall_lost",
             Self::Defect(Defect::Station(_)) => "station",
@@ -585,6 +593,9 @@ impl fmt::Display for MakeError {
                 f,
                 "the two stretches of a sweep whose ends lie back to back were not united: {e}"
             ),
+            Self::Unsupported(Unsupported::SkinHole(e)) => {
+                write!(f, "a hole's skin was not cut from the swept skin: {e}")
+            }
             Self::Unsupported(Unsupported::EndsOverlap(e)) => write!(
                 f,
                 "whether a sweep's ends share area in their plane was not decided: {e}"
@@ -626,7 +637,7 @@ impl core::error::Error for MakeError {
             Self::Stopped(e) => Some(e),
             Self::Loft(e) => Some(e),
             Self::SplineBody(e) => Some(e),
-            Self::Unsupported(Unsupported::EndsJoin(e)) => Some(e),
+            Self::Unsupported(Unsupported::EndsJoin(e) | Unsupported::SkinHole(e)) => Some(e),
             Self::Unsupported(Unsupported::EndsOverlap(e)) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)

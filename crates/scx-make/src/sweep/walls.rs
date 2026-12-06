@@ -58,6 +58,7 @@ use std::sync::Arc;
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Ellipse, Line2};
+use scx_num::cert::Basis;
 use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -86,7 +87,7 @@ use crate::revolve::Wall;
 type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>)>;
 
 /// The faces of a [`sweep`](crate::sweep), by role.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SweepFaces {
     /// The cap at the path's start, its front facing back along the path; none for a closed
     /// path.
@@ -97,12 +98,18 @@ pub struct SweepFaces {
     /// of collinear lines all name the run's one wall); loop 0 is the
     /// profile's outer loop and loop `1 + k` hole `k`, each segment at its index as given to
     /// [`Region::new`], whichever way the region turned the loop. A sweep with a twist or
-    /// an end scale has one entry for the whole path: each wall runs its length. A segment
+    /// an end scale, rails or a helix piece has one entry for the whole path: each wall runs
+    /// its length (a circle a rail stretches is cut in halves, its wall [`Wall::Split`] with
+    /// `before` the half from its seam). A segment
     /// lying on an arc piece's axis sweeps no face there: [`Wall::OnAxis`]. An arc or circle
     /// of the outer loop touching an arc piece's axis inside itself is split at the touch
     /// along every piece: [`Wall::Split`] (a circle's `before` part from the touch, a third
     /// of a turn on in its sense).
     pub walls: Vec<Vec<Vec<Wall>>>,
+    /// `Some(Basis::Sampled { owed: Owed::PathSkin })` for the skinned walls of a sweep by
+    /// rails or along a helix (module `skin`): nothing bounds the skin between the stations.
+    /// `None` where the walls carry the law exactly.
+    pub basis: Option<Basis>,
 }
 
 /// The plain sweep ([`sweep`](crate::sweep) with [`Shape::PLAIN`](crate::Shape::PLAIN)):
@@ -141,7 +148,12 @@ pub(crate) fn build(
     };
     Ok(Made {
         body: build.asm.finish()?,
-        faces: SweepFaces { start, end, walls },
+        faces: SweepFaces {
+            start,
+            end,
+            walls,
+            basis: None,
+        },
     })
 }
 
