@@ -124,6 +124,7 @@
 //! [`Closed::General`]: the overlap of their latitude and longitude patches is no rectangle
 //! of either's uv.
 
+mod band;
 mod clip;
 mod coaxial;
 mod extruded;

@@ -79,6 +79,7 @@ mod deviation;
 mod forward;
 mod notch_seam;
 mod read_back;
+mod rollover;
 mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";

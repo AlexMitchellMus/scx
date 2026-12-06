@@ -3269,8 +3269,8 @@ fn run_on_past_vertex(bulge: f64, r: f64) -> (f64, bool) {
 /// same integral `∫ m(rho(t)) |dphi/dt| dt` by 20-point Gauss-Legendre over 2000 pieces in
 /// `s` (`t = 1 - s^2`, the moment's square root at the vertex made smooth), out to the
 /// crossing (`rho = R - r`) or the nearest approach (`drho/dt = 0`), each found by bisection.
-/// They agree to 1e-9 on every bulge the closed forms read, three orders inside the 1e-6
-/// volume bound, so a gap past that bound is the blend's, not the reference's.
+/// They agree to 1e-9 on every bulge the closed forms read, inside the 1e-8 volume bound
+/// (row PF1562), so a gap past that bound is the blend's, not the reference's.
 #[test]
 fn the_lobe_run_on_reference_agrees_with_a_gauss_legendre_integral() {
     let r = 0.5;
@@ -3304,7 +3304,9 @@ fn the_lobe_run_on_reference_agrees_with_a_gauss_legendre_integral() {
         nodes.push((x, 2.0 / ((1.0 - x * x) * dp * dp)));
     }
     let (c, _, _) = lobe(0);
-    for bulge in [47.0, 48.0, 48.5, 49.0, 49.5] {
+    for bulge in [
+        47.0, 48.0, 48.05, 48.1, 48.11, 48.2, 48.3, 48.5, 49.0, 49.5, 49.55, 49.75, 49.9,
+    ] {
         let p = spline_before_lobe(0, bulge);
         // (rho, drho/dt, dphi/dt) at t
         let at = |t: f64| {
@@ -3414,7 +3416,7 @@ fn round_lobe(bulge: f64, removed: Option<(f64, f64)>) -> Out {
 fn lobed_discs(cs: &mut Vec<Case>) {
     let r = 0.5;
     let built =
-        move |bulge: f64| Some((capped_round(r) + 2.0 * run_on_past_vertex(bulge, r).0, 1e-6));
+        move |bulge: f64| Some((capped_round(r) + 2.0 * run_on_past_vertex(bulge, r).0, 1e-8));
     let f = "blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex";
     for bulge in [47.0, 49.0] {
         case(cs, format!("{f}#bulge{bulge}"), move || {
@@ -3501,11 +3503,12 @@ fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along
             (want - pin).abs() <= 2e-9,
             "bulge {bulge}: want {want} pin {pin}"
         );
-        // the pin is within 1e-9 of the integral; scx within 2.2e-7 (1.2e-6 before its
-        // field branches' spans were measured at their thirds, PF1170 c), inside the 1e-6 the
-        // pin's replay of these discs holds
+        // the pin is within 1e-9 of the integral; scx within 1e-9 since its traced cuts'
+        // uses record their bound and the volume closes them (row PF1562: 2.2e-7 before,
+        // the unrecorded gap leaking about the reference), far inside the 1e-6 the pin's
+        // replay of these discs holds
         assert!(
-            (removed - want).abs() <= 1e-6,
+            (removed - want).abs() <= 1e-8,
             "bulge {bulge}: removed {removed} against {want}"
         );
     }
@@ -4035,4 +4038,50 @@ fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
         nets(&twice) == first,
         "the second read changed the faces again"
     );
+}
+
+/// Row PF1562: the rounded lobed disc's volume is the same about any reference. Each of
+/// its faces is integrated over its own trims; where two faces of an edge leave a gap the
+/// divergence theorem's field leaks through it differently for each reference, unless the
+/// uses record it and the volume closes the faces onto the edge (01 §2.1). The round's cut
+/// by the dipping spline wall is traced; its pcurves stand up to 3.6e-7 apart. Unrecorded,
+/// the volume about a point 100 above the disc moved by 2.7e-6 (49.5: 3.8e-6) and the
+/// round took 1.6e-7 to 2.2e-7 more off than the reference; recorded, both agree to 1e-9.
+#[test]
+fn the_rounded_lobed_disc_has_one_volume_about_any_reference() {
+    let r = 0.5;
+    let theta_mid = 15.0_f64.to_radians();
+    let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
+    let (c, _, _) = lobe(0);
+    for bulge in [47.0, 49.5] {
+        let b = lobed_disc(10.0, bulge).ok().unwrap();
+        let e = edge_at(&b, at).ok().unwrap();
+        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+            .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
+        let about = |p: Option<Point3>| {
+            let mut spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-12).unwrap());
+            spec.about = p;
+            scx_mass::mass(
+                &got,
+                &spec,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .volume
+        };
+        let own = about(None);
+        for p in [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(c[0], c[1], 110.0),
+            Point3::new(c[0] + 100.0, c[1] - 100.0, -90.0),
+        ] {
+            let v = about(Some(p));
+            assert!(
+                (v - own).abs() <= 1e-9,
+                "bulge {bulge}: {v} about {p:?} against {own}"
+            );
+        }
+    }
 }

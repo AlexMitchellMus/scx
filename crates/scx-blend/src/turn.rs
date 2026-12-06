@@ -634,6 +634,7 @@ pub(crate) fn rib_on_net(
         on_blend,
         on_face: None,
         sampled: None,
+        stands: None,
     })
 }
 
@@ -759,6 +760,7 @@ pub(crate) fn net_mitre(
                     on_blend,
                     on_face: None,
                     sampled: sampled.clone(),
+                    stands: None,
                 },
             };
         }
@@ -939,6 +941,7 @@ pub(crate) fn net_side_turn(
                 owed: m.owed.unwrap_or(Owed::SideFaceTurn),
             },
         })),
+        stands: None,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -981,6 +984,7 @@ pub(crate) fn net_side_turn(
             on_blend,
             on_face: None,
             sampled: sampled.clone(),
+            stands: None,
         };
         let new_end = match (is_large, cut.take()) {
             (true, Some(cut)) => FaceEnd::SideCut {
@@ -1227,12 +1231,12 @@ fn marched_mitre(
     let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
     for (q, uv) in &mut ends {
         for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            *slot = match s.invert(*q, None, Some(&d), budget, stop) {
-                Ok(i) => i.into_foot().at,
-                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
-                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
-                Err(_) => return Ok(None),
+            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
+            else {
+                return Ok(None);
             };
+            *slot = i.into_foot().at;
         }
     }
     let tol = res.approx().mm();
@@ -1976,6 +1980,7 @@ fn end_exact(
                 on_blend: on.get(i).cloned().ok_or(CornerError::Faces)?,
                 on_face: None,
                 sampled: Some(Arc::clone(rec)),
+                stands: None,
             },
             None => crate::corner::rib_on(f, curve, over, res)?,
         };
@@ -2976,6 +2981,7 @@ fn exact_side_turn(
                         },
                     }))
                 },
+                stands: None,
             }
         }
         Cut::Marched => {
@@ -2995,6 +3001,7 @@ fn exact_side_turn(
                         owed: m.owed.unwrap_or(Owed::SideFaceTurn),
                     },
                 })),
+                stands: None,
             }
         }
     };
@@ -3053,6 +3060,7 @@ fn exact_side_turn(
         on_blend: on_s,
         on_face: None,
         sampled: sampled.clone(),
+        stands: None,
     };
     if let Some(e) = f.ends.get_mut(shallow.2) {
         *e = FaceEnd::Rounded {
@@ -3083,6 +3091,7 @@ fn exact_side_turn(
         on_blend: on_d,
         on_face: None,
         sampled,
+        stands: None,
     };
     if let Some(e) = f.ends.get_mut(deep.2) {
         *e = FaceEnd::SideCut {
@@ -3328,6 +3337,7 @@ pub(crate) fn stepped_mitre(
         on_blend,
         on_face: None,
         sampled: Some(Arc::clone(&sampled)),
+        stands: None,
     };
     let net_end = if shared {
         FaceEnd::Rounded {
@@ -3355,6 +3365,7 @@ pub(crate) fn stepped_mitre(
             on_blend: n_one.on_blend.clone(),
             on_face: Some(on_face),
             sampled: None,
+            stands: None,
         };
         FaceEnd::SideCut {
             vertex: v,
@@ -3375,6 +3386,7 @@ pub(crate) fn stepped_mitre(
                 curve: cut,
                 over: cut_over,
                 sampled: Some(rec),
+                stands: None,
             },
             None,
         )
@@ -3401,6 +3413,7 @@ pub(crate) fn stepped_mitre(
                 curve: cut,
                 over: cut_over,
                 sampled: None,
+                stands: None,
             },
             fitted,
         )
@@ -3601,6 +3614,7 @@ pub(crate) fn curved_apex(
                     on_blend: on.get(side).cloned().ok_or(CornerError::Faces)?,
                     on_face: None,
                     sampled: Some(Arc::clone(rec)),
+                    stands: None,
                 },
                 None => crate::corner::rib_on(f, curve, *over, res)?,
             };

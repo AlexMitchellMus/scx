@@ -345,14 +345,14 @@ fn face_region_edges(
                     let sense = if ccw { Sense::Forward } else { Sense::Reversed };
                     let [e0, e1] = edge.ends();
                     let whole = e0 == e1 && interval.max() - interval.min() > TAU - 1e-9;
-                    segs.push((
-                        edge.id(),
-                        if whole {
-                            Segment::circle(centre, r, sense)
-                        } else {
-                            Segment::arc(centre, s, e, sense)
-                        },
-                    ));
+                    // a whole circle starts at its edge's vertex (PF1373)
+                    let seg = if whole {
+                        Segment::circle_seamed_at(centre, r, s, sense)
+                            .ok_or_else(|| unsupported(edge.id()))?
+                    } else {
+                        Segment::arc(centre, s, e, sense)
+                    };
+                    segs.push((edge.id(), seg));
                 }
                 Curve::Ellipse(el) if reads == Reads::WithEllipses => {
                     let f = el.frame();

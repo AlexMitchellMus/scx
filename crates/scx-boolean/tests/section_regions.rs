@@ -283,3 +283,34 @@ fn a_box_is_read_by_the_plane_through_its_top_and_a_plane_through_it() {
     near(got[0].area(), 200.0, 1e-12);
     assert!(got[0].holes().is_empty());
 }
+
+/// PF1373: a whole circle read from a body's closed circle edge starts at the edge's vertex,
+/// as the pin's readers start a whole turn there, not at angle 0 of the plane's frame. A
+/// cylinder whose frame is turned a quarter about z has its cap edges' vertex at `(0, r)`:
+/// each cap reads as one circle seamed there, either way round.
+#[test]
+fn a_cap_s_circle_starts_at_its_edge_s_vertex() {
+    let doc = Document::default();
+    let turned = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let b = cylinder(&turned, Length::from_mm(3.0), Length::from_mm(4.0), &doc)
+        .unwrap()
+        .body;
+    for z in [0.0, 4.0] {
+        let on = planar_faces_on(&b, &plane([0.0, 0.0, z], [0.0, 0.0, 1.0])).unwrap();
+        assert_eq!(on.len(), 1, "z = {z}");
+        let [circle] = on[0].region.outer().segments() else {
+            panic!("{:?}", on[0].region.outer())
+        };
+        assert!(matches!(circle, Segment::Circle { .. }), "{circle:?}");
+        assert!(
+            circle.start().distance(Point2::new(0.0, 3.0)) < 1e-12,
+            "{circle:?}"
+        );
+        near(on[0].region.area(), 9.0 * PI, 1e-12);
+    }
+}

@@ -380,3 +380,88 @@ fn a_screw_off_its_hole_by_a_few_coincidences_is_built_to_its_crescent() {
         }
     }
 }
+
+/// The most a screw `d` off its hole may move by its bands (PF670, the coordinator's 12-06
+/// rulings): two bands about the crossings where the walls stay within the zone (1e-5),
+/// each `2 r asin(z / d)` wide and 3 long, times the zone. Bands are made only where the
+/// walls never part by more than twice the zone; elsewhere the crossings stand, exact.
+fn band_bound(d: f64) -> f64 {
+    let z = 1e-5;
+    2.0 * 2.0 * SHANK * fmath::asin((z / d).min(1.0)) * 3.0 * z
+}
+
+/// A screw off its hole by three zones (1e-5, PF670): the walls cross at 2e-5 rad but part
+/// by three zones, over twice the zone, so the exact crossing route resolves them and no
+/// band is made. The plate with the plain shank and with the screw is built for every op in
+/// both orders to the crescent's closed form, every body passing its contract.
+#[test]
+fn a_screw_off_its_hole_by_three_zones_keeps_its_exact_crossings() {
+    let d = 3e-5;
+    let (plate, tools) = seated(d);
+    let (r, h) = (SHANK, d / 2.0);
+    let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+    let want = 3.0 * (PI * r * r - lens);
+    let bound = 1e-7;
+    for (tool, x) in tools.iter().zip([0, 1]) {
+        let [vp, vt] = [volume(&plate), volume(tool)];
+        let near = |got: f64, want: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= bound,
+                "{x} {what}: {got}, {want}, bound {bound}"
+            );
+        };
+        for (a, b, va) in [(&plate, tool, vp), (tool, &plate, vt)] {
+            near(volume(&built(a, b, BooleanOp::Subtract)), va - want, "rest");
+            near(
+                volume(&built(a, b, BooleanOp::Union)),
+                vp + vt - want,
+                "union",
+            );
+            near(volume(&built(a, b, BooleanOp::Intersect)), want, "common");
+        }
+    }
+}
+
+/// A plain shank off its hole by 1.5 and 2 zones (1e-5, PF670): the walls part by at most 1.5 and
+/// 2 zones. At 1.5 zones the plate less the shank is built (as on main); at 2 zones the plate less
+/// the shank and their union, in both orders. Each within the bands' area times the zone of the
+/// crescent's closed form, every body passing its contract. The band's stretch along the hole's
+/// rim runs inside the band only: a stretch to the other ruling end, across the walls' parting,
+/// tied at 1.5 zones with the slack of the ruling end's gap and put the rim on the shank's wall.
+#[test]
+fn a_shank_off_its_hole_by_under_three_zones_is_built_where_main_built_it() {
+    for d in [1.5e-5, 2e-5] {
+        let (plate, [shank, _]) = seated(d);
+        let (r, h) = (SHANK, d / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+        let want = 3.0 * (PI * r * r - lens);
+        let bound = band_bound(d);
+        let [vp, vt] = [volume(&plate), volume(&shank)];
+        let near = |got: f64, want: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= bound,
+                "{d} {what}: {got}, {want}, bound {bound}"
+            );
+        };
+        near(
+            volume(&built(&plate, &shank, BooleanOp::Subtract)),
+            vp - want,
+            "plate less shank",
+        );
+        if d < 2e-5 {
+            continue;
+        }
+        near(
+            volume(&built(&shank, &plate, BooleanOp::Subtract)),
+            vt - want,
+            "shank less plate",
+        );
+        for (a, b) in [(&plate, &shank), (&shank, &plate)] {
+            near(
+                volume(&built(a, b, BooleanOp::Union)),
+                vp + vt - want,
+                "union",
+            );
+        }
+    }
+}

@@ -213,11 +213,12 @@ pub(crate) fn use_segment(
         Curve::Circle(c) => {
             let sense = turning(c.frame().z().as_vec(), c.sense());
             let centre = at(c.frame().origin());
-            Some(if closed {
-                Segment::circle(centre, c.radius().mm(), sense)
+            // a closed edge's circle starts at its vertex (PF1373)
+            if closed {
+                Segment::circle_seamed_at(centre, c.radius().mm(), at(s), sense)
             } else {
-                Segment::arc(centre, at(s), at(e), sense)
-            })
+                Some(Segment::arc(centre, at(s), at(e), sense))
+            }
         }
         Curve::Ellipse(c) if !closed => {
             let sense = turning(c.frame().z().as_vec(), c.sense());

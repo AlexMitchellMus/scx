@@ -190,7 +190,6 @@ fn a_zero_offset_is_refused() {
 /// The pin's `issue_2088_one_axis_edge_chamfer`: one axis edge, one fan blended, 1 x 1 adds
 /// 5 and 1 x 2 adds 10, whichever face the first offset is from.
 #[test]
-#[ignore = "PF1564: scx does not split the origin's two blended vertex fans (refused Crowded), the pin builds it"]
 fn one_axis_edge_chamfered_by_two_offsets_adds_its_prism() {
     let body = up_down_squares();
     assert_close(vol(&body), 6000.0);
@@ -207,7 +206,6 @@ fn one_axis_edge_chamfered_by_two_offsets_adds_its_prism() {
 /// The pin's `issue_2088_joined_squares_chamfer_1x1` and `_1x2`: both axis edges, meeting at
 /// the origin's two fans, 6010 and 6020.
 #[test]
-#[ignore = "PF1564: scx does not split the origin's two blended vertex fans (refused UnequalSizes), the pin builds it"]
 fn both_axis_edges_chamfered_by_two_offsets_meet_at_the_two_fans() {
     let body = up_down_squares();
     let both = axis_edges(&body);
@@ -231,4 +229,60 @@ fn two_offsets_with_another_section_are_refused_by_name() {
             "{section:?}: {err:?}"
         );
     }
+}
+
+/// The vertices of `body` at the origin.
+fn at_origin(body: &Brep) -> usize {
+    body.vertices()
+        .filter(|v| {
+            v.point()
+                .distance(scx_num::vector3d::Point3::new(0.0, 0.0, 0.0))
+                < 1e-9
+        })
+        .count()
+}
+
+/// Each of `which` chamfered equally by `leg`, in one ask.
+fn equal_chamfer(body: &Brep, which: &[EdgeId], leg: f64) -> Result<Blended, InsertError> {
+    let asks = [BlendAsk {
+        edges: which.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(leg))),
+        section: Section::Chord,
+    }];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, &asks, &mut cx)
+}
+
+/// The pin's WR-665 `fork_e418750_each_fan_is_its_own_corner` and `_one_fan_blended` (row
+/// `PF1564`, `SplitBlendedVertexFans`): the origin's two fans are split before the blend, so
+/// each chamfer ends on its own fan's end face: 6010 for both axis edges, 6005 for one, and
+/// the fans left at the origin are joined again into at most one vertex.
+#[test]
+fn each_fan_of_the_origin_is_its_own_corner() {
+    let body = up_down_squares();
+    assert_eq!(at_origin(&body), 1);
+    let both = axis_edges(&body);
+    let out = equal_chamfer(&body, &both, 1.0).unwrap();
+    assert_close(vol(&out.done.body), 6010.0);
+    assert!(at_origin(&out.done.body) <= 1);
+    for e in both {
+        let out = equal_chamfer(&body, &[e], 1.0).unwrap();
+        assert_close(vol(&out.done.body), 6005.0);
+        assert_eq!(
+            at_origin(&out.done.body),
+            1,
+            "the other fan's vertex, joined"
+        );
+    }
+}
+
+/// The pin's `fork_e418750_failed_blend_joins_the_fans_again`: a blend refused after the
+/// split (leg 30 on edges 10 long) leaves the body as given, the origin one vertex.
+#[test]
+fn a_refused_blend_leaves_the_origin_one_vertex() {
+    let body = up_down_squares();
+    assert!(equal_chamfer(&body, &axis_edges(&body), 30.0).is_err());
+    assert_eq!(at_origin(&body), 1);
 }

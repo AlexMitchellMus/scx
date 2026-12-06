@@ -329,6 +329,9 @@ pub enum TraceError {
     Exhausted(Exhausted),
     /// The caller stopped the trace.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
 }
 
 impl TraceError {
@@ -373,6 +376,7 @@ impl TraceError {
             | Self::RollOn { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Foot(cause) => cause.kind(),
         }
     }
 
@@ -417,6 +421,7 @@ impl TraceError {
             Self::Support { .. } => "trace_support",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
+            Self::Foot(_) => "trace_foot",
         }
     }
 }
@@ -558,6 +563,7 @@ impl fmt::Display for TraceError {
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
         }
     }
 }
@@ -639,6 +645,9 @@ pub enum PlanError {
     Exhausted(Exhausted),
     /// The caller stopped the plan.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
 }
 
 impl PlanError {
@@ -664,6 +673,7 @@ impl PlanError {
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Foot(cause) => cause.kind(),
         }
     }
 
@@ -681,6 +691,7 @@ impl PlanError {
             Self::Trace { .. } => "plan_trace",
             Self::Exhausted(_) => "plan_exhausted",
             Self::Stopped => "plan_stopped",
+            Self::Foot(_) => "plan_foot",
         }
     }
 }
@@ -707,6 +718,7 @@ impl fmt::Display for PlanError {
             Self::Trace { ask, cause } => write!(f, "a chain of ask {ask}: {cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the plan was stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
         }
     }
 }
