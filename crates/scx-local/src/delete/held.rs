@@ -63,29 +63,50 @@ impl Held {
     /// first of their surfaces' frames (a plane, cylinder, cone, sphere or torus), turned about
     /// the origin, along whose axes every face's own direction lies (a plane's normal, a
     /// cylinder's, cone's or torus's axis; a sphere, a NURBS or procedural surface has none).
+    /// A surface of revolution is the same turned about its axis, so its frame's other axes
+    /// are not its own: they are taken from another face's direction square to the axis where
+    /// one is, else from the world where the axis lies along a world axis (a hole whose seam
+    /// is turned in a body built along the axes, PF1485), else its frame as made.
     /// World coordinates where no frame holds them all (mitred chamfers deleted together), or
     /// where it lies along the axes: the boxes then are the ones they were, bit for bit.
     pub(crate) fn of(body: &Brep, faces: &[FaceId]) -> Self {
-        let mut frames = Vec::with_capacity(faces.len());
-        let mut dirs = Vec::with_capacity(faces.len());
-        for f in faces.iter().filter_map(|&f| body.face(f)) {
-            let (frame, dir) = match f.surface() {
-                Surface::Plane(s) => (s.frame(), Some(*s.frame().z())),
-                Surface::Cylinder(s) => (s.frame(), Some(*s.frame().z())),
-                Surface::Cone(s) => (s.frame(), Some(*s.frame().z())),
-                Surface::Sphere(s) => (s.frame(), None),
-                Surface::Torus(s) => (s.frame(), Some(*s.frame().z())),
-                _ => continue,
-            };
-            frames.push([*frame.x(), *frame.y(), *frame.z()]);
-            dirs.extend(dir);
-        }
-        let Some(axes) = shared(frames, &dirs) else {
-            return Self::WORLD;
-        };
         let along = |v: &Vec3| {
             let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
             (1.0 - m).abs() <= ALONG_AXES
+        };
+        let mut made = Vec::with_capacity(faces.len());
+        let mut dirs = Vec::with_capacity(faces.len());
+        for f in faces.iter().filter_map(|&f| body.face(f)) {
+            let (frame, dir, round) = match f.surface() {
+                Surface::Plane(s) => (s.frame(), Some(*s.frame().z()), false),
+                Surface::Cylinder(s) => (s.frame(), Some(*s.frame().z()), true),
+                Surface::Cone(s) => (s.frame(), Some(*s.frame().z()), true),
+                Surface::Sphere(s) => (s.frame(), None, false),
+                Surface::Torus(s) => (s.frame(), Some(*s.frame().z()), true),
+                _ => continue,
+            };
+            made.push(([*frame.x(), *frame.y(), *frame.z()], round));
+            dirs.extend(dir);
+        }
+        let square = |a: &Vec3, b: &Vec3| a.dot(*b).abs() <= ALONG_AXES;
+        let mut frames = Vec::with_capacity(made.len());
+        for (axes, round) in made {
+            if round {
+                let z = axes[2];
+                // Each made square to the axis, so the three stay a rotation to rounding.
+                for d in dirs.iter().filter(|d| square(d, &z)) {
+                    if let Some(x) = (*d - z * d.dot(z)).normalized().map(|u| *u) {
+                        frames.push([x, z.cross(x), z]);
+                    }
+                }
+                if along(&z) {
+                    frames.push([Vec3::X, Vec3::Y, Vec3::Z]);
+                }
+            }
+            frames.push(axes);
+        }
+        let Some(axes) = shared(frames, &dirs) else {
+            return Self::WORLD;
         };
         if axes.iter().all(along) {
             return Self::WORLD;
@@ -105,7 +126,6 @@ impl Held {
     }
 
     /// Whether the reach is held in world coordinates.
-    #[cfg(test)]
     pub(crate) const fn is_world(&self) -> bool {
         self.into.is_none()
     }
