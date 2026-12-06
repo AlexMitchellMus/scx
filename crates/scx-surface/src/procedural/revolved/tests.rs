@@ -258,6 +258,35 @@ fn nurbs_ball_offsets_to_the_ball_of_r_plus_d() {
     }
 }
 
+/// A net closed about its axis offsets to a net closed about it, its period proved again
+/// (PF1404: the seam of a spline wall's offset, a counterbore in the ladder part's shell,
+/// had no rule on a net that did not repeat); a net with no period gives one with none.
+#[test]
+fn a_closed_ball_offsets_to_a_closed_ball() {
+    use scx_nurbs_surface::ParamAxis;
+    let open = nurbs_ball(5.0, 0.0);
+    let closed = open.clone().with_period(ParamAxis::U).unwrap();
+    for d in [2.0, -1.0] {
+        let Surface::Nurbs(n) = offset(&Surface::Nurbs(Arc::new(closed.clone())), d)
+            .unwrap()
+            .unwrap()
+            .surface
+        else {
+            panic!("a net")
+        };
+        assert_eq!(n.period(ParamAxis::U), Some(1.0), "d {d}");
+        assert_eq!(n.period(ParamAxis::V), None, "d {d}");
+        let Surface::Nurbs(n) = offset(&Surface::Nurbs(Arc::new(open.clone())), d)
+            .unwrap()
+            .unwrap()
+            .surface
+        else {
+            panic!("a net")
+        };
+        assert_eq!(n.period(ParamAxis::U), None, "d {d}");
+    }
+}
+
 #[test]
 fn a_net_that_is_not_a_revolution_is_not_read_as_one() {
     // The columns sheared off the axis: not a revolution's net.
