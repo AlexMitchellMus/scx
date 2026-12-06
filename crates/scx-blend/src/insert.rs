@@ -109,8 +109,8 @@ use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
-    EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
-    TurnKind, classify,
+    EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
+    SetbackWhy, TurnKind, classify,
 };
 
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
@@ -3314,6 +3314,9 @@ fn overflow_first(
     let meets = |e: EdgeId| ends_of(e).any(|v| lead_ends.contains(&v));
     let mut removed = Vec::new();
     let (mut second, mut places) = (Vec::new(), Vec::new());
+    // each edge's turn rule carried to the pieces the lead left of it (row PF1268, the pin's
+    // `rest_turns`)
+    let mut turns = Vec::new();
     for &i in &rest {
         let Some(a) = asks.get(i) else { continue };
         let mut edges = Vec::new();
@@ -3336,6 +3339,12 @@ fn overflow_first(
                     },
                 });
             }
+            turns.extend(
+                opts.edge_turns
+                    .iter()
+                    .filter(|t| t.edge == e)
+                    .flat_map(|t| pieces.iter().map(|&edge| EdgeTurn { edge, ..*t })),
+            );
             edges.extend(pieces);
         }
         if !edges.is_empty() {
@@ -3364,7 +3373,11 @@ fn overflow_first(
     let (body, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)
     } else {
-        let then = blend_once(&done.body, &second, opts, cx)?;
+        let opts = BlendOptions {
+            edge_turns: turns,
+            ..opts.clone()
+        };
+        let then = blend_once(&done.body, &second, &opts, cx)?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
         fills.extend(then.fills);
         removed.extend(then.removed);

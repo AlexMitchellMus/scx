@@ -44,6 +44,7 @@ mod curved_setback;
 mod cusp_chain;
 mod cut_bar_chamfer;
 mod cylinder_cliff;
+mod edge_turns;
 mod ellipse_rim;
 mod end;
 mod end_rail_rollover;
