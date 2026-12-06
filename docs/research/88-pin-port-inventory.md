@@ -46987,6 +46987,42 @@ bullet added (the island left loose, the gap open). pin-shape: none.
 **Tests.** scx-make `sweep_open::a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side`: the two
 arched cases asserted refused `CornerOnArc` now build (runs against the app's 105.247780361 and the gap face
 1.242699029 held separately, faces, edges, check). No test removed. No pin test (the app has no test of this case).
+## kc-make9 slice 2 as built (2026-12-06): a tilted corner between two arcs
+
+KC-18 item 3 (tier S). A chain tilted from the path at a corner between two arcs was refused `CornerOnArc` up front
+(`gap::filled`: "no side carries one trace"). Each side's section at the joint stands to the mitre plane on its own:
+a point reaches the plane along that side's arc where its own height is past the plane (the arriving section's as it
+stands, the leaving one's negated), else along its lead, and the two leads carry every point to one trace (the
+reflection in the plane composed with the turn through the corner is a reflection whose normal is the leaving
+tangent, so it moves a point along the leaving lead). Now:
+
+- `gap::Corner::stretches_between_arcs`: the section split at both sections' crossings (each side's by the same
+  closed-form or certified `crossings`), a stretch a gap where either height is past the plane, met where both are
+  short of it; gap stretches meeting at a crossing inside a segment are one.
+- `gap::Corner::reach`: a side's image of a point by its arc or its lead as its own height says (other corners: as
+  before, `image` on the side's piece); a crossing where the cuts meet is the leads' common image. `filled` no longer
+  refuses the case.
+
+- `smlib_sweeps::cornered (sheet, tilted chain, corner between two arcs) -> scx_make sweep::gap::Corner::
+  stretches_between_arcs + reach (whole for the probed cases)`. No pin ledger key.
+
+**Numbers** (tilted frame facing the way; quarter about x through (0,-5,0), corner, quarter through (0,-10,5) on up).
+App (pin 303f928276 probe `TILT2=aca`): bent 137.735525165 (4 faces, 12 edges, 8 free), arched 181.173292034 (4, 12,
+8), downward bent 87.427691626 (8, 20, 10). scx: 137.735524964, 181.173291562 (runs meet, 4 faces), 87.427691626 (gap
+filled, 8 faces), faces and edges as the app, check clean. The bent and arched misses (1.5e-9, 2.6e-9 rel) are on the
+cuts on the procedural revolutions, as in slice 1. The downward chain facing back equals the bent chain facing the way
+(mirror), 137.735524964. Back arched aca stays `Law` crossing (next slice, ruled 12-06).
+
+**Cost.** Op alone, instructions:u, one pinned core ((4 reps - 1) / 3 scx, (11 - 1) / 10 app; pin on the main box,
+scx on another host: counts only): bent 118.4G vs the app's 116.6M (1015x), arched 413.1G vs 697.8M (592x), downward
+29.6M vs 125.0M (0.24x). All refused before. The two met-run cases spend their time in the stitch's certified gap
+search between the runs' fitted cuts on the procedural revolutions (profile: `scx_surface::gap::Nearest`, interval
+NURBS evaluation), SD87 / PF1623's path. slow-downs: bent 1015x and arched 592x the app (declared, PF1623); cases built
+before take no new work (the branch is only taken at a tilted corner between two arcs, which refused at once before).
+
+**Tests.** scx-make `sweep_open::a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_its_own_way`
+(new: the four cases against the app). No test removed. No pin test. sampled: none. retries: none (the route is
+decided from the two arcs up front; diff checked for retry shapes). solidcore bugs: none. pin-shape: none.
 
 ## PF1570 as built (12-06, boolean33 slice 1)
 

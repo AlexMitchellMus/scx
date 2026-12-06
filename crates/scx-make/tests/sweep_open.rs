@@ -1359,3 +1359,59 @@ fn a_chain_whose_plane_holds_the_path_direction() {
         ));
     }
 }
+
+/// KC-18 item 3 (kc-make9): a tilted chain at a corner between two arcs, a quarter about `x`
+/// through `(0, -5, 0)` then a corner onto a quarter about `x` through `(0, -10, 5)` turning on
+/// up ([`tilted`]'s frame facing the way). Each side carries a point to the mitre plane along
+/// its arc only where its own section at the joint stands past the plane, else along its lead,
+/// and the two leads carry every point to one trace (module `sweep::gap`). The bent chain
+/// `(0,0)-(0,4)-(3,4)` and the arched chain reach the plane on both leads: the runs meet, four
+/// faces, the application's `137.735525165` and `181.173292034` (scx `137.735524964` and
+/// `181.173291562`, within the Boolean's recorded accuracy of the cuts on the procedural
+/// revolutions, as at the corner next to one arc). The bent chain drawn downwards
+/// `(0,0)-(0,-4)-(3,-4)` reaches it on both arcs: the gap is filled, eight faces, the area of
+/// its mirror facing back (the application's `87.427691626`, which scx builds as it stands).
+#[test]
+fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_its_own_way() {
+    let first = Piece::Arc {
+        centre: p3(0.0, -5.0, 0.0),
+        axis: Vec3::X.normalized().unwrap(),
+        start: Point3::ORIGIN,
+        angle: FRAC_PI_2,
+    };
+    let second = Piece::Arc {
+        centre: p3(0.0, -10.0, 5.0),
+        axis: Vec3::X.normalized().unwrap(),
+        start: p3(0.0, -5.0, 5.0),
+        angle: FRAC_PI_2,
+    };
+    let aca = [first, second];
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let down = chain(&[[0.0, 0.0], [0.0, -4.0], [3.0, -4.0]]);
+    for (profile, want, faces) in [
+        (&bent, 137.735525165, 4),
+        (&arched, 181.173292034, 4),
+        (&down, 87.427691626, 8),
+    ] {
+        let (body, f) = swept_procedural(profile, &tilted(false), &aca);
+        near(area_of(&body), want, 1e-8);
+        assert_eq!(body.faces().len(), faces);
+        assert_eq!(f.walls.len(), 2);
+    }
+    // the downward chain facing back is the bent one facing the way, mirrored
+    let (body, _) = swept_procedural(&down, &tilted(true), &aca);
+    near(area_of(&body), 137.735525165, 1e-8);
+}
