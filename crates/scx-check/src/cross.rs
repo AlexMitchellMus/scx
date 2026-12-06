@@ -811,8 +811,9 @@ impl Asked {
 /// [`Procedural::exact_net`]: scx_surface::Procedural::exact_net
 fn as_asked(s: &Surface) -> Cow<'_, Surface> {
     match s {
-        // perf: one copy of the net a blend pair (not one an ask); measured on the rig's
-        // blend outputs in docs/research/88 "ssi20 slice 1".
+        // perf: one copy of the net a blend pair (not one an ask); the asks it lets run cost
+        // 1207 after-boss's output check 1.68 s -> 4.82 s (SD47, docs/research/88 "ssi20
+        // slice 1").
         Surface::Procedural(p) => p.exact_net().map_or(Cow::Borrowed(s), |net| {
             Cow::Owned(Surface::Nurbs(Arc::new(net.clone())))
         }),

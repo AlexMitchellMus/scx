@@ -278,6 +278,8 @@ fn band_of(
         }
         // Where the accuracy is recorded past the zone, the pcurve's image is measured
         // against the edge too (module doc, "Measured edges").
+        // perf: added work on every such banded edge, proved before or not (not counted an
+        // edge; rig 1525 b17 whole check 54 s -> 1.1 s, docs/research/88 "ssi20 slice 2").
         let acc = if acc > zone {
             image_gap(face.surface(), pcurve, curve, (t0, t1), zone, acc, budget)
                 .map_or(acc, |g| g.min(acc))
