@@ -171,6 +171,36 @@ fn a_whole_rational_circle_reads_as_the_circle() {
     assert_eq!(sense, Sense::Forward);
 }
 
+/// PF1373: a whole circle read from an edge starts at the edge's vertex, not at angle 0: the
+/// rational circle begun a quarter turn round, at `(0, 2)`, reads as the circle seamed there.
+#[test]
+fn a_whole_circle_starts_where_its_edge_does() {
+    let pts = [
+        [0., 2.],
+        [-2., 2.],
+        [-2., 0.],
+        [-2., -2.],
+        [0., -2.],
+        [2., -2.],
+        [2., 0.],
+        [2., 2.],
+        [0., 2.],
+    ];
+    let w = (0..9)
+        .map(|i| if i % 2 == 0 { 1.0 } else { FRAC_1_SQRT_2 })
+        .collect();
+    let c = nurbs(
+        2,
+        vec![0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.],
+        pts.iter().map(|&[x, y]| [x, y, 3.0]).collect(),
+        Some(w),
+    );
+    let got = read(&c, whole(&c)).unwrap();
+    assert!(matches!(got, Segment::Circle { .. }), "{got:?}");
+    assert!(got.start().distance(p(0., 2.)) < 1e-12, "{got:?}");
+    assert!(got.point_at(0.25).distance(p(-2., 0.)) < 1e-9, "{got:?}");
+}
+
 #[test]
 fn a_polynomial_span_reads_as_the_cubic_it_is() {
     let pts = vec![[0., 0., 3.], [1., 2., 3.], [3., 2., 3.], [4., 0., 3.]];

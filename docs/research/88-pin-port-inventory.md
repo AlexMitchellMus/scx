@@ -45111,6 +45111,27 @@ every input. `EdgeRead` and its `retried` flag are gone, with the owed plumbing 
 - sampled: none. retries: one removed (RD3: the span-by-span read after the whole read refused); none added.
 - slow-downs: none; work removed (a multi-span edge's plane check, end checks and form build ran twice). Not measured.
 - pin-shape: none.
+
+## planar1 slice 2 as built (12-06): PF1373, a whole circle read from a body edge starts at its vertex
+
+PF1043 gave `Segment::Circle` a seam; readers that build a whole circle from a body's closed circle edge still
+seamed it at angle 0 of their plane's frame, while the pin's readers start a whole turn at the edge's vertex
+(`Seg2::Arc` from the edge's start, `Loop2::circle_from(start)`). New `Segment::circle_seamed_at(centre, radius, at,
+sense)` seams the circle in the direction of `at` (the edge's recorded vertex, read exactly, never a sample) and is
+`None` where `at` gives no direction, which each reader turns into its own typed refusal. Taken by:
+`scx_boolean::planar` (face regions: planar Boolean, `planar_faces_on`, sections; `PlanarEdge`),
+`scx_bodyq::flush` (`FlushDoubt::Edge`), `scx_make::sweep_solid::face_region` (`SweepSolidUnsupported::Edge`),
+`scx_local::loops` (its `None`), `scx_blend::keep_features` (its `None`) and `scx_planar::sketch_projection::line_or_arc`
+(a NURBS edge proved a whole circle; its `None`). A circle whose vertex lies at angle 0 places as before up to the
+rounding of the seam direction. Not changed: `scx_boolean::imprint_curves::segment` (tool curves, not body edges),
+`scx_make::loft::section` (section pieces), mesh and maker circles.
+
+- mapping: no new pin function; parity follow-up of PF1043 (pin `Loop2::circle_from` with the edge's start).
+- tests: `a_cap_s_circle_starts_at_its_edge_s_vertex` (scx-boolean section_regions: a cylinder turned a quarter about
+  z reads each cap as one circle starting at (0, 3), area 9 pi), `a_whole_circle_starts_where_its_edge_does`
+  (scx-planar edge_segment: a rational circle begun at (0, 2) reads as the circle seamed there).
+- sampled: none. retries: none. slow-downs: one normalisation per whole circle read; not measured.
+- pin-shape: none.
 ## PF1502 ssi36 slice 1 as built (12-06, area-ssi36-1): the tolerant form of cross::side
 
 - scx-only (the pin's check has no face-pair intersection). `scx_check::cross::side::meets_near_sides_only` replaces slice 2's strict sign test with a quantitative one, one implementation for both: the controls' homogeneous heights over the plane are found exactly (expansions) and bounded by doubles checked against the exact value. Across one parameter, if every row `k >= p` from a domain side lies strictly above the plane (least height `H_min`) and the rows `k < p` lie no deeper than `H_neg`, a common point has `F(t) <= R = H_neg / (H_min + H_neg)`, `F` the far rows' basis sum. `F` does not decrease (`F' = p N_{p,p-1} / (T_2p - T_p)`) and on the first span equals `N_p(t) = (t - a)^p / prod (T_{p+j} - a)` (Cox-de Boor), so a `t1` with `N_p(t1) > R` (checked in outward intervals) bounds every common point's parameter. Times a certified speed over the strip `[a, t1]` (`band::speeds`) that is the reach in space to the face's boundary; plus the boundary's gap from its uv images, within the allowance, the pair holds no crossing. `R = 0` (slice 2's exact case) gives the side itself.
