@@ -1291,7 +1291,7 @@ fn a_twisted_strip_joins_and_meets_its_turned_copy() {
         (-FRAC_PI_3, 461.9442),
         ((-89.9f64).to_radians(), 400.0149),
     ] {
-        let (s, c) = (turn.sin(), turn.cos());
+        let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
         let m = format!(
             "{{\"matrix\": [[{c:?}, {:?}, 0.0, 0.0], [{s:?}, {c:?}, 0.0, 0.0], \
              [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}}",
@@ -1331,11 +1331,15 @@ fn a_twisted_strip_joins_and_meets_its_turned_copy() {
 #[test]
 fn a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole() {
     let (big_r, r) = (4.0f64, 3.1f64);
-    let b = (r / big_r).sqrt().asin();
-    let k = b / 8.0 - (4.0 * b).sin() / 32.0 - (2.0 * b).sin().powi(3) / 24.0;
-    let want =
-        32_000.0 - PI * big_r * big_r * 6.0 - 2.0 / 3.0 * PI * big_r.powi(3) - PI * r * r * 14.0
-            + 32.0 / 3.0 * big_r.powi(3) * k;
+    let b = scx_num::fmath::asin((r / big_r).sqrt());
+    let k = b / 8.0
+        - scx_num::fmath::sin(4.0 * b) / 32.0
+        - scx_num::fmath::powi(scx_num::fmath::sin(2.0 * b), 3) / 24.0;
+    let want = 32_000.0
+        - PI * big_r * big_r * 6.0
+        - 2.0 / 3.0 * PI * scx_num::fmath::powi(big_r, 3)
+        - PI * r * r * 14.0
+        + 32.0 / 3.0 * scx_num::fmath::powi(big_r, 3) * k;
     assert!((want - 31_236.592_990_994).abs() < 1e-9, "{want}");
     let rect = list(&[
         line([-20.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
@@ -1397,5 +1401,9 @@ fn a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole() {
         .unwrap_or_else(|e| panic!("hole tangent to the groove floor: {e:?}"));
     let v = volume(&drilled);
     assert!((v - want).abs() < 1e-3, "{v} against {want}");
-    assert_eq!(drilled.shells().count(), 1, "{v}");
+    // The pin's one shell: one solid region, bounded by one shell (scx's body also holds the
+    // outside's shell, the same faces' other sides).
+    let solids: Vec<_> = drilled.regions().filter(|r| r.is_solid()).collect();
+    assert_eq!(solids.len(), 1, "{v}");
+    assert_eq!(solids[0].shells().count(), 1, "{v}");
 }
