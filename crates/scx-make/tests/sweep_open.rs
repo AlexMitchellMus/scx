@@ -19,9 +19,13 @@ use core::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::{MakeError, Path, Piece, Refusal, SweepFaces, sweep_open};
+use scx_make::{
+    MakeError, Needed, Path, PathFrame, Piece, Rail, RailFit, Rails, Refusal, Shape, SweepFaces,
+    Unsupported, sweep_open,
+};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -69,6 +73,7 @@ fn swept(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Brep, SweepFa
         profile,
         frame,
         &path(pieces),
+        &PathFrame::Shaped(Shape::PLAIN),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
@@ -88,6 +93,7 @@ fn swept_procedural(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Br
         profile,
         frame,
         &path(pieces),
+        &PathFrame::Shaped(Shape::PLAIN),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
@@ -103,6 +109,7 @@ fn refused(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> MakeError {
         profile,
         frame,
         &path(pieces),
+        &PathFrame::Shaped(Shape::PLAIN),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_err()
@@ -528,4 +535,122 @@ fn a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused()
         refused(&line10, &tilted(false), &[up, over]),
         MakeError::Refused(Refusal::Placement { .. })
     ));
+}
+
+/// `sweep_open` of `profile` by `by`, unwrapped, its check finding nothing (the procedural
+/// faces' pairs left undecided, as [`swept_procedural`]) and reading one sheet.
+#[track_caller]
+fn swept_by(
+    profile: &Polycurve,
+    frame: &Frame,
+    pieces: &[Piece],
+    by: &PathFrame,
+) -> (Brep, SweepFaces) {
+    let m = sweep_open(
+        profile,
+        frame,
+        &path(pieces),
+        by,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert_eq!(found.class, Class::Sheet);
+    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    (m.body, m.faces)
+}
+
+/// KC-18 item 4 (SolidCraft's `sweep_sheet_with` by a `SweepControl`): a chain by shape laws
+/// along a smooth open path takes the procedural walls (exact), by rails the skin (Sampled,
+/// `Owed::PathSkin`); no caps. A line 2 long across a path 10 up `z`: scaled to 2 at the end
+/// it sweeps a trapezoid of area 30; twisted a quarter turn, the helicoid
+/// `L (sqrt(1 + k^2) + asinh(k) / k)` with `k` the twist per length. A line 4 out from a path
+/// 20 along `x`, its end on a rail from 4 out to 9 out, sweeps the trapezoid 130.
+#[test]
+fn a_chain_by_laws_or_rails_along_a_smooth_path() {
+    let across = chain(&[[-1.0, 0.0], [1.0, 0.0]]);
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ten = [line(Point3::ORIGIN, p3(0.0, 0.0, 10.0))];
+    let scaled = PathFrame::Shaped(Shape {
+        end_scale: 2.0,
+        ..Shape::PLAIN
+    });
+    let (body, faces) = swept_by(&across, &up, &ten, &scaled);
+    near(area_of(&body), 30.0, 1e-9);
+    assert_eq!(faces.basis, None);
+    let quarter = PathFrame::Shaped(Shape {
+        twist: FRAC_PI_2,
+        ..Shape::PLAIN
+    });
+    let (body, _) = swept_by(&across, &up, &ten, &quarter);
+    let k = FRAC_PI_2 / 10.0;
+    let root = (1.0 + k * k).sqrt();
+    let helicoid = 10.0 * (root + fmath::ln(k + root) / k);
+    near(area_of(&body), helicoid, 1e-9);
+
+    let out = chain(&[[0.0, 0.0], [4.0, 0.0]]);
+    let square = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let railed = PathFrame::Railed {
+        rails: Rails::One(Rail::Line {
+            from: p3(0.0, 4.0, 0.0),
+            to: p3(20.0, 9.0, 0.0),
+        }),
+        fit: RailFit::Scale,
+    };
+    let along = [line(Point3::ORIGIN, p3(20.0, 0.0, 0.0))];
+    let (body, faces) = swept_by(&out, &square, &along, &railed);
+    near(area_of(&body), 130.0, 1e-6);
+    assert_eq!(
+        faces.basis,
+        Some(Basis::Sampled {
+            owed: Owed::PathSkin
+        })
+    );
+}
+
+/// A chain by a controlled frame (a twist, an end scale, rails or a direction) runs along one
+/// smooth run only: through a corner it is `OpenFrameAtCorner`, as SolidCraft refuses it.
+/// Round a closed path the frame is `NeedsKind` (`scx_paths::sweep_point_path_open` skins it).
+#[test]
+fn a_chain_by_a_controlled_frame_is_refused_through_a_corner() {
+    let across = chain(&[[-1.0, 0.0], [1.0, 0.0]]);
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let bent = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
+        line(p3(0.0, 0.0, 10.0), p3(0.0, 10.0, 10.0)),
+    ];
+    let twisted = PathFrame::Shaped(Shape {
+        twist: 1.0,
+        ..Shape::PLAIN
+    });
+    let e = sweep_open(
+        &across,
+        &up,
+        &path(&bent),
+        &twisted,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert_eq!(e, MakeError::Unsupported(Unsupported::OpenFrameAtCorner));
+    let ring = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
+        line(p3(0.0, 0.0, 10.0), p3(0.0, 10.0, 10.0)),
+        line(p3(0.0, 10.0, 10.0), p3(0.0, 10.0, 0.0)),
+        line(p3(0.0, 10.0, 0.0), Point3::ORIGIN),
+    ];
+    let e = sweep_open(
+        &across,
+        &up,
+        &path(&ring),
+        &twisted,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        MakeError::Unsupported(Unsupported::NeedsKind {
+            kind: Needed::ProceduralSweep
+        })
+    );
 }

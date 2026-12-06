@@ -43661,7 +43661,7 @@ assertions along a straight path (a frame at height 1, a frame tilted 0.1), whic
 sampled: none. retries: none (the route is decided up front: on the start, carried back, or carried from where it
 lies). slow-downs: newly built cases only (they refused before); op alone (instructions:u, one pinned core, best of
 3, 11 calls minus 1): up a line scx 1.71M vs the app's 7.42M (0.23x); round the quarter bend scx 370.8M vs 5.13M
-(72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD row asked). The
+(72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD55). The
 square cases do the same work as on main. solidcore bugs: none. pin-shape: none.
 
 ## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
@@ -43861,9 +43861,45 @@ sampled: the chain skin is `Basis::Sampled` with the existing `Owed::PathSkin` (
 retries: none. slow-downs: the free-form corner case (above) scx 318.4M vs the app's 139.9M per op (2.3x;
 instructions:u, one pinned core, best of 3, 11 calls minus 1; scx's test build at opt-level 2), but the app's answer
 is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn-over`): the skin through the stations
-and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD row asked).
+and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD56).
 solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.
 
+## kc-make5 slice 3 as built (2026-12-06): KC-18 item 4, an open chain by shape laws or rails
+
+SolidCraft's `sweep_sheet_with` (pin 303f928276 `crates/kernel/src/surfaces.rs`) takes a `SweepControl`: a twist, an
+end scale, rails or a direction orientation (`controlled`) place the chain at stations for SMLib's skin
+(`imp::swept_stations`, `SmBrep::sweep_stations`, open ends) along one smooth run; along a path with corners it
+refuses ("sweep with a twist, an end scale, guide rails or an orientation direction along a path with corners").
+`scx_make::sweep_open` took the plain frame only.
+
+- `scx_make::sweep_open(profile, plane, path, frame, cx)`: a frame other than the plain one goes to `framed_open`.
+  Along a smooth open path, shape laws take the procedural walls (`along::build(Profile::Chain, shape)`, exact, the
+  item 2 route) and rails or a helix piece the skin (`skin_route` / `skin::build` now take a `walls::Profile`; a
+  chain is one `loft_sheet`, cubic across the sections, no caps; Sampled `Owed::PathSkin`). Through a corner a
+  controlled frame (`PathFrame::controlled`) is the new `Unsupported::OpenFrameAtCorner`; any other frame there, or
+  round a closed path, `NeedsKind` (the scx_paths skin takes it).
+- `scx_paths::sweep_point_path_open`: a chain along lines and arcs takes `sweep_open` wherever `has_walls` says the
+  exact sweep builds (any frame along a smooth open path); a controlled frame through an inner corner is refused
+  `OpenFrameAtCorner` up front (a closed path's closing join is no corner to the app's `smooth_runs`); a smooth
+  free-form run, or a closed path, takes the skin as before.
+
+- `surfaces.rs sweep_sheet_with / imp::swept_stations (controlled, one smooth run) -> scx_make::sweep_open
+  framed_open (laws: along, exact; rails: skin, Sampled) and scx_paths::sweep_point_path_open (whole; the corner
+  refusal as the app)`
+
+**Tests.** scx-make `sweep_open::a_chain_by_laws_or_rails_along_a_smooth_path` (new): a line 2 long up 10 scaled to 2
+(area 30 to 1e-9, exact), twisted a quarter turn (the helicoid `L (sqrt(1 + k^2) + asinh(k) / k)` to 1e-9), a line 4
+out along 20 on a rail 4 to 9 out (130 to 1e-6, Sampled PathSkin); the app gives 30.000000000, 20.081944949 and
+130.000000000. `sweep_open::a_chain_by_a_controlled_frame_is_refused_through_a_corner` (new): a twist through a
+corner `OpenFrameAtCorner`, round a closed square `NeedsKind`. scx-paths
+`path_sweep::a_chain_by_laws_runs_along_one_smooth_run` (new): scaled along a straight span (30 to 1e-6, Sampled), up
+a polyline (30 to 1e-9, exact), twisted through a corner refused. None removed.
+
+sampled: rails on the skin, the existing `Owed::PathSkin` (no new site). retries: none (the route is decided up
+front). slow-downs: op alone (instructions:u, one pinned core, best of 3, 11 calls minus 1): end scale scx 0.93M vs
+the app's 4.93M (0.19x); rails 0.65M vs 5.09M (0.13x); the quarter twist 125.7M vs 24.85M (5.1x), the procedural
+walls' certified net fit (as SD25 for regions; `// perf:` at `framed_open`; SD row asked). solidcore bugs: none.
+pin-shape: none.
 ## ssi22 slice 1 as built (12-06, area-ssi22-1): BB4 napkin ring with its ball's poles on its rims
 
 brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 4) and (-3, 0, -4), on the ring's rims) was `Defect(Build)`: `Draft::finish` refused the ring's sphere face with `FaceWraps` (u). Each rim runs through a pole tangent to the ball's seam meridian there, so the face's loop passes each pole twice: once round half a turn (seam to the rim leaving on the far side), once from the rim straight onto the seam, with no turn. The loop writer (`scx_brep::pcurve` `place_items`, `toward`) reads every pole pass whose ends meet at one angle as a whole turn (right for a cap round its pole, whose loop goes up one side of a seam and down the other); here the two such passes turned +1 and -1, the loop closed with no winding, and the face spanned two periods.
