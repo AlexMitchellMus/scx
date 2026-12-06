@@ -43556,6 +43556,11 @@ of the line sit at the same point, and each wedge's contact edge lies on the oth
 **Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
+- **Follow-up to slice 1 (coordinator).** The walk's nearest-copy step needed the net's angle to turn faster than an eighth of its mean rate everywhere (a sixteenth of a turn then moves the periodic coordinate under half a period). It was stated, not checked. `reading::walk_told` now proves it before the walk, in closed form from the weights. A net past it goes to the general intersector, as a non-turned net does.
+- **Closed form.** For a degree-2 direction whose every span is one rational quadratic arc (end knots of multiplicity 3, interior ones of 2): with weights `w0, w1, w2`, `cos phi = w1/sqrt(w0 w2)`, `k = sqrt(w2/w0)`, the arc is the standard one with `u = x/(1-x)` scaled by `k`. So `dtheta/dx = 4 t k / D(x)`, `t = tan(phi/2)`, where `D` is a convex quadratic, largest at an end. The least rate is `2 sin(phi) min(k, 1/k) / L` per unit parameter. The arcs' angles must add to a turn within `reach` along the circle. Other knot shapes are not proved and go general. The pin's quarter-arc nets turn at least 0.9 of their mean rate.
+- Test (scx-boolean reading.rs): `an_extreme_weight_turn_is_not_walked`. The bore net and a 2x reparametrised turn are walked. A turn whose first arc starts 20x slower (weights `1, 20c, 400`, the same circle, still `turned_net`) is not.
+- sampled: none. retries: none (decided before the walk). slow-downs: one pass over the around direction's knots and weights per polygon (5 spans for the drum). Not measured. solidcore bugs: none. pin-shape: none.
 
 ## make3 port slice 2 as built (12-06, area-make3-2): the remaining G-18 rows (PF112, PF120)
 
