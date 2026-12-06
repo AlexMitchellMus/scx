@@ -62,7 +62,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
-- [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds is 4.1e-7 too small, though the base matches.
+- [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
 
 **Wrong intersections, projections and sections**
 
@@ -697,7 +697,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: the feature body is the frustum less the body. The frustum is `4 (W^3 - top^3) / (3 t)` = 59980.767954. The body is the frustum less the three rounds' gaps with their overlaps put back (the gap integrals of the pin's own model in `issue_3218_defeature_limits.rs`, midpoint rule converged to 2e-8 at 2e6 steps): 59314.638854, so the feature is 666.129100.
 - solidcore: base 59980.767954 (matches), feature 666.128826, 2.7e-4 (4.1e-7 relative) under. Its body volume (59314.639148, recorded on the rb11 script) is 2.9e-4 over. The cause is not traced: either the pin's mass accuracy on the rounds' spline faces, or its feature body's geometry.
 - scx: the input's certified volume is 59314.638854 and its feature body (`separate`'s `filled`) is 666.129100, both within 1e-9 of the truth. The replay judges the feature by the truth.
-- Evidence: `crates/scx-difftest/tests/diff/t_defeature_replay.rs` (`fillet1019`, `FE_FEATURE_TRUTH`); research 88, "blend-misc12 slice 1 as built".
+- The same on the top round alone (`single_face_fillet1019_8`, face 8 as the feature): truth base (the body with the top round off) 59513.607463, feature 198.968609 (the top gap less its overlap with the corner gap, `v8 - v68` of the model; 198.968583 at 2e4 steps, 198.968608 at 2e5, 198.9686087 at 2e6). solidcore: base 59513.607477 (matches to 2.4e-10), feature 198.968329, 2.8e-4 (1.4e-6 relative) under; its base less its feature is again 59314.639148, the same over-large body volume. scx: feature 198.968609, within 1e-9 of the truth.
+- Evidence: `crates/scx-difftest/tests/diff/t_defeature_replay.rs` (`fillet1019`, `fe_feature_truth`); research 88, "blend-misc12 slice 1 as built" and "defeature1 slice 1 as built".
 - Seen: current pin (the recorded golden volume).
 
 ## Wrong intersections, projections and sections

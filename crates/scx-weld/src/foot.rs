@@ -652,6 +652,53 @@ pub(crate) fn bead_between(
     joint.build(sagitta, &plan, &mut budget, cx)
 }
 
+/// Whether `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` meet along `curve` over
+/// `interval` in an inside corner a bead can fill (the pin's `FootBlend::of_faces` as its
+/// `joints_between` asks it): `Ok` when they do; a refusal is the statement that they do not.
+///
+/// # Errors
+///
+/// Those of [`bead_between`] before its legs and toes are read.
+pub(crate) fn faces_meet(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    curve: &Curve,
+    interval: Extent1d,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), BeadError> {
+    Joint::sides_of_faces(parts, faces, curve, interval, budget, cx).map(|_| ())
+}
+
+/// The angle (radians, in `(0, π)`) between `faces[0]` of `parts[0]` and `faces[1]` of
+/// `parts[1]` at the middle of `curve` over `interval`, where they meet in an inside corner:
+/// the angle between the directions from the joint into each face, square to it, on the
+/// sides [`faces_meet`] reads (the pin's `angle_of` in `between_angle` and `meet_angle`).
+///
+/// # Errors
+///
+/// Those of [`faces_meet`].
+pub(crate) fn faces_angle(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    curve: &Curve,
+    interval: Extent1d,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<f64, BeadError> {
+    let joint = Joint::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
+    let zone = cx.doc.resolution().zone().mm();
+    let (root, tangent) = joint
+        .root_at(0.5 * (joint.lo + joint.hi))
+        .ok_or(BeadError::Refused(BeadRefusal::JointCurve))?;
+    let (_, a, _) = joint.read_support(0, root, tangent, None, zone, budget, cx)?;
+    let (_, b, _) = joint.read_support(1, root, tangent, None, zone, budget, cx)?;
+    let [s1, s2] = joint.supports.each_ref().map(|s| s.side);
+    let (a, b) = (a * s1, b * s2);
+    // from the sine and the cosine, so no rounding past 1 needs a clamp
+    Ok(fmath::atan2(a.cross(b).length(), a.dot(b)))
+}
+
 impl<'a> Joint<'a> {
     /// The joint between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along `curve`
     /// over `interval`, its sides read ([`bead_between`] says which errors).
@@ -659,6 +706,28 @@ impl<'a> Joint<'a> {
         parts: [&'a Brep; 2],
         faces: [FaceId; 2],
         legs: Legs,
+        curve: &'a Curve,
+        interval: Extent1d,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Self, BeadError> {
+        let Legs::Distances(legs) = legs else {
+            return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
+        };
+        let mut joint = Self::sides_of_faces(parts, faces, curve, interval, budget, cx)?;
+        let [first, second] = &mut joint.supports;
+        let [l1, l2] = legs;
+        first.leg = l1.mm();
+        second.leg = l2.mm();
+        Ok(joint)
+    }
+
+    /// [`Joint::of_faces`] before its legs are set (each 0, as [`Joint::of_edge`] reads its
+    /// sides): whether the faces meet along `curve` in an inside corner, the pin's
+    /// `FootBlend::of_faces` as `joints_between` asks it.
+    fn sides_of_faces(
+        parts: [&'a Brep; 2],
+        faces: [FaceId; 2],
         curve: &'a Curve,
         interval: Extent1d,
         budget: &mut Budget,
@@ -674,9 +743,6 @@ impl<'a> Joint<'a> {
         if core::ptr::eq(p1, p2) && faces[0] == faces[1] {
             return Err(refused(BeadRefusal::SameFace { face: faces[0] }));
         }
-        let Legs::Distances(legs) = legs else {
-            return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
-        };
         let (lo, hi) = (interval.min(), interval.max());
         let domain = curve.domain();
         let inside = lo.is_finite() && hi.is_finite() && lo < hi;
@@ -684,7 +750,7 @@ impl<'a> Joint<'a> {
             return Err(refused(BeadRefusal::JointCurve));
         }
         let mut supports: Vec<Support<'_>> = Vec::with_capacity(2);
-        for ((body, id), leg) in parts.into_iter().zip(faces).zip(legs) {
+        for (body, id) in parts.into_iter().zip(faces) {
             budget.charge(1)?;
             let face = body
                 .face(id)
@@ -703,7 +769,7 @@ impl<'a> Joint<'a> {
                 domain: surface.domain(),
                 side: 1.0,
                 solid_front,
-                leg: leg.mm(),
+                leg: 0.0,
                 form: proof::nurbs_form(surface),
             });
         }

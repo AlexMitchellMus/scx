@@ -447,3 +447,122 @@ fn a_hyperbola_arc_or_a_bezier_profile_matches_its_offset_integral() {
         }
     }
 }
+
+/// The area and length of a closed loop of segments by its points alone: the shoelace sum
+/// and the chord sum over `n` and `2 n` points a segment, extrapolated (Richardson; both
+/// errors fall as `n⁻²`).
+fn area_length(segments: &[Segment]) -> (f64, f64) {
+    let sums = |n: u32| {
+        let (mut a, mut l) = (0.0, 0.0);
+        for s in segments {
+            for i in 0..n {
+                let (q, r) = (
+                    s.point_at(f64::from(i) / f64::from(n)),
+                    s.point_at(f64::from(i + 1) / f64::from(n)),
+                );
+                a += q.x * r.y - q.y * r.x;
+                l += (r - q).length();
+            }
+        }
+        (0.5 * a, l)
+    };
+    let ((a1, l1), (a2, l2)) = (sums(4000), sums(8000));
+    ((4.0 * a2 - a1) / 3.0, (4.0 * l2 - l1) / 3.0)
+}
+
+/// Swap seg2: profile pieces as `scx_planar::nurbs_segments` cuts them from a traced curve
+/// take the general taper route, their joints smooth. A closed uniform cubic B-spline round a
+/// hexagon (written clamped, each span a Bézier on a triple knot, as SolidCraft traces a
+/// joined run) is six cubics meeting C2; an ellipse traced as four rational quarters is four
+/// ellipse arcs. Each tapers to a solid whose volume is the convex offset's integral
+/// (`c = π` for a smooth convex loop), from the loop's own area and length.
+#[test]
+fn traced_nurbs_pieces_taper_as_their_offset_integral() {
+    // The uniform cubic B-spline of the closed hexagon P: span k's Bézier controls are
+    // (P[k-1] + 4 P[k] + P[k+1]) / 6, (2 P[k] + P[k+1]) / 3, (P[k] + 2 P[k+1]) / 3, and
+    // (P[k] + 4 P[k+1] + P[k+2]) / 6.
+    let hex: Vec<Point2> = (0..6)
+        .map(|k| {
+            let (s, c) = fmath::sin_cos(f64::from(k) * PI / 3.0);
+            p(10.0 * c + 2.0, 8.0 * s - 1.0)
+        })
+        .collect();
+    let at = |k: usize| hex[k % 6];
+    let mix = |a: Point2, wa: f64, b: Point2, wb: f64, c: Point2, wc: f64| {
+        p(
+            (wa * a.x + wb * b.x + wc * c.x) / (wa + wb + wc),
+            (wa * a.y + wb * b.y + wc * c.y) / (wa + wb + wc),
+        )
+    };
+    let mut pts = Vec::new();
+    for k in 0..6 {
+        let (a, b, c, d) = (at(k + 5), at(k), at(k + 1), at(k + 2));
+        if k == 0 {
+            pts.push(mix(a, 1.0, b, 4.0, c, 1.0));
+        }
+        pts.push(mix(b, 2.0, c, 1.0, c, 0.0));
+        pts.push(mix(b, 1.0, c, 2.0, c, 0.0));
+        pts.push(mix(b, 1.0, c, 4.0, d, 1.0));
+    }
+    let first = pts[0];
+    *pts.last_mut().unwrap() = first;
+    let mut knots = vec![0.0; 4];
+    for k in 1..6 {
+        knots.extend([f64::from(k); 3]);
+    }
+    knots.extend([6.0; 4]);
+    let spline = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(3, knots).unwrap(),
+        pts.iter().map(|q| [q.x, q.y]).collect(),
+        None,
+    )
+    .unwrap();
+
+    let (a, b) = (6.0, 3.5);
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let quarters: Vec<[f64; 2]> = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ]
+    .iter()
+    .map(|q| [q[0] * a, q[1] * b])
+    .collect();
+    let ellipse = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        )
+        .unwrap(),
+        quarters,
+        Some(vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0]),
+    )
+    .unwrap();
+
+    // The spline's drafted cubics are the slow part: it is built in the plain frame only.
+    for (curve, pieces, frames) in [
+        (spline, 6, vec![plain()]),
+        (ellipse, 4, vec![plain(), tilted()]),
+    ] {
+        let segs = scx_planar::nurbs_segments(&curve).unwrap();
+        assert_eq!(segs.len(), pieces);
+        let (area, len) = area_length(&segs);
+        let r = region(segs, vec![]);
+        let (t, height) = (0.1, 5.0);
+        for frame in frames {
+            let (body, faces) = built(&r, &frame, [0.0, height], t);
+            assert_eq!(faces.walls[0].len(), pieces);
+            let want = offset_volume(area, len, PI, t, height);
+            // The drafted walls' nets are within half the resolution (`REL`'s model): a
+            // volume good to that times the walls' area.
+            let rel = 0.5e-5 * len * height / want;
+            close(volume(&body, frame.origin()), want, rel);
+        }
+    }
+}
