@@ -2,7 +2,11 @@
 //! [`sweep_point_path`]: a planar region swept along a [`PointPath`], free-form spans included
 //! (research 88 `PT41c`; the pin's `point_path::sweep_point_path_with`).
 //!
-//! A path of lines and arcs only is `scx_make::sweep` along [`PointPath::path`], exact. A path
+//! A path of lines and arcs only is `scx_make::sweep` along [`PointPath::path`], exact, where
+//! that sweep builds the walls (`scx_make::has_walls`: the plain sweep, or shape laws along a
+//! smooth open path). Shape laws through corners or round a closed path of lines and arcs
+//! take the skin below, as SolidCraft composes them (`smlib_sweeps::cornered_controlled`,
+//! skinned runs mitred at the corners; PF1275). A path
 //! with a free-form span (a drawn spline's Catmull-Rom spans, an edge's ellipse or NURBS spans)
 //! has no closed form of its frame (`scx_surface::frames`), and goes the pin's way: the pin
 //! joins the path into one B-spline and hands it to SMLib's curve sweep
@@ -52,6 +56,13 @@
 //!   closed as a smooth one's is; its first run starts on the closing mitre, its last ends
 //!   there, and the profile placed by the laws must come back onto itself across it
 //!   (`Refusal::ClosedTurned`).
+//! - **A profile kept upright** to a direction turns with each corner, as a mitre's section
+//!   must, so it leaves the corner off its law by the angle about the leaving tangent between
+//!   the law's section and the arriving one turned through the corner; that angle is turned
+//!   back evenly in arc length along the run after it, as a twist, so each run ends on the
+//!   law (SolidCraft's `cornered_controlled` with `direction_offset`). Its mitre is the
+//!   arriving section half turned and stretched, and across a closing corner it is the
+//!   arriving section turned through the corner that must land on the first.
 //!
 //! - **Guide rails** (`scx_make::PathFrame::Railed`) place the profile at the stations as the
 //!   exact sweep's law does (`scx_make::RailGuide`, the pin's `controlled_stations`): the
@@ -78,6 +89,7 @@
 //! |---|---|
 //! | `point_path::sweep_point_path_with`, `sweep_path::smlib_sweep_points` | [`sweep_point_path`] (1 to 1000 segments) |
 //! | `build::sweep_with` -> `smlib_sweep` -> `smlib_sweeps::sweep` along lines and arcs | `scx_make::sweep` (exact) |
+//! | `smlib_sweeps::cornered_controlled`, `direction_offset` (shape laws through corners, closed paths of lines and arcs) | the cornered and closed routes above, Sampled [`Owed::PathSkin`] |
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
 //! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure), a closed path's closing corner too |
@@ -258,8 +270,17 @@ pub fn sweep_point_path(
         None => (region, plane),
     };
     let free = segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
-    if let (false, PathFrame::Shaped(_)) = (free, frame) {
-        let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
+    // Along lines and arcs, the exact sweep where it builds the walls (the plain sweep
+    // anywhere, shape laws along a smooth open path); shape laws through corners or round a
+    // closed path take the skin below (PF1275), decided up front.
+    let exact = match (free, frame) {
+        (false, PathFrame::Shaped(_)) => {
+            let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
+            scx_make::has_walls(&p, frame, res).then_some(p)
+        }
+        _ => None,
+    };
+    if let Some(p) = exact {
         let made = scx_make::sweep(region, plane, &p, frame, cx)?;
         let stops = [Stop::At(0.0), Stop::At(0.5), Stop::At(1.0)];
         let [a, b, c] = *scx_make::placements(&p, plane.z(), frame, &stops, &doc)?.as_slice()
@@ -940,7 +961,7 @@ impl<'a> Walk<'a> {
         }
         // station `i`'s run: the mitres before it (a mitre's leaving station is the next run's)
         let run_of = |i: usize| mitres.iter().filter(|(m, ..)| *m < i).count();
-        let law = |i: usize| -> Result<Placement, PathSweepCause> {
+        let bare = |i: usize| -> Result<Placement, PathSweepCause> {
             let c = chain.get(i).ok_or(PathSweepCause::Station)?;
             Ok(match laws {
                 Laws::Shaped(shape) => {
@@ -954,6 +975,55 @@ impl<'a> Walk<'a> {
                     after(&carried, starts.get(k).copied().flatten().as_ref())
                 }
             })
+        };
+        // A profile kept upright to a direction turns with each corner, as the section through
+        // a mitre must, and turns back about the path to the direction's frame evenly along the
+        // run after it, as a twist (SolidCraft's `cornered_controlled`, `direction_offset`):
+        // run `k + 1`'s turn at its start is the angle about its leaving tangent from the
+        // law's section to the arriving one turned through corner `k`, with the run's span.
+        let upright = matches!(
+            laws,
+            Laws::Shaped(Shape {
+                orientation: scx_make::Orientation::Direction { .. },
+                ..
+            })
+        );
+        let mut offsets: Vec<(f64, f64, f64)> = Vec::new();
+        if upright {
+            let x = plane.x().as_vec();
+            for (k, &(m, _, _, whole)) in mitres.iter().enumerate().take(self.corners.len()) {
+                let c = chain.get(m + 1).ok_or(PathSweepCause::Station)?;
+                let t = c.tangent.as_vec();
+                let flat = |v: Vec3| v - t * v.dot(t);
+                let want = flat(bare(m + 1)?.apply(x));
+                let have = flat(whole.apply(bare(m)?.apply(x)));
+                let end = mitres
+                    .get(k + 1)
+                    .and_then(|&(n, ..)| chain.get(n))
+                    .map_or(1.0, |e| e.param);
+                offsets.push((
+                    fmath::atan2(want.cross(have).dot(t), want.dot(have)),
+                    c.param,
+                    end,
+                ));
+            }
+        }
+        let law = |i: usize| -> Result<Placement, PathSweepCause> {
+            let placed = bare(i)?;
+            let back = run_of(i).checked_sub(1).and_then(|k| offsets.get(k));
+            let (Some(&(turn, u0, u1)), Some(c)) = (back, chain.get(i)) else {
+                return Ok(placed);
+            };
+            let share = if u1 > u0 {
+                ((c.param - u0) / (u1 - u0)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let (sin, cos) = fmath::sin_cos(turn * (1.0 - share));
+            let t = c.tangent.as_vec();
+            Ok(about(&placed, c.at, |v| {
+                v * cos + t.cross(v) * sin + t * (t.dot(v) * (1.0 - cos))
+            }))
         };
         let square = |i: usize| -> Result<Placed, PathSweepCause> {
             let c = chain.get(i).ok_or(PathSweepCause::Station)?;
@@ -987,14 +1057,15 @@ impl<'a> Walk<'a> {
             skip = true;
             let bisector = unit(half.apply(c.tangent.as_vec()))?;
             let placed = match laws {
-                Laws::Shaped(shape) => {
+                Laws::Shaped(shape) if !upright => {
                     let station = place(c, bisector, half.apply(c.normal.as_vec()))?;
                     placement_at_corner(&station, corner, plane.z(), shape, (p0, t0), c.param)?
                 }
                 // the arriving section half turned and stretched onto the mitre plane, as
                 // `placement_at_corner` places a shaped one (the pin carries the run's section
-                // on as a prism and cuts it there: the same section)
-                Laws::Railed { .. } => {
+                // on as a prism and cuts it there: the same section); an upright one's too,
+                // since it turns with the corner
+                _ => {
                     let b = (corner.to.as_vec() - corner.from.as_vec())
                         .normalized()
                         .ok_or(PathSweepCause::Station)?
@@ -1022,7 +1093,17 @@ impl<'a> Walk<'a> {
             else {
                 return Err(PathSweepCause::Station);
             };
-            let off = gap(&square(0)?, &square(last)?, loops)?;
+            // an upright profile arrives turned through the closing corner, not by the law
+            // for the leaving tangent
+            let back = match mitres.last() {
+                Some(&(m, corner, _, whole)) if upright => {
+                    let c = chain.get(m).ok_or(PathSweepCause::Station)?;
+                    let turned = about(&law(m)?, corner.at, |v| whole.apply(v));
+                    Placed::of(&turned, plane, c.param, c.tangent.as_vec())
+                }
+                _ => square(last)?,
+            };
+            let off = gap(&square(0)?, &back, loops)?;
             if off > zone {
                 return Err(MakeError::Refused(Refusal::ClosedTurned { off }).into());
             }
