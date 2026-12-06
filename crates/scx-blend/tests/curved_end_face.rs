@@ -40,7 +40,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Claim};
+use scx_num::cert::{Basis, Claim, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -328,9 +328,17 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
             e.id()
         );
         let Some(rec) = rec else { continue };
+        // traced and certified, or marched where the certified trace refuses (the END RIB
+        // ROUTE ruling, RD63: the pin marches every end rib), sampled owing the march's proof
         assert!(
             matches!(rec.basis, Basis::Certified(cert) if cert.claim == Claim::CurveToIntersection
-                || cert.claim == Claim::CurveOnSurfaces),
+                || cert.claim == Claim::CurveOnSurfaces)
+                || matches!(
+                    rec.basis,
+                    Basis::Sampled {
+                        owed: Owed::RibTrace
+                    }
+                ),
             "{end:?} c {c} r {r}: {rec:?}"
         );
         let delta = rec.acc.length().mm();
@@ -349,8 +357,8 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
     );
 }
 
-/// At `r = 1` the cut by the cylinder is traced (both `c`), a fitted rib held to its
-/// certificate (row `PF1568`); at `r = 0.5` and 2 the rib is exact or marched and the body
+/// At `r = 1` the cut by the cylinder is a fitted rib (traced and certified, or marched),
+/// held to the bound it records (row `PF1568`); at `r = 0.5` and 2 the rib is exact or marched and the body
 /// holds the truth within 1e-12.
 #[test]
 fn a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edge() {
@@ -365,7 +373,7 @@ fn a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edg
     }
 }
 
-/// As for two end faces: at `r = 1` the rib is traced and held to its certificate.
+/// As for two end faces: at `r = 1` the rib is fitted and held to the bound it records.
 #[test]
 fn a_round_against_a_curved_cliff_ends_on_its_cylinder() {
     for c in [7.0, 13.0] {
