@@ -46051,3 +46051,19 @@ solidcore bugs: none. pin-shape: none.
 **Tests.** Added: scx-ssi `quadrics::a_torus_and_a_parallel_cylinder_on_opposite_sides_meet_on_the_plane_of_their_axes` (the cusp's touch at a corner of both extents, pressed in or missed by half the tolerance, apart past it, two transversal points where both rulings cross the meridian, `General` for extents on one side, both orders, a rigid motion), `analytic::mirrored::tests::a_range_lies_on_one_side_of_the_plane_or_neither`, and scx-rig `ops::a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp` (cut 2 with its counts and the tools' volumes removed). Changed: the cusp test's cut-2 counts to scx's and its ignore cause. Removed: none. Pin tests: #22569's cusp test is already ported (ignored, now past cut 2); not portable further until the spindle sweep is made.
 
 sampled: none. retries: none. slow-downs: none measured; the new arm's match is the only added work on other pairs. solidcore bugs: none. pin-shape: none.
+
+## ssi41 port slice 2 as built (PF1585, 12-06): w4 and w5, a node's branches across a seam edge either side of a knot
+
+**Row.** PF1585 (boolean35): the 17118 wedges 4 and 5 less the grooved target refused `SsiPair Cylinder-Cylinder Unresolved` beside the internal tangency. Each pair is w1's (PF1093) turned about the target: the r5 wedge cylinder against the r1 groove cylinder, axes 12.94 degrees apart, common perpendicular `5 - 1` within 1e-13, so they touch inside at the node P on the wedge's u-max rim and on the groove's seam. The pin traces it (its test builds all ten wedges); it has no rule of this shape to map, so no ledger key moves.
+
+**Why scx refused.** The field path's `link` (`general/zeros.rs`) refused a crossing at the groove's seam piece edge. P lies 2.0e-14 (w4) and 2.7e-14 (w5) before the seam (w3, which built, 1.2e-14), at a knot of the pieces' edge, so the node's two branches cross the edge 7.8e-6 apart on its two segments either side of that knot. From the piece across, the port at the same bits on the port's own segment and the other branch's port on the neighbouring segment were both within the slack. PF1148's rule picks the same-bits port only when both lie on one segment, so the crowd was refused.
+
+**Built.** The PF1148 rule also takes two ports of one edge of the piece across (the same line and side) on the port's own segment and the segment sharing its end at the same bits, with the node's floor apart as before; the match is the port at the same bits on the port's own segment (the exact filter now asks the same span bits too, which the one-segment case already had). A crowd at a corner of pieces (ports on different lines) stays refused. A decision on the ports' bits, no tolerance, no retry, nothing sampled.
+
+**Result.** w4 and w5 each trace in either order to the same two branches, certified to the intersection with no owed proof: w4's within 6.6e-5 (under the coincidence, 9e-5), w5's longer branch within 1.84e-4, twice the coincidence, which the edge records as its bound. Wedges 4 and 5 less the grooved target build: each cut is `V(w) - V(t & w)` within 1e-9 relative, `w & t` equals `t & w`, `scx_check` finds nothing and the contract holds (`wedges_4_and_5_less_the_grooved_target_keep_their_volume` runs).
+
+**Cost.** Not measured against the pin: the wedge cut's op on the pin needs the 17118 model in a pin probe, not built in this slice. On main the cut refused. The rule adds two passes over the found ports (two at most) per refused crowd only.
+
+**Tests.** Added: scx-ssi `wedge::w4_and_w5_trace_in_either_order` (both pairs, both orders, the groove's extent moved a period). Un-ignored: scx-difftest `t_booleans::wedges_4_and_5_less_the_grooved_target_keep_their_volume`. Removed: none.
+
+sampled: none. retries: none. slow-downs: not measured against the pin (above); the rule's extra work is two port checks per crowd that was refused. solidcore bugs: none. pin-shape: none.
