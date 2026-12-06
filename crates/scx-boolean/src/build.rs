@@ -1037,10 +1037,11 @@ fn spliced(
                     && m.draft.face(f).is_some_and(|v| *v.surface() == surface)
             });
     let mut seam_kept = false;
-    // A seam run on along its line ([`run_on`]) is that face's seam already.
-    let through = match cut {
-        Some(_) => BTreeSet::new(),
-        None => seam_through(m, &by_edge, &members, slits, &record),
+    // On a sphere only: a cylinder's or cone's seam runs on along its ruling ([`run_on`]),
+    // and elsewhere the pieces between group faces go as before.
+    let through = match (cut, &surface) {
+        (None, Surface::Sphere(_)) => seam_through(m, &by_edge, &members, slits, &record),
+        _ => BTreeSet::new(),
     };
     // The edges inside: both uses in the group, on two faces, at one place.
     let mut twin: BTreeMap<At, At> = BTreeMap::new();
@@ -1312,7 +1313,8 @@ fn spliced(
 /// at both places, so the merged face's seam runs whole from its boundary or pole to its
 /// boundary, as the pin completes a merged face's seam (`complete_merged_face_seam`).
 /// A piece continues a seam of its own period only (its uses apart along the same
-/// parameter): a torus's seam in one direction runs on through no piece of the other.
+/// parameter). Asked for a sphere's group only: on cylinders and tori it kept pieces the
+/// pin's merged faces do not have (coaxial sweeps refused non-manifold, the peg's blends).
 /// Decided from the group's uses before its walk; a pole ends a seam and joins none.
 fn seam_through(
     m: &Imprint,
