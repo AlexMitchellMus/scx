@@ -25,7 +25,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, block, cylinder};
 use scx_mass::{RelAccuracy, area, face_area};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -146,6 +146,15 @@ fn assert_chamfered(b: &Brep, before: usize, given: f64, d: f64, how: &str) {
     );
     let want = given - 2.0 * d * 10.0 + d * SQRT_2 * 10.0;
     assert!(rel(area_of(b), want) < 1e-6, "{how} {d}");
+    // the pin's `tube_level2_clean`: the chamfered sheet checks clean, as a sheet (PF1370)
+    let report = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full).unwrap());
+    assert_eq!(report.class, scx_check::Class::Sheet, "{how} {d}");
+    assert!(
+        report.is_clean(),
+        "{how} {d}: {:?} {:?}",
+        report.list,
+        report.undecided
+    );
 }
 
 #[test]
@@ -203,6 +212,65 @@ fn the_square_tube_alone_still_chamfers() {
         let b =
             blended(&input, equal, Section::Chord).unwrap_or_else(|e| panic!("square {d}: {e:?}"));
         assert_chamfered(&b, before, given, d, "square");
+    }
+}
+
+/// The pin's `a_one_shell_sheet_with_an_arc_rim_chamfers` (core#3429): the open chain from
+/// (0, 80) down to the origin, along x to (80, 0) and round the half circle r 40 about
+/// (80, 40) to (80, 80), run 10 up z, as one shell of three walls. Made as the closed prism
+/// on that chain and the line back to (0, 80), with its top, bottom and the closing wall at
+/// y = 80 taken off.
+fn arc_rim_sheet() -> Brep {
+    let at = Point2::new;
+    let segs = vec![
+        Segment::line(at(0.0, 0.0), at(80.0, 0.0)),
+        Segment::arc(
+            at(80.0, 40.0),
+            at(80.0, 0.0),
+            at(80.0, 80.0),
+            Sense::Forward,
+        ),
+        Segment::line(at(80.0, 80.0), at(0.0, 80.0)),
+        Segment::line(at(0.0, 80.0), at(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let span = Span {
+        start: mm(0.0),
+        end: mm(10.0),
+    };
+    let prism = with_cx(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx))
+        .unwrap()
+        .body;
+    // the top, the bottom and the closing wall y = 80: the planes facing along z or along y
+    // at y = 80
+    let off: Vec<_> = prism
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
+                n.z.abs() > 0.5 || (n.y.abs() > 0.5 && (o.y - 80.0).abs() < 1e-9)
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(off.len(), 3);
+    with_cx(|cx| scx_local::remove_faces(&prism, &off, cx).unwrap().done.body)
+}
+
+#[test]
+fn a_one_shell_sheet_with_an_arc_rim_chamfers() {
+    let input = arc_rim_sheet();
+    assert_eq!(input.shells().len(), 1);
+    assert_eq!(input.faces().len(), 3);
+    let before = input.faces().len();
+    let given = area_of(&input);
+    for d in [2.0, 5.0, 9.0, 20.0] {
+        let equal = Size::Chamfer(Chamfer::Equal(mm(d)));
+        let b =
+            blended(&input, equal, Section::Chord).unwrap_or_else(|e| panic!("arc rim {d}: {e:?}"));
+        assert_chamfered(&b, before, given, d, "arc rim");
     }
 }
 
@@ -307,7 +375,7 @@ fn arc_top_tube() -> Brep {
             at(40.0, -20.0),
             at(80.0, 10.0),
             at(0.0, 10.0),
-            scx_planar::Sense::Forward,
+            Sense::Forward,
         ),
         Segment::line(at(0.0, 10.0), at(0.0, 0.0)),
     ];

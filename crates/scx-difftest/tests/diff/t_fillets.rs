@@ -649,11 +649,9 @@ fn landed(e: &InsertError) -> Land {
 }
 
 fn scx_run(c: &Call) -> Land {
-    let land = scx_built(c, |body, work, asks, cx| {
+    let land = scx_built(c, |body, work, asks, cx, input| {
         boundaries::look(&body);
-        let contract = scx_check::contract(&body, cx, scx_check::Contacts::Refused)
-            .map(|_| ())
-            .map_err(|e| format!("{e:?}"))
+        let contract = keeps_contract(&body, input, cx)
             .and_then(|()| forward::check(&body, one_size(asks), ZONE_DEFAULT));
         Land::Built {
             volume: scx_volume(&body),
@@ -665,11 +663,32 @@ fn scx_run(c: &Call) -> Land {
     land.unwrap_or_else(|l| l)
 }
 
-/// What `read` makes of the body scx builds of `c`, the work it took and the call's asks, or how
-/// the call lands without a body.
+/// Whether `body` keeps the contract its input `input` held (PF1370): a solid's blend is a
+/// solid ([`scx_check::contract`]); a sheet's (an input with no solid region, as the pin's
+/// open tubes, core#3429) is a sheet that checks clean ([`scx_check::check`], the pin's
+/// `check_brep` at level 2 in its tests), never refused for bounding no material.
+fn keeps_contract(body: &Brep, input: &Brep, cx: &mut Cx) -> Result<(), String> {
+    if input.regions().any(|r| r.is_solid()) {
+        return scx_check::contract(body, cx, scx_check::Contacts::Refused)
+            .map(|_| ())
+            .map_err(|e| format!("{e:?}"));
+    }
+    match scx_check::check(body, cx, scx_check::Scope::Full) {
+        Ok(f) if f.class == scx_check::Class::Sheet && f.is_clean() => Ok(()),
+        Ok(f) if f.class == scx_check::Class::Sheet => Err(format!(
+            "sheet findings {:?} undecided {:?}",
+            f.list, f.undecided
+        )),
+        Ok(f) => Err(format!("a sheet's blend is {}", f.class.name())),
+        Err(e) => Err(format!("check {e:?}")),
+    }
+}
+
+/// What `read` makes of the body scx builds of `c`, the work it took, the call's asks and the
+/// input body, or how the call lands without a body.
 fn scx_built<T>(
     c: &Call,
-    read: impl FnOnce(Brep, u64, &[BlendAsk], &mut Cx) -> T,
+    read: impl FnOnce(Brep, u64, &[BlendAsk], &mut Cx, &Brep) -> T,
 ) -> Result<T, Land> {
     let o = open(&c.record).map_err(Land::Input)?;
     let (asks, opts) = asks(c, &o)?;
@@ -679,7 +698,13 @@ fn scx_built<T>(
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match scx_blend::blend_with(&o.body, &asks, &opts, &mut cx) {
-        Ok(b) => Ok(read(b.done.body, b.done.report.work, &asks, &mut cx)),
+        Ok(b) => Ok(read(
+            b.done.body,
+            b.done.report.work,
+            &asks,
+            &mut cx,
+            &o.body,
+        )),
         Err(e) => Err(landed(&e)),
     }
 }
