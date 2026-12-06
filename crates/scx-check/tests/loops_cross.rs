@@ -29,7 +29,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface, Torus};
 
 fn recorded(mm: f64) -> Option<Arc<Recorded>> {
     Some(Arc::new(Recorded {
@@ -537,4 +537,41 @@ fn a_meeting_off_its_vertex_is_the_joint() {
             .unwrap()
             .0,
     );
+}
+
+/// The top half of a thin tube round a wide ring (rig 25115's inner wall, PF1541): its two
+/// boundary circles, 3140 long, lie side by side in the plane of the frame at any point
+/// and 0.9 apart along the surface's normal. Clear by the pieces' heights; before, by
+/// their boxes alone, which part only once the pieces are shorter than the gap, and the
+/// pair ran out of pieces (`Why::Exhausted`).
+#[test]
+fn edges_round_a_thin_tube_are_apart_by_their_heights() {
+    let (major, minor) = (500.0, 0.45);
+    let mut s = Sheet::new(&[[major + minor, 0.0, 0.0], [major - minor, 0.0, 0.0]]);
+    let outer = s.arc([0.0; 3], major + minor, 0.0, TAU, 0, 0);
+    let inner = s.arc([0.0; 3], major - minor, 0.0, TAU, 1, 1);
+    let f = Frame::new(Point3::new(major, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let c = Curve::Circle(Circle::new(f, Length::from_mm(minor), Sense::Forward).unwrap());
+    let seam = s.edge(c, 0.0, core::f64::consts::PI, 0, 1);
+    let tube = Surface::Torus(
+        Torus::new(
+            Frame::WORLD,
+            Length::from_mm(major),
+            Length::from_mm(minor),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let b = s.on(
+        &tube,
+        &[vec![
+            outer,
+            (seam, Sense::Forward),
+            (inner.0, Sense::Reversed),
+            (seam, Sense::Reversed),
+        ]],
+    );
+    let f = found(&b);
+    assert!(f.is_clean(), "{f:?}");
+    assert!(f.spent.work < 100_000, "{}", f.spent.work);
 }
