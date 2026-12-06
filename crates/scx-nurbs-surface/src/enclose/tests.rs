@@ -942,3 +942,191 @@ fn a_box_on_another_copy_is_read_on_the_domain() {
     assert!(outside(&closed, -1.0, 4.5));
     assert!(outside(&open, 3.5, 4.5));
 }
+
+/// The quarter-torus corner patch of the SolidCraft case 2903 (a rim round meeting a wall
+/// round: weights 1, 0.71, 0.5), one biquadratic span.
+fn corner_patch() -> NurbsSurface<3> {
+    let s2 = core::f64::consts::FRAC_1_SQRT_2;
+    let h: [[[f64; 4]; 3]; 3] = [
+        [
+            [54.0, 36.0, 3.0, 1.0],
+            [54.0 * s2, 37.0 * s2, 3.0 * s2, s2],
+            [54.0, 37.0, 4.0, 1.0],
+        ],
+        [
+            [56.0 * s2, 36.0 * s2, 3.0 * s2, s2],
+            [28.5, 18.5, 1.5, 0.5],
+            [57.0 * s2, 37.0 * s2, 4.0 * s2, s2],
+        ],
+        [
+            [56.0, 34.0, 3.0, 1.0],
+            [57.0 * s2, 34.0 * s2, 3.0 * s2, s2],
+            [57.0, 34.0, 4.0, 1.0],
+        ],
+    ];
+    let (mut wp, mut w) = (vec![], vec![]);
+    for c in h.iter().flatten() {
+        wp.push([c[0], c[1], c[2]]);
+        w.push(c[3]);
+    }
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::from_homogeneous(
+        k(),
+        k(),
+        Net::new(3, 3, wp).unwrap(),
+        Net::new(3, 3, w).unwrap(),
+    )
+    .unwrap()
+}
+
+/// PF1554: over the corner box `[0, 0.352]^2` of the 2903 corner patch the Taylor form's
+/// first partials leave the chart determinant `det [S_u.e1 S_u.e2; S_v.e1 S_v.e2]` (frame of
+/// the corner's tangent plane) straddling 0, so no chart is proved; the tight form proves it
+/// over the one box, inside the hull of the exact values on a grid.
+#[test]
+fn the_tight_form_proves_the_corner_chart_over_one_box() {
+    let s = corner_patch();
+    let span = [2, 2];
+    let at = s
+        .partials_over_piece::<1>(span, [Ivl::from(0.0); 2], About::Origin)
+        .unwrap();
+    let mid = |x: [Ivl; 3]| x.map(Ivl::mid);
+    let (su, sv) = (mid(at.get(1, 0).unwrap()), mid(at.get(0, 1).unwrap()));
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let unit = |a: [f64; 3]| {
+        let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        a.map(|x| x / l)
+    };
+    let n = unit(cross(su, sv));
+    let e1 = unit(su);
+    let e2 = cross(n, e1);
+    let dot = |a: [Ivl; 3], e: [f64; 3]| {
+        a[0] * Ivl::from(e[0]) + a[1] * Ivl::from(e[1]) + a[2] * Ivl::from(e[2])
+    };
+    let det = |j: &SurfaceJet<[Ivl; 3], 2>| {
+        let (a, b) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+        dot(a, e1) * dot(b, e2) - dot(a, e2) * dot(b, e1)
+    };
+    let bx = [Ivl::new(0.0, 0.352); 2];
+    let taylor = det(&s.partials_over_piece::<2>(span, bx, About::Middle).unwrap());
+    let tight = det(&s.partials_over_piece_tight::<2>(span, bx).unwrap());
+    assert!(taylor.lo < 0.0, "{taylor:?}");
+    assert!(tight.lo > 3.0 && tight.hi < 8.0, "{tight:?}");
+    for x in dense(bx[0], 9) {
+        for y in dense(bx[1], 9) {
+            let j = s.partials_over_piece::<2>(span, [Ivl::from(x), Ivl::from(y)], About::Origin);
+            let d = det(&j.unwrap()).mid();
+            assert!(
+                tight.lo <= d && d <= tight.hi,
+                "({x}, {y}): {d} outside {tight:?}"
+            );
+        }
+    }
+}
+
+/// The Bernstein form alone (PF1554) against the truth on random surfaces and boxes: every
+/// interval holds the exact partial at a 7 × 7 grid of the box (the piece's own side at a
+/// span's ends). And the tight form lies inside the Taylor form, fails exactly where it does,
+/// and on rational boxes of real width is narrower on the whole. The number of boxes the
+/// Bernstein form served.
+fn bernstein_against_truth<const N: usize>(seed: u64, surfaces: usize) -> usize {
+    let mut rng = Mix(seed);
+    let (mut served, mut log_sum, mut ratios) = (0usize, 0.0f64, 0usize);
+    for _ in 0..surfaces {
+        let d = random_surface(&mut rng);
+        let (s, t) = (build(&d), d.exact().unwrap());
+        let (p, q) = d.degrees;
+        let spans_u: Vec<usize> = (p..d.knots_u.len() - p - 1)
+            .filter(|&k| d.knots_u[k] < d.knots_u[k + 1])
+            .collect();
+        let spans_v: Vec<usize> = (q..d.knots_v.len() - q - 1)
+            .filter(|&k| d.knots_v[k] < d.knots_v[k + 1])
+            .collect();
+        for _ in 0..6 {
+            let ku = spans_u[rng.below(spans_u.len())];
+            let kv = spans_v[rng.below(spans_v.len())];
+            let (ua, ub) = (d.knots_u[ku], d.knots_u[ku + 1]);
+            let (va, vb) = (d.knots_v[kv], d.knots_v[kv + 1]);
+            let uv = [
+                random_range(ua, ub, &mut rng),
+                random_range(va, vb, &mut rng),
+            ];
+            let taylor = s.partials_over_piece::<N>([ku, kv], uv, About::Middle);
+            let tight = s.partials_over_piece_tight::<N>([ku, kv], uv);
+            let (taylor, tight) = match (taylor, tight) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(a), Err(b)) => {
+                    assert_eq!(a, b);
+                    continue;
+                }
+                (a, b) => panic!("{uv:?}: {a:?} against {b:?}"),
+            };
+            for ((ab, x), (_, y)) in tight.iter().zip(taylor.iter()) {
+                for (x, y) in x.iter().zip(&y) {
+                    assert!(
+                        y.lo <= x.lo && x.hi <= y.hi,
+                        "{uv:?} {ab:?}: {x:?} not inside {y:?}"
+                    );
+                    let (wx, wy) = (x.hi - x.lo, y.hi - y.lo);
+                    if d.weights.is_some()
+                        && uv[0].lo < uv[0].hi
+                        && uv[1].lo < uv[1].hi
+                        && wy > 0.0
+                        && wx > 0.0
+                    {
+                        log_sum += scx_num::fmath::ln(wx / wy);
+                        ratios += 1;
+                    }
+                }
+            }
+            let Some(bern) = s.bernstein_partials::<N>([ku, kv], uv) else {
+                continue;
+            };
+            served += 1;
+            let side = |x: f64, a: f64| {
+                if x == a {
+                    tk::Side::Above
+                } else {
+                    tk::Side::Below
+                }
+            };
+            for x in dense(uv[0], 7) {
+                for y in dense(uv[1], 7) {
+                    let want = t.derivs((x, y), (side(x, ua), side(y, va)), N).unwrap();
+                    for a in 0..=N {
+                        for b in 0..=N - a {
+                            let w = &want.get(a, b).unwrap().exact;
+                            let g = bern.get(a, b).unwrap();
+                            for e in 0..3 {
+                                assert!(
+                                    holds(g[e], &w[e]),
+                                    "{uv:?} ({x}, {y}) ({a},{b})[{e}]: {:?} {}",
+                                    g[e],
+                                    w[e].to_f64()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let geo = scx_num::fmath::exp(log_sum / ratios.max(1) as f64);
+    eprintln!(
+        "N = {N}: Bernstein form on {served} boxes; tight / Taylor width on rational boxes, geometric mean {geo:.4} over {ratios}"
+    );
+    assert!(geo < 1.0, "{geo}");
+    served
+}
+
+#[test]
+fn the_bernstein_form_holds_the_truth_and_tightens_the_taylor_form() {
+    assert!(bernstein_against_truth::<2>(0x5eed_1554, 60) > 100);
+    assert!(bernstein_against_truth::<1>(0x5eed_1555, 40) > 60);
+}
