@@ -506,6 +506,7 @@ impl Plan {
             vs: &[dom.y_min(), dom.y_max()],
             round: true,
             across: false,
+            shift: 0,
             points: Points {
                 rows: [None, self.apex],
                 columns: [None, None],
@@ -554,6 +555,7 @@ impl Plan {
             vs: &[dom.y_min(), dom.y_max()],
             round: true,
             across: false,
+            shift: 0,
             points: Points {
                 rows: [None, self.apex],
                 columns: [None, None],

@@ -110,6 +110,14 @@ pub fn asks(
                 None => out.push((x, vec![*e])),
             }
         }
+        // no edge picked: the call asks one size of nothing, which scx refuses as an ask with
+        // no edge ([`scx_blend::PlanError::NoEdges`]), as the pin refuses it (PF1372), not as
+        // no ask at all
+        if edges.is_empty()
+            && let Some(&x) = sizes.first()
+        {
+            out.push((x, Vec::new()));
+        }
         Ok(out
             .into_iter()
             .map(|(x, edges)| BlendAsk {

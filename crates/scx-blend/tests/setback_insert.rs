@@ -433,3 +433,60 @@ fn asked_setbacks_too_short_for_a_convex_fill_name_the_scale_that_builds() {
     sound(&made.done.body);
     assert_eq!(made.fills.len(), 1);
 }
+
+/// A setback asked at a vertex where its one round only ends (the block's corner, the x edge
+/// alone rounded or chamfered) has no corner to set back: refused as the caller's argument,
+/// however long, as the pin refuses it (`arguments_are_checked_before_the_kernel`, PF1372),
+/// never left unread. A setback with no vertex is read only where a corner is set back, so
+/// the same round with one builds.
+#[test]
+fn a_setback_where_its_round_only_ends_is_refused() {
+    let body = block();
+    let [x, _, _] = corner_edges(&body);
+    let corner = body
+        .vertices()
+        .find(|v| (v.point() - p(10.0, 10.0, 10.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    let chamfer = BlendAsk {
+        edges: vec![x],
+        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        section: Section::Chord,
+    };
+    for (a, distance) in [(ask(vec![x], 1.0), 50.0), (chamfer, 1.0)] {
+        let at = BlendOptions {
+            setbacks: vec![SetBack {
+                edge: x,
+                vertex: Some(corner),
+                distance: mm(distance),
+            }],
+            ..BlendOptions::default()
+        };
+        let err = run(&body, core::slice::from_ref(&a), &at).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                InsertError::ViaSetback {
+                    vertex,
+                    why: SetbackWhy::AtEnd,
+                    ..
+                } if vertex == corner
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.kind(), ErrorKind::Refused);
+        assert_eq!(err.row(), None);
+    }
+    let anywhere = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: x,
+            vertex: None,
+            distance: mm(2.0),
+        }],
+        ..BlendOptions::default()
+    };
+    let b = run(&body, &[ask(vec![x], 1.0)], &anywhere).unwrap();
+    sound(&b.done.body);
+    let want = 1000.0 - (1.0 - FRAC_PI_4) * 10.0;
+    assert!((vol(&b.done.body) - want).abs() < 1e-9 * want);
+}

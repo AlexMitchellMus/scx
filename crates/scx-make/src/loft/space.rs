@@ -218,6 +218,7 @@ fn tube(
         vs: &[dom.y_min(), dom.y_max()],
         round: true,
         across: false,
+        shift: 0,
         points: Points {
             rows: [None, None],
             columns: [None, None],

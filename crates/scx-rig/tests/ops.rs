@@ -211,3 +211,128 @@ fn json_text_reads_as_the_record_tree_reads_it() {
     assert!(parse("[1, 2").is_err());
     assert!(parse("1 2").is_err());
 }
+
+fn circle(r: f64, z: f64) -> String {
+    format!(
+        r#"{{"arc": {{"center": [0.0, 0.0, {z:?}], "axis": [0.0, 0.0, 1.0],
+        "reference": [1.0, 0.0, 0.0], "radius": {r:?}, "start": 0.0, "end": {TAU:?}}}}}"#
+    )
+}
+
+#[test]
+fn two_whole_circles_lofted_are_their_frustum() {
+    // a whole circle's points all lie on its plane: the section's plane is its axis's
+    let sections = list(&[list(&[circle(2.0, 0.0)]), list(&[circle(1.0, 3.0)])]);
+    let p = format!(r#"{{"cap": true, "degree": 1, "sections": {sections}}}"#);
+    // pi h / 3 (r1^2 + r1 r2 + r2^2)
+    close(
+        volume(&go("loft", &p, &[]).unwrap()),
+        PI * 3.0 / 3.0 * (4.0 + 2.0 + 1.0),
+    );
+}
+
+#[test]
+fn a_section_in_no_plane_is_lofted_curve_by_curve() {
+    // the second square's corner lifted: in no plane, so the loft takes the sections as
+    // curves in space; capped, its end section has no plane cap, open it is a sheet
+    let bent = list(&[
+        line([0.0, 0.0, 3.0], [2.0, 0.0, 3.0]),
+        line([2.0, 0.0, 3.0], [2.0, 2.0, 4.0]),
+        line([2.0, 2.0, 4.0], [0.0, 2.0, 3.0]),
+        line([0.0, 2.0, 3.0], [0.0, 0.0, 3.0]),
+    ]);
+    let sections = list(&[list(&square(0.0, 2.0, 0.0)), bent]);
+    let open = format!(r#"{{"cap": false, "degree": 1, "sections": {sections}}}"#);
+    assert!(go("loft", &open, &[]).is_ok());
+    let capped = format!(r#"{{"cap": true, "degree": 1, "sections": {sections}}}"#);
+    assert_eq!(
+        go("loft", &capped, &[]).err(),
+        Some(Land::Refused("loft_cap_off_plane".into()))
+    );
+}
+
+#[test]
+fn a_square_swept_through_three_stations_capped_is_its_prism() {
+    // the pin's sweep_stations_prism through the rig: m holds the images of the axes
+    let at = |z: f64| {
+        format!(
+            r#"{{"m": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "t": [0.0, 0.0, {z:?}]}}"#
+        )
+    };
+    let p = format!(
+        r#"{{"ends": "capped", "profile": {}, "stations": [{}, {}, {}]}}"#,
+        list(&square(-1.0, 2.0, 0.0)),
+        at(0.0),
+        at(5.0),
+        at(10.0)
+    );
+    close(volume(&go("sweep_stations", &p, &[]).unwrap()), 40.0);
+}
+
+#[test]
+fn ring_sections_loft_keep_their_hole() {
+    // SolidCraft #1184: each section an outer circle and a hole drawn the other way
+    // with the angle noise SolidCraft traced: whole turns a hair off
+    let arc = |r: f64, z: f64, down: bool, start: f64, end: f64| {
+        let axis = if down { -1.0 } else { 1.0 };
+        format!(
+            r#"{{"arc": {{"center": [0.0, 0.0, {z:?}], "axis": [0.0, 0.0, {axis:?}],
+            "reference": [1.0, 0.0, 0.0], "radius": {r:?}, "start": {start:?}, "end": {end:?}}}}}"#
+        )
+    };
+    let sections = list(&[
+        list(&[
+            arc(20.0, 0.0, false, -3.756837589507936e-17, TAU),
+            arc(12.0, 0.0, true, -TAU, 0.0),
+        ]),
+        list(&[
+            arc(20.0, 20.0, false, -7.513380663682734e-17, TAU),
+            arc(12.0, 20.0, true, -6.283185307179585, 8.881784197001252e-16),
+        ]),
+    ]);
+    let p = format!(r#"{{"cap": true, "degree": 1, "sections": {sections}}}"#);
+    close(
+        volume(&go("loft", &p, &[]).unwrap()),
+        PI * (400.0 - 144.0) * 20.0,
+    );
+}
+
+/// A whole circle of radius `r` at height `z` as the rig traces a NURBS: the rational
+/// quadratic on four quarter spans, points `[x, y, z, w]` (each point and its weight).
+fn nurbs_circle(r: f64, z: f64) -> String {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let at = [
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, w),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, w),
+        (-1.0, 0.0, 1.0),
+        (-1.0, -1.0, w),
+        (0.0, -1.0, 1.0),
+        (1.0, -1.0, w),
+        (1.0, 0.0, 1.0),
+    ];
+    let points: Vec<String> = at
+        .iter()
+        .map(|&(x, y, w)| format!("[{:?}, {:?}, {z:?}, {w:?}]", x * r, y * r))
+        .collect();
+    format!(
+        r#"{{"nurbs": {{"degree": 2, "knots": [0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75,
+        1.0, 1.0, 1.0], "points": {}}}}}"#,
+        list(&points)
+    )
+}
+
+#[test]
+fn rational_circles_lofted_are_their_frustum() {
+    // SolidCraft #201's sections: points with their weights, not weighted
+    let sections = list(&[
+        list(&[nurbs_circle(5.0, 0.0)]),
+        list(&[nurbs_circle(10.0, 20.0)]),
+    ]);
+    let p = format!(r#"{{"cap": true, "degree": 1, "sections": {sections}}}"#);
+    close(
+        volume(&go("loft", &p, &[]).unwrap()),
+        PI * 20.0 / 3.0 * (25.0 + 50.0 + 100.0),
+    );
+}
