@@ -192,7 +192,7 @@ pub use health::{
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
     Contact, CurveSurfaceHit, OnSurface, curve_on_surface, curve_within_nurbs, intersect_curve,
-    intersect_curve_ranged, reads_exactly,
+    intersect_curve_ranged, reads_exactly, reads_exactly_along,
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;

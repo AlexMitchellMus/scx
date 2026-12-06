@@ -1506,7 +1506,9 @@ pub(crate) fn refine(
         }
         if let Some(min) = shaping {
             if shaped < crate::shape::ROUNDS {
-                if shape_round(s, &tris, min, scale, zone, surface, budget).map_err(failed)? {
+                if shape_round(s, &tris, min, scale, zone, chord.mm(), surface, budget)
+                    .map_err(failed)?
+                {
                     shaped += 1;
                     continue;
                 }
@@ -2011,13 +2013,14 @@ fn shape_round(
     min: f64,
     scale: (f64, f64),
     zone: f64,
+    chord: f64,
     surface: &Surface,
     budget: &mut Budget,
 ) -> Result<bool, CdtError> {
     let mut added = Vec::new();
     let mut halve = Vec::new();
     crate::shape::points(
-        s, tris, min, scale, zone, surface, &mut added, &mut halve, budget,
+        s, tris, min, scale, zone, chord, surface, &mut added, &mut halve, budget,
     )?;
     for &(g, at) in &added {
         s.push(g, at, None, false);

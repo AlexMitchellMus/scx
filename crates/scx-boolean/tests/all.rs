@@ -36,6 +36,7 @@ mod merge;
 mod nodal_mass;
 mod nurbs;
 mod ops_cases;
+mod pf1241;
 mod pf48_49;
 mod pf983;
 mod pm14_boolean;
