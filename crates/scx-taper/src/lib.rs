@@ -27,6 +27,6 @@ mod extrude;
 mod writer;
 
 pub use error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
-pub use extrude::{Taper, TaperFaces, extrude};
+pub use extrude::{SQUARE_COS, Taper, TaperFaces, extrude, span_along};
 pub use scx_make::Span;
 pub use scx_planar::Corner;
