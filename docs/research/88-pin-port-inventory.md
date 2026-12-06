@@ -41822,3 +41822,35 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 - sampled: none. retries: none. slow-downs: a profile off the start now costs one crossing search (a few `frames`
   calls); a carried profile goes to the closed-form walls instead of the procedural oblique walls, which is
   cheaper. solidcore bugs: none. pin-shape: none.
+
+## sweep-gaps1 port slice 4 as built (12-06, area-sweep-gaps1-3): a profile past a bend's centre (KC-1)
+
+- **What.** A plain profile that reaches past the axis of an arc piece, which the walls refuse as
+  `Refusal::TightArc`, now sweeps when the bend is decided whole up front (`sweep::bent::takes`: an open path of
+  lines and arcs, each such bend between two pieces that are not such bends, joined to both without a corner).
+  The profile, where the path brings it to the bend, is cut along the axis with the planar Boolean (exact, with
+  segment sources) and each side is revolved about the axis on its own; stretches between bends sweep as before;
+  each stretch joins the sides of the bend after it (near side first), then the stretches join neighbours first
+  (cornered's `unite`). Entered from `ends::plain` before the corner route. Elsewhere (a closed path, a bend at a
+  corner, a bend at either end, two reached bends in a row, a helix) the walls refuse `TightArc` as before.
+- **API.** New `Wall::Buried` (a segment whose faces all lie inside the rest of the body: the side past the axis
+  swept round inside both legs). A revolve never names one; scx-offset's wall walks skip it like `OnAxis`. New
+  `Unsupported::BendCut(RegionBooleanError)` (name `bend_cut`) for an undecided cut. `ends::turned` (rigid 2D map
+  of line/arc/circle segments) factored out of `ends`; cornered's `Part`/`unite` opened to the module, `Part`
+  gains `loose` (walls that may be buried).
+- **Mapping.** app `swept_run` + `bends_reached` -> `sweep::bent::{reached, takes, plain}`; `halves_across` ->
+  `bent::sides` (planar Boolean against two half-plane boxes, `revolve` with `Turn::Partial`); `joined_runs` ->
+  cornered's balanced unite. The app's sampled reach and its halves' rebuilt walls are replaced by the walls'
+  exact `AxisReach` rule and the Boolean's segment sources.
+- **Tests.** scx-make tests/sweep.rs `a_profile_past_a_bends_axis_sweeps_the_bend_by_sides` (6 x 6 square, line
+  10, quarter bend radius 2, line 10: volume `6 (119 + 25 pi / 4)` closed form, valid body, walls
+  `[Face, Buried, Face, Face]` on the bend, a lone bend still `TightArc`). Unchanged and passing: the `TightArc`
+  refusal tests (`refuses_a_tight_arc`, `a_bend_refuses_a_profile_that_reaches_its_axis_whatever_its_turn`,
+  `a_general_curve_past_an_arcs_axis_is_a_tight_arc`, `a_bar_..._past_them_is_refused`): all single-bend or closed
+  paths, outside `takes`. Changed: scx-frames tests/member.rs `a_member_refuses_tight_bends_and_an_empty_budget` (its
+  line-bend-line member past the axis now builds, volume `4 (67.75 + 3.0625 pi)`; the refusal is kept for the
+  same member ending on the bend). No app test names this case beyond `swept_run`'s own; none removed.
+- sampled: none. retries: none. slow-downs: none on paths that took the walls before (the `takes` check is the
+  walls' own reach rule per arc, run once); a taken path costs one planar cut, up to two revolves and up to three
+  unions per bend (only for profiles that were refused). solidcore bugs: none. pin-shape: none.
+

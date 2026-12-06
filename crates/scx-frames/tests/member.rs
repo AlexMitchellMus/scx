@@ -512,8 +512,17 @@ fn a_straight_member_is_area_times_length_and_a_bent_one_adds_pappus() {
 
 #[test]
 fn a_member_refuses_tight_bends_and_an_empty_budget() {
-    // The section reaches the bend's axis: the sweep's bend clearance refusal.
+    // The section reaches 0.5 past the bend's axis. Between two lines the bend sweeps by its
+    // two sides (scx-make `sweep::bent`, KC-1): the extrusion along y (4) of the legs (40 and
+    // 28, sharing a 0.5 square) and the near side's quarter disc of radius 3.5; the far side's
+    // lies inside the legs.
     let m = laid(&bent(10.0, 1.5, 7.0), rect(4.0, 4.0), SQUARE).unwrap();
+    let made = with_cx(u64::MAX, |cx| member(&m, cx)).unwrap();
+    let want = 4.0 * (67.75 + 3.0625 * PI);
+    let got = volume(&made.done.body);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
+    // Ending on the bend, the sweep's bend clearance refusal.
+    let m = laid(&bent(10.0, 1.5, 7.0)[..2], rect(4.0, 4.0), SQUARE).unwrap();
     match with_cx(u64::MAX, |cx| member(&m, cx)) {
         Err(FramesError::Make(MakeError::Refused(Refusal::TightArc { piece: 1, .. }))) => {}
         other => panic!("{other:?}"),

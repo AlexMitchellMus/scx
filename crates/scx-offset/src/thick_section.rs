@@ -135,7 +135,7 @@ pub(crate) fn revolved(
             let ids = match *wall {
                 Wall::Face(f) => vec![f],
                 Wall::Split { before, after } => vec![before, after],
-                Wall::OnAxis => continue,
+                Wall::OnAxis | Wall::Buried => continue,
             };
             let from = lineage(body, &pieces, seg, [lo, hi], &flat, tol);
             for f in ids {
