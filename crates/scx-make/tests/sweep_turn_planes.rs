@@ -178,6 +178,8 @@ fn leaning_block_turned_is_the_slice_truth() {
     let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 0.15);
     let s = turn_about(&body, o, k, angle).unwrap();
     assert_eq!(s.route, Route::TurnFaces);
+    // its front (one whole face, four cut faces' pieces) joins into two once-met patches
+    assert_eq!(s.pieces, 2);
     is_solid(&s.body);
     close(volume(&s.body), slice_truth(&frame, size, o, k, angle));
 }
@@ -200,6 +202,7 @@ fn a_leaning_bar_turned_most_of_a_turn_is_the_slice_truth() {
     let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 280f64.to_radians());
     let s = turn_about(&body, o, k, angle).unwrap();
     assert_eq!(s.route, Route::TurnFaces);
+    assert_eq!(s.pieces, 2);
     is_solid(&s.body);
     close(volume(&s.body), slice_truth(&frame, size, o, k, angle));
 }
@@ -247,4 +250,130 @@ fn a_skew_cube_turned_sweeps_its_front_patch_as_one_piece() {
     assert_eq!(s.pieces, 1);
     is_solid(&s.body);
     close(volume(&s.body), slice_truth(&frame, size, o, k, angle));
+}
+
+/// The section at height `h` (along `z`) of the convex polyhedron with `corners` and `rings`:
+/// where its edges cross the plane, counter-clockwise about their mean.
+fn hull_section(corners: &[Point3], rings: &[Vec<usize>], h: f64) -> Vec<[f64; 2]> {
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    for ring in rings {
+        for (&i, &j) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let (Some(&p), Some(&q)) = (corners.get(i), corners.get(j)) else {
+                continue;
+            };
+            if (p.z - h) * (q.z - h) <= 0.0 && p.z != q.z {
+                let t = (h - p.z) / (q.z - p.z);
+                pts.push([p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)]);
+            }
+        }
+    }
+    let n = pts.len() as f64;
+    let m = pts
+        .iter()
+        .fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+    pts.sort_by(|a, b| {
+        fmath::atan2(a[1] - m[1], a[0] - m[0]).total_cmp(&fmath::atan2(b[1] - m[1], b[0] - m[0]))
+    });
+    pts
+}
+
+/// The slice truth of a convex polyhedron turned by `angle` about `z` through the origin.
+fn hull_truth(corners: &[Point3], rings: &[Vec<usize>], angle: f64) -> f64 {
+    let mut hs: Vec<f64> = corners.iter().map(|p| p.z).collect();
+    hs.sort_by(f64::total_cmp);
+    hs.dedup();
+    hs.windows(2)
+        .map(|w| {
+            let f = |h: f64| swept_area(&[hull_section(corners, rings, h)], angle);
+            let [lo, hi] = [w.first(), w.last()].map(|x| x.copied().unwrap_or(0.0));
+            integrate(&f, lo, hi, 1e-9, 10, 1)
+        })
+        .sum()
+}
+
+/// The brep-bench creased bar: a drafted bar as a convex polyhedron (sections at heights
+/// -4, 0 and 4 along `n` rectangles, joined by two caps and eight trapezoids), leaning 20
+/// degrees, 10 out from `z`, set at -140 degrees and turned 280 degrees about `z`, as the
+/// bench places it. Its whole front (wholly front faces and cut faces' front pieces, joined)
+/// is met twice by orbits just past its outer face, so the certificate refuses it whole
+/// and it is split up front into sub-patches that each pass: more than one piece. The
+/// volume is the slice truth. (Placed at 0 degrees instead, the union of the same pieces
+/// refuses where two sub-patches meet, PF1560.)
+#[test]
+#[ignore = "wide sweep, about 2 minutes in the test profile: CI's slow tier"]
+fn the_creased_bar_turned_splits_its_front_into_once_met_patches() {
+    let t = fmath::tan(2f64.to_radians());
+    let (c20, s20) = (
+        fmath::cos(20f64.to_radians()),
+        fmath::sin(20f64.to_radians()),
+    );
+    let (v, n) = (Vec3::new(0.0, c20, -s20), Vec3::new(0.0, s20, c20));
+    let (c, s) = (
+        fmath::cos(-140f64.to_radians()),
+        fmath::sin(-140f64.to_radians()),
+    );
+    let mut corners = Vec::new();
+    for h in [-4.0_f64, 0.0, 4.0] {
+        let d = h.abs() * t;
+        let (a0, a1, b) = (10.0 + d, 13.0 - d, 2.0 - d);
+        for (a, bb) in [(a0, -b), (a1, -b), (a1, b), (a0, b)] {
+            let p = Point3::new(a, 0.0, 0.0) + v * bb + n * h;
+            corners.push(Point3::new(c * p.x - s * p.y, s * p.x + c * p.y, p.z));
+        }
+    }
+    let mut rings = vec![vec![8, 9, 10, 11], vec![0, 3, 2, 1]];
+    for k in 0..2 {
+        for j in 0..4 {
+            let j1 = (j + 1) % 4;
+            rings.push(vec![
+                4 * k + j,
+                4 * k + j1,
+                4 * (k + 1) + j1,
+                4 * (k + 1) + j,
+            ]);
+        }
+    }
+    let body = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 280f64.to_radians());
+    let got = turn_about(&body, o, k, angle).unwrap();
+    assert_eq!(got.route, Route::TurnFaces);
+    assert!(got.pieces > 1, "{} pieces", got.pieces);
+    is_solid(&got.body);
+    close(volume(&got.body), hull_truth(&corners, &rings, angle));
+}
+
+/// The brep-bench bar end: a bar 3 x 4 x 3 leaning 20 degrees from `z` and turned 5 degrees
+/// about its own axis, a corner 10 out, turned 280 degrees about `z`. Four of its five front
+/// faces are cut by their characteristic; the front (the wholly front face and the four
+/// front pieces, joined edge to edge) meets orbits past its outer face twice, so it splits
+/// into once-met sub-patches, and the union refuses where they meet (PF1560, as the creased
+/// bar). Pinned as a named refusal until PF1560 lands; it should then build at the slice
+/// truth.
+#[test]
+fn the_bar_end_turned_is_refused_where_its_sub_patches_meet() {
+    let (c20, s20) = (
+        fmath::cos(20f64.to_radians()),
+        fmath::sin(20f64.to_radians()),
+    );
+    let (c5, s5) = (fmath::cos(5f64.to_radians()), fmath::sin(5f64.to_radians()));
+    let u = Vec3::new(c20, 0.0, -s20);
+    let n = Vec3::new(s20, 0.0, c20);
+    let ep = Vec3::new(c5 * u.x, s5, c5 * u.z);
+    let eq = Vec3::new(-s5 * u.x, c5, -s5 * u.z);
+    let corner = Point3::new(10.0, 0.0, 0.0) - eq * 2.0;
+    let frame = Frame::new(corner, n, ep).unwrap();
+    let body = tilted_block(&frame, [3.0, 4.0, 3.0]);
+    let got = turn_about(
+        &body,
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+        280f64.to_radians(),
+    );
+    let why = format!("{got:?}");
+    assert!(
+        matches!(got, Err(SweepSolidError::Boolean(_))) && why.contains("SsiPair"),
+        "{why}"
+    );
 }

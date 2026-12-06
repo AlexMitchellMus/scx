@@ -84,7 +84,6 @@ use scx_brep::{
 use scx_curve::{Curve, CurveError};
 use scx_make::Bound as Trim;
 use scx_num::budget::Exhausted;
-use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -96,7 +95,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Aim, ContinueAs, GapError, Short, Surface, curve_surface_gap, extend_sides, same_surface,
+    Aim, ContinueAs, GapError, Short, SideGrown, Surface, curve_surface_gap, extend_sides,
+    same_surface,
 };
 
 use super::{
@@ -200,14 +200,7 @@ pub(super) fn close(
     // The gap edges (the pin's loop curves) and the extension distance: twice the largest
     // side of their box (`extension_distance` with no distance asked).
     let gap = bound_curves(body, c)?;
-    let mut corners = Vec::with_capacity(c.len());
-    for b in c {
-        corners.push(point(b.from)?);
-    }
-    let ext = 2.0
-        * Extent3d::hull(corners)
-            .ok_or(LocalDefect::NoBox)?
-            .max_length();
+    let ext = extension(body, c)?;
     let mut gap_edges = BTreeSet::new();
     for b in c {
         gap_edges.insert(bound_use(body, b)?.edge);
@@ -1041,17 +1034,14 @@ fn seam_uses(rec: &scx_brep::FaceRecord) -> Option<(usize, usize)> {
 
 /// Whether gap cycle `c` lies on one neighbour alone, a NURBS face round its surface's whole
 /// turn with its loop crossing the seam, whose extension leaves no pole: the pin's patch
-/// (`ext_surface_rebuild`: the surface extended past its open sides by `ext`, tangent
-/// continuous, a closed direction left, less the face) is one sheet, and every piece of it
-/// beyond the face runs out to a grown side that is off the loop and meets no other
+/// (`ext_surface_rebuild`: the surface extended past its open sides by the pin's distance,
+/// tangent continuous, a closed direction left, less the face) is one sheet, and every piece
+/// of it beyond the face runs out to a grown side that is off the loop and meets no other
 /// neighbour's, so it keeps an open piece and refuses [`NoClosure::NotEnclosed`]
-/// (`open_piece_limit`). Decided from the sides' kinds as [`extend_sides`] reads them before
-/// it grows any (one direction closed, neither open side collapsed), without building the
-/// band (PF1228, `single_loop_circle_defillet_2`: a fillet's
-/// foot ring). A collapsed side (a pole the band could close at) is not judged here.
+/// (`open_piece_limit`). Decided from the extension's sides ([`extend_sides`]: two closed,
+/// two extended), without building the band (PF1228, `single_loop_circle_defillet_2`: a
+/// fillet's foot ring). A collapsed side (a pole the band could close at) is not judged here.
 pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<bool, LocalError> {
-    use scx_nurbs_surface::closure::{Tol, closes};
-    use scx_nurbs_surface::{Boundary, ParamAxis};
     let Some(first) = c.first() else {
         return Ok(false);
     };
@@ -1062,25 +1052,29 @@ pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<boo
         .face(first.face)
         .ok_or_else(|| absent(first.face.into()))?;
     let surface = face.surface();
-    let Surface::Nurbs(n) = surface else {
-        return Ok(false);
-    };
-    if seam_uses(face.record()).is_none() {
+    if !matches!(surface, Surface::Nurbs(_)) || seam_uses(face.record()).is_none() {
         return Ok(false);
     }
-    // The closure test `extend_sides` reads, at the pin's scaled tolerance (sampled, as
-    // there).
-    cx.scratch
-        .owe(Owed::SurfaceClosure, Some(Entity::Face(first.face)));
-    let open = match (
-        closes(n, ParamAxis::U, Tol::Scaled),
-        closes(n, ParamAxis::V, Tol::Scaled),
-    ) {
-        (true, false) => [Boundary::VMin, Boundary::VMax],
-        (false, true) => [Boundary::UMin, Boundary::UMax],
-        _ => return Ok(false),
-    };
-    Ok(open.iter().all(|&side| !surface.collapsed_side(side)))
+    let grown = extend_sides(surface, ContinueAs::Tangent, extension(body, c)?)?;
+    for o in grown.owed {
+        cx.scratch.owe(o, Some(Entity::Face(first.face)));
+    }
+    let count = |k: SideGrown| grown.sides.iter().filter(|&&s| s == k).count();
+    Ok(count(SideGrown::Closed) == 2 && count(SideGrown::Extended) == 2)
+}
+
+/// The pin's extension distance with none asked (`extension_distance`): twice the largest
+/// side of the gap edges' box, each edge's own box (a closed edge's whole curve, not its one
+/// vertex).
+fn extension(body: &Brep, c: &[Bound]) -> Result<f64, LocalError> {
+    let mut over: Option<Extent3d> = None;
+    for b in c {
+        let e = bound_use(body, b)?.edge;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let bx = edge.bounding_box().ok_or(LocalDefect::NoBox)?;
+        over = Some(over.map_or(bx, |o| o.union(bx)));
+    }
+    Ok(2.0 * over.ok_or(LocalDefect::NoBox)?.max_length())
 }
 
 /// The ring of face `f`, round its surface's whole turn with its loop crossing the seam at

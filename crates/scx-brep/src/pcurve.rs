@@ -171,10 +171,10 @@ pub enum PcurveWriteError {
         /// The use.
         at: usize,
     },
-    /// Use `at` of loop `lp` is a pass of a pole whose ends meet at one angle, between two
-    /// curves tangent there, and the writer cannot tell whether the face lies between them
-    /// (no turn) or all round the pole (a whole turn): neither curve is the pole's seam
-    /// line, or the other does not stand off it by more than the rounding where it is read.
+    /// Use `at` of loop `lp` passes a pole whose ends meet at one angle, between two
+    /// different curves tangent there, and the face's side does not decide whether it is no
+    /// turn or a whole one: no choice of the loop's such passes closes the loop with the
+    /// region on its left proved, or two choices with as few whole turns do.
     PoleTurnUndecided {
         /// The loop.
         lp: usize,
@@ -987,8 +987,11 @@ fn place_items(
     // pcurve's middle (which side of a pole the face lies on).
     let mut at: Option<(Point2, f64)> = None;
     let mut side = Point2::ORIGIN;
-    // The last curve use as placed: the one a pole pass arrives on.
-    let mut arrived: Option<OnPole> = None;
+    // The edge of the last curve use: the one a pole pass arrives on.
+    let mut arrived: Option<EdgeId> = None;
+    // The lone pole passes whose ends meet at one angle between two different edges, placed
+    // as whole turns until [`decided_passes`] decides them.
+    let mut open: Vec<usize> = Vec::new();
     for j in 0..n {
         let k = (first + j) % n;
         let Some(item) = items.get(k) else { continue };
@@ -1008,13 +1011,7 @@ fn place_items(
                 let ends = use_ends(&pc, *interval, item.sense);
                 side = pc.point(0.5 * (interval.min() + interval.max()));
                 at = Some((ends[1], item.end_budget));
-                arrived = Some(OnPole {
-                    edge: item.edge,
-                    pc: pc.clone(),
-                    interval: *interval,
-                    at_end: item.sense == Sense::Forward,
-                    budget: item.end_budget,
-                });
+                arrived = Some(item.edge);
                 (
                     UseGeom::Pcurve {
                         curve: pc,
@@ -1032,29 +1029,12 @@ fn place_items(
                 // evenly: each use of the run its part, the last ending at the target.
                 let mut run = 1_u32;
                 let mut next = (k + 1) % n;
-                // The use the run turns to: where it starts, and its curve (the one the pass
-                // leaves on), as placed or as given.
-                let (target, leaving) = loop {
-                    let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
-                    let budget = items.get(next).map_or(zone, |i| i.start_budget);
-                    let edge = items.get(next).map_or(item.edge, |i| i.edge);
-                    let on = |pc: &Curve2, interval: Extent1d| OnPole {
-                        edge,
-                        pc: pc.clone(),
-                        interval,
-                        at_end: nx == Sense::Reversed,
-                        budget,
-                    };
+                let target = loop {
                     match (items.get(next).map(|i| &i.kind), placed.get(next)) {
-                        (_, Some(Some((g, [s, _])))) => {
-                            let leaving = match g {
-                                UseGeom::Pcurve { curve, interval } => Some(on(curve, *interval)),
-                                UseGeom::Point(_) => None,
-                            };
-                            break (*s, leaving);
-                        }
+                        (_, Some(Some((_, [s, _])))) => break *s,
                         (Some(Kind::Curve { pc, interval, .. }), _) => {
-                            break (use_ends(pc, *interval, nx)[0], Some(on(pc, *interval)));
+                            let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
+                            break use_ends(pc, *interval, nx)[0];
                         }
                         (Some(Kind::Collapsed { .. }), _) if (run as usize) < n => {
                             run += 1;
@@ -1069,48 +1049,35 @@ fn place_items(
                 // arrives at: the pole's own, or a period from it where `v` is periodic (a
                 // horn torus's). Along `v` (a net's pole at a side of `u`) the left is the
                 // other side.
-                // A lone pass whose ends meet at one angle is no turn where the face lies
-                // between the two curves ([`unturning`]).
-                let lone = |along: usize, gap: f64, period: f64, sign: f64| {
-                    if run != 1 || !meets(gap, period) {
-                        return Ok(false);
-                    }
-                    let (Some(a), Some(l)) = (arrived.as_ref(), leaving.as_ref()) else {
-                        return Ok(false);
-                    };
-                    // The leaving curve on the arriving one's copy.
-                    let l = l.onto(target - start, periods)?;
-                    unturning(surface, along, sign, [a, &l], zone, period)
-                        .ok_or(PcurveWriteError::PoleTurnUndecided { lp, at: k })
-                };
-                let turn = match (pole, periods) {
+                let (turn, gap) = match (pole, periods) {
                     (Some(ParamAxis::U), [Some(period), _]) => {
                         let sign = if side.y < start.y { -1.0 } else { 1.0 };
                         let gap = target.x - start.x;
-                        let du = if lone(0, gap, period, sign)? {
-                            0.0
-                        } else {
-                            toward(gap, period, sign) / f64::from(run)
-                        };
-                        Some(Vec2::new(du, 0.0))
+                        let du = toward(gap, period, sign) / f64::from(run);
+                        (Some(Vec2::new(du, 0.0)), Some((gap, period)))
                     }
                     (Some(ParamAxis::V), [_, Some(period)]) => {
                         let sign = if side.x < start.x { 1.0 } else { -1.0 };
                         let gap = target.y - start.y;
-                        let dv = if lone(1, gap, period, sign)? {
-                            0.0
-                        } else {
-                            toward(gap, period, sign) / f64::from(run)
-                        };
-                        Some(Vec2::new(0.0, dv))
+                        let dv = toward(gap, period, sign) / f64::from(run);
+                        (Some(Vec2::new(0.0, dv)), Some((gap, period)))
                     }
-                    _ => None,
+                    _ => (None, None),
                 };
-                if turn == Some(Vec2::ZERO) {
-                    // A pass of no turn: the loop leaves the pole where it arrived.
-                    at = Some((start, item.end_budget));
-                    (UseGeom::Point(start), [start, start])
-                } else if let Some(turn) = turn {
+                // A lone pass whose ends meet at one angle is the whole turn ([`toward`]) on
+                // one edge both ways (a seam or a slit run to the pole, out and back: one
+                // curve, no side of it); between two different edges, tangent there, the
+                // face may lie between them instead (no turn), which the loop as a whole
+                // decides ([`decided_passes`]).
+                let leaving = items.get((k + 1) % n).map(|i| i.edge);
+                if run == 1
+                    && gap.is_some_and(|(g, p)| meets(g, p))
+                    && arrived.is_some()
+                    && arrived != leaving
+                {
+                    open.push(k);
+                }
+                if let Some(turn) = turn {
                     let end = start + turn;
                     at = Some((end, item.end_budget));
                     (
@@ -1133,6 +1100,9 @@ fn place_items(
         .and_then(|p| p.as_ref())
         .map(|(_, [s, _])| *s);
     if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
+        if !open.is_empty() {
+            end = decided_passes(surface, lp, items, &mut placed, first, &open, [start, end])?;
+        }
         let w = whole(end - start, periods);
         if w != [0.0, 0.0] {
             end = unturned(items, &mut placed, first, w, periods)
@@ -2309,248 +2279,135 @@ fn meets(gap: f64, period: f64) -> bool {
     m > period * (1.0 - 1e-12) || m < period * 1e-12
 }
 
-/// A curve use at a pole pass: its pcurve as placed, whether the pole is at its interval's
-/// end (else its start), and the accuracy budget of that end.
-#[derive(Clone)]
-struct OnPole {
-    edge: EdgeId,
-    pc: Curve2,
-    interval: Extent1d,
-    at_end: bool,
-    budget: f64,
-}
+/// A use as [`place_items`] places it: its image in uv and its two ends, once placed.
+type Placed = Option<(UseGeom, [Point2; 2])>;
 
-impl OnPole {
-    /// The use moved by the whole periods in `gap` back onto the copy the gap starts on.
-    fn onto(&self, gap: Vec2, periods: [Option<f64>; 2]) -> Result<Self, PcurveWriteError> {
-        let m = whole(gap, periods);
-        if m == [0.0, 0.0] {
-            return Ok(self.clone());
-        }
-        let pc = shifted(&self.pc, [-m[0], -m[1]], periods)
-            .ok_or(PcurveWriteError::NeedsFit { edge: self.edge })?;
-        Ok(Self { pc, ..self.clone() })
-    }
+/// The most lone pole passes [`decided_passes`] weighs at once: the pin's own bound on the
+/// free pole junctions its loop closing tries (`eval/pcurve.rs` `close`, `free.len() <= 6`).
+const MOST_OPEN_PASSES: usize = 6;
 
-    /// The parameter at the middle, and the half of the interval from the pole to it.
-    fn half(&self) -> (f64, f64, f64) {
-        let (lo, hi) = (self.interval.min(), self.interval.max());
-        let mid = 0.5 * (lo + hi);
-        if self.at_end {
-            (mid, mid, hi)
-        } else {
-            (mid, lo, mid)
-        }
-    }
-
-    /// The constant coordinate `along` (0 for u) and the span of the other of a straight line
-    /// across the pole's line: a seam through the pole. `None` for any other curve.
-    fn seam(&self, along: usize) -> Option<(f64, [f64; 2])> {
-        let straight = match &self.pc {
-            Curve2::Line(l) => {
-                let d = l.direction();
-                (if along == 0 { d.x } else { d.y }) == 0.0
-            }
-            Curve2::AngleLine(l) => {
-                let across = if along == 0 {
-                    AngleAxis::V
-                } else {
-                    AngleAxis::U
-                };
-                l.axis() == across && l.rate() == 0.0
-            }
-            // A spline whose control points all stand at one coordinate along the pole's
-            // line: the curve lies in their hull, so on that line (a seam written as a
-            // spline).
-            Curve2::Nurbs(n) => n
-                .points()
-                .split_first()
-                .is_some_and(|(first, rest)| rest.iter().all(|p| p.get(along) == first.get(along))),
-            _ => false,
-        };
-        if !straight {
-            return None;
-        }
-        let (a, b) = (
-            self.pc.point(self.interval.min()),
-            self.pc.point(self.interval.max()),
-        );
-        let (c, p, q) = if along == 0 {
-            (a.x, a.y, b.y)
-        } else {
-            (a.y, a.x, b.x)
-        };
-        Some((c, [p.min(q), p.max(q)]))
-    }
-}
-
-/// Whether a lone pole pass whose ends meet at one angle (whole periods along the pole's
-/// line, coordinate `along`; [`toward`] reads that as the whole turn) is no turn, between
-/// the curve it arrives on and the one it leaves on (`[arriving, leaving]`, both on one
-/// copy), the turn running the way of `sign`; `None` when that is not decided.
+/// Decides the `open` pole passes of loop `lp` (lone passes whose ends meet at one angle,
+/// between two different edges tangent at the pole), placed as whole turns, as the pin's
+/// loop closing decides the free turns at its pole junctions (`eval/pcurve.rs` `close`):
+/// the face lies on the loop's left, so of the choices of no turn or the whole turn at each,
+/// those that close the loop (it ends where it starts, within no whole period) are read for
+/// their certified sign ([`FaceRecord::is_bounded_region`]), and the one with the fewest whole
+/// turns is taken among the positive ones (the pin's signed area past rounding, its fewest
+/// moves from its continuity, where meeting ends take no turn), or among all of them where
+/// every closing choice is proved of one sign: the writer is not told the face's sense (an
+/// importer reads it from this sign afterwards; a full horn torus as a void in a cube, pin
+/// #23153, has both its closing choices negative). Two closing choices of one sign differ by a
+/// whole turn one way at one pole and the other way at the other, which adds the whole
+/// surface between and covers the face's region again, so the fewest is the face. A pass
+/// made no turn becomes a point and the uses after it in the walk move back by its turn.
+/// `[start, end]` are where the walk starts and where it ends as placed; gives the new end.
 ///
-/// The two curves are tangent at the pole. The face lies to the turn's side (`sign`) of the
-/// arriving curve and to the other side of the leaving one; it lies between them (no turn,
-/// a sector of no angle: a boundary circle through a sphere's pole along its seam's
-/// meridian, brep-bench's napkin ring with its ball's poles on its rims) when the leaving
-/// curve is on the turn's side of the arriving one, else all round the pole (a whole turn).
-///
-/// **Decided, not sampled.** One of the two must be the pole's seam: a straight line across
-/// the pole's line at `c`, spanning `[b0, b1]` across it. The other's half from the pole to
-/// its middle must be enclosed within that span across. Boundary curves of one face do not
-/// cross inside their spans (the loop is valid; the pin's parity), so that half, starting at
-/// the pole, cannot pass the seam line or any copy of it while it stays within its span: its
-/// middle's side of `c` is its side all along it. The middle must stand off the seam by more
-/// than the rounding there, its 3D distance from the seam's point at its height over the
-/// face's zone plus both ends' budgets, else `None`. Arriving and leaving on seams (one line
-/// both ways: a cap's loop going up one side of its seam and down the other) is the whole
-/// turn, as before.
-///
-/// One edge arriving and leaving (a seam or a slit to the pole and back, written on the
-/// one copy whatever its shape) is the whole turn: the face lies on both sides of it.
-///
-/// Neither a seam (a boundary circle passing beside a sphere's pole, closer than the zone,
-/// merged onto it: its two pieces leave the pole along the meridian nearest it, one each
-/// side): each curve's half from the pole to its middle must be enclosed on one side of the
-/// meridian `c` the pass meets at (along `along`, within the rounding [`meets`] reads the
-/// meeting with), the two on opposite sides, and each middle must stand off the meridian as
-/// above. The curves then cross the meridian at the pole, and the leaving one's side is its
-/// side of the arriving one. Both on one side (a cusp), or either half not enclosed on one
-/// side: `None`.
-fn unturning(
+/// **Decided, not sampled:** each choice is read from the loop's certified sign, and a
+/// choice is taken only when it is the one closing choice of the wanted sign with that few
+/// whole turns; a choice whose sign does not show is not taken. Two such choices, none, or
+/// more than [`MOST_OPEN_PASSES`] passes refuse with [`PcurveWriteError::PoleTurnUndecided`].
+/// A boundary circle through a sphere's pole along its seam's meridian (brep-bench's napkin ring with its ball's poles on its rims) passes
+/// one pole beside the seam with no turn; a circle a resolution beside both poles bounds a
+/// cap with no turn at either and the rest of the ball with a whole turn at both.
+fn decided_passes(
     surface: &Surface,
-    along: usize,
-    sign: f64,
-    [arriving, leaving]: [&OnPole; 2],
-    zone: f64,
-    period: f64,
-) -> Option<bool> {
-    // One edge both ways (a seam or slit to the pole and back): the face lies on both sides
-    // of it, all round the pole.
-    if arriving.edge == leaving.edge {
-        return Some(false);
-    }
-    let (curve, is_arriving, (c, [b0, b1])) = match (arriving.seam(along), leaving.seam(along)) {
-        (Some(_), Some(_)) => return Some(false),
-        (None, Some(s)) => (arriving, true, s),
-        (Some(s), None) => (leaving, false, s),
-        (None, None) => {
-            let end = arriving.pc.point(if arriving.at_end {
-                arriving.interval.max()
-            } else {
-                arriving.interval.min()
-            });
-            let c = if along == 0 { end.x } else { end.y };
-            let reach = zone + arriving.budget + leaving.budget;
-            let sa = beside_meridian(surface, along, arriving, c, period, reach)?;
-            let sl = beside_meridian(surface, along, leaving, c, period, reach)?;
-            return (sa != sl).then_some(sl * sign > 0.0);
-        }
+    lp: usize,
+    items: &[Item],
+    placed: &mut [Placed],
+    first: usize,
+    open: &[usize],
+    [start, end]: [Point2; 2],
+) -> Result<Point2, PcurveWriteError> {
+    let undecided = PcurveWriteError::PoleTurnUndecided {
+        lp,
+        at: open.first().copied().unwrap_or(first),
     };
-    let (mid, h0, h1) = curve.half();
-    let bx = curve.pc.enclose_over(h0, h1);
-    let across = if along == 0 { bx.y } else { bx.x };
-    let within = across.lo >= b0 && across.hi <= b1;
-    if !within {
-        return None;
+    if open.len() > MOST_OPEN_PASSES {
+        return Err(undecided);
     }
-    let m = curve.pc.point(mid);
-    let (d, on_seam) = if along == 0 {
-        (m.x - c, Point2::new(c, m.y))
-    } else {
-        (m.y - c, Point2::new(m.x, c))
-    };
-    let sep = (surface.point(m) - surface.point(on_seam)).length();
-    // NaN stands off by nothing.
-    if sep.partial_cmp(&(zone + arriving.budget + leaving.budget))
-        != Some(core::cmp::Ordering::Greater)
-    {
-        return None;
-    }
-    // The leaving curve on the turn's side of the arriving one.
-    Some(if is_arriving {
-        d * sign < 0.0
-    } else {
-        d * sign > 0.0
-    })
-}
-
-/// The most enclosures [`beside_meridian`] takes of a half in pieces (a curve passing a
-/// hair from the pole straddles the meridian only in the chain of pieces next to it, two
-/// a halving).
-const BESIDE_PIECES: u32 = 256;
-
-/// The side (+1 or -1, along `along`) of the meridian at `c` on which `curve`'s half from
-/// the pole to its middle lies: its enclosure on that side, within the rounding [`meets`]
-/// reads a meeting with (`period * 1e-12`), and its middle standing off the meridian by more
-/// than `reach` in space. The half is enclosed in pieces, halved where a piece straddles the
-/// meridian; a piece whose points the surface's box over its enclosure keeps within `reach`
-/// of the pole has no side (a curve passing a hair from a pole swings round it there, and
-/// within the reach the pass is one point). `None` otherwise: a piece on the other side, or
-/// one still straddling away from the pole after [`BESIDE_PIECES`] enclosures.
-fn beside_meridian(
-    surface: &Surface,
-    along: usize,
-    curve: &OnPole,
-    c: f64,
-    period: f64,
-    reach: f64,
-) -> Option<f64> {
-    let (mid, h0, h1) = curve.half();
-    let tol = period * 1e-12;
-    let pole_end = if curve.at_end { h1 } else { h0 };
-    let pole = surface.point(curve.pc.point(pole_end));
-    // The half in pieces: each enclosed on one side, or (next to the pole, where the angle
-    // round it swings and its enclosure with it) wholly within `reach` of the pole, where the
-    // pass is one point and has no side.
-    let mut side: Option<f64> = None;
-    let mut pieces = vec![(h0, h1)];
-    let mut taken = 0_u32;
-    while let Some((a, b)) = pieces.pop() {
-        taken += 1;
-        if taken > BESIDE_PIECES {
-            return None;
-        }
-        let bx = curve.pc.enclose_over(a, b);
-        let span = if along == 0 { bx.x } else { bx.y };
-        let here = if span.lo >= c - tol {
-            Some(1.0)
-        } else if span.hi <= c + tol {
-            Some(-1.0)
-        } else {
-            None
-        };
-        match (here, side) {
-            (Some(h), None) => side = Some(h),
-            (Some(h), Some(s)) if h == s => {}
-            (Some(_), Some(_)) => return None,
-            (None, _) => {
-                let near = Extent2d::from_bounds(bx.x.lo, bx.y.lo, bx.x.hi, bx.y.hi)
-                    .and_then(|e| surface.box_over(e))
-                    .is_some_and(|x| x.max_distance_to_point(pole) <= reach);
-                if near {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let n = items.len();
+    let walk = |k: usize| (k + n - first) % n;
+    let shell = crate::id::ShellId::from_raw(0);
+    // (whole turns kept, the loop's sign, the choice's uses, its end), for the choices that
+    // close.
+    let mut closing: Vec<(u32, Option<bool>, Vec<Placed>, Point2)> = Vec::new();
+    for mask in 0_u32..(1 << open.len()) {
+        let mut cand = placed.to_vec();
+        let mut at = end;
+        for (bit, &k) in open.iter().enumerate() {
+            if mask & (1 << bit) == 0 {
+                continue;
+            }
+            let Some(Some((_, [s, e]))) = cand.get(k).cloned() else {
+                return Err(undecided);
+            };
+            let d = e - s;
+            let back = whole(-d, periods);
+            if let Some(slot) = cand.get_mut(k) {
+                *slot = Some((UseGeom::Point(s), [s, s]));
+            }
+            for (i, slot) in cand.iter_mut().enumerate() {
+                if walk(i) <= walk(k) {
                     continue;
                 }
-                let m = 0.5 * (a + b);
-                // A NaN end halves forever: the count above ends it.
-                if m <= a || m >= b {
-                    return None;
+                let (Some(item), Some((geom, ends))) = (items.get(i), slot.as_mut()) else {
+                    continue;
+                };
+                *geom = moved(geom, back, periods)
+                    .ok_or(PcurveWriteError::NeedsFit { edge: item.edge })?;
+                *ends = [ends[0] - d, ends[1] - d];
+            }
+            at -= d;
+        }
+        if whole(at - start, periods) != [0.0, 0.0] {
+            continue;
+        }
+        let uses = items
+            .iter()
+            .zip(&cand)
+            .filter_map(|(item, p)| {
+                let (geom, _) = p.as_ref()?;
+                let mut u = EdgeUse::new(item.edge, item.sense, geom.clone());
+                if let Kind::Curve { bound, .. } = &item.kind {
+                    u.bound.clone_from(bound);
                 }
-                pieces.push((a, m));
-                pieces.push((m, b));
+                Some(u)
+            })
+            .collect();
+        let face = FaceRecord::new(surface.clone(), [shell, shell], vec![LoopRecord::new(uses)]);
+        let kept = u32::try_from(open.len()).unwrap_or(u32::MAX) - mask.count_ones();
+        closing.push((kept, face.is_bounded_region(), cand, at));
+    }
+    // Every closing choice proved of one sign: the face's sense (which the loop writer is not
+    // told: an importer reads it from this sign) does not tell them apart, and the fewest
+    // whole turns is the face. Of mixed signs, the positive ones, as the pin asks.
+    let first_sign = closing.first().and_then(|c| c.1);
+    let one_sign = first_sign.is_some() && closing.iter().all(|c| c.1 == first_sign);
+    let want = if one_sign { first_sign } else { Some(true) };
+    let mut best: Option<usize> = None;
+    let mut tied = false;
+    for (i, c) in closing.iter().enumerate() {
+        if c.1 != want {
+            continue;
+        }
+        match best.and_then(|b| closing.get(b)) {
+            Some(b) if b.0 < c.0 => {}
+            Some(b) if b.0 == c.0 => tied = true,
+            _ => {
+                tied = false;
+                best = Some(i);
             }
         }
     }
-    let side = side?;
-    let m = curve.pc.point(mid);
-    let on = if along == 0 {
-        Point2::new(c, m.y)
-    } else {
-        Point2::new(m.x, c)
-    };
-    let sep = (surface.point(m) - surface.point(on)).length();
-    // NaN stands off by nothing.
-    (sep.partial_cmp(&reach) == Some(core::cmp::Ordering::Greater)).then_some(side)
+    match best.and_then(|b| closing.into_iter().nth(b)) {
+        Some((_, _, cand, at)) if !tied => {
+            placed.clone_from_slice(&cand);
+            Ok(at)
+        }
+        _ => Err(undecided),
+    }
 }
 
 /// A loop that passes one pole twice (a cut ending at the pole the face's own pole use
