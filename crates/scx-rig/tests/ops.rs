@@ -387,8 +387,8 @@ fn a_sphere_less_a_box_corner_is_seven_eighths() {
 #[test]
 fn an_op_with_no_scx_mapping_names_itself() {
     assert_eq!(
-        go("transform_face", "{}", &[]).err(),
-        Some(Land::Unsupported("op transform_face".into()))
+        go("no_such_op", "{}", &[]).err(),
+        Some(Land::Unsupported("op no_such_op".into()))
     );
 }
 

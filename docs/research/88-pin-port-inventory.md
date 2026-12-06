@@ -40893,6 +40893,34 @@ The rest of PF1044. The pin's `solidcore_ops::sweep::controlled::sweep_controlle
 - Mapping: `solidcore::prism::sheet::planar_face_regions_with_data` (each_span), `solidcore::prism::section::plane_section_regions`, `solidcore_ops::prism::planar_faces_on`, `solidcore_ops::prism::plane_section_regions` -> as before, now whole for multi-span edges.
 - Test: `scx-make planar_free_form_edges::a_cap_bounded_by_a_two_span_edge_is_read_span_by_span` (the bulged prism's top edge knot-inserted to two spans, same curve: two cubics, area 100 + 153/10 exact, owes PinRetry; the one-span cap owes nothing).
 - sampled: none. retries: `crates/scx-boolean/src/planar.rs` NURBS arm, the pin's `read_pieces` span-by-span retry inside `scx_planar::edge_segments` (Owed::PinRetry, RD3), now reached from planar_faces_on and plane_section_regions. slow-downs: not measured, batch case-cost; an edge the whole read refuses is read a second time span by span (it used to refuse there). solidcore bugs: none.
+## PF1470 as built (12-06): the rig's transform_face arm (swap-misc2 slice 1)
+
+SolidCraft's `transform_face` (the pin's `solidcore_ops::offset::transform_face`) turns one face's
+surface about an axis, then moves it, and lets the other faces meet it again. scx's
+`scx_local::move_faces` had a translation and a rotation but not the two in one. It now has
+`Motion::TurnThenShift { point, axis, angle, shift }`, the pin's `FaceMotion::new` (rotate about the
+axis through the point, then translate): one rigid map, `translation(shift) * rotation`, taken by
+the same rigid route as the other two (exact surface images, rigid carry, PF1430's moves beside a
+round). A shift that is not finite, or a composed map that is not, is `MoveRefusal::NotFinite`.
+
+The rig's `transform_face` arm reads the pick, `translate`, `origin`, `axis` and `angle` and calls
+`move_faces` with one face. A zero axis is malformed input even with no turn, as the pin's
+`FaceMotion::new` refuses it. A motion that leaves the surface as it was returns the operand (the
+pin's `Ok(false)`).
+
+Mapping: `FaceMotion::new` -> `scx_local::motion::Motion::TurnThenShift` (whole; ledger row
+updated). `transform_face` stays mapped to `move_faces` (PF855).
+
+Rig: shell/transform-face-tilt unsupported (op transform_face) -> built truth (1700 mm³, the
+closed form the case states).
+
+Tests: `move_faces::a_top_turned_then_lifted_is_the_pins_face_motion` (new): the rig case's
+motion, 1700; lifted first and then turned, 100 (15 + 2√2), so the order is held; no turn is
+the translation (1200); no shift is the rotation (1500); a NaN shift refused `NotFinite`. The
+pin's kernel_cases `transform-face-tilt` is the rig case itself.
+
+sampled: none. retries: none. slow-downs: none added: one more affine product per call
+(not measured, batch case-cost). solidcore bugs: none.
 
 ## swap-audit2 port slice 3 as built (12-06): PF1477, and the trimmed-surface sense probe
 

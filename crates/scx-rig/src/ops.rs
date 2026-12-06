@@ -50,6 +50,7 @@ pub const MAPPED: &[&str] = &[
     "make_torus",
     "thicken",
     "offset_faces",
+    "transform_face",
     "draft",
     "merge_faces",
     "screw_sweep",
@@ -139,6 +140,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "transform" => transform(params, inputs, cx),
         "thicken" => thicken(params, inputs, cx),
         "offset_faces" => offset_faces(params, inputs, cx),
+        "transform_face" => transform_face(params, inputs, cx),
         "draft" => draft(params, inputs, cx),
         "merge_faces" => merge_faces(params, inputs, cx),
         "untrim_face" => untrim_face(params, inputs, cx),
@@ -731,6 +733,41 @@ fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran
             work: d.report.work,
         })
         .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `transform_face` (`face`, `translate`, `origin`, `axis`, `angle`) of one operand:
+/// [`scx_local::move_faces`] of the picked face by [`scx_local::Motion::TurnThenShift`], the
+/// pin's `FaceMotion` (turned `angle` radians about `axis` through `origin`, then moved by
+/// `translate`); the other faces meet the moved one again. A zero axis is not well formed,
+/// even with no turn (the pin's `FaceMotion::new`). A motion that leaves the face's surface as
+/// it was returns the operand as it was (the pin's `Ok(false)`).
+fn transform_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    use scx_local::Motion;
+    let o = one("transform_face", inputs)?;
+    let (Some(shift), Some(point), Some(axis), Some(angle)) = (
+        vector(get(p, "translate")),
+        point(get(p, "origin")),
+        vector(get(p, "axis")).and_then(Vec3::normalized),
+        num(get(p, "angle")),
+    ) else {
+        return Err(input("transform_face", "translate, origin, axis or angle"));
+    };
+    let faces = picked("transform_face", crate::pick::faces(get(p, "face"), o, cx))?;
+    let [face] = faces.as_slice() else {
+        return Err(input("transform_face", "face: one face"));
+    };
+    let by = Motion::TurnThenShift {
+        point,
+        axis,
+        angle,
+        shift,
+    };
+    scx_local::move_faces(o.body, &[*face], by, cx)
+        .map(|d| Ran {
+            body: d.body,
+            work: d.report.work,
+        })
+        .map_err(|e| landed(e.kind(), &format!("transform_face {e}")))
 }
 
 /// `draft` (faces, neutral plane, pull, angle) of one operand: `scx_offset::draft_faces`, the

@@ -3,8 +3,8 @@
 //! each face's moved surface and gives them to [`replace_faces`](crate::replace_faces),
 //! which closes the body around them.
 //!
-//! - **[`Motion::Translate`] and [`Motion::Rotate`]** map each face's surface by the rigid map
-//!   ([`Surface::transformed`]): an exact image of a plane, cylinder, cone, sphere or torus.
+//! - **[`Motion::Translate`], [`Motion::Rotate`] and [`Motion::TurnThenShift`]** map each
+//!   face's surface by the rigid map ([`Surface::transformed`]): an exact image of a plane, cylinder, cone, sphere or torus.
 //! - **[`Motion::Offset`]** is `scx_surface`'s closed-form offset (research 80 `OF2a`) along the
 //!   face's outward normal, the side the material is not on: a positive distance grows the
 //!   solid at that face, a negative one cuts into it. A sheet's face has no outward side
@@ -99,6 +99,19 @@ pub enum Motion {
         axis: UnitVec3,
         /// The turn, radians.
         angle: f64,
+    },
+    /// Every named face turns as [`Motion::Rotate`] does, then moves by `shift`: the pin's
+    /// `FaceMotion` (`transform_face`'s rotation about the axis, then its translation), one
+    /// rigid map.
+    TurnThenShift {
+        /// A point of the axis.
+        point: Point3,
+        /// The axis's direction.
+        axis: UnitVec3,
+        /// The turn, radians.
+        angle: f64,
+        /// The move after the turn.
+        shift: Vec3,
     },
     /// Every named face moves along its outward normal by this distance: positive grows the
     /// solid there.
@@ -227,6 +240,23 @@ pub fn move_faces(
             Affine::rotation(point, axis.as_vec(), angle)
                 .map_err(|_| LocalError::from(MoveRefusal::NotFinite))?,
         ),
+        Motion::TurnThenShift {
+            point,
+            axis,
+            angle,
+            shift,
+        } => {
+            if !shift.is_finite() {
+                return Err(MoveRefusal::NotFinite.into());
+            }
+            let turn = Affine::rotation(point, axis.as_vec(), angle)
+                .map_err(|_| LocalError::from(MoveRefusal::NotFinite))?;
+            let map = Affine::translation(shift) * turn;
+            if !map.is_finite() {
+                return Err(MoveRefusal::NotFinite.into());
+            }
+            Some(map)
+        }
         Motion::Offset(d) => {
             if !d.mm().is_finite() {
                 return Err(MoveRefusal::NotFinite.into());
