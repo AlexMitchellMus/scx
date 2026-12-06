@@ -343,14 +343,6 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
-    /// Four or more equal rounds meet at a vertex where no one ball touches every support:
-    /// the solid shrunk by the radius has an edge there that the body has not, so the corner
-    /// splits into two balls and a round along that edge, which no builder here makes (row
-    /// `BL29c`; the corner one ball closes is row `BL29b`'s).
-    SplitApex {
-        /// The vertex.
-        vertex: VertexId,
-    },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
     /// the edge and another edge of that face leave it along one tangent, the other not
     /// blended and of the other convexity, or blended and of the same, so no blend of any size
@@ -693,7 +685,6 @@ impl InsertError {
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
             | Self::Crowded { .. }
-            | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
             | Self::Consumed { .. }
@@ -747,7 +738,6 @@ impl InsertError {
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::Crowded { .. } => "blend_crowded",
-            Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
             Self::EndFaces { .. } => "blend_end_faces",
@@ -811,7 +801,6 @@ impl InsertError {
             } => None,
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
             Self::EndFaces { .. } => Some("BL14h"),
-            Self::SplitApex { .. } => Some("BL29c"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
@@ -854,10 +843,6 @@ impl fmt::Display for InsertError {
                 f,
                 "the corner at the vertex is {kind} (row {})",
                 self.row().unwrap_or("BL9")
-            ),
-            Self::SplitApex { .. } => write!(
-                f,
-                "four or more equal rounds meet at the vertex, where no one ball touches every face: the corner splits (row BL29c)"
             ),
             Self::CliffTouch { .. } => write!(
                 f,
@@ -4820,11 +4805,6 @@ fn refuse_corners(
                     why: *why,
                 });
             }
-            // four or more rounds no one ball closes (row BL29c)
-            CornerRoute::Unsupported {
-                event: CornerEvent::Ball,
-                ..
-            } => return Err(InsertError::SplitApex { vertex: *vertex }),
             // the rails cross where the two edges fold back on each other. Two chamfers there
             // are built in turns ([`turned_over_in_turns`]), never in a Mixed corner (row
             // BL65): its concave bevel is not cut by the convex one, a wrong solid (row

@@ -46705,6 +46705,45 @@ twisted-cubic wall, `// perf:` at `scx_surface::health::certify_unfolded`; nets 
 nothing; case-cost not run (per gate batch, by the coordinator). sampled: none new (the health
 verdict stays `Owed::SurfaceHealth`). solidcore bugs: `check-folds-from-closed-net` (new, docs/12).
 pin-shape: none.
+
+## blend-corner2 port slice 3 as built (12-06, area-blend-corner2-3)
+
+PF1297, row `BL29c` (coordinator ruling 12-06 "BL29c split apex -> setback fill", superseding research 80's refusal):
+a vertex of four or more equal plane rounds whose inner planes (offset by `r`) meet neither in one point nor on one
+ridge long enough to build now goes to scx's setback vertex blend instead of `blend_split_apex`.
+
+- `corner::classify`: `Apex::Split` routes `ViaSetback { Setback, Crowded }` (the same route as any other crowded
+  round corner), so the pass's `corner_fill` fills it, G1 to the rounds under the fill's certificate. A fill, not the
+  rolling ball: no exact claim.
+- `corner::shrunk_apex`: a ridge no longer than the resolution's approximation (`floor / RIDGE`, 5e-6 at the default
+  zone) is one ball (`Apex::One`); a ball at the ridge's middle stands within half its length of every inner plane.
+  A ridge between that and the floor (100 times it) is `Split`, so the fill. `ridge` no longer takes the floor;
+  `Ridge::span` gives its length.
+- `InsertError::SplitApex` (`blend_split_apex`) removed: nothing routes to it now.
+- results against the pin:
+  - pentagonal apex rounds by 1: 907.732621900556 vs the pin's 907.732621900553, 21 faces each; the whole pentagonal
+    pyramid rounded: 866.754978385446 vs 866.754978385445, 31 faces each. scx's setback fill and the pin's N-sided
+    fill agree here to 4e-15 relative.
+  - the pyramid a hair off square (ridge 4.5e-6, now one ball): 502.993635765420, 18 faces; the pin 502.993684746703,
+    19 faces; the hip roof's truth (Steiner) 502.993630029198. scx stands 1.1e-8 off the truth, the pin 1.1e-7.
+  - ten times further off square (ridge 4.5e-5, the fill): 502.777299926679, 25 faces; the hip roof's truth
+    503.001478665291 (4.5e-4 off). A different fill shape, not a wrong result; the true corner there is two balls and
+    a ridge round shorter than the floor.
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: BL29c built; three of four rounds, RailsCross,
+  BL10 and BL12 left).
+- tests: `pf1297_pin_built_corners` un-ignored `the_pentagonal_apex_s_rounds_build_as_the_pin_s`,
+  `the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s`,
+  `the_pyramid_a_hair_off_square_rounded_everywhere_builds_as_the_pin_s` (each asserts scx_check Solid and the pin's
+  volume to 1e-6). `crowded_ball` changed on purpose: `a_pyramid_apex_whose_ridge_is_too_short_to_build_is_refused_by_name`
+  is replaced by `a_pyramid_apex_whose_ridge_is_under_the_approximation_takes_one_ball` (one ball, the truth to 1e-7,
+  18 faces) and `a_pyramid_apex_whose_ridge_is_too_short_to_build_takes_the_setback_fill` (the fill, Solid, the truth
+  to 1e-3, 25 faces); `a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_is_refused_by_name` is now
+  `..._takes_the_setback_fill` (Solid, deterministic, 31 faces). Both refusals they asserted are gone on purpose.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run (release): pentagonal apex
+  rounds by 1, scx 6938M vs the pin 26172M (0.27x). Before this slice scx refused it.
+- sampled: none. retries: none. slow-downs: none (refused cases now build; nothing else routes differently).
+- solidcore bugs: none.
+- pin-shape: none (scx's own setback fill, not the pin's N-sided patch).
 ## blend-split-b port slice 1 as built (12-06): PF1595 two tori turning on a plane
 
 PF1595 (PF1371 split B): 13 fillets_pin_tests calls the pin builds were refused
