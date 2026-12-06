@@ -135,7 +135,7 @@ fn hyperbola_and_parabola_spans() {
     let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let hyp = curve(2, &knots, &pts, Some(&[1.0, 1.5, 1.0]));
     let segs = nurbs_segments(&hyp).unwrap();
-    assert!(matches!(segs.as_slice(), [Segment::Hyperbola { weight, .. }] if *weight == 1.5));
+    assert!(matches!(segs.as_slice(), [Segment::Conic { weight, .. }] if *weight == 1.5));
     let par = curve(2, &knots, &pts, None);
     let segs = nurbs_segments(&par).unwrap();
     assert!(matches!(segs.as_slice(), [Segment::Cubic { .. }]));

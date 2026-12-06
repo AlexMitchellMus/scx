@@ -14,7 +14,7 @@
 //! | `region_inward_bound_dotted(.., x, y, radial)` | [`inward_bound_along`] |
 //! | `Error::Refused` for an outline not finite or a conic of non-positive weight | none: a [`Region`] is finite and has neither; [`InwardBoundError::NotFinite`] for the point, the direction or an overflow |
 //! | an arc bounded by its stored radius | the larger of its two ends' distances from the centre, rounded up |
-//! | `Seg2::Bezier`, `Seg2::Conic` | none: a region holds no such segment |
+//! | `Seg2::Bezier`, `Seg2::Conic` | a region holds them as [`Segment::Bezier`] and [`Segment::Conic`] (any weight), each bounded by its control points' hull |
 
 use core::fmt;
 
@@ -152,7 +152,7 @@ fn inward(region: &Region, at: Point2, [dx, dy]: [Ivl; 2]) -> Result<f64, Inward
                 }
             }
             // in the hull of its control points (positive weights)
-            Segment::Hyperbola {
+            Segment::Conic {
                 start, apex, end, ..
             } => {
                 for p in [start, apex, end] {
