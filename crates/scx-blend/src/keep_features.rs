@@ -52,12 +52,16 @@
 //! sections). A law on a rim or on a
 //! curved support is not read. On a
 //! curved support only a cut is kept (the pin's sections keep a cut on any support, and the
-//! Boolean here does the same). A boss stands only on a plane and its walls must keep inside
-//! its footprint's column: planes and cylinders along the normal, cones about it narrowing
-//! away from the face, capped by planes square to it. Anything else (a boss on a curved
-//! support, a leaning or overhanging boss) takes the blend as it is, which refuses a
-//! footprint in the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved
-//! support too (`WallsNotUpright`).
+//! Boolean here does the same). A boss stands only on a plane. One whose walls keep inside its
+//! footprint's column (planes and cylinders along the normal, cones about it narrowing away
+//! from the face, capped by planes square to it) is put back by that column; one leaving it
+//! (widening, leaning out or overhanging) whose faces' boxes lie on its side of the support's
+//! plane is put back by a column that is the footprint's below the plane and, above it, a
+//! prism holding the boss's boxes, so the boss stands whole on its walls continued down from
+//! the footprint, as the pin's (PF1076). Anything else (a boss on a curved support, or one
+//! reaching below its support's plane) takes the blend as it is, which refuses a footprint in
+//! the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved support too
+//! (`WallsNotUpright`).
 //!
 //! **A concave edge** keeps only bosses: its round only adds material, so a boss in its band
 //! stands through the round, `R ∪ (B ∩ C)` as above, whether its top clears the fill or the
@@ -70,7 +74,8 @@
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
 //! its footprint's column at any lean and is kept here, the column under the footprint as for
-//! an upright boss. That refusal is the tolerance cap of the pin's normal test, not a limit of
+//! an upright boss, and a boss widening away from it is kept whole at any lean (the pin
+//! keeps a cone widening 11.3 degrees at the same closed form and refuses 26.6). That refusal is the tolerance cap of the pin's normal test, not a limit of
 //! the result. On a rim the pin keeps a hole but loses its void (its volume is the round's
 //! without the hole) and refuses a boss (`RoundNotSewn`); in a concave round's band it loses
 //! a boss standing through the fill. Here each is its closed form (the tests in
@@ -166,9 +171,25 @@ struct Feature {
     support: FaceId,
     /// Its faces: walls, caps, a cut's floor.
     faces: Vec<FaceId>,
-    /// A boss's column: the footprint in its frame (origin on the support, z away from the
-    /// material, towards the boss), and the footprint's box.
-    column: Option<(Frame, Vec<Segment>, Extent3d)>,
+    /// A boss's column (`None` for a cut).
+    column: Option<Column>,
+}
+
+/// A boss's column: what of the body stands in it is put back on the round.
+struct Column {
+    /// The footprint's frame: origin on the support, z away from the material, towards the
+    /// boss.
+    frame: Frame,
+    /// The footprint in that frame.
+    segs: Vec<Segment>,
+    /// The footprint's box.
+    footbox: Extent3d,
+    /// For a boss leaving its footprint's column (widening, leaning or overhanging, wholly on
+    /// the boss's side of the support's plane): the rectangle `[x0, y0, x1, y1]` in the frame
+    /// that holds the boss's faces' boxes, grown by its own size each way. Above the support
+    /// the column is that rectangle's prism, below it the footprint's, the pin's walls
+    /// continued down from the footprint under a boss kept whole.
+    over: Option<[f64; 4]>,
 }
 
 /// The features `asks` keep on `body` (module docs), decided before the blend.
@@ -1104,7 +1125,8 @@ type Planar = (Vec3, Frame, Option<Vec<Segment>>);
 /// The feature whose footprint is the loop of rim edges `rim` on `support`: its faces, cut
 /// off from the rest of the body by the rim, and a boss's column; `None` where the rim is not
 /// all of one bend, the faces reach the support or an asked edge, a boss stands on a curved
-/// support (`planar` is `None`), or a boss's faces do not keep inside its column (module docs).
+/// support (`planar` is `None`), or a boss leaving its column reaches below its support's
+/// plane (module docs).
 #[allow(clippy::too_many_arguments)]
 fn feature(
     body: &Brep,
@@ -1195,14 +1217,60 @@ fn feature(
     };
     let up = if side > 0.0 { normal } else { -normal };
     let reach = footbox.max_length();
-    if !faces
+    let Some(frame) = Frame::new(o, up, frame.x().into()) else {
+        return Ok(None);
+    };
+    let over = if faces
         .iter()
         .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone))
     {
-        return Ok(None);
-    }
-    let Some(frame) = Frame::new(o, up, frame.x().into()) else {
-        return Ok(None);
+        None
+    } else {
+        // a boss leaving its column is kept whole where its faces' boxes lie on its side of
+        // the support's plane (the prism over the support then holds it, and nothing of the
+        // body below the plane is read from it)
+        let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+        // the boxes are grown by the body's resolution, as the footprint's box is: a face
+        // box may reach below the plane as far as the footprint's does, and a zone more
+        let floor = corners(footbox)
+            .into_iter()
+            .map(|c| (c - o).dot(up))
+            .fold(0.0, f64::min)
+            - zone;
+        let mut rect = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for &f in &faces {
+            let Some(b) = body.face(f).and_then(scx_brep::Face::bounding_box) else {
+                return Ok(None);
+            };
+            for c in corners(b) {
+                let w = c - o;
+                if w.dot(up) < floor {
+                    return Ok(None);
+                }
+                let (px, py) = (w.dot(x), w.dot(y));
+                rect = [
+                    rect[0].min(px),
+                    rect[1].min(py),
+                    rect[2].max(px),
+                    rect[3].max(py),
+                ];
+            }
+        }
+        let grow = (rect[2] - rect[0]).max(rect[3] - rect[1]);
+        if !grow.is_finite() || grow <= zone {
+            return Ok(None);
+        }
+        Some([
+            rect[0] - grow,
+            rect[1] - grow,
+            rect[2] + grow,
+            rect[3] + grow,
+        ])
     };
     // the footprint seen from the boss side: x kept, y turned with z
     let segs = if side > 0.0 {
@@ -1213,7 +1281,12 @@ fn feature(
     Ok(Some(Feature {
         support,
         faces,
-        column: Some((frame, segs, footbox)),
+        column: Some(Column {
+            frame,
+            segs,
+            footbox,
+            over,
+        }),
     }))
 }
 
@@ -1413,7 +1486,13 @@ pub(crate) fn blend_kept(
             .is_some_and(|e| e.fins().any(|f| f.face == support))
     };
     for f in &kept.features {
-        let Some((frame, segs, footbox)) = &f.column else {
+        let Some(Column {
+            frame,
+            segs,
+            footbox,
+            over,
+        }) = &f.column
+        else {
             continue;
         };
         let up: Vec3 = frame.z().into();
@@ -1441,11 +1520,24 @@ pub(crate) fn blend_kept(
             .fold(0.0, f64::max)
             + whole.max_length();
         // the column's box, and the rounds that do not roll on the support kept clear of it
-        let column_box = Extent3d::hull(
-            corners(*footbox)
-                .into_iter()
-                .flat_map(|c| [c - up * depth, c + up * height]),
-        );
+        let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+        let rect_at = |[x0, y0, x1, y1]: [f64; 4], h: f64| {
+            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
+        };
+        let column_box = match over {
+            None => Extent3d::hull(
+                corners(*footbox)
+                    .into_iter()
+                    .flat_map(|c| [c - up * depth, c + up * height]),
+            ),
+            Some(r) => Extent3d::hull(
+                corners(*footbox)
+                    .into_iter()
+                    .map(|c| c - up * depth)
+                    .chain(rect_at(*r, 0.0))
+                    .chain(rect_at(*r, height)),
+            ),
+        };
         if let Some(cb) = column_box
             && let Some(other) = made.iter().filter(|m| !reaching(m, f.support)).find(|m| {
                 at.face(m.face)
@@ -1459,10 +1551,32 @@ pub(crate) fn blend_kept(
         }
         let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
             .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
-        let span = Span::new(Length::from_mm(-depth), Length::from_mm(height));
-        let column = extrude(&region, frame, span, cx)
+        let top = if over.is_some() { 0.0 } else { height };
+        let span = Span::new(Length::from_mm(-depth), Length::from_mm(top));
+        let mut column = extrude(&region, frame, span, cx)
             .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
             .body;
+        if let Some([x0, y0, x1, y1]) = *over {
+            // the prism over the support holding the boss, on the footprint's column below
+            let [a, b, c, d] =
+                [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[u, v]| Point2::new(u, v));
+            let sides = vec![
+                Segment::line(a, b),
+                Segment::line(b, c),
+                Segment::line(c, d),
+                Segment::line(d, a),
+            ];
+            let rect = Region::new(sides, Vec::new(), cx.doc.resolution())
+                .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(height));
+            let prism = extrude(&rect, frame, span, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
+                .body;
+            let joined = boolean(&column, &prism, BooleanOp::Union, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+            work += joined.report.work;
+            column = joined.body;
+        }
         // perf: SD92: a boss with a polynomial NURBS footprint makes NURBS walls on both the
         // boss and its column; these two Booleans then cost 47.7G instructions for the 4-span
         // spline boss under a round r 8 (main refused it at 0.325G; pin figure owed)

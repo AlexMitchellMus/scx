@@ -47991,3 +47991,16 @@ slow-downs: refused calls ask the carry-on's plan: +4.06G over fillets_pin_tests
 none measurable on the fillets corpus or blend_replay; case-cost per gate batch (coordinator).
 sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
 bugs: none. pin-shape: none.
+## blend-session9 port slice 2 as built (12-06): PF1076 widening bosses
+
+**Gap.** A boss in a band whose faces leave its footprint's column (a cone widening away from the face, walls leaning out or overhanging) took the blend as it is and refused `Consumed`. The pin keeps it within its fillet's angular tolerance: its walls continued down from the footprint, the boss whole above (probed at 303f928276: block 40 x 30 x 20, `fillet_edges` r 8 on the front top edge, cone r 2 at its foot about (20, 4) on the top, 5 tall: top r 2.5 23545.182453612, top r 3 23564.817407697, both 11 faces, check clean; top r 4.5 refused `KeptFeatureNotBuilt(WallsNotUpright)`).
+
+**Route.** `feature` keeps such a boss when its faces' boxes lie on its side of the support's plane (no lower than the footprint's own grown box, and a zone): `Column::over` is the rectangle in the footprint's frame holding the boss's faces' boxes, grown by its own size each way. In `blend_kept` its column is the footprint extruded from below the reaching rounds up to the plane, joined (one Boolean union of two extrusions) to that rectangle's prism from the plane to past the body; then `R ∪ (B ∩ C)` as for every kept boss. The `OtherRound` guard reads the joined column's box. A boss reaching below its support's plane still takes the blend as it is. Mapping: pin `keep_features::upright` and `FilletSession::not_upright` -> scx `keep_features::feature` (`inside_column`, else `Column::over`; the pin's refusal past its angular tolerance is a tolerance cap, not ported: Brett 12-05); pin `FilletSession::keep_features_on` partial (left: laws on rims or curved supports).
+
+**Truth.** The closed form: the block less its round r 8, plus the frustum, plus the column between the top and the round under the footprint (`column_under_footprint`). Kept to 1e-9 for tops 2.5, 3 and 4.5. The pin's two built volumes match the same closed form (its column wall in two faces: 11 vs 10).
+
+**Tests** (`tests/keep_features.rs`): added `a_widening_boss_is_kept_whole_on_its_footprint_s_column` (tops 2.5, 3, 4.5: closed form, 10 faces). None removed. The pin has no widening keep_features test; none to port.
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host): widening boss top 3: scx 0.224G vs pin 1.462G (0.15x; main refused `Consumed` at 0.0026G). The added work is one Boolean union of two extrusions per widening boss.
+
+retries: none. slow-downs: none measured over the pin (0.15x); added work is one union of two extrusions per widening boss, only for bosses main refused. sampled: none. solidcore bugs: none. pin-shape: none.
