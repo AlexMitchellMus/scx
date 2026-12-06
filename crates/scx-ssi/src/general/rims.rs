@@ -632,9 +632,77 @@ impl Work<'_> {
         Ok(Extent1d::new(to[0], to[1]).unwrap_or(over))
     }
 
-    /// A long range as a [`Stretch`], where it is one (module docs).
+    /// A long range as a [`Stretch`], where it is one (module docs), split where the side
+    /// crosses a side of the other patch ([`Self::crossings`]): each part is its own range.
     fn stretch(&mut self, rim: &Rim, over: Extent1d) -> Result<(), Cut> {
         let over = self.clipped(rim, over)?;
+        let cuts = self.crossings(rim, over)?;
+        let mut from = over.min();
+        for to in cuts.into_iter().chain([over.max()]) {
+            let part = Extent1d::new(from, to).ok_or(Cut::Undecided)?;
+            if is_long(&part, &rim.ivl) {
+                self.one_stretch(rim, part)?;
+            } else {
+                self.short(rim, part)?;
+            }
+            from = to;
+        }
+        Ok(())
+    }
+
+    /// The parameters inside `over` where `rim` crosses a side of the other patch, in order.
+    /// A pcurve on the other patch cannot run past its side, and the pin's ranges are solved
+    /// in that patch's parameters, so each ends there (`find_boundary_start_points_under`
+    /// adds one boundary curve per range): on a closed patch, at its seam, where the side
+    /// goes on from the twin side. A crossing within the tolerance of an end of `over`, or
+    /// of one found before, is that point. Each crossing is a point meeting of the two
+    /// curves ([`Curve::meetings`]); a side the curve runs along is no crossing.
+    fn crossings(&mut self, rim: &Rim, over: Extent1d) -> Result<Vec<f64>, Cut> {
+        let mut out: Vec<(f64, Point3)> = Vec::new();
+        let ends = [over.min(), over.max()].map(|t| rim.curve.point(t));
+        for side in SIDES {
+            let (axis, c, ivl) = rim.other.held(side);
+            let line = rim
+                .other
+                .n
+                .iso(axis, c)
+                .map_err(|_| Cut::Undecided)?
+                .trimmed(ivl)
+                .map_err(|_| Cut::Undecided)?;
+            let hull = Extent3d::hull(line.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)))
+                .ok_or(Cut::Undecided)?;
+            // A side that is one point (a pole) has nothing to cross.
+            if hull.max_dimension() <= EFF_ZERO {
+                continue;
+            }
+            let met = rim.curve.meetings(
+                over,
+                &Curve::Nurbs(Arc::new(line)),
+                ivl,
+                self.tol,
+                self.budget,
+                self.stop,
+            )?;
+            for m in &met.meets {
+                let &Meeting::Point { t: [x, _], .. } = m else {
+                    continue;
+                };
+                let p = rim.curve.point(x);
+                let known = ends
+                    .iter()
+                    .chain(out.iter().map(|(_, q)| q))
+                    .any(|q| (p - *q).length() <= self.tol);
+                if !known {
+                    out.push((x, p));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(out.into_iter().map(|(x, _)| x).collect())
+    }
+
+    /// A long range as a [`Stretch`], where it is one, its ends already placed.
+    fn one_stretch(&mut self, rim: &Rim, over: Extent1d) -> Result<(), Cut> {
         let [p0, p1] = [over.min(), over.max()].map(|t| rim.curve.point(t));
         let mid = rim.curve.point(over.mid());
         let (q0, d0) = self.foot(rim.other, p0)?;
