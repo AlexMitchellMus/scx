@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 scx-bodyq = { path = "../scx-bodyq" }
+# A law extension up to a target trims its strip by it (KC-23).
+scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }

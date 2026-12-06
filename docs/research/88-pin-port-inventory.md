@@ -44310,3 +44310,40 @@ none. pin-shape: none.
 retries: none (diff checked for retry shapes; the move is decided up front from the window, the knots and the accuracy).
 slow-downs: the refused-on-main op now builds (5.76 G -> 21.32 G, it does the whole Boolean now); per-call work above, not measured on the corpora (case-cost is the coordinator's per gate batch).
 sampled: none. solidcore bugs: none. pin-shape: none.
+
+## surfacing6 slice 1 as built (12-06, area-surfacing6-1): the law extension up to a target (KC-23)
+
+- New `scx_surfacing::law::law_up_to(body, edges, angle, tool, cx) -> Done<NoItems>`: the pin's
+  `extend_surface` in `ExtendMode::Law` up to a `SplitTool` (`surface_extend.rs` `law_up_to`).
+  The strip is built `REACH` (50, the pin's) body sizes long with `ruled_strip_close`, trimmed by
+  `tool` keeping the piece each picked edge's middle picks, and stitched to the sheet as
+  `law_extend` stitches it; the sheet itself is never cut. `tool` is `scx_boolean::Tool`: a
+  surface (a plane unbounded, a face's surface over its whole domain) or a sheet (sketch curves
+  swept along their normal). Turning a face pick or sketch curves into a tool is app level.
+- New `scx_boolean::trim_by(target, Tool, keep, cx)`: `trim` with a surface tool as well as a
+  sheet (the same cut, regions and picks; `trim` now calls it). No behaviour of `trim` changes.
+- A miss (`LawRefusal::Missed`): the trim refuses (the tool crosses nothing, or only slits the
+  strip), or a piece of the strip's far edge is still in the piece kept. The pin samples points
+  of each far edge against the cut (`keeps_far_edge`); scx reads it off the trim's lineage (an
+  edge of the cut that is a far edge or a piece of one), exact.
+- A fold before the target (`LawRefusal::FoldsBefore`): the pin's length search
+  (`scx_surface::ruled_strip::up_to_target`, halve while it folds, then bisect) with the pin's
+  fold refusals (`Folds`, `CutAway`) plus a planar strip whose far edge has shrunk to a point
+  (its profile refused `Degenerate::Short`), which the pin's bisection also takes as folded.
+- Mapping: pin `law_up_to` -> `scx_surfacing::law::law_up_to` (whole); `keeps_far_edge` ->
+  `law::keeps_far_edge` (whole, by lineage); `law_up_to_body`, `noted`, `kept_refusal`,
+  `reached_body`: slice 2. The pin_fn_ledger has no keys for SolidCraft kernel files.
+- Tests (scx-surfacing tests/law.rs), ported from the pin: `a_law_extension_up_to_a_face`
+  (170, 140 at 30 degrees, the box face's plane 130, the slanted plane 100 + 10t),
+  `a_law_extension_up_to_sketch_curves` (as a swept sheet; 170, 100 + 70/cos 30; half-length
+  curves missed), `a_law_extension_up_to_a_target_short_of_a_fold_or_far_out` (cone quarter
+  pi (120 - 2 sqrt 3) exact to 1e-9 where the pin meshes to 1e-3; z = 26 folds; x = 500 gives
+  5000), `a_law_extension_up_to_a_target_short_of_its_corners_meeting` (102 - 2 cos 30; z = 0.7
+  folds), `law_extensions_up_to_refused` (behind, level, angle, no edges), and
+  `a_law_extension_up_to_records_the_pins_length_search` (PinRetry only when the search
+  ran). No tests removed.
+- Rig: no arm (no traced SolidCraft call reaches law/ruled ops; see surfacing5).
+- sampled: none. retries: RD62, the pin's length search at `law_up_to` (Owed::PinRetry on the
+  result when more than one strip was built). slow-downs: not measured against the pin (the pin
+  op is SolidCraft's kernel over SMLib); scx runs the pin's structure: one strip and one trim when
+  the first strip reaches. solidcore bugs: none. pin-shape: none.
