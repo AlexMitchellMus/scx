@@ -529,6 +529,47 @@ impl Surface {
         )
     }
 
+    /// The parameters of `p` on this surface: its foot over the whole surface
+    /// ([`Self::invert`], from `near` when given), each periodic direction turned by whole
+    /// periods to lie nearest `near`, when the foot is within `tol` of `p`; `None` farther (and
+    /// for a point not finite, which no point of the surface is within `tol` of). The pin's
+    /// `eval::plan::uv::qualified_parameters` with its `unwrap`, which SolidCraft calls on a
+    /// face's bare evaluator (`FaceGeometry::parameters`, through solidcore-ops
+    /// `face_surface::chart_parameters`); `scx_bodyq::chart_parameters` is this on a face of
+    /// a body.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn chart_parameters(
+        &self,
+        p: Point3,
+        near: Option<Point2>,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, SurfaceError> {
+        if !p.is_finite() {
+            return Ok(None);
+        }
+        let foot = self.invert(p, near, None, budget, stop)?.into_foot();
+        if foot.distance.is_nan() || foot.distance > tol {
+            return Ok(None);
+        }
+        let Some(near) = near else {
+            return Ok(Some(foot.at));
+        };
+        let d = self.domain();
+        let unwrap = |x: f64, near: f64, period: Option<f64>| match period {
+            Some(q) if q > 0.0 => x - ((x - near) / q).round() * q,
+            _ => x,
+        };
+        Ok(Some(Point2::new(
+            unwrap(foot.at.x, near.x, d.u.period()),
+            unwrap(foot.at.y, near.y, d.v.period()),
+        )))
+    }
+
     /// For each of `ps`, the distance of a point of the surface near it: an upper bound of its
     /// distance from the surface. On a NURBS surface the first is the nearest point
     /// ([`Self::invert`]) and each after it is found by Newton from the last one's, the global

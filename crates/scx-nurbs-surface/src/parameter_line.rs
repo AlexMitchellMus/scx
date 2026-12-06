@@ -48,7 +48,7 @@ const MAX_BASIS_STEPS: usize = 1 << 12;
 const JOIN_RELATIVE: f64 = 1e-9;
 
 /// Why a parameter line cannot be extracted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ParameterLineError {
     /// Malformed input: the reason.

@@ -68,7 +68,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
-use scx_planar::{LoopId, Region, Segment, SegmentRef};
+use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
 use scx_surface::{
     Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
     Torus,
@@ -136,12 +136,50 @@ pub(crate) fn build(
     path: &Path,
     doc: Document,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    built(Profile::Region(profile), frame, path, doc)
+}
+
+/// The walls alone of the plain sweep of the chain `profile` ([`sweep_open`](crate::sweep_open)),
+/// as one sheet with no caps, as [`build`] builds a region's: an open chain's two end vertices
+/// each sweep an edge along every piece, the sheet's free boundary with the profile at the
+/// path's two ends.
+///
+/// # Errors
+///
+/// As [`build`]; and [`Refusal::TightArc`] where an arc piece's axis comes within the chain's
+/// corner band (a chain does not turn in place on the axis, as a region's outer loop does).
+pub(crate) fn build_open(
+    profile: &Polycurve,
+    frame: &Frame,
+    path: &Path,
+    doc: Document,
+) -> Result<Made<SweepFaces>, MakeError> {
+    built(Profile::Chain(profile), frame, path, doc)
+}
+
+/// What a sweep carries: a region's loops, capped on an open path, or a chain's walls alone.
+#[derive(Clone, Copy)]
+enum Profile<'a> {
+    Region(&'a Region),
+    Chain(&'a Polycurve),
+}
+
+fn built(
+    profile: Profile<'_>,
+    frame: &Frame,
+    path: &Path,
+    doc: Document,
+) -> Result<Made<SweepFaces>, MakeError> {
     let joined = Joined::of(path, doc);
     let plan = Plan::new(profile, frame, joined.path.as_ref().unwrap_or(path), doc)
         .map_err(|e| joined.named(e))?;
-    let mut build = Build::new(&plan, Assembly::new(&doc)?);
+    let asm = match profile {
+        Profile::Region(_) => Assembly::new(&doc)?,
+        Profile::Chain(_) => Assembly::one_sheet(&doc)?,
+    };
+    let mut build = Build::new(&plan, asm);
     let walls = joined.spread(build.walls()?);
-    let (start, end) = if plan.closed {
+    let (start, end) = if plan.closed || matches!(profile, Profile::Chain(_)) {
         (None, None)
     } else {
         (Some(build.cap(false)?), Some(build.cap(true)?))
@@ -495,6 +533,9 @@ struct Plan {
     /// The start's and the end's tangent.
     tangents: [Vec3; 2],
     closed: bool,
+    /// Whether the one loop is an open chain ([`build_open`]): its last vertex is its last
+    /// segment's end.
+    open: bool,
 }
 
 /// The unit bisector of `a` and `b`.
@@ -507,23 +548,39 @@ fn bisector(a: Vec3, b: Vec3) -> Result<Vec3, MakeError> {
 
 impl Plan {
     #[allow(clippy::too_many_lines)]
-    fn new(profile: &Region, frame: &Frame, path: &Path, doc: Document) -> Result<Self, MakeError> {
-        if profile.resolution() != doc.resolution() {
+    fn new(
+        profile: Profile<'_>,
+        frame: &Frame,
+        path: &Path,
+        doc: Document,
+    ) -> Result<Self, MakeError> {
+        let resolution = match profile {
+            Profile::Region(r) => r.resolution(),
+            Profile::Chain(c) => c.resolution(),
+        };
+        if resolution != doc.resolution() {
             return Err(MakeError::Refused(Refusal::Resolution {
-                region: profile.resolution(),
+                region: resolution,
                 document: doc.resolution(),
             }));
         }
         let zone = doc.resolution().zone().mm();
-        let mut loops: Vec<Lp> = loops_of(profile)
-            .map(|(l, turned, id)| Lp {
-                segments: l.segments().to_vec(),
-                turned,
-                id,
-                given: l.segments().len(),
-                parts: (0..l.segments().len()).map(|i| (i, Part::Whole)).collect(),
-            })
-            .collect();
+        let lp = |segments: &[Segment], turned, id| Lp {
+            segments: segments.to_vec(),
+            turned,
+            id,
+            given: segments.len(),
+            parts: (0..segments.len()).map(|i| (i, Part::Whole)).collect(),
+        };
+        let (mut loops, open): (Vec<Lp>, bool) = match profile {
+            Profile::Region(r) => (
+                loops_of(r)
+                    .map(|(l, turned, id)| lp(l.segments(), turned, id))
+                    .collect(),
+                false,
+            ),
+            Profile::Chain(c) => (vec![lp(c.segments(), false, LoopId::Outer)], !c.closed()),
+        };
         for lp in &loops {
             for (i, s) in lp.segments.iter().enumerate() {
                 if !(s.is_general()
@@ -592,7 +649,7 @@ impl Plan {
                 axes.push(AxisReach::of(centre, axis, start, &place, zone)?);
             }
         }
-        if let Some(lp) = loops.first_mut() {
+        if let (false, Some(lp)) = (open, loops.first_mut()) {
             split_touches(lp, &axes);
         }
         let outer: &[Segment] = loops.first().map_or(&[], |l| &l.segments);
@@ -660,6 +717,9 @@ impl Plan {
                         })
                     };
                     if (radius - inward).is_nan() || radius - inward < -near {
+                        return Err(tight());
+                    }
+                    if radius - inward <= near && open {
                         return Err(tight());
                     }
                     if radius - inward <= near {
@@ -765,12 +825,14 @@ impl Plan {
                 .ok_or(MakeError::Defect(Defect::Interval))?;
             let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
             for (l, lp) in loops.iter().enumerate() {
-                for (j, s) in lp.segments.iter().enumerate() {
+                // an open chain's last vertex is its last segment's end
+                let last = lp.segments.last().filter(|_| open).map(Segment::end);
+                let starts = lp.segments.iter().map(Segment::start);
+                for (j, q) in starts.chain(last).enumerate() {
                     if l == 0 && axis.get(j) == Some(&true) {
                         // it stays on the axis: no edge
                         continue;
                     }
-                    let q = s.start();
                     let length = rail_length(run, from.point(q), to.point(q));
                     if length.above(zone) != Verdict::Yes {
                         return Err(MakeError::Refused(Refusal::ShortPiece {
@@ -819,6 +881,7 @@ impl Plan {
             turns,
             tangents: [t_start, t_end],
             closed,
+            open,
         })
     }
 }
@@ -1384,15 +1447,17 @@ fn split_touches(lp: &mut Lp, axes: &[AxisReach]) {
     lp.parts = parts;
 }
 
-/// The most `d . q` over the points `q` of the loop `segments` (a region's outer loop
+/// The most `d . q` over the points `q` of the loop or open chain `segments` (a region's outer loop
 /// bounds it): at a vertex, or inside an arc where its normal is along `d`.
 pub(super) fn reach(segments: &[Segment], d: (f64, f64), zone: f64) -> f64 {
     let len = fmath::hypot(d.0, d.1);
     let phi = fmath::atan2(d.1, d.0);
     let mut most = f64::MIN;
     for s in segments {
-        let p = s.start();
-        most = most.max(d.0 * p.x + d.1 * p.y);
+        // both ends: an open chain's last end is no segment's start
+        for p in [s.start(), s.end()] {
+            most = most.max(d.0 * p.x + d.1 * p.y);
+        }
         if s.is_general() {
             // Any other curve (PF1045): its certified extent along `d`, widened by `zone`;
             // where the search fails, unbounded, which every check reads as too far.
@@ -1414,8 +1479,9 @@ pub(super) fn reach(segments: &[Segment], d: (f64, f64), zone: f64) -> f64 {
 pub(super) fn farthest(segments: &[Segment]) -> f64 {
     let mut most = 0.0_f64;
     for s in segments {
-        let p = s.start();
-        most = most.max(fmath::hypot(p.x, p.y));
+        for p in [s.start(), s.end()] {
+            most = most.max(fmath::hypot(p.x, p.y));
+        }
         if let Some(g) = arc2(s) {
             let c = fmath::hypot(g.centre.x, g.centre.y);
             if c == 0.0 || within(fmath::atan2(g.centre.y, g.centre.x), g.a0, g.sweep) {
@@ -1496,6 +1562,25 @@ impl<'p, 'd> Build<'p, 'd> {
         self.plan.loops.get(l).map_or(0, |lp| lp.segments.len())
     }
 
+    /// Loop `l`'s vertex `i`: round the loop, or an open chain's own (its end the count).
+    fn corner(&self, l: usize, i: usize) -> usize {
+        if self.plan.open {
+            i
+        } else {
+            i % self.count(l).max(1)
+        }
+    }
+
+    /// Where loop `l`'s vertex `i` lies in the profile: the start of segment `i`, an open
+    /// chain's end the end of its last.
+    fn corner_point(&self, l: usize, i: usize) -> Result<Point2, MakeError> {
+        let n = self.count(l);
+        if self.plan.open && i == n && n > 0 {
+            return Ok(self.segment(l, n - 1)?.end());
+        }
+        Ok(self.segment(l, i)?.start())
+    }
+
     /// Stored segment `i` of loop `l` as the region numbers it.
     fn at(&self, l: usize, i: usize) -> Result<SegmentRef, MakeError> {
         self.plan
@@ -1518,7 +1603,7 @@ impl<'p, 'd> Build<'p, 'd> {
 
     /// Whether the outer loop's vertex `i` stays on arc piece `p`'s axis.
     fn on_axis(&self, p: usize, l: usize, i: usize) -> bool {
-        let i = i % self.count(l).max(1);
+        let i = self.corner(l, i);
         l == 0
             && self
                 .plan
@@ -1553,7 +1638,7 @@ impl<'p, 'd> Build<'p, 'd> {
     }
 
     fn vertex(&mut self, k: usize, l: usize, i: usize) -> Result<VertexId, MakeError> {
-        let i = i % self.count(l).max(1);
+        let i = self.corner(l, i);
         let k = self.first_section(k, |p| self.on_axis(p, l, i));
         let (k, place) = self.section(k)?;
         if let Some(&v) = self.vertices.get(&(k, l, i)) {
@@ -1566,7 +1651,7 @@ impl<'p, 'd> Build<'p, 'd> {
         };
         let v = match turn {
             Some((point, acc)) => self.asm.vertex_within(point, acc)?,
-            None => self.asm.vertex(place.point(self.segment(l, i)?.start()))?,
+            None => self.asm.vertex(place.point(self.corner_point(l, i)?))?,
         };
         self.vertices.insert((k, l, i), v);
         Ok(v)
@@ -1652,7 +1737,7 @@ impl<'p, 'd> Build<'p, 'd> {
     /// The edge along piece `p` from segment `i`'s start: a line, or a circle about an arc
     /// piece's axis.
     fn rail(&mut self, p: usize, l: usize, i: usize) -> Result<(EdgeId, Sense), MakeError> {
-        let i = i % self.count(l).max(1);
+        let i = self.corner(l, i);
         if let Some(&e) = self.rails.get(&(p, l, i)) {
             return Ok(e);
         }
@@ -1670,7 +1755,7 @@ impl<'p, 'd> Build<'p, 'd> {
                 foot, axis, angle, ..
             } => {
                 let (_, place) = self.section(p)?;
-                let q = place.point(self.segment(l, i)?.start());
+                let q = place.point(self.corner_point(l, i)?);
                 let centre = foot + axis * (q - foot).dot(axis);
                 let radial = q - centre;
                 let frame = Frame::new(centre, axis, radial)

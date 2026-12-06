@@ -177,6 +177,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`hemisphere-thickened-by-its-radius`](#hemisphere-thickened-by-its-radius): a half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
+- [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 
 **Suspected**
 
@@ -548,7 +549,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a block 20 × 20 × 10 with a pocket 4 × 4 in its top, 5 deep, from (2.5, 2.5). The upright edge at (0, 0) is chamfered by 5.
 - Truth: the chamfer's plane x + y = 5 holds the pocket's upright edge at (2.5, 2.5), z from 5 to 10. The material beside that edge has no thickness there, so four faces meet along it and no manifold solid exists.
 - solidcore: a body of 12 faces, 28 edges and 18 vertices, with the pocket's edge lying loose in the chamfer's face, and no error. A pocket that crosses the line is refused as too large.
-- scx: refuses (the trim's Boolean cannot place the pocket's upright edge; a pocket of another depth is refused as `RollWhy::Blocked`).
+- scx: refuses as `RollWhy::Blocked` at every depth (until PF902 the trim's Boolean could not place the pocket's upright edge when the pocket was half as deep as the edge is long).
 - Evidence: `crates/scx-blend/tests/end_section.rs`, `a_chamfer_that_opens_a_pocket_is_refused`; research 88, "PF819 as built".
 - Seen: current pin.
 
@@ -1498,6 +1499,14 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 **solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's names the vertex.** SolidCraft builds such parts on purpose: two blocks joined only at a corner point (`fillets/cov-chamfer-concave-edge-through-up-down-joined-squares`, body `b12`, vertex at (0, 0, 0); `shell/cov-shell-up-down-joined-squares-open-at-a-side-wall`, `b15`), and a hole whose rim touches the bottom face, so the material between them has no thickness at two points (`fillets/1390-chamfer-hole-rim-touching-bottom`, `b13`, vertices at (10, 0, 0) and (10, 20, 0)). Truth, from the records alone: walking the corners of the faces at each of those vertices (each loop's use ending there and the next use) gives two separate cycles, three faces in each, so the boundary there is two cones meeting at a point, not one disc. solidcore: `check(All)` is valid (it has no vertex-manifold test). scx: `scx_check` at every scope lists `Finding::VertexNotManifold { pieces: 2 }`. The contract already allows such a vertex where contacts are allowed (PINCHED POLE ruling, 12-06). Neither answer is wrong about the solid; SolidCraft's feature check must not fail on this finding alone (PF1488 mapping). Evidence: research 88, "check1 slice 1 as built" (PF1499). Current pin.
 
+### `delete-reach-from-old-face`
+
+**A neighbour given a reach when faces are deleted (`delete_faces_within`, the pin's extension distance): solidcore lets the neighbour's surface run on by the reach past its sides, scx asks that every point the face grows to lie within the reach of the face as it stood.** Two bodies show it. (1) A 40 x 20 x 10 block with a notch (14, 0) (30, 3) (26, 0) leaning past its far mouth, its two walls deleted, the top given a reach: the farthest point of the mouth line from the top's old edges, each over its own stretch, is where the distance to the long wall k (x - 14), with k = 3 / sqrt(265), equals the distance 26 - x to the far mouth's corner, 26 - (26 + 14k) / (1 + k) = 1.867. The short wall's line run on past (26, 0) passes nearer, 0.6 (26 - x) = 1.69. (2) A cylinder r 20 x 60 with its top rim rounded r 2, bitten by a hole r 2 at (17, 0), the round deleted: the hole cuts the old top back to r 18 at x0 = 609/34, so the new rim's point (20, 0) lies sqrt((20 - x0)^2 + 18^2 - x0^2) = 2.744 from the old top, where the round's rail circle run on through the bite gives 2.
+- The truth for "grows at most d" is the distance from the face as it stood, the closed forms above (1.867 and 2.744).
+- solidcore extends the neighbour's surface past its sides by the reach (`ext_surface_rebuild`), so what it takes as enough follows the surface and the edges' curves run on, not the old face. scx before PF1527 read the old edges unbounded, the same kind of measure: 1.69 for the notch (a reach of 1.77 was accepted while the top grows 1.867) and 2 for the bitten top. The pin itself was not probed on these two bodies.
+- scx (row `PF1527`) measures each grown part against every edge of the face's old boundary over its own interval (`scx_local::delete::farthest`, `Curve::foot_within`): the notch refuses 1.77 naming 1.867 and builds at 1.9; the bitten top refuses 2.5 naming 2.744 and builds at 2.75 (`scx-local tests/delete.rs` `a_skewed_notch_s_cap_grows_as_far_as_its_bounded_edges_say`, `a_bitten_rim_round_s_faces_grow_within_their_reach`).
+
+Evidence: the two closed forms; research 88, "defeature6 slice 3 as built"; ruled 12-06 (PF1527, option a). Current pin.
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -1648,6 +1657,15 @@ Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 sl
 - scx (row `PF1476`) turns the face's sense by the senses (`geom::untrimmed`) and reads all four with no face turned and the block's volume and area exact (`scx-step write::a_face_on_a_rectangular_trimmed_surface_is_built_on_its_basis`).
 
 Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, "swap-audit2 slice 3 as built"). Current pin.
+
+### `round-offset-corner-tube-short`
+
+**A solid shrunk by 2 with rounded joins comes out 3.47 mm3 short of material where a blind hole sits 1.5 from two sides at once.** The body is a 40 x 30 x 20 block less a blind hole r 5 from its top down to z = 10, its axis at (6.5, 6.5); the call is the pin's `offset_solid(body, -2, round)`, whose result is the cavity of a closed shell 2 thick.
+- The truth is the erosion: the block moved in by 2 (sharp at its convex edges) less the hole dilated by the ball (r 7 down to its floor, a quarter torus to the disc at z = 8), cut by the side offsets x = 2 and y = 2. Each section is the disc less two segments plus their overlap, in closed form; the torus zone by tanh-sinh quadrature split at its kink. Shell (body less cavity) 9391.829824066466.
+- The pin builds the shell 9388.361595217479 (cavity 13826.240241385). The same section with the hole one side away (axis at (6.5, 15), cut by x = 2 only) agrees with the closed form to 1e-15 (9565.499294768377), and the extended join at the corner too (9409.361567747135 against 9409.361567747137): only the rounded tube cut by both sides is short.
+- scx (row `PF1524`) rounds every piece of the floor circle the extended join splits and builds 9391.829824066464 (`scx-offset shell_open_features::a_block_with_a_hole_in_its_corner_shells_closed_rounded_to_its_closed_form`).
+
+Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Current pin.
 
 ## Fixed in solidcore
 

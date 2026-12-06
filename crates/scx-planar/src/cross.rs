@@ -1427,7 +1427,12 @@ impl<const N: usize> Piece<N> {
 enum Event {
     Meet(Meet),
     Cluster(Leaf),
-    Overlap { a: [f64; 2], b: [f64; 2] },
+    Overlap {
+        a: [f64; 2],
+        b: [f64; 2],
+    },
+    /// A piece held whole by the first walk: its index among the held pieces.
+    Held(usize),
 }
 
 /// A range narrower than the resolution whose crossings no isolation settles.
@@ -1609,30 +1614,209 @@ impl Job<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<Meet>, Vec<Overlap>), CrossError> {
-        let mut events = Vec::new();
         let root = self.root::<N>();
         let derivs = derivatives::<N>(&root.f);
-        let mut stack = vec![root];
-        while let Some(p) = stack.pop() {
+        let mut held = Vec::new();
+        let mut found = Vec::new();
+        self.walk(
+            vec![root],
+            &derivs,
+            &mut found,
+            Some(&mut held),
+            false,
+            budget,
+            stop,
+        )?;
+        if !found.iter().any(|e| matches!(e, Event::Overlap { .. })) {
+            // No shared stretch to continue: every piece held is walked as any piece.
+            let mut events = Vec::with_capacity(found.len());
+            for e in found {
+                match e {
+                    Event::Held(i) => {
+                        let p = held.get(i).cloned().into_iter().collect();
+                        self.walk(p, &derivs, &mut events, None, true, budget, stop)?;
+                    }
+                    other => events.push(other),
+                }
+            }
+            return self.gather(events, &derivs);
+        }
+        // A shared stretch runs on through the pieces beside it as far as the curves are
+        // proved within the resolution of each other: it ends where they part past the
+        // resolution (to a leaf), not where the rounding first resolves a derivative of `F` or
+        // signs its coefficients. First from each stretch's high end onwards...
+        let mut on: Vec<Event> = Vec::with_capacity(found.len());
+        for e in found {
+            match e {
+                Event::Held(i) => {
+                    let Some(p) = held.get(i).cloned() else {
+                        continue;
+                    };
+                    let after = matches!(on.last(), Some(Event::Overlap { a, .. }) if a[1] == p.lo);
+                    if !after {
+                        on.push(Event::Held(i));
+                        continue;
+                    }
+                    let (got, rest) = self.creep(p, false, budget, stop)?;
+                    on.extend(got);
+                    for q in rest {
+                        on.push(Event::Held(held.len()));
+                        held.push(q);
+                    }
+                }
+                other => on.push(other),
+            }
+        }
+        // ...then from each stretch's low end back, walking what is left.
+        let mut back: Vec<Vec<Event>> = Vec::with_capacity(on.len());
+        let mut next_lo: Option<f64> = None;
+        for e in on.into_iter().rev() {
+            match e {
+                Event::Held(i) => {
+                    let Some(p) = held.get(i).cloned() else {
+                        continue;
+                    };
+                    let (lo, hi) = (p.lo, p.hi);
+                    let mut part = Vec::new();
+                    if next_lo == Some(hi) {
+                        let (got, rest) = self.creep(p, true, budget, stop)?;
+                        // Wholly shared: the stretch may run on into the piece before.
+                        let whole = rest.is_empty();
+                        self.walk(
+                            rest.into_iter().rev().collect(),
+                            &derivs,
+                            &mut part,
+                            None,
+                            false,
+                            budget,
+                            stop,
+                        )?;
+                        part.extend(got);
+                        next_lo = whole.then_some(lo);
+                    } else {
+                        self.walk(vec![p], &derivs, &mut part, None, true, budget, stop)?;
+                        next_lo = None;
+                    }
+                    back.push(part);
+                }
+                other => {
+                    next_lo = match &other {
+                        Event::Overlap { a, .. } => Some(a[0]),
+                        _ => None,
+                    };
+                    back.push(vec![other]);
+                }
+            }
+        }
+        let events = back.into_iter().rev().flatten().collect();
+        self.gather(events, &derivs)
+    }
+
+    /// The part of a piece beside a shared stretch (at its low end, or at its high end with
+    /// `from_hi`) proved within the resolution of the implicit curve and in its range, as one
+    /// more shared stretch, by halving towards that end until a piece is proved so or is a
+    /// leaf; and the pieces left, in the order of the parameter.
+    fn creep<const N: usize>(
+        &self,
+        p: Piece<N>,
+        from_hi: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Option<Event>, Vec<Piece<N>>), CrossError> {
+        // The pieces not yet reached, the nearest last.
+        let mut ahead: Vec<Piece<N>> = Vec::new();
+        let mut cur = p;
+        let mut got: Option<([f64; 2], [f64; 2])> = None;
+        loop {
             budget.charge(1)?;
+            stop.check()?;
+            let leaf = cur.diameter() <= self.res;
+            if (leaf || cur.inside()) && self.near(&cur) {
+                let (a, b) = (
+                    [cur.lo, cur.hi],
+                    [self.b_at(&cur, false), self.b_at(&cur, true)],
+                );
+                got = Some(match got {
+                    None => (a, b),
+                    Some((ga, gb)) if from_hi => ([a[0], ga[1]], [b[0], gb[1]]),
+                    Some((ga, gb)) => ([ga[0], a[1]], [gb[0], b[1]]),
+                });
+                match ahead.pop() {
+                    Some(q) => cur = q,
+                    None => break,
+                }
+                continue;
+            }
+            if leaf || cur.depth >= MAX_DEPTH {
+                ahead.push(cur);
+                break;
+            }
+            let (l, r) = cur.halves();
+            if from_hi {
+                ahead.push(l);
+                cur = r;
+            } else {
+                ahead.push(r);
+                cur = l;
+            }
+        }
+        if !from_hi {
+            ahead.reverse();
+        }
+        Ok((got.map(|(a, b)| Event::Overlap { a, b }), ahead))
+    }
+
+    /// Settles the pieces on `stack` and their halves, in the order of the parameter, into
+    /// `events`. With `held`, a piece that would be isolated, or that is not a shared stretch
+    /// itself but is proved within the resolution of the implicit curve and in its range (or
+    /// a leaf), is held there whole ([`Event::Held`]), for [`Self::run`] to join to a shared
+    /// stretch beside it or walk as any piece.
+    fn walk<const N: usize>(
+        &self,
+        mut stack: Vec<Piece<N>>,
+        derivs: &[Poly<N>],
+        events: &mut Vec<Event>,
+        mut held: Option<&mut Vec<Piece<N>>>,
+        mut prepaid: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), CrossError> {
+        while let Some(p) = stack.pop() {
+            // A held piece walked again was charged when it was held.
+            if !core::mem::take(&mut prepaid) {
+                budget.charge(1)?;
+            }
             stop.check()?;
             if p.outside() || one_sign(&p.f).is_some() {
                 continue;
             }
+            let leaf = p.diameter() <= self.res;
             let z = zeros(&p.f);
             let identically_zero = z.as_ref().is_some_and(|z| z.at_lo as usize == p.f.len());
             if let Some(z) = z.as_ref().filter(|z| z.changes <= 1 && !identically_zero) {
-                self.isolated(&p, z, &mut events, budget, stop)?;
+                if let Some(set) = held.as_deref_mut() {
+                    events.push(Event::Held(set.len()));
+                    set.push(p);
+                } else {
+                    self.isolated(&p, z, events, budget, stop)?;
+                }
                 continue;
             }
-            let leaf = p.diameter() <= self.res;
             let shared =
-                identically_zero || (order_on(&derivs, p.lo, p.hi).is_none() && self.near(&p));
+                identically_zero || (order_on(derivs, p.lo, p.hi).is_none() && self.near(&p));
             if shared && (leaf || p.inside()) {
                 events.push(Event::Overlap {
                     a: [p.lo, p.hi],
                     b: [self.b_at(&p, false), self.b_at(&p, true)],
                 });
+                continue;
+            }
+            if let Some(set) = held.as_deref_mut()
+                && (leaf || p.inside())
+                && self.near(&p)
+            {
+                events.push(Event::Held(set.len()));
+                set.push(p);
                 continue;
             }
             if leaf {
@@ -1659,7 +1843,7 @@ impl Job<'_> {
             stack.push(r);
             stack.push(l);
         }
-        self.gather(events, &derivs)
+        Ok(())
     }
 
     fn undecided(&self, lo: f64, hi: f64) -> CrossError {
@@ -2014,7 +2198,7 @@ impl Job<'_> {
                             }
                             _ => overlaps.push(Overlap { a, b }),
                         },
-                        Event::Cluster(_) => {}
+                        Event::Cluster(_) | Event::Held(_) => {}
                     }
                 }
             }
