@@ -1928,50 +1928,14 @@ fn from_total_key(k: i64) -> f64 {
     f64::from_bits(k)
 }
 
-/// The centroid of a polygon's vertices.
-pub(crate) fn centroid(poly: &[Point2]) -> Option<Point2> {
-    let n = poly.len();
-    if n == 0 {
-        return None;
-    }
-    let (su, sv) = poly
-        .iter()
-        .fold((0.0, 0.0), |(su, sv), p| (su + p.x, sv + p.y));
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a polygon has at most eight vertices"
-    )]
-    let n = n as f64;
-    Some(Point2::new(su / n, sv / n))
-}
-
-/// Whether an overlap piece has width on `s` beyond `reach`: its centroid's point is
-/// farther than half of `reach` from the point at every side's middle. A piece the clip
-/// made within the coincidence of a line (patches that only touch) has none: the pin's
-/// one place or two, the larger tolerance and not their sum (@N3MI's survey).
-fn has_width(s: &Surface, poly: &[Point2], reach: f64) -> bool {
-    let Some(c) = centroid(poly) else {
-        return false;
-    };
-    let pc = s.point(c);
-    let n = poly.len();
-    (0..n).all(|i| {
-        let (Some(&p), Some(&q)) = (poly.get(i), poly.get((i + 1) % n)) else {
-            return false;
-        };
-        let m = Point2::new((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
-        s.point(m).distance(pc) > 0.5 * reach
-    })
-}
-
 /// Whether the faces' normals agree over `o`: at the first of a polygon's centroid and vertices
 /// where both have one (the polygons are matched vertex for vertex, so their centroids are
 /// one point too), or of the points beside a region the faces bound.
 fn same_sense(sa: &Surface, sb: &Surface, o: &SharedRegion) -> bool {
     let at: Vec<[Point2; 2]> = match o {
-        SharedRegion::Polygon(Overlap { on_a, on_b }) => centroid(on_a)
+        SharedRegion::Polygon(Overlap { on_a, on_b }) => analytic::centroid(on_a)
             .into_iter()
-            .zip(centroid(on_b))
+            .zip(analytic::centroid(on_b))
             .chain(on_a.iter().copied().zip(on_b.iter().copied()))
             .map(|(a, b)| [a, b])
             .collect(),
@@ -3013,7 +2977,7 @@ fn pairs(
             .coincident
             .into_iter()
             .filter(|o| match o {
-                SharedRegion::Polygon(o) => has_width(sa, &o.on_a, reach),
+                SharedRegion::Polygon(o) => o.has_width(sa, reach),
                 SharedRegion::InBothFaces(_) => true,
             })
             .collect();

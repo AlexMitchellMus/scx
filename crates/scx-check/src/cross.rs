@@ -119,7 +119,11 @@
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
 //! boundaries are all shared are one region or its complement (two lunes of a sphere): the
 //! complement when the classifier found them leaving a shared edge apart, and then clean;
-//! else undecided ([`Why::Enclosure`]).
+//! else undecided ([`Why::Enclosure`]). Only a shared piece the tracer gives with width
+//! (`Overlap::has_width` at the allowance, as the boolean reads it) makes the faces one
+//! surface; a piece of no width is where the patches only touch within the coincidence (a
+//! small patch beside a face, PF1516), read as touch points for shells touching and not as
+//! one surface: scoring a boundary against the other face's `sd` holds only on its surface.
 //!
 //! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
 //! when it proves every item scores within the allowance; otherwise the search runs on
@@ -187,7 +191,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Branch, CurveBound, OnSurface, Traced};
+use scx_ssi::general::{self, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
@@ -527,6 +531,15 @@ fn pair(
                 }
             }
             t.points.extend(tr.touches.iter().map(|p| (p.point, 0.0)));
+            // A shared piece of no width is a touch (module doc, coincident surfaces).
+            for r in &tr.coincident {
+                if let SharedRegion::Polygon(o) = r
+                    && !o.has_width(a.surface(), allowed)
+                {
+                    t.points
+                        .extend(o.on_a.iter().map(|&q| (a.surface().point(q), 0.0)));
+                }
+            }
         }
         t
     });
@@ -615,7 +628,14 @@ fn pair(
             });
         }
     }
-    coincident |= traced.iter().any(|t| !t.coincident.is_empty());
+    // Only a shared piece with width makes the faces one surface there; one of no width is
+    // where the patches only touch within the coincidence (`Overlap::has_width`, as the
+    // boolean reads it), and the faces' boundaries are not asked against each other for it.
+    let wide = |r: &SharedRegion| match r {
+        SharedRegion::Polygon(o) => o.has_width(a.surface(), allowed),
+        SharedRegion::InBothFaces(_) => true,
+    };
+    coincident |= traced.iter().any(|t| t.coincident.iter().any(wide));
     if coincident {
         let before = items.len();
         for (k, other) in [(0, 1), (1, 0)] {
