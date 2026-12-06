@@ -40533,3 +40533,19 @@ sampled: none. retries: none. slow-downs: none added (one filter over the floors
 **Tests.** scx-planar `find_profiles::two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (tilts 0, 1e-7, 5e-6: four profiles, outlines closed to 1e-6, the region under the narrow cap 630 + 81 pi / 2 within 1e-3). None removed.
 
 sampled: none. retries: none. slow-downs: not measured, batch case-cost; per traced vertex the candidates are kept in a short list and read twice (the turns at a vertex are few), plus one `joint_reach` per pair compared. solidcore bugs: none.
+
+## swap-thicken3 port slice 1 as built (12-06, area-swap-thicken3-1): PF1466 spline rims on a sphere (23077)
+
+Case: rig shell/23077-thicken-sphere-patch-across-its-seam{,-r50}: a patch of a sphere (R 52.5 and R 50) cut by a cylinder of radius 2.655, lying across the sphere's seam: two sphere faces, the rim's two halves recorded as NURBS curves (121 points) and a piece of the seam. Thickened 0.03 out. scx refused `Sheet(Edge{edge 0})` in `Read::of`: a rim on a face that is not a spline must be a line or circle there. The pin builds it (its side wall between an edge use and its offset, `build_side_wall_of_edgeuse_with`, already ported as `spline_rim::ruled`).
+
+Fix: a sphere's offset is a scaling of space about its centre and a plane's a translation, so any rim curve on them has its image in closed form: the curve mapped by that similarity, at its own parameter (`sheets::similar_image`, reached from `certified_image` for every curve that is not a line or circle; a NURBS curve's control points are mapped, knots and weights kept). `Read::of` accepts such rims (`moves_similar`), and `Read::wall` stands a plane on a rim that lies with its normals in one, else the wall ruled between the rim and its image (on a sphere, the cone over the rim from the centre). Other surfaces keep the refusal by kind.
+
+Mapping: `solidcore::offset::offset_executive::p1::OffsetExecutive::build_side_wall_of_edgeuse_with -> scx_offset::spline_rim::ruled (whole; now also reached from sphere and plane rims)`; `solidcore_ops::offset::thicken -> scx_offset::thicken::thicken (partial: PF1465 creases tangent at their ends, items of PF715/PF1049)`.
+
+Rows: rig 23077-thicken-sphere-patch-across-its-seam and -r50: unsupported -> built truth (whole case and #0). No other thicken rig row changed (SCX_RIG_ONLY=thicken).
+
+Tests added: scx-offset `sheets::tests::a_spline_on_a_sphere_or_plane_moves_by_the_similarity` (a rational cubic scaled about a sphere's centre and moved on a plane, point by point at the same parameter; refused on a cylinder by kind); `thicken_sphere_rim::a_sphere_patch_with_spline_rims_thickens_out_and_in` (a latitude-longitude quad whose four rims are the sphere's exact rational arcs: two planar walls, two ruled cones; 0.03 out and 0.5 in, solid, six faces, volume against the shell sector's closed form to 1e-8). Pin tests: the pin names #23077 only at `topological_edges` (WR-792, not thicken); no pin thicken test of a spline rim on a sphere found to port. None removed.
+
+Cost: scx, the whole r50 rig case (its whole-case run and its per-call run, each opening the record, thickening and taking the volume), `instructions:u`, one core, best of 3: 9059.7M, against 24.5M for a run matching no case; the thicken op alone and the pin's op not measured (no rig pin-cost tool; the profile is mostly the thicken gate's surface intersections of the ruled walls over the 121-point rims). Was a refusal on main.
+
+sampled: none. retries: none (the similarity is chosen from the surface kind up front). slow-downs: none to existing cases (a kind test before the existing refusal); the newly built 23077 cases cost as above; corpus: not measured, batch case-cost. solidcore bugs: none.
