@@ -44618,6 +44618,19 @@ under `cliff-overflow-round-into-wall-refused`.
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
 
+## boolean31 port slice 1 as built (2026-12-06): PF1012, a cusp between two curved pieces is one edge
+
+**Cause.** `PF991`'s fold (`imprint.rs` `Build::alike`) took two pieces of one operand's split edges joining the same two draft vertices beside an uncut face of both only where one was a line. A cusp between two curved pieces within coincidence of each other was still kept as a 2-gon face. In the new test (a step whose wall below z = 0 is an arc of radius 5 and above it an arc of radius 10, both tangent at the origin; a box whose corner edge stands 1e-4 along the cusp takes the step's middle past it) main refuses the subtract `Unsupported(LoopSense)` on the step's cusp face: the 2-gon, at most 1.5e-9 wide, has no certified turn.
+
+**Change.** `Build::alike` keeps the straighter piece (`Build::bow`: a line, else the piece standing less far off its own chord; the first on a tie) and folds the other into it where `Build::within` bounds it inside the two edges' coincidence. `within` now works on the kept piece's chord frame (`ChordFrame`): a point of the other piece whose place along the chord lies in the kept piece's range has a point of the kept piece at the same place, at most the two pieces' distances off the chord apart; past that range, add how far past. All in closed form by `distance_range` (exact for a line, circle and ellipse); NURBS and other kinds are left alone as before. For a straight kept piece the bound is the old one exactly (its distance off its chord is 0 and its range is the chord). No new constant. scx's own route, as PF991's: the pin refuses these sizes inside the blend and has no such fold.
+
+**Mapping.** No pin function (scx-only route, as PF991). No ledger keys.
+
+**Result.** The step with two arcs bending away from each other, and bending the same way, now builds: 12/30/20, the full check and the contract, the closed form within 1e-11 relative. The line-and-arc step (PF991's fold) is unchanged at 11/28/19.
+
+**Tests.** `tests/cusp_fold.rs` (new): `a_cusp_between_a_line_and_an_arc_past_a_corner_is_one_edge`, `a_cusp_between_two_arcs_past_a_corner_is_one_edge` (both bends). No pin PR. No tests removed.
+
+- sampled: none. retries: none (diff checked for the retry shapes). slow-downs: see the slice report (op counts); batch case-cost by the coordinator. solidcore bugs: none. pin-shape: none.
 ## blend-port3 port slice 1 as built (12-06, area-blend-port3-1): PF1287 order-1 transverse arm
 - What: the pin's `transverse_start` (tangent_end_rib.rs 227-319, #24070) now has both arms in
   `scx_blend::rib_march::transverse_start` (it was `transverse_knee`, the round arm only),
