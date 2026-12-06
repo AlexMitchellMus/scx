@@ -42503,3 +42503,21 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 - scx's check reports `SurfaceFlaw Folds` (Sampled, `Owed::SurfaceHealth`, the pin's test 5) on the twisted-cubic pipe's wall, whose truth does not fold (inner wall radius 2.3 > 0); the measures are right. Not chased here.
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
+
+## boolean20 slice 2: BB4 triage (12-06)
+
+The 8 brep-bench near-tangent and singular cases, run on main 853ce4a9b (slice 1 merged) with the brep-bench scx runner's recipes:
+
+| case | scx now | cause group |
+|---|---|---|
+| singular/saddle-drum-cut-level-through-its-saddle | builds, 1882.6192982974676 = truth (640 pi - 128) | closed (built on main) |
+| boolean/unequal-lens-aslant | `Unsupported(LoopSense)` operand 1 f0 | P: the intersection circle passes 0.014 deg (~8e-4 mm) from the small ball's pole (circle radius 64.1403 deg about the centre line, the pole at 64.1264 deg) |
+| singular/ball-dimpled-a-hair-from-its-cutters-pole | `Unsupported(LoopSense)` operand 1 f0 | P: the circle passes ~9e-5 from the small ball's pole |
+| singular/napkin-ring-poles-on-its-rims | `Defect(Build)` (draft did not close) | P: both rim circles pass through the ball's poles |
+| tangent/half-balls-overlapping | `SsiPair` sphere/sphere, general SSI undecided region | C: one sphere in two frames (poles on z and on x); `coaxial::spheres` handles only frames whose axes agree (delta includes the axis tilt times r) |
+| tangent/half-tori-overlapping | `Defect(Build)` | C: one torus in two frames a quarter turn about its axis |
+| singular/sectors-sharing-an-apex (+ ten times larger) | `SsiPair` cone/cone, general SSI undecided region at the apex | A: two cones sharing an apex meet in two rulings through the apex; no closed form for cone pairs on different axes with a common apex |
+
+Groups: P (pole on the curve, 3 cases): the sphere's trimmed loop through or near a pole, in loop sense (imprint.rs `is_bounded_region`) and in the draft. C (one surface in two frames, 2): coincidence of analytic surfaces whose parametrisations differ by a rotation about the centre / axis. A (common apex, 2): a cone pair's closed form through the shared apex. All three are G-31 / AR-4 work (certified SSI at tangency and coincidence).
+
+Mapping: none (triage; no pin function ported). Tests: none added (the cases stay in brep-bench; their recipes are the bench runner's). sampled: none. retries: none (a comment at classify.rs `across` records the 12-06 ruling that its point loop is not a retry). slow-downs: none (no code path changed). solidcore bugs: none found (the pin was not run on these; brep-bench's smlib column was not checked). pin-shape: none.
