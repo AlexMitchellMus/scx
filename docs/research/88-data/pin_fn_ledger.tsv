@@ -1397,11 +1397,11 @@ solidcore::sweep::swept_volume::screw_pieces	solidcore-sweep	sweep/swept_volume.
 solidcore::sweep::swept_volume::helix	solidcore-sweep	sweep/swept_volume.rs	791	33	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::sweep::swept_volume::path	solidcore-sweep	sweep/swept_volume.rs	832	26	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::sweep::swept_volume::wall	solidcore-sweep	sweep/swept_volume.rs	867	79	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::sweep::swept_volume::prism_embeds	solidcore-sweep	sweep/swept_volume.rs	963	31	make	partial	scx_make::sweep_selected::turned_piece		PI-ledger	turn of a plane: one to one by construction (moved_piece doc); slide/screw/quadric arms left; area-sweep-solid1-1
+solidcore::sweep::swept_volume::prism_embeds	solidcore-sweep	sweep/swept_volume.rs	963	31	make	partial	scx_make::sweep_selected::turned_piece		PI-ledger	turn of a plane: one to one by construction (moved_piece doc); a patch of wholly front planes one to one by sweep_turn_planes::meets_once (beyond pin: the pin sweeps face by face); slide/screw/quadric arms left; area-sweep-solid1-1, area-sweep-solid2-1
 solidcore::sweep::swept_volume::hull_points	solidcore-sweep	sweep/swept_volume.rs	996	37	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::sweep::swept_volume::screw_prism_embeds	solidcore-sweep	sweep/swept_volume.rs	1035	51	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::sweep::swept_volume::slides_round_as_turned	solidcore-sweep	sweep/swept_volume.rs	1096	36	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::sweep::swept_volume::turn_meets_once	solidcore-sweep	sweep/swept_volume.rs	1142	61	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::sweep::swept_volume::turn_meets_once	solidcore-sweep	sweep/swept_volume.rs	1142	61	make	ported	scx_make::sweep_revolved::turn; scx_make::sweep_turn_planes::meets_once		PI-ledger	replaced by sweep_revolved (CO25: each circle meets the filled body in one arc, covers the pin convex-revolution case); its plane-patch analogue is sweep_turn_planes::meets_once (orbit-space disc certificate, exact); area-sweep-solid2-1
 solidcore::sweep::swept_volume::bulges_out	solidcore-sweep	sweep/swept_volume.rs	1208	21	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::sweep::swept_volume::edge_turn_constant	solidcore-sweep	sweep/swept_volume.rs	1234	47	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::sweep::swept_volume::edge_point	solidcore-sweep	sweep/swept_volume.rs	1284	6	make	unmapped			PI-ledger	new at pin 303f928276 (repin1)
