@@ -1826,12 +1826,19 @@ fn curved_law_past_a_cliff(l: &[f64]) -> (usize, f64, f64) {
     let body = made::block(&Frame::WORLD, [mm(10.0), mm(20.0), mm(30.0)], &doc)
         .unwrap()
         .body;
-    let e = edge_at(&body, Point3::new(0.0, 10.0, 30.0));
-    let from = vertex_at(&body, Point3::new(0.0, 0.0, 30.0));
+    curved_law_on(&body, 6000.0, l)
+}
+
+/// [`curved_law_past_a_cliff`] on `body`, of volume `whole`, whose top edge along y at x = 0
+/// runs from (0, 0, 30) to (0, 20, 30).
+fn curved_law_on(body: &Brep, whole: f64, l: &[f64]) -> (usize, f64, f64) {
+    let doc = Document::default();
+    let e = edge_at(body, Point3::new(0.0, 10.0, 30.0));
+    let from = vertex_at(body, Point3::new(0.0, 0.0, 30.0));
     let vals: Vec<Length> = l.iter().map(|&x| mm(x)).collect();
     let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &vals, from).unwrap();
     let got =
-        run(&body, &[edge_ask(e, Size::law(law))]).unwrap_or_else(|err| panic!("{l:?}: {err:?}"));
+        run(body, &[edge_ask(e, Size::law(law))]).unwrap_or_else(|err| panic!("{l:?}: {err:?}"));
     let out = got.done.body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -1853,7 +1860,7 @@ fn curved_law_past_a_cliff(l: &[f64]) -> (usize, f64, f64) {
     let bound = round.accuracy().map_or(0.0, |a| a.length().mm());
     let most = l.iter().copied().fold(0.0, f64::max);
     let area = core::f64::consts::FRAC_PI_2 * most * (20.0 + 2.0 * most);
-    (out.faces().count(), 6000.0 - v, bound * area)
+    (out.faces().count(), whole - v, bound * area)
 }
 
 #[test]
@@ -1877,10 +1884,11 @@ fn a_curved_law_past_a_cliff_is_its_net_cut_by_the_block() {
 }
 
 #[test]
-fn a_curved_law_past_a_cliff_refuses_an_end_face_not_square_to_the_edge() {
-    // row `PF1092`: the net's rails are curved, and its region is cut only by planes square to
-    // the edge, where the chord rail is exact. The block of the test above with its y = 0 end
-    // face turned about z (through y = x / 5) is refused before any region is made
+fn a_curved_law_past_a_cliff_is_cut_by_an_end_face_not_square_to_the_edge() {
+    // row `PF1437`: the block of the test above with its y = 0 end face turned about z
+    // (through y = x / 5), the cubic law 2, 4, 9, 11. The region is cut by the end face's
+    // plane, off square to the edge. The pin builds it valid, 200.938469836 removed, 7 faces
+    // (201.015586600 with the square end); within the net's volume bound of the pin's
     let doc = Document::default();
     let points = [
         Point3::new(0.0, 0.0, 0.0),
@@ -1903,19 +1911,15 @@ fn a_curved_law_past_a_cliff_refuses_an_end_face_not_square_to_the_edge() {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = scx_make::polyhedron(&points, &rings, &mut cx).unwrap().body;
-    let e = edge_at(&body, Point3::new(0.0, 10.0, 30.0));
-    let from = vertex_at(&body, Point3::new(0.0, 0.0, 30.0));
-    let vals: Vec<Length> = [2.0, 4.0, 9.0, 11.0].iter().map(|&x| mm(x)).collect();
-    let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &vals, from).unwrap();
-    // the far end runs on past the body (the rail leaves the top across x = 10), and a run-on
-    // whose region is not made answers its cap's refusal, as the square block's would
-    let far = vertex_at(&body, Point3::new(0.0, 20.0, 30.0));
-    match run(&body, &[edge_ask(e, Size::law(law))]) {
-        Err(InsertError::Unrolled { why, .. }) => {
-            assert_eq!(why, scx_blend::RollWhy::Cap { vertex: far }, "{why:?}");
-        }
-        other => panic!("{other:?}"),
-    }
+    // the base (0, 0), (10, 2), (10, 20), (0, 20) is 190 square, 30 high
+    let l = [2.0, 4.0, 9.0, 11.0];
+    let (faces, removed, within) = curved_law_on(&body, 5700.0, &l);
+    assert_eq!(faces, 7);
+    let pin = 200.938_469_836;
+    assert!(
+        (removed - pin).abs() <= within,
+        "removed {removed} vs the pin's {pin}, bound {within}"
+    );
 }
 
 #[test]
