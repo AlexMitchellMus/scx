@@ -2640,13 +2640,18 @@ const FE_TRUTH: &[(&str, f64)] = &[
 ];
 
 /// Golden scripts whose feature bodies the pin records at a wrong volume while its base is
-/// right, with the truth: `fillet_group_fillet1019_rb23`
-/// (`bug:fillet1019-feature-body-volume-low`), the frustum less the body ([`fillet1019`]).
+/// right, with the truth (`bug:fillet1019-feature-body-volume-low`, [`fillet1019`]):
+/// `fillet_group_fillet1019_rb23`, the frustum less the body; `single_face_fillet1019_8`, the
+/// body with its top round off less the body.
 fn fe_feature_truth(name: &str) -> Option<serde_json::Value> {
     match name {
         "fillet_group_fillet1019_rb23" => {
             let f = fillet1019();
             Some(serde_json::json!([f.frustum - f.body]))
+        }
+        "single_face_fillet1019_8" => {
+            let f = fillet1019();
+            Some(serde_json::json!([f.without_top - f.body]))
         }
         _ => None,
     }

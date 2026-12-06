@@ -29,7 +29,9 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::curve::Curve2;
+use scx_num::vector3d::Point3;
+
+use crate::curve::{Curve, Curve2};
 
 /// The most halvings of one cell before its enclosure is taken as it is.
 const MAX_DEPTH: u32 = 60;
@@ -153,27 +155,79 @@ fn signed(v: Ivl, sign: f64) -> Ivl {
 /// values repeat).
 fn stationary(f: &scx_num::frame::Frame2, a: f64, b: f64, lo: f64, hi: f64) -> [Vec<f64>; 2] {
     let (x, y) = (f.x().as_vec(), f.y().as_vec());
+    [
+        angles(a * x.x, b * y.x, lo, hi),
+        angles(a * x.y, b * y.y, lo, hi),
+    ]
+}
+
+/// The angles in `[lo, hi]` where `p cos t + q sin t` is stationary: `atan2(q, p) + k pi`
+/// (none when both are 0; the two of one turn for a range of a turn or more).
+fn angles(p: f64, q: f64, lo: f64, hi: f64) -> Vec<f64> {
     let pi = core::f64::consts::PI;
-    let one = |ca: f64, cb: f64| -> Vec<f64> {
-        let (p, q) = (a * ca, b * cb);
-        if p == 0.0 && q == 0.0 {
-            return Vec::new();
+    if p == 0.0 && q == 0.0 {
+        return Vec::new();
+    }
+    let t0 = fmath::atan2(q, p);
+    if hi - lo >= 2.0 * pi {
+        return vec![t0, t0 + pi];
+    }
+    let first = ((lo - t0) / pi).ceil();
+    let last = ((hi - t0) / pi).floor();
+    let mut out = Vec::new();
+    let mut k = first;
+    while k <= last && out.len() < 3 {
+        out.push(t0 + k * pi);
+        k += 1.0;
+    }
+    out
+}
+
+impl Curve {
+    /// [`Curve::enclose_over`], tight for a circle or an ellipse: each coordinate,
+    /// `o + a x_i cos t + b y_i sin t`, is enclosed over `[lo, hi]` by its enclosures at the
+    /// ends and at its stationary angles in range ([`angles`]), where its extremes lie. The
+    /// interval arithmetic of `enclose_over` takes `cos t` and `sin t` apart, so its box of
+    /// an arc that is not along the axes reaches past the arc (a quarter ellipse at 45
+    /// degrees by about a fifth of its radius).
+    ///
+    /// Certified to rounding: each candidate is the interval point at that angle. A
+    /// stationary angle off by the rounding of `atan2` (or one taken as just outside the
+    /// range, the true one being within that rounding of an end) moves the coordinate by
+    /// the square of that rounding times the radius, far below the enclosures' own outward
+    /// rounding. Any other curve, or a range that is not finite and in order, takes
+    /// `enclose_over`.
+    #[must_use]
+    pub fn enclose_tight_over(&self, lo: f64, hi: f64) -> Point3<Ivl> {
+        let (frame, a, b) = match self {
+            Self::Circle(c) => {
+                let r = c.radius().mm();
+                (c.frame(), r, r * c.sense().sign())
+            }
+            Self::Ellipse(e) => (
+                e.frame(),
+                e.semi_x().mm(),
+                e.semi_y().mm() * e.sense().sign(),
+            ),
+            _ => return self.enclose_over(lo, hi),
+        };
+        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return self.enclose_over(lo, hi);
         }
-        let t0 = fmath::atan2(q, p);
-        if hi - lo >= 2.0 * pi {
-            return vec![t0, t0 + pi];
-        }
-        let first = ((lo - t0) / pi).ceil();
-        let last = ((hi - t0) / pi).floor();
-        let mut out = Vec::new();
-        let mut k = first;
-        while k <= last && out.len() < 3 {
-            out.push(t0 + k * pi);
-            k += 1.0;
-        }
-        out
-    };
-    [one(x.x, y.x), one(x.y, y.y)]
+        let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
+        let at = |t: f64| self.point_over(Ivl::new(t, t));
+        let (pl, ph) = (at(lo), at(hi));
+        let axis = |cx: f64, cy: f64, of: fn(Point3<Ivl>) -> Ivl| {
+            angles(a * cx, b * cy, lo, hi)
+                .into_iter()
+                .fold(of(pl).hull(of(ph)), |v, t| v.hull(of(at(t))))
+        };
+        Point3::new(
+            axis(x.x, y.x, |p| p.x),
+            axis(x.y, y.y, |p| p.y),
+            axis(x.z, y.z, |p| p.z),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -248,5 +302,54 @@ mod tests {
         // Over [0.6, 1]: y falls from 0.96, x rises from 1.2.
         let e = curve.extent_over(0.6, 1.0, 1e-12).unwrap();
         assert!(close(e.max().y, 0.96) && close(e.min().x, 1.2), "{e:?}");
+    }
+    #[test]
+    fn a_turned_ellipse_arc_is_enclosed_by_its_extremes() {
+        // The run-on spoke of fillet1019's top round (feature_executive single_face_fillet1019_8):
+        // a plane's section of a cylinder, its axes at 45 degrees, over about 85 degrees.
+        use crate::conic::Ellipse;
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::Vec3;
+        let frame = Frame::new(
+            Point3::new(-18.078383171721395, -18.078383171721345, 25.4),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let el = Curve::Ellipse(
+            Ellipse::new(
+                frame,
+                Length::from_mm(5.118735987807752),
+                Length::from_mm(5.08),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let (lo, hi) = (2.4396640343374716, 3.9231927187139677);
+        let tight = el.enclose_tight_over(lo, hi);
+        let mut least = [f64::INFINITY; 3];
+        let mut most = [f64::NEG_INFINITY; 3];
+        let n = 20_000;
+        for i in 0..=n {
+            let p = el.point(lo + (hi - lo) * f64::from(i) / f64::from(n));
+            for (k, (v, b)) in [(p.x, tight.x), (p.y, tight.y), (p.z, tight.z)]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(b.lo <= v && v <= b.hi, "{k} {v} {b:?}");
+                least[k] = least[k].min(v);
+                most[k] = most[k].max(v);
+            }
+        }
+        // Tight to the sampled extremes (the samples come within 1e-6 of a smooth extreme).
+        for (k, b) in [tight.x, tight.y, tight.z].into_iter().enumerate() {
+            assert!(
+                least[k] - b.lo <= 1e-6 && b.hi - most[k] <= 1e-6,
+                "{k} {b:?}"
+            );
+        }
+        // The interval form takes cos and sin apart and reaches a fifth of the radius past it.
+        let loose = el.enclose_over(lo, hi);
+        assert!(loose.x.lo < tight.x.lo - 0.5, "{loose:?} {tight:?}");
     }
 }
