@@ -195,9 +195,15 @@ impl fmt::Write for Same<'_> {
 }
 
 impl Source for TextReader<'_> {
-    /// The offset of the next word: past its separator.
+    /// The offset of the next word: past its separator, or the text's end where the text
+    /// stops with no separator (a text cut after a word, as a version of two digits cut
+    /// after its first).
     fn at(&self) -> usize {
-        if self.pos > 0 { self.pos + 1 } else { 0 }
+        if self.pos > 0 {
+            (self.pos + 1).min(self.text.len())
+        } else {
+            0
+        }
     }
 
     fn remaining(&self) -> usize {

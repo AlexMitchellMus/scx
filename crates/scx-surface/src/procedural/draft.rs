@@ -71,7 +71,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::base::placed;
 use super::dual::D1;
 use super::path::profile_breaks;
-use super::{Fold, ProceduralError, Profile};
+use super::{Fold, Generator, ProceduralError, Profile};
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use scx_curve::Curve;
 
@@ -115,23 +115,67 @@ impl DraftWall {
         heights: Extent1d,
         res: Resolution,
     ) -> Result<Self, ProceduralError> {
-        if !(up.is_finite() && slope.is_finite()) {
+        if !up.is_finite() {
             return Err(ProceduralError::NotFinite);
         }
         let up = up.normalized().ok_or(ProceduralError::ZeroDirection)?;
-        let (h0, h1) = (heights.min(), heights.max());
-        if !(h0.is_finite() && h1.is_finite()) || h0 >= h1 {
-            return Err(ProceduralError::Range { min: h0, max: h1 });
-        }
-        let profile = Profile::new(generator, range)?;
-        Self::of(
-            profile,
+        Self::stated(
+            Profile::new(generator, range)?,
             up,
             slope,
             heights,
             res.approx().mm(),
-            Affine::IDENTITY,
         )
+    }
+
+    /// The wall of a generator stated as its definition holds it ([`DraftWall::generator`]),
+    /// over `range` in the definition's own `u` ([`DraftWall::range`]: whole quarter arcs
+    /// `k / 4` for a conic), raised along `up` over `heights` with `slope`, its net fitted
+    /// within `aim` (mm): the definition a record states, rebuilt to the bit. It is never
+    /// placed; a record places it by [`Procedural::transformed`](super::Procedural::transformed).
+    ///
+    /// # Errors
+    ///
+    /// As [`DraftWall::new`]; [`ProceduralError::NotFinite`] for a generator that is not
+    /// finite or an aim that is not finite and positive, [`ProceduralError::ZeroDirection`]
+    /// for a line's zero direction, and [`ProceduralError::Range`] for a conic's range that
+    /// is not 1 to 4 whole quarter arcs.
+    pub fn from_generator(
+        generator: &Generator,
+        range: Extent1d,
+        up: UnitVec3,
+        slope: f64,
+        heights: Extent1d,
+        aim: f64,
+    ) -> Result<Self, ProceduralError> {
+        if !(aim.is_finite() && aim > 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        Self::stated(
+            Profile::of_generator(generator, range)?,
+            up,
+            slope,
+            heights,
+            aim,
+        )
+    }
+
+    /// The unplaced wall of `profile`, its slope and heights checked.
+    fn stated(
+        profile: Profile,
+        up: UnitVec3,
+        slope: f64,
+        heights: Extent1d,
+        aim: f64,
+    ) -> Result<Self, ProceduralError> {
+        if !slope.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        let (h0, h1) = (heights.min(), heights.max());
+        if !(h0.is_finite() && h1.is_finite()) || h0 >= h1 {
+            return Err(ProceduralError::Range { min: h0, max: h1 });
+        }
+        Self::of(profile, up, slope, heights, aim, Affine::IDENTITY)
     }
 
     /// The wall from its parts, after the fold check.
@@ -171,6 +215,13 @@ impl DraftWall {
     #[must_use]
     pub const fn heights(&self) -> Extent1d {
         self.heights
+    }
+
+    /// The generator, as the definition holds it (a conic's semi-diameters, a line's
+    /// direction per unit of `u`), before [`DraftWall::place`].
+    #[must_use]
+    pub fn generator(&self) -> Generator {
+        self.profile.generator()
     }
 
     /// The generator's range in the surface's `u`.

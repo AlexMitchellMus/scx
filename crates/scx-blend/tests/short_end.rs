@@ -752,3 +752,49 @@ fn a_round_along_the_wall_ends_on_the_wall_alone() {
         );
     }
 }
+
+/// Row PF824: rounds of 2 and 2.5 at the steeper leans 1.2 and 1.5. The round's middle foot on
+/// the top chamfer lies past the upright's end plane, so the plan reads the round as off its
+/// face, and the round ends on that plane alone at the vertex where the upright's two faces
+/// meet it (four edges). The crease trim caps it there (row PF1436); the routed path refused
+/// it `Unrolled { Off, Crowded }`. The pin builds each of these at the closed form (pin probe,
+/// 303f928276: 25793.975694675 and 25776.937022929 at lean 1.5, drop 2; 27465.934739977 at
+/// lean 1.2, drop 2, size 2.5).
+#[test]
+fn larger_rounds_at_steeper_leans() {
+    for at in [At::world(), At::turned()] {
+        for s in [1.2, 1.5] {
+            for drop in [2.0, 4.0, 7.0] {
+                let b = at.body([s, 0.25], drop);
+                for k in [1.0, -1.0] {
+                    let e = at.edge(&b, [s, 0.25], drop, 1, k);
+                    for d in [1.0, 2.0, 2.5] {
+                        for rounded in [false, true] {
+                            let what = format!("lean {s} drop {drop} side {k} size {d} {rounded}");
+                            let out = blended(&b, &[e], d, rounded)
+                                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                            assert_eq!(counts(&out), [13, 30, 19], "{what}");
+                            let want =
+                                vol(&b) - at.section(s, drop, d, rounded) * at.length(s, drop);
+                            assert_solid(&out, want, &what);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let at = At::world();
+    for (s, d, pin) in [
+        (1.5, 2.0, 25_793.975_694_675),
+        (1.5, 2.5, 25_776.937_022_929),
+        (1.2, 2.5, 27_465.934_739_977),
+    ] {
+        let b = at.body([s, 0.25], 2.0);
+        let out = blended(&b, &[at.edge(&b, [s, 0.25], 2.0, 1, 1.0)], d, true).unwrap();
+        assert!(
+            (vol(&out) - pin).abs() < 1e-8,
+            "lean {s} size {d}: {}",
+            vol(&out)
+        );
+    }
+}

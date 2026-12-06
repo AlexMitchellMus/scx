@@ -40,6 +40,8 @@ scx-boolean = { path = "../scx-boolean" }
 scx-bodyq = { path = "../scx-bodyq" }
 # SP5 (74 §67): lofts give the freeform bodies the B-spline tests write and read back.
 scx-planar = { path = "../scx-planar" }
+# A read body saves and reads back (rows PF1509, PF1510).
+scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
