@@ -40971,3 +40971,47 @@ sampled: none (closed forms). retries: none (the kept corner is chosen from the 
 before any geometry). slow-downs: a collapse that refused `Junction` at one kept junction of
 three now computes a hit, a section and a spoke extension before closing or refusing; not
 measured beyond the cases above (batch case-cost). solidcore bugs: none. pin-shape: none.
+## PF1481 and PF1444 as built (12-06): lofts of equal-count sections are the pin's skin (swap-misc2 slice 3)
+
+SolidCraft #2570 (a comb of 20 lines lofted to a circle of 20 arcs) and #3111 (a square ring of
+lines lofted to a round ring of quarter arcs) built in scx but off the pin's volume (1e-1 and 1e-2).
+Truth first: the pin's loft (`solidcore_ops::sweep::skinned_loft`, the skin primitive) pairs
+curve `i` of each section with curve `i` of the next, point by point along each curve's NURBS
+form, a circle's arc on its NURBS twin (`Ellipse::make_nurb_owned_with_edge_tol`, the
+`N_CreateCircArcTol` arcs: equal rational quadratic spans of at most a quarter turn, uniform
+knots). An independent integration of that ruled solid (lines and twin arcs, paired by index)
+gives 13440.951857707 and 12464.1833924 mm³, the pin's 13440.951857703 and 12464.1833890: the
+pin's volumes are the volumes of its definition, not an approximation off a closed form.
+
+scx differed in two places:
+- The rig sent planar one-loop sections to `scx_make::loft::loft`, the vertex-pairing loft (task
+  MK9), which pairs the comb's teeth by its own alignment (24 walls, 14832.8 mm³). Sections that
+  have as many curves each now go curve by curve to `loft_capped` (the skin route the rig already
+  used for sections with holes and sections in space); unequal counts keep the pairing loft.
+- `loft_sheet`'s chains took each arc's exact form on the quarter grid from the circle frame's x
+  (`scx_curve` `nurbs_form`), which splits an arc that crosses a quarter angle into two spans and
+  pairs its points with the line's differently (#3111: 16 walls, 12485.9 mm³). The chains now
+  take `scx_make::nurbs_form::skin_form`: a circle's arc as the twin's spans
+  (`NurbsCurve::circular_arc`, already ported), every other kind as before. A whole circle is the
+  same four quarter spans from its start either way, so no full-circle loft moves.
+
+Rig: sweeps/2570-loft-circle-to-a-non-star-shaped-comb and
+sweeps/3111-loft-rectangular-ring-to-circular-ring differs rig -> built rig (the cases have no
+closed form; the rig's volume at 1e-6, the integration above at 1e-9). The full t_rig run moves
+nothing else.
+
+Tests: `loft_capped::a_square_to_a_circle_of_quarter_arcs_skins_each_arc_as_one_span` (new): a
+square lofted to a circle of four quarter arcs, under three turns of the circle's frame, has four
+walls and one volume to 1e-12 (on the quarter grid a frame inside the arcs split each arc and
+moved the volume).
+
+Ledger: `skinned_loft` now targets `loft_capped` for sections of equal count (note starts
+`pin-shape:`); the ellipse twin's row notes the loft's `skin_form`.
+
+pin-shape: the walls pair points by the twin's NURBS spans (an SMLib representation choice), not
+by a measure of the curve such as its share of arc length or angle; the scx idiom would pair by
+that measure, independent of how the arc is stored, at the cost of differing from the pin's surface.
+
+sampled: none. retries: none. slow-downs: none expected (the twin arc is one to four spans, the
+quarter grid one to five; the comb's loft makes 20 walls instead of 24; not measured, batch
+case-cost). solidcore bugs: none.

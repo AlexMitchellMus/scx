@@ -1,10 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! The exact NURBS form of a curve over an interval, shared by the constructors that build
-//! NURBS surfaces from given curves (`ruled`, `coons`, `n_sided`).
+//! NURBS surfaces from given curves (`ruled`, `coons`, `n_sided`), and the skin's form of a
+//! circle's arc for the loft ([`skin_form`]).
 
 use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
-use scx_nurbs::{NurbsCurve, NurbsError};
+use scx_num::frame::Sense;
+use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
+use scx_nurbs::{CircularArc, ConicDegree, KnotVector, NurbsCurve, NurbsError};
 
 /// Why a curve has no exact NURBS form here.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +33,48 @@ pub(crate) fn exact_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve
         CurveError::Nurbs(e) if !matches!(curve, Curve::Nurbs(_)) => FormFault::Nurbs(e),
         _ => FormFault::Interval,
     })
+}
+
+/// The pin's skin form of `curve` over `interval`: a circle's arc as the circle's own NURBS
+/// twin (the pin's `Ellipse::make_nurb_owned_with_edge_tol`, `N_CreateCircArcTol` at the default
+/// angle tolerance: [`NurbsCurve::circular_arc`], equal rational quadratic spans of at most a
+/// quarter turn over the arc, uniform knots), with its domain `interval`; every other kind's
+/// [`exact_form`]. The skin pairs its sections' curves by this parameter, so a lofted wall
+/// between a line and an arc is the pin's surface only on this form: [`exact_form`]'s quarter
+/// grid from the frame's x pairs the same points differently (SolidCraft #3111, #2570).
+pub(crate) fn skin_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
+    let Curve::Circle(c) = curve else {
+        return exact_form(curve, interval);
+    };
+    let frame = c.frame();
+    let y = match c.sense() {
+        Sense::Forward => frame.y().as_vec(),
+        Sense::Reversed => -frame.y().as_vec(),
+    };
+    let arc = CircularArc {
+        center: frame.origin().to_array(),
+        x: frame.x().as_vec().to_array(),
+        y: y.to_array(),
+        radius: c.radius().mm(),
+        start: interval.min().to_degrees(),
+        end: interval.max().to_degrees(),
+    };
+    let form = NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
+        .map_err(|_| FormFault::Interval)?;
+    let (t0, t1) = (interval.min(), interval.max());
+    // the form's knots run over [0, 1]: its ends exactly the interval's
+    let knots = form
+        .knots()
+        .iter()
+        .map(|&u| match u {
+            _ if u <= 0.0 => t0,
+            _ if u >= 1.0 => t1,
+            _ => t0 + u * (t1 - t0),
+        })
+        .collect();
+    let knots = KnotVector::new(form.degree(), knots).map_err(FormFault::Nurbs)?;
+    let weights = form.weights().map(<[f64]>::to_vec);
+    NurbsCurve::new(knots, form.points().to_vec(), weights).map_err(FormFault::Nurbs)
 }
 
 #[cfg(test)]
