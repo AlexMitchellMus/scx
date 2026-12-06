@@ -42521,6 +42521,45 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 - scx's check reports `SurfaceFlaw Folds` (Sampled, `Owed::SurfaceHealth`, the pin's test 5) on the twisted-cubic pipe's wall, whose truth does not fold (inner wall radius 2.3 > 0); the measures are right. Not chased here.
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
+
+## kc-make2 slice 2 as built (2026-12-06): KC-18 open-profile sheet sweep, mitred in closed form
+
+SolidCraft's `sweep_sheet` (pin 303f928276, `crates/kernel/src/surfaces.rs`: `sweep_sheet*`, `smooth_runs`,
+`imp::{cornered, mitre, cutting_planes, cut_back, ..}`) swept each chain along each smooth run of the path with SMLib,
+extended each run past each corner, cut it back at the corner's bisector plane by imprinting and stitched the runs.
+scx had no sheet sweep of an open chain (its sweep takes a `Region`).
+
+**Now.** `scx_make::sweep_open(&Polycurve, plane, &Path, cx) -> Made<SweepFaces>`: the plain sweep's own walls builder
+(`sweep/walls.rs`, MK5) run on a chain, as `revolve_open` runs the revolve's: one loop, no caps, one sheet
+(`Assembly::one_sheet`). An open chain has its own last vertex (its last segment's end: `Build::corner`,
+`corner_point`), so its two ends each sweep an edge along every piece, the sheet's free boundary. At a corner between
+lines the walls meet on the exact mitre (the profile in the bisecting plane stretched along the turn), shared by the
+walls either side, instead of the app's extend, imprint, cut and stitch; collinear lines are one wall
+(`join_collinear_path_lines`); arcs give planes, cylinders, cones, spheres and tori by kind. A closed chain sweeps a
+tube open at both ends. `reach` and `farthest` now read each segment's end as well as its start (no change for a
+closed loop, whose ends are the next starts; an open chain's last end was missed, which let a chain cross an arc
+piece's axis unrefused in the first cut of this slice).
+
+- `surfaces.rs sweep_sheet / sweep_sheet_points -> scx_make::sweep_open (partial: plain frame only; a profile not
+  square at the path's start is refused Placement, where the app's SMLib sweep takes it tilted; laws/rails
+  (sweep_sheet_with's controlled stations, a straight-path skin in the app) not taken)`
+- `surfaces.rs smooth_runs, imp::{cornered, mitre, cutting_planes, cut_back, turn_of} -> replaced by
+  sweep/walls.rs closed-form mitres (whole for corners between lines; a corner next to an arc piece is
+  Unsupported::CornerOnArc, which the solid sweep takes by its runs' Booleans, cornered.rs; for a sheet that route
+  needs a sheet cut, left)`
+- `surfaces.rs imp::{swept_stations, samples, length, at, placed, apply} -> not ported (the controlled-station skin)`
+- `surfaces.rs sweep_sheet_point_path_with -> partial (a path of lines and arcs; spline pieces are scx_paths' route)`
+
+**Tests.** scx-make `sweep_open::{open_sweep_areas, an_open_hexagon_round_a_circle_is_five_rings,
+bad_open_sweeps_are_refused}`: the app's `sweep_sheet_areas` (straight 50, quarter turn 50 + 25 pi, cornered 100,
+square walls 80, ten collinear lines one wall, the 40-line quarter-circle polyline 10 x its length and the bent chain's
+80 faces / 202 edges; the app's mesh-measured 2e-3 bounds are exact here, 1e-11), the open hexagon of
+`thicken_closed_bodies` (#2693; Pappus), and `sweep_sheet_refuses_bad_input` as scx names it, plus TightArc and
+CornerOnArc. Each body passes `scx_check` Scope::Full as a sheet. None removed. Rig: no arm (the app composed the pin's
+sweep, imprint and stitch calls; the rig traces those).
+
+sampled: none. retries: none. slow-downs: not measured (a new entry no existing case reaches); `reach` and `farthest`
+take one more point per segment (the end), for every sweep. solidcore bugs: none. pin-shape: none.
 ## tess-plan2 port slice 1 as built (12-06): ShapeLimit (DC-567, WG-J)
 
 - `scx_tess::ShapeLimit` and `Unshaped::limits` (the pin's `stats.rs`): each limit once, in the order met, on a
