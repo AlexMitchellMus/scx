@@ -1242,3 +1242,97 @@ fn a_spline_boss_meets_a_longer_column_of_its_footprint() {
     assert!((i + s - a).abs() < 1e-6 * a, "{i} + {s} vs {a}");
     assert!((u - (a + b - i)).abs() < 1e-6 * a, "{u} vs {a} + {b} - {i}");
 }
+
+/// The front top edge of `b` rounded by the cross-section law `r0 -> r1` from its end at
+/// `x = 0`: one sound solid; its volume and face count.
+fn law_rounded(b: &Brep, [r0, r1]: [f64; 2]) -> Result<(f64, usize), InsertError> {
+    use scx_blend::EdgeLaw;
+    use scx_surface::blend::{LawRound, Measure};
+    let e = pick(b, [20.0, 0.0, 20.0]);
+    let from = b
+        .edge(e)
+        .unwrap()
+        .ends()
+        .into_iter()
+        .find(|&v| b.vertex(v).unwrap().point().x.abs() < 1e-9)
+        .unwrap();
+    let law = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[mm(r0), mm(r1)],
+        from,
+    )
+    .unwrap();
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let out = blend(b, &[ask], &mut plain.cx(&doc))?.done.body;
+    sound(&out);
+    Ok((volume_of(&out), out.faces().count()))
+}
+
+/// The block less the law round 7 -> 9 along its 40: its sections square to the edge are
+/// circles of radius `r(x) = 7 + x / 20`, so it takes `(1 - pi / 4) int r^2 dx = (1 - pi / 4)
+/// 20 (9^3 - 7^3) / 3`.
+fn law_rounded_7_9() -> f64 {
+    24000.0 - (1.0 - PI / 4.0) * 20.0 * (729.0 - 343.0) / 3.0
+}
+
+/// The column between the top and the law round 7 -> 9 under the footprint r 2 about
+/// (20, 4): at `(x, y)` the round lies `r - sqrt(r^2 - (r - y)^2)` below the top, `r = 7 + x /
+/// 20`. Simpson's rule over the disc, `x = 20 + 2 sin u`, `y = 4 + 2 cos u sin v`.
+fn column_under_law() -> f64 {
+    let inner = |u: f64| {
+        let (x, h) = (20.0 + 2.0 * fmath::sin(u), 2.0 * fmath::cos(u));
+        let r = 7.0 + x / 20.0;
+        let depth = |v: f64| {
+            let y = 4.0 + h * fmath::sin(v);
+            (r - (r * r - (r - y) * (r - y)).sqrt()) * h * fmath::cos(v)
+        };
+        simpson(depth, -PI / 2.0, PI / 2.0, 2000) * 2.0 * fmath::cos(u)
+    };
+    simpson(inner, -PI / 2.0, PI / 2.0, 2000)
+}
+
+/// A hole and a boss in the band of a law round (7 -> 9 along the edge; at the footprint,
+/// 18 <= x <= 22, the band is at least 7.9 wide, the footprint reaches 6): kept as under a
+/// constant round, the law's least width over the footprint read from its certified range
+/// (the pin trims its sheet whatever the size). The closed form is the law round's with the
+/// hole's 20 pi out or the boss's in, and the column between the top and the round under the
+/// footprint.
+#[test]
+fn features_in_a_law_round_s_band_are_kept() {
+    for (boss, body) in [(true, cylinder_boss()), (false, cylinder_hole())] {
+        let (v, n) = law_rounded(&body, [7.0, 9.0]).unwrap();
+        let feature = if boss { 20.0 * PI } else { -20.0 * PI };
+        assert_near_closed_form(v, law_rounded_7_9() + feature + column_under_law());
+        assert_eq!(n, 9, "boss {boss}");
+    }
+}
+
+/// A law round whose band falls short of the hole (1.5 -> 1.9: the footprint starts at
+/// y = 2) leaves it as it is.
+#[test]
+fn a_law_band_short_of_the_feature_leaves_it() {
+    let (v, n) = law_rounded(&cylinder_hole(), [1.5, 1.9]).unwrap();
+    let taken = (1.0 - PI / 4.0) * 40.0 / 0.4 * (1.9f64 * 1.9 * 1.9 - 1.5f64 * 1.5 * 1.5) / 3.0;
+    assert_near_closed_form(v, 24000.0 - taken - 20.0 * PI);
+    assert_eq!(n, 9);
+}
+
+/// A law round whose band holds the hole at the edge's middle but narrows below the hole's
+/// reach over its span (0.2 -> 12.2: 6.2 wide at x = 20, where the contact is read, but 5.6 at
+/// x = 18, and the footprint reaches y = 6) does not keep it: the band is read at its least
+/// width over the footprint, not at the contact, and the round as it is refuses the hole it
+/// would swallow in part.
+#[test]
+fn a_law_band_narrowing_past_the_feature_does_not_keep_it() {
+    assert!(matches!(
+        law_rounded(&cylinder_hole(), [0.2, 12.2]),
+        Err(InsertError::Consumed { .. })
+    ));
+}
