@@ -758,3 +758,273 @@ fn spoilt_conic_edges_are_typed_answers_never_a_panic() {
     let b = build(&ex, &r.bodies[0], &mut cx).unwrap();
     assert!(b.raised.is_empty() && b.notes.is_empty());
 }
+
+/// The 10 x 20 x 30 cube's file, its top face left out of its closed shell when `open`, and
+/// each face of `unsupported` (by index in `box_faces`' order) on a `CURVE_BOUNDED_SURFACE`
+/// over its plane, a surface the build does not take yet: as the pin's kernel tests
+/// `an_open_shell_the_sewing_leaves_open_is_read_as_a_sheet_with_all_its_faces` and
+/// `unsupported_face_is_left_out_and_reported` write it.
+fn cube_spoilt(open: bool, unsupported: &[usize]) -> (Exchange, Vec<u64>) {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    for &i in unsupported {
+        let head = format!("#{}=ADVANCED_FACE(", faces[i]);
+        let line =
+            w.s.lines()
+                .find(|l| l.starts_with(&head))
+                .unwrap()
+                .to_string();
+        let (front, back) = line.rsplit_once(",#").unwrap();
+        let (plane, tail) = back.split_once(',').unwrap();
+        let curved = w.add(format!("CURVE_BOUNDED_SURFACE('',#{plane},(),.F.)"));
+        w.s = w.s.replace(&line, &format!("{front},#{curved},{tail}"));
+    }
+    let shell_faces = if open { &faces[..5] } else { &faces[..] };
+    let shell = closed_shell(&mut w, shell_faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+    (w.file(&[solid]), faces)
+}
+
+/// Every body of the file, built in one import at the default resolution, a refused body
+/// built as a sheet of its faces (PF1642).
+fn imported_as_surfaces(ex: &Exchange) -> Import {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    import(
+        ex,
+        &ReadOptions::default().keeping_refused_as_surfaces(),
+        &mut cx,
+    )
+    .unwrap()
+}
+
+/// The pin's `an_open_shell_the_sewing_leaves_open_is_read_as_a_sheet_with_all_its_faces`
+/// (PF1642): a solid whose closed shell the file writes without its top face is refused as a
+/// solid, and comes in as a sheet of all five faces, sewn where they meet, the top's four
+/// edges open, saying why the solid was refused and leaving no face out.
+#[test]
+fn a_solid_left_open_comes_in_as_a_sheet_of_all_its_faces() {
+    let (ex, _) = cube_spoilt(true, &[]);
+    let plain = imported(&ex);
+    assert!(plain.built.is_empty());
+    let why = plain.unbuilt[0].why.clone();
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let b = &imp.built[0];
+    assert_eq!(b.kind, scx_step::SolidOrSheet::Sheet);
+    let s = b.surfaces.as_ref().unwrap();
+    assert_eq!(s.refused, why);
+    assert!(s.left_out.is_empty(), "{:?}", s.left_out);
+    assert!(
+        b.notes
+            .iter()
+            .any(|n| matches!(n, scx_step::Note::ImportedAsSurfaces { left_out: 0, .. }))
+    );
+    // Five faces, their eight edges between them shared, the top's four open: 12 edges, 8
+    // corners.
+    assert_eq!(b.body.faces().len(), 5);
+    assert_eq!(b.body.edges().len(), 12);
+    assert_eq!(b.body.vertices().len(), 8);
+    assert_eq!(scx_stitch::open_edges(&b.body).len(), 4);
+    near(sheet_area(b), 2.0 * 600.0 + 2.0 * 300.0 + 200.0);
+}
+
+/// The pin's `unsupported_face_is_left_out_and_reported` (PF1642): a face on a surface the
+/// build does not take yet refuses the solid; the other five come in as a sheet, the face
+/// left out and named with its own cause, and the solid's refusal kept.
+#[test]
+fn a_face_the_build_refuses_is_left_out_of_the_sheet_and_named() {
+    let (ex, faces) = cube_spoilt(false, &[5]);
+    let plain = imported(&ex);
+    assert!(plain.built.is_empty());
+    let why = plain.unbuilt[0].why.clone();
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let b = &imp.built[0];
+    assert_eq!(b.kind, scx_step::SolidOrSheet::Sheet);
+    let s = b.surfaces.as_ref().unwrap();
+    assert_eq!(s.refused, why);
+    assert_eq!(s.left_out.len(), 1, "{:?}", s.left_out);
+    assert_eq!(s.left_out[0].entity, faces[5]);
+    assert_eq!(s.left_out[0].why.kind(), why.kind(), "{:?}", s.left_out);
+    assert_eq!(b.faces.len(), 5);
+    assert!(b.faces.iter().all(|(e, _)| *e != faces[5]));
+    assert_eq!(scx_stitch::open_edges(&b.body).len(), 4);
+    near(sheet_area(b), 2.0 * 600.0 + 2.0 * 300.0 + 200.0);
+}
+
+/// A refused solid none of whose faces builds alone stays refused, with the reason it was
+/// (the pin's `surface_part` with no face to import); a solid that builds is untouched by
+/// the option.
+#[test]
+fn a_refused_solid_with_no_face_to_import_stays_refused() {
+    let (ex, _) = cube_spoilt(false, &[0, 1, 2, 3, 4, 5]);
+    let plain = imported(&ex);
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.built.is_empty());
+    assert_eq!(imp.unbuilt, plain.unbuilt);
+    let (whole, _) = cube_spoilt(false, &[]);
+    let imp = imported_as_surfaces(&whole);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built[0].kind, scx_step::SolidOrSheet::Solid);
+    assert!(imp.built[0].surfaces.is_none());
+    near(vol(&imp.built[0]), 6000.0);
+}
+
+/// The pin's kernel-test can (`can_with_its_lid_at`): radius 5, height 10, its bottom (on a
+/// plane facing up, the face against it), its wall, and its lid on the plane `lid_z` (10
+/// where the lid's rim lies on it), under this file's context.
+fn can_with_its_lid_at(lid_z: f64) -> Exchange {
+    let mut w = W {
+        s: format!(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#7=CARTESIAN_POINT('',(5.,0.,0.));
+#8=VERTEX_POINT('',#7);
+#9=CIRCLE('',#5,5.);
+#10=EDGE_CURVE('',#8,#8,#9,.T.);
+#11=ORIENTED_EDGE('',*,*,#10,.F.);
+#12=EDGE_LOOP('',(#11));
+#13=FACE_OUTER_BOUND('',#12,.T.);
+#14=PLANE('',#5);
+#15=ADVANCED_FACE('Bottom',(#13),#14,.F.);
+#16=ORIENTED_EDGE('',*,*,#10,.T.);
+#17=EDGE_LOOP('',(#16));
+#18=FACE_BOUND('',#17,.T.);
+#19=CYLINDRICAL_SURFACE('',#5,5.);
+#20=ADVANCED_FACE('Wall',(#18,#37),#19,.T.);
+#30=CARTESIAN_POINT('',(0.,0.,10.));
+#31=AXIS2_PLACEMENT_3D('',#30,#2,#3);
+#32=CARTESIAN_POINT('',(5.,0.,10.));
+#33=VERTEX_POINT('',#32);
+#34=CIRCLE('',#31,5.);
+#35=EDGE_CURVE('',#33,#33,#34,.T.);
+#36=ORIENTED_EDGE('',*,*,#35,.F.);
+#37=FACE_BOUND('',#38,.T.);
+#38=EDGE_LOOP('',(#36));
+#39=ORIENTED_EDGE('',*,*,#35,.T.);
+#40=EDGE_LOOP('',(#39));
+#41=FACE_OUTER_BOUND('',#40,.T.);
+#42=CARTESIAN_POINT('',(0.,0.,{lid_z:?}));
+#43=AXIS2_PLACEMENT_3D('',#42,#2,#3);
+#44=PLANE('',#43);
+#45=ADVANCED_FACE('Lid',(#41),#44,.T.);
+#21=CLOSED_SHELL('',(#15,#20,#45));
+#22=MANIFOLD_SOLID_BREP('Can',#21);
+"
+        ),
+        n: 100,
+    };
+    w.rep(&[22], 1e-7, false);
+    exchange(&w.s)
+}
+
+/// The pin's `a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read` (PF1642), as
+/// far as scx goes with it: the pin refuses the can whose lid lies 1.5 mm off its rim and
+/// brings in its bottom and wall as surfaces. scx builds that can as the solid, the rim's
+/// accuracy raised to the 1.5 mm gap and noted past the ratio (its import's rule for a gap
+/// it encloses), so the option leaves it alone: only a refused build is kept as surfaces.
+#[test]
+fn a_body_built_by_raising_its_accuracy_is_not_kept_as_surfaces() {
+    let whole = imported_as_surfaces(&can_with_its_lid_at(10.0));
+    assert!(whole.unbuilt.is_empty(), "{:?}", whole.unbuilt);
+    assert!(whole.built[0].surfaces.is_none());
+    near(vol(&whole.built[0]), 250.0 * PI);
+
+    let off = imported_as_surfaces(&can_with_its_lid_at(11.5));
+    assert!(off.unbuilt.is_empty(), "{:?}", off.unbuilt);
+    let can = &off.built[0];
+    assert_eq!(can.kind, scx_step::SolidOrSheet::Solid);
+    assert!(can.surfaces.is_none());
+    assert!(
+        can.notes
+            .iter()
+            .any(|n| matches!(n, scx_step::Note::PastRatio { entity: 35, .. }))
+    );
+}
+
+/// Committed STEP fixtures of the pin cases, each imported with and without
+/// [`ReadOptions::keeping_refused_as_surfaces`] (PF1642): a body built without it is the same
+/// body with it; a refused one is either still refused with the same cause (no face builds
+/// alone, or they cannot be sewn) or a sheet that keeps that cause, whose faces and faces left
+/// out are the body's faces, each once. At this commit `rod_doubled_edge` comes in as a sheet
+/// of 4 faces (3 refused alone and left out) and `closed-spline-cylinder` (its one face
+/// refused) stays refused. `ruled-spline-patch-reparametrised` (1 face left out) and
+/// `rounded-cube-conic-corners` (13) come in as sheets too, but take 11 s and 32 s (their
+/// refused builds alone take 6 s and 13 s), so they are not run here.
+#[test]
+fn refused_fixture_bodies_come_in_as_sheets_of_their_faces() {
+    let mut sheets = 0;
+    for name in [
+        "rod_doubled_edge.step",
+        "closed-spline-cylinder.step",
+        "tetra_disk.stp",
+        "assembly_extract.stp",
+        "stepped_tapered_hole.step",
+    ] {
+        let p = format!("../scx-difftest/tests/data/pin-cases/step-fixtures/{name}");
+        {
+            let ex = parse(&std::fs::read_to_string(&p).unwrap())
+                .unwrap()
+                .exchange;
+            let plain = imported(&ex);
+            let imp = imported_as_surfaces(&ex);
+            assert_eq!(imp.read.bodies.len(), plain.read.bodies.len(), "{p:?}");
+            for body in &imp.read.bodies {
+                let was = plain.unbuilt.iter().find(|u| u.entity == body.entity);
+                let now = imp.built.iter().find(|b| b.entity == body.entity);
+                let Some(was) = was else {
+                    let a = plain
+                        .built
+                        .iter()
+                        .find(|b| b.entity == body.entity)
+                        .unwrap();
+                    let b = now.unwrap();
+                    assert!(b.surfaces.is_none(), "{p:?}");
+                    assert_eq!(counts(a), counts(b), "{p:?}");
+                    continue;
+                };
+                let Some(now) = now else {
+                    let still = imp.unbuilt.iter().find(|u| u.entity == body.entity);
+                    assert_eq!(still, Some(was), "{p:?}");
+                    continue;
+                };
+                sheets += 1;
+                assert_eq!(now.kind, scx_step::SolidOrSheet::Sheet, "{p:?}");
+                let s = now.surfaces.as_ref().unwrap();
+                assert_eq!(s.refused, was.why, "{p:?}");
+                let mut file: Vec<u64> = body
+                    .shells
+                    .iter()
+                    .flat_map(|sh| sh.faces.iter().map(|f| f.entity))
+                    .collect();
+                file.sort_unstable();
+                file.dedup();
+                let mut got: Vec<u64> = now
+                    .faces
+                    .iter()
+                    .map(|(e, _)| *e)
+                    .chain(s.left_out.iter().map(|u| u.entity))
+                    .collect();
+                got.sort_unstable();
+                assert_eq!(got, file, "{p:?}");
+                assert!(!now.faces.is_empty(), "{p:?}");
+                assert!(sheet_area(now) > 0.0, "{p:?}");
+            }
+        }
+    }
+    assert!(
+        sheets > 0,
+        "no fixture is refused any more: pick a refused one"
+    );
+}

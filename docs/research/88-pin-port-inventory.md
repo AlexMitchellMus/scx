@@ -48444,6 +48444,60 @@ Tests: `keys::tests::both_directions_are_many_valued` (unit); `every_entity_foll
 gives one body entity per key and vertices land where they were); the closing-gaps read test
 checks every sewn edge pair is in the map. No pin function (scx-only API).
 
+## step-import1 port slice 1 as built (12-06, area-step-import1-1): PF1642 refused body kept as surfaces
+
+SolidCraft swap gap (tier S): the pin imports a solid SMLib refuses "as surfaces" (kernel
+`step_in/parallel.rs` `prepare` -> `smlib_part(..).or_else(surface_part)`; `surface_part` step 2
+and `stitched_part`); scx gave `Unbuilt { why }` only.
+
+- `ReadOptions::surfaces_of_refused` / `keeping_refused_as_surfaces()` (default off, as every
+  read option): `import` hands a refused body to `scx_step::build_as_surfaces(ex, body, refused,
+  cx)`. One path decided from the refusal, not a retry of the build (coordinator ruling 12-06):
+  under a face or edge refusal each face is built alone (a sheet of its own at the body's
+  allowance) and a face refused alone is left out with its own cause; under a shell/body refusal
+  (Unfinished, NotOrientable, Flat, Mass, Stitch) every face was made already and all are kept.
+  The kept faces are built and sewn as `close` does, as a sheet (open edges left open).
+- Reported per body: `Built::surfaces: Option<AsSurfaces { refused: BuildError, left_out:
+  Vec<Unbuilt> }>`, kind `Sheet`, and `Note::ImportedAsSurfaces { body, left_out }` in
+  `Built::notes`. A body with no face that builds alone, or whose faces cannot be built
+  together or sewn, stays `Unbuilt` with its original cause (the pin: "never a mesh of its
+  faces"). A stop request is never overruled.
+- Not in this slice: the pin's left-out rounds (`read_solid_without` up to
+  `MAX_LEFT_OUT_ROUNDS` = 8, re-reading the solid without the face each refusal names): a pin
+  retry, RD66 / PF1650, slice 2. The pin's one-face message ("the solid's only face, #n, cannot
+  be made") is not ported: scx keeps the original typed cause, which names the entity.
+
+Mapping:
+- pin kernel step_in/parallel.rs::surface_part -> scx_step::build::build_as_surfaces (partial: left-out rounds, slice 2)
+- pin kernel step_in/parallel.rs::stitched_part -> scx_step::build::build_as_surfaces + assemble::sew (whole; the pin's 10x tolerance is scx's body allowance, no new constant)
+- solidcore_step::topology::read_faces_with -> scx_step::build::build_as_surfaces (whole: each face built alone)
+- solidcore_step::topology::read_solid_as_sheets -> replaced by build_as_surfaces (faces sewn at the allowance, not re-read sharing the file's edges)
+
+Tests (`tests/tp_kernel.rs`): ported `an_open_shell_the_sewing_leaves_open_is_read_as_a_sheet_with_all_its_faces`
+(as `a_solid_left_open_comes_in_as_a_sheet_of_all_its_faces`: 5 faces, 12 edges, 4 open, area
+2000 closed form), `unsupported_face_is_left_out_and_reported` (as
+`a_face_the_build_refuses_is_left_out_of_the_sheet_and_named`), plus
+`a_refused_solid_with_no_face_to_import_stays_refused` and
+`refused_fixture_bodies_come_in_as_sheets_of_their_faces` (committed pin-case STEP fixtures:
+rod_doubled_edge comes in as a 4-face sheet with 3 faces left out, closed-spline-cylinder stays
+refused, built fixtures unchanged). `a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read`
+and `a_refused_solid_with_a_cavity_comes_in_as_surfaces`: not portable as posed, scx builds the
+can whose lid is 1.5 mm off as the solid (rim accuracy raised to 1.5 mm, `Note::PastRatio`);
+`a_body_built_by_raising_its_accuracy_is_not_kept_as_surfaces` pins that. None removed.
+
+Cost (instructions:u, best of 3, one pinned core, whole import incl. parse): rod_doubled_edge
+option off 0.169G -> on 8.27G (48.9x; the faces refused alone with step_waits_pcurve_fit pay a fit
+search the solid's build never reached, which stopped at its first face's seamless refusal);
+closed-spline-cylinder 0.0038G -> 0.107G (stays refused). ruled-spline-patch-reparametrised
+and rounded-cube-conic-corners: wall 11.3 s vs 5.8 s refused, 31.7 s vs 13.0 s. Option off:
+no change (the code is not reached). Pin op: not measured, the pin's `surface_part` is in the
+app kernel crate on SMLib, outside the pin probe's solidcore crates; on these fixtures the pin
+builds the solid and never takes it.
+
+retries: none (the solid -> surfaces outcome is not a retry, coordinator ruling 12-06; the
+left-out rounds that are come in slice 2 under Owed::PinRetry RD66). slow-downs: refused bodies
+with the option on, numbers above; `// perf:` at build_as_surfaces. sampled: none. solidcore
+bugs: none. pin-shape: none.
 ## blend-pt3 slice 3 as built (12-06): PF1602, a rail leaving across a slight kink
 
 Cause: `leave.rs` `leave_fenced` reads a rail's crossing onto a NURBS face by Krawczyk's

@@ -369,6 +369,15 @@ pub enum Note {
         /// The pairs of long edges made one (none for a face of short edges alone).
         pairs: usize,
     },
+    /// The body's solid was refused and it is a sheet of the faces that build alone, sewn
+    /// ([`build_as_surfaces`](crate::build_as_surfaces)); [`Built::surfaces`] holds the
+    /// refusal and the faces left out.
+    ImportedAsSurfaces {
+        /// The body.
+        body: u64,
+        /// The faces refused alone and left out.
+        left_out: usize,
+    },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
     PastRatio {
@@ -452,6 +461,23 @@ pub struct Built {
     /// the stitch merged the copies (the survivor is listed for each file entity it took
     /// in) or cut one (every piece is listed).
     pub stitch: Option<StitchReport>,
+    /// The body's solid was refused and it is a sheet of its faces instead
+    /// ([`ReadOptions::surfaces_of_refused`](crate::ReadOptions::surfaces_of_refused),
+    /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
+    /// wrote it.
+    pub surfaces: Option<AsSurfaces>,
+}
+
+/// Why a body is a sheet of its faces and not the body the file wrote: its build's refusal,
+/// and the faces refused alone and left out (PF1642, the pin's "imported as surfaces").
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct AsSurfaces {
+    /// Why the body as the file wrote it was refused.
+    pub refused: BuildError,
+    /// Each face refused alone, left out of the sheet, with its own cause, in the file's
+    /// order.
+    pub left_out: Vec<Unbuilt>,
 }
 
 impl Outcome for Built {
