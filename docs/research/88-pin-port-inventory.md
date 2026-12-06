@@ -46325,3 +46325,56 @@ solidcore bugs: none. pin-shape: none.
 - Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
 - Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
 - retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.
+## check10 port slice 1 as built (12-06, area-check10-1): a certified "turns back nowhere" for test 5 (PF1532)
+
+**Cause.** brep-bench `spline/pipe-on-twisted-cubic` (`scx_paths::sweep_point_path`, disk r 8 along a
+twisted Pythagorean-hodograph cubic, least radius of curvature 10.28) gave `SurfaceFlaw { Folds }`.
+The wall is a 9 x 1131 net, quadratic rational circle along U (closed) by cubic along V. Its corner
+rows (the circle's off-surface control points) lie `8 sqrt 2 = 11.3` from the path, past 10.28, so
+row 1 turns back by more than 170 degrees; the wall (8 from the path) does not. `nurbs_health` (the
+pin's `net_doubles_back`) keeps the flag on any closed net without trying its refinement, so the
+false flaw is the pin's rule, read on the net and never on the surface (docs/12
+`check-folds-from-closed-net`).
+
+**Fix (beyond pin, truth).** A net test 5 flags, and the pin's refinement does not clear, is
+cleared where `NurbsSurface::certify_unfolded(seams)` (scx-nurbs-surface `fold/regular.rs`) proves
+the surface turns back nowhere: `certify_regular` (the pin's `certify_regular` at distance 0, normal
+non-vanishing per Bezier patch from Bernstein bounds), plus, across every knot line of multiplicity
+at least the degree and the seam of each closed direction, the dot product of the two one-sided
+reduced partials (`w P_a - w_a P`) proved positive along the line (coefficients less running error,
+up to 6 halvings). A fold needs a cusp (normal zero) or a reversal across a C0 line or seam, so a
+folded surface keeps the flag. The verdict basis stays Sampled (`Owed::SurfaceHealth`): the other
+tests are the pin's. `certify_regular` and the new test take their pieces from
+`NurbsSurface::bernstein_patches` (new, scx-nurbs-surface `bernstein.rs`): a one-pass Bezier
+decomposition of each line (Piegl-Tiller A5.6) instead of a whole-surface restrict per box, which
+was O(N^2) (8.7 s on this wall); unclamped or over-multiple knots take the box-by-box route, chosen
+up front.
+
+**Mapping.** `solidcore::surface::surface::assert_valid::net_doubles_back -> scx_surface::health::nurbs_health
+(whole, plus the beyond-pin certificate)`.
+
+**Cost** (cpu_core instructions:u, one P core, best of 3, `scx_check::check` at Import scope on the
+twisted-cubic pipe alone: probe less the same probe without the check):
+
+| case | main 92e6eabe0 | branch |
+|---|---|---|
+| pipe-on-twisted-cubic wall check | 1,373M (flags Folds) | 6,127M (clean) |
+
+The pin's check on this body was not measured (its curve sweep lives in the app's kernel crate).
+
+**Tests.** Added `scx-surface health::tests::closed_net_turning_back_over_a_rising_sleeve_passes`,
+`closed_sleeve_that_folds_over_itself_is_flagged`, `sheet_turning_back_across_a_c0_knot_is_flagged`;
+`scx-nurbs-surface bernstein::tests::patches_agree_with_each_box_s_form`; the three
+`scx-paths tests/cubic_path.rs` bodies now pass the full check as one solid. Changed on purpose:
+`zigzag_boundary_line_of_monotone_surface_passes` no longer expects `Folds` on the sheet whose
+every line is the monotone cubic 0, 2, 1.5, 3 (the pin keeps the flag for interior zigzags; the
+sheet is flat and regular). Kept flagged: `net_that_folds_is_flagged` (the folded sheet), the
+folded sleeve. PF1091's parabola and the weld ToeFolds legs are refused up front by their ops and
+never reach the check; their folded-wall shape (a cusp) is what the folded-sleeve test holds.
+
+retries: none (diff checked; an unproved certificate leaves the pin's verdict, it never re-asks).
+slow-downs: the check on a net test 5 flags gains the certificate: 1,373M -> 6,127M (4.46x) on the
+twisted-cubic wall, `// perf:` at `scx_surface::health::certify_unfolded`; nets test 5 passes pay
+nothing; case-cost not run (per gate batch, by the coordinator). sampled: none new (the health
+verdict stays `Owed::SurfaceHealth`). solidcore bugs: `check-folds-from-closed-net` (new, docs/12).
+pin-shape: none.
