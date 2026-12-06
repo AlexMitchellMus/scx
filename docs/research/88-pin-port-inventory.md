@@ -44550,3 +44550,58 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+
+## tess-shape3 port slice 1 as built (12-06): the narrow rule on planar faces, held to the spec chord
+
+**What.** Finishes TS1-1's narrow rule (tess-shape2's slice 2 WIP). (a) A shaped planar face now
+loads its loops into `Points` (`Points::load` takes them, `shaped_plane_face` passes each loop's
+points in order), so `EdgeSides::sliver` sees the loops' points there as on curved faces; before,
+no point of a planar face counted as a loop's, and the rule never held on one. (b) The rule holds
+a sliver against the spec's chord (`Points::tol`, the pin's `rules.tol` in
+`solidcore_tess::mesher::shape::shape`), not against the chord the face's edges reached (none on a
+face of straight edges). Ruled 12-06 (coordinator).
+
+**Mapping.** `solidcore_tess::mesher::shape::narrower_than -> scx_tess::shape::narrower_than +
+EdgeSides::sliver (whole: now on every face, against rules.tol)`.
+
+**The flat-on-edge test.** `boundary::a_triangle_flat_on_an_edge_another_touches_is_refused` is
+replaced on purpose by `a_sliver_where_a_rail_touches_a_straight_edge_is_left_narrow`. Its body
+(a round's closed rail touching a straight edge of plane face 10 with no vertex there) was refused
+`Duplicate` because the cuts closed in on the touch, round after round, until a triangle had its
+three corners on the straight edge. With the rule on planar faces, the triangle between the edge and
+the rail near the touch (two corners on the straight edge, one on the rail 6.9e-4 off it) is
+narrower than the chord, so its edge segment is not cut and face 10 is named `Narrow`. The planar
+flat check (`face::flat`, which refuses such a triangle) is untouched and still refuses
+`edges_touching_with_no_vertex_for_both_are_refused` unshaped and shaped. Independent checks of the
+new mesh: `scx_testkit::mesh::body_violations` empty (closed, manifold, oriented, no degenerate
+triangle, no fold, every triangle agreeing with its surface's normals); also empty with the
+degenerate bar at 0; face 10's thinnest triangle has height/longest ratio 1.26e-4 (the flat check's
+bar is 1e-9); face 10's triangle area 723.7277 against its exact area 722.9027, within the chord
+times its boundary; no plane-face triangle with three corners on one straight edge; volume gap
+15.6 against a bound of 12,631. The old expectation recorded a refusal the pin's own rule avoids:
+the pin leaves that sliver uncut too.
+
+**`shape::shaping_a_sliver_ends`.** The 2 degree wedge's tip faces are now named `Narrow, Corner`,
+not `Rounds, Corner`: near the tip the face is narrower than the chord, so cutting there only halves
+the edge toward a sliver no wider than before; the rule stops it (15 of 16 cut rounds) where before
+the cut rounds ran out (16). Narrow is the true reason.
+
+**Cut rounds (bounded, `face::CUT_ROUNDS` = 16 a body) and cost**, instructions:u, one core, best of
+3, the tessellate call alone (budget units in brackets):
+
+| case | slice-1 tip 3a3ff73cf | branch |
+|---|---|---|
+| rail touches a straight edge, chord 0.5% diag, angle 0.1 | refused Duplicate f10, 877.2M (259,229) | built 416 tris, 2 cut rounds, 30.2M (4,471) |
+| 2 degree wedge, chord 0.01, MESH_MIN_ANGLE | built 1,740 tris, 16 cut rounds, 687.5M (248,539) | built 1,456 tris, 15 cut rounds, 560.8M (202,615) |
+| half-annulus 1e-4 x 1, chord 0.01, MESH_MIN_ANGLE | no result after 6 min (stopped; budget 4e9 units) | built 940 tris, 13 cut rounds, 351.8M (74,816) |
+
+The pin was not measured on these scx-made bodies (no pin fixture for them). tess set (scx-tess
+tests): every test passes; no case-cost run (12-06 COMPUTE: per gate batch, by the coordinator).
+
+**Tests.** Added `shape::a_half_annulus_narrower_than_the_chord_is_named_narrow` (replaces the WIP
+probe), `boundary::a_sliver_where_a_rail_touches_a_straight_edge_is_left_narrow` (replaces the
+flat-on-edge test, above); changed `shape::shaping_a_sliver_ends` (Narrow for Rounds).
+
+retries: none (diff checked). slow-downs: none; all three measured cases cheaper. sampled: none.
+solidcore bugs: none. pin-shape: none.

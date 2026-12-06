@@ -697,6 +697,7 @@ fn rounds<T>(
     let line_of = lines_of(body, &on.0);
     let mut points = Points::default();
     points.shape = spec.min_angle();
+    points.tol = spec.chord().mm();
     points.vertices = body.vertices().len();
     points.written = uv.written.then(Vec::new);
     points.corners = uv.corners.then(Vec::new);
@@ -1716,7 +1717,34 @@ fn shaped_plane_face(
         .map(|&i| mesh.positions.get(i as usize).copied())
         .collect::<Option<Vec<Point3>>>()
         .ok_or_else(lost)?;
-    points.load(&s.uv, &at, &s.locals, &s.segments);
+    // Each loop's points as local indices, in order.
+    let local = |i: u32| {
+        s.locals
+            .binary_search(&i)
+            .ok()
+            .and_then(|l| u32::try_from(l).ok())
+    };
+    let loops: Vec<Vec<u32>> = s
+        .starts
+        .windows(2)
+        .map(|w| match *w {
+            [from, to] => s
+                .ring
+                .get(from..to)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|&i| local(i))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    points.load(
+        &s.uv,
+        &at,
+        &s.locals,
+        &s.segments,
+        loops.iter().map(Vec::as_slice),
+    );
     let plain = |_: &Corners| Some(Held::FLAT);
     let sized = |t: &Corners| {
         if ask.long_corners(t.at, SLACK) {
