@@ -43033,3 +43033,51 @@ shallow crossing the pin meets in its piece trim is met in the Boolean's march i
 - sampled: none. retries: none (a branch on the stall path, chosen from the geometry, no
   re-ask). slow-downs: none added on a path that built before (the scan runs only where the
   march stalled; it is linear in the seeds). pin-shape: none. solidcore bugs: none.
+
+## kc-make4 slice 1 as built (2026-12-06): PF1536, KC-18 sheet corners next to an arc where the runs part
+
+kc-make3 slice 1 built a sheet corner next to an arc only where the two cut runs meet on one curve of the mitre plane,
+else `CornerOnArc` (ruling "KC-18 SHEET CORNER NEXT TO AN ARC", part a). SolidCraft's `sweep_sheet` (pin 303f928276,
+`crates/kernel/src/surfaces.rs imp::cornered`) sews such runs at ten times the record's tolerance over gaps of ~0.056
+(docs/12 `sheet-arc-corner-sewn-over`).
+
+**Now** (part b, PF1536). New `scx-make/src/sweep/gap.rs`: where the runs part, the gap between their cuts is filled
+with faces of the mitre plane. The section at the joint is split where it crosses the plane (lines in closed form,
+arcs by their circle, another segment kind straddling the plane refused); each stretch past the plane, next to an arc
+on either side, is one gap face: the arriving run's cut edges over the stretch, the leaving run's back, and a straight
+edge at a chain end between the two runs' ends on the plane (both found in closed form: a line's or a lead's by its
+line, an arc's by turning the point about the arc's axis to the plane), located on the runs' cut paths (their free
+edges on the plane, one open path each). The faces copy the cut edges (curve, sub-interval, accuracy) and vertices, so
+`scx_stitch` joins them edge for edge (it cuts a run's edge at a gap vertex inside it). A crossing inside a segment
+makes a cusp where the two cuts leave one point along one tangent, as the solid's union of the runs does. A gap with
+no area (the section and the path in one plane: both cuts on one line of the plane) is no face; the stitch cuts the
+longer cut at the shorter's end. Still `CornerOnArc`: a closed chain whose gap runs through its start, a general
+segment crossing the plane, a cut that is not one path through the gap's ends.
+
+`meets` was wrong for a leaving arc (found here): the leaving section is the arriving one turned through the corner,
+which takes a point's height over the plane to its opposite, so a point short of the plane reaches it on both runs'
+leads (they meet) and only points past it reach it on the pieces at the corner. Main refused leaving-arc corners whose
+section lay behind the plane (they meet) and took ones lying ahead as meeting (they part). Now the runs part exactly
+where the section reaches past the plane next to an arc on either side.
+
+- `surfaces.rs imp::cornered (sheet use) -> scx_make::sweep::cornered::open + sweep::gap::filled (whole for lines
+  and arcs in the chain; the app's sew over the gap is docs/12 sheet-arc-corner-sewn-over)`
+
+**Tests.** scx-make `sweep_open::corners_next_to_arcs_where_the_runs_part_are_filled` (new): line, line, corner, quarter
+arc with the chain across the path's plane (a gap face); the same with the chain in the path's plane (no gap face); a
+quarter arc arriving, corner, line (a gap face). Each area to 1e-9 against the closed form point by point of the chain
+(the arc's reach angle `pi / 4 -+ asin(5 / (r sqrt 2))`, the gap the region between the two images at one `x`), Simpson
+over the chain; `scx_check` Full clean, one sheet; the gap faces counted. Also docs/12's skew corner builds clean
+(area 35.740460; the app's sew 35.718443). The app on case 3 gives 50.533859802, the closed form without the gap
+(50.533859888) less 9e-8: it sews over the gap (0.036644) instead of filling it.
+Removed on purpose: `bad_open_sweeps_are_refused`'s `CornerOnArc` assertion (a chain in the path's plane across a
+corner onto an arc), which now builds (it is case 2 above). No pin test (the app has none for sheet arc corners).
+
+sampled: none. retries: none (the gap is decided up front from the section's crossing of the plane; the locate on the
+cut path picks the nearest point within the cut's tolerance, no second try). slow-downs: the fill adds work only to
+corners that refused before.
+
+Cost (instructions:u, one pinned core, best of 3, 20 calls minus 0): case 3 (quarter, corner, line, chain across),
+scx `sweep_open` 12.42M per call vs the app's `sweep_sheet` 55.6M (0.22x; the app's result lacks the gap face). The
+corners that meet do the same work as on main (the crossing split runs only at a corner whose runs part). t_rig
+`SCX_RIG_ONLY=sweep`: 101 cases, all built (13 rig, 88 truth), as blessed. solidcore bugs: sheet-arc-corner-sewn-over (updated). pin-shape: none.
