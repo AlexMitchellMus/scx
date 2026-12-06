@@ -566,25 +566,29 @@ fn rig_1525_smooth_joints_are_banded_on_measured_edges() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
-/// PF1501: the rounded corner of 07-fillets/021 (r5, r3, r2 in turn on recorded `b15`) is
-/// checked whole. Its blend faces are procedural; the general intersector, which refused
-/// every one, is now asked about a blend face as its exact net, except on pairs that share
-/// an edge they part from slowly (decided up front from the pair). Five pairs were refused;
-/// the three left are blend pairs beside such a joint, still refused as procedural.
-#[test]
-fn rig_021_blend_faces_are_asked_as_their_nets() {
-    let path = crate::pin_cases::kernel_cases()
-        .join("ladder/07-fillets/021-corner-three-sequential-r5-r3-r2-partial-chain.json");
+/// The `blend_dropping` call `step` of the case at `case_path` (under the kernel cases), on its
+/// recorded operand `rec`, then `faces_cross` on the one body it makes (budget 2^24): its
+/// findings, and the causes of its `SsiRefused` undecided pairs.
+#[expect(
+    clippy::panic,
+    reason = "a test helper: a case that does not open or build fails the test"
+)]
+fn round_then_cross(
+    case_path: &str,
+    rec: &str,
+    step: usize,
+) -> (scx_check::Findings, Vec<scx_ssi::SsiError>) {
+    let path = crate::pin_cases::kernel_cases().join(case_path);
     let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let recs = records(path.parent().unwrap(), &case);
     let doc = Document::default();
-    let opened = scx_rig::record::open(&tree(&recs["b12"]).unwrap(), &mut PlainCx::new().cx(&doc))
-        .unwrap_or_else(|l| panic!("b12 opens: {}", l.why()));
-    let step = &case["calls"][3];
-    assert_eq!(step["op"], "blend_dropping");
+    let opened = scx_rig::record::open(&tree(&recs[rec]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("{rec} opens: {}", l.why()));
+    let call_ = &case["calls"][step];
+    assert_eq!(call_["op"], "blend_dropping");
     let made = call(
         "blend_dropping",
-        &step["params"],
+        &call_["params"],
         &[Operand::opened(&opened.body, &opened.index)],
         &doc,
     )
@@ -597,28 +601,70 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::faces_cross(body, &mut cx).unwrap();
-    assert!(found.list.is_empty(), "{:?}", found.list);
-    let refused: Vec<_> = found
+    let refused = found
         .undecided
         .iter()
         .filter_map(|u| match u {
-            scx_check::Undecided::SsiRefused { cause, .. } => Some(cause),
+            scx_check::Undecided::SsiRefused { cause, .. } => Some(*cause),
             _ => None,
         })
         .collect();
+    (found, refused)
+}
+
+/// PF1501: the rounded corner of 07-fillets/021 (r5, r3, r2 in turn on recorded `b12`) is
+/// checked whole. Its blend faces are procedural; the general intersector, which refused
+/// every one, is now asked about a blend face as its exact net, except on pairs that share
+/// an edge they part from slowly with no proved bands along it (PF1579: the strips and bands
+/// read the net too; decided up front from the pair). Five pairs were refused, three after
+/// PF1501; the two left are blend pairs beside such a joint, still refused as procedural.
+#[test]
+fn rig_021_blend_faces_are_asked_as_their_nets() {
+    let (found, refused) = round_then_cross(
+        "ladder/07-fillets/021-corner-three-sequential-r5-r3-r2-partial-chain.json",
+        "b12",
+        3,
+    );
+    assert!(found.list.is_empty(), "{:?}", found.list);
     assert_eq!(
         refused.len(),
         found.undecided.len(),
         "{:?}",
         found.undecided
     );
-    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert_eq!(refused.len(), 2, "{refused:?}");
     assert!(
         refused
             .iter()
             .all(|c| matches!(c, scx_ssi::SsiError::Procedural { .. })),
         "{refused:?}"
     );
+}
+
+/// PF1579: 1207's r0.5 round of the bar's top edge after the boss arc round (recorded `b17`,
+/// copied to the call's `b20`).
+/// Two pairs beside a smooth joint of a blend face, the two rounds' faces against each other
+/// and the second round against the boss wall, are banded on the blend's exact net and asked
+/// as nets: decided, no crossing. Six pairs were refused on main; the four left share a
+/// smooth joint whose pcurve on the other face (the bar top plane, the NURBS bar face) is
+/// not a side of its box, so no band is proved and the blend stays procedural.
+#[test]
+fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
+    let (found, refused) = round_then_cross(
+        "fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5.json",
+        "b17",
+        3,
+    );
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert_eq!(refused.len(), 4, "{:?}", found.undecided);
+    assert!(
+        refused
+            .iter()
+            .all(|c| matches!(c, scx_ssi::SsiError::Procedural { .. })),
+        "{refused:?}"
+    );
+    // The rest: one pair at the allowance (as on main).
+    assert_eq!(found.undecided.len(), 5, "{:?}", found.undecided);
 }
 
 /// Run `cases` on every core (big stacks, as deep chains need), in case order. A case taking

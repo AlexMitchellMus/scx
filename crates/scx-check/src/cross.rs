@@ -134,10 +134,14 @@
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
 //! placed net (its points are the net's at the same parameters), so a blend face is asked
 //! as that NURBS net: the same points, no tolerance added. Other procedural surfaces (fits
-//! within a bound) are still refused, and so is a blend face whose pair shares an edge it
-//! parts from slowly (a smooth joint, as a blend meets its supports): asked as nets, those
-//! pairs ran to the budget (1207 after-boss round 1.7 s -> 154 s, two pairs Exhausted)
-//! where the refusal was immediate; the joint's proof is G-25's (PF1483, PF1487).
+//! within a bound) are still refused. The rim strips and the bands read the net too (its
+//! speeds and partials), so the strips, the bands and the asks are of the same points
+//! (PF1579). A blend face whose pair shares an edge it parts from slowly (a smooth joint, as
+//! a blend meets its supports) is asked as its net only where the bands along every such
+//! edge are proved, so no ask runs along the joint; otherwise it is still refused: asked
+//! whole as nets, those pairs ran to the budget (1207 after-boss round 1.7 s -> 154 s, two
+//! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
+//! PF1487).
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -421,6 +425,8 @@ fn pair(
     let mut apart = false;
     // A shared edge the faces part from slowly (module doc, rim strips).
     let mut slow = false;
+    // The shared edges the faces part from slowly.
+    let mut slow_edges: Vec<EdgeId> = Vec::new();
     for &e in &shared {
         let Some(edge) = body.edge(e) else {
             continue;
@@ -431,9 +437,15 @@ fn pair(
         match fold(edge, zone) {
             Some(Fold::Apart { smooth }) => {
                 apart = true;
-                slow |= smooth;
+                if smooth {
+                    slow = true;
+                    slow_edges.push(e);
+                }
             }
-            Some(Fold::Parted) => slow = true,
+            Some(Fold::Parted) => {
+                slow = true;
+                slow_edges.push(e);
+            }
             Some(Fold::Tied) | None => {
                 out.undecided.push(Undecided::FacesTangent {
                     a: ia,
@@ -484,6 +496,10 @@ fn pair(
             return Ok(());
         }
         let narrow = allowed * RIM / 3.0;
+        // Each face's surface as the general intersector is asked it: a blend as its exact
+        // net (module doc, "Blend faces"), whose speeds and partials the strips and bands
+        // read too, so all three are of the same points.
+        let nets = [as_asked(a.surface()), as_asked(b.surface())];
         // Wide strips only beside a slow parting, where the faces part too slowly for the
         // search to separate them at the narrow strip's rim (module doc).
         let wide = accs.map(|acc| {
@@ -493,9 +509,10 @@ fn pair(
                 narrow
             }
         });
-        let (Some(ia_box), Some(ib_box)) =
-            (inner(a, ea, narrow, wide[0]), inner(b, eb, narrow, wide[1]))
-        else {
+        let (Some(ia_box), Some(ib_box)) = (
+            inner(a, &nets[0], ea, narrow, wide[0]),
+            inner(b, &nets[1], eb, narrow, wide[1]),
+        ) else {
             // A face wholly within its strips scores within them everywhere.
             return Ok(());
         };
@@ -503,14 +520,23 @@ fn pair(
         // apart, so the first face less all its bands is asked against the other as the
         // strips cut it, and each band of the first against the second less that edge's band.
         // Decided before anything is asked.
-        let bands = band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget);
-        let rest = bands.iter().fold(vec![ia_box], |boxes, [band_a, _]| {
+        let bands = band::banded(
+            body,
+            [a, b],
+            [&nets[0], &nets[1]],
+            [ea, eb],
+            &shared,
+            allowed,
+            accs_mm,
+            budget,
+        );
+        let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
             boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
         });
         let mut asked: Vec<(Extent2d, Extent2d)> = rest
             .into_iter()
             .map(|x| (x, ib_box))
-            .chain(bands.iter().flat_map(|[band_a, band_b]| {
+            .chain(bands.iter().flat_map(|(_, [band_a, band_b])| {
                 let others = band_b.beyond(ib_box);
                 band_a
                     .within(ia_box)
@@ -547,11 +573,17 @@ fn pair(
         }
         let mut all = Vec::with_capacity(asked.len());
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
-        // except beside a slow parting: decided from the pair's shared edges (PF1501).
-        let route = Asked::of_pair(slow);
-        let (sa, sb) = (route.surface(a.surface()), route.surface(b.surface()));
+        // except beside a slow parting whose bands are not proved: decided from the pair's
+        // shared edges and their bands before anything is asked (PF1501, PF1579).
+        let unbanded = slow_edges
+            .iter()
+            .any(|e| !bands.iter().any(|(b, _)| b == e));
+        let (sa, sb) = match Asked::of_pair(unbanded) {
+            Asked::BlendAsNet => (&*nets[0], &*nets[1]),
+            Asked::AsIs => (a.surface(), b.surface()),
+        };
         for (ea, eb) in asked {
-            let t = general::intersect(&sa, &ea, &sb, &eb, accs, res, within, budget, stop);
+            let t = general::intersect(sa, &ea, sb, &eb, accs, res, within, budget, stop);
             match t {
                 Ok(t) => all.push(t),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
@@ -802,28 +834,27 @@ struct Touch {
 }
 
 /// How a pair's surfaces are handed to the general intersector, decided up front from the
-/// pair's shared edges before anything is asked (module doc, "Blend faces"; PF1501).
+/// pair's shared edges and their bands before anything is asked (module doc, "Blend faces";
+/// PF1501, PF1579).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Asked {
     /// Each blend face as its exact net, every other surface as it is.
     BlendAsNet,
     /// Every surface as it is (a blend stays procedural and is refused): the pair shares an
-    /// edge the faces part from slowly (a smooth joint, or a fold whose bends part), whose
-    /// proof is G-25's (PF1483, PF1487), not the general intersector's.
+    /// edge the faces part from slowly (a smooth joint, or a fold whose bends part) and the
+    /// bands along it are not proved, so the asks would run along it; its proof is G-25's
+    /// (PF1483, PF1487), not the general intersector's.
     AsIs,
 }
 
 impl Asked {
-    /// The route for a pair; `slow` is whether it shares an edge the faces part from slowly.
-    fn of_pair(slow: bool) -> Self {
-        if slow { Self::AsIs } else { Self::BlendAsNet }
-    }
-
-    /// The surface asked for a face on `s`.
-    fn surface(self, s: &Surface) -> Cow<'_, Surface> {
-        match self {
-            Self::BlendAsNet => as_asked(s),
-            Self::AsIs => Cow::Borrowed(s),
+    /// The route for a pair; `unbanded` is whether it shares an edge the faces part from
+    /// slowly with no proved bands along it.
+    const fn of_pair(unbanded: bool) -> Self {
+        if unbanded {
+            Self::AsIs
+        } else {
+            Self::BlendAsNet
         }
     }
 }
@@ -954,9 +985,9 @@ enum Cut {
 /// it is on a face with no loop and across a closed direction the box spans a whole period
 /// of. A strip's width in uv is its image's over a certified bound on the speed `|S_u|` (or
 /// `|S_v|`) over `uv` ([`Surface::along`] on the three axes); `uv` whole when that bound is
-/// not finite. A sheet's free edge counts as a seam here, which cuts less.
-fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2d> {
-    let s = face.surface();
+/// not finite. A sheet's free edge counts as a seam here, which cuts less. `s` is the face's
+/// surface as the pair is asked (a blend's exact net, [`as_asked`]).
+fn inner(face: Face<'_>, s: &Surface, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2d> {
     let axes = [
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
@@ -2469,7 +2500,7 @@ mod tests {
             panic!("an extent")
         };
         assert!(face.surface().to_nurbs(&long).is_err());
-        let cut = inner(face, long, 1e-9, 1e-9);
+        let cut = inner(face, face.surface(), long, 1e-9, 1e-9);
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
     }
