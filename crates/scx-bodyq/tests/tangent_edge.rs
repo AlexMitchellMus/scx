@@ -533,6 +533,7 @@ fn tangent_between_agrees_with_the_edges_of_a_block() {
                 curve,
                 *interval,
                 [face(0), face(1)],
+                [None, None],
                 angle,
                 &mut Budget::unlimited(),
                 &Stop::new(),
@@ -576,6 +577,7 @@ fn tangent_between_a_plane_and_a_cylinder_along_a_ruling() {
                 (&cyl, FaceId::from_raw(0), false),
                 (&plane, FaceId::from_raw(1), turned),
             ],
+            [None, None],
             SMOOTH,
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -590,5 +592,58 @@ fn tangent_between_a_plane_and_a_cylinder_along_a_ruling() {
     match run(true) {
         Tangency::NotTangent { angle, .. } => assert!(angle.hi >= PI - 1e-9, "{angle:?}"),
         other => panic!("expected NotTangent, got {other:?}"),
+    }
+}
+
+/// A plane touching a cylinder's NURBS image along a ruling (the defeature's extended round
+/// against a flat's plane, PF1573): the NURBS face is read through the ruling's exact pcurve
+/// on its net, as `tangent_all_along` reads a NURBS face through its use. Tangent with both
+/// fronts outward, folded back with the plane turned; with no pcurve the NURBS face cannot
+/// be read and the call is `Unsupported` naming it.
+#[test]
+fn tangent_between_a_plane_and_a_nurbs_cylinder_reads_the_net_through_a_pcurve() {
+    use scx_bodyq::{BodyqError, BodyqUnsupported, tangent_between};
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Sense;
+    use scx_num::units::Resolution;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cylinder, Plane, Surface, pcurve_of};
+    use std::sync::Arc;
+    let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap();
+    // A quarter turn from the ruling at x = 2, and a height past the span read.
+    let over = Extent2d::from_bounds(0.0, -1.0, FRAC_PI_2 * 2.0, 6.0).unwrap();
+    let net = Surface::Nurbs(Arc::new(cyl.to_nurbs(&over).unwrap()));
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(2.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+    ));
+    let ruling = Curve::Line(Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::Z).unwrap());
+    let span = Extent1d::new(0.0, 5.0).unwrap();
+    let pcurve = pcurve_of(&ruling, &net, span, Resolution::default()).unwrap();
+    let (fn_, fp) = (FaceId::from_raw(0), FaceId::from_raw(1));
+    let run = |turned: bool, pc| {
+        tangent_between(
+            &ruling,
+            span,
+            [(&net, fn_, false), (&plane, fp, turned)],
+            [pc, None],
+            SMOOTH,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let got = run(false, Some(&pcurve)).unwrap();
+    assert!(matches!(got, Tangency::Tangent { .. }), "{got:?}");
+    match run(true, Some(&pcurve)).unwrap() {
+        Tangency::NotTangent { angle, .. } => assert!(angle.hi >= PI - 1e-9, "{angle:?}"),
+        other => panic!("expected NotTangent, got {other:?}"),
+    }
+    match run(false, None) {
+        Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs { at })) => {
+            assert_eq!(at, Entity::Face(fn_));
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
     }
 }

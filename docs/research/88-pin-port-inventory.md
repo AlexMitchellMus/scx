@@ -46101,6 +46101,60 @@ sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified). ret
 Newton run to its settled step per point, no retry). slow-downs: see the slice report.
 solidcore bugs: none. pin-shape: none.
 
+## defeature9 port slice 1 as built (12-06): PF1573, box_with_large_fillet_2/4 refuse TangentNeighbours as the pin
+
+**Why the tool stopped short.** Taking an end cap off `box_with_large_fillet` (the 10 mm box
+with an r = 8 round) sends its five neighbours to the extended route. The round is a NURBS
+face whose surface's domain runs 1.118 past the face along the box's length, so its ring
+(the surface extended by `ext` past every side of its domain) reaches y = -21.12 and 31.25,
+while the plane rings (each face's box grown by `ext`) end at y = -20.005 and 30.005. Every
+other ring's section on the round's ring therefore ends inside it, at a tool's rim or hole:
+`split_faces` drops each as a tool that stops short and, splitting nothing, refuses
+`ToolStopsShort`. The pin's `piecewise_merge` leaves such a ring whole and goes on to
+`open_piece_limit`.
+
+**What changed** (`scx_local::delete::extended::close`):
+1. A ring that every other ring's cut stops short in stays whole (the typed
+   `SplitRefusal::ToolStopsShort` read as "not split", as `split_faces` already treats a
+   stopping cut when another one splits the face; no second attempt is made).
+2. Every open piece is read before the patch is called not enclosed, as the pin's loop over
+   the patch's faces; scx returned `NotEnclosed` at the first open piece.
+3. A NURBS ring is read in the smoothness proof through the side's exact pcurve on its net
+   (`scx_surface::pcurve_of`; the pin's `tangent_all_along` reads the merged edge's use).
+   `scx_bodyq::tangent_between` takes a pcurve per face (`Faces::between_read`, a NURBS face
+   read as a `NetUse`); with no exact image the side is not proved smooth, as before.
+
+**Mapping.**
+- `solidcore_blend::blend::feature_executive::open_piece_limit -> scx_local::delete::extended::close`
+  (partial, as before; now every open piece is read, NURBS rings included).
+- `solidcore_blend::blend::feature_executive::piecewise_merge -> scx_local::delete::extended::close`
+  (replaced, as before; a ring no other ring splits stays whole, as the pin's merge leaves it).
+
+**Rows moved.** defeature_replay `single_face_box_with_large_fillet_2/4`:
+`Boolean:Refused:Split:ToolStopsShort -> Refused:Delete:GapDoesNotClose:TangentNeighbours`
+(the pin: TangentNeighbours). No other replay row changes; `t_local` unchanged; the rig has no
+delete arm.
+
+**Cost** (instructions:u, one core, best of 3, the whole replay case; both refuse):
+
+| case | main 8d8d616bf | branch |
+|---|---|---|
+| single_face_box_with_large_fillet_2 | 12,679 M | 13,790 M (+8.8%) |
+| single_face_box_with_large_fillet_4 | 12,422 M | 13,772 M (+10.9%) |
+
+The added work is the fifth ring's cut (main refused at the fourth) and the open-piece test
+(about 3 ms); the pin cuts every ring too. Over main for a refused case: declared, `// perf:`
+at the cut.
+
+**Tests.** Added `scx-bodyq tangent_edge::tangent_between_a_plane_and_a_nurbs_cylinder_reads_the_net_through_a_pcurve`.
+The two existing `tangent_between_*` tests pass `[None, None]`. The pin has no unit test for
+these rows; its goldens rows are the replay rows above. scx-local 412/412, scx-bodyq
+tangent_edge 22/22.
+
+retries: none (the `ToolStopsShort` match keeps the ring as the pin's merge does, no second
+attempt; `pcurve_of(..).ok()` decides up front whether a NURBS ring is read). slow-downs: the
+two refused cases above, +8.8% and +10.9% over main; case-cost not run (per gate batch, by the
+coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
 ## ssi41 port slice 1 as built (PF1586, 12-06): a torus and a parallel cylinder touching on the plane of their axes
 
 **Row.** PF1586 (boolean35, the pin's #22569 cusp at cut 2). The tool's torus (the curved triangle's arc swept along the block's top arc, R 56, r 30) touches the block's back-arc cylinder (r 18, axis parallel to the torus's, 68 = R + r - 18 from it) at one point, the cusp, at a corner of both faces' extents. `analytic::intersect` answered `General` and the general method refused `Unresolved` (box 5.4e-6 at the cusp). The pin answers the pair with its general intersector; it has no closed form for it, so there is no pin function to map (no ledger key moves).
