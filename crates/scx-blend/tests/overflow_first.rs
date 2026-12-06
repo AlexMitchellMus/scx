@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Row `PF1271`, the pin's overflow-first route (solidcore-ops `blend.rs` `overflow_first`):
 //! its tests in `wr634_overflow_first.rs` and `blend_overflow_first.rs` carried to scx.
 //!
