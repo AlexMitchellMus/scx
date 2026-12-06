@@ -47631,3 +47631,14 @@ s, which cannot be split: its second half needs the scale the first half finds).
 
 retries: none. slow-downs: none added (SD89 is an existing cost). sampled: none. solidcore bugs:
 none. pin-shape: none.
+## blend-session8 port slice 1 as built (12-06): PF1076 law sizes
+
+**Gap.** `keep_features::ahead` skipped every law-sized ask, so a hole or boss in a law round's band took the blend as it is and refused `Consumed`. The pin's keep_features trims its sheet round the feature whatever the size, and builds (probed at 303f928276: block 40 x 30 x 20, `variable_radius_fillet` 7 -> 9 on the front top edge, hole or boss r 2 about (20, 4): both built, 9 faces, check clean).
+
+**Route.** A law on a straight `Curve::Line` edge between planes reads its band as the constant strip does (slabs along the edge and across it), except that the far side across is the law's least width over the footprint's span along the edge, read from the law's certified range (`Law::range`) times the wedge's setback factor (`size::law_at_wedge`, linear in the law's value). The across bound is read only once the footprint's span along lies inside the edge's ends. A law on a rim or on a curved support is not read (takes the blend as it is). Ported from the WIP of blend-session6 onto session7's slab bands; it waited on PF1281 (B18-1). Mapping: pin `Footprint::reached_by` -> replaced by `Band::holds` (the reach is read on the band's closed form, not on the trimmed sheet face).
+
+**Tests** (`tests/keep_features.rs`): `features_in_a_law_round_s_band_are_kept` (law 7 -> 9 cross-section round, hole and boss: closed form = law round's volume ± 20 pi + the column under the footprint by Simpson's rule; 9 faces), `a_law_band_short_of_the_feature_leaves_it` (1.5 -> 1.9, closed form), `a_law_band_narrowing_past_the_feature_does_not_keep_it` (0.2 -> 12.2: 6.2 wide at the contact, 5.6 at x = 18 where the footprint reaches 6: `Consumed`; the pin keeps it, the astride item still open in PF1076). The pin has no law test for keep_features; none to port.
+
+**Cost** (instructions:u, best of 3, op only): kept hole under law 7 -> 9: scx 10.19G vs pin 0.568G (17.9x; main refused at 0.305G), nearly all in the cut path's Boolean R0 ∩ B (SD91, `// perf: SD91`); kept boss: scx 0.694G vs pin 1.833G (0.38x); law band short of the hole (refused/left on both): main 0.4249G -> branch 0.4256G (+0.18%, one contact read).
+
+retries: none (a law whose band cannot be read is not kept, and the blend reads the same law and gives its own answer; not a retry). slow-downs: SD91. sampled: none. solidcore bugs: none. pin-shape: none.
