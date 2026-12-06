@@ -52,7 +52,7 @@ coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#7 mat
 coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#8 match-truth dof 6
 coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#9 match-truth dof 6
 coincident_tangent_tests.rs::conflicting_dimensions_beside_the_tangent_joint_still_fail refused-by-name named [4, 5]
-coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint unsupported constraint kind missing: Tangent ; curve kind: Circle pin=built
+coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint unsupported feature missing: one constraint's residual at given values (the pin's constraint_residual; scx-sketch names residuals only of unmet constraints after a solve, PF1362 slice 2 open) pin=built
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded skipped-D pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded_with_nothing_given skipped-D pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::an_axis_aligned_line_angle_turned_half_a_turn_is_built_along_it skipped-D pin internals (seed_of) or seed statistics
@@ -103,7 +103,7 @@ construct_tests.rs::solved_fillet_stays_put_and_stays_in_its_corner_while_dragge
 construct_tests.rs::solved_floating_parts_are_not_floated skipped-D pin internals (propagation) or seed statistics
 construct_tests.rs::the_decomposition_graph_is_reused_across_rounds skipped-D pin internals (crate::) or seed statistics
 construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=31 match-truth dof 0
-construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 differs step 0: dof 1, wanted 0
+construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 match-truth dof 0
 construct_tests.rs::touching_loci_are_left_to_lm match-truth dof 0
 construct_tests.rs::triangle_edits_keep_the_apex_side_far_from_the_origin unsupported feature missing: offset curves pin=built
 construct_tests.rs::triconnected_linkage_still_solves_exactly match-truth dof 0
@@ -209,23 +209,23 @@ profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers unsupported fin
 profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
 profiles.rs::whole_boundary_refuses_globally_truncated_graph_context skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
-profiles3d_tests.rs::a_bent_leg_breaks_the_two_sides_that_use_it unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::a_closed_wire_whose_quarter_points_line_up_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::a_half_disc_closed_by_a_drawn_arc_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::a_loop_after_a_long_open_wire_still_spans_its_plane unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::a_loop_closed_by_a_drawn_spline_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::a_skew_quadrilateral_is_not_a_profile_but_a_planar_one_is unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::a_tilted_loop_with_a_hole_nests unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::closed_triangle_survives_many_short_wires_elsewhere unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::closed_triangle_survives_many_wires_joined_to_it unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::every_tooth_of_a_zigzag_wire_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::flat_wire_loops_on_the_sketch_plane_are_listed_once unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::many_curves_in_a_planar_3d_loop_finds_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::nothing_without_3d_wires unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::planar_loop_of_over_two_thousand_segments_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::pyramid_sides_are_four_planar_profiles_in_their_own_planes unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::the_issue_repro_lists_the_triangle unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
-profiles3d_tests.rs::tilted_non_circular_loop_with_many_curves_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D) pin=built
+profiles3d_tests.rs::a_bent_leg_breaks_the_two_sides_that_use_it match-truth 2 far sides
+profiles3d_tests.rs::a_closed_wire_whose_quarter_points_line_up_is_a_profile match-truth 1 of 345
+profiles3d_tests.rs::a_half_disc_closed_by_a_drawn_arc_is_a_profile match-truth 1 half disc
+profiles3d_tests.rs::a_loop_after_a_long_open_wire_still_spans_its_plane match-truth the triangle of 40 found
+profiles3d_tests.rs::a_loop_closed_by_a_drawn_spline_is_a_profile match-truth 1, area 2291.410
+profiles3d_tests.rs::a_skew_quadrilateral_is_not_a_profile_but_a_planar_one_is match-truth skew 0, flat 1 of 100
+profiles3d_tests.rs::a_tilted_loop_with_a_hole_nests match-truth outer with one hole, and the inner
+profiles3d_tests.rs::closed_triangle_survives_many_short_wires_elsewhere match-truth 1 of 0.5
+profiles3d_tests.rs::closed_triangle_survives_many_wires_joined_to_it match-truth 1 of 0.5
+profiles3d_tests.rs::every_tooth_of_a_zigzag_wire_is_a_profile match-truth 4 teeth
+profiles3d_tests.rs::flat_wire_loops_on_the_sketch_plane_are_listed_once match-truth 1 of 100
+profiles3d_tests.rs::many_curves_in_a_planar_3d_loop_finds_profile match-truth 20 and 40 curves: 1 each
+profiles3d_tests.rs::nothing_without_3d_wires match-truth none
+profiles3d_tests.rs::planar_loop_of_over_two_thousand_segments_is_a_profile match-truth 1 over 2112 segments
+profiles3d_tests.rs::pyramid_sides_are_four_planar_profiles_in_their_own_planes match-truth 4 triangles in their planes, the square not listed
+profiles3d_tests.rs::the_issue_repro_lists_the_triangle match-truth 1 triangle
+profiles3d_tests.rs::tilted_non_circular_loop_with_many_curves_is_a_profile match-truth 16 and 20 curves: 1 each
 redundancy_tests.rs::exact_zero_projection_preserves_every_nonzero_result_bit unsupported feature missing: links to outside geometry pin=built
 redundancy_tests.rs::ordered_ids_and_explanations_match_dense_mgs_at_the_threshold unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 redundancy_tests.rs::real_sketch_jacobians_keep_redundant_blocks_and_support skipped-D pin internals (crate::) or seed statistics
@@ -269,15 +269,15 @@ tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#level match-pi
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#slanted match-pin dof 4
 tests.rs::a_fillet_folded_through_flat_is_refused_like_a_fold unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
 tests.rs::a_fillet_follows_its_corner_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
-tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc pin=built
+tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference unsupported feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open) pin=built
 tests.rs::a_fit_point_inserted_into_a_closed_spline_keeps_it_closed unsupported curve kind missing: Spline pin=built
 tests.rs::a_fit_point_inserted_into_a_spline_keeps_the_curve_through_its_points unsupported curve kind missing: Spline pin=built
 tests.rs::a_held_solve_that_cannot_succeed_stops_once_it_stalls refused-by-name named [4]
 tests.rs::a_letter_merged_with_its_counter_is_the_filled_letter unsupported feature missing: text outlines (scx-sketch has no text curves) pin=built
 tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole unsupported curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve) pin=built
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
-tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc pin=built
-tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc pin=built
+tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends unsupported feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open) pin=built
+tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave unsupported feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open) pin=built
 tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane match-truth dof 0
 tests.rs::a_pierce_constraint_remaps_its_point skipped-D pin internals (ConstraintKind::remap, the document model's renumbering); no solve
 tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused refused-by-name named [0]
@@ -292,7 +292,7 @@ tests.rs::a_spline_extends_to_a_new_end_unless_the_end_is_joined unsupported cur
 tests.rs::a_spline_keeps_its_joined_ends_and_closing_point unsupported curve kind missing: Spline pin=built
 tests.rs::a_spline_with_its_own_knots_is_its_spans_exactly unsupported curve kind missing: Spline pin=built
 tests.rs::a_straight_contour_fits_through_its_two_ends_alone skipped-D pin internals (crate::) or seed statistics
-tests.rs::a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle, Conic, Ellipse pin=built
+tests.rs::a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses unsupported curve kind missing: Ellipse, Conic (Tangent and Radius exist) pin=built
 tests.rs::a_v_contour_fits_within_the_tolerance_around_its_corner skipped-D pin internals (crate::) or seed statistics
 tests.rs::a_view_edge_saves_as_the_drawings_edge_reference unsupported feature missing: links to outside geometry pin=built
 tests.rs::bezier_distance_measures_a_point_off_a_straight_piece skipped-D pin internals (crate::) or seed statistics
@@ -360,7 +360,8 @@ tests.rs::profiles_keep_a_lone_short_piece_open#closes_at_1e-4 match-truth 1 pro
 tests.rs::profiles_line_passing_next_to_a_junction_splits_the_loop match-truth 3 profiles, areas [1.570796, 4.712409, 11.570796]
 tests.rs::profiles_rectangle_with_hole_and_split match-truth 2 profiles, areas [78.539816, 1121.460184]
 tests.rs::profiles_rectangle_with_hole_and_split#split match-truth 2 profiles, areas [300.000000, 900.000000]
-tests.rs::profiles_split_at_crossings_and_touch_points unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle pin=built
+tests.rs::profiles_split_at_crossings_and_touch_points#belt match-truth 3 profiles, areas [314.159265, 623.679910, 1256.637061]
+tests.rs::profiles_split_at_crossings_and_touch_points#crossing match-truth 2 profiles, areas [157.079633, 157.079633]
 tests.rs::projected_boundary_keeps_its_pieces_when_only_stations_go skipped-D pin internals (crate::) or seed statistics
 tests.rs::pruning_drops_exactly_the_patterns_that_lost_a_curve unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
 tests.rs::rebuilt_projection_keeps_the_lines_drawn_on_it skipped-D pin internals (crate::) or seed statistics
@@ -464,4 +465,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 466, differs 1, match-pin 73, match-truth 175, refused-by-name 12, skipped-D 72, unsupported 133
+# totals 467, match-pin 73, match-truth 195, refused-by-name 12, skipped-D 72, unsupported 115

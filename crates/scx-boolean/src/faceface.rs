@@ -57,6 +57,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::invert::Inversion;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -1928,6 +1929,84 @@ fn from_total_key(k: i64) -> f64 {
     f64::from_bits(k)
 }
 
+/// The lattice over a face's uv box [`same_sphere`] tries for a point inside both faces:
+/// `SAME_SPHERE_LATTICE` squared cell middles.
+const SAME_SPHERE_LATTICE: u32 = 8;
+
+/// The most points beside the region [`same_sphere`] names.
+const SAME_SPHERE_POINTS: usize = 4;
+
+/// Two faces on one sphere made in frames whose axes differ (brep-bench's half-balls: the
+/// upper half of a ball united with its half at `x > 0` made about the `x` axis), which the
+/// closed forms leave `General` (their uv map into each other by a rotation, and the overlap
+/// of two latitude and longitude patches is no rectangle of either's): the region they share,
+/// as points inside both faces, each on `a` and on `b`.
+///
+/// **One sphere is decided.** The centres `d` apart and the radii differing by `dr`, the two
+/// are one surface within the coincidence where `d + dr <= reach`, as the closed forms read
+/// two spheres whose axes agree; their deviation is at most that everywhere. The region's
+/// outline is the faces' own edges, each lying on the other surface (stage 2 finds them
+/// as it does for any coincident pair); the points place the region for the readers that ask
+/// at points (the faces' sense, the guard) and decide nothing else, as the general
+/// intersector's `InBothFaces` answer is read. They are the middles of a lattice's cells over
+/// each face's uv box, `a`'s first, whose point is proved inside that face
+/// ([`Face::contains_uv`]) and whose foot on the other sphere (its closed form) is inside the
+/// other face's box and proved inside it. `None` for any other pair, or where no lattice
+/// point is in both (a region too small for the lattice, or none): the pair goes on to the
+/// general intersector as before.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`]: one unit per lattice point tried.
+fn same_sphere(
+    [sa, sb]: [&Surface; 2],
+    faces: [Face<'_>; 2],
+    [ua, ub]: [&Extent2d; 2],
+    reach: f64,
+    budget: &mut Budget,
+) -> Result<Option<SharedRegion>, BooleanError> {
+    let (Surface::Sphere(ka), Surface::Sphere(kb)) = (sa, sb) else {
+        return Ok(None);
+    };
+    let d = (ka.frame().origin() - kb.frame().origin()).length();
+    let dr = (ka.radius().mm() - kb.radius().mm()).abs();
+    if d + dr > reach || (d + dr).is_nan() {
+        return Ok(None);
+    }
+    let [fa, fb] = faces;
+    let mut at: Vec<[Point2; 2]> = Vec::new();
+    let n = SAME_SPHERE_LATTICE;
+    let sides = [
+        (fa, ka, ua, fb, kb, ub, false),
+        (fb, kb, ub, fa, ka, ua, true),
+    ];
+    for (from, kf, bf, to, kt, bt, turned) in sides {
+        let (lo, hi) = (bf.min(), bf.max());
+        for i in 0..n * n {
+            if at.len() >= SAME_SPHERE_POINTS {
+                break;
+            }
+            budget.charge(1)?;
+            let (s, t) = (
+                (f64::from(i % n) + 0.5) / f64::from(n),
+                (f64::from(i / n) + 0.5) / f64::from(n),
+            );
+            let uv = Point2::new(lo.x + s * (hi.x - lo.x), lo.y + t * (hi.y - lo.y));
+            if from.contains_uv(uv) != Some(UvSide::Inside) {
+                continue;
+            }
+            let Inversion::Inside(foot) = kt.invert(kf.point(uv), Some(bt)) else {
+                continue;
+            };
+            if to.contains_uv(foot.at) != Some(UvSide::Inside) {
+                continue;
+            }
+            at.push(if turned { [foot.at, uv] } else { [uv, foot.at] });
+        }
+    }
+    Ok((!at.is_empty()).then_some(SharedRegion::InBothFaces(at)))
+}
+
 /// Whether the faces' normals agree over `o`: at the first of a polygon's centroid and vertices
 /// where both have one (the polygons are matched vertex for vertex, so their centroids are
 /// one point too), or of the points beside a region the faces bound.
@@ -2222,6 +2301,19 @@ impl Found {
             branches,
             coincident,
         })
+    }
+
+    /// One region the faces share and nothing else: two faces on one surface.
+    fn shared(region: SharedRegion) -> Self {
+        Self {
+            curves: Vec::new(),
+            given: Vec::new(),
+            sampled: Vec::new(),
+            stated: Vec::new(),
+            points: Vec::new(),
+            branches: Vec::new(),
+            coincident: vec![region],
+        }
     }
 
     /// The closed forms' answer to a pair with a NURBS face read as the plane or cylinder it
@@ -2925,6 +3017,10 @@ fn pairs(
                         None => continue,
                     },
                 }
+            } else if let Some(region) =
+                same_sphere([sa, sb], [face_a, face_b], [&ua, &ub], reach, budget)?
+            {
+                Found::shared(region)
             } else {
                 if undecided(budget)?.is_none() {
                     continue;

@@ -43661,7 +43661,7 @@ assertions along a straight path (a frame at height 1, a frame tilted 0.1), whic
 sampled: none. retries: none (the route is decided up front: on the start, carried back, or carried from where it
 lies). slow-downs: newly built cases only (they refused before); op alone (instructions:u, one pinned core, best of
 3, 11 calls minus 1): up a line scx 1.71M vs the app's 7.42M (0.23x); round the quarter bend scx 370.8M vs 5.13M
-(72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD row asked). The
+(72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD55). The
 square cases do the same work as on main. solidcore bugs: none. pin-shape: none.
 
 ## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
@@ -43705,6 +43705,93 @@ refuses the ring, so there is no before figure for it.
 
 sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
 bugs: none. pin-shape: none.
+
+## sketch3 slice 1 as built (12-06): PF1306, rank at a tangency the solve stops short of
+
+Parity table PT1 GAP-WRONG: `construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32`
+gave dof 1 where truth (and the pin) give 0. The scene: P fixed, P Q R a rigid triangle, Q-R
+at a horizontal distance 32 equal to |QR|. Turning the triangle about P, the offset is
+`32 cos θ`, so it holds only at θ = 0: an isolated double root, every point fixed, dof 0.
+
+Cause: `scx_sketch::rank`'s second-order test (`blocked`, research 79 SK9) took its null vector
+and the range of J from a fresh Gram-Schmidt at `1e-9` relative, not from the rank walk. The
+solve converges only linearly at a double root and stops about 1e-6 mm short of it, where the
+dependent row (the offset's) is off the distance row by more than `1e-9` but well within the
+rank's `2E`. Read at rounding level the four rows spanned every direction, so `h` lay in the
+"range" (`|h_perp|` ~ 5e-34, the "Open 2" of research 79 SK9 and SK10b) and the null vector was
+noise. Now both come from the walk's split: the null vector of the independent rows, and the
+part of `h` outside the range as `|l' h| / |l|` with `l` the dependency's left null vector
+(`l_dep = 1`, `l_j = -a_j` from the walk's combination). At the scene `l` pairs the offset row
+with the QR distance row, whose second derivative along the turn is `32 ω²` against the
+offset's 0, so the flex is blocked and the rank is full. The test is the same SK9 test, now
+consistent with the rank it corrects; it also needs exactly one dependent row (before it
+accepted none).
+
+Pin: the pin also reports dof 0 here, by its LM stopping 2.4e-4 off the tangency (max
+residual 8e-10), where its rank tolerance sees the offset row as independent; it has no
+second-order test. scx gives 0 at the solve's point and at the exact tangency.
+
+Mapping: none (scx's own rank analysis; no pin function ported).
+
+Tests added: `scx-sketch` `memory::touching_cluster_fixes_its_points` (dx 32 and 31 from the
+pin's start, dof 0 at the solve's point; at the exact tangency rank full and no redundancy).
+Replay row `#dx=32` moves differs -> match-truth. None removed.
+
+Cost: no added work. The branch runs only on a component with one surplus null direction and
+one met dependent row, as before; it now orthonormalises one row fewer and drops the column
+Gram-Schmidt. sampled: none. retries: none. slow-downs: none (no added work). solidcore bugs:
+none. pin-shape: none.
+
+## sketch3 slice 2 as built (12-06): PF1362, the "Tangent" replay rows
+
+The six rows parity table PT2 counted as "constraint kind missing: Tangent" were listed from
+an old scan: scx-sketch has had `TangentLine`/`TangentCircles` (and `Radius`) since SK10. Each
+was read again:
+
+- `tests.rs::profiles_split_at_crossings_and_touch_points`: now replayed as two profile rows.
+  `#crossing` (a line across a circle): two half discs of 50π, match-truth. `#belt` (two
+  circles, r 20 and 10, joined by two lines tangent to both, their ends held on the circles):
+  the two discs and the band, match-truth (3 profiles, total over 500π, the test's own bar).
+  The second circle's centre is free, so the band's area depends on where the solve leaves it:
+  the pin keeps it at d = 49.88 (band 741.27), scx at d about 45.9 (band 623.68); both are exact
+  belts, the band matching the closed form for its d.
+- `a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference`,
+  `a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends`,
+  `a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave`: these test
+  the pin's `solver.rs` `solve_sensed`/`settle`/`turn`/`swap_arc_ends`/`mirror_arc` (an arc's
+  stored ends swapped or mirrored after a solve, judged against a reference). scx-sketch
+  solves variables and holds no curve record with arc ends, so the rule has no home there yet;
+  reason reworded, still unsupported. Open: whether it belongs in scx-sketch (a post-solve
+  query over arcs given as centre/end points) or in the SolidCraft adapter.
+- `coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint`:
+  the pin's `constraint_residual` (one constraint's residual at the stored values) has no
+  public scx-sketch counterpart (`worst` is crate-private; the solve names residuals only of
+  unmet constraints). Reworded, still unsupported.
+- `a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses`: curve kinds Ellipse and
+  Conic are missing (PF1366, parked); reworded.
+
+Mapping: none ported (replay rows only). Tests added: the two profile rows above; none
+removed. Replay census: match-truth 176 -> 178, unsupported 133 -> 132, totals 466 -> 467.
+sampled: none. retries: none. slow-downs: none (test rows only). solidcore bugs: none.
+pin-shape: none.
+
+## sketch3 slice 3 as built (12-06): PF1358, the pin's profiles3d tests replayed
+
+PF1358 counted the pin's 17 `profiles3d_tests.rs` tests as "3-D wire sketch (scx-sketch is
+2-D)", unsupported. The pin's `profiles3d::find_planar_3d_profiles` is already ported whole as
+`scx_planar::wire3d::find_planar_3d_profiles` (research 88 PT40), with its own tests in
+`scx-planar/tests/wire3d.rs`; the replay listing was stale. The 17 tests are now replayed
+against it in `scx-difftest` `t_sketch_profiles3d` (rows of the sketch replay), each with the
+pin test's own assertions: all 17 match-truth (closed-form areas, counts, planes, holes).
+Where the pin draws a wire through its record's sampler (`add_drawn_wire_in`,
+`add_drawn_arc_in`: the spline, arc and fit-wire tests), the scene passes a polyline of the same
+curve (a natural cubic through the fit points; 64 chords of the arc): the sampling is the
+record's, the test is of the loop finding. The spline loop's area is 2291.41 (the issue's 2-D
+twin patches to 2291.5).
+
+Mapping: none new (`find_planar_3d_profiles` already whole, PT40). Tests added: 17 replay rows;
+none removed. Replay census: match-truth 178 -> 195, unsupported 132 -> 115. sampled: none.
+retries: none. slow-downs: none (test rows only). solidcore bugs: none. pin-shape: none.
 ## surfacing5 slice 1 as built (12-06): PF1548, a touching sew's contact line as one radial edge
 
 - `scx_make::sewn` (`sew_touching`): where four faces meet along a straight edge with material
@@ -43774,7 +43861,7 @@ sampled: the chain skin is `Basis::Sampled` with the existing `Owed::PathSkin` (
 retries: none. slow-downs: the free-form corner case (above) scx 318.4M vs the app's 139.9M per op (2.3x;
 instructions:u, one pinned core, best of 3, 11 calls minus 1; scx's test build at opt-level 2), but the app's answer
 is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn-over`): the skin through the stations
-and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD row asked).
+and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD56).
 solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.
 
 
@@ -43842,3 +43929,93 @@ sampled: none new (the strip fit is a fit, under `FIT_BASIS`). retries: none (th
 adaptive subdivision by an enclosure; the strip test names a refusal already made, it re-asks
 nothing). slow-downs: the refused-path work above, not measured. solidcore bugs:
 `strip-refused-above-resolution` (new). pin-shape: none.
+## kc-make5 slice 3 as built (2026-12-06): KC-18 item 4, an open chain by shape laws or rails
+
+SolidCraft's `sweep_sheet_with` (pin 303f928276 `crates/kernel/src/surfaces.rs`) takes a `SweepControl`: a twist, an
+end scale, rails or a direction orientation (`controlled`) place the chain at stations for SMLib's skin
+(`imp::swept_stations`, `SmBrep::sweep_stations`, open ends) along one smooth run; along a path with corners it
+refuses ("sweep with a twist, an end scale, guide rails or an orientation direction along a path with corners").
+`scx_make::sweep_open` took the plain frame only.
+
+- `scx_make::sweep_open(profile, plane, path, frame, cx)`: a frame other than the plain one goes to `framed_open`.
+  Along a smooth open path, shape laws take the procedural walls (`along::build(Profile::Chain, shape)`, exact, the
+  item 2 route) and rails or a helix piece the skin (`skin_route` / `skin::build` now take a `walls::Profile`; a
+  chain is one `loft_sheet`, cubic across the sections, no caps; Sampled `Owed::PathSkin`). Through a corner a
+  controlled frame (`PathFrame::controlled`) is the new `Unsupported::OpenFrameAtCorner`; any other frame there, or
+  round a closed path, `NeedsKind` (the scx_paths skin takes it).
+- `scx_paths::sweep_point_path_open`: a chain along lines and arcs takes `sweep_open` wherever `has_walls` says the
+  exact sweep builds (any frame along a smooth open path); a controlled frame through an inner corner is refused
+  `OpenFrameAtCorner` up front (a closed path's closing join is no corner to the app's `smooth_runs`); a smooth
+  free-form run, or a closed path, takes the skin as before.
+
+- `surfaces.rs sweep_sheet_with / imp::swept_stations (controlled, one smooth run) -> scx_make::sweep_open
+  framed_open (laws: along, exact; rails: skin, Sampled) and scx_paths::sweep_point_path_open (whole; the corner
+  refusal as the app)`
+
+**Tests.** scx-make `sweep_open::a_chain_by_laws_or_rails_along_a_smooth_path` (new): a line 2 long up 10 scaled to 2
+(area 30 to 1e-9, exact), twisted a quarter turn (the helicoid `L (sqrt(1 + k^2) + asinh(k) / k)` to 1e-9), a line 4
+out along 20 on a rail 4 to 9 out (130 to 1e-6, Sampled PathSkin); the app gives 30.000000000, 20.081944949 and
+130.000000000. `sweep_open::a_chain_by_a_controlled_frame_is_refused_through_a_corner` (new): a twist through a
+corner `OpenFrameAtCorner`, round a closed square `NeedsKind`. scx-paths
+`path_sweep::a_chain_by_laws_runs_along_one_smooth_run` (new): scaled along a straight span (30 to 1e-6, Sampled), up
+a polyline (30 to 1e-9, exact), twisted through a corner refused. None removed.
+
+sampled: rails on the skin, the existing `Owed::PathSkin` (no new site). retries: none (the route is decided up
+front). slow-downs: op alone (instructions:u, one pinned core, best of 3, 11 calls minus 1): end scale scx 0.93M vs
+the app's 4.93M (0.19x); rails 0.65M vs 5.09M (0.13x); the quarter twist 125.7M vs 24.85M (5.1x), the procedural
+walls' certified net fit (as SD25 for regions; `// perf:` at `framed_open`; SD row asked). solidcore bugs: none.
+pin-shape: none.
+
+## kc-make5 slice 4 as built (2026-12-06): PF1536 remainder, a closed chain at a corner next to an arc
+
+`scx_make::sweep_open` refused (`CornerOnArc`) a closed chain at a corner next to an arc whose runs part: the runs'
+cuts on the mitre plane are loops, which `gap::Cut` did not walk, and a gap through the chain's start had no stretch.
+
+- `gap::Cut::of` walks a loop as well as an open path (`closed`); `Cut::around` takes the way round a closed cut from
+  one position to another that passes the stretch's middle (its image on that cut), through the loop's start where it
+  does.
+- Each segment's stretches are their own gap faces, ending at the segment's vertices as at chain ends (the straight
+  edge between the two runs' images of a vertex where they part). A segment whose two cuts lie on one line of the
+  plane (a side along the corner's axis) parts with no area and adds no face, so a gap never doubles back along it
+  (merging the stretches across segments left the stitch three coincident edges there). A vertex on the plane is a
+  crossing. Single-segment chains are unchanged.
+
+- `surfaces.rs imp::cornered (a closed chain, the runs extended, cut and sewn) -> scx_make::sweep_open + sweep::gap
+  (whole for lines and arcs; still refused: a general segment crossing the mitre plane, a cut end or crossing that is
+  not a vertex of the run's cut, an arc not carrying its point to the plane within its turn)`
+
+**Tests.** scx-make `sweep_open::a_closed_chain_at_a_corner_next_to_an_arc_is_filled` (new): the square [-1, 1]^2
+onto the bend, started at (-1, -1) (the gap through the chain's start) and at (1, -1): one sheet, one gap face, 8
+free edges, area 143.222601 to 1e-9, both against the sum of the four sides swept alone and against the closed form
+(walls point by point, the gap over the bottom side). None removed.
+
+sampled: none. retries: none. slow-downs: none; the case built newly (refused before): scx 20.7M per op vs the
+app's 184.7M (0.11x; instructions:u, one pinned core, best of 3, 11 calls minus 1). solidcore bugs:
+`sheet-arc-corner-sewn-over` (extended: the closed chain leaves the gap a hole, 12 free edges, area 143.018466).
+pin-shape: none.
+## ssi22 slice 1 as built (12-06, area-ssi22-1): BB4 napkin ring with its ball's poles on its rims
+
+brep-bench `singular/napkin-ring-poles-on-its-rims` (the ball's poles at (3, 0, 4) and (-3, 0, -4), on the ring's rims) was `Defect(Build)`: `Draft::finish` refused the ring's sphere face with `FaceWraps` (u). Each rim runs through a pole tangent to the ball's seam meridian there, so the face's loop passes each pole twice: once round half a turn (seam to the rim leaving on the far side), once from the rim straight onto the seam, with no turn. The loop writer (`scx_brep::pcurve` `place_items`, `toward`) reads every pole pass whose ends meet at one angle as a whole turn (right for a cap round its pole, whose loop goes up one side of a seam and down the other); here the two such passes turned +1 and -1, the loop closed with no winding, and the face spanned two periods.
+
+- **Fix:** `unturning` (decided, not sampled): a lone pole pass whose ends meet at one angle is no turn when the curve it leaves on lies on the face's side (the way the turn runs) of the curve it arrives on; the use is then written as a point. One of the two must be the pole's seam (a straight line across the pole's line, spanning `[b0, b1]` across it), and the other's half from the pole to its middle must be enclosed (`Curve2::enclose_over`) within that span. Boundary curves of one face do not cross inside their spans (the loop is valid, as at the pin), so that half, starting at the pole, cannot pass the seam line or a copy of it while it stays in the span: its middle's side is its side all along. The middle must stand off the seam by more than the rounding there (3D distance from the seam's point at its height over the zone plus both ends' budgets). Both curves seams (one line both ways: a cap round its pole) keeps the whole turn. Neither a seam, or not separated: the loop writer refuses with the new `PcurveWriteError::PoleTurnUndecided` (Unsupported), where main took the whole turn. `meets` is `toward`'s existing rounding, factored out.
+- **Also:** removed the leftover probe in scx-boolean split_faces.rs `defect()` (an `eprintln!` of a forced backtrace on every Build defect there, from ee417c769).
+- **Case:** now builds, volume 268.0825731063293 (truth pi 8^3 / 6 = 268.082573106329), 2 faces. The pin (303f928276, probe) builds 268.08257310632905, with the bore's seam through the pole or a quarter turn from it.
+- **Cost:** op alone, instructions:u, one pinned core, best of 3: the pin's cut 566.6M (716.5M with makes, 149.8M makes only); scx's cut 901.4M (902.5M with makes, 1.1M makes only): 1.59x the pin (the scx probe built at opt-level 3 without LTO, 256 codegen units; the pin's at cargo's default release). Main refused the case (Defect), so there is no main figure; the cost is the whole boolean's, not this fix's (one middle read per pole pass). Over 1.5x: noted, a speed row for after parity.
+- **Tests:** crates/scx-boolean/tests/pole_on_rims.rs (new): the cut with the bore's seam through the upper pole and a quarter turn from it, 2 faces, volume to 1e-9 of the closed form. No pin test ported (the pin's runner case is brep-bench's, not a pin unit test). Removed: none.
+- Mapping: none (scx's own loop writer; no pin function ported). sampled: none. retries: none. slow-downs: none measured beyond the op (one middle read per pole pass in the loop writer). solidcore bugs: none (the pin is right). pin-shape: none.
+## ssi27 slice 1 as built (12-06, area-ssi27-1): BB4 half-tori, and slice ssi22-1's pole refusals decided
+
+- **Pole passes (fix to ssi22-1, whose CI failed):** `unturning`'s decided route refused passes main read by sampled middles: 3 scx-blend `seam_spline`, 4 scx-step pole/slit tests, scx-boolean `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, rig 3011 and the defeature replay wr605 ring fillet. Now decided: one edge to the pole and back is the whole turn (the face lies on both sides of it); a spline pcurve whose control points share the coordinate along the pole's line is a seam (it lies in their hull); neither a seam, each curve's half from the pole to its middle must be enclosed on one side of the meridian the pass meets at (within `meets`' own rounding, `period * 1e-12`) with its middle standing off it by more than the zone plus both ends' budgets, the two on opposite sides: no turn when the leaving one is on the turn's side. A cusp (both one side) or an unenclosed half is still `PoleTurnUndecided`.
+- **Half-tori** (`tangent/half-tori-overlapping`, was `Defect(Build)`): stage 4 to 6 were right (the top's x<0 half Out, the shared quarter On twice, the side's lower half Out). The merge joined the four torus pieces into a torus with one hole and, walking across every edge inside, kept only the hole's loop, which `finish` refused (`LoopOrientation`). `build::handles` (new): a merged group whose Euler characteristic `V - E + sum(2 - L)` and boundary count `B` give genus `(2 - chi - B) / 2 > 0` is cut along a tree–cotree set of its own inside edges (those a spanning tree of the faces, built in edge order, does not cross, less any left hanging at an inner vertex), kept as slits; decided before the first walk, no fallback. Groups with collapsed edges, lone-vertex loops or a boundary touching itself are read as before.
+- Pin route not taken: the pin deletes the inside edges and re-inserts the surface's natural u/v seams (`complete_merged_face_seam` -> `split_at_seam`), which would need a new meridian edge through the side's lower piece. The slits are existing exact edges; the counts match the pin's (pin 4 faces, 9 edges, 5 vertices; scx 4 faces, 8 edges, 4 vertices after `join_edges` joins the two inner-rim slit arcs).
+- **Case:** volume 1332.3965941470635 (truth 0.75 * 2 pi^2 * 10 * 9 = 1332.396594147064; pin 1332.3965941470638), 4 faces, contract passes, either operand order.
+- **Tests:** scx-boolean tests/half_tori.rs (new). Pole fix: covered by the existing tests above (they failed on ssi22-1's tip, pass now). Removed: none.
+- Mapping: `solidcore::topology::face::p1::complete_merged_face_seam -> scx_boolean::build::handles::slits (partial: torus groups with a handle; natural-seam insertion not ported)`. sampled: none. retries: none (both routes decided up front). slow-downs: one Euler count per merged group (a pass over its loops); not measured on the corpus (case-cost per gate batch). solidcore bugs: none. pin-shape: none (scx idiom used, pin route named above).
+
+## ssi27 slice 2 as built (12-06, area-ssi27-2): BB4 half-balls
+
+- **Half-balls** (`tangent/half-balls-overlapping`, was the general intersector's `Unresolved` at (0,5,0)): the two sphere faces are one sphere made about different axes (`z` and `x`), so their uv map into each other by a rotation; the closed forms (`coaxial::spheres`) leave such a pair `General`, and the general intersector cannot trace a surface against itself. `faceface::same_sphere` (new) reads the pair as coincident before the general route: one sphere is decided when the centres' distance plus the radii's difference is within the pair's coincidence reach (a bound on the two surfaces' distance everywhere; the pin's `balls_agree` asks each within the tolerance on its own). The region is answered as `SharedRegion::InBothFaces`, as the general intersector's coincident answer (PF686/PF694) is: up to 4 middles of an 8x8 lattice over each face's uv box whose point is proved inside that face and whose closed-form foot on the other sphere is inside the other face's box and proved inside it. They place the region for the face-sense test and the guard and decide nothing else; the outline is the faces' own edges lying on the other surface, as for every coincident pair (stage 2's lying edges). A pair with no lattice point in both goes on to the general intersector as before (no new refusal, no fallback after a failure).
+- **Case:** volume pi * 125 to 1e-9 (pin 392.6990816987242), contract passes, either operand order.
+- **Tests:** scx-boolean tests/half_balls.rs (new; fails on main with the intersector's refusal). Removed: none.
+- Mapping: the pin's coincident-surface route for this pair (`surface::surface::p8::balls_agree` deciding one surface, then `TopologyIntersector::merge_coincident_surfaces` merging the unmated edges) -> `scx_boolean::faceface::same_sphere` (the decision and the region's points) + the existing coincident-pair stages (lying edges, class On, merge). Partial: spheres only (tori and cones in other frames are still the closed forms' `revolved`, which needs a common axis). sampled: none. retries: none. slow-downs: up to 128 lattice points (a uv containment test and a closed-form inversion each) per sphere pair whose centres and radii agree; none for any other pair.
+- **Pole passes a hair off the pole (fix to ssi27-1, whose CI failed only the fillet pin tests pt-9997c6b98a5b2763#0 and pt-e38c67c35421a03d#0, refused at record open):** a great circle passing ~1e-5 from a sphere's pole swings round it in u, so the whole half's enclosure straddled the meridian. `beside_meridian` now encloses the half in pieces, halving a straddling piece, and gives no side to a piece whose surface box lies within the reach (zone plus both budgets) of the pole, where the pass is one point; at most 256 enclosures per half (`BESIDE_PIECES`), else `PoleTurnUndecided` as before. Both records open again; t_fillets pin tests pass locally.
