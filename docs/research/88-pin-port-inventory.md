@@ -41319,3 +41319,20 @@ sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD5
 - retries: none. sampled: none. slow-downs: none.
 - solidcore bugs: none.
 - pin-shape: none (scx's exact fuse, not the pin's ring route).
+
+## offset-pf1 slice 1 as built (12-06): PF88, the pin's named offset refusals
+
+Branch `area-offset-pf1-1`. Test-only: scx already gives each of PF88's four pin PRs its answer; the slice carries the pin's tests into `scx-offset/tests/pf88_named.rs`.
+
+| Pin PR | Pin test | scx |
+|---|---|---|
+| #24822 | `a_bent_sheet_thickened_past_its_bend_is_refused_naming_the_radius` | ported: refused `Faces(Face { bend, Collapses { Radius, at 2 } })` at 2, 2.5 and 3; the four built thicknesses to their closed forms, 1e-9 |
+| #24822 | `a_hemisphere_thickened_to_its_centre_is_refused_naming_the_radius` | ported: by 1 the half shell, by 6 refused naming the radius (at -5). By 5 scx builds the half ball where the pin refuses (`bug:hemisphere-thickened-by-its-radius`, by choice) |
+| #24822 | `a_cup_thickened_past_its_bend_still_builds` | already covered: `thicken_past_bend` (BB5) |
+| #25036 | `a_closed_shell_of_a_rounded_notched_spline_prism_names_its_refusal` | ported. Pin probe on 303f928276: refused `NotExtended { WeightVanishes }`. scx refuses `Unsupported(Blend { Chain })`, also by name. Same input volume (46495.6466178) |
+| #24676 | `a_cones_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_notchs_wall` | already covered: `pin_fix_pf885` and `draft_notch` (PF885) |
+| #24794 | goldens gen0039/gen0155 (refusal moved to `LaminaEdgeOtherSide`) | not portable as goldens (pin-internal curve trim); a half disc thickened keeps its arc: `a_half_disc_thickened_keeps_its_arc` |
+
+The pin's ops-layer change in #25036 (an `ExtendRefused` given its own `OffsetRefusal::NotExtended` instead of a bare status) is not needed in scx: refusals are typed at their source.
+
+Sampled: none. Retries: none. Slow-downs: none (tests only). Pin-shape: none. Solidcore bugs: `hemisphere-thickened-by-its-radius` (by choice).

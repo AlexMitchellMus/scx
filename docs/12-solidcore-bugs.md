@@ -174,6 +174,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-extension-from-stored-extent`](#pin-extension-from-stored-extent): the feature executive refuses an extension distance of 0 or 0.001, though the distance only sizes its working extension.
 - [`pin-every-face-empty-base`](#pin-every-face-empty-base): taking every face of a body off gives an empty body in solidcore and a refusal in scx.
 - [`tangent-strip-removal-refused`](#tangent-strip-removal-refused): removing a flat strip beside a large round is refused, though the round runs on to close it.
+- [`hemisphere-thickened-by-its-radius`](#hemisphere-thickened-by-its-radius): a half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.
 
 **Suspected**
 
@@ -1406,6 +1407,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `zero-offset-refused`
 
 **An offset of zero is an error in solidcore and does nothing in scx.** Offsets of 2 km go past solidcore's cap and are built by scx. Evidence: `offset_replay_count.txt`. Current pin.
+
+### `hemisphere-thickened-by-its-radius`
+
+**A half sphere sheet thickened toward its centre by exactly its radius is refused in solidcore and is the half ball in scx.** The sheet is the upper half of the sphere of radius 5, its equator open. solidcore refuses a thicken of 5 inward (`OffsetRefused { Collapses { distance -5, radius 5 } }`, #24822), as its offset is the centre, a point. scx builds the half ball, the region the sheet's normals sweep, its volume 2 pi 125 / 3 to 1e-9 and checked solid. Both refuse past the radius, naming it. Evidence: scx-offset `pf88_named::a_hemisphere_thickened_past_its_centre_is_refused_naming_its_radius`. Current pin.
 
 ### `resolution-sized-features`
 
