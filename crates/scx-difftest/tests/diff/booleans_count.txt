@@ -144,7 +144,7 @@ fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#8 built pin pin
 fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#8 built pin pin=built
 fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 built pin pin=built
 fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#8 built pin pin=built
-fillets/17346-drafted-wall-near-miss-r5-over-r2-refused#2 unsupported extrude draft or open pin=unsupported
+fillets/17346-drafted-wall-near-miss-r5-over-r2-refused#2 unsupported extrude draft pin=unsupported
 fillets/17346-pocket-floor-round-r4-over-r2-corners#2 built unchecked pin=unsupported
 fillets/17346-pocket-floor-round-r5-over-r2-corners#2 built unchecked pin=unsupported
 fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8 built pin pin=built

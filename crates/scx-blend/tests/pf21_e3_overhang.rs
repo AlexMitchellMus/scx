@@ -11,7 +11,7 @@
     clippy::disallowed_methods
 )]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -197,4 +197,26 @@ fn the_long_pair_and_the_short_edge_round() {
     assert_eq!(class(&b), Class::Solid);
     assert_eq!(counts(&b), [16, 25, 11]);
     assert!(rel(vol(&b), want(2.0, &[50.0])) < 1e-10);
+}
+
+/// The pin test's third case (row PF1374): a chamfer of 2 on the long edge alone. Its section
+/// is the triangle of sides 2 and 2 at `180° - θ`, of area `2 sin θ`, and like the round it
+/// ends on the box's end plane at both ends (`bug:blend-end-on-squarer-wall`): the volume is
+/// the input and `100 * 2 sin θ`, 121541.060743. The pin's, ending on the slanted end at one
+/// end, is less by `tan(θ)` times the section's first moment about the edge's level,
+/// 121540.543880.
+#[test]
+fn one_concave_edge_under_an_overhanging_tapered_block_chamfers() {
+    let b = box_under_overhang();
+    let ask = BlendAsk {
+        edges: vec![edge_at(&b, [0.0, -25.0, 10.0])],
+        size: Size::Chamfer(Chamfer::Equal(mm(2.0))),
+        section: Section::Chord,
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    assert_eq!(class(&b), Class::Solid);
+    assert_eq!(counts(&b), [16, 25, 11]);
+    let want = overhang_volume() + 100.0 * 2.0 * THETA_DEG.to_radians().sin();
+    let got = vol(&b);
+    assert!(rel(got, want) < 1e-10, "{got} against {want}");
 }

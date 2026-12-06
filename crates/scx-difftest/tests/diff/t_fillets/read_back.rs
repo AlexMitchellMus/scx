@@ -32,7 +32,7 @@ fn a_round_with_a_closing_piece_reads_back_as_built() {
     const KEY: &str = "report-peg-front-and-concave-rounds-together-r2";
     let calls = super::calls_of(|name| name == KEY);
     let call = calls.iter().find(|c| c.index == 5).unwrap();
-    let done = super::scx_built(call, |body, _, _, cx| {
+    let done = super::scx_built(call, |body, _, _, cx, _| {
         assert!(closing(&body) > 0, "no closing piece");
         let text = write_text(&body).unwrap();
         let back = read_text(&text, &Document::default(), Limits::default()).unwrap();

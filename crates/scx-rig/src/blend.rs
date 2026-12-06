@@ -1,0 +1,263 @@
+// Written for solidcorex. Apache-2.0.
+//! The rig's blend calls as scx blend asks.
+//!
+//! - `blend_dropping` (edges, kind, sizes, turn): one [`BlendAsk`] per size, the edges of
+//!   each size together, with the turn named ([`TurnChoice`]);
+//! - `blend_setback` and `blend_setback_open` (edges, kind, sizes, corners, setbacks): the
+//!   same asks, with a [`SetBack`] on each picked edge at each picked corner it ends at;
+//! - `chamfer_sides` (edges, distance, first, second): one chamfer per edge, of two distances
+//!   or a distance and an angle, its first distance along the face `first` points into
+//!   ([`edge_faces_along`]);
+//! - `fillet_variable` (edge, degree, knots, radii, start): one rolling-ball round whose radius
+//!   is the B-spline law of `radii` from the end nearest `start` ([`EdgeLaw::bspline`]).
+//!
+//! The kinds: `round` and `chord` a circular section (`chord` sized by its chord width),
+//! `chamfer` a flat one, `curvature` a G2 section of equal area. Each runs through
+//! `scx_blend::blend_with` ([`crate::ops::run`]).
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, SetBack, Size, SizeError, TurnChoice,
+    edge_faces_along,
+};
+use scx_brep::EdgeId;
+use scx_brep::VertexId;
+use scx_brep::op::Cx;
+use scx_import_sc::Value as Json;
+use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
+
+use crate::json::{get, num, nums};
+
+use crate::profile::point;
+use crate::{Land, Operand, input, pick};
+
+/// The ops [`asks`] maps.
+pub const OPS: [&str; 5] = [
+    "blend_dropping",
+    "blend_setback",
+    "blend_setback_open",
+    "chamfer_sides",
+    "fillet_variable",
+];
+
+const fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// A pick's input landing with the op's name before it.
+fn named(op: &str) -> impl Fn(Land) -> Land + '_ {
+    move |l| match l {
+        Land::Input(w) => input(op, &w),
+        l => l,
+    }
+}
+
+/// The asks and options of the blend call `op` with `p` on `o`, or how the call does not map.
+///
+/// # Errors
+///
+/// [`Land::Input`] for a call not well formed (a missing parameter, a pick of nothing);
+/// [`Land::Unsupported`] for a knotted variable law scx does not take; [`Land::Refused`] for
+/// a law it refuses; [`Land::Failed`] when the face a chamfer's first distance runs along
+/// cannot be read.
+pub fn asks(
+    op: &str,
+    p: &Json,
+    o: Operand<'_>,
+    cx: &Cx<'_>,
+) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
+    let input = |w: &str| input(op, w);
+    let sel = if op == "fillet_variable" {
+        get(p, "edge")
+    } else {
+        get(p, "edges")
+    };
+    let edges = pick::edges(sel, o).map_err(named(op))?;
+    let section = |kind: &str| match kind {
+        "round" | "chord" => Ok(Section::Circle),
+        "chamfer" => Ok(Section::Chord),
+        "curvature" => Ok(Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        }),
+        k => Err(input(&format!("kind {k}"))),
+    };
+    let size = |kind: &str, x: f64| match kind {
+        "chord" => Size::ChordWidth(mm(x)),
+        "chamfer" => Size::Chamfer(Chamfer::Equal(mm(x))),
+        _ => Size::Radius(mm(x)),
+    };
+    // edges grouped by size, first appearance first; a repeated edge keeps its first size
+    let grouped = |kind: &str, sizes: &[f64]| -> Result<Vec<BlendAsk>, Land> {
+        let sec = section(kind)?;
+        let one = sizes.len() == 1;
+        if !(one || sizes.len() == edges.len()) {
+            return Err(input("sizes"));
+        }
+        let mut seen = Vec::new();
+        let mut out: Vec<(f64, Vec<EdgeId>)> = Vec::new();
+        for (k, e) in edges.iter().enumerate() {
+            if seen.contains(e) {
+                continue;
+            }
+            seen.push(*e);
+            let x = *sizes
+                .get(if one { 0 } else { k })
+                .ok_or_else(|| input("sizes"))?;
+            match out.iter_mut().find(|g| g.0 == x) {
+                Some(g) => g.1.push(*e),
+                None => out.push((x, vec![*e])),
+            }
+        }
+        Ok(out
+            .into_iter()
+            .map(|(x, edges)| BlendAsk {
+                edges,
+                size: size(kind, x),
+                section: sec,
+            })
+            .collect())
+    };
+    let kind = get(p, "kind").as_str().unwrap_or("");
+    match op {
+        "blend_dropping" => {
+            let turn = match get(p, "turn").as_str() {
+                // unnamed: scx's default, the rolling ball's turn where it passes (row PF505)
+                None => TurnChoice::default(),
+                Some("mitre") => TurnChoice::Mitre,
+                Some("swept") => TurnChoice::Swept,
+                Some("auto") => TurnChoice::Auto,
+                Some(t) => return Err(input(&format!("turn {t}"))),
+            };
+            let sizes = nums(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
+            Ok((
+                grouped(kind, &sizes)?,
+                BlendOptions {
+                    turn,
+                    ..BlendOptions::default()
+                },
+            ))
+        }
+        "blend_setback" | "blend_setback_open" => {
+            let sizes = nums(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
+            let distances = nums(get(p, "setbacks")).ok_or_else(|| input("setbacks"))?;
+            let corners = pick::vertices(get(p, "corners"), o).map_err(named(op))?;
+            if corners.len() != distances.len() {
+                return Err(input("setbacks"));
+            }
+            let mut setbacks = Vec::new();
+            for (&v, d) in corners.iter().zip(&distances) {
+                for e in &edges {
+                    let at = o.body.edge(*e).is_some_and(|x| x.ends().contains(&v));
+                    if at
+                        && !setbacks
+                            .iter()
+                            .any(|s: &SetBack| s.edge == *e && s.vertex == Some(v))
+                    {
+                        setbacks.push(SetBack {
+                            edge: *e,
+                            vertex: Some(v),
+                            distance: mm(*d),
+                        });
+                    }
+                }
+            }
+            Ok((
+                grouped(kind, &sizes)?,
+                BlendOptions {
+                    setbacks,
+                    ..BlendOptions::default()
+                },
+            ))
+        }
+        "chamfer_sides" => {
+            let d = num(get(p, "distance")).ok_or_else(|| input("distance"))?;
+            let dir = point(get(p, "first")).ok_or_else(|| input("first"))?;
+            let mut out = Vec::new();
+            for e in &edges {
+                let pair = edge_faces_along(
+                    o.body,
+                    *e,
+                    Vec3::new(dir.x, dir.y, dir.z),
+                    &mut cx.budget(),
+                    cx.stop,
+                )
+                .map_err(|w| Land::Failed(format!("edge_faces_along: {}", w.name())))?;
+                let along = if pair[0].1 >= pair[1].1 {
+                    pair[0].0
+                } else {
+                    pair[1].0
+                };
+                let second = get(p, "second");
+                let chamfer = match (num(get(second, "distance")), num(get(second, "angle"))) {
+                    (Some(s), None) => Chamfer::Distances {
+                        first: mm(d),
+                        second: mm(s),
+                        along,
+                    },
+                    (None, Some(a)) => Chamfer::DistanceAngle {
+                        distance: mm(d),
+                        angle: a,
+                        along,
+                    },
+                    _ => return Err(input("second")),
+                };
+                out.push(BlendAsk {
+                    edges: vec![*e],
+                    size: Size::Chamfer(chamfer),
+                    section: Section::Chord,
+                });
+            }
+            Ok((out, BlendOptions::default()))
+        }
+        "fillet_variable" => {
+            let [e] = edges.as_slice() else {
+                return Err(input("one edge"));
+            };
+            let degree = get(p, "degree")
+                .as_u64()
+                .and_then(|d| usize::try_from(d).ok())
+                .ok_or_else(|| input("degree"))?;
+            let knots = nums(get(p, "knots")).ok_or_else(|| input("knots"))?;
+            let radii = nums(get(p, "radii")).ok_or_else(|| input("radii"))?;
+            let s = point(get(p, "start")).ok_or_else(|| input("start"))?;
+            let ends = o.body.edge(*e).ok_or_else(|| input("edge"))?.ends();
+            let dist = |v: VertexId| {
+                o.body
+                    .vertex(v)
+                    .map_or(f64::INFINITY, |x| (x.point() - s).length())
+            };
+            let from = if dist(ends[0]) <= dist(ends[1]) {
+                ends[0]
+            } else {
+                ends[1]
+            };
+            // The pin's variable round is the envelope of the balls: the case's method names
+            // the characteristic circle (research 80 "BL56 as built").
+            let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+            // a knotted law is a B-spline of several pieces (row PT200)
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::RollingBall,
+                degree,
+                &knots,
+                &values,
+                from,
+            )
+            .map_err(|w| match w {
+                SizeError::LawKnots { .. } => Land::Unsupported(format!("law: {w}")),
+                w => Land::Refused(format!("law: {w}")),
+            })?;
+            Ok((
+                vec![BlendAsk {
+                    edges: vec![*e],
+                    size: Size::law(law),
+                    section: Section::Circle,
+                }],
+                BlendOptions::default(),
+            ))
+        }
+        op => Err(input(&format!("op {op}"))),
+    }
+}

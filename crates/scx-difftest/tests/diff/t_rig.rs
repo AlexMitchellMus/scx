@@ -1,0 +1,365 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's kernel rig through scx: every traced case of the pin's `kernel_cases` (the
+//! rig's export from SolidCraft, copied by `cargo xtask sync-pin-cases`), each of its calls
+//! run through `scx_rig`, the one mapping of SolidCraft's call vocabulary to scx. This is the
+//! swap's measure: every case SolidCraft's rig answers must come out at least as well on scx.
+//!
+//! **Lines** (`rig_count.txt`):
+//! - one **whole-case** line per case, `<area>/<case> <landing> rig=<status>`: the case's
+//!   calls run in order on scx's own chain (the case's recorded bodies opened, then each
+//!   call's output fed to the calls after it, as SolidCraft runs them). A pick reads the
+//!   recorded body by record index and an scx-built body by place (`scx_rig::pick`).
+//!   `rig=` is SolidCraft's own result at solidcore 8ddce901 (the case's `rig.status`:
+//!   `pass`, `fail`, `unsupported`, or `none` where the export has no rig run), the pin side
+//!   of the swap (marked `rig@8ddce901` in the parity table). The landing:
+//!   - `built truth`: every result built, and the one result's volume meets the case's
+//!     `expected.volume_mm3` within its tolerance; `built rig`: no closed form, and the
+//!     volume equals the rig's measured volume at 1e-6; `built unchecked`: nothing to judge by
+//!     (several results, or neither a closed form nor a rig volume);
+//!   - `differs truth <rel>` / `differs rig <rel>`: built, and off the closed form (or the
+//!     rig's volume) by the relative error shown (its power of ten);
+//!   - `<category> [truth] #<i> <op> <why>`: the first call that did not build, scx's
+//!     landing (`refused`, `unsupported`, `failed` or `input`, as `scx_rig::Land`), `truth`
+//!     where the case expects a refusal and scx refuses. `unsupported op <name>` and
+//!     `unsupported <op> <what>` are the swap's API gaps.
+//! - one **per-call** line for each call whose operands are all recorded bodies (the pin's
+//!   own inputs), `<area>/<case>#<i> <op> <category> [why] pin=<built|refused>`: the call
+//!   alone through scx; `pin=` is the traced call itself (`refused` where the trace holds the
+//!   kernel's error, else `built`).
+//!
+//! **The gate.** A line landing worse than `rig_count.txt` records fails the test (ranks:
+//! built truth or rig, then built unchecked, then differs, then refused, unsupported, failed,
+//! input); `SCX_BLESS_RIG=1` rewrites the file. `SCX_RIG_ONLY=<text>` runs only the cases
+//! whose key holds the text, without the gate.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value as Json;
+
+use super::pin_record::tree;
+use super::t_booleans::{bucket, records, rel, same, scx_volume, within};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_import_sc::Opened;
+use scx_num::budget::Stop;
+use scx_rig::Operand;
+
+const BLESS: &str = "SCX_BLESS_RIG";
+const ONLY: &str = "SCX_RIG_ONLY";
+const COUNT: &str = include_str!("rig_count.txt");
+const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/rig_count.txt");
+/// Each call's budget, as `t_fillets` gives a blend.
+const BUDGET: u64 = 1_000_000_000;
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        if p.is_dir() {
+            walk(&p, out);
+        } else if name.ends_with(".json") && !name.ends_with(".bodies.json") {
+            out.push(p);
+        }
+    }
+}
+
+/// Every traced case file, by key order.
+fn case_files() -> Vec<(String, PathBuf)> {
+    let root = crate::pin_cases::kernel_cases();
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    let mut out: Vec<(String, PathBuf)> = paths
+        .into_iter()
+        .map(|p| {
+            let rel = p.strip_prefix(&root).unwrap().with_extension("");
+            (rel.to_string_lossy().replace('\\', "/"), p)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A body slot of the chain.
+enum Slot {
+    /// A recorded body, by its key in the records.
+    Rec(String),
+    /// A body scx built.
+    Built(Brep),
+    /// The call that made it did not build.
+    Missing,
+}
+
+fn strs(v: &Json) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn guarded<T>(f: impl FnOnce() -> Result<T, scx_rig::Land>) -> Result<T, scx_rig::Land> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        Err(scx_rig::Land::Failed(format!(
+            "panicked: {}",
+            p.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default()
+        )))
+    })
+}
+
+/// One call through `scx_rig` under its own budget.
+fn call(
+    op: &str,
+    params: &Json,
+    ins: &[Operand<'_>],
+    doc: &Document,
+) -> Result<Brep, scx_rig::Land> {
+    let params = tree(params).map_err(scx_rig::Land::Input)?;
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    guarded(|| scx_rig::ops::run(op, &params, ins, &mut cx).map(|r| r.body))
+}
+
+fn land_text(l: &scx_rig::Land) -> String {
+    l.to_string()
+}
+
+/// A case's lines: key and text.
+type Lines = Vec<(String, String)>;
+
+/// The lines of one case: its whole-case line, then its per-call lines.
+fn run_case(key: &str, path: &Path) -> Lines {
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let rig = case["rig"]["status"].as_str().unwrap_or("none").to_owned();
+    let doc = Document::default();
+    let mut lines = Vec::new();
+    let mut opened: BTreeMap<String, Result<Opened, String>> = BTreeMap::new();
+    for (k, r) in &recs {
+        let o = tree(r).and_then(|t| {
+            scx_rig::record::open(&t, &mut PlainCx::new().cx(&doc)).map_err(|l| l.why().to_owned())
+        });
+        opened.insert(k.clone(), o);
+    }
+    let mut slots: BTreeMap<String, Slot> = recs
+        .keys()
+        .map(|k| (k.clone(), Slot::Rec(k.clone())))
+        .collect();
+    let mut first_fail: Option<String> = None;
+    let steps = case["calls"].as_array().cloned().unwrap_or_default();
+    for (i, s) in steps.iter().enumerate() {
+        let op = s["op"].as_str().unwrap_or("").to_owned();
+        let ins = strs(&s["inputs"]);
+        let outs = strs(&s["outputs"]);
+        if op == "copy" || op == "tagged" {
+            let src = ins.first().and_then(|k| slots.get(k));
+            let copied = match src {
+                Some(Slot::Rec(k)) => Slot::Rec(k.clone()),
+                Some(Slot::Built(b)) => Slot::Built(b.clone()),
+                _ => Slot::Missing,
+            };
+            if let Some(o) = outs.first() {
+                slots.insert(o.clone(), copied);
+            }
+            continue;
+        }
+        // the operands as the chain has them
+        let (got, all_recorded) = {
+            let mut operands = Vec::new();
+            let mut why_not = None;
+            let mut all_recorded = true;
+            for k in &ins {
+                match slots.get(k) {
+                    Some(Slot::Rec(r)) => match opened.get(r) {
+                        Some(Ok(o)) => operands.push(Operand::opened(&o.body, &o.index)),
+                        Some(Err(w)) => why_not = Some(scx_rig::Land::Input(format!("open {w}"))),
+                        None => why_not = Some(scx_rig::Land::Input(format!("no record {r}"))),
+                    },
+                    Some(Slot::Built(b)) => {
+                        all_recorded = false;
+                        operands.push(Operand::built(b));
+                    }
+                    Some(Slot::Missing) | None => {
+                        all_recorded = false;
+                        if why_not.is_none() {
+                            why_not = Some(scx_rig::Land::Input("earlier".into()));
+                        }
+                    }
+                }
+            }
+            let got = match why_not {
+                Some(l) => Err(l),
+                None => call(&op, &s["params"], &operands, &doc),
+            };
+            (got, all_recorded)
+        };
+        if all_recorded {
+            let pin = if s.get("error").is_some() {
+                "refused"
+            } else {
+                "built"
+            };
+            let scx = match &got {
+                Ok(_) => "built".to_owned(),
+                Err(l) => land_text(l),
+            };
+            lines.push((format!("{key}#{i}"), format!("{op} {scx} pin={pin}")));
+        }
+        match got {
+            Ok(b) => {
+                if let Some(o) = outs.first() {
+                    slots.insert(o.clone(), Slot::Built(b));
+                }
+            }
+            Err(l) => {
+                for o in &outs {
+                    slots.insert(o.clone(), Slot::Missing);
+                }
+                if first_fail.is_none() && !matches!(&l, scx_rig::Land::Input(w) if w == "earlier")
+                {
+                    first_fail = Some(format!("{} #{i} {op} {}", l.category(), l.why()));
+                }
+            }
+        }
+    }
+    let e = &case["expected"];
+    let results: Vec<String> = case["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["made"].as_str().map(str::to_owned))
+        .collect();
+    let expects_refusal = matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
+    let whole = if let Some(f) = first_fail {
+        let truth = expects_refusal && f.starts_with("refused ");
+        if truth {
+            f.replacen("refused ", "refused truth ", 1)
+        } else {
+            f
+        }
+    } else if results.is_empty()
+        || results
+            .iter()
+            .any(|r| !matches!(slots.get(r), Some(Slot::Built(_))))
+    {
+        "input no result built".to_owned()
+    } else if let [r] = results.as_slice() {
+        let Some(Slot::Built(b)) = slots.get(r) else {
+            unreachable!()
+        };
+        match scx_volume(b) {
+            Err(w) => format!("built unchecked volume {w}"),
+            Ok(v) => match (
+                e["volume_mm3"].as_f64(),
+                case["rig"]["measured"]["volume_mm3"].as_f64(),
+            ) {
+                (Some(want), _) if within(v, want, &e["tolerance"]) => "built truth".to_owned(),
+                (Some(want), _) => format!("differs truth {}", bucket(rel(v, want))),
+                (None, Some(pin)) if same(v, pin) => "built rig".to_owned(),
+                (None, Some(pin)) => format!("differs rig {}", bucket(rel(v, pin))),
+                (None, None) => "built unchecked".to_owned(),
+            },
+        }
+    } else {
+        "built unchecked".to_owned()
+    };
+    lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}")));
+    lines
+}
+
+/// The rank of a line's landing (higher is further on).
+fn rank(text: &str) -> u8 {
+    let mut w = text.split(' ');
+    let (a, b) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+    // a per-call line starts with its op
+    let (a, b) = if matches!(
+        a,
+        "built" | "differs" | "refused" | "unsupported" | "failed" | "input"
+    ) {
+        (a, b)
+    } else {
+        (b, w.next().unwrap_or(""))
+    };
+    match (a, b) {
+        ("built", "unchecked") => 5,
+        ("built", _) => 6,
+        ("differs", _) => 4,
+        ("refused", "truth") => 6,
+        ("refused", _) => 3,
+        ("unsupported", _) => 2,
+        ("failed", _) => 1,
+        _ => 0,
+    }
+}
+
+#[test]
+fn rig_corpus_progress() {
+    let only = std::env::var(ONLY).ok();
+    let cases: Vec<(String, PathBuf)> = case_files()
+        .into_iter()
+        .filter(|(k, _)| only.as_ref().is_none_or(|o| k.contains(o.as_str())))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Option<Lines>>> = Mutex::new((0..cases.len()).map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((k, p)) = cases.get(i) else { break };
+                        let lines = run_case(k, p);
+                        done.lock().unwrap()[i] = Some(lines);
+                    }
+                })
+                .unwrap();
+        }
+    });
+    let rows: Vec<(String, String)> = done
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .flat_map(Option::unwrap)
+        .collect();
+    let mut count = String::new();
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, t) in &rows {
+        let _ = writeln!(count, "{k} {t}");
+        if !k.contains('#') {
+            let w: Vec<&str> = t.split(' ').take(2).collect();
+            *by.entry(w.join(" ")).or_default() += 1;
+        }
+    }
+    eprintln!("rig: {} cases; scx {by:?}", cases.len());
+    if only.is_some() {
+        eprintln!("{count}");
+        return;
+    }
+    if std::env::var_os(BLESS).is_some() {
+        std::fs::write(COUNT_FILE, &count).unwrap();
+        return;
+    }
+    let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
+    let mut fails = Vec::new();
+    for (k, t) in &rows {
+        let Some(was) = blessed.get(k.as_str()) else {
+            fails.push(format!("{k}: not in {COUNT_FILE:?}: bless the file"));
+            continue;
+        };
+        if rank(t) < rank(was) {
+            fails.push(format!("{k}: lands worse than {COUNT_FILE:?} records: {t}"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
