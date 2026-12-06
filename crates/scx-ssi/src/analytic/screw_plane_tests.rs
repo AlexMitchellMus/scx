@@ -219,3 +219,87 @@ fn a_plane_through_the_axis_cuts_quartics_only() {
         }
     }
 }
+
+/// Every piece of the end plane's section ends on the wall's boundary (its end rulings or
+/// boundary rows) or at a reported `Tangent` point, never inside both patches: a Boolean
+/// cuts the pieces only at the faces' points, so an end anywhere else is a loose end (the
+/// net's span ends and the rulings' branch points are no such ends). The branch points
+/// are where the rulings in the plane meet the quartics, `y = 0` on each ruling.
+#[test]
+fn the_end_plane_sections_end_only_on_the_boundary_or_at_branch_points() {
+    let turns = 1.5;
+    let (w, we) = wall(turns);
+    let (p, pe) = plane([12.0, 0.0, 0.0], Vec3::X, Vec3::Y, 50.0);
+    for r in [
+        intersect(&w, &we, &p, &pe, acc(), res()),
+        intersect(&p, &pe, &w, &we, acc(), res()),
+    ] {
+        let Some(Intersection::Pieces { curves, points }) = r.as_solved() else {
+            panic!("{r:?}");
+        };
+        let branches: Vec<Point3> = points
+            .iter()
+            .filter(|q| q.contact == super::Contact::Tangent)
+            .map(|q| q.point)
+            .collect();
+        for z in [-1.0, -1.0 + PITCH] {
+            assert!(
+                branches
+                    .iter()
+                    .any(|b| (*b - Point3::new(12.0, 0.0, z)).length() < 1e-9),
+                "no branch point at height {z}: {points:?}"
+            );
+        }
+        // On the net, within its bound of the definition: an end ruling's height, or a
+        // boundary row's distance from the axis (`|(12, +-8)|`; a row point turns about the
+        // axis, and every other point of a ruling stands nearer).
+        let on_boundary = |q: Point3| {
+            (q.z + 1.0).abs() < 1e-5
+                || (q.z + 1.0 - turns * PITCH).abs() < 1e-5
+                || (fmath::hypot(q.x, q.y) - fmath::hypot(12.0, 8.0)).abs() < 1e-5
+        };
+        for c in curves {
+            for t in [c.span.min(), c.span.max()] {
+                let q = c.curve.point(t);
+                assert!(
+                    on_boundary(q) || branches.iter().any(|b| (*b - q).length() < 1e-9),
+                    "a loose end at {q:?} of {c:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A thread's flat wall (the edge `x` from 5 to 6 on `y = z = 0`, screwed about `y` at
+/// pitch 2 over half a turn) against a block's face `x = 5`, `y, z` in `[0, 1]`, standing on
+/// the wall's start corner: the plane's section leaves the corner away from the face (to
+/// `z < 0`), so it meets the face at the corner alone. The tolerance past the face's side
+/// holds a piece of it about a tolerance long, which is no section of the faces: no curve
+/// (the corner is the faces' own vertex).
+#[test]
+fn a_section_inside_the_face_only_by_the_tolerance_is_no_curve() {
+    let m = Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Y,
+        2.0,
+        Extent1d::new(0.0, TAU / 2.0).unwrap(),
+        None,
+        res(),
+    )
+    .unwrap();
+    let edge = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::X).unwrap();
+    let sweep = Sweep::new(&Curve::Line(edge), Extent1d::new(0.0, 1.0).unwrap(), m).unwrap();
+    let w = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let we = Extent2d::from_bounds(0.0, 0.0, TAU / 2.0, 1.0).unwrap();
+    let f = Frame::new(Point3::new(5.0, 1.0, 0.0), -Vec3::X, -Vec3::Y).unwrap();
+    let pe = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let p = Surface::Plane(Plane::new(f));
+    for r in [
+        intersect(&w, &we, &p, &pe, acc(), res()),
+        intersect(&p, &pe, &w, &we, acc(), res()),
+    ] {
+        if let Some(Intersection::Pieces { curves, .. }) = r.as_solved() {
+            assert!(curves.is_empty(), "{curves:?}");
+        }
+    }
+}

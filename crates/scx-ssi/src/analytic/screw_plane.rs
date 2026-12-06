@@ -50,7 +50,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Definition, Generator, Motion, Plane, Procedural};
 
 use super::section::Order;
-use super::{Contact, Intersection, IntersectionCurve};
+use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
 
 /// One span of the rows: its parameters and, per control point, `(g_o, g_d, O_h, D_h, w)`.
 struct Span {
@@ -176,9 +176,9 @@ pub(super) fn section(
         return Some(Intersection::Empty);
     }
     let (cuts, rulings) = ctx.breakpoints(u0, u1)?;
-    let mut curves = Vec::new();
+    let (mut curves, mut points) = (Vec::new(), Vec::new());
     for &t in &rulings {
-        ctx.ruling(t, t < u1, &mut curves)?;
+        ctx.ruling(t, t < u1, &mut curves, &mut points)?;
     }
     for w in cuts.windows(2) {
         let &[a, b] = w else {
@@ -196,10 +196,7 @@ pub(super) fn section(
     if curves.is_empty() {
         return None;
     }
-    Some(Intersection::Pieces {
-        curves,
-        points: Vec::new(),
-    })
+    Some(Intersection::Pieces { curves, points })
 }
 
 /// The rows' spans with the plane's scalars; `None` where the rows do not split alike.
@@ -271,11 +268,16 @@ impl Ctx<'_> {
         })
     }
 
-    /// The parameters in `[u0, u1]` where the section meets a boundary row or a span
-    /// ends, in order, and those where a whole ruling lies in the plane. `None` for a near
+    /// The parameters in `[u0, u1]` where the section meets a boundary row, in order (not
+    /// the spans' ends alone: a piece runs on across them, so no piece ends where the faces
+    /// have no point), and those where a whole ruling lies in the plane. `None` for a near
     /// ruling or a row lying in the plane.
     fn breakpoints(&self, u0: f64, u1: f64) -> Option<(Vec<f64>, Vec<f64>)> {
         let mut cuts = vec![u0, u1];
+        // The spans' ends inside the window: a root at one is found by neither span (each
+        // takes a root at its own end as on the plane), so each is tried as a place, and kept
+        // only where a row or a ruling meets the plane there.
+        let mut knots = Vec::new();
         for s in self.spans {
             let [ta, tb] = s.t;
             if tb <= u0 || ta >= u1 {
@@ -283,7 +285,7 @@ impl Ctx<'_> {
             }
             for k in [ta, tb] {
                 if k > u0 && k < u1 {
-                    cuts.push(k);
+                    knots.push(k);
                 }
             }
             for v in self.v {
@@ -346,6 +348,7 @@ impl Ctx<'_> {
                 }
             }
         }
+        cuts.extend(&knots);
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
         // A ruling in the plane is a root of both rows' functions, each found to its own
@@ -373,6 +376,9 @@ impl Ctx<'_> {
             } else if d0 <= self.tol && d1 <= self.tol {
                 // A ruling within the tolerance of the plane, not on it: the general way.
                 return None;
+            } else if knots.contains(&t) && d0 > self.rounding && d1 > self.rounding {
+                // Only a span's end: the piece runs on across it.
+                continue;
             }
             kept.push(t);
         }
@@ -409,8 +415,16 @@ impl Ctx<'_> {
     }
 
     /// The whole ruling at `t` (from the side `above` picks), cut at its branch point,
-    /// each piece clipped to the plane's extent.
-    fn ruling(&self, t: f64, above: bool, out: &mut Vec<IntersectionCurve>) -> Option<()> {
+    /// each piece clipped to the plane's extent. The branch point, where the sections
+    /// crossing the ruling meet it, is a `Tangent` point (the surfaces are tangent there),
+    /// so the pieces ending at it end at a point of the pair.
+    fn ruling(
+        &self,
+        t: f64,
+        above: bool,
+        out: &mut Vec<IntersectionCurve>,
+        points: &mut Vec<IntersectionPoint>,
+    ) -> Option<()> {
         let side = if above {
             Approach::Above
         } else {
@@ -442,6 +456,15 @@ impl Ctx<'_> {
         // The branch point where the sense turns; one within the tolerance of an end leaves
         // the other end's sense over the whole ruling.
         let vb = (a0.signum() != a1.signum()).then(|| v0 + (v1 - v0) * (a0 / (a0 - a1)));
+        if let Some(vb) = vb {
+            let p = at(vb);
+            if self.inside(p) {
+                points.push(IntersectionPoint {
+                    point: p,
+                    contact: Contact::Tangent,
+                });
+            }
+        }
         match vb {
             Some(vb)
                 if (vb - v0) / (v1 - v0) * len > self.tol
@@ -462,15 +485,14 @@ impl Ctx<'_> {
         }
         for [va, vb] in pieces {
             let (pa, pb) = (at(va), at(vb));
-            let Some([s0, s1]) = self.clip_line(pa, pb) else {
-                continue;
-            };
-            out.push(IntersectionCurve {
-                curve: Curve::Line(Line::through(pa, pb).ok()?),
-                span: Extent1d::new(s0, s1)?,
-                contact: Contact::Transversal,
-                near: Length::ZERO,
-            });
+            for [s0, s1] in self.clip_line(pa, pb)? {
+                out.push(IntersectionCurve {
+                    curve: Curve::Line(Line::through(pa, pb).ok()?),
+                    span: Extent1d::new(s0, s1)?,
+                    contact: Contact::Transversal,
+                    near: Length::ZERO,
+                });
+            }
         }
         Some(())
     }
@@ -482,16 +504,16 @@ impl Ctx<'_> {
         [w.dot(f.x().as_vec()), w.dot(f.y().as_vec())]
     }
 
-    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent, within the
-    /// tolerance; `None` for none of length.
-    fn clip_line(&self, pa: Point3, pb: Point3) -> Option<[f64; 2]> {
+    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent widened by
+    /// `slack` on every side; `None` for none of length.
+    fn clip_line_by(&self, pa: Point3, pb: Point3, slack: f64) -> Option<[f64; 2]> {
         let (a, b) = (self.local(pa), self.local(pb));
         let lo = [self.pe.min().x, self.pe.min().y];
         let hi = [self.pe.max().x, self.pe.max().y];
         let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
         for (((&ak, &bk), &lk), &hk) in a.iter().zip(&b).zip(&lo).zip(&hi) {
             let d = bk - ak;
-            let (l, h) = (lk - self.tol, hk + self.tol);
+            let (l, h) = (lk - slack, hk + slack);
             if d == 0.0 {
                 if !(ak >= l && ak <= h) {
                     return None;
@@ -503,6 +525,36 @@ impl Ctx<'_> {
             s1 = s1.min(x.max(y));
         }
         (s1 > s0).then_some([s0, s1])
+    }
+
+    /// Whether `p` lies inside the plane's extent, within the tolerance.
+    fn inside(&self, p: Point3) -> bool {
+        self.clip_line_by(p, p, self.tol).is_some()
+    }
+
+    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent, within the
+    /// tolerance, where some of it lies inside the extent itself (the tolerance carries a
+    /// piece on to a side just past its end, [`Ctx::margin`]): one span or none, `None`
+    /// for the general way.
+    fn clip_line(&self, pa: Point3, pb: Point3) -> Option<Vec<[f64; 2]>> {
+        let Some(wide) = self.clip_line_by(pa, pb, self.tol) else {
+            return Some(Vec::new());
+        };
+        if self.clip_line_by(pa, pb, 0.0).is_some() {
+            return Some(vec![wide]);
+        }
+        let [s0, s1] = wide;
+        self.margin(pa + (pb - pa) * s0, pa + (pb - pa) * s1)?;
+        Some(Vec::new())
+    }
+
+    /// A piece lying inside the plane's extent only by the tolerance (none of it inside the
+    /// extent itself), from `p0` to `p1`: no section of the faces, dropped (`Some`) where it
+    /// is no longer than twice the tolerance, so all of it lies within the tolerance of the
+    /// side point it runs past, which the faces' own boundary points answer. A longer one
+    /// runs along a side within the tolerance: the general way (`None`).
+    fn margin(&self, p0: Point3, p1: Point3) -> Option<()> {
+        (p0.distance(p1) <= 2.0 * self.tol).then_some(())
     }
 
     /// The section over `[a, b]`, where it lies inside the rows, as one rational quartic
@@ -566,6 +618,25 @@ impl Ctx<'_> {
             knots.extend([hi; 4]);
         }
         knots.push(b);
+        // The curve on a parameter of about its length, not the wall's turn: a piece
+        // crossing the wall near a ruling spans a sliver of turn, and its speed in the turn
+        // would be as large as that sliver is small (the same curve, the knots mapped
+        // affinely: each span's Bezier piece is unchanged).
+        let length: f64 = pts
+            .windows(2)
+            .map(|w| match w {
+                [p, q] => {
+                    let at = |x: &[f64; 4]| Point3::new(x[0] / x[3], x[1] / x[3], x[2] / x[3]);
+                    at(p).distance(at(q))
+                }
+                _ => 0.0,
+            })
+            .sum();
+        if !(length > 0.0 && length.is_finite()) {
+            return None;
+        }
+        let scale = length / (b - a);
+        let knots: Vec<f64> = knots.iter().map(|&k| (k - a) * scale).collect();
         let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
         let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
         let curve =
@@ -574,7 +645,7 @@ impl Ctx<'_> {
         // The direction at the middle: one sense over the whole piece, as the section
         // branches only at rulings.
         let mid = 0.5 * (a + b);
-        let [p, dp] = curve.derivs::<2>(mid, Approach::Above).ok()?;
+        let [p, dp] = curve.derivs::<2>((mid - a) * scale, Approach::Above).ok()?;
         let (p, dp) = (Point3::from_array(p), Vec3::from_array(dp));
         let [o, d] = self.rows_at(mid, Approach::Above)?;
         let r = d - o;
@@ -583,7 +654,7 @@ impl Ctx<'_> {
         if !(forward.abs() > 0.0) {
             return None;
         }
-        let spans = self.clip_curve(&curve, [a, b])?;
+        let spans = self.clip_curve(&curve, [0.0, (b - a) * scale])?;
         let curve = Arc::new(if forward > 0.0 {
             curve
         } else {
@@ -606,22 +677,28 @@ impl Ctx<'_> {
     }
 
     /// The spans of `[a, b]` where `curve` lies inside the plane's extent (within the
-    /// tolerance): cut at the roots of each side's homogeneous function along it.
+    /// tolerance): cut at the roots of each side's homogeneous function along it, the
+    /// extent's own sides and the sides the tolerance out. A run lying inside only by the
+    /// tolerance is dropped or sent the general way ([`Ctx::margin`]); `None` for the
+    /// general way.
     fn clip_curve(&self, curve: &NurbsCurve<3>, [a, b]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
         let f = self.plane.frame();
         let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
-        let sides = [
-            (x, self.pe.min().x - self.tol, 1.0),
-            (x, self.pe.max().x + self.tol, -1.0),
-            (y, self.pe.min().y - self.tol, 1.0),
-            (y, self.pe.max().y + self.tol, -1.0),
-        ];
+        let sides = |slack: f64| {
+            [
+                (x, self.pe.min().x - slack, 1.0),
+                (x, self.pe.max().x + slack, -1.0),
+                (y, self.pe.min().y - slack, 1.0),
+                (y, self.pe.max().y + slack, -1.0),
+            ]
+        };
+        let (wide, core) = (sides(self.tol), sides(0.0));
         let spans = scx_nurbs::bezier::bezier_spans(curve)?;
         let knots: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
         let mut cuts = vec![a, b];
         for (i, s) in spans.iter().enumerate() {
             let (ta, tb) = (*knots.get(i)?, *knots.get(i + 1)?);
-            for &(e, at, _) in &sides {
+            for &(e, at, _) in wide.iter().chain(&core) {
                 let c: Vec<f64> = s
                     .iter()
                     .map(|(p, w)| (Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w)
@@ -636,7 +713,16 @@ impl Ctx<'_> {
             }
         }
         cuts.sort_by(f64::total_cmp);
-        let mut out: Vec<[f64; 2]> = Vec::new();
+        let within = |p: Point3, sides: &[(Vec3, f64, f64); 4]| {
+            sides
+                .iter()
+                .all(|&(e, at, sg)| sg * ((p - o).dot(e) - at) >= 0.0)
+        };
+        let point = |t: f64| curve.point(t, Approach::Above).ok().map(Point3::from_array);
+        // Runs of spans inside the widened extent, each with whether any of it lies inside
+        // the extent itself.
+        let mut runs: Vec<([f64; 2], bool)> = Vec::new();
+        let mut open = false;
         for w in cuts.windows(2) {
             let &[s0, s1] = w else {
                 continue;
@@ -644,16 +730,27 @@ impl Ctx<'_> {
             if !(s1 > s0) {
                 continue;
             }
-            let p = Point3::from_array(curve.point(0.5 * (s0 + s1), Approach::Above).ok()?);
-            let inside = sides
-                .iter()
-                .all(|&(e, at, sg)| sg * ((p - o).dot(e) - at) >= 0.0);
-            if !inside {
+            let p = point(0.5 * (s0 + s1))?;
+            if !within(p, &wide) {
+                open = false;
                 continue;
             }
-            match out.last_mut() {
-                Some(last) if last[1] == s0 => last[1] = s1,
-                _ => out.push([s0, s1]),
+            let inner = within(p, &core);
+            match runs.last_mut() {
+                Some((last, any)) if open && last[1] == s0 => {
+                    last[1] = s1;
+                    *any |= inner;
+                }
+                _ => runs.push(([s0, s1], inner)),
+            }
+            open = true;
+        }
+        let mut out = Vec::with_capacity(runs.len());
+        for ([s0, s1], inner) in runs {
+            if inner {
+                out.push([s0, s1]);
+            } else {
+                self.margin(point(s0)?, point(s1)?)?;
             }
         }
         Some(out)
