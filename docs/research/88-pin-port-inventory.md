@@ -39028,3 +39028,10 @@ Tests added: `scx-import-sc tests/sweep_threads.rs`, `a_thread_at_solidcrafts_to
 - perf: one `nearest` over the whole given loop per matched piece, O(pieces x segments) per section (`// perf:` at the site).
 - Tests: scx-make tests/loft_sources.rs (squares drawn alike, a cut side under two walls, a circle's walls, a section given the other way round, one drawn curve). Pin tests ported (solidcore-sweep loft_sections tests): the square-circle-square match (`m[1].from` all `[0]`), and `sound`'s non-empty `from` (in `kept`).
 - retries: none. sampled: none. solidcore bugs: none.
+
+## swap-walls1 slice 3 as built (12-06, area-swap-walls1-3): revolve with arcs not joined (PF1273 part 1)
+
+- pin `solidcore_ops::isolated::sweeps::Brep::revolve` (no joining; SolidCraft's `revolve(.., join_arcs: false)`) -> `scx_make::revolve_with(.., RevolveOptions { join_arcs: false }, ..)` (whole): every arc turns as a wall of its own; `RevolveFaces::walls` names one wall per segment. pin `Brep::revolve_joining_arcs` -> `scx_make::revolve` / `RevolveOptions::default()` (the join was already ported as `arc_runs::join_circle_arcs`; the ledger targets `sweep_point_path` were wrong, now corrected). This reopens ruling PM1-2e as PF1273 asks (Brett), as an option; `revolve` keeps joining.
+- Left of PF1273: a segment touching the axis inside itself is still split there (`Wall::Split`); what the pin does without a split was not checked (the pin's revolve hands the curve to SMLib whole). Next slice.
+- Tests: scx-make tests/revolve_options.rs (two half arcs of an off-axis circle, full and quarter turns: two walls apart, one joined, same volume by Pappus, joined is `revolve`'s body). The pin has no test of `Brep::revolve` without joining beyond its feature tests.
+- retries: none. slow-downs: none added (the default path is unchanged; `lone` only replaces the join pass). sampled: none. solidcore bugs: none.

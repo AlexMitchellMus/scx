@@ -34646,8 +34646,8 @@ solidcore_ops::isolated::stop::unstoppable	solidcore-ops	isolated/stop.rs	141	3	
 solidcore_ops::isolated::stop::token	solidcore-ops	isolated/stop.rs	147	3	ops	replaced	scx_num::budget::Stop	JUDGED	LP3	cancellation token of work nobody waits for; scx Cx carries a Stop that operations poll
 solidcore_ops::isolated::sweeps::Brep::planar_faces	solidcore-ops	isolated/sweeps.rs	98	10	ops	replaced	scx_make::face::face	JUDGED	LP3	planar faces from curve lists
 solidcore_ops::isolated::sweeps::Brep::extrude	solidcore-ops	isolated/sweeps.rs	116	20	ops	replaced	scx_paths::path_sweep::sweep_point_path	JUDGED	LP3	sweep along a path
-solidcore_ops::isolated::sweeps::Brep::revolve	solidcore-ops	isolated/sweeps.rs	139	9	ops	replaced	scx_paths::path_sweep::sweep_point_path	JUDGED	LP3	sweep along a path
-solidcore_ops::isolated::sweeps::Brep::revolve_joining_arcs	solidcore-ops	isolated/sweeps.rs	151	9	ops	replaced	scx_paths::path_sweep::sweep_point_path	JUDGED	LP3	sweep along a path
+solidcore_ops::isolated::sweeps::Brep::revolve	solidcore-ops	isolated/sweeps.rs	139	9	ops	replaced	scx_make::revolve::revolve_with	JUDGED	LP3	revolve with arcs not joined: RevolveOptions { join_arcs: false } (88 "swap-walls1 slice 3 as built", PF1273)
+solidcore_ops::isolated::sweeps::Brep::revolve_joining_arcs	solidcore-ops	isolated/sweeps.rs	151	9	ops	replaced	scx_make::revolve::revolve	JUDGED	LP3	revolve with arcs joined: revolve / RevolveOptions::default() (88 "swap-walls1 slice 3 as built", PF1273)
 solidcore_ops::isolated::sweeps::Brep::revolve_profile	solidcore-ops	isolated/sweeps.rs	161	42	ops	replaced	scx_paths::path_sweep::sweep_point_path	JUDGED	LP3	sweep along a path
 solidcore_ops::isolated::sweeps::Brep::sweep	solidcore-ops	isolated/sweeps.rs	207	11	ops	replaced	scx_paths::path_sweep::sweep_point_path	JUDGED	LP3	sweep along a path
 solidcore_ops::isolated::sweeps::Brep::sweep_placed	solidcore-ops	isolated/sweeps.rs	224	17	ops	replaced	scx_paths::path_sweep::sweep_point_path	JUDGED	LP3	sweep along a path
