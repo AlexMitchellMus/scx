@@ -42635,3 +42635,28 @@ SolidCraft's welds (doc `weld_edge`, `weld_spot`, `weld_fusion`, `weld_projectio
   clean, the arc's wall a sphere, the diameter on the axis) and `a_half_disc_past_the_axis_is_still_refused`.
 - sampled: none. retries: none. slow-downs: none added (the change admits a case that refused before; the check is
   one angle test per arc). solidcore bugs: none. pin-shape: none.
+
+## sweep-gaps2 port slice 2 as built (12-06, area-sweep-gaps2-2): exact round walls on a straight twist/scale sweep (KC-4 part 1)
+
+- **What.** A whole circle of the profile centred on a straight path's line (every piece a line on the start's line,
+  the profile square to it) keeps its wall exactly under a twist and an end scale: a cylinder, or a cone under an end
+  scale, its seam the straight line between its seam points at the two ends (the end rim starts at the untwisted
+  seam point; the end cap's loop is the same circle). Decided up front from the geometry (`along::Round`), no
+  Boolean, no fallback. The rest of the profile keeps the procedural walls.
+- **Against SolidCraft.** The app (`smlib_sweeps::sweep_controlled` with `straight_axis`, `circle_on_axis`,
+  `skinned_controlled`) only does this without an end scale: it skins the profile without its on-axis holes and cuts
+  them back as cylinders by one Boolean each, sweeps an all-circles profile untwisted, and falls back to skinning
+  everything when either fails (two catch-and-retry sites, not ported: scx's route is decided before building). Under
+  an end scale the app skins; scx's cone is the exact wall (each section's circle grows linearly with the length).
+- **Mapping.** app `straight_axis` -> `along::build` `straight` (whole); app `circle_on_axis` -> `Round` (whole,
+  whole circles; arcs centred on the line inside a loop stay procedural, as the app skins them); app
+  `skinned_controlled` bore cut -> `along::round_wall` (replaced: the wall is the cylinder from the start); app's two
+  fallbacks -> not needed (route decided up front).
+- **Tests.** New scx-make tests/sweep_round_walls.rs: `a_twisted_square_keeps_its_bore_a_cylinder` (app case shape:
+  square with an on-axis hole, quarter twist; hole wall a Cylinder, volume `A L`, scx_check clean),
+  `a_twisted_scaled_ring_is_two_cones` (both walls Cones, the frustums' difference to 1e-9, clean),
+  `a_bore_off_the_line_is_swept_as_before` (procedural). Rig sweeps (98 cases): no line worse; 3 lines that were
+  `unsupported #4` (23057 bend cases) now built truth on this branch's main (not attributed to this slice).
+- **Cost.** `a_twisted_square_keeps_its_bore_a_cylinder`, instructions:u, one core, best of 3: main's sweep alone
+  68.90 G (procedural hole wall); this slice's sweep + volume + check 1.59 G.
+- sampled: none. retries: none. slow-downs: none (faster where it applies). solidcore bugs: none. pin-shape: none.

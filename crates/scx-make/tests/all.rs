@@ -100,6 +100,7 @@ mod sweep_on_its_edge;
 mod sweep_open;
 mod sweep_profiles;
 mod sweep_revolved;
+mod sweep_round_walls;
 mod sweep_screw;
 mod sweep_selected;
 mod sweep_skin;
