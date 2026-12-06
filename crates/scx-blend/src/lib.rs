@@ -148,8 +148,9 @@ pub use carried::{
 pub use chain::{Chain, Link, sides};
 pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
-    SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify, setbacks,
+    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, EdgeTurn,
+    Fallback, SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify,
+    setbacks,
 };
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};

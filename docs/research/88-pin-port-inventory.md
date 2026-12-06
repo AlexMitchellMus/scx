@@ -39363,3 +39363,28 @@ retries: none. slow-downs: none on existing paths (the new arm runs only for a g
 
 Tests: ported `a_one_shell_sheet_with_an_arc_rim_chamfers` and the chamfer of `..._ends_on_the_faces_beyond`. `tube_level2_clean` is now asserted on the sheet tube tests. None removed.
 sampled: none. retries: none. slow-downs: the replay now runs a full `scx_check::check` on sheet results, in place of the contract. That is test-side only; the kernel is unchanged. solidcore bugs: no new ones; PF1374 is `blend-end-on-squarer-wall`.
+
+## swap blend 2 slice 1 as built (12-06, area-swap-blend2-1): a turn rule per edge in precedence groups (PF1268)
+
+**Pin** (303f928276, #25510). `solidcore_ops::blend_with_turns` / `blend_ordered_with_turns` take one `EdgeTurn { turn, group }` per picked edge. The fillet session's `resolve_turn_choice` gives each two-round Turn corner the choice of the blended edge at its vertex with the highest `(group, Mitre < Auto < Swept)`, else the blend's own `turn`. `overflow_first` carries each edge's rule into its lead and second passes (`lead_turns`, `rest_turns`).
+
+**scx.** `BlendOptions::edge_turns: Vec<EdgeTurn { edge, turn, group }>`, keyed by edge like `setbacks`. `BlendOptions::turn_at` is the pin's `resolve_turn_choice`. The corner router's Turn arm (`corner::asked_turn`) reads it in place of `opts.turn`. `overflow_first` hands each edge's rule to the pieces the lead pass left of it. With the list empty, every turn takes `opts.turn` as before.
+
+Mapping:
+- pin `solidcore_ops::blend::blend_with_turns`, `blend_ordered_with_turns`, `EdgeTurn` -> `scx_blend::blend_with` with `BlendOptions::edge_turns` (whole).
+- pin `solidcore_blend::...::session::resolve_turn_choice` -> `scx_blend::corner::BlendOptions::turn_at` (whole).
+- pin `overflow_first` turn plumbing (`lead_turns`, `rest_turns`) -> `scx_blend::insert::overflow_first` (whole for the turns; PF1271's other changes there are the next slice).
+- pin `blend_impl_in` Auto -> Mitre demotion by descending group (a retry after the blend refuses) -> not needed. scx decides Auto per corner before it builds (`swept::classify`, `auto`), so it has no blend-level retry. Pin case 4 gives the pin's body without one.
+- pin `EdgeEndTurns` (per-end rules after `without_splits_at_picks` merges collinear picks) and the run-on inheritance in `runs_on_across_seams` -> not needed for now. scx neither merges picks nor adds run-on edges to an ask (`EndKind::AtSmooth` ends the chain instead). See test-gaps.
+- Ledger: the pin functions above are newer than the ledger's pin (08ddd4cd09), so they have no keys yet. No ledger change.
+
+**Tests.** The pin test is `blend_with_turns_preserves_per_corner_turn_by_group` (solidcore-ops tests/blend.rs). It is ported to scx-blend `tests/edge_turns.rs`:
+- Cases 1 and 3 -> `the_later_groups_auto_sweeps_its_reflex_turn_and_the_earlier_mitre_stays`. Checks: the pin's closed-form volume within 1e-9, sound, and one horn torus on the right loop.
+- Case 2 -> `an_edges_swept_rule_is_kept_where_the_blends_turn_is_mitre` (TurnRefused).
+- Case 4 -> `each_groups_auto_is_decided_at_its_own_turns`. Checks: closed form within 1e-9, two tori on the bottom notch.
+- New: `a_turn_with_no_edge_rule_takes_the_blends_turn`.
+- Case 5 (merged split picks): not portable. scx has no pick merge.
+
+Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
+
+sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
