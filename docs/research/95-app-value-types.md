@@ -182,9 +182,9 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 | `Seg2Geom::start_tangent`, `end_tangent` (fallback +X) | a | `derivative_at(0 / 1).normalized()` | the +X fallback is the app's |
 | `Seg2Geom::reversed` | a | `Segment::reversed`, `profile::Seg2::reversed` | |
 | `Seg2Geom::map_controls(f)`, `mapped(f, ArcMap)`, `similar(&Similarity2)` | b | `Segment::translated`, `Bezier::translated` only | B14 |
-| `Seg2Geom::bounds` (exact line and arc; curves off a 1e-3 polyline) | b | `ellipse_bounds`, `point_bounds`; sheet metal `Seg::hull` | B15 |
-| `Seg2Geom::length` (exact line and arc; Gauss-Legendre 16 x 5 for curves) | b | `Segment::length_bound` (an upper bound); sheet metal `Seg::length(tol) -> Measure` (an enclosure) | B22 |
-| `Seg2Geom::MIN_SPLIT`, `split_at`, `part`, `split_half` | b | sheet metal `Seg::split_at`; loose `Bezier` sub-range (`general::sub_bezier`) | B17 |
+| `Seg2Geom::bounds` (exact line and arc; curves off a 1e-3 polyline) | b | `Segment::bounds() -> Option<Extent2d>`; sheet metal `Seg::hull` until PF1609 | B15 (built): a box proved to hold the curve |
+| `Seg2Geom::length` (exact line and arc; Gauss-Legendre 16 x 5 for curves) | b | `Segment::length(tol) -> Option<Extent1d>` (an enclosure, sheet metal's bounds); `Segment::length_bound` | B22 (built) |
+| `Seg2Geom::MIN_SPLIT`, `split_at`, `part`, `split_half` | b | `Segment::split_at(s)`, `Segment::part(s0, s1)` (`split_half` is `split_at(0.5)`) | B17 (built): refuses a cut outside (0, 1) or a conic sliver whose ends round together, where the pin clamps to 1e-9 |
 | `Seg2Geom::closest_param`, `distance_to` | b | `polyline_closest` (polylines), `loop_nearest` (loop to loop) | B18 |
 | `Seg2Geom::area_term` | a | inside `Loop::signed_area` / `Region::area` (exact, with a bound) | D15 |
 | `Seg2Geom::chords(tol)`, `polyline(tol)` (Wang's bound, 2..4096 pieces) | b | | B19 |

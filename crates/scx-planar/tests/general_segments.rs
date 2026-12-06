@@ -369,3 +369,206 @@ fn derivatives_to_order_four_follow_each_kind_exactly() {
         assert!(seg.derivatives(f64::NAN, 1).is_none());
     }
 }
+
+/// The `n + 1` points of `seg` at even steps of its parameter.
+fn samples(seg: &Segment, n: u32) -> Vec<Point2> {
+    (0..=n)
+        .map(|i| seg.point_at(f64::from(i) / f64::from(n)))
+        .collect()
+}
+
+/// `|P'|` integrated over `[0, 1]` by Simpson's rule on `n` (even) steps.
+fn simpson_length(seg: &Segment, n: u32) -> f64 {
+    let f = |i: u32| seg.derivative_at(f64::from(i) / f64::from(n)).length();
+    let mut sum = f(0) + f(n);
+    for i in 1..n {
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(i);
+    }
+    sum / (3.0 * f64::from(n))
+}
+
+/// One of each kind, for the measures below.
+fn one_of_each() -> Vec<Segment> {
+    let kinds = [
+        Some(Segment::line(p(1.0, 2.0), p(4.0, -2.0))),
+        Some(Segment::arc(
+            p(0.0, 0.0),
+            p(2.0, 0.0),
+            p(-1.2, 1.6),
+            Sense::Forward,
+        )),
+        Some(Segment::arc(
+            p(1.0, 1.0),
+            p(1.0, 3.0),
+            p(3.0, 1.0),
+            Sense::Reversed,
+        )),
+        Some(Segment::circle(p(1.0, -1.0), 1.5, Sense::Forward)),
+        Some(Segment::ellipse(
+            p(1.0, -1.0),
+            Vec2::new(3.0, 1.0),
+            0.5,
+            [p(4.0, 0.0), p(-2.0, -2.0)],
+            Sense::Forward,
+        )),
+        Some(Segment::cubic(
+            p(0.0, 0.0),
+            p(1.0, 3.0),
+            p(4.0, -1.0),
+            p(6.0, 2.0),
+        )),
+        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
+        Segment::bezier(&[
+            p(0.0, 0.0),
+            p(1.0, 2.0),
+            p(2.0, 3.0),
+            p(4.0, 3.0),
+            p(5.0, 1.0),
+            p(6.0, 0.0),
+        ]),
+    ];
+    let out: Vec<Segment> = kinds.into_iter().flatten().collect();
+    assert_eq!(out.len(), 8, "every kind is built");
+    out
+}
+
+/// `Segment::bounds` (PF1591 B15): every kind's box holds a dense sample of it and is no more
+/// than a hair larger than the sample's box for the conics (their extremes are exact); a
+/// quarter arc's box is the unit square; a number not finite gives none.
+#[test]
+fn bounds_hold_each_kind_and_are_tight_for_the_conics() {
+    for seg in one_of_each() {
+        let b = seg.bounds();
+        assert!(b.is_some(), "{seg:?}");
+        let Some(b) = b else { continue };
+        let pts = samples(&seg, 20_000);
+        for q in &pts {
+            // point_at rounds (a line's at 1 can miss its end by an ulp)
+            let e = 1e-14 * (1.0 + q.x.abs().max(q.y.abs()));
+            assert!(
+                q.x >= b.x_min() - e
+                    && q.x <= b.x_max() + e
+                    && q.y >= b.y_min() - e
+                    && q.y <= b.y_max() + e,
+                "{seg:?}: {q:?} outside {b:?}"
+            );
+        }
+        if seg.ellipse_angles().is_some()
+            || matches!(seg, Segment::Arc { .. } | Segment::Circle { .. })
+        {
+            let fold = |f: fn(&Point2) -> f64| pts.iter().map(f).fold(f64::NAN, f64::min);
+            let fold_hi = |f: fn(&Point2) -> f64| pts.iter().map(f).fold(f64::NAN, f64::max);
+            let slack = 1e-6;
+            assert!(b.x_min() >= fold(|q| q.x) - slack && b.x_max() <= fold_hi(|q| q.x) + slack);
+            assert!(b.y_min() >= fold(|q| q.y) - slack && b.y_max() <= fold_hi(|q| q.y) + slack);
+        }
+    }
+    let quarter = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Forward);
+    let b = quarter.bounds();
+    assert!(b.is_some_and(|b| b.x_min().abs() < 1e-12
+        && b.y_min().abs() < 1e-12
+        && (b.x_max() - 1.0).abs() < 1e-12
+        && (b.y_max() - 1.0).abs() < 1e-12));
+    assert!(
+        Segment::line(p(0.0, 0.0), p(f64::NAN, 1.0))
+            .bounds()
+            .is_none()
+    );
+    assert!(
+        Segment::cubic(p(0.0, 0.0), p(f64::INFINITY, 0.0), p(1.0, 1.0), p(2.0, 0.0))
+            .bounds()
+            .is_none()
+    );
+}
+
+/// `Segment::split_at` and `part` (PF1591 B17, sheet metal's `Seg::split_at`): each piece is
+/// of its kind (a circle's an arc), the halves meet at `point_at(s)` and keep the given
+/// ends, and every piece's points lie on the segment where its parameter says (a
+/// hyperbola's piece, whose weights are put back in standard form, lies on the curve).
+#[test]
+fn parts_keep_their_kind_and_lie_on_the_segment() {
+    for seg in one_of_each() {
+        let (s0, s1) = (0.2, 0.7);
+        let piece = seg.part(s0, s1);
+        assert!(piece.is_some(), "{seg:?}");
+        let Some(piece) = piece else { continue };
+        let want = if matches!(seg, Segment::Circle { .. }) {
+            scx_planar::SegmentKind::Arc
+        } else {
+            seg.kind()
+        };
+        assert_eq!(piece.kind(), want, "{seg:?}");
+        assert!(piece.start().distance(seg.point_at(s0)) < 1e-12);
+        assert!(piece.end().distance(seg.point_at(s1)) < 1e-12);
+        let dense = samples(&seg, 40_000);
+        for u in [0.1, 0.5, 0.9] {
+            let q = piece.point_at(u);
+            if matches!(seg, Segment::Hyperbola { .. }) {
+                let gap = dense.iter().map(|d| d.distance(q)).fold(f64::MAX, f64::min);
+                assert!(gap < 1e-4, "{seg:?}: {q:?} is {gap} off");
+            } else {
+                let on = seg.point_at(s0 + u * (s1 - s0));
+                assert!(q.distance(on) < 1e-9, "{seg:?} at {u}: {q:?} vs {on:?}");
+            }
+        }
+        let halves = seg.split_at(0.4);
+        assert!(halves.is_some(), "{seg:?}");
+        if let Some((a, b)) = halves {
+            assert_eq!(a.end(), b.start());
+            assert_eq!(a.end(), seg.point_at(0.4));
+            assert_eq!((a.start(), b.end()), (seg.start(), seg.end()));
+        }
+        assert_eq!(seg.part(0.0, 1.0), Some(seg));
+        assert!(seg.split_at(0.0).is_none() && seg.split_at(1.0).is_none());
+        assert!(seg.split_at(f64::NAN).is_none() && seg.part(0.5, 0.5).is_none());
+        assert!(seg.part(-0.1, 0.5).is_none() && seg.part(0.5, 1.1).is_none());
+    }
+    // a sliver of an arc whose ends round together is refused, never read as a whole turn
+    let arc = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Forward);
+    assert!(arc.part(0.0, 1e-300).is_none());
+}
+
+/// `Segment::length` (PF1591 B22, sheet metal's `Seg::length`): an enclosure that holds each
+/// kind's length (closed forms for the line, arcs and circle, a fine Simpson sum for the
+/// rest, whose error is far inside the tolerance), at most about `tol` wide.
+#[test]
+fn length_encloses_each_kind() {
+    let tol = 1e-6;
+    for seg in one_of_each() {
+        let l = seg.length(tol);
+        assert!(l.is_some(), "{seg:?}");
+        let Some(l) = l else { continue };
+        let want = match seg {
+            Segment::Line { start, end } => start.distance(end),
+            Segment::Circle { radius, .. } => 2.0 * PI * radius,
+            _ => simpson_length(&seg, 20_000),
+        };
+        assert!(
+            l.min() <= want + 1e-9 && want - 1e-9 <= l.max(),
+            "{seg:?}: {want} outside {l:?}"
+        );
+        assert!(l.max() - l.min() <= 2.0 * tol, "{seg:?}: {l:?} too wide");
+    }
+    // a quarter of the circle of radius 2: pi exactly, within rounding
+    let quarter = Segment::arc(p(0.0, 0.0), p(2.0, 0.0), p(0.0, 2.0), Sense::Forward);
+    assert!(
+        quarter
+            .length(tol)
+            .is_some_and(|l| l.min() <= PI && PI <= l.max() && l.max() - l.min() < 1e-12)
+    );
+    // the ellipse 3 by 1 as two half arcs: its perimeter 13.364893220555... (Simpson above)
+    let (lo, hi) = ellipse(3.0, 1.0)
+        .iter()
+        .filter_map(|s| s.length(tol))
+        .fold((0.0, 0.0), |(lo, hi), l| (lo + l.min(), hi + l.max()));
+    let perimeter = 13.364_893_220_555;
+    assert!(
+        lo <= perimeter && perimeter <= hi && hi - lo <= 4.0 * tol,
+        "{lo} {hi}"
+    );
+    assert!(
+        Segment::line(p(0.0, 0.0), p(f64::NAN, 0.0))
+            .length(tol)
+            .is_none()
+    );
+}

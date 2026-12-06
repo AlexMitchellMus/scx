@@ -46395,3 +46395,31 @@ a line, an arc and a cubic; each kind's order 1 against `derivative_at` and each
 against the central difference of the one below; the refusals). None removed. sampled: none.
 retries: none. slow-downs: none (a new reader with no caller yet). solidcore bugs: none.
 pin-shape: none.
+
+## values-map2 port slice 4 as built (12-06, area-values-map2-4): PF1591 B15, B17, B22
+
+New module crates/scx-planar/src/segment_measure.rs, on the checked `Segment`:
+
+- `Seg2Geom::bounds` -> `Segment::bounds() -> Option<Extent2d>`, partial on purpose: the pin's line and
+  arc are exact, its curves box a 1e-3 polyline (a sampled answer that can cut a bulge short). scx gives
+  a box proved to hold every kind: a conic's ends and the extremes its turn passes
+  (`EllipseArc2::bounding_box`), a cubic's, a hyperbola's and a Bezier's control points.
+- `Seg2Geom::split_at`, `part`, `split_half` (and sheet metal's `Seg::split_at`) -> `Segment::split_at(s)`,
+  `Segment::part(s0, s1)`, whole. Same kind (a circle's part is an arc), ends at `point_at`; a hyperbola's
+  piece from its homogeneous controls put back in standard form. Where the pin clamps a cut to `MIN_SPLIT`
+  (1e-9) from an end, scx refuses a cut outside (0, 1) and a conic piece whose ends round together (it
+  would read back as a whole turn). The de Casteljau step is one generic
+  `scx_profile::casteljau_part` (points or homogeneous controls); `scx_profile::sub_bezier` wraps it.
+- `Seg2Geom::length` (Gauss-Legendre 16 x 5, no bound) and sheet metal's `Seg::length(tol) -> Measure` ->
+  `Segment::length(tol) -> Option<Extent1d>`: closed forms for line, arc and circle; chord vs control
+  polygon halving (sheet metal's bounds and rounding term) for the curves, an ellipse arc by its
+  quarter-turn rational quadratics.
+
+Not moved: sheet metal's `Seg::hull`, `Seg::split_at` and `Seg::length` stay until PF1609 (coordinator
+ruling 12-06: the sheet-metal crate builds checked `Segment`s at its entry, `Seg` stays the loose input
+form); that row deletes them in favour of these.
+
+Tests: added general_segments `bounds_hold_each_kind_and_are_tight_for_the_conics`,
+`parts_keep_their_kind_and_lie_on_the_segment`, `length_encloses_each_kind`. None removed. sampled: none.
+retries: none. slow-downs: none (new readers, no callers yet; `sub_bezier` now goes through a closure,
+same work). solidcore bugs: none. pin-shape: none.
