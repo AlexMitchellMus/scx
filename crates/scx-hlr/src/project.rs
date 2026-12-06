@@ -743,7 +743,7 @@ pub(crate) fn segment_gap(a0: Point2, a1: Point2, b0: Point2, b1: Point2) -> f64
 
 /// A coordinate below `1e-100` in size is rounding noise around 0, which `scx_planar`'s
 /// exact predicates refuse: it is written as 0 (a move of under `1e-100` mm).
-fn flush(p: Point2) -> Point2 {
+pub(crate) fn flush(p: Point2) -> Point2 {
     let f = |v: f64| if v.abs() < 1e-100 { 0.0 } else { v };
     Point2::new(f(p.x), f(p.y))
 }

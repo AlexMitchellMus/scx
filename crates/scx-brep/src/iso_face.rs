@@ -21,11 +21,13 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, CurveError, Line2};
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::parameter_line::{self, ParameterLineError};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
 use scx_surface::{Surface, SurfaceError};
 
@@ -34,8 +36,8 @@ use crate::{
     LoopRecord, RegionId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
 };
 
-/// The loops of a boundary: each a ring of segments in uv, start and end, every segment
-/// along `u` or along `v`.
+/// The loops of a boundary: each a ring of segments in uv, start and end: along `u`, along
+/// `v`, or oblique (a straight line in uv, its edge the surface restricted to it exactly).
 pub type Loops = Vec<Vec<[Point2; 2]>>;
 
 /// Why an iso-line sheet is not written.
@@ -63,6 +65,10 @@ pub enum IsoFaceError {
     Full(TableFull),
     /// The sheet did not finish: a defect.
     Finish(FinishCause),
+    /// An oblique segment's edge, the surface restricted to its line
+    /// ([`parameter_line::extract`]), could not be formed: the line crosses a knot where the
+    /// surface is not continuous, or is past the limits or the [`OBLIQUE_WORK`] budget.
+    Oblique(ParameterLineError),
 }
 
 impl From<TableFull> for IsoFaceError {
@@ -85,6 +91,7 @@ impl core::fmt::Display for IsoFaceError {
             Self::Surface(e) => write!(f, "the surface could not be read: {e}"),
             Self::Full(e) => write!(f, "{e}"),
             Self::Finish(c) => write!(f, "the sheet did not finish: {c}"),
+            Self::Oblique(e) => write!(f, "an oblique trim's edge could not be formed: {e}"),
         }
     }
 }
@@ -391,7 +398,18 @@ fn find(rep: &[usize], mut i: usize) -> usize {
 /// Whether the boundary segment `a` to `b` is collapsed: the iso-line it lies on, over the
 /// segment's own range, lies within `zone` of one point (a pole, as a sphere's or a cone's
 /// apex has), certified on the control points ([`NurbsSurface::collapsed`]).
+/// The work all of a sheet's oblique edges may take between them (the knot scans, cuts and
+/// basis products [`parameter_line::extract`] charges): SolidCraft's kernel crate's
+/// `nurbs_region_sheet` budget (`tspline.rs`, 16 000 000), so a trim no adapter call would
+/// finish is refused the same way.
+pub const OBLIQUE_WORK: u64 = 16_000_000;
+
+/// Whether the segment `a` to `b` is a side the surface collapses to a point. An oblique
+/// segment is not: its edge is the surface's restriction to the line, built whole.
 fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> Result<bool, IsoFaceError> {
+    if a.x != b.x && a.y != b.y {
+        return Ok(false);
+    }
     let (axis, range) = if a.y == b.y {
         (ParamAxis::U, [a.x, b.x])
     } else {
@@ -413,6 +431,7 @@ fn build(
     // The vertices, one per segment start; a boundary that touches itself is refused.
     let mut points: Vec<Point3> = Vec::new();
     let mut records = Vec::with_capacity(loops.len());
+    let mut oblique_work = Budget::new(OBLIQUE_WORK);
     for segs in loops {
         // A pole is a side the surface collapses to a point: its two ends are one vertex and
         // the edge between them is collapsed.
@@ -454,6 +473,35 @@ fn build(
                 let edge = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [from, to]))?;
                 let line = Line2::new(*start, *end - *start).map_err(IsoFaceError::Curve)?;
                 let unit = Extent1d::new(0.0, 1.0).ok_or(IsoFaceError::Interval)?;
+                uses.push(EdgeUse::new(
+                    edge,
+                    Sense::Forward,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval: unit,
+                    },
+                ));
+                continue;
+            }
+            // An oblique segment: the edge is the surface on the line from start to end, on
+            // `[0, 1]` as the pcurve, the use forward.
+            if start.x != end.x && start.y != end.y {
+                let curve = parameter_line::extract(
+                    n,
+                    [start.x, start.y],
+                    [end.x, end.y],
+                    &mut oblique_work,
+                )
+                .map_err(IsoFaceError::Oblique)?;
+                let unit = Extent1d::new(0.0, 1.0).ok_or(IsoFaceError::Interval)?;
+                let edge = draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(Arc::new(curve)),
+                        interval: unit,
+                    },
+                    [from, to],
+                ))?;
+                let line = Line2::new(*start, *end - *start).map_err(IsoFaceError::Curve)?;
                 uses.push(EdgeUse::new(
                     edge,
                     Sense::Forward,

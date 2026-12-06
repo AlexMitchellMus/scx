@@ -44,6 +44,7 @@ use scx_surface::Surface;
 
 use crate::cdt::CdtError;
 use crate::curved::{Points, Split, corners};
+use crate::stats::{ShapeLimit, note};
 
 /// The most shaping rounds one face runs (each a triangulation) before what is left is named.
 pub(crate) const ROUNDS: usize = 24;
@@ -123,6 +124,7 @@ pub(crate) fn points(
             return Err(CdtError::Lost);
         };
         let Some((plain, r)) = circle(a, b, c) else {
+            note(&mut s.limits, ShapeLimit::Floor);
             continue;
         };
         // The circumcentre in space, carried to `uv` by the triangle's own map (the pin's): the
@@ -168,13 +170,25 @@ pub(crate) fn points(
                 let near = dist2(cc, mid) < 0.25 * dist2(*p, *q) || crosses(g, cc, *p, *q);
                 if near && s.creases.iter().any(|c| *c == [i, j] || *c == [j, i]) {
                     // A crease's side is no edge's: halved in the face.
-                    if long_enough(s, i, j, zone)?
-                        && !halve.iter().any(|h| *h == [i, j] || *h == [j, i])
-                    {
+                    if !long_enough(s, i, j, zone)? {
+                        note(&mut s.limits, ShapeLimit::Narrow);
+                    } else if !halve.iter().any(|h| *h == [i, j] || *h == [j, i]) {
                         halve.push([i, j]);
                     }
-                } else if near && let Some(ends) = cuttable(s, i, j, zone) {
-                    s.splits.push(Split { ends, at: 0.5 });
+                } else if near {
+                    match cuttable(s, i, j, zone) {
+                        Some(ends) => {
+                            if !s.cut_folds {
+                                // Asked past the cut rounds: the rounds do not cut it.
+                                note(&mut s.limits, ShapeLimit::Rounds);
+                            }
+                            s.splits.push(Split { ends, at: 0.5 });
+                        }
+                        None if !long_enough(s, i, j, zone)? => {
+                            note(&mut s.limits, ShapeLimit::Narrow);
+                        }
+                        None => note(&mut s.limits, ShapeLimit::SidesOnNoEdge),
+                    }
                 }
                 near
             };
@@ -191,6 +205,7 @@ pub(crate) fn points(
                     continue;
                 }
                 let Some(q) = off_centre(s, tris, side, min) else {
+                    note(&mut s.limits, ShapeLimit::SidesOnNoEdge);
                     continue;
                 };
                 let uv = Point2::new(q.x / scale.0, q.y / scale.1);
@@ -220,6 +235,7 @@ pub(crate) fn points(
             .chain(sides.beyond(landed))
             .any(|i| s.at.get(i as usize).copied().is_some_and(crowds))
         {
+            note(&mut s.limits, ShapeLimit::Crowded);
             continue;
         }
         taken.push((cc, r));
@@ -494,30 +510,62 @@ impl std::hash::Hasher for SideHasher {
     }
 }
 
-/// The smallest angle in space over the triangles `tris` of `s` that shaping answers for
-/// (none on a pole, none within the zone, none sharpest at a boundary corner), `PI / 3` when
-/// there are none; `None` for an index out of range.
-pub(crate) fn sharpest(s: &Points, tris: &[[u32; 3]], zone: f64) -> Option<f64> {
+/// The face's sharpest triangle as named when it is left short of `min`: the triangles
+/// shaping answers for, and those sharpest at a corner of the boundary between two of its
+/// segments, which shaping leaves as they are (the pin's `ShapeLimit::Corner`), with whether
+/// such a corner is sharper than `min`.
+pub(crate) fn sharpest_named(
+    s: &Points,
+    tris: &[[u32; 3]],
+    min: f64,
+    zone: f64,
+) -> Option<(f64, bool)> {
     let segs = sorted_segments(s);
     let mut least = core::f64::consts::FRAC_PI_3;
+    let mut corner = false;
     for t in tris {
-        least = least.min(answerable(s, *t, zone, &segs)?);
+        match measured(s, *t, zone, &segs)? {
+            Measured::Unanswered => {}
+            Measured::Angle(a) => least = least.min(a),
+            Measured::Corner(a) => {
+                least = least.min(a);
+                corner |= a < min;
+            }
+        }
     }
-    Some(least)
+    Some((least, corner))
+}
+
+/// A triangle's smallest angle as shaping sees it.
+enum Measured {
+    /// A corner on a pole, or every side within the zone (a point to the body).
+    Unanswered,
+    /// Its smallest angle, at a corner between two boundary segments.
+    Corner(f64),
+    /// Its smallest angle, elsewhere.
+    Angle(f64),
 }
 
 /// `t`'s smallest angle in space, or infinity for a triangle shaping does
 /// not answer for: a corner on a pole, every side within the zone (a point to the body), or
 /// its sharpest corner between two boundary segments.
 fn answerable(s: &Points, t: [u32; 3], zone: f64, segs: &[(u32, u32)]) -> Option<f64> {
+    Some(match measured(s, t, zone, segs)? {
+        Measured::Angle(a) => a,
+        Measured::Unanswered | Measured::Corner(_) => f64::INFINITY,
+    })
+}
+
+/// `t`'s smallest angle in space and where it is.
+fn measured(s: &Points, t: [u32; 3], zone: f64, segs: &[(u32, u32)]) -> Option<Measured> {
     let c = corners(s, t)?;
     if c.pole.iter().any(|&p| p) {
-        return Some(f64::INFINITY);
+        return Some(Measured::Unanswered);
     }
     let [a, b, d] = c.at;
     let longest = (b - a).length().max((d - b).length()).max((a - d).length());
     if longest <= zone {
-        return Some(f64::INFINITY);
+        return Some(Measured::Unanswered);
     }
     let mut best = (f64::INFINITY, 0);
     for k in 0..3 {
@@ -530,9 +578,9 @@ fn answerable(s: &Points, t: [u32; 3], zone: f64, segs: &[(u32, u32)]) -> Option
     let at = |i: usize| t.get(i % 3).copied().unwrap_or(0);
     let side = |x: u32, y: u32| segs.binary_search(&(x.min(y), x.max(y))).is_ok();
     if side(at(k), at(k + 1)) && side(at(k), at(k + 2)) {
-        return Some(f64::INFINITY);
+        return Some(Measured::Corner(angle));
     }
-    Some(angle)
+    Some(Measured::Angle(angle))
 }
 
 /// The angle in space at corner `k` of the triangle `p`.
