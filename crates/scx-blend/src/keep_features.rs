@@ -757,7 +757,13 @@ fn footprint(
                 }
                 let r = c.radius().mm();
                 if (p - q).length() <= zone {
-                    segs.push(Segment::circle(local(centre), r, Sense::Forward));
+                    // the whole circle starts at the edge's vertex (PF1373)
+                    segs.push(Segment::circle_seamed_at(
+                        local(centre),
+                        r,
+                        local(p),
+                        Sense::Forward,
+                    )?);
                 } else {
                     let (a, b, m) = (local(p), local(q), local(curve.point(interval.mid())));
                     let (ab, am) = (b - a, m - a);

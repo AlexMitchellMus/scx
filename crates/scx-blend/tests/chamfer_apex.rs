@@ -609,8 +609,10 @@ fn unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew() {
     // F14: the edges from +z to +x and to +y deeper than the rest. At +z the crossings on
     // the faces between a deep and a plain edge mirror each other across x = y, and the two
     // on the faces between two deep and two plain edges lie on that plane at different
-    // heights: no one plane holds all four, so the facet is refused by name and the mitre
-    // builds
+    // heights: no one plane holds all four, so the Facet asked is the pin's bilinear patch
+    // through them (row PF1298, `chamfer_patch`, `pf1297_pin_built_corners`) and the Mitre
+    // builds (the pin builds the patch there too, whatever is asked: docs/12
+    // `chamfer-corner-type-ignored-at-skew`)
     let r = 10.0;
     let body = octa(r);
     let edges = octa_edges(r);
@@ -630,10 +632,7 @@ fn unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew() {
     let asks = [equal(ids(rest), d), equal(ids(deep), deeper)];
     assert_eq!(
         route(&body, &asks, &facet(), top),
-        CornerRoute::Unsupported {
-            event: CornerEvent::Facet,
-            row: "BL22b"
-        }
+        CornerRoute::Built(CornerEvent::Facet)
     );
     assert_eq!(
         route(&body, &asks, &BlendOptions::default(), top),

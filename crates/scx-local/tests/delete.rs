@@ -330,6 +330,82 @@ fn a_frame_top_over_walls_round_two_loops_is_not_enclosed() {
     );
 }
 
+/// The faces of `b` on a cylinder.
+fn cylinder_faces(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A 10 x 10 x 10 block with a cylinder boss of radius 2 and height 3 on its top's middle.
+fn bossed() -> Brep {
+    let block = block_at([0.0; 3], [10.0; 3]);
+    let f = Frame::new(
+        Point3::new(5.0, 5.0, 10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = scx_make::cylinder(&f, mm(2.0), mm(3.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    combine(&block, &boss, BooleanOp::Union)
+}
+
+fn not_enclosed(b: &Brep, faces: &[FaceId]) {
+    let err = delete(b, faces).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+                why: NoClosure::NotEnclosed,
+                ..
+            }))
+        ),
+        "{err:?}"
+    );
+}
+
+/// The top of an extruded rounded rectangle, between two of its rounds (PF1566, the
+/// section proof): the end caps are planes square to the extrusion, and the section half way
+/// along it meets the two rounds' circles, apart, one crossing of the gap's cycle on each.
+/// The rounds never meet, however far they run on: the pin's `NotEnclosed`
+/// (`single_face_filleted_box_0`'s shape).
+#[test]
+fn a_top_between_two_rounds_and_two_end_caps_is_not_enclosed() {
+    let m = extrude(rounded(20.0, 14.0, 2.0), vec![], 10.0);
+    let top = m.faces.walls[0][4];
+    not_enclosed(&m.body, &[top]);
+    // A side wall, between the two rounds at its ends, 10 apart with radius 2.
+    not_enclosed(&m.body, &[m.faces.walls[0][2]]);
+}
+
+/// A block's top taken off with its boss (PF1566): the four walls are planes holding the
+/// vertical lines and the top's outer loop winds round them, so no patch on them closes it.
+/// The deleted faces are not all planes (the boss's wall), so the plane-cap proof does not
+/// judge it; the walls' own proof does (`single_loop_outer_defillet_2`'s shape).
+#[test]
+fn a_top_taken_off_with_its_boss_is_not_enclosed() {
+    let b = bossed();
+    let mut gone = faces_in(&b, ext([0.0, 0.0, 10.0], [10.0, 10.0, 13.0]));
+    gone.sort();
+    assert_eq!(gone.len(), 3, "the top, the boss's wall and its top");
+    not_enclosed(&b, &gone);
+}
+
+/// A boss's wall taken off (PF1228 test gap, `prism::lone_plane`): two cycles, the foot
+/// circle on the block's top and the boss's top disc's whole outer loop. The pin patches each
+/// loop from its one face, and the disc's patch is its plane grown less the disc, open off
+/// the loop: `NotEnclosed` (it was scx's `OuterBoundary` before PF1566).
+#[test]
+fn a_boss_wall_alone_is_not_enclosed_as_its_top_disc_lone() {
+    let b = bossed();
+    let wall = cylinder_faces(&b);
+    assert_eq!(wall.len(), 1);
+    not_enclosed(&b, &wall);
+}
+
 #[test]
 fn bad_input_is_refused() {
     let block = block_at([0.0; 3], [10.0; 3]);
@@ -411,12 +487,15 @@ fn a_v_notch_deleted_fuses_the_front_into_one_face() {
 #[test]
 fn a_v_notch_between_two_planes_is_refused() {
     // The front's pieces are parallel but half a unit apart: not one surface, so no closure.
+    // Every neighbour is a plane holding the lines along x and the cycle's projection along
+    // x bounds the half-unit step's area, so they never enclose it (PF1566, the pin's
+    // `NotEnclosed`; it was `NoMeet`, the collapse's witness, before the proof).
     let (body, walls) = notched(6.0, 0.5);
     let err = delete(&body, &walls).unwrap_err();
     assert!(matches!(
         err,
         LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
-            why: NoClosure::NoMeet,
+            why: NoClosure::NotEnclosed,
             ..
         }))
     ));

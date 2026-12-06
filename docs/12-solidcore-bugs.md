@@ -1727,6 +1727,15 @@ Evidence: the pin's volumes on its own model (research 88, "blend-cases8 port sl
 
 Evidence: reading of the pin's solver and generator at the current pin (research 88, "blend-port3 port slice 2 as built"; the options in the PF1289 note).
 
+### `chamfer-corner-type-ignored-at-skew`
+
+**Where four or more chamfers meet at a vertex and their rails' crossings are skew, the pin builds its bilinear corner patch whatever corner type is asked, so a Mitre that was asked is ignored.** `classify_chamfer` (`blend_corner/chamfer.rs`, the four-or-more branch) calls `corner_patch` before it looks at the type asked. solidcore_ops always asks a type (the default is the Mitre, `solidcore-ops/src/blend.rs` 1422 `set_chamfer_corner`), so a SolidCraft Mitre gets the patch.
+- The truth: a mitre is the corner the chamfers' own planes cut, each running on until it meets its neighbours along the mitre lines. At skew crossings that corner exists and is exact: planar faces only, with no new face. The bilinear patch is a different corner, one the caller did not ask for.
+- The pin's test asserts it: `wr697_ball_corner.rs` `an_irregular_apex_of_four_chamfers_is_a_corner_patch` builds the patch (1251) for both `Facet` and `Mitre`.
+- scx (row `PF1298`, blend-corner1 slice 1, ruled 12-06): builds the mitre asked (`corner::apex`, `chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew`). It builds the pin's patch where the Facet is asked, because no planar facet exists there (`corner::patch`, `scx-blend chamfer_patch`).
+
+Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
