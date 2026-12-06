@@ -27,7 +27,8 @@ use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, Lenient, triangulate_as};
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    Corners, Held, Lines, Points, Rules, SLACK, Split, curved_face, folds, gather, refine,
+    CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners, curved_face, folds,
+    gather, refine,
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
@@ -161,7 +162,7 @@ fn mesh_all(
         }
         meet(body, spec, ids, jobs, run, budget, stop)
     };
-    Ok(rounds(body, spec, false, on, budget, meshed, met)?.mesh)
+    Ok(rounds(body, spec, Capture::default(), on, budget, meshed, met)?.mesh)
 }
 
 /// The wireframe `on` with its polylines [`repair`]ed, `None` for nothing to mend.
@@ -226,22 +227,49 @@ pub(crate) fn plan_with(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats), TessError> {
-    let (mesh, stats, _) = plan_run(body, spec, stations, guides, false, budget, stop)?;
+    let (mesh, stats, _) = plan_run(
+        body,
+        spec,
+        stations,
+        guides,
+        Capture::default(),
+        budget,
+        stop,
+    )?;
     Ok((mesh, stats))
 }
 
-/// [`plan_with`], and with `uv` the triangles the faces' meshing wrote, each with its corners'
-/// `uv` ([`Written`]), for the display isoparm lines ([`crate::isoparms`]).
+/// What a run captured of its triangles for `uv` (empty when not asked): each written
+/// triangle's record (the display isoparms, [`crate::isoparms`]) and each final mesh
+/// triangle's corners, one per triangle of the mesh (a display plan, [`crate::plan`]).
+#[derive(Debug, Default)]
+pub(crate) struct Captured {
+    pub(crate) written: Vec<Written>,
+    pub(crate) corners: Vec<TriCorners>,
+}
+
+/// What a run keeps of its triangles' `uv`, beside the mesh ([`Captured`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Capture {
+    /// The triangles the faces' meshing wrote ([`Written`]).
+    pub(crate) written: bool,
+    /// The final mesh's triangles' corners ([`TriCorners`]).
+    pub(crate) corners: bool,
+}
+
+/// [`plan_with`], and with `uv` what [`Capture`] asks: the triangles the faces' meshing wrote,
+/// each with its corners' `uv` ([`Written`]), for the display isoparm lines
+/// ([`crate::isoparms`]); each mesh triangle's corners, for a display plan ([`crate::plan`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_run(
     body: &Brep,
     spec: &TessSpec,
     stations: &[Vec<f64>],
     guides: &[FaceGuides],
-    uv: bool,
+    uv: Capture,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Mesh, PlanStats, Vec<Written>), TessError> {
+) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
     let grids = Grids::new(body);
@@ -437,12 +465,12 @@ fn plan_all(
     spec: &TessSpec,
     jobs: &[(Face<'_>, Work<'_>)],
     keep: &[bool],
-    uv: bool,
+    uv: Capture,
     lenient: Lenient,
     on: &mut Wire,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Mesh, PlanStats, Vec<Written>, usize), TessError> {
+) -> Result<(Mesh, PlanStats, Captured, usize), TessError> {
     let mut scratch = FaceScratch::default();
     let meshed = |mesh: &mut Mesh, lines: &Lines<'_>, points: &mut Points, budget: &mut Budget| {
         let mut round = PlanStats::default();
@@ -457,12 +485,15 @@ fn plan_all(
                 mesh.triangles.len(),
                 mesh.chord_bound.len(),
             ];
-            let back = |mesh: &mut Mesh| {
+            let back = |mesh: &mut Mesh, points: &mut Points| {
                 // Back to the mesh before the face: its points and triangles go with it.
                 let [p, t, c] = at;
                 mesh.positions.truncate(p);
                 mesh.triangles.truncate(t);
                 mesh.normals.truncate(t);
+                if let Some(k) = points.corners.as_mut() {
+                    k.truncate(t);
+                }
                 mesh.face_of.truncate(t);
                 mesh.chord_bound.truncate(c);
             };
@@ -483,7 +514,7 @@ fn plan_all(
             if lenient == Lenient::Yes
                 && let Err(first @ TessError::Defect(TessDefect::Crossing { .. })) = made
             {
-                back(mesh);
+                back(mesh, points);
                 points.lenient = Lenient::Yes;
                 let again = mesh_face(
                     mesh,
@@ -508,7 +539,7 @@ fn plan_all(
                     }
                     Err(e) if e.ends_run() => Err(e),
                     Err(_) => {
-                        back(mesh);
+                        back(mesh, points);
                         Err(first)
                     }
                 };
@@ -525,6 +556,7 @@ fn plan_all(
                         round.unshaped.push(Unshaped {
                             face: face.id(),
                             angle,
+                            limits: points.limits.clone(),
                         });
                     }
                     round
@@ -538,7 +570,7 @@ fn plan_all(
                 }
                 Err(e) if e.ends_run() => return Err(e),
                 Err(reason) => {
-                    back(mesh);
+                    back(mesh, points);
                     round.unmeshed.push(RefusedFace {
                         face: face.id(),
                         reason,
@@ -552,10 +584,12 @@ fn plan_all(
         let (ids, round) = &mut run.out;
         for face in core::mem::take(&mut run.points.flat) {
             // Out of the finished mesh, as a face that failed is out of its round's.
-            replace(&mut run.mesh, body.vertices().len(), face, |mesh| {
+            let kept = run.points.corners.as_mut().map(core::mem::take);
+            let span = replace(&mut run.mesh, body.vertices().len(), face, |mesh| {
                 mesh.chord_bound.push((face, Length::from_mm(0.0)));
                 Ok(())
             })?;
+            splice(&mut run.points.corners, kept, span, face)?;
             run.mesh.chord_bound.retain(|c| c.0 != face);
             ids.retain(|f| *f != face);
             round.unshaped.retain(|u| u.face != face);
@@ -586,7 +620,10 @@ fn plan_all(
     Ok((
         run.mesh,
         round,
-        run.points.written.take().unwrap_or_default(),
+        Captured {
+            written: run.points.written.take().unwrap_or_default(),
+            corners: run.points.corners.take().unwrap_or_default(),
+        },
         run.wire_points,
     ))
 }
@@ -651,7 +688,7 @@ struct Run<T> {
 fn rounds<T>(
     body: &Brep,
     spec: &TessSpec,
-    uv: bool,
+    uv: Capture,
     on: &mut Wire,
     budget: &mut Budget,
     mut run: impl FnMut(&mut Mesh, &Lines<'_>, &mut Points, &mut Budget) -> Result<T, TessError>,
@@ -661,7 +698,8 @@ fn rounds<T>(
     let mut points = Points::default();
     points.shape = spec.min_angle();
     points.vertices = body.vertices().len();
-    points.written = uv.then(Vec::new);
+    points.written = uv.written.then(Vec::new);
+    points.corners = uv.corners.then(Vec::new);
     let (mut wire, mut params) = core::mem::take(on);
     let mut cuts = 0;
     loop {
@@ -683,6 +721,9 @@ fn rounds<T>(
         points.flat.clear();
         if let Some(w) = points.written.as_mut() {
             w.clear();
+        }
+        if let Some(k) = points.corners.as_mut() {
+            k.clear();
         }
         let out = match run(&mut mesh, &lines, &mut points, budget) {
             Ok(out) => out,
@@ -947,6 +988,7 @@ fn mesh_face(
                     plane,
                     scratch,
                     &mut points.written,
+                    &mut points.corners,
                     points.lenient,
                     budget,
                 )?;
@@ -1170,7 +1212,8 @@ fn mend<T>(
             }
         }
         run.points.beside.retain(|b| b.face != face.id());
-        replace(&mut run.mesh, body.vertices().len(), face.id(), |mesh| {
+        let kept = run.points.corners.as_mut().map(core::mem::take);
+        let span = replace(&mut run.mesh, body.vertices().len(), face.id(), |mesh| {
             mesh_face(
                 mesh,
                 &lines,
@@ -1183,21 +1226,46 @@ fn mend<T>(
                 stop,
             )
         })?;
+        splice(&mut run.points.corners, kept, span, face.id())?;
         run.points.apart.clear();
         run.points.across.clear();
     }
     Ok(())
 }
 
+/// Puts the corners [`replace`] wrote for a face (in `slot`, begun empty) in the place of its
+/// old ones in `kept`, the whole mesh's taken out of `slot` before it: `span` is where the
+/// face's old triangles were, as [`replace`] returns it. Nothing where no plan asked.
+fn splice(
+    slot: &mut Option<Vec<TriCorners>>,
+    kept: Option<Vec<TriCorners>>,
+    [from, count]: [usize; 2],
+    face: FaceId,
+) -> Result<(), TessError> {
+    let (Some(new), Some(mut kept)) = (slot.take(), kept) else {
+        return Ok(());
+    };
+    if kept.len() < from + count {
+        return Err(TessError::Defect(TessDefect::Triangulation { face }));
+    }
+    let tail = kept.split_off(from + count);
+    kept.truncate(from);
+    kept.extend(new);
+    kept.extend(tail);
+    *slot = Some(kept);
+    Ok(())
+}
+
 /// Takes `face`'s triangles, inner points and chord bound out of `mesh`, runs `again` to mesh
 /// it anew, and puts what it wrote in their place, so the mesh keeps its order. `vertices` is
-/// the body's count of them, the mesh's first points.
+/// the body's count of them, the mesh's first points. Returns where the face's old triangles
+/// were: the first and how many.
 fn replace(
     mesh: &mut Mesh,
     vertices: usize,
     face: FaceId,
     again: impl FnOnce(&mut Mesh) -> Result<(), TessError>,
-) -> Result<(), TessError> {
+) -> Result<[usize; 2], TessError> {
     let lost = || TessError::Defect(TessDefect::Triangulation { face });
     // Its triangles are one run; its inner points too, the points no other face names past
     // the wireframe's.
@@ -1251,7 +1319,7 @@ fn replace(
     }
     mesh.normals.extend(normals);
     mesh.face_of.extend(face_of);
-    Ok(())
+    Ok([from, count])
 }
 
 /// What [`cracks`] finds of meshed faces that meet.
@@ -1683,6 +1751,7 @@ fn plane_face(
     plane: &Plane,
     s: &mut FaceScratch,
     written: &mut Option<Vec<Written>>,
+    captured: &mut Option<Vec<TriCorners>>,
     lenient: Lenient,
     budget: &mut Budget,
 ) -> Result<(), TessError> {
@@ -1720,6 +1789,16 @@ fn plane_face(
             .push(if flip { [a, c, b] } else { [a, b, c] });
         mesh.normals.push([n; 3]);
         mesh.face_of.push(id);
+        if let Some(k) = captured.as_mut() {
+            let local = tri.map(|l| s.uv.get(l as usize).copied());
+            let [Some(p), Some(q), Some(r)] = local else {
+                return Err(defect(TessDefect::Triangulation { face: id }));
+            };
+            k.push(TriCorners {
+                uv: if flip { [p, r, q] } else { [p, q, r] },
+                pole: [CornerPole::Off; 3],
+            });
+        }
         if let Some(w) = written.as_mut() {
             let local = tri.map(|l| s.uv.get(l as usize).copied());
             let [Some(p), Some(q), Some(r)] = local else {

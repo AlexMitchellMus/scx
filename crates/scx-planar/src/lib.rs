@@ -69,6 +69,7 @@ mod general;
 mod inward;
 mod join;
 pub mod line_split;
+mod loop_offset;
 mod nurbs_segments;
 mod offset;
 mod placement;
@@ -112,6 +113,7 @@ pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
+pub use loop_offset::{LoopOffsetError, offset_loop};
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 pub use offset::{
     Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,

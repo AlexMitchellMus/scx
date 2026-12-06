@@ -1095,3 +1095,140 @@ fn a_spline_boss_in_the_band_takes_the_blend_as_it_is() {
     let err = rounded(&body, 8.0).expect_err("refused");
     assert!(matches!(err, InsertError::Consumed { .. }), "{err:?}");
 }
+
+/// The volume of the cylinder `x0, y0` radius 2 from z = 15 up under the block's front top
+/// edge rounded at the constant radius `r` (independent quadrature over the disc, 400 x 400
+/// midpoints): the round's top at depth `y < r` is `20 - r + sqrt(r^2 - (r - y)^2)`.
+fn cylinder_under_round(r: f64) -> f64 {
+    let n = 400;
+    let h = 4.0 / f64::from(n);
+    let mut v = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let (dx, dy) = (
+                -2.0 + (f64::from(i) + 0.5) * h,
+                -2.0 + (f64::from(j) + 0.5) * h,
+            );
+            if dx * dx + dy * dy > 4.0 {
+                continue;
+            }
+            let y = 4.0 + dy;
+            let top = if y >= r {
+                20.0
+            } else {
+                20.0 - r + (r * r - (r - y) * (r - y)).sqrt()
+            };
+            v += (top - 15.0) * h * h;
+        }
+    }
+    v
+}
+
+/// `PF1281`: the block's front top edge law-rounded 7 -> 9 (R0), against a body with a hole or
+/// a boss: the block's top-left edge (x = 0, z = 20) is tangent to the round's end arc at the
+/// arc's corner vertex and within coincidence of it for 0.012 mm, a piece that runs along the
+/// arc (the pin's `classify_edge_interval` on the face's edges at that vertex), not a loose
+/// span. Every op builds; the three of each pair agree (`|A| = |A n B| + |A - B|`,
+/// `|A u B| = |A| + |B| - |A n B|`), and the hole's cut lies between the closed forms for the
+/// constant radii at the hole's ends (the law is 7 + x / 20, x in [18, 22]).
+#[test]
+fn a_law_round_meets_a_hole_and_a_boss_where_an_edge_grazes_its_end_arc() {
+    use scx_blend::EdgeLaw;
+    use scx_surface::blend::{LawRound, Measure};
+    let b = the_block();
+    let e = pick(&b, [20.0, 0.0, 20.0]);
+    let from = b
+        .edge(e)
+        .unwrap()
+        .ends()
+        .into_iter()
+        .find(|&v| b.vertex(v).unwrap().point().x.abs() < 1e-9)
+        .unwrap();
+    let law = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[mm(7.0), mm(9.0)],
+        from,
+    )
+    .unwrap();
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let r0 = blend(&b, &[ask], &mut plain.cx(&doc)).unwrap().done.body;
+    let a = volume_of(&r0);
+    for tool in [cylinder_hole(), cylinder_boss()] {
+        let tv = volume_of(&tool);
+        let [i, s, u] = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Union].map(|how| {
+            let mut plain = PlainCx::new();
+            let r = boolean(&r0, &tool, how, &mut plain.cx(&doc)).expect("builds");
+            volume_of(&r.body)
+        });
+        assert!((i + s - a).abs() < 1e-6 * a, "{i} + {s} vs {a}");
+        assert!(
+            (u - (a + tv - i)).abs() < 1e-6 * a,
+            "{u} vs {a} + {tv} - {i}"
+        );
+    }
+    let mut plain = PlainCx::new();
+    let cut = volume_of(
+        &boolean(
+            &r0,
+            &cylinder_hole(),
+            BooleanOp::Subtract,
+            &mut plain.cx(&doc),
+        )
+        .unwrap()
+        .body,
+    );
+    let (lo, hi) = (cylinder_under_round(8.1), cylinder_under_round(7.9));
+    assert!(lo - 1e-3 < cut && cut < hi + 1e-3, "{lo} < {cut} < {hi}");
+}
+
+/// `PF1282`: a spline boss (four cubic Bezier spans, z 20..25) against a longer column of the
+/// same footprint (z 10..40): the coincident walls meet span against span, and each column
+/// side line at a span joint runs along the boss's wall over the boss's height only (read in
+/// the cross-section, `nurbs_hits::extruded`). The intersections are the boss and the block's
+/// slice of the column (closed forms by the footprint's area); the round block united with the
+/// latter (the case the feature path asks for) agrees with its intersection and difference.
+#[test]
+fn a_spline_boss_meets_a_longer_column_of_its_footprint() {
+    let doc = Document::default();
+    let area = over_spline(|y| y);
+    let column = spline_prism(10.0, 30.0);
+    let mut plain = PlainCx::new();
+    let boss = boolean(
+        &spline_prism(20.0, 5.0),
+        &column,
+        BooleanOp::Intersect,
+        &mut plain.cx(&doc),
+    )
+    .expect("boss n column builds");
+    assert_near_closed_form(volume_of(&boss.body), 5.0 * area);
+    let body = op(&the_block(), &spline_prism(20.0, 5.0), BooleanOp::Union);
+    let tool = boolean(&body, &column, BooleanOp::Intersect, &mut plain.cx(&doc))
+        .expect("body n column builds")
+        .body;
+    assert_near_closed_form(volume_of(&tool), 15.0 * area);
+    let r = round(
+        &the_block(),
+        vec![pick(&the_block(), [20.0, 0.0, 20.0])],
+        8.0,
+    )
+    .unwrap()
+    .done
+    .body;
+    let (a, b) = (volume_of(&r), volume_of(&tool));
+    let [i, s, u] = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Union].map(|how| {
+        volume_of(
+            &boolean(&r, &tool, how, &mut plain.cx(&doc))
+                .expect("builds")
+                .body,
+        )
+    });
+    assert!((i + s - a).abs() < 1e-6 * a, "{i} + {s} vs {a}");
+    assert!((u - (a + b - i)).abs() < 1e-6 * a, "{u} vs {a} + {b} - {i}");
+}

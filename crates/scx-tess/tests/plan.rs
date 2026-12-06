@@ -27,7 +27,7 @@ use scx_record::{Limits, read_text};
 use scx_surface::Surface;
 use scx_tess::{
     DISPLAY_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget, TessDefect, TessError,
-    TessRefusal, TessSpec, extent, plan, tessellate,
+    TessRefusal, TessSpec, display_plan, extent, plan, tessellate,
 };
 use scx_testkit::bodies::made::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_testkit::mesh as oracle;
@@ -318,6 +318,26 @@ fn a_plan_of_a_wall_thinner_than_its_chords_is_its_mesh() {
         assert!(stats.unmeshed.is_empty(), "{stats:?}");
         closed("thin-walled", &whole);
         assert_eq!(whole, mesh_of(&body, &s));
+        captured("thin-walled", &body, &s, &whole);
+    }
+}
+
+/// Review B2's capture check: the display plan's mesh is `mesh`, each face's triangles as
+/// many as the mesh's, and every node's form point at its mesh point (exact forms).
+fn captured(name: &str, body: &Brep, s: &TessSpec, mesh: &Mesh) {
+    let (p, _) = display_plan(body, s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(p.mesh(), mesh, "{name}");
+    for face in &p.faces {
+        let tris = mesh.face_of.iter().filter(|f| **f == face.face).count();
+        assert_eq!(face.triangles.len(), tris, "{name}");
+        let Some(k) = face.surface else { continue };
+        let form = &p.surfaces[k as usize];
+        for (uv, &i) in face.uv.iter().zip(&face.index) {
+            let (q, _) = form.point_normal(*uv).unwrap();
+            let at = mesh.positions[i as usize];
+            let size = 1.0 + (at - Point3::ORIGIN).length();
+            assert!((q - at).length() <= 1e-9 * size + face.gap.mm(), "{name}");
+        }
     }
 }
 
@@ -348,4 +368,5 @@ fn a_plan_fills_leniently_the_face_whose_loops_cross_and_meshes_the_rest() {
     for (f, c) in &mesh.chord_bound {
         assert!(*c <= mm(0.01), "{f:?}");
     }
+    captured("loops-cross", &body, &s, &mesh);
 }

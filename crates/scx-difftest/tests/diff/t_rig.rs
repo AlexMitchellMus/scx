@@ -40,7 +40,16 @@
 //! `scx_record::encode`, read back and written again; where that fails or the second record
 //! differs from the first, the call's line ends ` record=<why>` (and the whole-case line
 //! ` record=#<i> <why>` for the chain's first such call). A line that newly ends so fails the
-//! gate; each one blessed is a PF row.
+//! gate; each one blessed is a PF row. Each body is also written twice (the same bytes both
+//! times). The bodies the case opens from its records are saved the same way; they make no
+//! line. stderr's `rig: saves` line is the census of all of it (SC-CACHE): bodies saved,
+//! their records' total size, and each reason a body did not save.
+//!
+//! **Stability** (`rig_saves_are_stable`, SC-CACHE): a model cache keys stored face names by
+//! the record's face order, so the same inputs must save as the same bytes. The first case (by
+//! key) bringing in each op not yet seen is run twice in this process and once in a fresh
+//! process (this test binary run again), and every made body's record must be the same bytes
+//! each time.
 //!
 //! **The slow list** (`rig_slow.txt`, the 12-06 RIG SLOW CASES ruling): cases that take minutes
 //! for a known slow-down (each line names its SD row) are skipped unless `SCX_RIG_SLOW=1`, so
@@ -149,34 +158,92 @@ fn call(
     guarded(|| scx_rig::ops::run_all(op, &params, ins, &mut cx).map(|r| r.bodies))
 }
 
-/// Why `b` does not save: its record does not write, does not read back, or reads back as a
-/// body whose record differs. `None` where it saves.
-fn unsaved(b: &Brep, doc: &Document) -> Option<String> {
-    use scx_record::{ReadCause, WriteCause};
-    let bytes = match scx_record::encode(b) {
-        Ok(x) => x,
-        Err(e) => {
-            return Some(match e.cause {
-                WriteCause::NoRecord { record } | WriteCause::MixedRational { record } => {
-                    format!("encode_{}_{record}", e.name())
-                }
-                _ => format!("encode_{}", e.name()),
-            });
+/// What saving a case's bodies came to (the SC-CACHE census).
+#[derive(Default)]
+struct Saves {
+    /// Bodies calls made that save.
+    made: usize,
+    /// Their records' total size, in bytes.
+    bytes: usize,
+    /// Recorded bodies the case opened that save.
+    opened: usize,
+    /// Bodies that do not save: `made <why>` or `opened <why>`, with how many.
+    unsaved: BTreeMap<String, usize>,
+    /// Each saved made body's record hashed, in call order: the stability test's print.
+    prints: Vec<u64>,
+    /// The largest records: (bytes, `<case>#<call>`), the five largest kept.
+    largest: Vec<(usize, String)>,
+}
+
+impl Saves {
+    /// Save a body a call made: `Err(why)` where it does not save.
+    fn made(&mut self, b: &Brep, doc: &Document, at: &str) -> Result<(), String> {
+        use std::hash::BuildHasher as _;
+        match saved(b, doc) {
+            Ok(bytes) => {
+                self.made += 1;
+                self.bytes += bytes.len();
+                self.keep_largest(vec![(bytes.len(), at.to_owned())]);
+                self.prints
+                    .push(scx_num::hash::FixedState.hash_one(bytes.as_slice()));
+                Ok(())
+            }
+            Err(w) => {
+                *self.unsaved.entry(format!("made {w}")).or_default() += 1;
+                Err(w)
+            }
         }
-    };
-    let back = match scx_record::decode(&bytes, doc, scx_record::Limits::DEFAULT) {
-        Ok(x) => x,
-        Err(e) => {
-            return Some(match &e.cause {
+    }
+
+    /// Save a body the case opened from its records.
+    fn opened(&mut self, b: &Brep, doc: &Document) {
+        match saved(b, doc) {
+            Ok(_) => self.opened += 1,
+            Err(w) => *self.unsaved.entry(format!("opened {w}")).or_default() += 1,
+        }
+    }
+
+    fn keep_largest(&mut self, more: Vec<(usize, String)>) {
+        self.largest.extend(more);
+        self.largest.sort_by(|a, b| b.cmp(a));
+        self.largest.truncate(5);
+    }
+
+    fn absorb(&mut self, o: Self) {
+        self.keep_largest(o.largest);
+        self.made += o.made;
+        self.bytes += o.bytes;
+        self.opened += o.opened;
+        for (k, n) in o.unsaved {
+            *self.unsaved.entry(k).or_default() += n;
+        }
+    }
+}
+
+/// `b`'s record, or why it does not save: it does not write, writes differently a second
+/// time, does not read back, or reads back as a body whose record differs.
+fn saved(b: &Brep, doc: &Document) -> Result<Vec<u8>, String> {
+    use scx_record::{ReadCause, WriteCause};
+    let bytes = scx_record::encode(b).map_err(|e| match e.cause {
+        WriteCause::NoRecord { record } | WriteCause::MixedRational { record } => {
+            format!("encode_{}_{record}", e.name())
+        }
+        _ => format!("encode_{}", e.name()),
+    })?;
+    if scx_record::encode(b).ok().as_ref() != Some(&bytes) {
+        return Err("unstable".to_owned());
+    }
+    let back =
+        scx_record::decode(&bytes, doc, scx_record::Limits::DEFAULT).map_err(|e| {
+            match &e.cause {
                 ReadCause::Invalid(f) => format!("decode_invalid_{}", f.name()),
                 _ => format!("decode_{}", e.name()),
-            });
-        }
-    };
+            }
+        })?;
     match scx_record::encode(&back) {
-        Ok(again) if again == bytes => None,
-        Ok(_) => Some("changed".to_owned()),
-        Err(e) => Some(format!("reencode_{}", e.name())),
+        Ok(again) if again == bytes => Ok(bytes),
+        Ok(_) => Err("changed".to_owned()),
+        Err(e) => Err(format!("reencode_{}", e.name())),
     }
 }
 
@@ -187,10 +254,10 @@ fn land_text(l: &scx_rig::Land) -> String {
 /// A case's lines: key and text.
 type Lines = Vec<(String, String)>;
 
-/// The lines of one case: its whole-case line, then its per-call lines. A call taking 10 s
-/// or more is named on stderr.
+/// The lines of one case: its whole-case line, then its per-call lines; and what saving its
+/// bodies came to. A call taking 10 s or more is named on stderr.
 #[allow(clippy::disallowed_types)] // the slow-call line reads the wall clock; no landing depends on it
-fn run_case(key: &str, path: &Path) -> Lines {
+fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
     let case: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let recs = records(path.parent().unwrap(), &case);
     let rig = case["rig"]["status"].as_str().unwrap_or("none").to_owned();
@@ -202,6 +269,10 @@ fn run_case(key: &str, path: &Path) -> Lines {
             scx_rig::record::open(&t, &mut PlainCx::new().cx(&doc)).map_err(|l| l.why().to_owned())
         });
         opened.insert(k.clone(), o);
+    }
+    let mut saves = Saves::default();
+    for o in opened.values().flatten() {
+        saves.opened(&o.body, &doc);
     }
     let mut slots: BTreeMap<String, Slot> = recs
         .keys()
@@ -263,10 +334,12 @@ fn run_case(key: &str, path: &Path) -> Lines {
             };
             (got, all_recorded)
         };
-        let saved = match &got {
-            Ok(made) => made.iter().find_map(|b| unsaved(b, &doc)),
-            Err(_) => None,
-        };
+        let mut saved = None;
+        for b in got.iter().flatten() {
+            if let Err(w) = saves.made(b, &doc, &format!("{key}#{i}")) {
+                saved.get_or_insert(w);
+            }
+        }
         if first_unsaved.is_none() {
             first_unsaved = saved.as_ref().map(|w| format!("#{i} {w}"));
         }
@@ -373,7 +446,7 @@ fn run_case(key: &str, path: &Path) -> Lines {
         .map(|w| format!(" record={w}"))
         .unwrap_or_default();
     lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}{record}")));
-    lines
+    (lines, saves)
 }
 
 /// A rig line whose volume differs from SolidCraft's on purpose (ruled): scx is held to its
@@ -432,8 +505,157 @@ fn rank(text: &str) -> u8 {
     }
 }
 
+/// G-25 P3 (ruled 12-06): rig 1525's rounded box (record `b17`, the shell's operand) has 16
+/// pairs of a NURBS corner patch and a plane that share one vertex and no edge, tangent
+/// there. The general intersector asked about their whole boxes refused each at the vertex
+/// (`SsiRefused` Unresolved); the corner ball is now proved first and its holes taken out of
+/// the asks, so every one is decided clean.
 #[test]
+fn rig_1525_corner_pairs_are_decided_at_their_vertex() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("shell/1525-shell-box-with-rounds-chamfer-and-fillet.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b17"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b17 opens: {}", l.why()));
+    let body = &opened.body;
+    let ends = |f: scx_brep::Face<'_>| -> std::collections::BTreeSet<scx_brep::VertexId> {
+        f.uses().flat_map(|u| u.edge().ends()).collect()
+    };
+    let edges = |f: scx_brep::Face<'_>| -> std::collections::BTreeSet<scx_brep::EdgeId> {
+        f.uses().map(|u| u.edge().id()).collect()
+    };
+    let faces: Vec<_> = body.faces().collect();
+    let mut pairs = Vec::new();
+    for (i, &a) in faces.iter().enumerate() {
+        for &b in faces.iter().skip(i + 1) {
+            let corner_only = edges(a).is_disjoint(&edges(b)) && !ends(a).is_disjoint(&ends(b));
+            let patch = matches!(a.surface(), scx_surface::Surface::Nurbs(_))
+                ^ matches!(b.surface(), scx_surface::Surface::Nurbs(_));
+            if corner_only && patch {
+                pairs.push((a.id(), b.id()));
+            }
+        }
+    }
+    assert_eq!(pairs.len(), 16, "the corner pairs");
+    let mut budget = scx_num::budget::Budget::new(1 << 26);
+    let (list, undecided) =
+        scx_check::faces_cross_pairs(body, &pairs, &mut budget, &Stop::new()).unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert!(undecided.is_empty(), "{undecided:?}");
+}
+
+/// PF1483 (G-25 P2): rig 1525's rounded box (record `b17`) has 16 smooth joints between a
+/// NURBS round and a cylinder or cone, recorded at the allowance itself (6.4e-4, the
+/// record's stated tolerance), so their bands had no margin and four pairs asked whole ran
+/// to the budget. The pcurve images are measured against the edges (within 1e-5), the
+/// smooth joints' bands cut to the widest share, and every pair is decided.
+#[test]
+fn rig_1525_smooth_joints_are_banded_on_measured_edges() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("shell/1525-shell-box-with-rounds-chamfer-and-fillet.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b17"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b17 opens: {}", l.why()));
+    let found =
+        scx_check::faces_cross(&opened.body, &mut PlainCx::with_budget(1 << 26).cx(&doc)).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+}
+
+/// PF1501: the rounded corner of 07-fillets/021 (r5, r3, r2 in turn on recorded `b15`) is
+/// checked whole. Its blend faces are procedural; the general intersector, which refused
+/// every one, is now asked about a blend face as its exact net, except on pairs that share
+/// an edge they part from slowly (decided up front from the pair). Five pairs were refused;
+/// the three left are blend pairs beside such a joint, still refused as procedural.
+#[test]
+fn rig_021_blend_faces_are_asked_as_their_nets() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("ladder/07-fillets/021-corner-three-sequential-r5-r3-r2-partial-chain.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b12"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b12 opens: {}", l.why()));
+    let step = &case["calls"][3];
+    assert_eq!(step["op"], "blend_dropping");
+    let made = call(
+        "blend_dropping",
+        &step["params"],
+        &[Operand::opened(&opened.body, &opened.index)],
+        &doc,
+    )
+    .unwrap_or_else(|l| panic!("the round builds: {}", land_text(&l)));
+    let [body] = made.as_slice() else {
+        panic!("one body, got {}", made.len());
+    };
+    let settings = Settings::new().with_budget(1 << 24);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::faces_cross(body, &mut cx).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    let refused: Vec<_> = found
+        .undecided
+        .iter()
+        .filter_map(|u| match u {
+            scx_check::Undecided::SsiRefused { cause, .. } => Some(cause),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refused.len(),
+        found.undecided.len(),
+        "{:?}",
+        found.undecided
+    );
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert!(
+        refused
+            .iter()
+            .all(|c| matches!(c, scx_ssi::SsiError::Procedural { .. })),
+        "{refused:?}"
+    );
+}
+
+/// Run `cases` on every core (big stacks, as deep chains need), in case order. A case taking
+/// 20 s or more is named on stderr.
 #[allow(clippy::disallowed_types)] // the slow-case line reads the wall clock; no landing depends on it
+fn run_all(cases: &[(String, PathBuf)]) -> Vec<(Lines, Saves)> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Option<(Lines, Saves)>>> =
+        Mutex::new((0..cases.len()).map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((k, p)) = cases.get(i) else { break };
+                        let t = std::time::Instant::now();
+                        let got = run_case(k, p);
+                        if t.elapsed().as_secs() >= 20 {
+                            eprintln!("rig: slow case {k}: {:.0?}", t.elapsed());
+                        }
+                        done.lock().unwrap()[i] = Some(got);
+                    }
+                })
+                .unwrap();
+        }
+    });
+    done.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(Option::unwrap)
+        .collect()
+}
+
+#[test]
 fn rig_corpus_progress() {
     let only = std::env::var(ONLY).ok();
     let slow: Vec<&str> = SLOW_LIST
@@ -448,34 +670,16 @@ fn rig_corpus_progress() {
         .filter(|(k, _)| only.as_ref().is_none_or(|o| k.contains(o.as_str())) && !skipped(k))
         .cloned()
         .collect();
-    let next = AtomicUsize::new(0);
-    let done: Mutex<Vec<Option<Lines>>> = Mutex::new((0..cases.len()).map(|_| None).collect());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            std::thread::Builder::new()
-                .stack_size(256 << 20)
-                .spawn_scoped(s, || {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((k, p)) = cases.get(i) else { break };
-                        let t = std::time::Instant::now();
-                        let lines = run_case(k, p);
-                        if t.elapsed().as_secs() >= 20 {
-                            eprintln!("rig: slow case {k}: {:.0?}", t.elapsed());
-                        }
-                        done.lock().unwrap()[i] = Some(lines);
-                    }
-                })
-                .unwrap();
-        }
-    });
-    let rows: Vec<(String, String)> = done
-        .into_inner()
-        .unwrap()
-        .into_iter()
-        .flat_map(Option::unwrap)
-        .collect();
+    let mut saves = Saves::default();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (lines, s) in run_all(&cases) {
+        rows.extend(lines);
+        saves.absorb(s);
+    }
+    eprintln!(
+        "rig: saves {} made bodies ({} bytes; largest {:?}) and {} opened; unsaved {:?}",
+        saves.made, saves.bytes, saves.largest, saves.opened, saves.unsaved
+    );
     // the case a row belongs to: its key up to the call index
     let case_of = |k: &str| k.split('#').next().unwrap_or(k).to_owned();
     let mut count = String::new();
@@ -530,4 +734,88 @@ fn rig_corpus_progress() {
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// Set in the fresh process `rig_saves_are_stable` starts: print the prints and stop.
+const STABLE_CHILD: &str = "SCX_RIG_STABLE_CHILD";
+
+/// The stability test's cases: the first case (by key) that brings in an op no earlier one
+/// has, slow-listed cases left out.
+fn stable_cases() -> Vec<(String, PathBuf)> {
+    let slow: Vec<&str> = SLOW_LIST
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (k, p) in case_files() {
+        if slow.contains(&k.as_str()) {
+            continue;
+        }
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let ops: Vec<String> = case["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["op"].as_str().map(str::to_owned))
+            .collect();
+        let mut new = false;
+        for op in ops {
+            new |= seen.insert(op);
+        }
+        if new {
+            out.push((k, p));
+        }
+    }
+    out
+}
+
+/// One line per stability case: its key, then each made body's record print.
+fn stable_prints(cases: &[(String, PathBuf)]) -> Vec<String> {
+    cases
+        .iter()
+        .zip(run_all(cases))
+        .map(|((k, _), (_, s))| {
+            let prints: Vec<String> = s.prints.iter().map(|p| format!("{p:016x}")).collect();
+            format!("{k} {}", prints.join(","))
+        })
+        .collect()
+}
+
+#[test]
+fn rig_saves_are_stable() {
+    let cases = stable_cases();
+    if std::env::var_os(STABLE_CHILD).is_some() {
+        for l in stable_prints(&cases) {
+            println!("stable {l}");
+        }
+        return;
+    }
+    let here = stable_prints(&cases);
+    assert_eq!(here, stable_prints(&cases), "saved twice in one process");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "t_rig::rig_saves_are_stable", "--nocapture"])
+        .env(STABLE_CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let there: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("stable ").map(str::to_owned))
+        .collect();
+    assert_eq!(here, there, "saved in a fresh process");
+    let bodies: usize = here
+        .iter()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(_, p)| p.split(',').filter(|x| !x.is_empty()).count())
+        .sum();
+    eprintln!(
+        "rig: {} cases, {bodies} bodies saved the same three times",
+        cases.len()
+    );
 }

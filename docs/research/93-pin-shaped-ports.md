@@ -74,7 +74,12 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS42 | blend | a round's rib on an end face's grown continuation is marched up front (pin calc_end_edge_geom), owing RibTrace | a certified trace to the caller's bound | certified ribs; cubic_end (0,-2) and (10,3) back to certified | SS17-1, PF1505 |
 | PS43 | sweep | a sweep corner next to an arc piece is swept run by run, cut back by SolidCraft's padded mitre box (1.1, 1e-3, 0.05) and united | an exact mitre on the torus/cone/sphere wall once curves get a procedural arm | drops heuristic padding and two Booleans per run | SG1-1, KC-3 |
 | PS44 | nurbs | reduce_to_points removes knots greedily on the pin's linked list of units with a heap, one certified deviation check at the end | a span tree of removals reusing remove_knots' per-span certificates | each removal certified on its own | DC1-2, DC-411 |
+| PS45 | surfacing | ruled strip far curve is the pin's weighted least-squares fit through the rulings' ends (Owed 156) | a certified offset/procedural far curve with a bound | retires Owed 156, exact far edge | SF1-1, KC-23 |
+| PS46 | make | face_by_profile turns revolved/lofted sheet faces after the maker builds them | a side option on revolve_open/loft_sheet so walls are written facing the right way | drops the judge-and-turn pass | KCM-1, KC-21 |
 
+- PS47 (DCS5-1, scx-curve cubic_pieces): a refused cubic is halved blindly at 1/2 as the pin does; scx idiom splits where the certified check failed (already found by the search), giving fewer pieces and checks.
+- PS48 (SG2-3, scx-taper extrude_footed): the straight foot is a prism and a taper joined by one union across the knee, with faces traced back to roles, as the app builds it; scx idiom is one staged taper build with a zero-draft first stage, which needs no Boolean and no face tracing.
+- PS49 (WGJ-3, scx-tess FacePlan): each face plan copies its fixed points and local triangles, the pin's layout, so the SolidCraft packer reads it one to one; scx idiom reads them through the shared mesh by index (about 36 B per node saved).
 Pending (decided when the slice lands):
 
 - **PF1465** (thicken loft-sheet creases): if the pin's march is ported, the alternative is a

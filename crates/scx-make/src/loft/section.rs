@@ -122,6 +122,40 @@ impl Section {
         }
     }
 
+    /// The section without its lines of no length, those whose two ends are one point (the
+    /// pin's `Traced::without_points`, `length > 0`; exact, no tolerance): such a line has no
+    /// vertex of its own, and the piece before it runs over it. The next kept segment goes on
+    /// the curve before only where both it and the dropped line did (a corner where either
+    /// is, the pin's `hard`). A section of such lines only is kept as it is, for the match to
+    /// refuse.
+    fn without_points(&self) -> Self {
+        let point = |s: &Segment| matches!(s, Segment::Line { start, end } if start == end);
+        if !self.segments.iter().any(point) || self.segments.iter().all(point) {
+            return self.clone();
+        }
+        let n = self.segments.len();
+        let mut segments = Vec::with_capacity(n);
+        let mut joins = Vec::with_capacity(n);
+        // a dropped line's join carries to the next kept segment; the first segment's, round
+        // a closed section, from the last ones dropped
+        let trailing = self.segments.iter().rev().take_while(|s| point(s)).count();
+        let mut carried = (n - trailing..n).all(|i| self.joined(i));
+        for (i, s) in self.segments.iter().enumerate() {
+            if point(s) {
+                carried &= self.joined(i);
+                continue;
+            }
+            segments.push(*s);
+            joins.push(self.joined(i) && carried);
+            carried = true;
+        }
+        Self {
+            frame: self.frame,
+            segments,
+            joins: self.joins.as_ref().map(|_| joins),
+        }
+    }
+
     /// Whether segment `i` goes on the curve of the one before it.
     pub(super) fn joined(&self, i: usize) -> bool {
         let joins = self.joins.as_ref();
@@ -756,6 +790,10 @@ pub(super) fn matched(
             count: sections.len(),
         }));
     }
+    // PF1368: a segment of no length (a corner drawn twice) is left out of the match, as the
+    // pin's `Traced::without_points`; [`sources`] names it under the wall before it.
+    let kept: Vec<Section> = sections.iter().map(Section::without_points).collect();
+    let sections = kept.as_slice();
     let (loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
     let crossings = crossings(&loops.placed, to.rails, res)?;
     let runs = sections.iter().any(|s| s.joins.is_some());

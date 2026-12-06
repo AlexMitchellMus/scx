@@ -103,6 +103,10 @@ impl Default for RevolveOptions {
 pub enum Wall {
     /// The segment lies on the axis: it sweeps no face.
     OnAxis,
+    /// The segment's faces lie inside the rest of the body and are not faces of it: a
+    /// sweep's bend side past the bend's axis buried by the stretches either side (module
+    /// `sweep::bent`). A revolve itself never names one.
+    Buried,
     /// The segment's one face.
     Face(FaceId),
     /// The segment touches the axis inside itself and is split there: the face of the part

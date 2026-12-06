@@ -4,11 +4,13 @@
 
 use scx_brep::{EdgeId, FaceId};
 use scx_num::cert::Owed;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurfaceError;
 
 use crate::error::TessError;
+use crate::form::NoForm;
 
 /// How the faces of a [`plan`](crate::plan) were meshed, and what it left out.
 ///
@@ -64,6 +66,14 @@ pub struct PlanStats {
     /// a planar face's boundary passes twice ([`crate::boundary`]'s pinch, the pin's
     /// `snap_touches`). The mesh is closed and wound out, but not a 2-manifold there.
     pub pinched: Vec<PinchedSide>,
+    /// A display plan's faces with no form, each with why ([`crate::display_plan`]): drawn
+    /// from the mesh.
+    pub unformed: Vec<(FaceId, NoForm)>,
+    /// A display plan's faces drawn on a proved approximant, each with its bound.
+    pub approximated: Vec<(FaceId, Length)>,
+    /// A display plan's faces drawn on a net whose bound is not proved
+    /// ([`scx_num::cert::Owed::DisplayNet`]), each with the bound as far as it got (mm).
+    pub sampled_forms: Vec<(FaceId, f64)>,
 }
 
 /// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).
@@ -102,12 +112,49 @@ pub struct RefusedEdge {
 }
 
 /// A face a shaped plan left with a triangle sharper than the angle asked.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Unshaped {
     /// The face.
     pub face: FaceId,
-    /// Its sharpest triangle's smallest angle in space, in radians.
+    /// Its sharpest triangle's smallest angle in space, in radians, the boundary's own
+    /// corners counted (the pin's `smallest_angle`); triangles on a pole or within the
+    /// resolution are not.
     pub angle: f64,
+    /// What limited its shaping, each once, in the order met (the pin's `Unshaped::limits`);
+    /// empty where nothing did and a triangle is still sharper than the angle.
+    pub limits: Vec<ShapeLimit>,
+}
+
+/// What stopped the shaping of a face ([`Unshaped::limits`], the pin's `ShapeLimit`).
+///
+/// The pin's variants scx's shaping ([`crate::shape`]) cannot meet are left out:
+/// - `Seeds`: scx lays no capped lattice of seeds before shaping;
+/// - `EdgeNodes`: scx has no per-edge node budget; an edge cut is bounded by the cut rounds
+///   ([`ShapeLimit::Rounds`]);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeLimit {
+    /// The face's shaping rounds ran out with points still asked. scx bounds the points it adds
+    /// by rounds (`shape::ROUNDS`, 24 a face), where the pin bounds their count
+    /// (`MAX_MESH_REFINE`).
+    Points,
+    /// A point would encroach on an edge's segment, and the rounds of cutting edges
+    /// (`face::CUT_ROUNDS`, 16 a body, the pin's `MAX_SPLIT_ROUNDS`) had run out: the segment
+    /// was kept whole.
+    Rounds,
+    /// A point would encroach on a boundary side on no edge (a pole's collapsed side, a pole
+    /// cap's ring side with no off-centre left), which no node can be put on: kept whole.
+    SidesOnNoEdge,
+    /// The point lies nearer a corner around it than a quarter of the triangle's longest side
+    /// in space (the pin's `CROWDED`): not added, as it would make a sliver.
+    Crowded,
+    /// A triangle too flat to have a circumcentre is still too sharp.
+    Floor,
+    /// A triangle's sharpest corner is a corner of the boundary sharper than the angle, between
+    /// two of its segments: no point inside the face widens it.
+    Corner,
+    /// A point would encroach on a boundary side no longer than `shape::SHORTEST` resolution
+    /// zones, too short to cut: the face is narrower there than splitting sides can widen.
+    Narrow,
 }
 
 /// A pole whose triangles' corners have the mean of their normals, because the face's net
@@ -122,4 +169,11 @@ pub struct AveragedPole {
     pub uv: Vec<Point2>,
     /// Why the net has no limit normal there.
     pub reason: NurbsSurfaceError,
+}
+
+/// `why` in `limits` once (the pin's `note`).
+pub(crate) fn note(limits: &mut Vec<ShapeLimit>, why: ShapeLimit) {
+    if !limits.contains(&why) {
+        limits.push(why);
+    }
 }

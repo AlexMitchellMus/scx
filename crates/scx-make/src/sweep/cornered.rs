@@ -334,20 +334,45 @@ fn runs(c: &Cuts) -> Vec<Run> {
 }
 
 /// A cut run or a union of them: its body, its walls by given piece and its caps.
-struct Part {
-    body: Brep,
-    walls: Vec<PieceWalls>,
-    start: Option<FaceId>,
-    end: Option<FaceId>,
+pub(super) struct Part {
+    pub(super) body: Brep,
+    pub(super) walls: Vec<PieceWalls>,
+    pub(super) start: Option<FaceId>,
+    pub(super) end: Option<FaceId>,
+    /// Walls that may be buried in another part (a bend's side, module `bent`): `None`
+    /// where the part has no face for the segment or a union buried it.
+    pub(super) loose: Vec<LooseWalls>,
+}
+
+/// A path piece's index and its walls that may be buried, `[loop][segment]`.
+pub(super) type LooseWalls = (usize, Vec<Vec<Option<Wall>>>);
+
+/// `walls` with their faces taken by `map`, a face it loses `None`.
+fn loosely(walls: Vec<LooseWalls>, map: &impl Fn(FaceId) -> Option<FaceId>) -> Vec<LooseWalls> {
+    walls
+        .into_iter()
+        .map(|(piece, loops)| {
+            let loops = loops
+                .into_iter()
+                .map(|l| {
+                    l.into_iter()
+                        .map(|w| w.and_then(|w| moved(w, map)))
+                        .collect()
+                })
+                .collect();
+            (piece, loops)
+        })
+        .collect()
 }
 
 /// A path piece's index and its walls, `[loop][segment]`.
-type PieceWalls = (usize, Vec<Vec<Wall>>);
+pub(super) type PieceWalls = (usize, Vec<Vec<Wall>>);
 
 /// `w` with its faces taken by `map`; `None` where one has gone.
 fn moved(w: Wall, map: &impl Fn(FaceId) -> Option<FaceId>) -> Option<Wall> {
     Some(match w {
         Wall::OnAxis => Wall::OnAxis,
+        Wall::Buried => Wall::Buried,
         Wall::Face(f) => Wall::Face(map(f)?),
         Wall::Split { before, after } => Wall::Split {
             before: map(before)?,
@@ -524,6 +549,7 @@ pub(super) fn plain(
         let done = boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
         let map = |f: FaceId| kept(&done.body, &done.changes, f);
         parts.push(Part {
+            loose: Vec::new(),
             walls: carried(walls, &map)?,
             start: if run.entry.is_none() {
                 made.faces.start.and_then(map)
@@ -580,15 +606,18 @@ pub(super) fn plain(
 }
 
 /// `a` and `b` united, their walls and caps carried.
-fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
+pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
     let done = boolean(&a.body, &b.body, BooleanOp::Union, cx).map_err(joined)?;
     let (body, changes): (&Brep, &Changes) = (&done.body, &done.changes);
     let left = |f: FaceId| kept(body, changes, f);
     let right = |g: FaceId| taken(changes, g);
     let mut walls = carried(a.walls, &left)?;
     walls.extend(carried(b.walls, &right)?);
+    let mut loose = loosely(a.loose, &left);
+    loose.extend(loosely(b.loose, &right));
     Ok(Part {
         walls,
+        loose,
         // the start cap is the first run's, the end cap the last's: one side holds each
         start: match a.start {
             Some(f) => left(f),

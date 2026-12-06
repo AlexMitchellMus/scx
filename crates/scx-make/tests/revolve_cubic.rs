@@ -361,3 +361,44 @@ fn a_bezier_profile_ending_on_the_axis_revolves_to_a_pole() {
         }
     }
 }
+
+/// brep-bench geometry/periodic-bspline-ring (row BB3): a closed profile of cubics only, the
+/// periodic uniform quadratic B-spline on the square of corners (13, 3), (7, 3), (7, -3),
+/// (13, -3) as its four parabolic spans (each from one side's middle to the next, its corner
+/// the middle control), turned a whole turn: a surface periodic both ways, with no line or cap
+/// to place a seam on. Pappus: the section's area 30 and perimeter
+/// `4 * 3 (1 + ln(1 + sqrt 2) / sqrt 2)` about the centroid's circle of radius 10.
+#[test]
+fn a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring() {
+    let ring = region(vec![
+        quadratic([13.0, 0.0], [13.0, 3.0], [10.0, 3.0]),
+        quadratic([10.0, 3.0], [7.0, 3.0], [7.0, 0.0]),
+        quadratic([7.0, 0.0], [7.0, -3.0], [10.0, -3.0]),
+        quadratic([10.0, -3.0], [13.0, -3.0], [13.0, 0.0]),
+    ]);
+    for frame in [plain(), tilted()] {
+        let b = revolve(
+            &ring,
+            &frame,
+            Turn::Full,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        assert_valid(&b);
+        let m = measure(&b, frame.origin());
+        let arc = 3.0 * (1.0 + fmath::ln(1.0 + 2f64.sqrt()) / 2f64.sqrt());
+        let (v, a) = (600.0 * PI, 2.0 * PI * 10.0 * 4.0 * arc);
+        assert!(
+            (m.volume - v).abs() <= 1e-9 * v,
+            "volume {} against {v}",
+            m.volume
+        );
+        assert!(
+            (m.area - a).abs() <= 1e-9 * a,
+            "area {} against {a}",
+            m.area
+        );
+        assert_eq!(b.faces().count(), 4, "one face per span");
+    }
+}

@@ -1,0 +1,158 @@
+// Written for solidcorex. Apache-2.0.
+//! A tapered extrusion with a straight foot (KC-4, SolidCraft's `extrude_tapered_between`
+//! foot, `smlib_sweeps::extrude`'s foot branch): the walls stand straight for the foot's
+//! height, then slope from the knee to the far end the taper gives from the base, so the end
+//! cap is where the plain taper over the whole span puts it.
+//!
+//! As SolidCraft builds it: the prism of the foot ([`scx_make::extrude`]) and the tapered
+//! extrusion from the knee ([`extrude`]) at the steeper angle `atan(d tan(a) / (d - f))`
+//! (`d` the span's length, `f` the foot's, `a` the taper), united face to face across the
+//! knee by one Boolean. Each face is traced through the union to its role.
+
+use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_brep::op::Cx;
+use scx_brep::{Changes, Entity, FaceId, Operand, Origin};
+use scx_make::{Made, MakeError, Span};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_planar::{Region, SegmentRef};
+
+use crate::{Taper, TaperError, extrude};
+
+/// The faces of a footed tapered extrusion, by role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FootedFaces {
+    /// The cap at the span's start, the region itself.
+    pub start: FaceId,
+    /// The caps at the span's end ([`crate::TaperFaces::ends`]).
+    pub ends: Vec<FaceId>,
+    /// The walls of each segment, `[loop][segment]` as [`crate::TaperFaces::walls`]: the
+    /// foot's straight wall, then the sloping wall above the knee.
+    pub walls: Vec<Vec<[FaceId; 2]>>,
+    /// Each wall a corner rule inserted above the knee ([`crate::TaperFaces::corners`]).
+    pub corners: Vec<(SegmentRef, FaceId)>,
+}
+
+/// Why no footed extrusion was made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum FootedError {
+    /// The foot is not finite, or not more than the resolution above the start and below
+    /// the end.
+    Foot {
+        /// The foot's height.
+        foot: f64,
+        /// The span's length.
+        length: f64,
+    },
+    /// The foot's prism was not made.
+    Prism(MakeError),
+    /// The sloping part was not made.
+    Slope(TaperError),
+    /// The union across the knee was not made.
+    Join(BooleanError),
+    /// A face of a part has no single face in the union (the constructor's fault).
+    Lost(Entity),
+}
+
+/// Extrudes `region` in `frame`'s `x, y` plane along `span` as [`extrude`] does, its walls
+/// first standing straight for `foot` from the start (module docs).
+///
+/// # Errors
+///
+/// [`FootedError::Foot`] for a foot not strictly inside the span by the resolution; the
+/// parts' and the union's errors as [`FootedError::Prism`], [`FootedError::Slope`],
+/// [`FootedError::Join`].
+pub fn extrude_footed(
+    region: &Region,
+    frame: &Frame,
+    span: Span,
+    taper: Taper,
+    foot: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Made<FootedFaces>, FootedError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let (start, end) = (span.start.mm(), span.end.mm());
+    let length = (end - start).abs();
+    let f = foot.mm();
+    if !(f.is_finite() && length.is_finite() && f > zone && length - f > zone) {
+        return Err(FootedError::Foot { foot: f, length });
+    }
+    let way = if end > start { 1.0 } else { -1.0 };
+    let knee = Length::from_mm(start + way * f);
+    let prism = scx_make::extrude(region, frame, Span::new(span.start, knee), cx)
+        .map_err(FootedError::Prism)?;
+    // the far end where the taper over the whole span puts it (SolidCraft's `lean`)
+    let angle = fmath::atan(length * fmath::tan(taper.angle) / (length - f));
+    let slope = extrude(
+        region,
+        frame,
+        Span::new(knee, span.end),
+        Taper::new(angle, taper.corner),
+        cx,
+    )
+    .map_err(FootedError::Slope)?;
+    let done =
+        boolean(&prism.body, &slope.body, BooleanOp::Union, cx).map_err(FootedError::Join)?;
+    let low = |g: FaceId| traced(&done.changes, g, Operand::from_raw(0), true);
+    let high = |g: FaceId| traced(&done.changes, g, Operand::from_raw(1), false);
+    let walls = prism
+        .faces
+        .walls
+        .iter()
+        .zip(&slope.faces.walls)
+        .map(|(a, b)| {
+            a.iter()
+                .zip(b)
+                .map(|(&a, &b)| Ok([low(a)?, high(b)?]))
+                .collect::<Result<Vec<_>, FootedError>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let faces = FootedFaces {
+        start: low(prism.faces.start)?,
+        ends: slope
+            .faces
+            .ends
+            .iter()
+            .map(|&g| high(g))
+            .collect::<Result<_, _>>()?,
+        walls,
+        corners: slope
+            .faces
+            .corners
+            .iter()
+            .map(|&(s, g)| Ok((s, high(g)?)))
+            .collect::<Result<_, FootedError>>()?,
+    };
+    Ok(Made {
+        body: done.body,
+        faces,
+    })
+}
+
+/// Face `f` of `operand` in the union: itself where the Boolean edited that operand in place
+/// (`edited`) and kept it, else the one face made from it.
+fn traced(
+    changes: &Changes,
+    f: FaceId,
+    operand: Operand,
+    edited: bool,
+) -> Result<FaceId, FootedError> {
+    let faces = &changes.faces;
+    let gone = faces.removed.contains(&f) || faces.split.iter().any(|s| s.from == f);
+    if edited && !gone {
+        return Ok(f);
+    }
+    let mut made = faces.created.iter().filter(|(_, o)| {
+        o.as_slice().iter().any(|o| match *o {
+            Origin::Operand(op, Entity::Face(g)) => op == operand && g == f,
+            Origin::Face(g) => edited && g == f,
+            _ => false,
+        })
+    });
+    match (made.next(), made.next()) {
+        (Some(&(g, _)), None) => Ok(g),
+        _ => Err(FootedError::Lost(Entity::Face(f))),
+    }
+}
