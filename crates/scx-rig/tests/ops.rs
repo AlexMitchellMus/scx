@@ -1188,3 +1188,72 @@ fn a_cylinder_joined_to_its_bend_tilted_back_settles_the_contact_at_the_rim() {
     let want = 9.016_945_889_652_078;
     assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
 }
+
+/// Pin #24082 `hole_touches_the_floor_of_a_swept_groove` (PF1530): a half disc of radius
+/// R = 4 about (0, 16.8, 0), closed on its diameter, runs 6 down from its bottom point, then
+/// a quarter arc of radius R about its diameter, so it turns about its own edge and ends in a
+/// quarter ball. The groove and its half turn about the z axis through the disc's centre are
+/// cut from the block [-20, 20] x [0, 40] x [-20, 0], then a hole of radius 3.1 from the
+/// bottom to the groove's equator, touching the ball at its floor. The pin's closed form
+/// (its derivation in the pin test): 32000 - pi R^2 6 - (2/3) pi R^3 - pi 3.1^2 14 +
+/// (32/3) R^3 K = 31236.592990994. One shell.
+#[test]
+fn a_hole_touches_the_floor_of_a_groove_turned_about_its_own_edge() {
+    let (big_r, radius, straight, height) = (4.0_f64, 3.1_f64, 6.0_f64, 20.0_f64);
+    let b = scx_num::fmath::asin((radius / big_r).sqrt());
+    let s2 = scx_num::fmath::sin(2.0 * b);
+    let k = b / 8.0 - scx_num::fmath::sin(4.0 * b) / 32.0 - s2 * s2 * s2 / 24.0;
+    let want = 32_000.0
+        - PI * big_r * big_r * straight
+        - (2.0 / 3.0) * PI * big_r * big_r * big_r
+        - PI * radius * radius * (height - straight)
+        + (32.0 / 3.0) * big_r * big_r * big_r * k;
+    assert!(
+        (want - 31_236.592_990_994).abs() < 1e-9,
+        "closed form {want}"
+    );
+
+    let corners = [[-20.0, 0.0], [20.0, 0.0], [20.0, 40.0], [-20.0, 40.0]];
+    let rect: Vec<String> = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            line([a[0], a[1], -20.0], [b[0], b[1], -20.0])
+        })
+        .collect();
+    let block = go("extrude", &extrude(&rect, 20.0), &[]).unwrap();
+
+    let cap = format!(
+        r#"{{"arc": {{"axis": [0.0, 0.0, 1.0], "center": [0.0, 16.8, 0.0], "radius": 4.0,
+        "reference": [1.0, 0.0, 0.0], "start": {PI:?}, "end": {TAU:?}}}}}"#
+    );
+    let profile = list(&[cap, line([4.0, 16.8, 0.0], [-4.0, 16.8, 0.0])]);
+    let bend = format!(
+        r#"{{"arc": {{"axis": [1.0, 0.0, 0.0], "center": [0.0, 16.8, -6.0], "radius": 4.0,
+        "reference": [0.0, -1.0, 0.0], "start": 0.0, "end": {FRAC_PI_2:?}}}}}"#
+    );
+    let path = list(&[line([0.0, 12.8, 0.0], [0.0, 12.8, -6.0]), bend]);
+    let p = format!(r#"{{"cap": true, "frame": "follow", "path": {path}, "profile": {profile}}}"#);
+    let groove = go("sweep", &p, &[]).unwrap();
+    close(
+        volume(&groove),
+        PI * big_r * big_r * straight / 2.0 + PI * big_r * big_r * big_r / 3.0,
+    );
+    let turned = go(
+        "transform",
+        r#"{"matrix": [[-1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+        [0.0, 33.6, 0.0, 1.0]]}"#,
+        &[&groove],
+    )
+    .unwrap();
+    let cut = r#"{"op": "subtract"}"#;
+    let once = go("boolean", cut, &[&block, &groove]).unwrap();
+    let grooved = go("boolean", cut, &[&once, &turned]).unwrap();
+    let hole = round([0.0, 15.9, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], radius);
+    let drill = go("extrude", &extrude(&[hole], height - straight), &[]).unwrap();
+    let drilled = go("boolean", cut, &[&grooved, &drill]).unwrap();
+    let got = volume(&drilled);
+    assert!((got - want).abs() < 1e-3, "volume {got} vs {want}");
+    // one shell about one solid region, as the block (scx counts the outside's side too)
+    assert_eq!(drilled.shells().len(), block.shells().len());
+    assert_eq!(drilled.regions().len(), block.regions().len());
+}
