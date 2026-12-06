@@ -54,12 +54,12 @@ fn a_part_of_a_segment_kind_not_read_is_refused_by_kind() {
         Some(TeethError::Segment(SegmentKind::Cubic)),
         "cubic"
     );
-    let hyperbola = Segment::hyperbola(p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0), 2.0)
+    let hyperbola = Segment::rational(p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0), 2.0)
         .unwrap_or_else(|| panic!("a hyperbola"));
     let got = Body::from_segments(&[back, hyperbola], Material::Inside);
     assert_eq!(
         got.err(),
-        Some(TeethError::Segment(SegmentKind::Hyperbola)),
+        Some(TeethError::Segment(SegmentKind::Conic)),
         "hyperbola"
     );
 }

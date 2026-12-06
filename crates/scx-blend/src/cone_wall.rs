@@ -443,7 +443,7 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
         let &(e, forward) = ribs.get(k)?;
         Some(use_of(e, forward == from_rail0, on, None))
     };
-    let rail_bound = |r: &FaceRail| crate::insert::use_bound(r.bound, p.tol).ok();
+    let rail_bound = |r: &FaceRail| crate::insert::use_bound(r.bound).ok();
     let mut faces = Vec::with_capacity(5);
     // the strips: along the edge, out to the rail at the end, back along the rail, in at the
     // start

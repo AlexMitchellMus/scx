@@ -400,7 +400,7 @@ fn segment_length(s: &Segment) -> f64 {
 #[test]
 fn a_hyperbola_arc_or_a_bezier_profile_matches_its_offset_integral() {
     let kinds = [
-        Segment::hyperbola(p(5.0, 2.0), p(5.0, 4.0), p(2.0, 4.0), 1.5).unwrap(),
+        Segment::rational(p(5.0, 2.0), p(5.0, 4.0), p(2.0, 4.0), 1.5).unwrap(),
         Segment::bezier(&[
             p(5.0, 2.0),
             p(5.0, 2.7),
@@ -751,5 +751,81 @@ fn a_cubic_corner_under_the_curvature_rule_is_refused() {
     for t in [0.1, -0.2] {
         let e = cornered_taper(&r, 1.0, t, Corner::Extend).unwrap_err();
         assert_eq!(e.name(), "Seam", "{e}");
+    }
+}
+
+/// The D of [`a_kink_within_the_zone_at_the_top_is_smooth_and_one_past_it_a_corner`]: the
+/// right half of the circle of radius 5 about the origin, then two cubics round the left
+/// through `(-6, 0)`, the first leaving `(0, 5)` turned `kink` radians off the arc's end
+/// tangent (to the left, a positive `kink`), or the second turned so at `(-6, 0)` (`at_arc`
+/// false). Returns it and its area and length.
+fn kinked_d(kink: f64, at_arc: bool) -> (Vec<Segment>, f64, f64) {
+    let k = 3.3;
+    let (s, c) = (fmath::sin(kink), fmath::cos(kink));
+    let mut first = [p(0.0, 5.0), p(-k, 5.0), p(-6.0, k), p(-6.0, 0.0)];
+    let mut second = [p(-6.0, 0.0), p(-6.0, -k), p(-k, -5.0), p(0.0, -5.0)];
+    if at_arc {
+        // the arc arrives along (-1, 0); turned left by `kink`
+        first[1] = p(-k * c, 5.0 - k * s);
+    } else {
+        // the first cubic arrives along (0, -1); turned left by `kink`
+        second[1] = p(-6.0 + k * s, -k * c);
+    }
+    let arc = Segment::arc(p(0.0, 0.0), p(0.0, -5.0), p(0.0, 5.0), Sense::Forward);
+    let segs = vec![
+        arc,
+        Segment::cubic(first[0], first[1], first[2], first[3]),
+        Segment::cubic(second[0], second[1], second[2], second[3]),
+    ];
+    let (mut area, mut len) = (25.0 * PI / 2.0, 5.0 * PI);
+    for q in [first, second] {
+        let (a, l) = cubic_area_length(q);
+        area += a;
+        len += l;
+    }
+    (segs, area, len)
+}
+
+/// PF19-a2: a kink between a cubic and an arc (or two cubics) whose turn is too small for
+/// the resolution to tell from none at the top: the two walls' moved ends there,
+/// `d |t_a - t_b|` apart for the top's offset `d`, within the zone (`1e-5`). Just inside
+/// that rule the joint is smooth under every corner rule (each tried once over the four
+/// kinks): the walls share the seam along
+/// their normals' bisector, and the body is a valid solid of the smooth D's offset volume
+/// (`c = pi`; the kink's own wedge, `|t_a - t_b| t^2 h^3 / 6` at most, is about `1e-8` of
+/// it). Just
+/// past it the joint is a corner, which an arc's wall (or, under the curvature rule, a
+/// cubic's) cannot take: refused `Seam`, as before.
+#[test]
+fn a_kink_within_the_zone_at_the_top_is_smooth_and_one_past_it_a_corner() {
+    let zone = doc().resolution().zone().mm();
+    let (t, h) = (0.2, 2.0);
+    let d = t * h;
+    // `|t_a - t_b| = 2 sin(kink / 2)`
+    let kink_for = |gap: f64| 2.0 * fmath::asin(0.5 * gap / d);
+    // each corner rule once over the four kinks (a build takes seconds)
+    let cases = [
+        (true, 1.0, Corner::Extend),
+        (true, -1.0, Corner::Tangent),
+        (false, 1.0, Corner::Round),
+        (false, -1.0, Corner::Extend),
+    ];
+    for (at_arc, side, corner) in cases {
+        let under = side * kink_for(0.9 * zone);
+        let (segs, area, len) = kinked_d(under, at_arc);
+        let r = region(segs, vec![]);
+        let j = usize::from(!at_arc);
+        let segs = r.outer().segments();
+        assert!(!scx_planar::smooth_joint(&segs[j], &segs[j + 1]));
+        let (body, f) = cornered_built(&r, h, t, corner);
+        assert_eq!(body.faces().len(), 5, "{at_arc} {side} {corner:?}");
+        assert!(f.corners.is_empty());
+        let v = volume(&body, Point3::new(-1.0, 0.0, h / 2.0));
+        close(v, offset_volume(area, len, PI, t, h), REL);
+        let over = side * kink_for(1.1 * zone);
+        let r = region(kinked_d(over, at_arc).0, vec![]);
+        let refused = if at_arc { corner } else { Corner::Extend };
+        let e = cornered_taper(&r, h, t, refused).unwrap_err();
+        assert_eq!(e.name(), "Seam", "{at_arc} {side} {refused:?}: {e}");
     }
 }

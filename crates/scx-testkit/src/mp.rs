@@ -888,6 +888,21 @@ pub fn hypot(x: f64, y: f64) -> Option<f64> {
     Some(round_by_side(|q| s.cmp(&q.mul(q))))
 }
 
+/// `c / sqrt(x^2 + y^2)`, correctly rounded (a component of the unit vector of `(x, y)` when
+/// `c` is `x` or `y`), decided exactly (`c^2` against the squares of the halfway points times
+/// `x^2 + y^2`); `None` for an argument not finite or `x`, `y` both zero.
+pub fn unit_component(c: f64, x: f64, y: f64) -> Option<f64> {
+    if !finite(&[c, x, y]) || (x == 0.0 && y == 0.0) {
+        return None;
+    }
+    if c == 0.0 {
+        return Some(c);
+    }
+    let (dc, dx, dy) = (Dy::of_f64(c), Dy::of_f64(x), Dy::of_f64(y));
+    let (c2, s) = (dc.mul(&dc), dx.mul(&dx).add(&dy.mul(&dy)));
+    Some(round_by_side(|q| c2.cmp(&q.mul(q).mul(&s))).copysign(c))
+}
+
 /// `x^y`, correctly rounded; `None` for an argument not finite or zero, or `x < 0` with
 /// `y` not an integer (C99's special values, checked elsewhere). The powers that may be
 /// exact or halfway are computed exactly ([`exact_dyadic_pow`]).

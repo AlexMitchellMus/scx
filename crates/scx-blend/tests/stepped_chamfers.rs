@@ -177,12 +177,13 @@ fn vol(b: &Brep) -> f64 {
 
 /// The volume of `out`, measured about `about`, and the most it may stand from the true
 /// solid's by what the kernel claims of the faces and edges the blend made (those not in
-/// `body`). Each such face is within the resolution's zone of its true surface (none records a
-/// wider accuracy; a traced cut's uses record their certified bound inside it, row PF1562),
-/// which moves the volume by at most the zone times its area. Each such edge
-/// is within the zone of both its faces, so the boundary may be open along it by up to the zone;
-/// the integrator closes that gap about its reference point, which moves the volume by at most
-/// the zone times the edge's length times its farthest distance from that point. Measured
+/// `body`). Each such face is within its recorded accuracy (at least the resolution's zone) of
+/// its true surface, which moves the volume by at most that times its area. Each such edge is
+/// within its recorded accuracy (at least the zone) of both its faces, so the boundary may be
+/// open along it by up to that; the integrator closes that gap about its reference point, which
+/// moves the volume by at most that times the edge's length times its farthest distance from
+/// that point. A traced rib records its certificate's bound (row `PF1568`), and its faces
+/// with it. Measured
 /// about a point of the body, near the blend, so that every placement measures the same thing
 /// and the second term stays small.
 fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
@@ -191,14 +192,9 @@ fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
     let made = |f: FaceId| body.face(f).is_none();
     let mut off = 0.0;
     for f in out.faces().filter(|f| made(f.id())) {
-        // a traced cut's uses record their certified bound (row PF1562), inside the zone
-        assert!(
-            f.accuracy().is_none_or(|a| a.length().mm() <= zone),
-            "{:?} records an accuracy past the zone",
-            f.id()
-        );
+        let claim = f.accuracy().map_or(zone, |a| a.length().mm().max(zone));
         let (mut s, mut b, stop) = one();
-        off += zone
+        off += claim
             * face_area(f, RelAccuracy::new(1e-11).unwrap(), &mut s, &mut b, &stop)
                 .unwrap()
                 .value;
@@ -207,12 +203,12 @@ fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
         .edges()
         .filter(|e| e.uses().any(|u| made(u.face().id())))
     {
-        assert!(e.accuracy().is_none(), "{:?} records an accuracy", e.id());
+        let claim = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
         let (_, mut b, stop) = one();
         let length = edge_length(e, RelAccuracy::new(1e-9).unwrap(), &mut b, &stop)
             .unwrap()
             .value;
-        off += zone * length * e.bounding_box().unwrap().max_distance_to_point(about);
+        off += claim * length * e.bounding_box().unwrap().max_distance_to_point(about);
     }
     let (mut s, mut b, stop) = one();
     let mut spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());

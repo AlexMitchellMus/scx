@@ -56,6 +56,10 @@
 //!   [`UnitVec2`]: `None` where upstream fails (and leaves the vector unchanged), and also
 //!   for a non-finite vector, which upstream "unitizes" to NaN. An overflowing square is
 //!   scaled first.
+//! - [`Vec2::length`] and [`Point2::distance`] use [`fmath::hypot`](crate::fmath::hypot)
+//!   (correctly rounded, no overflow) where upstream takes `sqrt(x*x + y*y)`, and
+//!   [`Vec2::normalized`] rounds each component of `v / |v|` correctly: last-bit
+//!   differences, and answers past `1e154` (PF1607).
 //! - Points and vectors are distinct types (upstream: one class): distances are on
 //!   [`Point2`], lengths and angles on [`Vec2`].
 //! - Upstream's tolerant `operator==` / `operator!=` are [`Vec2::approx_eq`] /
@@ -279,10 +283,13 @@ impl Vec2 {
         (self.x * self.x) + (self.y * self.y)
     }
 
-    /// Euclidean length (`Length`).
+    /// Euclidean length (`Length`): [`fmath::hypot`](crate::fmath::hypot), correctly rounded
+    /// and free of overflow and underflow on the way (upstream's `sqrt(x*x + y*y)` rounds
+    /// three times and overflows past `1e154`). Compare lengths by
+    /// [`Vec2::length_squared`].
     #[must_use]
     pub fn length(self) -> f64 {
-        sm_sqrt((self.x * self.x) + (self.y * self.y))
+        crate::fmath::hypot(self.x, self.y)
     }
 
     /// Dot product, `(x*o.x) + (y*o.y)` (`Dot`).
@@ -294,20 +301,25 @@ impl Vec2 {
     /// The unit vector in this direction (`Unitize`): `None` for a vector whose squared
     /// length is below [`EFF_ZERO_SQ`] or is not finite.
     ///
-    /// A vector whose squared length is within [`EFF_ZERO_SQ`] of 1 is returned unchanged.
-    /// One whose squared length overflows is first divided by its largest coordinate.
+    /// A vector whose squared length is within [`EFF_ZERO_SQ`] of 1 is returned unchanged (the
+    /// true unit lies within `5e-25` relative of it, so that is its correct rounding).
+    /// Otherwise each component of `v / |v|` is correctly rounded (`fmath::unit2`: one
+    /// rounding of each component from the double-double root that `hypot` takes, the
+    /// near-ties decided exactly), at any length, also past `f64::MAX`: never farther from the
+    /// true direction than any other rounding, upstream's `x / sqrt(x*x + y*y)` included
+    /// (PF1607, research 95 D1).
     #[must_use]
     pub fn normalized(self) -> Option<UnitVec2> {
-        let len_sq = self.length_squared();
-        if len_sq.is_infinite() && self.x.is_finite() && self.y.is_finite() {
-            return (self / self.max_dimension()).normalized();
+        if !self.is_finite() {
+            return None;
         }
-        if !(len_sq >= EFF_ZERO_SQ && len_sq.is_finite()) {
+        let len_sq = self.length_squared();
+        if len_sq < EFF_ZERO_SQ {
             return None;
         }
         if (len_sq - 1.0).abs() > EFF_ZERO_SQ {
-            let len = sm_sqrt(len_sq);
-            return Some(UnitVec2(Self::new(self.x / len, self.y / len)));
+            let (x, y) = crate::fmath::unit2(self.x, self.y);
+            return Some(UnitVec2(Self::new(x, y)));
         }
         Some(UnitVec2(self))
     }
@@ -713,6 +725,25 @@ mod tests {
         assert_eq!(Vec2::new(f64::INFINITY, 1.0).normalized(), None);
         let big = Vec2::new(1e200, -1e200).normalized().unwrap();
         assert!((big.length() - 1.0).abs() < 1e-15 && big.x > 0.0 && big.y < 0.0);
+    }
+
+    /// A vector longer than `f64::MAX` (its `hypot` overflows) still has its direction,
+    /// correctly rounded (dividing by the infinite length gave a zero "unit" vector, PF1607).
+    #[test]
+    fn normalized_past_f64_max_keeps_its_direction() {
+        use core::f64::consts::FRAC_1_SQRT_2;
+        let h = FRAC_1_SQRT_2;
+        for (v, want) in [
+            (Vec2::new(f64::MAX, f64::MAX), Vec2::new(h, h)),
+            (Vec2::new(-f64::MAX, -f64::MAX), Vec2::new(-h, -h)),
+            (Vec2::new(f64::MAX, -f64::MAX), Vec2::new(h, -h)),
+        ] {
+            assert!(v.length().is_infinite());
+            assert_eq!(v.normalized().unwrap().as_vec(), want);
+        }
+        // Long, short side 1: the unit's short side is 1 / MAX, a subnormal, not lost.
+        let u = Vec2::new(f64::MAX, 1.0).normalized().unwrap().as_vec();
+        assert_eq!(u, Vec2::new(1.0, 1.0 / f64::MAX));
     }
 
     #[test]

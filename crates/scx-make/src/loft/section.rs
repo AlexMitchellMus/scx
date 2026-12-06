@@ -599,7 +599,7 @@ pub(super) fn pieces_in(
                 }
             }
             Segment::Ellipse { .. }
-            | Segment::Hyperbola { .. }
+            | Segment::Conic { .. }
             | Segment::Cubic { .. }
             | Segment::Bezier(_) => {
                 let (start, end) = (seg.start(), seg.end());

@@ -69,7 +69,7 @@ impl Segment {
                 self.nearest_of(p, &polynomial_stationary(&[start, c1, c2, end], p)?)
             }
             Self::Bezier(ref b) => self.nearest_of(p, &polynomial_stationary(b.controls(), p)?),
-            Self::Hyperbola {
+            Self::Conic {
                 start,
                 apex,
                 end,

@@ -187,7 +187,7 @@ fn reach(seg: &Segment, d: Vec2) -> (f64, f64) {
         Segment::Line { start, end } => span(&[start, end]),
         Segment::Cubic { start, c1, c2, end } => span(&[start, c1, c2, end]),
         // a hyperbola arc (positive weight) and a Bezier lie in their control hulls
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => span(&[start, apex, end]),
         Segment::Bezier(b) => span(b.controls()),

@@ -343,6 +343,8 @@ pub(crate) fn off_crowded_ends(
 /// end face, as the notch's wall whose own seam stands beside the end): the blend's band would cross the seam
 /// there, past the chain's end, where the pin wraps its section's parameter across the seam
 /// and scx's trim of the edge beside the end meets the seam's vertex instead of the rail.
+/// A seam vertex at the far end of an end face's side edge from the end, within the reach of
+/// the asked edge itself, is near too ([`side_end_in_band`], row `PF1601`).
 ///
 /// Each such seam is turned into the widest gap its face's features leave
 /// ([`Region::Features`]): a seam ending on a notch's wall moves off it onto the rim's arc
@@ -357,7 +359,7 @@ pub(crate) fn off_near_ends(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &Cx<'_>,
-) -> Option<Off> {
+) -> Result<Option<Off>, InsertError> {
     let zone = body.resolution().zone().mm();
     let ends: Vec<VertexId> = asks
         .iter()
@@ -365,6 +367,7 @@ pub(crate) fn off_near_ends(
         .filter_map(|&e| body.edge(e))
         .flat_map(Edge::ends)
         .collect();
+    let mut budget = cx.budget();
     let mut seams: Vec<FaceId> = Vec::new();
     for a in asks {
         let reach = zone + a.size.scale().mm();
@@ -376,12 +379,30 @@ pub(crate) fn off_near_ends(
                     if seams.contains(&f) {
                         continue;
                     }
-                    let near = seam_ends(body, f).into_iter().any(|w| {
-                        !ends.contains(&w)
-                            && body
-                                .vertex(w)
-                                .is_some_and(|w| (w.point() - p).length() <= reach)
-                    });
+                    let mut near = false;
+                    for w in seam_ends(body, f) {
+                        if ends.contains(&w) {
+                            continue;
+                        }
+                        let Some(q) = body.vertex(w).map(scx_brep::Vertex::point) else {
+                            continue;
+                        };
+                        near = (q - p).length() <= reach
+                            || side_end_in_band(
+                                body,
+                                edge,
+                                v.id(),
+                                f,
+                                w,
+                                q,
+                                reach,
+                                &mut budget,
+                                cx,
+                            )?;
+                        if near {
+                            break;
+                        }
+                    }
                     if near {
                         seams.push(f);
                     }
@@ -390,7 +411,7 @@ pub(crate) fn off_near_ends(
         }
     }
     if seams.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut draft = body.edit();
     let mut joins: Vec<EdgeJoin> = Vec::new();
@@ -419,9 +440,66 @@ pub(crate) fn off_near_ends(
             .iter()
             .any(|j| opts.setbacks.iter().any(|s| s.edge == j.absorbed))
     {
-        return None;
+        return Ok(None);
     }
-    mapped(draft, &joins, &asks, cx)
+    Ok(mapped(draft, &joins, &asks, cx))
+}
+
+/// Whether seam vertex `w` (at `q`) of end face `f` at asked `edge`'s end `v` lies within the
+/// blend's band past that end (row `PF1601`, the pin's #21416 notch): `w` ends a side edge of
+/// `f` that leaves `v` (`f` an end face, no face of `edge`), and lies within `reach` (the
+/// zone and the ask's largest size, as for a seam vertex near the end) of `edge` itself. The
+/// band's contact runs along the side edge until it is the ask's size from the edge, which
+/// on a side edge leaving the end aslant lies farther from the end than the size (the notch's
+/// floor rim leaves its corner at 58 degrees to the edge and curves on: the floor's rail meets
+/// it 1.23 from the end for a size of 1), so a seam vertex on that side edge short of the rail's end is
+/// within the size of the edge though not of the end. The end face's seam would then cross
+/// the band's end curve, which scx's trim of the side edge cannot run on across (its rail
+/// lies on the edge's face, not on `f`); the pin traces the end curve across the seam
+/// (`on_across_closed_seam`), scx turns the seam off first, as for a seam near the end.
+///
+/// One foot on `edge`'s curve per such vertex: closed form on lines and circles, the
+/// certified search on a NURBS edge.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] / [`InsertError::Stopped`] from the foot's search,
+/// [`InsertError::Foot`] where `edge`'s curve cannot be inverted.
+#[allow(clippy::too_many_arguments)]
+fn side_end_in_band(
+    body: &Brep,
+    edge: Edge<'_>,
+    v: VertexId,
+    f: FaceId,
+    w: VertexId,
+    q: scx_num::vector3d::Point3,
+    reach: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    if edge.fins().any(|fin| fin.face == f) {
+        return Ok(false);
+    }
+    let side = body.vertex(v).is_some_and(|v| {
+        v.edges().any(|x| {
+            let [a, b] = x.ends();
+            ((a == v.id() && b == w) || (a == w && b == v.id()))
+                && x.fins().any(|fin| fin.face == f)
+        })
+    });
+    if !side {
+        return Ok(false);
+    }
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    let inv = match curve.invert_within(q, Some(interval), budget, cx.stop) {
+        Ok(inv) => inv,
+        Err(scx_curve::CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(scx_curve::CurveError::Stopped) => return Err(InsertError::Stopped),
+        Err(e) => return Err(InsertError::Foot(crate::Unread::Curve(e))),
+    };
+    Ok(curve.foot_within(interval, q, inv).distance <= reach)
 }
 
 /// [`Off`] for `asks` on `body` where a closed face's own seam ends between two pieces of
