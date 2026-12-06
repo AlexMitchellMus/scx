@@ -82,6 +82,7 @@ mod screw_boolean;
 mod seam_turn;
 mod section_nurbs;
 mod sheet_side;
+mod spire;
 mod spline_body;
 mod split_by_sheets;
 mod split_spline_face;
