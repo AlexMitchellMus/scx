@@ -6016,6 +6016,12 @@ impl Insert<'_> {
                             off,
                         } => {
                             let [mitre, cut] = &**two;
+                            // where the mitre ends inside `face`, off every rail (row
+                            // `PF1619`, a turn ending on its end face), the cut's end there
+                            // is a new vertex on that face
+                            for t in [cut.over().min(), cut.over().max()] {
+                                self.vertex_or_new(*vertex, cut.curve().point(t), *face)?;
+                            }
                             let shared = self.shared(*vertex, Some(*slot), mitre)?;
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
@@ -8654,6 +8660,21 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// The vertex at `p` made for `at` already, as [`Insert::vertex_at`] finds it, else a new
+    /// one there on `face`. Unlike [`Insert::vertex_at`], a vertex found is left as it is.
+    fn vertex_or_new(
+        &mut self,
+        at: VertexId,
+        p: Point3,
+        face: FaceId,
+    ) -> Result<VertexId, InsertError> {
+        let near = self
+            .verts
+            .iter()
+            .any(|n| n.at == at && (n.point - p).length() <= self.reach);
+        self.vertex_at(at, p, (!near).then_some(face))
+    }
+
     /// The new vertex at old vertex `at`'s corner within the reach of `p`, else a new one;
     /// `face` is the support of the rail that ends there.
     fn vertex_at(
@@ -9039,6 +9060,12 @@ impl Insert<'_> {
             .edge(x)
             .ok_or(InsertError::Trim { edge: x, vertex: v })?;
         let geom = edge.geometry().clone();
+        // a new vertex holds the edge within the reach, or within the edge's own recorded
+        // accuracy of its curve: an end faces' shared edge re-ended at the cuts' meeting on
+        // the three faces' common point (#3062, [`crate::geom`]) stands that far from its fit
+        let reach = edge
+            .accuracy()
+            .map_or(self.reach, |r| r.acc.length().mm().max(self.reach));
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
@@ -9078,7 +9105,7 @@ impl Insert<'_> {
                 Err(_) => continue,
             };
             let foot = inv.foot();
-            let past = !(foot.distance <= self.reach && interval.contains_value(foot.at, 0.0));
+            let past = !(foot.distance <= reach && interval.contains_value(foot.at, 0.0));
             if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
                 best = Some((past, foot.distance, foot.at, n.id));
             }
@@ -9086,7 +9113,7 @@ impl Insert<'_> {
         let Some((_, d, mut s, id)) = best else {
             return Err(trim);
         };
-        if !(d <= self.reach) {
+        if !(d <= reach) {
             return Err(trim);
         }
         // the edge's other end at the same point: the edge collapses, and the face it

@@ -79,3 +79,23 @@ fn a_hole_whose_rim_is_a_hair_inside_the_top_rim_stays_blind() {
     println!("{counts:?}");
     assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
 }
+
+/// The hole's rim touching the top rim at one point (x = 8.8, row `PF782`, the pin's #18301
+/// body): the hole stays blind, the two rims share the vertex at the touch, in place and
+/// turned about the axis (where the seams no longer line up, they cut both rims there too).
+#[test]
+fn a_hole_whose_rim_touches_the_top_rim_at_a_point_stays_blind() {
+    let want = PI * 50.0 / 3.0 * (625.0 + 250.0 + 100.0) - PI * 1.2 * 1.2 * 10.0;
+    for (turn, counts) in [(0.0, [5, 6, 3]), (PI / 6.0, [5, 8, 5])] {
+        let b = holed(8.8, turn);
+        assert_eq!(solid(&b), counts, "{turn}");
+        let got = vol(&b);
+        assert!((got - want).abs() <= 1e-9 * want, "{turn}: {got} vs {want}");
+        let touch = Point3::new(10.0 * fmath::cos(turn), 10.0 * fmath::sin(turn), 50.0);
+        let at_touch = b
+            .vertices()
+            .filter(|v| v.point().distance(touch) <= 1e-9)
+            .count();
+        assert_eq!(at_touch, 1, "{turn}");
+    }
+}

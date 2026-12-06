@@ -413,10 +413,9 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
 /// third corner, not a point inside, which the strip narrows away from (PF1587). Over the sweep
 /// of chords (shares of the box diagonal) and smallest angles no point gets worse than with the
 /// pin's floor alone: every one is meshed with no fold, and at the finest chord the walls are
-/// meshed at 0.35 and the default angle, where they were refused as folded. At 0.5 they still
-/// fold against the drum's top at the cusp after their mend; each is left out, named Folded, and
-/// not the whole plan, its neighbours holding the edges' points exactly (the PF1587 mend
-/// ruling).
+/// meshed at 0.35 and the default angle, where they were refused as folded. At 0.5 they folded
+/// against the drum's top at the cusp after their mend until the strip from the cusp was cut at
+/// matched stations up both edges (PF1625): now every face is meshed there too.
 #[test]
 fn a_cusp_strip_is_cut_facing_its_corners_over_the_sweep() {
     let calls = super::calls_of(|name| {
@@ -440,61 +439,13 @@ fn a_cusp_strip_is_cut_facing_its_corners_over_the_sweep() {
                         .any(|v| matches!(v, oracle::Violation::Fold { .. })),
                     "{share}/{angle}: {bad:?}"
                 );
-                let out: Vec<usize> = stats.unmeshed.iter().map(|u| u.face.index()).collect();
-                if share == 0.001 && angle == 0.5 {
-                    assert_eq!(out, [3, 5], "{share}/{angle}");
-                    for u in &stats.unmeshed {
-                        assert!(
-                            matches!(
-                                u.reason,
-                                scx_tess::TessError::Defect(scx_tess::TessDefect::Folded { .. })
-                            ),
-                            "{u:?}"
-                        );
-                    }
-                    held_by_neighbours(&b, &m, &out);
-                } else {
-                    assert!(out.is_empty(), "{share}/{angle}: {:?}", stats.unmeshed);
-                }
+                assert!(
+                    stats.unmeshed.is_empty(),
+                    "{share}/{angle}: {:?}",
+                    stats.unmeshed
+                );
             }
         }
     })
     .unwrap_or_else(|l| panic!("{}", l.why()));
-}
-
-/// Each edge of the faces `out` (left out of `m`) that a face kept in `m` uses: every segment
-/// of its polyline is a side of exactly one of that face's triangles, so the face kept holds the
-/// edge's points as they are, with no crack.
-fn held_by_neighbours(b: &Brep, m: &Mesh, out: &[usize]) {
-    for &fi in out {
-        let f = b.faces().nth(fi).unwrap();
-        for lp in f.loops() {
-            for u in lp.uses() {
-                let e = u.edge();
-                let Some(line) = m.edges.iter().find(|l| l.edge == e.id()) else {
-                    continue;
-                };
-                for g in b.faces() {
-                    let gi = g.id().index();
-                    let uses_it = g.loops().any(|l| l.uses().any(|v| v.edge().id() == e.id()));
-                    if gi == fi || out.contains(&gi) || !uses_it {
-                        continue;
-                    }
-                    for w in line.points.windows(2) {
-                        let (p, q) = (w[0], w[1]);
-                        if p == q {
-                            continue;
-                        }
-                        let n = m
-                            .triangles
-                            .iter()
-                            .zip(&m.face_of)
-                            .filter(|(t, of)| of.index() == gi && t.contains(&p) && t.contains(&q))
-                            .count();
-                        assert_eq!(n, 1, "face {gi} on edge {:?} segment {p}-{q}", e.id());
-                    }
-                }
-            }
-        }
-    }
 }

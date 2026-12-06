@@ -39,12 +39,14 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::{acos, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_num::vector3d::{Alignment, Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
@@ -787,6 +789,9 @@ pub(crate) struct Points {
     /// The boundary segments shaping, the pole caps and folds against the boundary asked to
     /// cut, kept across faces until the edges are cut.
     pub(crate) splits: Vec<Split>,
+    /// The cusp strips' stations asked ([`stations`]), kept across faces as `splits` are: a
+    /// segment is cut at every station asked of it, where of `splits` it takes one fraction.
+    pub(crate) stations: Vec<Split>,
     /// Whether the edges may still be cut ([`crate::face::CUT_ROUNDS`] not reached): a fold
     /// [`unfold`] cannot mend then asks the edge segments it leans on halved
     /// ([`Points::leaned`]); past it, it is refused.
@@ -794,6 +799,9 @@ pub(crate) struct Points {
     /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
     /// the last [`unfold`] lean on.
     pub(crate) leaned: Vec<Split>,
+    /// The cusp strips of the face's loops ([`strips`]): their edges are cut so that their
+    /// points face each other before the face is meshed ([`stations`]).
+    pub(crate) strips: Vec<Strip>,
     /// The triangles of the face's pole caps ([`crate::cap`]), kept as they are: each round's
     /// triangulation leaves them out (they lie beyond the caps' rings) and takes them in.
     pub(crate) fans: Vec<[u32; 3]>,
@@ -1059,6 +1067,7 @@ impl Points {
         self.unshaped = None;
         self.limits.clear();
         self.averaged.clear();
+        self.strips.clear();
     }
 
     /// Notes `why` as a limit of the face's shaping, once.
@@ -1235,6 +1244,43 @@ pub(crate) fn curved_face(
     )
 }
 
+/// The place on the face of a loop's corner at the vertex `at`, where the use `prev` ends and
+/// the curved use `this` starts at `here` in the plane, its next point `ahead`; `None` keeps
+/// `here`, the start of `this`'s pcurve (the pin's `boundary`, which places each node from the
+/// pcurve of the use that starts there). Two pcurves meeting at a vertex end where each is
+/// recorded to: one with a recorded bound may start off the vertex by up to it, an exact one
+/// does not. Where `this` has a bound and `prev` a tighter one (or none), and `prev`'s end lies
+/// nearer the vertex on the surface, the corner is that end: at a tangent cusp (PF1542, 16654
+/// call 12's boss wall) a traced end curve's pcurve starting a hair across the exact rim it is
+/// tangent to put the corner outside the face, and the sliver between the rim's chord and the
+/// corner was refined without end. Only an end nearer `here` than `ahead` is taken, so a
+/// pcurve a period along (a seam) keeps its own.
+fn corner(
+    prev: scx_brep::Use<'_>,
+    this: scx_brep::Use<'_>,
+    here: Point2,
+    ahead: Point2,
+    at: Point3,
+    surface: &Surface,
+) -> Option<Point2> {
+    let mine = this.bound()?.acc.length().mm();
+    if prev.bound().is_some_and(|b| b.acc.length().mm() >= mine) {
+        return None;
+    }
+    let UseGeom::Pcurve { curve, interval } = prev.geom() else {
+        return None;
+    };
+    if matches!(prev.edge().shape(), EdgeShape::Collapsed) {
+        return None;
+    }
+    let q = curve.point(match prev.sense() {
+        Sense::Forward => interval.max(),
+        Sense::Reversed => interval.min(),
+    });
+    let nearer = (surface.point(q) - at).length() < (surface.point(here) - at).length();
+    (nearer && (q - here).length() < (ahead - here).length()).then_some(q)
+}
+
 /// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
 /// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked. Returns the
 /// largest chord of the edges' polylines.
@@ -1253,6 +1299,10 @@ pub(crate) fn gather(
 
     for lp in face.loops() {
         let from = s.uv.len();
+        // Where each curved use's first point went, for its corner (`corner`).
+        let mut starts = Vec::new();
+        // Each curved use's edge parameters, in the loop's sense, from its first point.
+        let mut chains: Vec<(Along<'_>, usize, Vec<f64>)> = Vec::new();
         for u in lp.uses() {
             let edge = u.edge();
             let eid = edge.id();
@@ -1291,9 +1341,20 @@ pub(crate) fn gather(
                         if line.points.len() != inner.len() + 2 {
                             return Err(lost());
                         }
+                        starts.push((u, s.uv.len()));
                         let ts = core::iter::once(lo)
                             .chain(inner.iter().copied())
                             .chain(core::iter::once(hi));
+                        if let EdgeShape::Curve {
+                            curve: edge_curve, ..
+                        } = edge.shape()
+                        {
+                            let mut along: Vec<f64> = ts.clone().collect();
+                            if matches!(u.sense(), Sense::Reversed) {
+                                along.reverse();
+                            }
+                            chains.push(((edge_curve, curve), s.uv.len(), along));
+                        }
                         let pts = ts.zip(line.points.iter().copied());
                         // Each use's points but its last, which is the next use's first.
                         let n = line.points.len() - 1;
@@ -1310,6 +1371,26 @@ pub(crate) fn gather(
                         }
                     }
                 }
+            }
+        }
+        let to = s.uv.len();
+        strips(s, from, to, &chains, face.surface());
+        let uses: Vec<_> = lp.uses().collect();
+        for &(u, k) in &starts {
+            let Some(prev) = uses
+                .iter()
+                .position(|w| w.position() == u.position())
+                .and_then(|i| uses.get((i + uses.len() - 1) % uses.len()))
+            else {
+                continue;
+            };
+            let next = if k + 1 < to { k + 1 } else { from };
+            if let (Some(&here), Some(&ahead), Some(&at)) =
+                (s.uv.get(k), s.uv.get(next), s.at.get(k))
+                && let Some(q) = corner(*prev, u, here, ahead, at, face.surface())
+                && let Some(p) = s.uv.get_mut(k)
+            {
+                *p = q;
             }
         }
         // A point repeated in place (a collapsed use beside its neighbour) is one point.
@@ -1433,6 +1514,16 @@ pub(crate) fn refine(
         };
         if !crate::cap::fan_poles(s, surface, min, chord.mm(), &holds).ok_or_else(lost)? {
             shaping = None;
+        }
+    }
+    // A cusp strip whose edges' points do not yet face each other is meshed once they do
+    // ([`Strip`]): its cuts are asked, and the face is meshed again from the edges cut. Past the
+    // cut rounds it is meshed as it is.
+    if s.cut_folds {
+        let asked = stations(s, zone);
+        if !asked.is_empty() {
+            s.stations.extend(asked);
+            return Ok(());
         }
     }
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
@@ -1989,6 +2080,254 @@ fn strip_cuts(
         });
     }
     Some(asked)
+}
+
+/// A strip between two edges of a loop leaving a vertex together (a tangent cusp, PF1625),
+/// over its part narrower than the chord, and the cuts that make the two edges' points face
+/// each other across it.
+///
+/// Across such a strip each edge's chords sag their own way, further than the strip is wide,
+/// so a triangle standing on one edge's chord with its third corner on the other edge, anywhere
+/// but facing one of that chord's ends, leans over (its normal along the chord's sag, not the
+/// surface's) and folds against its neighbours. A triangle whose lone corner faces an end of
+/// the chord it stands on does not: its normal is the chord's cross with the rung, along the
+/// surface's. So the strip is meshed as a ladder: each point of either edge gets a point of the
+/// other edge facing it (its station: where that edge's curve is square in space to the facing
+/// chord, through the point), and the triangulation, the two rows matched, joins them by rungs.
+/// No point inside helps, the strip narrowing to the cusp as fast as the chords sag; and a fan
+/// from the cusp's vertex lies along one edge, flat across the surface.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Strip {
+    /// The cuts that put a station on its facing chord, each with the lengths in space of the
+    /// two pieces it makes.
+    cuts: Vec<(Split, [f64; 2])>,
+}
+
+/// Finds the cusp strips of the loop of `s` gathered at `[from, to)` ([`Strip`]), into
+/// `s.strips`. `chains` holds each curved use's curve, the place of its first point and its
+/// edge parameters along the loop; a use's last point is the next one's first. Two uses one
+/// after the other leave their shared vertex as a strip where the first point taken along
+/// them (the nearer, by its fraction along the other's chord facing it) is lower than the
+/// chord above that chord ([`crate::shape::narrower_than`], the pin's narrow rule); the strip
+/// runs while each next point is. A vertex where the two edges part at an angle stops at once,
+/// and one edge used twice (a seam, its two uses one curve in space) is no strip.
+fn strips(
+    s: &mut Points,
+    from: usize,
+    to: usize,
+    chains: &[(Along<'_>, usize, Vec<f64>)],
+    surface: &Surface,
+) {
+    let n = chains.len();
+    for (k, (curve_b, start_b, ts_b)) in chains.iter().enumerate() {
+        let Some((curve_a, start_a, ts_a)) = chains.get((k + n - 1) % n).filter(|_| n > 1) else {
+            continue;
+        };
+        // The place of a chain's `j`th point: the last is the next use's first.
+        let place = |start: usize, len: usize, j: usize| {
+            let p = start + j;
+            if j + 1 == len && p >= to { from } else { p }
+        };
+        let (la, lb) = (ts_a.len(), ts_b.len());
+        if la < 2
+            || lb < 2
+            || place(*start_a, la, la - 1) != *start_b
+            || core::ptr::eq(curve_a.0, curve_b.0)
+        {
+            continue;
+        }
+        // From the vertex along each: `a` backwards over the first use, `b` forwards.
+        let a: Vec<(f64, usize)> = (0..la)
+            .rev()
+            .map(|j| {
+                (
+                    ts_a.get(j).copied().unwrap_or(f64::NAN),
+                    place(*start_a, la, j),
+                )
+            })
+            .collect();
+        let b: Vec<(f64, usize)> = (0..lb)
+            .map(|j| {
+                (
+                    ts_b.get(j).copied().unwrap_or(f64::NAN),
+                    place(*start_b, lb, j),
+                )
+            })
+            .collect();
+        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface) {
+            s.strips.push(strip);
+        }
+    }
+}
+
+/// The strip leaving the vertex the chains `a` and `b` (each its curve and its points'
+/// parameters and places in `s`, from the vertex) share, `None` where they leave it at an
+/// angle (more than [`PARALLEL_ANGLE_RAD`] apart) or no point of the strip needs a cut.
+fn strip(
+    s: &Points,
+    a: (Along<'_>, &[(f64, usize)]),
+    b: (Along<'_>, &[(f64, usize)]),
+    surface: &Surface,
+) -> Option<Strip> {
+    // Only a tangency pinches: chains leaving the vertex at an angle part at once.
+    let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
+        let (t0, t1) = (ch.first()?.0, ch.get(1)?.0);
+        let up = t1 > t0;
+        let d =
+            c.0.jet::<1>(t0, if up { Approach::Above } else { Approach::Below })
+                .d[0];
+        Some(if up { d } else { -d })
+    };
+    let (da, db) = (out(a)?, out(b)?);
+    if da.alignment(db, PARALLEL_ANGLE_RAD) != Alignment::Same {
+        return None;
+    }
+    let at = |p: usize| s.at.get(p).copied();
+    let mesh = |p: usize| s.mesh.get(p).copied().flatten();
+    // The fraction along the chord `[p, q]` facing `x`.
+    let along = |x: Point3, p: Point3, q: Point3| {
+        let d = q - p;
+        (x - p).dot(d) / d.length_squared()
+    };
+    let mut strip = Strip::default();
+    let (mut i, mut j) = (0, 0);
+    while let (Some(&a1), Some(&b1)) = (a.1.get(i + 1), b.1.get(j + 1)) {
+        let (a0, b0) = (*a.1.get(i)?, *b.1.get(j)?);
+        let fa = along(at(a1.1)?, at(b0.1)?, at(b1.1)?);
+        // The next point along the strip, the chord facing it and the fraction there.
+        let (x, mine, (curve, y0, y1), f) = if fa < 1.0 {
+            i += 1;
+            (a1, (a.1, i), (b.0, b0, b1), fa)
+        } else {
+            j += 1;
+            (
+                b1,
+                (b.1, j),
+                (a.0, a0, a1),
+                along(at(b1.1)?, at(a0.1)?, at(a1.1)?),
+            )
+        };
+        let (px, p0, p1) = (at(x.1)?, at(y0.1)?, at(y1.1)?);
+        // The nearer of two points facing each other reads a hair past the other's chord end.
+        let f = f.clamp(0.0, 1.0);
+        if f.is_nan() || !crate::shape::narrower_than([p0, p1, px], s.tol) {
+            break;
+        }
+        // A triangle on the chord with its corner at `x` that does not lean ([`leans`]) needs
+        // no cut: `x` faces the chord's end near enough (a station of the other edge's chord
+        // is not quite one of this chord's back, the two chords not parallel).
+        let normal =
+            s.uv.get(x.1)
+                .and_then(|&g| surface.normal(g, [Approach::Above; 2]))?
+                .as_vec();
+        let leaning = |p: Point3, q: Point3| {
+            let n = (q - p).cross(px - p);
+            leans(n.dot(normal).abs(), n)
+        };
+        if f > 0.0 && f < 1.0 && leaning(p0, p1) {
+            let t = station(curve.0, y0.0, y1.0, px, p1 - p0);
+            let q = curve.0.point(t);
+            // Where the edges stand off the surface by more than the strip is wide, the rung
+            // to the station leans too: the cut would not mend it, and is not asked.
+            if leaning(p0, q) || leaning(q, p1) {
+                continue;
+            }
+            // Where the strip is narrower in the plane than the pcurves are true, the station's
+            // place in the plane may fall across `x`'s own edge: the cut would cross it, and
+            // is not asked.
+            if crosses_own(s, mine, curve.1.point(t), [y0.1, y1.1]) {
+                continue;
+            }
+            let (m0, m1) = (mesh(y0.1)?, mesh(y1.1)?);
+            // The fraction is read from the smaller mesh index, as [`Split::at`] is.
+            let (t0, t1) = if m0 < m1 { (y0.0, y1.0) } else { (y1.0, y0.0) };
+            let cut = Split {
+                ends: [m0.min(m1), m0.max(m1)],
+                at: (t - t0) / (t1 - t0),
+            };
+            strip
+                .cuts
+                .push((cut, [(q - p0).length(), (p1 - q).length()]));
+        }
+    }
+    (!strip.cuts.is_empty()).then_some(strip)
+}
+
+/// A curved use's curve in space and its pcurve, which share their parameter.
+type Along<'a> = (&'a Curve, &'a Curve2);
+
+/// Whether the point `g` of the plane lies across the chain `mine` (its points' parameters and
+/// places in `s`, at its `k`th point) from the chord `ends` of the other edge it would be put
+/// on: on the other side of a segment beside its `k`th point that it faces.
+fn crosses_own(
+    s: &Points,
+    (chain, k): (&[(f64, usize)], usize),
+    g: Point2,
+    ends: [usize; 2],
+) -> bool {
+    let uv = |p: usize| s.uv.get(p).copied();
+    let side =
+        |p: Point2, q: Point2, r: Point2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let Some(x) = chain.get(k).and_then(|c| uv(c.1)) else {
+        return true;
+    };
+    for n in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
+        let Some(m) = chain.get(n).and_then(|c| uv(c.1)) else {
+            continue;
+        };
+        let d = Point2::new(m.x - x.x, m.y - x.y);
+        let f = ((g.x - x.x) * d.x + (g.y - x.y) * d.y) / (d.x * d.x + d.y * d.y);
+        if !(0.0..=1.0).contains(&f) {
+            continue;
+        }
+        // The chord's end off this segment's line tells the side the station must keep.
+        let Some(want) = ends
+            .iter()
+            .filter_map(|&e| uv(e))
+            .map(|e| side(x, m, e))
+            .find(|v| *v != 0.0)
+        else {
+            continue;
+        };
+        if side(x, m, g) * want <= 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The parameter between `t0` and `t1` where `curve` is square in space to the chord direction
+/// `d` through `x` (`x` facing the chord between them): found by halving, to the last bit, as
+/// the curve's place along a chord of its own runs one way over it.
+fn station(curve: &Curve, t0: f64, t1: f64, x: Point3, d: Vec3) -> f64 {
+    let g = |t: f64| (curve.point(t) - x).dot(d);
+    let (mut lo, mut hi) = (t0, t1);
+    let below = g(lo) <= 0.0;
+    loop {
+        let mid = 0.5 * (lo + hi);
+        if mid == lo || mid == hi {
+            break;
+        }
+        if (g(mid) <= 0.0) == below {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    if g(lo).abs() <= g(hi).abs() { lo } else { hi }
+}
+
+/// The cuts still to make on the cusp strips of `s` ([`Strip`]): those whose two pieces are
+/// each longer than [`crate::shape::cuttable`] lets a segment be, the rest already facing a
+/// point within that.
+fn stations(s: &Points, zone: f64) -> Vec<Split> {
+    let shortest = crate::shape::SHORTEST * zone;
+    s.strips
+        .iter()
+        .flat_map(|st| st.cuts.iter())
+        .filter(|(_, [p, q])| *p > shortest && *q > shortest)
+        .map(|(c, _)| *c)
+        .collect()
 }
 
 /// The `uv` middle of the side `[p, q]` of `s`, where [`split`] puts its point. `None` for an

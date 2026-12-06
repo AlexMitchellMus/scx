@@ -33,7 +33,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::algebraic::Fitted;
@@ -478,6 +478,56 @@ impl Implicit {
         }
         let m = 1.0 + 2.0 * self.eta;
         Some((up(n.hi * m), (n.lo / m) * (1.0 - gamma(4))))
+    }
+}
+
+/// The most Newton steps [`Implicit::common_point`] takes (the pin's `COMMON_POINT_STEPS`): a
+/// bound on the loop; convergence is checked at each step, never assumed.
+const COMMON_POINT_STEPS: usize = 32;
+
+impl Implicit {
+    /// The common point of the three forms nearest `start`, by Newton's method on their
+    /// equations (the pin's `common_point`, #3062): each step solves `g_i . dx = -f_i` by
+    /// Cramer's rule at the point. `None` where the gradients do not span space at a step
+    /// (their triple product at most `1e-12` of their lengths' product), or the
+    /// steps do not settle within rounding of `start`'s size in [`COMMON_POINT_STEPS`]. A
+    /// point already there to rounding (within 8 epsilon of its size) is `start` itself, bit
+    /// for bit, as the pin leaves a vertex the crossing placed exactly.
+    ///
+    /// The zero sets are the kinds' surfaces to within [`Implicit::shift`], and the point is
+    /// on them to the rounding of the last step: a solve, not a proof.
+    #[must_use]
+    pub fn common_point(forms: [&Self; 3], start: Point3) -> Option<Point3> {
+        let size = 1.0 + start.max_dimension();
+        let mut x = start;
+        for _ in 0..COMMON_POINT_STEPS {
+            let at = Vec3::new(Ivl::from(x.x), Ivl::from(x.y), Ivl::from(x.z));
+            let row = |f: &Self| {
+                let g = f.grad(at);
+                (
+                    f.value(at).mid(),
+                    Vec3::new(g.x.mid(), g.y.mid(), g.z.mid()),
+                )
+            };
+            let [(f0, g0), (f1, g1), (f2, g2)] = forms.map(row);
+            let det = g0.dot(g1.cross(g2));
+            let scale = g0.length() * g1.length() * g2.length();
+            // the pin's `EFF_ZERO` against the lengths' product
+            if det.is_nan() || det.abs() <= scx_num::math::EFF_ZERO * scale {
+                return None;
+            }
+            let dx = (g1.cross(g2) * -f0 + g2.cross(g0) * -f1 + g0.cross(g1) * -f2) * (1.0 / det);
+            x += dx;
+            if dx.length() <= 4.0 * f64::EPSILON * size {
+                let moved = (x - start).length();
+                return Some(if moved <= 8.0 * f64::EPSILON * size {
+                    start
+                } else {
+                    x
+                });
+            }
+        }
+        None
     }
 }
 
