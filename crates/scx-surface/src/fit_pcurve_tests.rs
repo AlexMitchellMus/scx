@@ -712,3 +712,117 @@ fn a_curve_swinging_round_a_cylinder_and_back_fits_on_one_copy() {
         assert!((p.x - q.x).abs() <= 1e-6, "swing {swing}: {p:?} {q:?}");
     }
 }
+
+/// The hyperboloid of one sheet that a line revolves into: a procedural surface (its net is
+/// built by rule and certified within its bound), not a NURBS one.
+fn hyperboloid() -> (Surface, f64) {
+    use crate::{NetProof, Procedural, Revolution};
+    let g =
+        Curve::Line(Line::through(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.5, 1.0)).unwrap());
+    let r = Revolution::new(&g, span(0.0, 1.0), Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let p = Procedural::new(r).unwrap();
+    let NetProof::Certified { bound } = p.proof() else {
+        panic!("a revolution's net is certified: {:?}", p.proof());
+    };
+    (Surface::Procedural(Arc::new(p)), bound)
+}
+
+/// PF1217 (non-blend procedurals, rig 23057): a circle of a procedural revolution, part of a
+/// turn and a whole turn from its seam round to it, is fitted on the revolution's own uv (its net's feet)
+/// and certified on the surface itself, its net's gap widened by the bound.
+#[test]
+fn a_circle_on_a_procedural_revolution_fits_within_each_aim() {
+    let (face, bound) = hyperboloid();
+    // At height h the hyperboloid's radius is |(1 + h, h / 2)|.
+    let h = 0.5;
+    let r = fmath::hypot(1.0 + h, 0.5 * h);
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, h),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+    let truth = |t: f64| Point3::new(r * fmath::cos(t), r * fmath::sin(t), h);
+    let stop = Stop::new();
+    // The seam (the generator, `u = 0`) is at the angle of `(1 + h, h / 2)`: a whole turn from
+    // it keeps to one copy of `u` (one from elsewhere crosses it, `Jumps`, and is split).
+    let seam = fmath::atan2(0.5 * h, 1.0 + h);
+    for over in [span(0.5, 3.5), span(seam, seam + TAU)] {
+        for within in [1e-3, 1e-6] {
+            let mut budget = Budget::unlimited();
+            let aim = PcurveAim::within(within);
+            // `fit_pcurve` finds this circle's exact pcurve (an iso line): the spline is
+            // asked for directly.
+            let fit = spline_pcurve(&circle, &face, over, aim, res(1e-9), &mut budget, &stop);
+            let fit = fit.unwrap_or_else(|e| panic!("{over:?} {within}: {e:?}"));
+            assert!(fit.bound <= within, "{within}: {}", fit.bound);
+            let (to_edge, to_truth) = sampled(&face, &fit.curve(), &circle, truth, over, 2000);
+            assert!(
+                to_edge <= within && to_truth <= within + 1e-12,
+                "{over:?} {within}: {to_edge} {to_truth} (bound {bound})"
+            );
+        }
+    }
+}
+
+/// A procedural face whose net's bound leaves no room under the aim is refused up front.
+#[test]
+fn a_procedural_net_no_nearer_than_the_aim_is_refused() {
+    let (face, bound) = hyperboloid();
+    let (h, r) = (0.5, fmath::hypot(1.5, 0.25));
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, h),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+    let mut budget = Budget::unlimited();
+    let within = if bound > 0.0 {
+        bound
+    } else {
+        f64::MIN_POSITIVE
+    };
+    // An aim at or under the bound (0 is no aim at all, refused as such).
+    let aim = PcurveAim::within(within);
+    let e = spline_pcurve(
+        &circle,
+        &face,
+        span(0.5, 3.5),
+        aim,
+        res(1e-9),
+        &mut budget,
+        &Stop::new(),
+    );
+    assert_eq!(e, Err(PcurveFitError::ProceduralFace));
+    assert_eq!(budget.used(), 0);
+}
+
+/// A curve along a procedural revolution's start (its generator at `u = 0`), turned a
+/// rounding-sized angle either way off it (rig 23057 tilted by 1e-9): its feet past the net's
+/// box are taken on the box's edge, where the net's bound holds, and the fit is certified.
+#[test]
+fn a_generator_turned_off_a_procedural_revolution_fits_on_its_edge() {
+    let (face, _) = hyperboloid();
+    let stop = Stop::new();
+    for turn in [-1e-9, 1e-9] {
+        let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+        let at = |p: Point3| Point3::new(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+        let g = Curve::Line(
+            Line::through(
+                at(Point3::new(1.0, 0.0, 0.0)),
+                at(Point3::new(2.0, 0.5, 1.0)),
+            )
+            .unwrap(),
+        );
+        let over = span(0.0, 1.0);
+        let mut budget = Budget::unlimited();
+        let aim = PcurveAim::within(1e-6);
+        let fit = spline_pcurve(&g, &face, over, aim, res(1e-9), &mut budget, &stop);
+        let fit = fit.unwrap_or_else(|e| panic!("{turn}: {e:?}"));
+        assert!(fit.bound <= 1e-6, "{turn}: {}", fit.bound);
+        let (to_edge, _) = sampled(&face, &fit.curve(), &g, |t| g.point(t), over, 500);
+        assert!(to_edge <= 1e-6, "{turn}: {to_edge}");
+    }
+}

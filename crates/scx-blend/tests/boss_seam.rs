@@ -49,6 +49,9 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// A 40 x 40 x 5 plate with a boss of radius 8 standing 10 on its middle, the boss's wall cut
 /// in two by the plane `z = seam`: a band from the plate up to the cut, and the rest of the
 /// wall above it.
+/// (Row `PF1272`: the cut's frame had put the plane at `x = 0`, so the test cut the wall in
+/// halves and never crossed a seam; on the plane `z = seam` the foot stays one closed edge, as
+/// the pin's, and its band below the cut is consumed whole.)
 fn boss_with_a_seam(seam: f64) -> Brep {
     let doc = Document::default();
     let p = Point2::new;
@@ -85,8 +88,8 @@ fn boss_with_a_seam(seam: f64) -> Brep {
     assert_eq!(walls.len(), 1);
     let cut = Frame::new(
         Point3::new(0.0, 0.0, seam),
+        Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap();
     let tool = Surface::Plane(Plane::new(cut));
@@ -104,12 +107,17 @@ fn boss_with_a_seam(seam: f64) -> Brep {
 /// The edges of the boss's foot: those whose middle lies on the circle of radius [`RADIUS`]
 /// about the axis at `z = 5` (the cut may leave it in more than one piece).
 fn foot(body: &Brep) -> Vec<EdgeId> {
+    rim_at(body, 5.0)
+}
+
+/// The edges whose middle lies on the circle of radius [`RADIUS`] about the axis at `z`.
+fn rim_at(body: &Brep, z: f64) -> Vec<EdgeId> {
     let found: Vec<EdgeId> = body
         .edges()
         .filter(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
                 let q = curve.point(interval.mid());
-                (q.z - 5.0).abs() <= 1e-9 && (fmath::hypot(q.x, q.y) - RADIUS).abs() <= 1e-9
+                (q.z - z).abs() <= 1e-9 && (fmath::hypot(q.x, q.y) - RADIUS).abs() <= 1e-9
             }
             EdgeShape::Collapsed => false,
         })
@@ -171,6 +179,75 @@ fn a_blend_at_a_boss_s_foot_runs_on_across_a_seam_in_its_wall() {
             .body;
         sound(&got);
         let want = solid + 2.0 * PI * (RADIUS + out) * area;
+        let v = vol(&got);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{chamfer} {size}: {v}, expected {want}"
+        );
+    }
+}
+
+/// A round bar of radius [`RADIUS`] standing 10 on `z = 0`, its wall cut in two by the plane
+/// `z = seam`: a band from the bottom rim up to the cut, and the rest of the wall above it.
+/// The bottom rim stays one closed edge, as the pin's boss foot is one (row `PF1272`).
+fn bar_with_a_seam(seam: f64) -> Brep {
+    let doc = Document::default();
+    let made = made::cylinder(&Frame::WORLD, mm(RADIUS), mm(10.0), &doc).unwrap();
+    let cut = Frame::new(
+        Point3::new(0.0, 0.0, seam),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tool = Surface::Plane(Plane::new(cut));
+    with_cx(|cx| split_faces(&made.body, &[made.faces.wall], &[Tool::Surface(&tool)], cx))
+        .unwrap()
+        .body
+}
+
+/// The pin's boss foot is one closed edge, so its band below the seam is a coaxial cylinder
+/// band (the rim, the seam circle and the wall's seam line), not a strip of four edges, and
+/// the round rolled over onto the wall above consumes the band whole (row `PF1272`; it was
+/// refused `NotStrip`). The same on a bar's bottom rim, one closed edge, chamfered or rounded
+/// wider than the band: the volume is the bar's less the ring Pappus gives for the section
+/// cut off, a chamfer `d` the triangle `d^2 / 2` whose centroid lies `d / 3` in from the
+/// wall, a round `r` the spandrel `r^2 (1 - pi / 4)` whose centroid lies
+/// `r (5 / 6 - pi / 4) / (1 - pi / 4)` in.
+#[test]
+fn a_bar_rim_blended_past_a_band_below_a_seam_rolls_onto_the_wall_above() {
+    let seam = 1.0;
+    let solid = PI * RADIUS * RADIUS * 10.0;
+    for (chamfer, size) in [(true, 0.9), (true, 2.0), (true, 3.0), (false, 3.0)] {
+        let b = bar_with_a_seam(seam);
+        let edges = rim_at(&b, 0.0);
+        assert_eq!(edges.len(), 1, "the bottom rim is one edge");
+        let (size_of, section, area, inset) = if chamfer {
+            (
+                Size::Chamfer(Chamfer::Equal(mm(size))),
+                Section::Chord,
+                0.5 * size * size,
+                size / 3.0,
+            )
+        } else {
+            let area = size * size * (1.0 - PI / 4.0);
+            (
+                Size::Radius(mm(size)),
+                Section::Circle,
+                area,
+                size * (5.0 / 6.0 - PI / 4.0) / (1.0 - PI / 4.0),
+            )
+        };
+        let asks = [BlendAsk {
+            edges,
+            size: size_of,
+            section,
+        }];
+        let got = with_cx(|cx| blend(&b, &asks, cx))
+            .unwrap_or_else(|err| panic!("{chamfer} {size}: {err:?}"))
+            .done
+            .body;
+        sound(&got);
+        let want = solid - 2.0 * PI * (RADIUS - inset) * area;
         let v = vol(&got);
         assert!(
             (v - want).abs() <= 1e-9 * want,

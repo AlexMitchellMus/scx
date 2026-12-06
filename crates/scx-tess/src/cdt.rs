@@ -188,6 +188,31 @@ pub fn triangulate(
     segments: &[[u32; 2]],
     budget: &mut Budget,
 ) -> Result<Vec<[u32; 3]>, CdtError> {
+    triangulate_as(points, segments, Lenient::No, budget)
+}
+
+/// Whether [`triangulate_as`] leaves out the segments that cross one already kept (the pin's
+/// `Fill::lenient`): the last resort of a display plan for a face whose boundary crosses
+/// itself in its `uv` ([`crate::face::plan`]), so the display has no hole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Lenient {
+    /// Two segments crossing are refused ([`CdtError::Crossing`]).
+    #[default]
+    No,
+    /// A segment, or the part of one past a point it runs through, that crosses a segment
+    /// already kept is left out, and the triangles inside are those an odd number of kept
+    /// segments from the outside along the first path that reaches them: no
+    /// [`CdtError::Parity`], and a triangle on the enclosing triangle's corners is left out.
+    Yes,
+}
+
+/// [`triangulate`], or with `lenient` its lenient fill ([`Lenient::Yes`]).
+pub(crate) fn triangulate_as(
+    points: &[Point2],
+    segments: &[[u32; 2]],
+    lenient: Lenient,
+    budget: &mut Budget,
+) -> Result<Vec<[u32; 3]>, CdtError> {
     if points.len() >= (NONE - 3) as usize {
         return Err(CdtError::TooLarge {
             points: points.len(),
@@ -257,9 +282,9 @@ pub fn triangulate(
         let (Some(&a), Some(&b)) = (order.get(ra as usize), order.get(rb as usize)) else {
             return Err(CdtError::Lost);
         };
-        t.constrain(a, b, budget)?;
+        t.constrain(a, b, lenient, budget)?;
     }
-    t.inside()
+    t.inside(lenient)
 }
 
 /// Each point's place on a Hilbert curve of order 16 over the points' bounding box.
@@ -680,14 +705,25 @@ impl Cdt {
         Ok(())
     }
 
-    fn constrain(&mut self, a: u32, b: u32, budget: &mut Budget) -> Result<(), CdtError> {
+    fn constrain(
+        &mut self,
+        a: u32,
+        b: u32,
+        lenient: Lenient,
+        budget: &mut Budget,
+    ) -> Result<(), CdtError> {
         let mut todo = vec![(a, b)];
         while let Some((a, b)) = todo.pop() {
             if let Some((t, k)) = self.side(a, b)? {
                 self.mark(t, k)?;
                 continue;
             }
-            match self.crossed(a, b)? {
+            // `crossed` only reads, so a piece left out changes nothing.
+            let walk = match self.crossed(a, b) {
+                Err(CdtError::Crossing) if lenient == Lenient::Yes => continue,
+                walk => walk?,
+            };
+            match walk {
                 Walk::Hit(w) => todo.extend([(w, b), (a, w)]),
                 Walk::Crossed(sides) => {
                     let made = self.clear(a, b, sides, budget)?;
@@ -816,7 +852,7 @@ impl Cdt {
     }
 
     /// The triangles on the odd side of the constraints, input corners only.
-    fn inside(&self) -> Result<Vec<[u32; 3]>, CdtError> {
+    fn inside(&self, lenient: Lenient) -> Result<Vec<[u32; 3]>, CdtError> {
         const UNSEEN: u8 = 2;
         let mut side = vec![UNSEEN; self.tris.len()];
         let start = *self.at.get(self.n as usize).ok_or(CdtError::Lost)?;
@@ -836,7 +872,7 @@ impl Cdt {
                         *slot = want;
                         stack.push(u);
                     }
-                    got if got != want => return Err(CdtError::Parity),
+                    got if got != want && lenient == Lenient::No => return Err(CdtError::Parity),
                     _ => {}
                 }
             }
@@ -845,6 +881,9 @@ impl Cdt {
         for (tri, &s) in self.tris.iter().zip(&side) {
             if s == 1 {
                 if tri.v.iter().any(|&v| v >= self.n) {
+                    if lenient == Lenient::Yes {
+                        continue;
+                    }
                     return Err(CdtError::Parity);
                 }
                 out.push(tri.v);
@@ -1208,6 +1247,33 @@ mod tests {
         let tris = run(&pts, &segs).unwrap();
         assert!((area(&pts, &tris) - 4.0).abs() < 1e-12);
         assert_eq!(tris.len(), 4);
+    }
+
+    /// The pin's `crossing_loops_are_refused_unless_lenient`: a bow tie (its two diagonals
+    /// cross) is refused, and filled leniently with the crossing side left out, the triangles
+    /// counter-clockwise and within the square the points span (PF1475).
+    #[test]
+    fn crossing_loops_are_refused_unless_lenient() {
+        let pts = vec![p(0.0, 0.0), p(1.0, 1.0), p(1.0, 0.0), p(0.0, 1.0)];
+        let segs = vec![[0, 1], [1, 2], [2, 3], [3, 0]];
+        assert_eq!(run(&pts, &segs), Err(CdtError::Crossing));
+        let tris = triangulate_as(&pts, &segs, Lenient::Yes, &mut Budget::unlimited()).unwrap();
+        assert!(!tris.is_empty());
+        for &[a, b, c] in &tris {
+            assert_eq!(
+                orient2d(pts[a as usize], pts[b as usize], pts[c as usize]),
+                Ordering::Greater
+            );
+        }
+        let filled = area(&pts, &tris);
+        assert!(filled > 0.0 && filled <= 1.0 + 1e-12, "{filled}");
+        // With nothing crossing, the lenient fill is the strict one.
+        let square = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
+        let sides = vec![[0, 1], [1, 2], [2, 3], [3, 0]];
+        assert_eq!(
+            triangulate_as(&square, &sides, Lenient::Yes, &mut Budget::unlimited()),
+            run(&square, &sides)
+        );
     }
 
     /// Coordinates far below the rest are exact input, not noise: a square whose corners sit

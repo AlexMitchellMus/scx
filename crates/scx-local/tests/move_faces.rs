@@ -135,6 +135,63 @@ fn a_top_turned_about_its_mid_line_gains_what_it_loses() {
 }
 
 #[test]
+fn a_top_turned_then_lifted_is_the_pins_face_motion() {
+    // The pin's `transform_face` (rig shell/transform-face-tilt): the top turned 45 degrees
+    // about the x line through (0, 0, 10), then lifted 2: the roof z = 12 + y over the
+    // 10 x 10 base, mean height 17, 1700.
+    let m = cube();
+    let by = Motion::TurnThenShift {
+        point: Point3::new(0.0, 0.0, 10.0),
+        axis: unit(1.0, 0.0, 0.0),
+        angle: 45.0 * DEG,
+        shift: Vec3::new(0.0, 0.0, 2.0),
+    };
+    moved(&m.body, &[m.faces.top], by, 1700.0);
+    // The turn comes first: lifted first and then turned about the same line, the roof (2
+    // from the line) is z = 10 + 2 sqrt(2) + y, mean height 15 + 2 sqrt(2).
+    let turned = Motion::Rotate {
+        point: Point3::new(0.0, 0.0, 10.0),
+        axis: unit(1.0, 0.0, 0.0),
+        angle: 45.0 * DEG,
+    };
+    let lifted = mv(&m.body, &[m.faces.top], t(0.0, 0.0, 2.0)).unwrap().body;
+    assert!(lifted.face(m.faces.top).is_some());
+    moved(
+        &lifted,
+        &[m.faces.top],
+        turned,
+        100.0 * (15.0 + 2.0 * 2.0_f64.sqrt()),
+    );
+    // No turn is the translation; no shift the rotation.
+    let no_turn = Motion::TurnThenShift {
+        point: Point3::new(0.0, 0.0, 10.0),
+        axis: unit(1.0, 0.0, 0.0),
+        angle: 0.0,
+        shift: Vec3::new(0.0, 0.0, 2.0),
+    };
+    moved(&m.body, &[m.faces.top], no_turn, 1200.0);
+    let no_shift = Motion::TurnThenShift {
+        point: Point3::new(0.0, 0.0, 10.0),
+        axis: unit(1.0, 0.0, 0.0),
+        angle: 45.0 * DEG,
+        shift: Vec3::ZERO,
+    };
+    moved(&m.body, &[m.faces.top], no_shift, 1500.0);
+    let bad = Motion::TurnThenShift {
+        point: Point3::new(0.0, 0.0, 10.0),
+        axis: unit(1.0, 0.0, 0.0),
+        angle: 0.1,
+        shift: Vec3::new(f64::NAN, 0.0, 0.0),
+    };
+    assert!(matches!(
+        mv(&m.body, &[m.faces.top], bad),
+        Err(LocalError::Refused(LocalRefusal::Move(
+            MoveRefusal::NotFinite
+        )))
+    ));
+}
+
+#[test]
 fn offsets_go_along_the_outward_normal() {
     let m = cube();
     moved(&m.body, &[m.faces.top], Motion::Offset(mm(2.0)), 1200.0);
