@@ -46922,6 +46922,57 @@ Tests: scx-surface `intersect::ruling::tests::a_line_on_an_end_ruling_square_to_
 sampled: none. retries: none. slow-downs: none known, not measured with a counter (the closed form replaces a net
 read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
 products). solidcore bugs: none. pin-shape: none.
+## kc-make9 slice 1 as built (2026-12-06): an island past the rim at a tilted corner next to an arc
+
+KC-18 item 2 (tier S, the 12-06 coordinator ruling on it). The arched chain `(0,0)-(0,4)` then a half circle over the top
+to `(3,4)`, in the frame tilted 0.1 facing back, up 5 then a corner onto a quarter turning back up (back lca), and its
+mirror (tilt acl), was refused `CornerOnArc`: the mitre plane cuts the line run's arc wall out to the path's start
+(x 0.112) and back in (x 2.888), so the trim dropped the island between the rim and the plane near the chain's end,
+and the gap's arriving cut was two paths. Now:
+
+- `cornered::swept` trims each chain run keeping, besides the core point, every chain vertex placed on the run's free
+  rim (an open path's end) that stands on the kept side of the mitre plane by more than the zone (it lies in no
+  dropped region: those lie past the plane). `gap::Rim` carries the rim section's axes.
+- `gap::Cut::of` takes the run's rim: two open cut paths that each end on the rim become one path from one to the
+  other; `lens` already closes pieces that part with a straight edge, here on the line the rim's plane and the mitre
+  plane share (a free edge of the sheet). More than two paths stays `CornerOnArc`.
+- kc-make8's WIP `Reach::Rim` / `Cut::end_on` (bounding a chain-end image past the rim) is dropped: no case reaches it.
+
+- `smlib_sweeps::cornered (sheet, tilted chain, island past the rim) -> scx_make sweep::cornered::swept +
+  sweep::gap::Cut::of (partial: a chain end whose image lies past the rim, and cuts of three or more paths, stay
+  CornerOnArc)`. No pin ledger key (as kc-make8).
+
+**Numbers.** Both build: 6 faces, 18 edges, 11 free, scx_check clean (Sheet), 106.490478859 / 106.490479154 (mirrors
+agree to 3e-10). Runs 105.247779830 (line run 11.543839201 = plane 11.187872519 + island pieces 2 x 0.177983341; arc
+run 37.581356596 + 56.122584032), gap face 1.242699029. App (pin 303f928276 probe `TILT2`): 5 faces, 16 edges, 13
+free, 105.247780372 / 105.247780361: the runs with the island loose and the gap open (docs/12
+`sheet-arc-corner-sewn-over`, bullet added). Truth by quadrature of the closed-form walls along the chain (line run:
+generator from the rim to the plane; arc run: `|c' x (a x w)|` times the turn from the plane to the arc's end):
+line run 11.5438391991, arc run 37.5813571064 + 56.1225840013, runs 105.2477803068. The app is 5.4e-8 off, scx
+4.8e-7 (4.6e-9 rel), all on the arc run's wall of the chain's line; that face's cut edges on the mitre plane record
+1.02e-6 and 5.3e-7 (the Boolean's curve on the procedural revolution), which covers it.
+
+**Law cases (not built, reported).** Tilt lca arc and back acl arc stay refused `Law` crossing (`along::one_way`, the
+hull's rate about the arc's axis changes sign). The app builds 128.405433815 (6 faces, 9 free), and the truth by
+the same quadrature is 128.4054338191 (line run 77.6148703635 with its lead, arc run 50.7905634556 with its lead):
+the profile passes 0.495 from the quarter's axis and does not cross it; each section point's (axial, radius) is
+distinct, so the revolution is embedded. The one-sign rule is sufficient, not necessary: a capability gap, sent to the
+coordinator for a ruling.
+
+**Cost.** Op alone, instructions:u, one pinned core, (11 reps - 1) / 10 (pin on the main box, scx on another host:
+counts only): back lca 142.7G vs the app's 264.6M (540x), tilt acl 69.0G vs 279.1M (247x). Both refused before.
+The bent chain's gap-filled pair on the same path is 35.1G (kc-make7, the stitch's curve-curve gap search on the
+arriving run's fitted cut on the procedural revolution, SD60's class, `// perf:` in `cornered::swept`); the island
+adds a second cut path on that run. Cases built before: the trim takes up to (chain vertices) extra keep points per
+free-rim run, picked by face proximity (no new Boolean); not measured separately.
+sampled: none. retries: none (the island keep points and the two-path join are decided up front from the geometry;
+diff checked for retry shapes). slow-downs: the two new builds above, 247-540x the app (declared, the SD60 path; an
+SD row asked for); built cases otherwise unchanged in route. solidcore bugs: docs/12 `sheet-arc-corner-sewn-over`,
+bullet added (the island left loose, the gap open). pin-shape: none.
+
+**Tests.** scx-make `sweep_open::a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side`: the two
+arched cases asserted refused `CornerOnArc` now build (runs against the app's 105.247780361 and the gap face
+1.242699029 held separately, faces, edges, check). No test removed. No pin test (the app has no test of this case).
 
 ## PF1570 as built (12-06, boolean33 slice 1)
 
