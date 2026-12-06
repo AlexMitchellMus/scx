@@ -1848,14 +1848,7 @@ mod tests {
         let circle = |x: f64, y: f64, radius: f64| {
             let centre = Point2::new(x, y);
             let sense = Sense::Reversed;
-            vec![(
-                Segment::Circle {
-                    centre,
-                    radius,
-                    sense,
-                },
-                None,
-            )]
+            vec![(Segment::circle(centre, radius, sense), None)]
         };
         // The touching circles, and one more hole: `(where, whether it is refused)`.
         for (what, hole, crosses) in [

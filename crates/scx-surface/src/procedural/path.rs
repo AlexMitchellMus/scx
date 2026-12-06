@@ -45,14 +45,17 @@
 
 use core::f64::consts::PI;
 
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
-use scx_num::units::Resolution;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -101,6 +104,20 @@ pub struct PathMotion {
     span: Extent1d,
     flip: bool,
     place: Affine,
+}
+
+/// One piece of a profile point's exact path ([`PathMotion::rail`]): `curve` over `over`,
+/// its parameter `t` at the motion's `u0 + per (t - over.min())`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailPiece {
+    /// A line or a circle.
+    pub curve: Curve,
+    /// Its parameter range.
+    pub over: Extent1d,
+    /// The motion's `u` at `over.min()`.
+    pub u0: f64,
+    /// `du / dt`.
+    pub per: f64,
 }
 
 /// One piece as the definition reads it.
@@ -326,6 +343,95 @@ impl PathMotion {
             span: Extent1d::new(-self.span.max(), -self.span.min()).unwrap_or(self.span),
             ..self.clone()
         }
+    }
+
+    /// The path a profile point `g` follows, piece by piece, as exact curves: where the
+    /// motion moves every point rigidly along each piece (no twist, no end scale, not yet
+    /// reversed or placed), a line piece carries `g` along a line and an arc piece (a screw
+    /// with no rise) turns it about the arc's axis on a circle, for the minimising and the
+    /// parallel carries, and for the upright one while its direction is the arc's axis to
+    /// rounding (the frame then turns rigidly about it). A line piece's joint gap is closed
+    /// along the line (still a line); an arc piece with a gap, a helix piece, a point on an
+    /// arc's axis or any other motion has no such form and gives `None`, decided from the
+    /// motion up front.
+    ///
+    /// Each [`RailPiece`]'s curve at `t` is the definition at `u0 + per (t - over.min())`,
+    /// to rounding: the rows of the fitted net only come within its aim
+    /// ([`PathMotion::aim`]), these within rounding.
+    #[must_use]
+    pub fn rail(&self, g: Point3) -> Option<Vec<RailPiece>> {
+        let rigid = self.twist == 0.0
+            && self.end_scale == 1.0
+            && !self.flip
+            && self.place == Affine::IDENTITY;
+        if !rigid {
+            return None;
+        }
+        let w = g - self.start;
+        let mut out = Vec::with_capacity(self.legs.len());
+        for leg in &self.legs {
+            let u = Extent1d::new(leg.start, leg.start + leg.length)?;
+            let piece = match leg.form {
+                Form::Line { from, dir } => {
+                    let w = match self.carry {
+                        Carry::Minimising => apply(&leg.before, w),
+                        Carry::Parallel { .. } => w,
+                        Carry::Upright { along } => upright(&self.upright0, dir, along, w),
+                    };
+                    // from + dir s + mend (1 - s / l) + w at s = u - start
+                    let velocity = dir - leg.mend / leg.length;
+                    let at0 = from + leg.mend + w;
+                    let line = Line::new(at0 - velocity * leg.start, velocity).ok()?;
+                    RailPiece {
+                        curve: Curve::Line(line),
+                        over: u,
+                        u0: leg.start,
+                        per: 1.0,
+                    }
+                }
+                Form::Screw {
+                    foot,
+                    axis,
+                    radial,
+                    rise,
+                    c,
+                } => {
+                    if rise != 0.0 || leg.mend != Vec3::ZERO {
+                        return None;
+                    }
+                    let w = match self.carry {
+                        Carry::Minimising => apply(&leg.before, w),
+                        Carry::Parallel { .. } => w,
+                        Carry::Upright { along } => {
+                            if along.as_vec().cross(axis).length() > gamma(4) {
+                                return None;
+                            }
+                            upright(&self.upright0, axis.cross(radial) / c, along, w)
+                        }
+                    };
+                    // the parallel carry moves `g` by the arc's point only: the circle of
+                    // `radial` about `foot + w`; the others turn `radial + w` about the axis
+                    let (centre, arm) = if let Carry::Parallel { .. } = self.carry {
+                        (foot + w, radial)
+                    } else {
+                        let r = radial + w;
+                        let up = axis * axis.dot(r);
+                        (foot + up, r - up)
+                    };
+                    let frame = Frame::new(centre, axis, arm)?;
+                    let circle =
+                        Circle::new(frame, Length::from_mm(arm.length()), Sense::Forward).ok()?;
+                    RailPiece {
+                        curve: Curve::Circle(circle),
+                        over: Extent1d::new(0.0, leg.length / c)?,
+                        u0: leg.start,
+                        per: c,
+                    }
+                }
+            };
+            out.push(piece);
+        }
+        Some(out)
     }
 
     /// The motion with `a` applied after it.

@@ -18,13 +18,14 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -558,11 +559,191 @@ pub(crate) fn wire_cuts(
     Ok(ts)
 }
 
+/// PF605 step 1: where `d` (the distances of one run's ends, each measured once) are the
+/// same gap read at several points, rounded each its own way: they spread by no more than
+/// the rounding of copies at the run's size. The run is then within coincidence `reach` as
+/// a whole when any end reads within it, as a tie within that rounding counts as touching
+/// (the pin builds every tie: 88 "PF605, the design to start from"). `None` where the ends
+/// spread wider: the edge is not parallel to what it is measured against, and each pair
+/// keeps its own measure.
+fn run_within(d: &[f64], size: f64, reach: f64) -> Option<bool> {
+    let (lo, hi) = d
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+            (lo.min(x), hi.max(x))
+        });
+    // written so that a NaN distance reads no run
+    (hi - lo <= rounding_of_copies(size).mm()).then_some(lo <= reach)
+}
+
+/// The largest coordinate of `ps`.
+fn size_of(ps: &[Point3]) -> f64 {
+    ps.iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()))
+}
+
+/// The ends of a straight edge: its line and the points at its interval's ends.
+fn line_ends(ed: scx_brep::Edge<'_>) -> Option<(&Line, [Point3; 2])> {
+    let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    } = ed.shape()
+    else {
+        return None;
+    };
+    Some((l, [l.point(interval.min()), l.point(interval.max())]))
+}
+
+/// The distance of `p` from the whole line `l`.
+fn off_line(l: &Line, p: Point3) -> f64 {
+    let d = l.direction();
+    (p - l.origin()).cross(d).length() / d.length()
+}
+
+/// The reads of the pair of straight edges `e` of `side` and `g` of the other: each edge's
+/// ends against the other's line, the ends themselves, and the pair's coincidence. `None`
+/// where either is not straight.
+fn line_reads(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    g: EdgeId,
+) -> Option<([f64; 4], [Point3; 4], f64)> {
+    let (ed, gd) = (ops.of(side).edge(e)?, ops.of(side.other()).edge(g)?);
+    let ((l, [p, q]), (m, [r, s])) = (line_ends(ed)?, line_ends(gd)?);
+    let reach = ops.coincidence(recorded(ed.accuracy()), recorded(gd.accuracy()));
+    Some((
+        [
+            off_line(m, p),
+            off_line(m, q),
+            off_line(l, r),
+            off_line(l, s),
+        ],
+        [p, q, r, s],
+        reach,
+    ))
+}
+
+/// PF605 step 1: whether the straight edge `e` of `side` and the straight edge `g` of the
+/// other run along each other within coincidence, the verdict taken once over the whole run
+/// and passed to the vertices at its ends: a vertex reads it in [`vertex_on_edge`] and
+/// [`vv`]. One gap is read by every run that meets this one end to end with the same gap
+/// (the edges of two parallel faces' rims, each pair of edges a rounding apart from the
+/// next): the runs joined at their ends whose reads, with this one's, spread no wider than
+/// the rounding of copies. They are one run, and one verdict ([`run_within`]) over all of
+/// their reads, so no corner of it answers apart from another.
+fn line_run(ops: Operands<'_>, side: Side, e: EdgeId, g: EdgeId) -> bool {
+    let Some((d, pts, reach)) = line_reads(ops, side, e, g) else {
+        return false;
+    };
+    let (mut reads, mut at) = (d.to_vec(), pts.to_vec());
+    if run_within(&reads, size_of(&at), reach).is_none() {
+        return false;
+    }
+    let ends = |s: Side, x: EdgeId| -> Vec<EdgeId> {
+        let body = ops.of(s);
+        body.edge(x).map_or_else(Vec::new, |ed| {
+            ed.ends()
+                .into_iter()
+                .filter_map(|v| body.vertex(v))
+                .flat_map(|v| v.edges().map(scx_brep::Edge::id))
+                .collect()
+        })
+    };
+    let mut seen = std::collections::BTreeSet::from([(e, g)]);
+    let mut next = vec![(e, g)];
+    while let Some((x, y)) = next.pop() {
+        let other = ends(side.other(), y);
+        for x2 in ends(side, x) {
+            for &y2 in &other {
+                if !seen.insert((x2, y2)) {
+                    continue;
+                }
+                let Some((d2, p2, _)) = line_reads(ops, side, x2, y2) else {
+                    continue;
+                };
+                let (mut r, mut a) = (reads.clone(), at.clone());
+                r.extend(d2);
+                a.extend(p2);
+                if run_within(&r, size_of(&a), reach).is_some() {
+                    (reads, at) = (r, a);
+                    next.push((x2, y2));
+                }
+            }
+        }
+    }
+    run_within(&reads, size_of(&at), reach) == Some(true)
+}
+
+/// PF605 step 1: whether the straight edge `e` of `side` runs along the plane of the other
+/// side's face `f` within coincidence, the verdict taken once over the whole edge (both
+/// ends against the plane, [`run_within`]) and passed to its end vertices ([`vf`]).
+fn plane_run(ops: Operands<'_>, side: Side, e: EdgeId, f: FaceId) -> bool {
+    let (Some(ed), Some(fc)) = (ops.of(side).edge(e), ops.of(side.other()).face(f)) else {
+        return false;
+    };
+    let (Some((_, [p, q])), Surface::Plane(pl)) = (line_ends(ed), fc.surface()) else {
+        return false;
+    };
+    let (o, n) = (pl.frame().origin(), pl.frame().z());
+    let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
+    let d = [(p - o).dot(*n).abs(), (q - o).dot(*n).abs()];
+    run_within(&d, size_of(&[p, q, o]), reach) == Some(true)
+}
+
+/// PF605 step 1: the gap of the straight `line` over `interval` from the plane `surface`,
+/// where the earlier stages matched the line to the plane and it is one run: its ends and
+/// `miss` (the same gap read once more, by the pcurve writer's sample) spread no wider than
+/// the rounding of copies, and the nearest is within `reach` by no more than that rounding,
+/// a tie the contact stage counted as touching ([`run_within`]). The gap is the farthest of
+/// the three reads. `None` for another surface, or a line that is not such a run.
+pub(crate) fn plane_run_gap(
+    line: &Line,
+    interval: &Extent1d,
+    surface: &Surface,
+    miss: f64,
+    reach: f64,
+) -> Option<f64> {
+    let Surface::Plane(pl) = surface else {
+        return None;
+    };
+    let (p, q) = (line.point(interval.min()), line.point(interval.max()));
+    let (o, n) = (pl.frame().origin(), pl.frame().z());
+    let d = [(p - o).dot(*n).abs(), (q - o).dot(*n).abs(), miss];
+    let rounding = rounding_of_copies(size_of(&[p, q, o])).mm();
+    (run_within(&d, size_of(&[p, q, o]), reach + rounding) == Some(true))
+        .then(|| d.into_iter().fold(0.0, f64::max))
+}
+
+/// Whether an edge at the vertex `v` of `side` runs along `theirs` (a straight run, as
+/// `run` decides it for that edge).
+fn at_run(ops: Operands<'_>, side: Side, v: VertexId, run: impl Fn(EdgeId) -> bool) -> bool {
+    ops.of(side)
+        .vertex(v)
+        .is_some_and(|vx| vx.edges().any(|e| run(e.id())))
+}
+
 /// A vertex of `a` against a vertex of `b`: a distance, no work charged.
 fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
     let (p, q) = (ops.a.vertex(va)?, ops.b.vertex(vb)?);
     let reach = ops.coincidence(recorded(p.accuracy()), recorded(q.accuracy()));
-    (p.point().distance(q.point()) <= reach).then(|| {
+    let d = p.point().distance(q.point());
+    // PF605 step 1: two ends of a run, apart across it (not along it), read its verdict,
+    // within the rounding of copies
+    let rounding = rounding_of_copies(size_of(&[p.point(), q.point()])).mm();
+    let across = |e: EdgeId| {
+        ops.a.edge(e).and_then(line_ends).is_some_and(|(l, _)| {
+            let dir = l.direction();
+            ((q.point() - p.point()).dot(dir) / dir.length()).abs() <= rounding
+        })
+    };
+    let on = d <= reach
+        || (d <= reach + rounding
+            && at_run(ops, Side::A, va, |e| {
+                across(e) && q.edges().any(|g| line_run(ops, Side::A, e, g.id()))
+            }));
+    on.then(|| {
         Contact::of(
             Side::A,
             Member {
@@ -606,16 +787,20 @@ fn vertex_on_edge(
     };
     let p = vx.point();
     let reach = ops.coincidence(recorded(vx.accuracy()), recorded(ed.accuracy()));
+    let slack = reach + rounding_of_copies(size_of(&[p])).mm();
     if !ed
         .bounding_box()
-        .is_some_and(|b| b.contains_point(p, reach))
+        .is_some_and(|b| b.contains_point(p, slack))
     {
         return Ok(None);
     }
+    // PF605 step 1: a vertex at the end of a straight run along the edge reads the run's
+    // verdict, so both ends of the run answer alike.
+    let run = || at_run(ops, side, v, |x| line_run(ops, side, x, e));
     // On a curved NURBS edge the vertex is placed through the edge's foot, as the pin's
     // `drop_point` does, and the contact owes `NurbsEdgeFoot` for it.
     Ok(edge_foot(ed, side.other(), p, reach, budget, stop)?
-        .filter(|f| f.distance <= reach)
+        .filter(|f| f.distance <= reach || (f.distance <= slack && run()))
         .map(|f| (f, reach)))
 }
 
@@ -684,11 +869,16 @@ fn vf(
     let p = vx.point();
     let acc = recorded(vx.accuracy());
     let reach = ops.coincidence(acc, parts.accuracy);
-    if !parts.at.is_some_and(|b| b.contains_point(p, reach)) {
+    let slack = reach + rounding_of_copies(size_of(&[p])).mm();
+    if !parts.at.is_some_and(|b| b.contains_point(p, slack)) {
         return Ok(None);
     }
     let foot = face_foot(fc, side.other(), p, budget, stop)?;
-    if foot.distance > reach {
+    // PF605 step 1: a vertex at the end of a straight run along the face's plane reads the
+    // run's verdict, within the rounding of copies.
+    if foot.distance > reach
+        && !(foot.distance <= slack && at_run(ops, side, v, |e| plane_run(ops, side, e, f)))
+    {
         return Ok(None);
     }
     let fside = side.other();

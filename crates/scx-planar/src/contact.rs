@@ -127,7 +127,7 @@ impl Shape {
         }
     }
 
-    pub(crate) const fn ends(&self) -> [Point2; 2] {
+    pub(crate) fn ends(&self) -> [Point2; 2] {
         match self {
             Self::Line(l) => [l.a, l.b],
             Self::Arc(a) => [a.s, a.e],

@@ -50,7 +50,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{LoopId, MAX_BEZIER_CTRL, Region, Segment, SegmentRef};
@@ -1082,17 +1082,24 @@ fn pieces_of(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
             let c = rh(centre);
             let (c, radius, kind) = arc_kind(c, radius, zone, at)?;
-            // The seam where the region puts it, or at the touch of a horn torus.
+            // The seam where the region puts it (a mirror turns its `x`), or at the touch
+            // of a horn torus.
             let seam = if kind == (Kind::Torus { horn: true }) {
                 Rh { r: 0.0, h: c.h }
+            } else if seam == UnitVec2::X {
+                Rh {
+                    r: c.r + side * radius,
+                    h: c.h,
+                }
             } else {
                 Rh {
-                    r: c.r + radius,
-                    h: c.h,
+                    r: c.r + side * radius * seam.x,
+                    h: c.h + radius * seam.y,
                 }
             };
             out.push(Piece {

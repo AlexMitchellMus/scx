@@ -757,11 +757,7 @@ fn footprint(
                 }
                 let r = c.radius().mm();
                 if (p - q).length() <= zone {
-                    segs.push(Segment::Circle {
-                        centre: local(centre),
-                        radius: r,
-                        sense: Sense::Forward,
-                    });
+                    segs.push(Segment::circle(local(centre), r, Sense::Forward));
                 } else {
                     let (a, b, m) = (local(p), local(q), local(curve.point(interval.mid())));
                     let (ab, am) = (b - a, m - a);
@@ -1118,10 +1114,16 @@ fn mirror_y(s: Segment) -> Segment {
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => Segment::Circle {
             centre: m(centre),
             radius,
+            // mirrored with the points; a unit direction's mirror is unit, so this never
+            // falls back
+            seam: scx_num::vector2d::Vec2::new(seam.x, -seam.y)
+                .normalized()
+                .unwrap_or(seam),
             sense: sense.reversed(),
         },
         Segment::Ellipse {

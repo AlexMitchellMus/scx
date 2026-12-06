@@ -10,6 +10,8 @@
 //! | `has_parallel_projection(body, plane, index, tol)` | [`edge_has_parallel_projection`] |
 //! | `cylinder_edge_projection(body, plane, index, tol)` | [`cylinder_edge_projection`] |
 //! | `circle_edge(body, plane, index, tol, max_coord)` | [`circle_edge_projection`] |
+//! | `end_tangent_circle_projection(body, plane, index, tol)` | [`end_tangent_circle_projection`] |
+//! | `edge_ends` | not needed: an scx edge's curve ends on its vertices, and the reads take its own ends |
 //! | `project_edges_within`, `projected_edge_within`, `has_parallel_projection_within` (and `NET_WORK`) | the same entries under [`Cx::metered`] with the caller's shared budget (module notes) |
 //! | `is_big_net`, `edge_cost_bound` | not needed: every net is charged, none refused by its size |
 //! | `kernel_spline`, `record_spline`, `record_pieces` | not needed: no record conversion |
@@ -186,5 +188,32 @@ pub fn circle_edge_projection(
     };
     metered(cx, |budget, stop| {
         scx_planar::circle_edge(curve, extent, target, tol(body), max_coord, budget, stop)
+    })
+}
+
+/// A planar free-form edge read in `target` as the arc of the circle its ends and the
+/// directions it leaves them in give ([`scx_planar::end_tangent_circle`]): the end of a
+/// variable round, whose radius there is that circle's. `Ok(None)` for a line, circle or
+/// ellipse (they keep their own projection) and an edge that is no such arc. The caller checks
+/// that the edge lies in a plane parallel to `target` ([`edge_has_parallel_projection`]). The
+/// pin's ops `spline_projection::end_tangent_circle_projection`, read to the body's zone.
+///
+/// # Errors
+///
+/// [`SketchProjectionError::Exhausted`] and [`SketchProjectionError::Stopped`] (module notes).
+pub fn end_tangent_circle_projection(
+    body: &Brep,
+    edge: EdgeId,
+    target: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Seg2>, SketchProjectionError> {
+    let Some((curve, extent)) = edge_curve(body, edge) else {
+        return Ok(None);
+    };
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+        return Ok(None);
+    }
+    metered(cx, |budget, stop| {
+        scx_planar::end_tangent_circle(curve, extent, target, tol(body), budget, stop)
     })
 }

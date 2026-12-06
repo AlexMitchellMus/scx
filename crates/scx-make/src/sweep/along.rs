@@ -15,6 +15,13 @@
 //!   the walls carry the law between the stations. The pin skins sections through the
 //!   stations (`sweep_controlled`), checking the limits only there.
 //!
+//! - **An oblique plain profile** (PF1046): the plain sweep's profile not at the path's start
+//!   or not square to it is carried rigidly from where it lies, as the pin's
+//!   `sweep_along_segments` carries it (each line moving it, each arc turning it about its
+//!   axis: the rotation-minimising frame of lines and arcs). Its walls fold unless every
+//!   piece carries every profile point across the carried plane one way
+//!   ([`crosses_one_way`], refused [`LawFault::Crossing`]; the pin does not check), which
+//!   also keeps it off an arc's axis; its caps lie in its own plane, carried.
 //! - **One motion for every wall.** Each profile segment's wall is the procedural sweep of
 //!   that segment by one [`PathMotion`]: the definition is the law exactly (the placement at
 //!   every arc length), and the net is `FT7`'s fit within the resolution's approximation
@@ -57,7 +64,7 @@ use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, loops_of, segment_nurbs};
-use crate::frames::{G1_TANGENTS, Path, Piece, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{arc_nurbs, circle_nurbs};
 use crate::sweep::walls::{Run, SweepFaces, farthest, rail_length};
 
@@ -67,6 +74,15 @@ struct Wall {
     generator: Curve,
     range: Extent1d,
     end: Curve,
+}
+
+/// One edge of a vertex's path along the walls: the face's `u` at its parameter `t` is
+/// `u_at_zero + per t`, over `over`.
+struct Rail {
+    edge: EdgeId,
+    u_at_zero: f64,
+    per: f64,
+    over: Extent1d,
 }
 
 /// A profile loop: its walls in the stored order, its vertices' points at the start and
@@ -126,15 +142,17 @@ pub(super) fn build(
     else {
         return Err(MakeError::Defect(Defect::Interval));
     };
-    // A parallel profile only needs to start on the path; any other stands square to it.
+    // A parallel profile only needs to start on the path; one by laws stands square to it;
+    // the plain sweep's is carried from wherever it lies (`oblique`, PF1046).
     let parallel = matches!(shape.orientation, Orientation::Parallel { .. });
+    let oblique = !on_start(plane, &first, zone) && *shape == Shape::PLAIN;
     let offset = plane.origin().distance(first.at);
     let tilt = if parallel {
         0.0
     } else {
         (*plane.z() - first.tangent.as_vec()).length()
     };
-    if !(offset <= zone && tilt <= G1_TANGENTS) {
+    if !(oblique || (offset <= zone && tilt <= G1_TANGENTS)) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
     // The laws hold at the stations (`placements`); the walls carry them between, so they
@@ -172,9 +190,9 @@ pub(super) fn build(
             Carry::Upright { along }
         }
     };
-    // A parallel profile drawn with its plane's normal against the path's way: its loops
-    // run clockwise seen along the path, so each wall's generator runs with its loop.
-    let with = parallel && plane.z().dot(*first.tangent) < 0.0;
+    // A parallel or oblique profile drawn with its plane's normal against the path's way: its
+    // loops run clockwise seen along the path, so each wall's generator runs with its loop.
+    let with = (parallel || oblique) && plane.z().dot(*first.tangent) < 0.0;
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     let place = |q: Point2| end.place(lift(q));
@@ -236,7 +254,7 @@ pub(super) fn build(
                 angle,
             },
             false,
-        ) = (*piece, parallel)
+        ) = (*piece, parallel || oblique)
         {
             let d = start - centre;
             let radius = (d - axis.as_vec() * axis.as_vec().dot(d)).length();
@@ -259,6 +277,9 @@ pub(super) fn build(
 
     let unit = interval(0.0, 1.0)?;
     let mut loops = Vec::new();
+    // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
+    // (positive weights, so the curve lies in their hull).
+    let mut hull: Vec<Point3> = Vec::new();
     for (lp, turned, id) in loops_of(profile) {
         let segments = lp.segments();
         let n = segments.len();
@@ -293,14 +314,16 @@ pub(super) fn build(
                 Segment::Circle {
                     centre,
                     radius,
+                    seam,
                     sense,
                 } => {
-                    // The four rational quarter arcs over `[0, 1]`: the procedural sweep's
-                    // own parameter of a circle generator, so the rims and the walls'
-                    // pcurves share it.
+                    // The four rational quarter arcs over `[0, 1]` from the seam: the
+                    // procedural sweep's own parameter of a circle generator, so the rims
+                    // and the walls' pcurves share it.
                     let turn = if with { sense } else { sense.reversed() };
-                    let b = y * (radius * turn.sign());
-                    let a = x * radius;
+                    let (u, v) = scx_planar::seam_axes(x, y, seam);
+                    let b = v * (radius * turn.sign());
+                    let a = u * radius;
                     Wall {
                         generator: Curve::Nurbs(Arc::new(circle_nurbs(lift(centre), a, b)?)),
                         range: unit,
@@ -329,6 +352,12 @@ pub(super) fn build(
                     }
                 }
             };
+            match &wall.generator {
+                Curve::Nurbs(c) => {
+                    hull.extend(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+                }
+                _ => hull.extend([lift(s.start()), lift(s.end())]),
+            }
             walls.push(wall);
         }
         let starts: Vec<Point3> = segments.iter().map(|s| lift(s.start())).collect();
@@ -342,6 +371,13 @@ pub(super) fn build(
         });
     }
 
+    if oblique {
+        crosses_one_way(path, plane, &hull, (at, placed))?;
+    }
+    // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
+    // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
+    // per-piece revolutions (6.5x), the upright one 2332.5M against 813.6M (SD25); new SD row
+    // asked for the oblique case.
     let motion = PathMotion::carried(path.clone(), carry, shape.twist, shape.end_scale, res)
         .map_err(procedural)?;
     let along = interval(0.0, length)?;
@@ -369,24 +405,50 @@ pub(super) fn build(
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))
         };
-        // Vertex `j`'s path: the row of the net of the wall whose generator starts there,
-        // `j - 1` (segment `j - 1` ends at vertex `j`), or `j` for generators with the loop.
-        let mut paths = Vec::with_capacity(n);
+        // Vertex `j`'s path, along the wall whose generator starts there, `j - 1` (segment
+        // `j - 1` ends at vertex `j`), or `j` for generators with the loop: the point's exact
+        // path piece by piece where the motion has one (`PathMotion::rail`), one edge per
+        // piece; otherwise one edge on the row of that wall's net.
+        let mut paths: Vec<Vec<Rail>> = Vec::with_capacity(n);
         for j in 0..n {
             let w = if with { j } else { (j + n - 1) % n };
             let (s, wall) = surfaces
                 .get(w)
                 .zip(lp.walls.get(w))
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            let row = s
-                .net()
-                .iso(ParamAxis::V, wall.range.min())
-                .map_err(|e| procedural(ProceduralError::Net(e)))?;
-            paths.push(asm.edge(
-                Curve::Nurbs(Arc::new(row)),
-                along,
-                [at(&v0, j)?, at(&v1, j)?],
-            )?);
+            let (first, last) = (at(&v0, j)?, at(&v1, j)?);
+            let rail = if let Some(pieces) = motion.rail(wall.generator.point(wall.range.min())) {
+                let k = pieces.len();
+                let mut out = Vec::with_capacity(k);
+                let mut from = first;
+                for (i, piece) in pieces.into_iter().enumerate() {
+                    let to = if i + 1 == k {
+                        last
+                    } else {
+                        asm.vertex(piece.curve.point(piece.over.max()))?
+                    };
+                    out.push(Rail {
+                        edge: asm.edge(piece.curve, piece.over, [from, to])?,
+                        u_at_zero: piece.u0 - piece.per * piece.over.min(),
+                        per: piece.per,
+                        over: piece.over,
+                    });
+                    from = to;
+                }
+                out
+            } else {
+                let row = s
+                    .net()
+                    .iso(ParamAxis::V, wall.range.min())
+                    .map_err(|e| procedural(ProceduralError::Net(e)))?;
+                vec![Rail {
+                    edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
+                    u_at_zero: 0.0,
+                    per: 1.0,
+                    over: along,
+                }]
+            };
+            paths.push(rail);
         }
         let mut rims0 = Vec::with_capacity(n);
         let mut rims1 = Vec::with_capacity(n);
@@ -411,32 +473,33 @@ pub(super) fn build(
                     .copied()
                     .ok_or(MakeError::Defect(Defect::Interval))
             };
-            let u_dir = Vec2::new(1.0, 0.0);
             let v_dir = Vec2::new(0.0, 1.0);
             // the paths through the generator's start (at `lo`) and end (at `hi`)
             let (p_lo, p_hi) = if with { (i, i + 1) } else { (i + 1, i) };
-            let uses = vec![
-                EdgeUse::new(
-                    get(&paths, p_lo)?,
-                    Sense::Forward,
-                    pc(Point2::new(0.0, lo), u_dir, along)?,
-                ),
-                EdgeUse::new(
-                    get(&rims1, i)?,
-                    Sense::Forward,
-                    pc(Point2::new(length, 0.0), v_dir, w.range)?,
-                ),
-                EdgeUse::new(
-                    get(&paths, p_hi)?,
-                    Sense::Reversed,
-                    pc(Point2::new(0.0, hi), u_dir, along)?,
-                ),
-                EdgeUse::new(
-                    get(&rims0, i)?,
-                    Sense::Reversed,
-                    pc(Point2::new(0.0, 0.0), v_dir, w.range)?,
-                ),
-            ];
+            let rail = |k: usize| {
+                paths
+                    .get(k % n.max(1))
+                    .ok_or(MakeError::Defect(Defect::Interval))
+            };
+            let along_at =
+                |r: &Rail, v: f64| pc(Point2::new(r.u_at_zero, v), Vec2::new(r.per, 0.0), r.over);
+            let mut uses = Vec::new();
+            for r in rail(p_lo)? {
+                uses.push(EdgeUse::new(r.edge, Sense::Forward, along_at(r, lo)?));
+            }
+            uses.push(EdgeUse::new(
+                get(&rims1, i)?,
+                Sense::Forward,
+                pc(Point2::new(length, 0.0), v_dir, w.range)?,
+            ));
+            for r in rail(p_hi)?.iter().rev() {
+                uses.push(EdgeUse::new(r.edge, Sense::Reversed, along_at(r, hi)?));
+            }
+            uses.push(EdgeUse::new(
+                get(&rims0, i)?,
+                Sense::Reversed,
+                pc(Point2::new(0.0, 0.0), v_dir, w.range)?,
+            ));
             let face = asm.face_records(
                 Surface::Procedural(Arc::clone(s)),
                 vec![LoopRecord::new(uses)],
@@ -462,13 +525,17 @@ pub(super) fn build(
     // it, for a parallel profile drawn facing back, whose loops are counter-clockwise seen
     // from there).
     let way = match carry {
+        _ if oblique && with => -plane.z().as_vec(),
+        _ if oblique => plane.z().as_vec(),
         Carry::Parallel { .. } if with => -plane.z().as_vec(),
         Carry::Parallel { .. } => plane.z().as_vec(),
         _ => first.tangent.as_vec(),
     };
+    // an oblique profile's caps lie in its own plane, carried
+    let cap_at = if oblique { plane.origin() } else { first.at };
     let start_frame =
-        Frame::new(first.at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let end_frame = Frame::new(end.place(first.at), end.apply(way), end.apply(x))
+        Frame::new(cap_at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let end_frame = Frame::new(end.place(cap_at), end.apply(way), end.apply(x))
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
         if back {
@@ -500,4 +567,93 @@ pub(super) fn build(
             ],
         },
     })
+}
+
+/// Whether `plane` is at the path's start (its first station `first`) along its tangent, within
+/// `zone` and the joint's tangent tolerance: the square profile every route but the oblique
+/// one takes.
+fn on_start(plane: &Frame, first: &Station, zone: f64) -> bool {
+    plane.origin().distance(first.at) <= zone
+        && (*plane.z() - first.tangent.as_vec()).length() <= G1_TANGENTS
+}
+
+/// An oblique profile's walls fold unless every piece carries each of its points across the
+/// profile's carried plane one way (PF1046; the pin builds them unchecked). Along a line the
+/// crossing rate is `n . d`, the plane's normal against the line; round an arc about `a`
+/// through `c` it is `n . (a x (q - c))`, linear in the point `q`, so its extremes over the
+/// profile are among the `hull` points (lines' ends, curves' control points) carried there;
+/// both are read at the piece's start, where the arc carries the plane and its points
+/// together. Each must be proved of one sign, the first piece's, past the rounding of the
+/// carried points and the products (`gamma(8)` of their size).
+///
+/// # Errors
+///
+/// [`Refusal::Law`] [`LawFault::Crossing`] at the first piece that does not, named by its
+/// start's fraction of the path.
+fn crosses_one_way(
+    path: &Path,
+    plane: &Frame,
+    hull: &[Point3],
+    (at, placed): (&[f64], &[Placement]),
+) -> Result<(), MakeError> {
+    let normal = plane.z().as_vec();
+    let mut sign = 0.0;
+    for (piece, f, _) in path.joints() {
+        let Some((_, pl)) = at
+            .iter()
+            .zip(placed)
+            .min_by(|(a, _), (b, _)| (*a - f).abs().total_cmp(&(*b - f).abs()))
+        else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let n = pl.apply(normal);
+        let (lo, hi, size) = match *piece {
+            Piece::Line { from, to } => {
+                let d = to - from;
+                let g = n.dot(d);
+                (g, g, n.length() * d.length())
+            }
+            Piece::Arc { centre, axis, .. } => {
+                let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+                for &q in hull {
+                    let r = pl.place(q) - centre;
+                    let g = n.dot(axis.as_vec().cross(r));
+                    (lo, hi) = (lo.min(g), hi.max(g));
+                    size = size.max(n.length() * r.length());
+                }
+                (lo, hi, size)
+            }
+            Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
+        };
+        let err = gamma(8) * size;
+        let s = if lo > err {
+            1.0
+        } else if hi < -err {
+            -1.0
+        } else {
+            0.0
+        };
+        if s == 0.0 || (sign != 0.0 && s != sign) {
+            return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+                stop: Stop::At(f),
+            })));
+        }
+        sign = s;
+    }
+    Ok(())
+}
+
+/// Whether `plane` is at `path`'s start along its tangent ([`on_start`]).
+///
+/// # Errors
+///
+/// A [`Defect`] when the path's first station does not place.
+pub(super) fn starts_on(plane: &Frame, path: &Path, zone: f64) -> Result<bool, MakeError> {
+    let [first] = *frames(path, &[Stop::At(0.0)])
+        .map_err(|e| MakeError::Defect(Defect::Station(e)))?
+        .as_slice()
+    else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    Ok(on_start(plane, &first, zone))
 }

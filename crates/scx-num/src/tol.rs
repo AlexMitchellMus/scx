@@ -279,7 +279,8 @@ pub fn within_contact_tol(distance: f64, contact: Length, size: f64) -> bool {
 /// one by rounding alone: `γ_32` of `size`, the largest coordinate a point of either copy
 /// has ([`within_contact_tol`] derives it). Shared by the contact and the coincidence rule,
 /// so both read a length at their tolerance the same way.
-fn rounding_of_copies(size: f64) -> Length {
+#[must_use]
+pub fn rounding_of_copies(size: f64) -> Length {
     Length::from_mm(gamma(32) * size.abs())
 }
 
