@@ -442,10 +442,12 @@ fn two_squares_lofted_at_degree_one_are_their_frustum() {
         volume(&go("loft", &p, &[]).unwrap()),
         3.0 / 3.0 * (4.0 + 16.0 + 8.0),
     );
+    // as the pin's skin: two sections of as many curves each are ruled whatever the degree
+    // asked, the degree across them at most one less than their count
     let p = format!(r#"{{"cap": true, "degree": 3, "sections": {sections}}}"#);
-    assert_eq!(
-        go("loft", &p, &[]).err(),
-        Some(Land::Unsupported("loft degree".into()))
+    close(
+        volume(&go("loft", &p, &[]).unwrap()),
+        3.0 / 3.0 * (4.0 + 16.0 + 8.0),
     );
 }
 
