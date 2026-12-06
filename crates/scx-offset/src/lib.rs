@@ -25,6 +25,7 @@ mod drop;
 mod error;
 mod extinct;
 mod faces;
+mod features;
 mod join;
 mod lens;
 mod margin;

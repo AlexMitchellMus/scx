@@ -1163,6 +1163,20 @@ impl Sweep {
         self.profile.generator()
     }
 
+    /// A path sweep placed by a map ([`Procedural::transformed`]): the same sweep with no
+    /// placement, and the placement (the identity for one never moved). `None` for a screw
+    /// sweep. The records of a moved or patterned path sweep hold the two, and
+    /// [`Procedural::placed_path`] puts them together again.
+    #[must_use]
+    pub fn unplaced(&self) -> Option<(Self, Affine)> {
+        let m = self.path()?;
+        let sweep = Self {
+            profile: self.profile.clone(),
+            motion: Motion::Path(m.unplaced()),
+        };
+        Some((sweep, *m.place()))
+    }
+
     const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
             Motion::Screw(s) => Some(s),
@@ -1518,6 +1532,108 @@ impl Procedural {
             ended,
         }
         .with_net_periods())
+    }
+
+    /// A path sweep that a map placed, as a record holds it: `sweep` (a path sweep with no
+    /// placement and not reversed) moved by `place`, its net the one given (already placed,
+    /// as [`Procedural::transformed`] leaves it: the unplaced net mapped, once or more) and
+    /// said to be within `bound` of the definition. The unplaced sweep is fitted again (the
+    /// same net as the surface was made from) and mapped once by `place`; the net given is
+    /// accepted where it has that net's knots and weights, its control points are within a
+    /// distance `d` of the mapped net's (so the surface is within `d` of the mapped one,
+    /// every convex combination of the points moving no farther), and `bound` is at least
+    /// the mapped net's bound grown by `d`, rounding outward. What a record can only take
+    /// from the surface it describes is the bound's slack: a surface whose own bound is
+    /// smaller than that proof gives is [`ProceduralError::NotAsStated`], and its record
+    /// refuses to be written (`scx-record`).
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Generator`] for a sweep that is not a path sweep, or is reversed
+    /// or placed; [`ProceduralError::NotFinite`] for a place or a bound not finite and
+    /// non-negative; those of [`Procedural::new`] for the unplaced sweep;
+    /// [`ProceduralError::NotAsStated`] for a net that is not the mapped net's shape, or not
+    /// as near it as `bound` allows.
+    pub fn placed_path(
+        sweep: Sweep,
+        place: Affine,
+        net: NurbsSurface<3>,
+        bound: f64,
+    ) -> Result<Self, ProceduralError> {
+        let not_path = ProceduralError::Generator {
+            kind: "path sweep that is placed or reversed",
+        };
+        let Some(m) = sweep.path() else {
+            return Err(not_path);
+        };
+        if m.flipped() || *m.place() != Affine::IDENTITY {
+            return Err(not_path);
+        }
+        if !(place.is_finite() && bound.is_finite() && bound >= 0.0) {
+            return Err(ProceduralError::NotFinite);
+        }
+        let placed = Sweep {
+            profile: sweep.profile.clone(),
+            motion: Motion::Path(m.with_place(place)),
+        };
+        let base = Self::new(sweep)?;
+        let (mapped, grown) =
+            base::mapped_net(&base.net, base.bound, &place).map_err(|e| match e {
+                SurfaceError::Procedural(e) => e,
+                SurfaceError::Nurbs(e) => ProceduralError::Net(e),
+                _ => ProceduralError::NotFinite,
+            })?;
+        let unproved = |bound: f64| ProceduralError::NotAsStated {
+            stated: bound,
+            bound: f64::INFINITY,
+        };
+        let same_shape = [ParamAxis::U, ParamAxis::V].iter().all(|&a| {
+            net.knot_vector(a) == mapped.knot_vector(a) && net.period(a) == mapped.period(a)
+        }) && match (net.weights(), mapped.weights()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+        if !same_shape {
+            return Err(unproved(bound));
+        }
+        let (g, h) = (net.points().points(), mapped.points().points());
+        if g.len() != h.len() {
+            return Err(unproved(bound));
+        }
+        // The farthest a given point is from the mapped net's, rounded outward.
+        let d2 = g.iter().zip(h).fold(Ivl::from(0.0), |m, (p, q)| {
+            let s = p.iter().zip(q).fold(Ivl::from(0.0), |s, (&x, &y)| {
+                // equal coordinates differ by exactly nothing, not by the interval's rounding
+                if x == y {
+                    s
+                } else {
+                    s + (Ivl::from(x) - Ivl::from(y)).sqr()
+                }
+            });
+            Ivl::new(m.lo.max(s.lo), m.hi.max(s.hi))
+        });
+        // A net that is exactly the mapped one needs exactly the mapped bound.
+        let needed = if d2.hi == 0.0 {
+            grown
+        } else {
+            (Ivl::from(grown) + Ivl::from(d2.hi).sqrt()).hi
+        };
+        if !needed.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        if bound < needed {
+            return Err(ProceduralError::NotAsStated {
+                stated: bound,
+                bound: needed,
+            });
+        }
+        Ok(Self {
+            def: Definition::Sweep(placed),
+            net,
+            bound,
+            ended: base.ended,
+        })
     }
 
     /// The surface with its net's period recorded along each axis where the definition's

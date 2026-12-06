@@ -373,9 +373,11 @@ type On<'a> = &'a dyn Fn(&Brep) -> Vec<EdgeId>;
 
 /// A hole whose mouth lies whole in the strip a round takes off its face (row `PF677`): no
 /// rail meets the mouth, and the trimmed face kept its loop outside itself, a body that passed
-/// the check with the hole's volume wrong. Refused, until the round opens the hole as drilling
-/// after it does. A hole across the rail and one clear of the strip build, to the body drilled
-/// after the round.
+/// the check with the hole's volume wrong. Where the mouth lies strictly inside the band the
+/// round opens the hole, as drilling after it does (the blend keeps the cut, row `PT202`;
+/// row `PF809`). A mouth touching the contact line, and a hole through the block (its wall
+/// not cut off by the one rim), are still refused `Consumed`. A hole across the rail and one
+/// clear of the strip build, to the body drilled after the round.
 #[test]
 fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
     let (y, z) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
@@ -389,14 +391,14 @@ fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
             &shaft,
             &rim,
             drill([0.0, 10.0, 59.0], y, 0.5, 20.0),
-            false,
+            true,
         ),
         (
             "side, small",
             &shaft,
             &rim,
             drill([0.0, 10.0, 59.2], y, 0.3, 20.0),
-            false,
+            true,
         ),
         (
             "at the rail",
@@ -410,7 +412,7 @@ fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
             &shaft,
             &rim,
             drill([16.6, 9.6, 50.0], z, 0.3, 30.0),
-            false,
+            true,
         ),
         (
             "across the side's rail",

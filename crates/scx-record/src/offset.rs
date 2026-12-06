@@ -65,14 +65,14 @@ const fn ended_of(t: EndedTag) -> Ended {
     }
 }
 
-fn put_place<S: Sink>(w: &mut S, a: &Affine) -> Result<(), WriteError> {
+pub(crate) fn put_place<S: Sink>(w: &mut S, a: &Affine) -> Result<(), WriteError> {
     for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
         put_all(w, &[v.x, v.y, v.z])?;
     }
     Ok(())
 }
 
-fn take_place<R: Source>(r: &mut R) -> Result<Affine, ReadError> {
+pub(crate) fn take_place<R: Source>(r: &mut R) -> Result<Affine, ReadError> {
     let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
     for slot in &mut v {
         let [x, y, z] = take_n::<3, R>(r)?;

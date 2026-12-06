@@ -884,6 +884,16 @@ fn plan(
             }
         }
         meets.sort_unstable();
+        // A sphere or cylinder that keeps out of a convex set holding the filled material is
+        // clear of the heal, closures and caps alike (`filled_clear`, #19692).
+        let mut balls = BTreeSet::new();
+        for &f in &near {
+            if filled_clear(body, f, &faces, held, zone, work.tol)? {
+                balls.insert(f);
+            }
+        }
+        near.retain(|f| !balls.contains(f));
+        meets.retain(|f| !balls.contains(f));
         // A cap is a new face where the deleted ones were: no neighbour moves, so the
         // closures' certificates (each about a neighbour's growth) do not speak for it, and a
         // face whose box meets its piece's is named.
@@ -1299,6 +1309,144 @@ fn patch_meets(
         }
     }
     Ok(None)
+}
+
+/// Whether face `f` keeps out of all the heal fills when `gone` is deleted (#19692: holes
+/// beside a cut ball's rim and beside each other, deleted to fill them). Every face beside
+/// the gap must be a plane whose loops meeting it run wholly along it, so the heal only drops
+/// those loops, adding each plane's ground inside its loop. The filled material is then
+/// bounded by `gone` and that ground, both within the hull of `gone`, and `f` is clear of a
+/// convex set holding that hull:
+///
+/// - a sphere `f`, when every face of `gone` lies strictly inside its ball. A face's farthest
+///   point from the centre is bounded in closed form: a cylinder's by its radius plus the
+///   axis's distance from the centre, with its box's reach along the axis; any other face's
+///   by its box's corners.
+/// - a cylinder `f`, when `gone` is one cylinder face and planes whose edges all lie on it
+///   (a hole's wall and floor), so the hull lies in that cylinder's tube over its box's reach
+///   along the axis, and the tube's axis there keeps more than both radii from `f`'s axis.
+///
+/// Certificates only: anything else is not cleared.
+fn filled_clear(
+    body: &Brep,
+    f: FaceId,
+    gone: &[FaceId],
+    held: Held,
+    zone: f64,
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    if !matches!(face.surface(), Surface::Sphere(_) | Surface::Cylinder(_)) {
+        return Ok(false);
+    }
+    let is_gone = |g: FaceId| gone.contains(&g);
+    let mut faces = Vec::with_capacity(gone.len());
+    for &g in gone {
+        let gf = body.face(g).ok_or_else(|| absent(g.into()))?;
+        for u in gf.uses() {
+            let e = u.edge();
+            for x in e.fins().filter(|x| !is_gone(x.face)) {
+                let n = body.face(x.face).ok_or_else(|| absent(x.face.into()))?;
+                if !matches!(n.surface(), Surface::Plane(_)) {
+                    return Ok(false);
+                }
+                let whole = n
+                    .loops()
+                    .filter(|lp| lp.uses().any(|w| w.edge().id() == e.id()))
+                    .all(|lp| lp.uses().all(|w| w.edge().fins().any(|y| is_gone(y.face))));
+                if !whole {
+                    return Ok(false);
+                }
+            }
+        }
+        let Some(b) = held.face(gf, zone) else {
+            return Ok(false);
+        };
+        faces.push((gf, held.corners(&b)));
+    }
+    match face.surface() {
+        Surface::Sphere(ball) => Ok(in_ball(
+            &faces,
+            ball.frame().origin(),
+            ball.radius().mm() - tol,
+        )),
+        Surface::Cylinder(other) => Ok(off_tube(&faces, other, tol)),
+        _ => Ok(false),
+    }
+}
+
+/// Whether every face of `faces` (each with its box's corners) lies strictly within `reach`
+/// of `o` ([`filled_clear`]).
+fn in_ball(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], o: Point3, reach: f64) -> bool {
+    faces.iter().all(|(gf, corners)| {
+        let far = match gf.surface() {
+            Surface::Cylinder(c) => {
+                let a = c.frame().z().as_vec();
+                let w = o - c.frame().origin();
+                let off = (w - a * w.dot(a)).length();
+                let along = corners
+                    .iter()
+                    .map(|p| (*p - o).dot(a).abs())
+                    .fold(0.0, f64::max);
+                scx_num::fmath::hypot(off + c.radius().mm(), along)
+            }
+            _ => corners
+                .iter()
+                .map(|p| (*p - o).length())
+                .fold(0.0, f64::max),
+        };
+        far < reach
+    })
+}
+
+/// Whether `faces` are one cylinder face and planes whose edges all lie on it, and that
+/// cylinder's tube over the faces' reach along its axis keeps more than both radii and `tol`
+/// from `other`'s axis ([`filled_clear`]). A point of the tube is within its radius of the
+/// axis segment, and a point of `other`'s solid within its radius of its axis, so they share
+/// no point. The segment's nearest approach to a line is in closed form.
+fn off_tube(
+    faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
+    other: &scx_surface::Cylinder,
+    tol: f64,
+) -> bool {
+    let mut tubes = faces.iter().filter_map(|(gf, _)| match gf.surface() {
+        Surface::Cylinder(c) => Some((gf.id(), c)),
+        _ => None,
+    });
+    let (Some((wall, tube)), None) = (tubes.next(), tubes.next()) else {
+        return false;
+    };
+    let on_wall = faces.iter().all(|(gf, _)| {
+        gf.id() == wall
+            || (matches!(gf.surface(), Surface::Plane(_))
+                && gf.uses().all(|u| u.edge().fins().any(|x| x.face == wall)))
+    });
+    if !on_wall {
+        return false;
+    }
+    let (o, a) = (tube.frame().origin(), tube.frame().z().as_vec());
+    let (mut t0, mut t1) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in faces.iter().flat_map(|(_, c)| c.iter()) {
+        let t = (*p - o).dot(a);
+        t0 = t0.min(t);
+        t1 = t1.max(t);
+    }
+    if t0.is_nan() || t1.is_nan() || t0 > t1 {
+        return false;
+    }
+    // The distance from `o + t a` to `other`'s axis is |w + t u| with the parts square to it.
+    let b = other.frame().z().as_vec();
+    let w = o - other.frame().origin();
+    let w = w - b * w.dot(b);
+    let u = a - b * a.dot(b);
+    let uu = u.dot(u);
+    let t = if uu > 0.0 {
+        (-w.dot(u) / uu).clamp(t0, t1)
+    } else {
+        t0
+    };
+    let near = (w + u * t).length();
+    near > tube.radius().mm() + other.radius().mm() + tol
 }
 
 /// Whether `surface` keeps strictly out of every box in `boxes`: a plane with each box's
@@ -1914,6 +2062,15 @@ fn close(
         }))) => match extended::close(work, faces, c, plan, cx)? {
             Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into()),
+        },
+        // A collapse whose new edge's surfaces meet tangent (each pair parallel or touching)
+        // has no exact closure: the pin's extended-surface rebuild, as above
+        // (extended_surface_8_LShape_II: a slot's two floors parallel, its walls tangent).
+        Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::TangentMeet {
+            edge,
+        }))) => match extended::close(work, faces, c, plan, cx)? {
+            Some(reach) => Ok(reach),
+            None => Err(DeleteUnsupported::TangentMeet { edge }.into()),
         },
         r => r.map(Reach::whole),
     }
