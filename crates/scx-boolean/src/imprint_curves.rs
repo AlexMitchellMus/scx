@@ -537,7 +537,14 @@ fn read(
         };
         let span = span.ok_or_else(|| unsupported(i))?;
         let on = curve_on_surface(&c.curve, &span, view.surface(), &uv_box, res, budget, stop)
-            .map_err(|e| BooleanError::of_surface(e, Side::A.operand(), view.id()))?;
+            .map_err(|e| {
+                BooleanError::of_surface(
+                    e,
+                    Side::A.operand(),
+                    view.id(),
+                    crate::error::NurbsSite::CurveOnSurface,
+                )
+            })?;
         match on {
             OnSurface::Leaves(_) => return Err(refuse(CutRefusal::OffFace(i))),
             OnSurface::Proved(p) | OnSurface::Isolated(p) if p.is_empty() => {

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The region Boolean with an ellipse arc or a cubic in an operand (PF1037): the curve is cut
+//! The region Boolean with an ellipse arc or a cubic in an operand (PF1037): a cubic is cut
 //! as chords, the arrangement runs on them, and the result's stretches along it come back as
-//! the exact curve. Judged by closed-form areas of the pieces, and the basis it reports.
+//! the exact curve; an ellipse arc is an exact atom (PF1378). Judged by closed-form areas of
+//! the pieces, and the basis it reports.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 
 use scx_num::budget::{Budget, Stop};
@@ -76,7 +77,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 #[test]
-fn an_ellipse_cut_by_a_box_has_the_closed_form_area() {
+fn an_ellipse_cut_by_a_box_has_the_closed_form_area_exactly() {
     // the area of x in [-1, 1] under y = 0.5 sqrt(1 - x^2 / 4), both sides:
     // 2 (asin(1/2) + (1/2) sqrt(3) / 2 ) = 1.9132...
     let truth = 2.0 * (core::f64::consts::FRAC_PI_6 + 0.25 * 3.0_f64.sqrt());
@@ -91,14 +92,9 @@ fn an_ellipse_cut_by_a_box_has_the_closed_form_area() {
         "{}",
         pieces[0].region.area()
     );
-    assert_eq!(pieces[0].basis, Some(CHORDED));
-    assert_eq!(
-        CHORDED,
-        Basis::Sampled {
-            owed: Owed::ChordArrangement
-        }
-    );
-    // the curved sides are the exact ellipse again, not chords
+    // exact atoms (PF1378): no chords, so nothing owed
+    assert_eq!(pieces[0].basis, None);
+    // the curved sides are the exact ellipse
     let curves = pieces[0]
         .region
         .outer()
@@ -120,6 +116,13 @@ fn a_cubic_cut_by_a_box_has_the_closed_form_area() {
         pieces[0].region.area()
     );
     // and what the box leaves of it is the rest: 4.5 - 31/18
+    assert_eq!(pieces[0].basis, Some(CHORDED));
+    assert_eq!(
+        CHORDED,
+        Basis::Sampled {
+            owed: Owed::ChordArrangement
+        }
+    );
     let rest = run(&bump(), &rect(1.0, -1.0, 2.0, 3.0), RegionOp::Subtract);
     let total: f64 = rest.iter().map(|q| q.region.area()).sum();
     assert!(close(total, 4.5 - 31.0 / 18.0), "{total}");
@@ -171,7 +174,8 @@ fn erosion_of_regions_with_curves() {
     )
     .unwrap();
     assert!(!e.regions.is_empty());
-    assert_eq!(e.basis, Some(CHORDED));
+    // the ellipse's arcs are exact atoms (PF1378)
+    assert_eq!(e.basis, None);
     let area: f64 = e.regions.iter().map(Region::area).sum();
     // worn by half the width all round, the ellipse of semi-axes 2 and 1 keeps about the
     // parallel set inside it, near an ellipse of 1.5 and 0.5 (area 2.36); the nine copies err

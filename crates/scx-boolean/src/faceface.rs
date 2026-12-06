@@ -265,13 +265,16 @@ impl FaceFace {
     /// `BO23h` refuses a failed trace or loop bounded by a NURBS edge (80 `BO23k` as built).
     pub(crate) fn after_feet(&self, e: BooleanError) -> BooleanError {
         match (e, self.feet.first()) {
-            (BooleanError::Defect(_), Some(&(side, edge))) => crate::geom::nurbs_at(edge, side),
+            (BooleanError::Defect(_), Some(&(side, edge))) => {
+                crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::AfterFoot)
+            }
             // the work past a sampled range is not bounded by what the stages read of it:
             // the call is refused at that edge, as it was before the range answered
-            (BooleanError::Exhausted { .. }, _) if !self.ranged.is_empty() => self
-                .ranged
-                .first()
-                .map_or(e, |&(side, edge)| crate::geom::nurbs_at(edge, side)),
+            (BooleanError::Exhausted { .. }, _) if !self.ranged.is_empty() => {
+                self.ranged.first().map_or(e, |&(side, edge)| {
+                    crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::Ranged)
+                })
+            }
             (e, _) => e,
         }
     }
@@ -1055,7 +1058,7 @@ pub(crate) fn curve_failed(err: scx_curve::CurveError, e: EdgeId, side: Side) ->
     match err {
         scx_curve::CurveError::Exhausted(x) => BooleanError::of_budget(x),
         scx_curve::CurveError::Stopped => BooleanError::Cancelled,
-        _ => crate::geom::nurbs_at(e, side),
+        _ => crate::geom::nurbs_at(e, side, crate::error::NurbsSite::CurveSearch),
     }
 }
 
@@ -2776,6 +2779,7 @@ fn traced_as<'s>(
         return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: o.side.operand(),
             at: scx_brep::Entity::Face(o.face.id()),
+            site: crate::error::NurbsSite::Traced,
         }));
     }
     Ok(read)

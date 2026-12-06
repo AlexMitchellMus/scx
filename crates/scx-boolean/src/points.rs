@@ -357,7 +357,7 @@ fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
     match e {
         CurveError::Exhausted(x) => BooleanError::of_budget(x),
         CurveError::Stopped => BooleanError::Cancelled,
-        _ => crate::geom::nurbs_at(edge, side),
+        _ => crate::geom::nurbs_at(edge, side, crate::error::NurbsSite::CurveSearch),
     }
 }
 

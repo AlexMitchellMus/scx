@@ -175,7 +175,9 @@ impl Search<'_> {
         };
         let noise = NOISE * p.x.abs().max(p.y.abs()).max(p.z.abs());
         let [cu, cv] = self.clip;
-        let at = [uv.x.clamp(cu.lo, cu.hi), uv.y.clamp(cv.lo, cv.hi)];
+        // a foot across a seam is the point on the clip's side of it (PF1280)
+        let near = self.across_seam(uv).unwrap_or(uv);
+        let at = [near.x.clamp(cu.lo, cu.hi), near.y.clamp(cv.lo, cv.hi)];
         let on = self
             .n
             .point(at, [Approach::Above; 2])

@@ -3268,9 +3268,12 @@ fn blend_metered(
 /// meets them it is blended as one blend with them; here the second pass is a blend of its
 /// own on the lead's body, so an asked edge that runs from a lead edge's vertex and is not
 /// taken whole is refused, [`InsertError::Unrolled`] with [`RollWhy::Interacts`] naming its chain,
-/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too). And the pin
-/// takes a round mitred to a lead round at a face's concave corner first with it; here that
-/// pair is split. Both are row `PF1271`'s rest.
+/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too); row
+/// `PF1271`'s rest.
+///
+/// A round mitred to a lead round at a face's concave corner goes first with it, through
+/// every pair ([`mitred_asks`], row `PF1438`, the pin's `coupled`); where that takes every ask,
+/// the asks go together.
 ///
 /// # Errors
 ///
@@ -3281,7 +3284,7 @@ fn overflow_first(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    budget: &Budget,
+    budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
     let lead_of = |i: usize| {
         plan.overflows().iter().any(|o| match *o {
@@ -3289,7 +3292,29 @@ fn overflow_first(
             _ => false,
         })
     };
-    let (lead, rest): (Vec<usize>, Vec<usize>) = (0..asks.len()).partition(|&i| lead_of(i));
+    let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
+    if !first.contains(&true) || !first.contains(&false) {
+        return Ok(None);
+    }
+    // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
+    // first with it, through every pair
+    let pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for &(a, b) in &pairs {
+            if first.get(a) != first.get(b) {
+                for i in [a, b] {
+                    if let Some(flag) = first.get_mut(i) {
+                        *flag = true;
+                    }
+                }
+                grew = true;
+            }
+        }
+    }
+    let (lead, rest): (Vec<usize>, Vec<usize>) =
+        (0..asks.len()).partition(|&i| first.get(i).copied().unwrap_or(false));
     if lead.is_empty() || rest.is_empty() {
         return Ok(None);
     }
@@ -3411,6 +3436,59 @@ fn overflow_first(
         removed,
         ..Blended::new(Done::new(body, changes, report), made, fills)
     }))
+}
+
+/// The pairs of asks (their indices in `asks`) whose rounds are mitred at a face's concave
+/// corner: the fork's mitred pairs (tangency-labs/smlib `9ba2b12`, the pin's `mitred_edges`, an
+/// Nx2 corner whose `IsMitre` is set by the mixed-convexity mitre, WR-642). Here a
+/// [`CornerKind::Turn`] of two asks whose sharp edges all bend the other way from the two
+/// rounds, read from the plan before anything is built.
+///
+/// Not the pin's: a corner set to bevel, whose mitre the pin pairs too, and the pin's
+/// `overflow_end_pairs` (an overflowing round's end section running off its end face past a
+/// side run's far vertex, paired with the asked edge there on the rail's face), which the pin
+/// reads from its classified rails and scx finds only once the ends are built
+/// ([`crate::end_fits`]). Both are row `PF1438`'s rest.
+///
+/// # Errors
+///
+/// [`crate::plan::character`]'s, reading a sharp edge.
+fn mitred_asks(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, PlanError> {
+    let mut pairs = Vec::new();
+    for c in plan.corners() {
+        let (CornerKind::Turn, [a, b]) = (c.kind(), c.blended()) else {
+            continue;
+        };
+        let (Some(pa), Some(pb)) = (corner::planned_of(plan, *a), corner::planned_of(plan, *b))
+        else {
+            continue;
+        };
+        if pa.ask() == pb.ask() || pa.bend() != pb.bend() {
+            continue;
+        }
+        let size = asks.get(pa.ask()).map_or(0.0, |x| x.size.scale().mm());
+        let mut sharp = 0;
+        let mut mixed = true;
+        for &o in c.others() {
+            match crate::plan::character(body, o, size, budget, stop)? {
+                crate::plan::Character::Smooth => {}
+                crate::plan::Character::Sharp(bend) => {
+                    sharp += 1;
+                    mixed &= bend != pa.bend();
+                }
+            }
+        }
+        if mixed && sharp > 0 {
+            pairs.push((pa.ask(), pb.ask()));
+        }
+    }
+    Ok(pairs)
 }
 
 /// `asks` blended on `edited`, which `first` made of the body they were asked on, with the
