@@ -48159,3 +48159,22 @@ foot on the whole curve in place of one on the run). solidcore bugs: none. pin-s
 **Cost** (instructions:u, best of 3, one pinned core, op only, same host): widening boss top 3: scx 0.224G vs pin 1.462G (0.15x; main refused `Consumed` at 0.0026G). The added work is one Boolean union of two extrusions per widening boss.
 
 retries: none. slow-downs: none measured over the pin (0.15x); added work is one union of two extrusions per widening boss, only for bosses main refused. sampled: none. solidcore bugs: none. pin-shape: none.
+## cadir-model1 slice 1 as built (12-06): PF1645, scx-cadir-model
+
+SolidCraft's kernel seam hands a body between kernels as a CADIR `Model` and must build with
+another kernel only, so naming `Model` may not pull in scx's kernel crates. The model's data
+types and keys move to a new crate, `scx-cadir-model`, with no dependencies (std only, layer 0,
+listed in layers.txt right after scx-num): `model.rs`, `geometry.rs` and `key.rs`
+move unchanged (`Model`, `Body`, `BodyKind`, `Region`, `Shell`, `Face`, `FaceLoops`, `Loop`,
+`Boundary`, `Coedge`, `Edge`, `EdgeCarrier`, `Vertex`, `Sense`, `LengthUnit`, `Curve`,
+`CurveCarrier`, `Surface`, `SurfaceCarrier`, `NurbsCurve`, `NurbsSurface`, `Frame`,
+`Placement`, `Kind`, `key`, `entity`, `Model::id_of`). scx-cadir re-exports every type and the
+`geometry`, `key` and `model` modules, so every existing path (`scx_cadir::Model`,
+`scx_cadir::key::key`, `scx_cadir::model::Face`) is unchanged; no code outside scx-cadir changes.
+scx-epoch lists the new crate among the kernel crates (its source can change a body).
+
+A move, not a redesign: no behaviour change. `Kind` keeps its `Display` (scx-cadir's causes
+print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals are scx-cadir
+`Cause`s over scx-step's types) and every check; the optional std-only validity check of the
+request is not built here (it needs its own cause type and is a design of its own; a row if
+SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
