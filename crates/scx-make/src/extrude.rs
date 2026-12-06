@@ -69,7 +69,9 @@ pub struct ExtrudeFaces {
     pub end: FaceId,
     /// The wall of each segment, `[loop][segment]`: loop 0 is the outer loop and loop
     /// `1 + k` hole `k`, each segment at its index as given to
-    /// [`Region::new`], whichever way the region turned the loop.
+    /// [`Region::new`], whichever way the region turned the loop. The segments of one run
+    /// ([`extrude_joined`]) share their run's one wall, so a wall covers exactly the
+    /// segments that name it.
     pub walls: Vec<Vec<FaceId>>,
 }
 
@@ -90,6 +92,33 @@ pub struct ExtrudeFaces {
 /// [`Unsupported::Profile`](crate::Unsupported::Profile).
 pub fn extrude(
     region: &Region,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<ExtrudeFaces>, MakeError> {
+    extrude_joined(region, &[], frame, span, cx)
+}
+
+/// [`extrude`] with the region's segments known by the curves they were drawn as:
+/// `joins[l][i]` where segment `i` of loop `l` (numbered as in [`ExtrudeFaces::walls`],
+/// as given to [`Region::new`]) goes on the curve of segment `i - 1` (a loop's first on its
+/// last), as the pieces of one ellipse or spline do. A missing entry is `false`.
+///
+/// Each run of segments of one curve makes one wall: the linear extrusion of the one
+/// B-spline the run's pieces are, exactly ([`joined_pieces`](crate::loft::joined_pieces),
+/// raised to the run's highest degree where pieces differ), with one rim edge at each height
+/// and uprights only where runs meet; a loop that is one run all round makes one wall with
+/// one seam, at its first segment's start. [`ExtrudeFaces::walls`] gives each segment its
+/// run's wall (the pin's `ops::sweep::join_profile_pieces`, which SolidCraft's extrusion
+/// joins its runs with, `kernel::smlib_sweeps::curves`).
+///
+/// # Errors
+///
+/// As [`extrude`]; and the joining's refusals ([`MakeError::Loft`]) for a run whose pieces
+/// cannot be one B-spline.
+pub fn extrude_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
     frame: &Frame,
     span: Span,
     cx: &mut Cx<'_>,
@@ -116,7 +145,7 @@ pub fn extrude(
     };
     let place = Place::of(frame);
     let mut asm = Assembly::new(doc)?;
-    let faces = extrude_into(&mut asm, region, &place, [lo, hi], start < end)?;
+    let faces = extrude_into(&mut asm, region, joins, &place, [lo, hi], start < end)?;
     Ok(Made {
         body: asm.finish()?,
         faces,
@@ -136,7 +165,7 @@ pub(crate) fn extrude_walls(
     for (l, turned, in_loop) in loops_of(region) {
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
-        ring(&mut asm, &place, l.segments(), [lo, hi], &at)?;
+        ring(&mut asm, &place, l.segments(), &[], [lo, hi], &at)?;
     }
     asm.finish()
 }
@@ -149,6 +178,39 @@ pub(crate) fn loops_of(region: &Region) -> impl Iterator<Item = (&scx_planar::Lo
         core::iter::once(region.outer_reversed()).chain(region.holes_reversed().iter().copied());
     let ids = core::iter::once(LoopId::Outer).chain((0..region.holes().len()).map(LoopId::Hole));
     loops.zip(reversed).zip(ids).map(|((l, t), id)| (l, t, id))
+}
+
+/// Which segments of a loop of `n` go on the curve of the one before them, in the order the
+/// region runs the loop, from `given` in the order [`Region::new`] was given it (a missing
+/// entry `false`). Turned, region segment `k` is given segment `n - 1 - k`, and the one
+/// before it given segment `n - k`, which goes on it when given `n - k` joins.
+fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
+    let at = |i: usize| given.get(i % n.max(1)).copied().unwrap_or(false);
+    (0..n)
+        .map(|k| if turned { at(n - k) } else { at(k) })
+        .collect()
+}
+
+/// The runs of a loop of `n` segments (`joins` in loop order): each its segments' indices in
+/// loop order, a run starting at a segment that does not join the one before it. A loop
+/// whose every segment joins is one run from segment 0.
+fn runs_of(joins: &[bool], n: usize) -> Vec<Vec<usize>> {
+    let joined = |i: usize| joins.get(i).copied().unwrap_or(false);
+    let Some(first) = (0..n).find(|&i| !joined(i)) else {
+        return if n == 0 {
+            Vec::new()
+        } else {
+            vec![(0..n).collect()]
+        };
+    };
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for i in (first..n).chain(0..first) {
+        match runs.last_mut() {
+            Some(run) if joined(i) => run.push(i),
+            _ => runs.push(vec![i]),
+        }
+    }
+    runs
 }
 
 /// Segment `i` of a loop of `n` as `Region::new` was given it, `turned` when the region ran
@@ -165,16 +227,18 @@ pub(crate) const fn given(in_loop: LoopId, turned: bool, n: usize, i: usize) -> 
 pub(crate) fn extrude_into(
     asm: &mut Assembly<'_>,
     region: &Region,
+    joins: &[Vec<bool>],
     place: &Place,
     [lo, hi]: [f64; 2],
     ascending: bool,
 ) -> Result<ExtrudeFaces, MakeError> {
     let mut rings = Vec::with_capacity(1 + region.holes().len());
     let mut walls = Vec::with_capacity(1 + region.holes().len());
-    for (l, turned, in_loop) in loops_of(region) {
+    for (k, (l, turned, in_loop)) in loops_of(region).enumerate() {
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
-        let ring = ring(asm, place, l.segments(), [lo, hi], &at)?;
+        let joined = joins_in_loop(joins.get(k).map_or(&[], Vec::as_slice), turned, n);
+        let ring = ring(asm, place, l.segments(), &joined, [lo, hi], &at)?;
         let mut as_given = ring.walls.clone();
         if turned {
             as_given.reverse();
@@ -245,19 +309,27 @@ struct Ring {
     walls: Vec<FaceId>,
 }
 
+/// The ring of one loop: a vertex at each height at the start of each run of segments
+/// (`joins` in loop order, [`runs_of`]), the rim edge of each run at each height, an upright at
+/// each vertex, and each run's wall; the walls come back one per segment, a run's segments
+/// each with its wall.
 fn ring(
     asm: &mut Assembly<'_>,
     place: &Place,
     segments: &[Segment],
+    joins: &[bool],
     [lo, hi]: [f64; 2],
     at: &dyn Fn(usize) -> SegmentRef,
 ) -> Result<Ring, MakeError> {
-    let n = segments.len();
+    let runs = runs_of(joins, segments.len());
+    let n = runs.len();
+    let segment = |i: usize| segments.get(i).ok_or(MakeError::Defect(Defect::Interval));
     let mut low = Vec::with_capacity(n);
     let mut high = Vec::with_capacity(n);
-    for s in segments {
-        low.push(asm.vertex(place.at(s.start(), lo))?);
-        high.push(asm.vertex(place.at(s.start(), hi))?);
+    for run in &runs {
+        let first = segment(*run.first().ok_or(MakeError::Defect(Defect::Interval))?)?;
+        low.push(asm.vertex(place.at(first.start(), lo))?);
+        high.push(asm.vertex(place.at(first.start(), hi))?);
     }
     let next =
         |v: &[VertexId]| -> Vec<VertexId> { v.iter().cycle().skip(1).take(n).copied().collect() };
@@ -265,29 +337,54 @@ fn ring(
     let mut bottom = Vec::with_capacity(n);
     let mut top = Vec::with_capacity(n);
     let mut uprights = Vec::with_capacity(n);
-    for (i, s) in segments.iter().enumerate() {
-        let (Some(&b), Some(&bn), Some(&t), Some(&tn)) =
-            (low.get(i), low_next.get(i), high.get(i), high_next.get(i))
-        else {
+    // Each run of more than one segment as the one curve it is, at each height.
+    let mut curves: Vec<Option<[NurbsCurve<3>; 2]>> = Vec::with_capacity(n);
+    for (r, run) in runs.iter().enumerate() {
+        let (Some(&b), Some(&bn), Some(&t), Some(&tn), Some(&i)) = (
+            low.get(r),
+            low_next.get(r),
+            high.get(r),
+            high_next.get(r),
+            run.first(),
+        ) else {
             return Err(MakeError::Defect(Defect::Interval));
         };
-        bottom.push(rim(asm, place, s, lo, [b, bn], at(i))?);
-        top.push(rim(asm, place, s, hi, [t, tn], at(i))?);
+        if run.len() == 1 {
+            let s = segment(i)?;
+            bottom.push(rim(asm, place, s, lo, [b, bn], at(i))?);
+            top.push(rim(asm, place, s, hi, [t, tn], at(i))?);
+            curves.push(None);
+        } else {
+            let [bot, tip] = joined_run(*asm.doc(), place, segments, run, [lo, hi], at)?;
+            bottom.push((
+                asm.edge(Curve::Nurbs(Arc::new(bot.clone())), bot.domain(), [b, bn])?,
+                Sense::Forward,
+            ));
+            top.push((
+                asm.edge(Curve::Nurbs(Arc::new(tip.clone())), tip.domain(), [t, tn])?,
+                Sense::Forward,
+            ));
+            curves.push(Some([bot, tip]));
+        }
         uprights.push(asm.line(b, t)?);
     }
     let uprights_next: Vec<(EdgeId, Sense)> =
         uprights.iter().cycle().skip(1).take(n).copied().collect();
-    let mut walls = Vec::with_capacity(n);
-    for (i, ((((s, &b), &t), &(here, up)), &(there, up_next))) in segments
+    let mut walls: Vec<Option<FaceId>> = vec![None; segments.len()];
+    for (((((run, curve), &b), &t), &(here, up)), &(there, up_next)) in runs
         .iter()
+        .zip(curves)
         .zip(&bottom)
         .zip(&top)
         .zip(&uprights)
         .zip(&uprights_next)
-        .enumerate()
     {
-        if s.is_general() {
-            let face = general_wall(
+        let i = *run.first().ok_or(MakeError::Defect(Defect::Interval))?;
+        let s = segment(i)?;
+        let face = if let Some(rims) = curve {
+            extruded_wall(asm, rims, [lo, hi], [b, t], [(here, up), (there, up_next)])?
+        } else if s.is_general() {
+            general_wall(
                 asm,
                 place,
                 s,
@@ -295,22 +392,102 @@ fn ring(
                 [b, t],
                 [(here, up), (there, up_next)],
                 at(i),
-            )?;
-            walls.push(face);
-            continue;
+            )?
+        } else {
+            let surface = wall(place, s, lo, at(i))?;
+            // Seen from the front: along the bottom, up at the segment's end, back along the
+            // top, down at its start.
+            let uses = vec![
+                b,
+                (there, up_next),
+                (t.0, t.1.reversed()),
+                (here, up.reversed()),
+            ];
+            asm.face(surface, &[uses])?
+        };
+        for &j in run {
+            if let Some(w) = walls.get_mut(j) {
+                *w = Some(face);
+            }
         }
-        let surface = wall(place, s, lo, at(i))?;
-        // Seen from the front: along the bottom, up at the segment's end, back along the
-        // top, down at its start.
-        let uses = vec![
-            b,
-            (there, up_next),
-            (t.0, t.1.reversed()),
-            (here, up.reversed()),
-        ];
-        walls.push(asm.face(surface, &[uses])?);
     }
+    let walls = walls
+        .into_iter()
+        .collect::<Option<Vec<FaceId>>>()
+        .ok_or(MakeError::Defect(Defect::Interval))?;
     Ok(Ring { bottom, top, walls })
+}
+
+/// The run `run` of `segments` as the one B-spline its pieces are, at `lo` and at `hi`: the
+/// pieces joined at `lo` ([`joined_pieces`](crate::loft::joined_pieces), within the
+/// document's zone), and the same curve on the same knots and weights moved up to `hi`, so
+/// the wall's net holds both rims to the bit.
+fn joined_run(
+    doc: Document,
+    place: &Place,
+    segments: &[Segment],
+    run: &[usize],
+    [lo, hi]: [f64; 2],
+    at: &dyn Fn(usize) -> SegmentRef,
+) -> Result<[NurbsCurve<3>; 2], MakeError> {
+    let pieces = run
+        .iter()
+        .map(|&i| {
+            let s = segments.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+            piece_curve(place, s, lo, at(i))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let bot = crate::loft::joined_pieces(&pieces, doc.resolution().zone().mm())?;
+    let up = place.z * (hi - lo);
+    let points: Vec<[f64; 3]> = bot
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x + up.x, y + up.y, z + up.z])
+        .collect();
+    let tip = NurbsCurve::new(
+        bot.knot_vector().clone(),
+        points,
+        bot.weights().map(<[f64]>::to_vec),
+    )
+    .map_err(scx_curve::CurveError::Nurbs)?;
+    Ok([bot, tip])
+}
+
+/// A piece of a run at height `z` as the exact NURBS curve it is: a line as its degree-1
+/// span, an arc as the circle's rational quadratic pieces (an ellipse arc with equal axes),
+/// any other as [`general_curve`]. A whole circle is a loop of its own, never a piece.
+fn piece_curve(
+    place: &Place,
+    s: &Segment,
+    z: f64,
+    at: SegmentRef,
+) -> Result<NurbsCurve<3>, MakeError> {
+    match *s {
+        Segment::Line { start, end } => {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
+                .map_err(scx_curve::CurveError::Nurbs)?;
+            let pts = vec![place.at(start, z).to_array(), place.at(end, z).to_array()];
+            Ok(NurbsCurve::new(k, pts, None).map_err(scx_curve::CurveError::Nurbs)?)
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let ellipse = Segment::Ellipse {
+                centre,
+                major: Vec2::new(start.x - centre.x, start.y - centre.y),
+                ratio: 1.0,
+                start,
+                end,
+                sense,
+            };
+            general_curve(place, &ellipse, z, at)
+        }
+        Segment::Circle { .. } => Err(MakeError::Unsupported(Unsupported::Segment(at))),
+        _ => general_curve(place, s, z, at),
+    }
 }
 
 /// An arc's circle: from its counter-clockwise-first end over `sweep`, the radius the mean
@@ -495,14 +672,29 @@ fn general_wall(
     place: &Place,
     s: &Segment,
     [lo, hi]: [f64; 2],
-    [bottom, top]: [(EdgeId, Sense); 2],
-    [start, end]: [(EdgeId, Sense); 2],
+    rims: [(EdgeId, Sense); 2],
+    seams: [(EdgeId, Sense); 2],
     at: SegmentRef,
 ) -> Result<FaceId, MakeError> {
-    let (bot, tip) = (
+    let curves = [
         general_curve(place, s, lo, at)?,
         general_curve(place, s, hi, at)?,
-    );
+    ];
+    extruded_wall(asm, curves, [lo, hi], rims, seams)
+}
+
+/// The wall between `[lo, hi]` whose rims are `bot` at `lo` and `tip` at `hi` (one curve on
+/// one knot vector, `tip` `bot` moved up): the linear extrusion of the curve, with the face's
+/// one loop written with its pcurves. `rims` are the uses along the curve at the bottom and
+/// the top (each forward along its NURBS edge), `seams` the uprights at the curve's start and
+/// end as the uses from bottom to top.
+fn extruded_wall(
+    asm: &mut Assembly<'_>,
+    [bot, tip]: [NurbsCurve<3>; 2],
+    [lo, hi]: [f64; 2],
+    [bottom, top]: [(EdgeId, Sense); 2],
+    [start, end]: [(EdgeId, Sense); 2],
+) -> Result<FaceId, MakeError> {
     let along = bot.domain();
     let (u0, u1) = (along.min(), along.max());
     // The ruled net: row `i` the control point `i` at the bottom then at the top, the same

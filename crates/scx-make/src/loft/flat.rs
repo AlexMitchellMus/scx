@@ -104,6 +104,7 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
             start: Some(start),
             end: Some(end),
             walls: faces.get(2..).unwrap_or_default().to_vec(),
+            sources: plan.sources.clone(),
             // The sections are the caps' own edges, exactly.
             certificate: LoftCertificate {
                 through: 0.0,
