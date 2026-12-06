@@ -45485,6 +45485,39 @@ pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the 
 - solidcore bugs: none new.
 - pin-shape: none.
 
+## surfacing7 slice 2 as built (12-06, area-surfacing7-2): PF1569, the section blend's per-pair Bezier spans
+
+- `scx_make::section_blend` through more than two sections now writes the pin's surface
+  (solidcore-kernel `sweep/section_blend.rs`, SolidCraft's `loft_blend`): run knots clamped and
+  repeated `degree` times at every interior section, one Bezier span per pair of sections whose end
+  rows are the Hermite rows (`span`, the pin's `end_rows`) of the conditions its two sections hold,
+  elevated exactly (`elevate`) to the largest `c + c' - 1`. Interior sections hold the central first
+  and second differences of their neighbours and, where four sections reach, the third difference
+  (central, or the one-sided stencil at the second and last-but-one, #13447): joints C3 with four
+  or more sections, C2 with three. Before, CN4's skin interpolated the interior sections in one
+  global span (degree `max(c + c' - 1, 3)`, simple knots).
+- scx idiom: the spans are built on the sections' control columns along `v` (and the ends'
+  derivative columns through their stations), not on the stations then interpolated row by row: the
+  `v` interpolation is linear and shared, so the net is the pin's, and the row at each section is
+  that section's curve exactly, so `Blended::through` is 0 (it was CN4's certified bound, under
+  1e-11 on the tests). `BlendError::Skin` becomes `BlendError::Net` (`blend_net`).
+- Interior shape change, declared: for three or more sections the surface between the sections
+  differs from main (degree and knots along `u`, and the interior derivatives), now the pin's.
+  Through every station, the ends' conditions and two-section blends (the bridge's) are unchanged.
+  The pin's section cap (`MAX_SECTIONS`) and dropping interior conditions above its degree cap are
+  not ported: the degree is at most 7, under `scx_nurbs::MAX_DEGREE`.
+- Mapping: `solidcore::sweep::section_blend::{section_blend -> scx_make::blend::section_blend,
+  end_rows -> scx_make::blend::span, elevate -> scx_make::blend::elevate}` (whole).
+- Tests (scx-make blend/tests.rs): ported solidcore `interior_joints_are_c3_from_four_sections_and_c2_at_three`,
+  `interior_sections_hold_a_cubic_s_third_derivative` (as `interior_sections_hold_a_cubics_third_derivative`,
+  with the stations), SolidCraft's `four_sections_join_at_c3` (exact
+  jets: the joint derivatives are the stations' differences) and the joint part of
+  `three_sections_run_through_every_station` (`three_sections_join_at_c2_on_bezier_spans`: knots
+  `[0^6, 0.5^5, 1^6]`, through = 0, C2 not C3). Already covered: the two-section, quadratic, G1/G3
+  end and refusal tests. None removed. The difftest `section-blend-parabolic-cylinder` comment updated.
+- sampled: none. retries: none. slow-downs: not measured against the pin (no case outside the
+  tests); op cost against main in the slice report.
+- pin-shape: none.
 ## blend-wrong2 port slice 1 as built (12-06, area-blend-wrong2-1): PF1562 lobe run-on volume
 
 **Which side was wrong.** On the lobe run-on cases (bulge 47 to 49.5) scx's round took off 1.6e-7 to 2.2e-7 more than the reference integral, against a claimed volume bound of about 1e-8. The geometry was right: every surface of the round is the exact torus or the input's own spline wall and top, the top's area matches exactly, the torus and wall areas to 4e-8. The volume itself was wrong, and it moved with the reference point: about the origin the excess was +2.6e-7 (49.5: +3.7e-7), about a point 100 above the disc -2.7e-6 (-3.8e-6). That is the mark of an open surface: the round's cut by the dipping spline wall is traced by the general intersector, and its two pcurves stand up to 3.6e-7 off the cut's curve, but neither use recorded it. Contract 01 §2.1 says a use with no bound is exact on its surface up to rounding; scx_mass closes an edge's uses only where one records a bound, so the gap leaked through the divergence theorem.
