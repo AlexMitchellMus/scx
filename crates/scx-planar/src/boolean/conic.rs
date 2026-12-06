@@ -6,7 +6,7 @@
 //!   `u = major` and `v = ratio perp(major)`: a right-handed frame, so `θ` rising is
 //!   counter-clockwise. A point's place is `θ = atan2` of its frame coordinates
 //!   `A⁻¹ (p - c)`, `A = [u v]` ([`crate::general::ellipse_phi`]).
-//! - A hyperbola arc is held as its rational quadratic ([`Segment::Hyperbola`]): a point's
+//! - A hyperbola arc is held as its rational quadratic ([`Segment::Conic`]): a point's
 //!   place is its Bernstein parameter `t`, read in closed form from its barycentric
 //!   coordinates `(τ0, τ1, τ2)` over the control triangle (on the curve `τ0 = (1-t)²/W`,
 //!   `τ2 = t²/W`, so `t / (1 - t) = sqrt(τ2 / τ0)`), and its implicit equation is
@@ -274,14 +274,14 @@ impl Rq {
     /// the part between their parameters ([`crate::profiles::part`]), its ends put at `p`
     /// and `q`, which lie on it within the resolution.
     pub(super) fn piece(&self, p: Point2, q: Point2) -> Segment {
-        let whole = Segment::Hyperbola {
+        let whole = Segment::Conic {
             start: self.start,
             apex: self.apex,
             end: self.end,
             weight: self.w,
         };
         match crate::profiles::part(&whole, self.t_of(p), self.t_of(q)) {
-            Segment::Hyperbola { apex, weight, .. } => Segment::Hyperbola {
+            Segment::Conic { apex, weight, .. } => Segment::Conic {
                 start: p,
                 apex,
                 end: q,

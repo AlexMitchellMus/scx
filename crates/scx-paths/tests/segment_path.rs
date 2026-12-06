@@ -39,7 +39,7 @@ fn same_curve(s: Segment) {
 #[test]
 fn a_hyperbola_arc_and_a_bezier_carry_onto_their_plane() {
     same_curve(
-        Segment::hyperbola(
+        Segment::rational(
             Point2::new(3.0, 0.0),
             Point2::new(3.0, 1.0),
             Point2::new(0.0, 1.0),

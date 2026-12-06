@@ -535,3 +535,37 @@ fn a_spine_still_at_its_start_is_led_and_its_turn_decided() {
     let plain = WEDGES[0].blend(Size::Constant(mm(1.0)));
     assert!(plain.lead_at(0.0).is_none());
 }
+
+/// Row `PF1594`: a rail span's box runs past a NURBS support's domain (where the support is
+/// its end piece's polynomial continued) on either axis; an analytic kind has no domain.
+/// The trace halves a least-step try only where a support's normal is not enclosed over
+/// such a box.
+#[test]
+fn a_box_past_a_nurbs_patch_runs_past_its_domain_and_an_analytic_never_does() {
+    use scx_nurbs_surface::ParamAxis;
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 3.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let cyl = Surface::Cylinder(Cylinder::new(frame, mm(3.0), Sense::Forward).unwrap());
+    let ex = Extent2d::from_bounds(-1.0, -5.0, 1.0, 5.0).unwrap();
+    let net = cyl.to_nurbs(&ex).unwrap();
+    let (du, dv) = (
+        net.knot_vector(ParamAxis::U).domain(),
+        net.knot_vector(ParamAxis::V).domain(),
+    );
+    let (u, v) = (Ivl::new(du.min(), du.max()), Ivl::new(dv.min(), dv.max()));
+    let net = Surface::Nurbs(Arc::new(net));
+    let w = du.max() - du.min();
+    let beyond = Ivl::new(du.min() + 0.25 * w, du.max() + 0.25 * w);
+    assert!(!breaks::past_domain(&net, u, v));
+    assert!(breaks::past_domain(&net, beyond, v));
+    assert!(breaks::past_domain(
+        &net,
+        u,
+        Ivl::new(dv.min() - 1e-9, dv.max())
+    ));
+    assert!(!breaks::past_domain(&cyl, beyond, Ivl::new(-1e9, 1e9)));
+}

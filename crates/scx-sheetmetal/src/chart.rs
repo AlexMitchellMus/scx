@@ -335,12 +335,12 @@ impl Chart {
                 }
                 None => vec![*seg],
             },
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,
                 weight,
-            } => vec![Segment::Hyperbola {
+            } => vec![Segment::Conic {
                 start: m(start),
                 apex: m(apex),
                 end: m(end),

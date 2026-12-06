@@ -55,7 +55,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
 use super::breaks;
-use super::net::{FOURTH, feet_coefficients};
+use super::net::{FOURTH, Unenclosed, feet_coefficients};
 use super::station::{self, Over};
 use super::{Blend, FeetNear, Station, StationError, Support, TangentClose};
 use crate::Surface;
@@ -301,6 +301,12 @@ pub enum RailError {
     NoSeries {
         /// The span's parameters.
         t: [f64; 2],
+        /// Whether it is a support's normal that is not enclosed, over a span box that runs
+        /// past that NURBS support's domain: there the support is its end piece's polynomial
+        /// continued ([`station::in_piece`]), not its patch, and a shorter span's box, nearer
+        /// the patch, may hold no zero of it. Elsewhere a shorter span does not change what
+        /// the series reads.
+        past: bool,
     },
     /// An end's proved box does not lie in the span's: the span may pass to another root of
     /// the station's system between its ends.
@@ -361,7 +367,7 @@ impl fmt::Display for RailError {
                 f,
                 "the spine turns at its knot t = {t}: the rails jump by {jump} there"
             ),
-            Self::NoSeries { t } => span(f, t, "the station's series is not enclosed"),
+            Self::NoSeries { t, .. } => span(f, t, "the station's series is not enclosed"),
             Self::Branch { t } => span(f, t, "an end's root is not the span's"),
             Self::Open { t, gap } => span(
                 f,
@@ -594,7 +600,7 @@ impl Blend {
         // each piece's rates over P
         let rates = |b: &Self| -> Option<([Ivl; 4], [Ivl; 4])> {
             let ov = station::over_box(b, p_box.t, mid, radius)?;
-            let c = feet_coefficients(b, p_box.t, mid, &ov, Approach::Above, 2)?;
+            let c = feet_coefficients(b, p_box.t, mid, &ov, Approach::Above, 2).ok()?;
             let r: [Ivl; 4] = core::array::from_fn(|i| {
                 c.get(i)
                     .and_then(|r| r.get(1))
@@ -753,8 +759,12 @@ impl Blend {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;
-        let c = feet_coefficients(self, ts, x, &ov, side, FOURTH + 1)
-            .ok_or(RailError::NoSeries { t: [t, t] })?;
+        let c = feet_coefficients(self, ts, x, &ov, side, FOURTH + 1).map_err(|_| {
+            RailError::NoSeries {
+                t: [t, t],
+                past: false,
+            }
+        })?;
         let coef = |i: usize, k: usize| -> Ivl {
             c.get(i)
                 .and_then(|r| r.get(k))
@@ -767,7 +777,10 @@ impl Blend {
         let finite =
             xe.iter().chain(&dxe).all(|v| v.is_finite()) && fourth.iter().all(|v| v.is_finite());
         if !finite {
-            return Err(RailError::NoSeries { t: [t, t] });
+            return Err(RailError::NoSeries {
+                t: [t, t],
+                past: false,
+            });
         }
         let dx = dxe.map(Ivl::mid);
         let probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
@@ -1012,7 +1025,7 @@ impl Blend {
         };
         let ([axe, adxe, aproved], [bxe, bdxe, bproved]) = carried(a, xa)
             .zip(carried(b, xb))
-            .ok_or(RailError::NoSeries { t })?;
+            .ok_or(RailError::NoSeries { t, past: false })?;
         // the stored Bézier coefficients and the exact Hermite data's, enclosed
         let stored: [[f64; 4]; 4] = [
             xa,
@@ -1071,8 +1084,17 @@ impl Blend {
         if !(breaks::within(aproved, ov.region) && breaks::within(bproved, ov.region)) {
             return Err(RailError::Branch { t });
         }
-        let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1)
-            .ok_or(RailError::NoSeries { t })?;
+        let c =
+            feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1).map_err(|why| {
+                let past = match why {
+                    Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
+                        let r = |k: usize| at4i(ov.region, 2 * i + k);
+                        breaks::past_domain(sup.surface(), r(0), r(1))
+                    }),
+                    Unenclosed::Other => false,
+                };
+                RailError::NoSeries { t, past }
+            })?;
         if let Some(j) = joint {
             let rate = c
                 .get(j.index)
@@ -1110,7 +1132,7 @@ impl Blend {
             joint.map_or(own, |j| own + Ivl::from(at4(j.by, i))).hi
         });
         if !deviation.iter().all(|d| d.is_finite()) {
-            return Err(RailError::NoSeries { t });
+            return Err(RailError::NoSeries { t, past: false });
         }
 
         let (cells, bound) = self.cells_and_bound(&ov, mid, homes, deviation, t)?;
@@ -1173,7 +1195,7 @@ impl Blend {
         });
         let ts = Ivl::new(lo, hi);
         let ov = station::over_box(self, ts, mid, radius)?;
-        let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, 2)?;
+        let c = feet_coefficients(self, ts, mid, &ov, Approach::Above, 2).ok()?;
         let part = |i: usize, k: usize| {
             c.get(i)
                 .and_then(|r| r.get(k))
@@ -1266,10 +1288,10 @@ impl Blend {
             };
             let ((hu, ru), (hv, rv)) = read(iu, u)
                 .zip(read(iv, v))
-                .ok_or(RailError::NoSeries { t })?;
+                .ok_or(RailError::NoSeries { t, past: false })?;
             let jet = Patch::at(s, home)
                 .and_then(|p| p.jet(hu, hv))
-                .ok_or(RailError::NoSeries { t })?;
+                .ok_or(RailError::NoSeries { t, past: false })?;
             let norm = |w: Vec3<Ivl>| (w.x.sqr() + w.y.sqr() + w.z.sqr()).sqrt();
             let by = |w: Vec3<Ivl>, r: f64, i: usize| {
                 let d = norm(w) * Ivl::from(at4(deviation, i));
@@ -1277,7 +1299,7 @@ impl Blend {
             };
             let d = by(jet.su, ru, iu) + by(jet.sv, rv, iv);
             if !d.is_finite() {
-                return Err(RailError::NoSeries { t });
+                return Err(RailError::NoSeries { t, past: false });
             }
             *b = d.hi;
             *cell = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi);

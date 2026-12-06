@@ -24,18 +24,6 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use scx_profile::{Loop2, Seg2};
 
-/// The vector operations the recognition keeps from the pin's construction order (`hypot`'s
-/// overflow behaviour, the order of the products).
-pub(crate) trait Vector2 {
-    fn length_hypot(self) -> f64;
-}
-
-impl Vector2 for Vec2 {
-    fn length_hypot(self) -> f64 {
-        fmath::hypot(self.x, self.y)
-    }
-}
-
 fn next_up(x: f64) -> f64 {
     x.next_up()
 }
@@ -130,7 +118,7 @@ fn conic_raw(a: Vec2, apex: Vec2, b: Vec2, w: f64) -> Option<RawArc> {
         return None;
     }
     let (major, minor, ratio, t) = ellipse_axes(u, v)?;
-    if major.length_hypot() <= 1e-12 {
+    if major.length() <= 1e-12 {
         return None;
     }
     let (start, end) = if major.cross(minor) > 0.0 {
@@ -239,7 +227,7 @@ fn ellipse_axes(u: Vec2, v: Vec2) -> Option<(Vec2, Vec2, f64, f64)> {
     let (st, ct) = fmath::sin_cos(t);
     let major = u * ct + v * st;
     let minor = v * ct - u * st;
-    let ratio = minor.length_hypot() / major.length_hypot();
+    let ratio = minor.length() / major.length();
     (major.is_finite() && minor.is_finite() && ratio.is_finite() && ratio > 0.0 && ratio <= 1.0)
         .then_some((major, minor, ratio, t))
 }
@@ -709,7 +697,7 @@ impl EllipseCandidate {
             } else {
                 Vec2::new(xy, large - xx)
             };
-            let length = axis.length_hypot();
+            let length = axis.length();
             if !length.is_finite() || length <= 0.0 {
                 return None;
             }
@@ -942,7 +930,7 @@ fn loop_as_quarter_ellipse(lp: &Loop2) -> Option<(Vec2, Vec2, f64)> {
     // against sqrt(EPSILON) of that semi-axis. The minor axis is taken perpendicular to the
     // major one, with length |u x v| / |major|: for a thin ellipse the computed minor vector's
     // direction is rounding.
-    let semi_major = major.length_hypot();
+    let semi_major = major.length();
     let semi_minor = u.cross(v).abs() / semi_major;
     let along = |axis: Vec2| (farthest.x * axis.x.abs() + farthest.y * axis.y.abs()) / semi_major;
     let root = f64::EPSILON.sqrt();

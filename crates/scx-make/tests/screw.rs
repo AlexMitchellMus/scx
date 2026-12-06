@@ -1372,7 +1372,7 @@ fn any_curve_sweeps_its_coil() {
             "hyperbola",
             vec![
                 base.clone(),
-                Seg::Gen(Segment::hyperbola(p(6.0, 0.0), p(5.5, 1.0), p(5.0, 0.0), 2.0).unwrap()),
+                Seg::Gen(Segment::rational(p(6.0, 0.0), p(5.5, 1.0), p(5.0, 0.0), 2.0).unwrap()),
             ],
         ),
         (

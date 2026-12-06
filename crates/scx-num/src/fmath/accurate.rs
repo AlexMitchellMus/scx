@@ -639,6 +639,53 @@ pub(super) fn hypot_exact(a: f64, b: f64, r: f64) -> f64 {
     nearest_root(r, past)
 }
 
+/// The double nearest `c / sqrt(sx^2 + sn^2)` for the scaled components of
+/// [`super::root::unit2`] (`c` one of `sx`, `sn`; both normal, within `2^61` of each
+/// other), given `r` within one ulp of it: as [`hypot_exact`], each midpoint `mid` against
+/// the value by the sign of `c^2 - mid^2 (sx^2 + sn^2)`, exactly (the sum spans under 230
+/// bits, times the 108-bit square of a midpoint, inside 384), a tie to even.
+#[cold]
+#[inline(never)]
+pub(super) fn unit_exact(c: f64, sx: f64, sn: f64, r: f64) -> f64 {
+    const P: usize = 6;
+    let (bx, bn) = (Big::from_f64(sx, P), Big::from_f64(sn, P));
+    let s = bx.mul(bx).add(bn.mul(bn));
+    let bc = Big::from_f64(c, P);
+    let c2 = bc.mul(bc);
+    nearest_root(r, |r, up| {
+        let mid = midpoint(r, up, P);
+        c2.sub(mid.mul(mid).mul(s))
+    })
+}
+
+/// Whether the positive subnormal `t = fl(mn / mx)` came from a quotient lying exactly on
+/// a midpoint between subnormals (an odd multiple of `2^-1075`): `mn = mid mx` exactly,
+/// for the midpoint on either side of `t`.
+#[cold]
+#[inline(never)]
+pub(super) fn is_midpoint_ratio(mn: f64, mx: f64, t: f64) -> bool {
+    const P: usize = 2;
+    let (bn, bm) = (Big::from_f64(mn, P), Big::from_f64(mx, P));
+    [true, false]
+        .into_iter()
+        .any(|up| bn.sub(midpoint(t, up, P).mul(bm)).is_zero())
+}
+
+/// For [`is_midpoint_ratio`]'s case: the double just below the midpoint that `mn / mx`
+/// equals (the neighbour of `t` toward zero when `t` was rounded up to it, else `t`).
+#[cold]
+#[inline(never)]
+pub(super) fn below_midpoint(mn: f64, mx: f64, t: f64) -> f64 {
+    const P: usize = 2;
+    let (bn, bm) = (Big::from_f64(mn, P), Big::from_f64(mx, P));
+    if bn.sub(midpoint(t, false, P).mul(bm)).is_zero() {
+        // The midpoint lies below t: t was the even neighbour above it.
+        f64::from_bits(t.to_bits() - 1)
+    } else {
+        t
+    }
+}
+
 /// The double nearest `cbrt(x)` for a finite positive `x`, given `r` within one ulp of
 /// it, as [`hypot_exact`]: the cube of a 54-bit midpoint is 162 bits, inside 256, and
 /// never equals a double, so no tie arises.

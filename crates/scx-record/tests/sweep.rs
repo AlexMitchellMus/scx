@@ -351,28 +351,142 @@ fn path_sweep(carry: scx_surface::Carry, twist: f64, end_scale: f64) -> Surface 
     Surface::Procedural(Arc::new(Procedural::new(s).unwrap()))
 }
 
-#[test]
-fn a_path_sweep_round_trips_to_the_bit_for_every_carry() {
+/// The carries a path sweep is tried with.
+#[derive(Clone, Copy, Debug)]
+enum Carried {
+    Minimising,
+    Parallel,
+    Upright,
+}
+
+/// The path sweep carried by `carry`, as it is or reversed along `axis`, round trips to the
+/// bit in text or binary. One test per carry, orientation and format (PF1615): each write
+/// and read builds the net up to four times, so the eighteen run apart, in parallel.
+fn path_sweep_round_trips(carry: Carried, axis: Option<ParamAxis>, text: bool) {
     use scx_num::vector3d::UnitVec3;
     use scx_surface::Carry;
-    let z = UnitVec3::checked(Vec3::Z).unwrap();
-    let y = UnitVec3::checked(Vec3::Y).unwrap();
-    let cases = [
-        ("minimising", path_sweep(Carry::Minimising, 0.0, 1.0)),
-        (
-            "parallel",
-            path_sweep(Carry::Parallel { normal: z }, 0.0, 1.0),
-        ),
-        ("upright", path_sweep(Carry::Upright { along: y }, 0.3, 1.5)),
-    ];
-    for (what, s) in &cases {
-        round_trip(s, what);
-        let Surface::Procedural(p) = s else { panic!() };
-        for axis in [ParamAxis::U, ParamAxis::V] {
-            let r = Surface::Procedural(Arc::new(p.reversed(axis).0));
-            round_trip(&r, &format!("{what} reversed"));
+    let s = match carry {
+        Carried::Minimising => path_sweep(Carry::Minimising, 0.0, 1.0),
+        Carried::Parallel => {
+            let z = UnitVec3::checked(Vec3::Z).unwrap();
+            path_sweep(Carry::Parallel { normal: z }, 0.0, 1.0)
         }
+        Carried::Upright => {
+            let y = UnitVec3::checked(Vec3::Y).unwrap();
+            path_sweep(Carry::Upright { along: y }, 0.3, 1.5)
+        }
+    };
+    let (s, what) = match axis {
+        None => (s, format!("{carry:?}")),
+        Some(axis) => {
+            let Surface::Procedural(p) = &s else { panic!() };
+            let r = Surface::Procedural(Arc::new(p.reversed(axis).0));
+            (r, format!("{carry:?} reversed {axis:?}"))
+        }
+    };
+    if text {
+        txt_trip(&s, &what);
+    } else {
+        bin_trip(&s, &what);
     }
+}
+
+/// One text write and read: the record reads back to the surface and writes the same text.
+fn txt_trip(s: &Surface, what: &str) {
+    let text = txt(s);
+    let back: Surface = from_txt(&text).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(&back, s, "{what}: text");
+    assert_eq!(txt(&back), text, "{what}: text fixed point");
+}
+
+#[test]
+fn a_minimising_path_sweep_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Minimising, None, false);
+}
+
+#[test]
+fn a_minimising_path_sweep_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Minimising, None, true);
+}
+
+#[test]
+fn a_minimising_path_sweep_reversed_in_u_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Minimising, Some(ParamAxis::U), false);
+}
+
+#[test]
+fn a_minimising_path_sweep_reversed_in_u_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Minimising, Some(ParamAxis::U), true);
+}
+
+#[test]
+fn a_minimising_path_sweep_reversed_in_v_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Minimising, Some(ParamAxis::V), false);
+}
+
+#[test]
+fn a_minimising_path_sweep_reversed_in_v_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Minimising, Some(ParamAxis::V), true);
+}
+
+#[test]
+fn a_parallel_path_sweep_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Parallel, None, false);
+}
+
+#[test]
+fn a_parallel_path_sweep_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Parallel, None, true);
+}
+
+#[test]
+fn a_parallel_path_sweep_reversed_in_u_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Parallel, Some(ParamAxis::U), false);
+}
+
+#[test]
+fn a_parallel_path_sweep_reversed_in_u_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Parallel, Some(ParamAxis::U), true);
+}
+
+#[test]
+fn a_parallel_path_sweep_reversed_in_v_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Parallel, Some(ParamAxis::V), false);
+}
+
+#[test]
+fn a_parallel_path_sweep_reversed_in_v_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Parallel, Some(ParamAxis::V), true);
+}
+
+#[test]
+fn an_upright_path_sweep_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Upright, None, false);
+}
+
+#[test]
+fn an_upright_path_sweep_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Upright, None, true);
+}
+
+#[test]
+fn an_upright_path_sweep_reversed_in_u_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Upright, Some(ParamAxis::U), false);
+}
+
+#[test]
+fn an_upright_path_sweep_reversed_in_u_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Upright, Some(ParamAxis::U), true);
+}
+
+#[test]
+fn an_upright_path_sweep_reversed_in_v_round_trips_to_the_bit_in_binary() {
+    path_sweep_round_trips(Carried::Upright, Some(ParamAxis::V), false);
+}
+
+#[test]
+fn an_upright_path_sweep_reversed_in_v_round_trips_to_the_bit_in_text() {
+    path_sweep_round_trips(Carried::Upright, Some(ParamAxis::V), true);
 }
 
 /// `s` under the maps `maps` in turn, each one a transform of the surface the last gave.
