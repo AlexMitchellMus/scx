@@ -41764,6 +41764,10 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
   (`Plan::poles`, `Ins::Pole`), written with the face's pcurves as any new edge.
 - Beyond the pin: where the pin's band (twice the gap edge's box) stops short of the pole, it keeps no closing piece;
   scx closes to the pole regardless (the surface's one closure). Not checked on the pin.
+- Built in scx where the pin refuses (accepted 12-06, truth over pin): a small cap's flat deleted, as in
+  delete_gaps a_small_cap_s_flat_deleted_gives_the_ball (a ball of radius 5 below `z = -4.5`): the pin's band runs
+  `4 sqrt(4.75)` (about 8.7) up the meridian, short of the pole `5 acos(-0.9)` (about 13.5) away, and its rebuild
+  leaves the gap open; scx gives the whole ball.
 - Moved: brep-bench edit/ball-flat-deleted refused NeighbourCount -> built.
 - Tests: scx-local delete_gaps a_ball_s_flat_deleted_gives_the_ball, a_ball_s_flat_below_deleted_gives_the_ball,
   a_small_cap_s_flat_deleted_gives_the_ball. None removed.
