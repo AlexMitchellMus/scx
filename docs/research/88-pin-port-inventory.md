@@ -41907,7 +41907,78 @@ sampled: none. retries: RD56, RD57 (above). slow-downs: none (0.94x the pin; cas
 **Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
 
 sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+## dc-scx3 port slice 1 as built (12-06): SH-1 pick by points, SH-2 sweep entry rules, SH-3 blend entry rules
 
+SolidCraft's smlib helpers (smlib audit SH-1..3) and its kernel `blend_smlib` pick, as public scx helpers; nothing of
+SolidCraft's feature crates is ported (12-06 direct-call ruling).
+
+- **SH-1** `scx_bodyq::pick_by_points(body, points, want, tolerance, rule, budget, stop) -> PointPicks`: the pin's ops
+  `pick::nearest` rule over `pick_at`'s candidates. A point picks the nearest face, edge or vertex within the tolerance;
+  none is `BodyqRefusal::PickNone { kind, point }`; a second as near (apart by no more than the two entities'
+  coincidence) is `PickAmbiguous { kind, point }`; the first miss ends the pick. `PointPicks` lists each entity once in
+  the order of its first point (`entities`, `first`, per point `place`): SolidCraft's `each_once`. `PickRule` serves the
+  other callers with the same code: `Tie::First` (the first of equal ones: smlib trim `nearest_within`, SolidCraft's
+  `blend_smlib::resolve`) and `smooth: Some(angle)` (edges only: an edge proved smooth by `tangent_all_along`, a seam
+  included, is passed over while an edge as near is not, `blend_smlib`'s sharp-edge preference at its half degree).
+  The tolerance rule is the pin's ops one (finite, > 0, < `MAX_PICK_TOLERANCE`), as `edge_end` has it. The rig's
+  `pick::faces` now calls it (`Tie::First`, the same choice it made from `pick_at` before; every traced tolerance in
+  the kernel cases is in range). Not ported: `blend_smlib`'s mesh polyline prefilter and 512-sample `exact_distance`
+  (`pick_at` measures the exact trimmed distance), `exact_middle` (a point for SMLib to re-pick, goes with the swap),
+  the body-size reach (`pick_tolerance`, the caller's tolerance). DC-58's map to `scx_brep::op::Miss` was wrong; the
+  misses are the two typed refusals above.
+- **SH-2** `scx_taper::span_along(frame, direction, distance)`: the capi's drafted-extrude rule, the direction square
+  to the profile within the pin's `1 - 1e-9` on the cosine (`SQUARE_COS`) and only picking the side, else
+  `TaperRefusal::Oblique { cos }`. The screw caps were already on main (dc-scx1: `Screw::MAX_TURNS` as
+  `ScrewFault::TooManyTurns`, `screw_holds_axis`); this slice's own versions were dropped at rebase. `maps_ok` was
+  already `scx_make::loft::stations::map_ok`; `corner_refused` is `TaperError`'s typed refusals.
+- **SH-3** already covered: `size_ok` by `Size` at use (finite, > 0), `law_ok`/`law_pinches` by `EdgeLaw::bspline`
+  (`LawKnots`, `Law`, `LawPinched`), `tolerance_ok`/`points_ok` by `pick_by_points`; `blend_smlib::sizes_ok` the same
+  (sizes finite and positive). SMLib input caps not ported (sizes and radii <= 1e6, `MAX_POINTS`, the 1e-6 size floor).
+  Open for the coordinator: the pin takes 2..=100 radii (degree 1: up to 99 spans), scx's `EdgeLaw` holds at most
+  `LAW_PIECES` = 8 spans (`LawPieces`).
+- Tests: scx-bodyq `pick_by_points::{a_box_s_edges_and_vertices_are_picked_by_point,
+  the_nearest_within_tolerance_is_picked_unless_two_are_equally_near, hostile_picks_are_refused}` (the pin's ops pick
+  tests), `a_blend_pick_takes_the_rim_over_the_seam_at_their_vertex`; scx-blend `law::laws_are_checked_as_the_capi_checks_them`
+  (smlib's test); scx-taper
+  `extrude::a_drafted_extrusions_direction_only_picks_its_side`. None removed. scx-rig `pick::faces` keeps its choice (the nearest, the lower id of two as near) through `pick_by_points`.
+- sampled: none. retries: none (`sharp_first` reads `OneSided` as "not smooth": an edge of one face has no smoothness to
+  prove; every other error of `tangent_all_along` propagates). slow-downs: none measured; work added only with
+  `PickRule::smooth`, one `tangent_all_along` per edge tied with the nearest. solidcore bugs: none. pin-shape: none.
+## blend-roll6 slice 2 as built (12-06): PF1272 (#21938 open shaft flat), RD55 tag
+- `solidcore::blend::fillet_executive::session::runs_on_across_seams` (#2864) -> `scx_blend::chain::across_seam_vertices`
+  (partial): every walk across seams' vertices is now kept, open ones too, as the pin keeps it. Before, a walk was
+  kept only where it closed on the run (PT6, 12-02), so a round on one piece of #21938's flat side edge, refused
+  at its End at the seam's vertex, was not run on into the other piece. scx still asks the run on only after that
+  End refusal (`insert::blend_seams`); the pin runs it on before it plans. That refuse-then-run-on is scx's own
+  retry: it is now tagged `Owed::ScxRetry` on the result (RD55; its removal, the pin's order, is PF1515, which
+  needs the crease trim to take a two-piece concave chain: `fin_top_round::a_fin_top_round_past_the_fins_sides`
+  refuses `Concave` with both pieces asked).
+- Moved: see the slice report (fillets_pin_tests, fillets, blend_replay count files). Rows that already took the
+  run on now read `sampled owed=ScxRetry` where they read truth/built: the tag, not a change of result.
+- Tests: scx-blend `open_shaft_flat` (the pin's `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`):
+  round 3 on one piece at the pin's volume and counts; the fits 3.9704 and 0.9774 on both pieces at the pin's
+  volumes; 4, 5.05, chamfers 1 and 2 refused. On one piece the fits still refuse (BL16 NotLine): coord test-gaps.
+  None removed.
+- retries: `insert::blend_seams` (existing, now tagged ScxRetry, RD55). sampled: ScxRetry on the run-on results.
+- slow-downs: work added: a round refused at an End whose walk across a seam stays open is now blended a second
+  time with the run on (dropped before). PT6 measured that second blend on every-block's partial chain at 1.47G
+  -> 2.39G; that case now builds at the first blend, so it does not take it. Not measured per case (case-cost is
+  the coordinator's, per gate batch).
+- solidcore bugs: none. pin-shape: none.
+
+## local6 slice 4 as built (12-06, area-local6-4): KC-19, a cap on a support face
+
+SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (with `supported_cap_chain`), which its doc layer (`forms/capping.rs`) calls directly; kernel audit 2 row KC-19 moves that logic into scx.
+
+- `kernel surfaces.rs::patch_edges_on_face -> scx_repair::patch_on_face` (whole): the one picked loop of open edges closed by a face on the support face's surface, kept exactly (`Fill::Support`); the rim edges are the body's own. Same placing, finishing and closing stitch as `patch_loop` (one path, `patch::patch` with a `Route`).
+- `kernel surfaces.rs::supported_cap_chain -> scx_repair::patch::one_loop` (duplicate of `patch_loop`'s picks, shared now): one closed unbranched loop of open edges, typed `NoEdges`/`NotOpen`/`NotALoop`/`NotOneLoop`. The pin picks by points near edges within the tolerance (`at: &[Vec3]`, 5e6 pick budget); scx takes the edges (as `patch_loop` does). SolidCraft's caller already has every free edge before it makes the points, so the adapter passes them.
+- Side of the cap: the pin's route. The first rim edge's middle is found on the support face's outer loop (`Curve::invert_within` + `foot_within`, budgeted) within the allowance; the rim's direction (as the cap runs it, against the sheet) on the loop's there decides: the same way, the support's surface as it is; the other way, `Surface::reversed(U)`. The pin keeps the support's side and turns the chain instead; scx cannot turn the chain (its senses are the sheet's), so it turns the surface: the same cap. Off the loop past the allowance, or square to it (the pin's `1e-20` floor on the component, kept with its name), is `PatchCause::OffSupport` (the pin's "the cap rim does not follow the support boundary").
+- Pcurves: `Draft::write_pcurves_projecting` within the allowance (the pin's `pcurves_within`): exact where the curve lies on the surface, else the projection with its certified gap as the use's bound. A gap past the allowance is `OffSupport`; a gap past the edge's reach raises that edge's accuracy to the gap, `Measured`, in `report.raised` with an `AccuracyRaised` warning (as `sew_within`; the pin raises the whole body's tolerance to the allowance). An allowance that is not finite and above zero is `PatchCause::Within`; it is taken no lower than the zone.
+- History: the pin records the cap as Kept from the support face; scx names the cap in `Hole::faces` (Changes cover the input body only).
+- Not ported, by design: the pin's `canonical()` re-indexing and `guard` (scx's draft finish and typed errors); the caller's stitch of `[skin, cap]` and its validity check stay in SolidCraft (scx's result is already closed and oriented when the rim was the only hole).
+- Tests (scx-repair `tests/patch.rs`): `a_box_less_its_top_is_capped_on_a_second_box_s_top` (volume 6000, cap surface == the support's top), `a_cap_on_a_support_facing_the_other_way_takes_its_surface_reversed`, `a_rounded_corner_is_capped_on_its_own_quarter_cylinder` (exact prism volume to 1e-9, no Coons fit), `a_rim_off_its_support_within_the_allowance_raises_its_edges` (1e-4 lift: four Measured raises, volume 200 x 30.0001; refused within 1e-5), `caps_off_their_support_or_on_no_face_are_refused`. Pin test `engine forms_prototype::a_matched_cut_trims_coincident_form_walls_and_conserves_volume`: not portable as a whole (a SolidCraft Forms session and its replace_matched_face), its cap step covered by the first test. None removed.
+- sampled: none. retries: none (one route, decided by the rim's run on the support loop). slow-downs: new entry, no earlier scx cost; work is one budgeted inversion per support loop edge plus one pcurve write per rim edge; not measured against the pin (no recorded pin case calls it; the pin call lives in SolidCraft's kernel crate).
+- solidcore bugs: none. pin-shape: none.
 ### dc-scx1 port slice 2 as built (12-06)
 
 - DC-411 `solidcore_ops::curve_knots::reduce_to_points` (kernel `nurbs::crv_reduce`, all 14 keys) ->
@@ -41976,3 +42047,17 @@ SolidCraft's kernel `surface_ruled.rs` (Surface > Ruled) moves into scx as `scx_
 **Tests** (crates/scx-surfacing/tests/ruled.rs; the pin's tests): `a_straight_edge_in_every_mode` (ported, area 40 exact, plane), `a_circle_in_every_mode` (ported: cylinder, ring, cone and cylinder areas to 1e-6, every side shared), `a_closed_chain_round_a_box_top` (ported, mitred and round, face and join counts), `an_inside_corner_is_cut_back` (ported), `a_strip_off_a_curved_face_is_ruled_to_its_far_curve` (ported on a saddle patch instead of the pin's patched cup; handles moved and refused), `hostile_settings_are_refused` (ported, typed). Not ported: `an_edge_a_cut_left` (needs a box cut by a cylinder, a Boolean fixture; a test-gaps line), `a_far_curve_is_smooth_where_its_edge_repeats_a_knot` (a loft run fixture; test-gaps line), `strips_come_from_their_edges` (history is `Ruled::pieces`, covered by the straight-edge and closed-chain tests).
 
 sampled: `crates/scx-surfacing/src/ruled.rs` far_curves, Owed::RuledFarCurve (156), recorded on the result for each free strip; lands on the saddle test (rulings' ends at the strip's corners exact; measured deviation of the fit from the rulings' ends 8.5e-2 mm on that 3 mm strip, test bound 0.1). retries: none (no fallback; the cone face's `None` arms are an up-front reading of a degenerate arc, the far curve's `Fixed` default is unreachable once the handle count is checked). slow-downs: not measured, a new op with no scx predecessor; one dense solve of at most 1200 unknowns per chain (O(m^3), as the pin). solidcore bugs: none. pin-shape: the far curve's weighted least-squares fit is ported as the pin writes it (weights, Greville closeness); the scx-idiom alternative is a certified offset-curve fit (a Procedural curve arm, AR-2) with a bound, which would retire Owed 156.
+## kc-misc1 port slice 1 as built (12-06): KC-15, the least corner setback query
+
+SolidCraft's kernel crate answered a form's "least setback" itself (`blend.rs` `fillet_least_setback`, `corner_vertex`, `setback_minimum`: a rail `r tan(psi/2)` from its edge, the rails of edges at `alpha` on a face, `d1` and `d2` from them, crossing `(d2 + d1 cos alpha) / sin alpha` along the first edge). scx already computed the same leasts privately inside `setbacks` (planar `clearing`, curved `Ring::least`); this slice exposes one public query over them rather than a second copy.
+
+- app `blend.rs::setback_minimum` -> scx-blend `corner.rs::least_setback(body, plan, asks, corner)` (whole: the largest of the corner's rounds' leasts, by the same route `setbacks` takes: `corner/curved.rs::curved_least` beside a curved face, else `clearing` per round; scx's `clearing` is the variable-rail generalisation of the app's constant-rail formula).
+- app `blend.rs::fillet_least_setback` -> scx-blend `corner.rs::vertex_least_setback(body, vertex, radius, cx)` (whole: rounds of `radius` on every edge at the vertex, planned to the document's approximation, the corner's `least_setback`). Typed refusals `LeastSetbackError::{Plan, NotMeet, Setback}` where the app answered `None`.
+- app `blend.rs::corner_vertex` -> not needed in scx: picking a vertex by a point (the app's `size * 0.05 + 1e-3` reach) is the adapter's pick, as every other vertex argument; the query takes the `VertexId`.
+- Differs from the app (more answered, not less): a corner with a curved face or edge gets the curved least (`curved_least`, the pin's `curved_least`) where the app answered `None` ("left to SMLib").
+
+**Tests.** `tests/corner.rs` `the_least_setback_at_a_box_corner_is_the_radius` (ported from the app's `fillet_setback_tests.rs` tail: a 60x40x20 box corner, r 5 -> 5; also `least_setback` equals the largest `setbacks` least on the 10 block); `the_least_setback_at_a_60_degree_prism_corner_is_the_closed_form` (new: `sqrt(3) r` at the prism's 60 degree corner, r 0.5, 1, 2, the app's formula as truth); `tests/curved_setback.rs` `d_prism_least_setback_is_its_rounds_largest_least` (new: the curved route, at the origin and 1e3 off). Not portable: the app's `None` at a point with no vertex near (the pick is the adapter's). No test removed.
+
+**Rig.** No rig case calls the query (a form query, not a command).
+
+sampled: none. retries: none. slow-downs: none to existing ops (new query only); `vertex_least_setback` plans the rounds (chain trace) before the closed form, more work than the app's direct read, not measured against the app. solidcore bugs: none. pin-shape: none.
