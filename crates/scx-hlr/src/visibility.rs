@@ -37,13 +37,13 @@ use scx_num::invert::Inversion;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{CrossError, crossings};
+use scx_planar::{CrossError, Curve2, crossings};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as};
 
 use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::Faces;
-use crate::project::{Drawn, Lens, NoImage, Piece, chorded, finer, meet, segment_gap};
+use crate::project::{Drawn, Lens, NoImage, Piece, chorded, finer, flush, meet, segment_gap};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
 use crate::tolerance::{ROUNDING, Tolerances};
@@ -523,7 +523,11 @@ impl<'a> Work<'a, '_> {
                 pending: Vec::new(),
                 accuracy: e.accuracy().map_or(0.0, |r| r.acc.length().mm()),
             };
-            if !image(&mut item, Drawn::Curve(curve.clone()), lens, self.chord) {
+            let drawn = image(&mut item, Drawn::Curve(curve.clone()), lens, self.chord);
+            if drawn {
+                let ends = [e.start().point(), e.end().point()];
+                joined(&mut item, [interval.min(), interval.max()], ends, lens);
+            } else {
                 // An edge with no exact image is an outline not known for its faces.
                 if let Some(f) = around.first()
                     && let Some(b) = e.bounding_box()
@@ -657,7 +661,7 @@ impl<'a> Work<'a, '_> {
         let missed = matches!(&first, Ok(f) if f.meets.is_empty() && f.overlaps.is_empty());
         let reach = pa.sag + pb.sag;
         let ends = |p: &Piece| match p.image {
-            scx_planar::Curve2::Line { start, end } => Some((start, end)),
+            Curve2::Line { start, end } => Some((start, end)),
             _ => None,
         };
         let near = match (ends(&pa), ends(&pb)) {
@@ -781,7 +785,7 @@ impl<'a> Work<'a, '_> {
                     }
                     for &[start, end] in c {
                         self.stop.check()?;
-                        let side = scx_planar::Curve2::Line { start, end };
+                        let side = Curve2::Line { start, end };
                         match crossings(&piece.image, &side, self.res, self.budget, self.stop) {
                             Ok(found) => {
                                 for m in &found.meets {
@@ -1464,6 +1468,45 @@ fn image(item: &mut Item, curve: Drawn, lens: &Lens, chord: f64) -> bool {
     true
 }
 
+/// Puts the image ends of an edge's pieces at its vertices' images, so that edges meeting
+/// at a vertex meet exactly on the screen and their crossing there is an exact zero (not a
+/// near touch of two tangent arcs, rounding apart, which the crossing search cannot settle).
+/// A valid body holds each vertex within the resolution of its edges' ends, so the move is
+/// within it; each piece's box takes the new point in.
+fn joined(item: &mut Item, at: [f64; 2], ends: [Point3; 2], lens: &Lens) {
+    for p in &mut item.pieces {
+        let here = p.t;
+        for (k, ((&t, &v), &h)) in at.iter().zip(&ends).zip(&here).enumerate() {
+            if h != t {
+                continue;
+            }
+            let q = flush(lens.image(v).0);
+            let moved = match &mut p.image {
+                Curve2::Line { start, end } | Curve2::Conic { start, end, .. } => {
+                    Some(if k == 0 { start } else { end })
+                }
+                Curve2::Bezier { points, .. } => {
+                    if k == 0 {
+                        points.first_mut()
+                    } else {
+                        points.last_mut()
+                    }
+                }
+                _ => None,
+            };
+            if let Some(m) = moved {
+                *m = q;
+                p.bounds = [
+                    p.bounds[0].min(q.x),
+                    p.bounds[1].min(q.y),
+                    p.bounds[2].max(q.x),
+                    p.bounds[3].max(q.y),
+                ];
+            }
+        }
+    }
+}
+
 /// The image box of a box under `lens`, and its nearest depth.
 fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64) {
     let mut bounds = [
@@ -1747,6 +1790,79 @@ mod tests {
                 .collect();
             assert_eq!(got, want);
         }
+    }
+
+    /// Two arcs tangent at their shared vertex, in a tilted frame
+    /// and an oblique view: their images end exactly at the vertex's image, so their
+    /// crossing there is settled (rounding apart, a near touch of tangent arcs need not be).
+    #[test]
+    fn edges_tangent_at_a_vertex_meet_exactly_on_the_screen() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        use scx_curve::Circle;
+        use scx_num::budget::Stop;
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        let tilt =
+            |o: Point3| Frame::new(o, Vec3::new(0.3, -0.7, 1.1), Vec3::new(0.9, 0.2, 0.1)).unwrap();
+        let f = tilt(Point3::new(0.1, 0.2, 0.3));
+        let a = Circle::new(f, Length::from_mm(1.7), Sense::Forward).unwrap();
+        // the second circle's centre across the joint at angle pi / 2: tangent there
+        let joint = a.point(FRAC_PI_2);
+        let b_centre = f.origin() + (joint - f.origin()) * 2.0;
+        let b = Circle::new(tilt(b_centre), Length::from_mm(1.7), Sense::Forward).unwrap();
+        let view = View::new(Vec3::new(1.0, -2.0, 0.5), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let lens = Lens::new(&view, Frame::WORLD, Point3::new(0.0, 0.0, 0.0)).unwrap();
+        // b's parameter at the joint: the angle of `joint - b_centre` in b's frame
+        let r = joint - b_centre;
+        let tb = scx_num::fmath::atan2(r.dot(*f.y()), r.dot(*f.x())).rem_euclid(TAU);
+        let item = |c: Circle, at: [f64; 2]| {
+            let mut it = Item {
+                body: 0,
+                source: Source::Edge(EdgeId::from_raw(0)),
+                curve: None,
+                ranges: vec![at],
+                pieces: Vec::new(),
+                cuts: Vec::new(),
+                exact: Vec::new(),
+                pending: Vec::new(),
+                accuracy: 0.0,
+            };
+            assert!(image(&mut it, Drawn::Curve(Curve::Circle(c)), &lens, 1e-3));
+            it
+        };
+        let mut ia = item(a, [0.4, FRAC_PI_2]);
+        let mut ib = item(b, [tb, tb + 1.1]);
+        joined(&mut ia, [0.4, FRAC_PI_2], [a.point(0.4), joint], &lens);
+        joined(&mut ib, [tb, tb + 1.1], [joint, b.point(tb + 1.1)], &lens);
+        let end = |p: &Piece, last: bool| match &p.image {
+            Curve2::Conic { start, end, .. } => {
+                if last {
+                    *end
+                } else {
+                    *start
+                }
+            }
+            other => panic!("{other:?}"),
+        };
+        let (pa, pb) = (ia.pieces.last().unwrap(), &ib.pieces[0]);
+        assert_eq!(end(pa, true), end(pb, false));
+        assert_eq!(end(pa, true), flush(lens.image(joint).0));
+        let got = crossings(
+            &pa.image,
+            &pb.image,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        // the joint is an exact meet (the two arcs fold back there, so a touch beside it
+        // may be reported too, as one cluster)
+        assert!(
+            got.meets
+                .iter()
+                .any(|m| m.a == [1.0, 1.0] && m.b == [0.0, 0.0] && m.exact),
+            "{got:?}"
+        );
     }
 
     #[test]

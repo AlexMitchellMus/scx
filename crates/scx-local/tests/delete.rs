@@ -399,6 +399,56 @@ fn a_v_notch_between_two_planes_is_refused() {
 }
 
 #[test]
+fn a_skewed_notch_s_cap_grows_as_far_as_its_bounded_edges_say() {
+    // PF1527: a notch (14, 0) (30, 3) (26, 0) leaning past its far mouth. Deleting its walls
+    // grows the top over the notch; the point of the mouth line farthest from the top's old
+    // edges (each over its own stretch) is where the distance k (x - 14) to the long wall,
+    // k = 3 / sqrt(265), equals the distance 26 - x to the far mouth's corner: 26 - (26 +
+    // 14k) / (1 + k) = 1.867. The short wall's line run on past (26, 0) passes nearer
+    // (0.6 (26 - x), 1.69), but that is not the top's edge.
+    let m = extrude(
+        polygon(&[
+            [0.0, 0.0],
+            [14.0, 0.0],
+            [30.0, 3.0],
+            [26.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 20.0],
+            [0.0, 20.0],
+        ]),
+        vec![],
+        10.0,
+    );
+    let walls = vec![m.faces.walls[0][1], m.faces.walls[0][2]];
+    let top = m.faces.end;
+    let k = 3.0 / 265.0_f64.sqrt();
+    let truth = 26.0 - (26.0 + 14.0 * k) / (1.0 + k);
+    let within = |r: f64| {
+        let reach = std::collections::BTreeMap::from([(top, mm(r))]);
+        with_cx(|cx| delete_faces_within(&m.body, &walls, &reach, cx))
+    };
+    let err = within(1.77).unwrap_err();
+    let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+        supports,
+        ..
+    })) = err
+    else {
+        panic!("{err:?}");
+    };
+    let [s] = supports.as_slice() else {
+        panic!("{supports:?}")
+    };
+    assert_eq!((s.face, s.available), (top, Some(mm(1.77))));
+    let got = s.sufficient.mm();
+    assert!(
+        (truth..=truth + 1e-4).contains(&got),
+        "{got} against {truth}"
+    );
+    let done = within(1.9).unwrap();
+    close(vol(&done.body), 8000.0);
+}
+
+#[test]
 fn a_ring_groove_deleted_fuses_the_shaft_into_one_face() {
     // A shaft of radius 5 and length 12 with a groove to radius 3 between z = 4 and 8: the
     // shaft's two pieces are one cylinder (LO12) and become one face.
@@ -1116,8 +1166,11 @@ fn a_rim_round_bitten_by_a_hole_deleted_gives_the_sharp_rim_and_the_whole_mouth(
 
 #[test]
 fn a_bitten_rim_round_s_faces_grow_within_their_reach() {
-    // The rim round bitten by a hole: the side grows 2 up to the sharp rim, the top 2 out to
-    // it, and the hole's wall up to its new mouth there.
+    // The rim round bitten by a hole: the side grows 2 up to the sharp rim, the top out to
+    // it, and the hole's wall up to its new mouth there. Reach is distance from the old face
+    // (PF1527, docs/12 delete-reach-from-old-face): the hole (centre (17, 0), radius 2) cuts the
+    // old top back to r = 18 at x0 = 609/34, y0 = +-sqrt(18^2 - x0^2), so the new rim's point
+    // (20, 0) lies sqrt((20 - x0)^2 + y0^2) = 2.744 from the old top.
     let part = rim_rounded(2.0);
     let f = Frame::new(
         Point3::new(17.0, 0.0, 50.0),
@@ -1143,10 +1196,16 @@ fn a_bitten_rim_round_s_faces_grow_within_their_reach() {
             reach.iter().map(|&(f, l)| (f, mm(l))).collect();
         with_cx(|cx| delete_faces_within(&body, &round, &reach, cx))
     };
-    let done = within(&[(side, 2.5), (top, 2.5)]).unwrap();
+    let x0: f64 = 609.0 / 34.0;
+    let top_needs = ((20.0 - x0) * (20.0 - x0) + (324.0 - x0 * x0)).sqrt();
+    let done = within(&[(side, 2.5), (top, 2.75)]).unwrap();
     close(vol(&done.body), SHARP - std::f64::consts::PI * 40.0);
-    for face in [side, top] {
-        let err = within(&[(face, 1.5)]).unwrap_err();
+    for (face, given, needs) in [
+        (side, 1.5, 2.0),
+        (top, 1.5, top_needs),
+        (top, 2.5, top_needs),
+    ] {
+        let err = within(&[(face, given)]).unwrap_err();
         let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
             supports,
             ..
@@ -1157,9 +1216,12 @@ fn a_bitten_rim_round_s_faces_grow_within_their_reach() {
         let [s] = supports.as_slice() else {
             panic!("{supports:?}")
         };
-        assert_eq!((s.face, s.available), (face, Some(mm(1.5))));
+        assert_eq!((s.face, s.available), (face, Some(mm(given))));
         let got = s.sufficient.mm();
-        assert!((2.0..=2.0 + 1e-4).contains(&got), "{got}");
+        assert!(
+            (needs..=needs + 1e-4).contains(&got),
+            "{got} against {needs}"
+        );
     }
 }
 
