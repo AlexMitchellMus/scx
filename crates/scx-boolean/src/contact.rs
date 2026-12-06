@@ -937,6 +937,33 @@ fn vf(
     }
 }
 
+/// Whether `point`, where edge `ed` crosses the surface `other` (its extent `oe`), lies in a
+/// band of `other` with the wall of one of `ed`'s own faces ([`scx_ssi::analytic::in_band`],
+/// the one decision stage 4 makes its bands by): the edge lies on its own wall, and over the
+/// band that wall is within the tolerance of `other`, so the whole stretch of the edge there
+/// lies in the band.
+fn in_band_of(
+    body: &Brep,
+    ed: scx_brep::Edge<'_>,
+    other: &Surface,
+    oe: &Extent2d,
+    point: Point3,
+    tol: f64,
+) -> bool {
+    ed.fins().any(|fin| {
+        body.face(fin.face).is_some_and(|own| {
+            own.uv_box().is_some_and(|ue| {
+                scx_ssi::analytic::in_band(
+                    (own.surface(), &ue),
+                    (other, oe),
+                    point,
+                    Length::from_mm(tol),
+                )
+            })
+        })
+    })
+}
+
 /// The contacts and spans of an edge of `side` against a face of the other: where a fact
 /// covers the pair, read through [`curve_on_surface`] (the same hits; a stated fact the
 /// edge leaves is refused).
@@ -1050,6 +1077,16 @@ fn ef(
                 point,
                 contact,
             } => {
+                // PF670 edge-level R2 (the coordinator's 12-06 ruling for boolean48's slice
+                // 2): an edge of a wall crossing the other wall inside their band, where the
+                // two walls are one surface to within the band's bound, meets it at no
+                // determined place; it lies on that wall over the band (an overlap), and the
+                // band's own pieces and ruling ends (stage 4) place it. No contact is made.
+                if contact == HitContact::Crossing
+                    && in_band_of(ops.of(side), ed, fc.surface(), &uv_box, point, reach)
+                {
+                    continue;
+                }
                 let s = fc.contains_uv(uv).ok_or_else(|| undecided(fc, fside, f))?;
                 // The boundary first, as stage 4 places a sample (`faceface::place`): a
                 // point within coincidence of a boundary edge or vertex is on it, whatever
