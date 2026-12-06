@@ -42030,5 +42030,5 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
 - retries: none (BelowLeastStep leaves the side as the pin's rule decides; no other error is caught). sampled:
   scx_surface::extend_sides closure test (`closes`, Owed::SurfaceClosure, the pin's `base_is_closed`), noted on the
   neighbour face through `cx.scratch.owe` for each NURBS ring; no new tag. slow-downs: the two refused cases above
-  (17.6x, 17.2x main); SD row requested. solidcore bugs: none.
+  (17.6x, 17.2x main); SD41. solidcore bugs: none.
 - pin-shape: the NURBS ring keeps PS36's ring-and-cut route (no redesign).

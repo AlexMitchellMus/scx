@@ -219,7 +219,7 @@ pub(super) fn close(
     // 2. Each ring cut by the others.
     // perf: a NURBS ring tangent to a plane ring (box_with_large_fillet_2/4) spends about
     // 10 G instr:u in the general SSI before it refuses the pair Unresolved at the sheet's rim
-    // (main refused at 0.6 G, before any ring); PF1514.
+    // (main refused at 0.6 G, before any ring); SD41, PF1514.
     let mut cut: Vec<Brep> = Vec::with_capacity(rings.len());
     for (i, r) in rings.iter().enumerate() {
         let tools: Vec<Tool<'_>> = rings
