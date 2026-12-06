@@ -1,0 +1,48 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 23
+            },
+            {
+              "index": 22
+            }
+          ]
+        },
+        "kind": "chamfer",
+        "sizes": [
+          4.2
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-2937e2112221a5f7",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::post_foot_blends_clear_a_distant_ramped_pocket_after_rotation"
+  ],
+  "records": "bodies/301a4c6c380c2357.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

@@ -139,3 +139,144 @@ pt-2096840558d3f02c#0 built - pin=built -
 pt-209cce5b4d0b15fa#0 built - pin=built -
 pt-20c3ed08a5ab6016#0 built - pin=built -
 pt-20fdc4013fa6e3f6#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.5, 1]: the station's series is not enclosed)
+pt-21e3068137050e67#0 built - pin=built -
+pt-2266daf482f8f1c7#0 built sampled pin=built owed=PinRetry
+pt-226f8f0dc38e566e#0 built - pin=built -
+pt-22ebfd456322adb5#0 built - pin=built -
+pt-230b5544787b2cc4#0 built - pin=built -
+pt-2393895814193d8a#0 built - pin=built -
+pt-23a60f4c08bc1bf2#0 built - pin=built -
+pt-23f420415a132867#0 built - pin=built -
+pt-241702ce2f290763#0 built - pin=built -
+pt-24665c654a88e410#0 unsupported - pin=refused BL16: blend_unrolled NotPlane
+pt-249930971299dd62#0 built sampled pin=built owed=RibTrace
+pt-250896232e390993#0 refused - pin=built blend_too_large
+pt-25205966e87eb5c8#0 built - pin=built -
+pt-257f4a4f88faa674#0 built - pin=built -
+pt-258ae7be7cdb13bd#0 built - pin=built -
+pt-258d210377461fd4#0 unsupported - pin=built BL7n: geom_rib_trace
+pt-25f139608e07b2a6#0 built - pin=built -
+pt-25fd54d23b1ce12b#0 built - pin=built -
+pt-262d5bd6a7b61b1c#0 built - pin=built - differs=1e-5
+pt-266bd62e502bb922#0 built - pin=built -
+pt-267cf50e40c53666#0 built - pin=built -
+pt-26b1850627b161de#0 refused - pin=refused blend_too_large
+pt-26ee1622dc272422#0 built sampled pin=built owed=ScxRetry
+pt-26f68e43ac5ed316#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-273d782601099a86#0 built - pin=built -
+pt-279bbc6fd03917da#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-27e0da6e3b34640f#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-27ed8a62dc3d58f7#0 refused - pin=refused blend_too_large
+pt-281f098ab365385c#0 built - pin=built -
+pt-2843158d623f9f68#0 built sampled pin=built owed=RibTrace
+pt-2858c1a450fa4a54#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-286bfea7af786d9e#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-288277af16c81abe#0 built - pin=built -
+pt-289f62629c6f9f3d#0 built - pin=built -
+pt-28be259880478e43#0 built sampled pin=built owed=ScxRetry
+pt-28d7fea383ad275a#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-28e81c534be411a3#0 built - pin=built -
+pt-2937e2112221a5f7#0 built - pin=built -
+pt-2940cfe1a638c452#0 built - pin=built -
+pt-29488cef43e92c5b#0 refused - pin=refused blend_too_large
+pt-29569a99dd232214#0 built sampled pin=built owed=RibTrace
+pt-2985691aec7773d5#0 built - pin=built -
+pt-29d2d702fc2526f6#0 built - pin=built -
+pt-2a1a0576cb9af340#0 built - pin=built -
+pt-2a34a28ecae620c8#0 built - pin=built -
+pt-2a414a0ca87b806d#0 refused - pin=refused blend_too_large
+pt-2a4de425577e800a#0 built - pin=built -
+pt-2a9feb56ac5daa17#0 built - pin=built -
+pt-2ab8b09bf6165aeb#0 built - pin=refused -
+pt-2ab907bd6e8297f2#0 built - pin=built -
+pt-2b2a1574fc833b71#0 built - pin=built -
+pt-2b5fbe06e6f8da78#0 built - pin=built -
+pt-2b72cca215cbd1ef#0 built - pin=built -
+pt-2b7ce7c31cf7462c#0 unsupported - pin=refused BL16: blend_unrolled Interacts
+pt-2ba5b69ddfeb725f#0 built - pin=built -
+pt-2bd1d470eb839545#0 built - pin=built -
+pt-2c4d3a792d9f75db#0 unsupported - pin=refused PT8b: blend_turn_refused
+pt-2c52c2afec08ebb1#0 built - pin=built -
+pt-2c6324af02f676a4#0 built - pin=built -
+pt-2c67ca2e1cd04406#0 built - pin=refused -
+pt-2ca9edb5577c50ff#0 built - pin=built -
+pt-2cbf1fd638fbb8a0#0 built - pin=built -
+pt-2cc702612cd34d52#0 built - pin=built -
+pt-2d5e2dc08a5e49cd#0 built sampled pin=built owed=PinRetry
+pt-2dc945ea24e29321#0 built - pin=built -
+pt-2e2e14391b4b4ca1#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
+pt-2e2fc0087a3b1643#0 built - pin=built -
+pt-2e57669b827b73cc#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000
+pt-2e6bb49fea1ce4f4#0 built - pin=built -
+pt-2ea1a2541003176c#0 built - pin=built -
+pt-2eb640ec145f5167#0 built - pin=built -
+pt-2eba9d01cf6b7adf#0 built - pin=built -
+pt-2ed1184276428415#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
+pt-2ff3a83ba23f9bbe#0 built - pin=built -
+pt-302f65e06b019e6a#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-305e5827d43a9395#0 built sampled pin=built owed=RailEnd
+pt-30712f1420cfd0f5#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 2 off it at the edge: an offset below 0.6351576204063241 fits)
+pt-30766d488d4148e4#0 refused - pin=refused geom_past_side_edge fits 1.4900000
+pt-307b0bb0ff1d2656#0 built - pin=built -
+pt-30ba3ad7ff4c98d7#0 built - pin=built -
+pt-30cfa249b56129e0#0 built - pin=built -
+pt-30d5920bc039d939#0 built - pin=built -
+pt-3101f418dbf52297#0 built - pin=built -
+pt-3152b64c7f2546ee#0 built - pin=built -
+pt-31c4c20a57b3abbd#0 built sampled pin=built owed=PinRetry
+pt-32097d1731ad159d#0 built sampled pin=built owed=RibTrace
+pt-3233f22f2042f339#0 built - pin=built -
+pt-32fe0714ec7fa1d5#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-332ee5e8e20781ab#0 built - pin=built -
+pt-337d09fba7e71a94#0 built - pin=built -
+pt-34d9b975e8e893d6#0 unsupported - pin=refused BL16: blend_unrolled Concave
+pt-34e1163148df3b25#0 built - pin=built -
+pt-34e2a9cc8df66839#0 built - pin=built -
+pt-34f85ebf7300f804#0 built - pin=built -
+pt-35356bef4eeebbbf#0 built sampled pin=built owed=ScxRetry
+pt-354d79c4f680b5a8#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-361358f15e4c5b73#0 failed - pin=refused blend_rib
+pt-3632034755c83a4d#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.944490993131534: its step has shrunk to 0.000000003089886598822982 and the leg takes too many spans)
+pt-365ff61b7489c770#0 built - pin=built -
+pt-36733fcc1a656eb6#0 built - pin=built -
+pt-36dc85a639596c10#0 built - pin=built -
+pt-37089c2d98321cf1#0 built - pin=built -
+pt-385e99545d2d1227#0 built - pin=built -
+pt-38ac98e366272d35#0 built - pin=built -
+pt-38af5f8c6332d1c5#0 built - pin=built -
+pt-38afc04e4d0cd199#0 built - pin=built -
+pt-390d2b9d8eb655cf#0 refused - pin=refused blend_too_large
+pt-39e5ba4f06c6b316#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
+pt-39e6406c8cf16ce4#0 built - pin=built -
+pt-39f6195cfb975686#0 built - pin=built -
+pt-3a0bcbca492aeffe#0 built - pin=built -
+pt-3a19c0a226cd6a27#0 built - pin=built -
+pt-3a2e79b72b2b67d1#0 built - pin=built -
+pt-3a2f6864e2e1845e#0 failed - pin=built blend_trim
+pt-3a41d52e48f8389e#0 built - pin=built -
+pt-3a661c823baaffa9#0 built - pin=built -
+pt-3aa82f31366e7344#0 built sampled pin=built owed=MitreNet
+pt-3af10bc29d5fecdf#0 refused - pin=refused geom_past_side_edge fits 0.9900000
+pt-3b00333edd228914#0 built - pin=built -
+pt-3b55f1bc13b899e2#0 built sampled pin=built owed=RibTrace
+pt-3bcdafb31ec710fa#0 built - pin=built -
+pt-3ca66576a5d37606#0 built sampled pin=built owed=PinRetry
+pt-3ccb98b2a68f321a#0 built - pin=built -
+pt-3d036630673917e3#0 built - pin=built -
+pt-3d6bbe34967c1dc3#0 built sampled pin=built owed=PinRetry
+pt-3d7a82ba89b7d0a7#0 failed - pin=refused blend_corner_solve
+pt-3d7d735224ab1824#0 built - pin=built -
+pt-3d829da6383856c0#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-3dac9c39714f0df5#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
+pt-3daf76f5b8564fa8#0 built - pin=built -
+pt-3de14dd4b6e2927e#0 built - pin=built -
+pt-3df9bd5ccf461c38#0 refused - pin=refused plan_trace trace_size (at the edge: the size 0 mm is not finite and above zero)
+pt-3dffc4af34542ca5#0 refused - pin=refused blend_too_large
+pt-3e00460fe203843f#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 5.05 off it at the edge: an offset below 5 fits)
+pt-3e02f0036037c067#0 built - pin=refused -
+pt-3e28d39f80854192#0 built - pin=built -
+pt-3e4129746ff009b0#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
+pt-3e4fb0773ed4b31f#0 built - pin=built -
+pt-3ebfa20eac94d289#0 built sampled pin=built owed=RailEnd
+pt-3f20ab7d1f2cd5f2#0 built - pin=refused -
+pt-3f24594dc642fa92#0 built - pin=built -
