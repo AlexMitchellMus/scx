@@ -46945,3 +46945,24 @@ pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
 **Cost.** One pass over the vertices first recorded with `RailEnd` (two in these cases), each reading its edges' end points and uses' end lifts; over a draft, `Vertex::edges` scans the edge table, so this is O(edges) per such vertex. Not measured with perf: it is a few point evaluations per insert next to a blend.
 
 retries: none. sampled: the existing `Owed::RailEnd` sites, now holding the built gap (insert.rs `remeasured`); no new sampled site. solidcore bugs: none. pin-shape: none. slow-downs: the pass above, not measured (a few point evaluations per owed vertex); case-cost not run (the coordinator's, per gate batch). Ledger: no pin fn decided.
+
+### mass1 port slice 3 as built (12-06, PF1582)
+
+- Question: `scx_blend::insert::use_bound` returned `None` for a certified bound at or
+  below the tolerance, for rail, fitted (`on_net`) and cone-wall uses. Under 01 §2.1 a use
+  with no bound reads as exact up to rounding, and `scx_mass::face::closing` closes only
+  recorded edges.
+- Finding: the claim is false whenever 0 < b <= tol. The bound is a nonzero certified
+  Krawczyk distance, typically 5e-6 mm, so dropping it overstates the use. A probe over the
+  scx-blend tests found 253 calls in that range (most in still_ball NURBS rounds, turn_nets,
+  touching_pipes, rails_cross, arm_foot_corner, nurbs_support, basin_walls and
+  tangent_rollover), plus 49 in the rig fillet test. On the lobed disc no rail use falls in
+  that range, so its records do not change.
+- Built: `use_bound` drops the tolerance and returns `None` only for `b == 0`. Every other
+  certified bound is recorded as `Certified(PcurveOnSurface, Krawczyk)`, as a traced cut's
+  already is (`PF1562`). Callers: the insert face-rail match, `on_net`, `cone_wall::write`.
+- Effect: uses that held no record now carry their bound (<= 1e-5 mm). Volume closure then
+  closes those edges, so a volume can move by at most the strip area across a gap of that
+  bound. Volumes per case were not measured in this slice. All 1280 scx-blend tests and
+  the rig fillets pass unchanged.
+- Test: `insert::tests::a_use_bound_inside_the_tolerance_is_recorded`.

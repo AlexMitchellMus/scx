@@ -5680,7 +5680,7 @@ impl Insert<'_> {
                 corners.extend(ends);
                 olds.push(seam_keys(f, ends));
             }
-            rails.push(self.rails(got, &olds, chain, &knots, tol, budget)?);
+            rails.push(self.rails(got, &olds, chain, &knots, budget)?);
         }
         corners.sort_unstable();
         corners.dedup();
@@ -6417,7 +6417,6 @@ impl Insert<'_> {
         olds: &[[VertexId; 2]],
         chain: usize,
         knots: &[Knot],
-        tol: f64,
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
         // a pole's one vertex first, at both its edge's old ends, so the rails beside it
@@ -6453,7 +6452,7 @@ impl Insert<'_> {
                     match (f.sampled(), backward_of(f)) {
                         (Some(basis), _) => sampled_bound(b, basis),
                         (None, Some(back)) => backward_bound(b, back),
-                        (None, None) => use_bound(b, tol),
+                        (None, None) => use_bound(b),
                     }
                     .map_err(|Uncertified| InsertError::Unbounded {
                         edge: f.edge(),
@@ -11317,14 +11316,15 @@ fn chain_between(
     (at == to).then_some(run)
 }
 
-/// The recorded bound of a use within `bound`, `None` inside the tolerance; refused where
-/// the bound is not certified.
-pub(crate) fn use_bound(
-    bound: Option<f64>,
-    tol: f64,
-) -> Result<Option<Arc<Recorded>>, Uncertified> {
+/// The recorded bound of a use within `bound`: `None` only for a use exact on its surface (a
+/// bound of `0`, a closed form); refused where the bound is not certified.
+///
+/// Row `PF1582`: a use with no bound reads as exact up to rounding (01 §2.1), and the
+/// volume closes only recorded edges (`scx_mass::face::closing`), so a certified bound
+/// inside the tolerance is recorded too, as a traced cut's is (`Rib::stands`, `PF1562`).
+pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let b = bound.ok_or(Uncertified)?;
-    if b <= tol {
+    if b == 0.0 {
         return Ok(None);
     }
     certified(b).map(Some)
@@ -11578,7 +11578,7 @@ fn on_net(
         Err(PcurveFitError::Stopped) => return Some(Err(InsertError::Stopped)),
         Err(_) => return None,
     };
-    let bound = use_bound(Some(fit.bound), tol).ok()?;
+    let bound = use_bound(Some(fit.bound)).ok()?;
     Some(Ok((
         UseGeom::Pcurve {
             curve: PcurveFit::Fitted(fit).curve(),
@@ -11982,6 +11982,18 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// Row `PF1582`: a certified bound inside the tolerance is recorded, not dropped; only an
+    /// exact use (`0`) reads as unbounded, and a missing bound is refused.
+    #[test]
+    fn a_use_bound_inside_the_tolerance_is_recorded() {
+        let Ok(Some(got)) = super::use_bound(Some(5e-6)) else {
+            panic!("refused")
+        };
+        assert!((got.acc.length().mm() - 5e-6).abs() < 1e-18);
+        assert!(matches!(super::use_bound(Some(0.0)), Ok(None)));
+        assert!(super::use_bound(None).is_err());
+    }
 
     /// The stretch from `[lo, hi]` on past `end` to the foot of `p`, no further than `far`.
     fn on(c: &Curve, [lo, hi]: [f64; 2], end: usize, p: Point3, far: f64) -> [f64; 2] {
