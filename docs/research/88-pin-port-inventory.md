@@ -45449,3 +45449,46 @@ pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the 
 - sampled: none. retries: none. slow-downs: none on built cases (only refused cases newly build).
 - solidcore bugs: none new.
 - pin-shape: none.
+
+## kc-make7 slice 1 as built (2026-12-06): a tilted chain along arc pieces and round closed paths
+
+KC-18 (tier S). A chain tilted from the path at its start was swept only along an open path of lines (kc-make6) or a
+smooth open one (the procedural walls, PF1046); along a path with corners and an arc piece, or round a closed path,
+it was refused `Placement`. SolidCraft's `sweep_sheet` sweeps both where the chain lies. `walls::Plan::new` now
+takes a tilted open chain along any path of lines and arcs (its plane still not holding the start's tangent): an
+arc piece turns the carried section about its axis, so each wall there is the exact revolution of the segment's
+form in the section (`nurbs_rim`: a line's degree-1 form, an arc's rational quadratic pieces), a procedural
+`Revolution` as a general segment's is; a line skew to the axis sweeps a hyperboloid, an arc a surface no torus.
+Those walls, and a tilted arc's ruled walls on line pieces, write their pcurves out (`general_wall`: a ruled wall's
+rail may run against its `v` round a closed path, which the exact writer leaves to a fit). Rims next to an arc piece
+are the same NURBS forms, so each is the wall's iso curve to the bit. Round a closed path the section closes as the
+square one does; at a closing corner the first section is the last line's moved along it onto the mitre plane (the
+kc-make6 argument). The walls are kept from folding by the procedural oblique walls' check, now shared
+(`along::one_way`): every piece carries every hull point of the section across its carried plane one way, the
+start's, which also keeps the section off every arc's axis; the square section's `TightArc` reach test is not used
+for a tilted one. An arc piece's whole-turn fit reads the tilted section's farthest hull point from the axis.
+
+- `surfaces.rs sweep_sheet (a tilted chain along arcs, or round a closed path) -> scx_make::sweep_open +
+  sweep::walls (whole for paths with no corner next to an arc piece; partial: corners next to an arc piece, slice 2)`.
+  No pin ledger key.
+
+**App probe** (`TILT2` in the app probe, pin 303f928276; areas to 1e-10, scx's faces fewer where the app splits
+its arc walls): the bent chain `(0,0)-(0,4)-(3,4)` in the frame tilted 0.1, facing the way / back: up 5, over 5
+along `-y`, a quarter on (`lla`) 195.709848734 / 53.931618336; the closed square (`sq`) 298.492882111 / refused
+(the app finds no faces, scx `MitresMeet`); the closed stadium (`stad`) 414.545025218 / 165.211917413; a whole
+turn (`ring`) 344.743537610 / 95.410429804. The chain with a half circle over its top: `lla` 266.385455358, `sq`
+422.421484421, `stad` 556.311820328, `ring` 469.503303646, all matched. Facing back that arc reaches past the arc
+pieces' axes and the walls fold: the app builds the folded sheet, scx refuses `Law` crossing, as the procedural
+oblique walls already did (truth over pin: a folded sheet is no valid body).
+
+**Tests.** scx-make `sweep_open::a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved` (new): `lla`, `sq`,
+`stad`, `ring` both ways, each area against an independent truth (`tilted_truth`: planar quadrilaterals between
+the carried points moved onto the mitre planes, and the revolution areas as the turn times the integral of
+`|(x (q - c)) x q'|`) to 1e-10 and against the app's; faces, free edges; the back square refused `MitresMeet`;
+the arched chain's `lla` against the app's area, and refused `Law` facing back. No test removed.
+
+**Cost.** Op alone, instructions:u, one pinned core (scx 1 and 11 calls in the test binary, the app 1 and 11):
+`lla` 803K vs the app's 109.2M, `sq` 591K vs 153.3M, `stad` 1.34M vs 2.44G, `ring` 469K vs 39.5M; back `lla` 805K.
+All were refused before. sampled: none. retries: none. slow-downs: none (paths that built before take the same
+code: every change is under the tilted chain's flag). solidcore bugs: none new (the folded back sheets are the app
+building past a fold, already refused by the procedural walls). pin-shape: none.

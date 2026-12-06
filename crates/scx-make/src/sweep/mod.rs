@@ -948,7 +948,8 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// tangent) is swept where it lies too: each line's walls the section moved along it, cut
 /// exactly on each mitre plane, where the runs meet whatever the tilt (module `walls`,
 /// kc-make6); an arc in the chain sweeps an elliptic cylinder, ruled between its exact
-/// forms.
+/// forms. An arc piece of such a path, or of a closed one, turns the carried section about
+/// its axis, each wall the exact revolution of the segment's form (kc-make7).
 ///
 /// By any `frame` but the plain one (SolidCraft's `sweep_sheet_with` with a `SweepControl`,
 /// KC-18 item 4) the chain is swept along a smooth open path as [`sweep`] sweeps a region's
@@ -961,9 +962,9 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// - [`Refusal::Resolution`] when the chain was built at a resolution other than `doc`'s.
 /// - The plain sweep's along lines and arcs ([`sweep`]): [`Refusal::Placement`] when `plane`
 ///   is not at the path's start along its tangent along a path with a corner or a closed one
-///   (and is not carried back there, nor tilted at the start of an open path of lines with
-///   its plane not holding the tangent), [`Refusal::Law`] crossing for a chain carried from where
-///   it lies that a piece carries along its own plane or across it both ways, [`Refusal::TightArc`] (also where an arc
+///   (and is not carried back there, nor tilted at the start with its plane not holding the
+///   tangent), [`Refusal::Law`] crossing for a chain carried from where it lies, or tilted,
+///   that a piece carries along its own plane or across it both ways, [`Refusal::TightArc`] (also where an arc
 ///   piece's axis comes within the chain's corner band: a chain does not turn in place on the
 ///   axis), [`Refusal::MitresMeet`], [`Refusal::ArcTurn`], [`Refusal::ClosedTurned`],
 ///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
