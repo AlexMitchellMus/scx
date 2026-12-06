@@ -43585,6 +43585,18 @@ of the line sit at the same point, and each wedge's contact edge lies on the oth
 
 **Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
+## ssi26 port slice 2 as built (2026-12-06): PF961, a crossing along a patch's middle line
+
+**Case.** A sheet `z = y^2 (3 - y)` over `y` in `2..4` (Bézier heights 4, 4, 0, -16) against a floor, with and without a lean, in place and turned, both orders. It was refused `Unresolved` at (0, 3, 0). The pin answers it with the one line `y = 3` (probed on 303f928276, lean 0 and 0.25, both orders).
+
+**Cause.** The survey's split (`loops::halves`) cut the sheet's piece at its middle `v = 3`, which is exactly the crossing. That cut is an edge of both halves, and it lies on the floor along its whole length. So the edge's Iso solve has a continuum of roots, `IsoTouch` is singular as well, `apart_or` cannot prove the pair apart, and the pair is refused. The pin marches from start points on the outer boundary and never seeds an inner cut.
+
+**Built** (coordinator's ruling (A)). `halves` cuts at `OFF_MIDDLE` (0.4846), the fraction `leave_found` already uses for the same reason, of the whole extent the pairs are over, not of each piece: the first cut is that off-middle point, and every later cut halves its piece, so the cuts form one grid nested either side of it. That is one rule, decided up front, with no look and no retry. Designed geometry puts its features at middles, not at this fraction. Cutting each piece at its own off-middle point (the first build) left the two faces' grids out of step at a shared edge and doubled the work on turned-back walls (`faces_cross_shared`, back -1e-4: 1.18M -> 2.19M units); the nested grid keeps them in step. Seeds move wherever the survey splits, so the bits of marched curves may change where they are equally correct.
+
+**Cost** (work units, `faces_cross` on `faces_cross_shared::turned_back`). Back -1e-4: main 1,182,107, branch 721,177. Back 1e-4: main 592,402, branch 1,442,190 (2.4x, under the test's 2M budget; a slow-down, `// perf:` at `halves`, SD58). Back 1e-3: 11,794 -> 3,010. Back 0.1: 5,092 -> 1,248.
+
+**Tests.** New: `general::tests::rim_curves::a_crossing_along_a_patch_s_middle_line_is_answered`. Changed on purpose: `general::tests::tangent::crossed_troughs_on_a_floor_meet_at_a_tangent_node` and `an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node` no longer require `intersect` to refuse: in some frames no cut runs through the contact and the proved path answers, owing nothing; the tests' checks of the node and its four branches (certified, within their bounds of both surfaces, the closed form's axes) now apply to that answer too. Removed: none.
+
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 ## boolean24 port slice 1 as built (12-06, area-boolean24-1): PF763, a merged face's seam runs on through its seam pieces
 
