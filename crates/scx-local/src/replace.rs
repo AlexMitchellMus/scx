@@ -2409,7 +2409,11 @@ impl Work<'_, '_> {
                                 .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
                     });
                     let run = kept_curved.then_some(*interval);
-                    cands.push((0, curve.clone(), fins, run));
+                    // A straight edge stored as a NURBS line is its line (same parameter),
+                    // which runs on past its knots to a face moved past its end (#14412's
+                    // cone seam, a recorded body's).
+                    let curve = curve.as_line().map_or_else(|| curve.clone(), Curve::Line);
+                    cands.push((0, curve, fins, run));
                 }
                 continue;
             }
@@ -2920,7 +2924,12 @@ impl Work<'_, '_> {
         let faces = self.around(e)?;
         let closed = v0 == v1;
         let (mut curve, may_turn) = match new {
-            None => (old.clone(), false),
+            // A NURBS line runs on as its line, by the same parameter (a face moved past its
+            // end, as in [`Self::vertex`]).
+            None => (
+                old.as_line().map_or_else(|| old.clone(), Curve::Line),
+                false,
+            ),
             Some(NewCurve::Seam(c)) => (c.clone(), true),
             // Both ends carried: the image as it is. Otherwise its run is kept (the map's
             // shift is increasing) and its interval met at the new ends.

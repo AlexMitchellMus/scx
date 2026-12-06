@@ -40591,3 +40591,23 @@ sampled: none. retries: none (the kept touch is decided from the walls' distance
 vertex is placed; the exact meet runs only where it is not kept). slow-downs: one foot per face
 at a touch vertex (`kept_pinch`), not measured beyond the case above; batch case-cost.
 solidcore bugs: none.
+
+## swap offset8 slice 2 as built (12-06, area-swap-offset8-2): recorded NURBS lines run on past their knots (PF1447, rig 14412)
+
+Rig `shell/14412-offset-face-cone-cap-grows` (the pin builds it) refused
+`offset_unsupported_topology_change`: the tapered cylinder's top moved out 2 along the cone. The
+recorded body stores the cone's seam as a degree-1 NURBS curve over [0, 1]. The replacement read
+that kept edge only over its knots, so the seam never reached the moved top (`GapDoesNotClose`),
+and once placed, the edge kept its old knots (`LoopOpen`, gap 2).
+
+- `scx_local::replace::Work::vertex` and `Work::edge` read a kept edge's straight NURBS curve as
+  its line by the same parameter (`Curve::as_line`, exact: degree 1, two points, even weights),
+  which runs on past its knots as the pin's extended edge does. Pin -> scx: the pin's local
+  operation extends its kept edges' curves (`extend` of a B-spline line) -> `Curve::as_line`.
+  Whole for straight edges.
+- Cases: rig 14412 cone-cap-grows builds truth (3 faces); its #8 per-call line builds.
+
+Tests: the rig case (no pin unit test). No tests removed. Checks: scx-local + scx-offset 925
+pass; t_rig `shell/` and offset_replay hold.
+
+sampled: none. retries: none. slow-downs: none added (a cheaper curve read). solidcore bugs: none.
