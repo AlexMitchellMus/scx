@@ -80,8 +80,8 @@ impl Blend {
     /// supports' common axis, over `along` (spine parameters), each span certified within its
     /// rounding (module docs); `None` for every other blend, whose net is
     /// [`Blend::to_nurbs`]'s. Decided from the definition and the run, before anything is
-    /// built ([`Blend::revolves`]): a section of half a turn (no one arc between its feet) or
-    /// a run past one turn is no revolution net either.
+    /// built ([`Blend::revolves`]): a section of half a turn (no one arc between its feet) is
+    /// no revolution net either.
     ///
     /// # Errors
     ///
@@ -144,13 +144,16 @@ impl Blend {
     }
 
     /// The revolved section with its form and control points, where the blend is in the
-    /// class, its section is not half a turn and `along` fits one turn of the arcs map.
+    /// class and its section is not half a turn. A run past one turn (a face run on past
+    /// its ends, row PF1008) takes the quarter arcs on round the turn again, as the Hermite
+    /// net's run past a turn repeats its stations: the arcs map is monotonic in the spine's
+    /// angle on every copy of the turn, and each quarter is one span.
     fn revolution(&self, along: Extent1d) -> Option<(Revolved, Layout, Controls)> {
         let rev = revolved(self)?;
         let (layout, section) = section(&rev)?;
         let arcs = Arcs::turn(TAU);
         let (u0, u1) = (arcs.parameter(along.min()), arcs.parameter(along.max()));
-        (u0 < u1 && arcs.fits(u0, u1)).then_some((rev, layout, section))
+        (u0 < u1).then_some((rev, layout, section))
     }
 }
 

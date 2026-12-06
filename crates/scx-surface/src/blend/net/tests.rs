@@ -1474,3 +1474,33 @@ fn the_class_takes_its_revolution_net_and_reads_back() {
     assert_eq!(sampled.leader(), super::Leader::Spine);
     assert_eq!(sampled.revolved_run(), None);
 }
+
+/// A run past one turn (a face run on past its ends, PF1552's post rim over
+/// `[-0.2146, 6.4978]`) is revolved too, the quarter arcs taken round again: one span per
+/// quarter it meets, every point on the spindle within the bound, the feet the station's.
+#[test]
+fn a_revolution_net_runs_on_past_a_turn() {
+    let b = post_rim();
+    let along = run(-0.2146018366025516, 6.497787143782138);
+    let n = net(&b, along, 1e-9);
+    assert!(matches!(n.leader(), super::Leader::Arcs(_)));
+    assert_eq!(n.spans().len(), 6);
+    let bound = n.bound().unwrap();
+    assert!(bound <= 1e-12, "{bound}");
+    for k in 0..=48 {
+        let t = along.min() + along.length() * f64::from(k) / 48.0;
+        let (c, s) = (fmath::cos(t), fmath::sin(t));
+        let st = super::station::solve(&b, t).unwrap();
+        for (tau, foot) in [(0.0, st.feet()[0]), (1.0, st.feet()[1])] {
+            let gap = (led_point(&n, t, tau) - foot).length();
+            assert!(gap <= 1e-9, "t {t} tau {tau}: {gap}");
+        }
+        for j in 0..=8 {
+            let p = led_point(&n, t, f64::from(j) / 8.0);
+            let rho = p.x * c + p.y * s;
+            let off = (p.y * c - p.x * s).abs();
+            let gap = (Vec2::new(rho - 4.0, p.z - 4.0).length() - 6.0).abs();
+            assert!(off <= 1e-12 && gap <= bound + 1e-12, "{off} {gap} at {p:?}");
+        }
+    }
+}
