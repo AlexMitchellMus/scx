@@ -3289,9 +3289,20 @@ fn overflow_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    // an ask goes first when a chain off its face holds one of its edges: a chain links
+    // asks of one size and section that run on into each other (row `PF1299`, #10843: a
+    // plate's top outline asked one edge per ask is one chain, named by its first ask)
     let lead_of = |i: usize| {
         plan.overflows().iter().any(|o| match *o {
-            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| c.ask() == i),
+            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| {
+                c.ask() == i
+                    || asks.get(i).is_some_and(|a| {
+                        c.chain()
+                            .links()
+                            .iter()
+                            .any(|l| a.edges.contains(&l.edge()))
+                    })
+            }),
             _ => false,
         })
     };

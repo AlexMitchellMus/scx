@@ -211,10 +211,9 @@ fn rounded_plate_volume(r: f64, h: f64) -> f64 {
 /// walls) the body is the closed form, nothing removed.
 ///
 /// Past the thickness (1.3, 2.0) the pin builds each round over the wall's foot, trimmed
-/// where it crosses the bottom face, at the closed form. scx refuses it today: the cliff roll
-/// takes one straight edge between planes, not the outline's chain with its cylindrical
-/// corner walls, and the refusal names the radius that fits, 1.09 (row `PF1299`). The same
-/// rounds on a plate without the corner arcs build.
+/// where it crosses the bottom face, at the closed form; so does scx (row `PF1299`): the plan
+/// reads the chain off its walls, and the crease trim cuts each link's region at the plain
+/// joins between the side walls and the corner cylinders, each wall the ball is off.
 #[test]
 fn a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom() {
     let h = 1.1;
@@ -230,14 +229,6 @@ fn a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom() {
                 assert_eq!(report.class, Class::Solid, "r {r} x{n}: {report:?}");
                 Ok::<_, InsertError>(made)
             });
-            if r > h {
-                // row PF1299: the pin builds it
-                let Err(InsertError::TooLarge { fits, .. }) = got else {
-                    panic!("r {r} x{n}: {:?}", got.map(|m| vol(&m.done.body)));
-                };
-                assert!((fits - 1.09).abs() < 1e-12, "r {r} x{n}: {fits}");
-                continue;
-            }
             let made = got.unwrap_or_else(|e| panic!("r {r} x{n}: {e:?}"));
             assert!(made.removed.is_empty(), "r {r} x{n}");
             let (v, want) = (vol(&made.done.body), rounded_plate_volume(r, h));

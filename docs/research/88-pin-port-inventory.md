@@ -40917,3 +40917,17 @@ Tests (scx-blend `tests/overflow_first.rs`), ported from the pin:
 - Removed: none.
 
 retries: none. slow-downs: none added (one length test per Turn corner in `mitred_asks`); not measured, batch case-cost. sampled: none. solidcore bugs: none.
+
+## swap blend 3 slice 4 as built (12-06, area-swap-blend3-4): #10843 plate past its thickness (PF1299)
+
+The pin builds solidcraft #10843 (a 1.1 plate's whole top outline, four sides and four corner arcs in one tangent chain, rounded 1.3 or 2.0) at the closed form: each round over the wall's foot, trimmed where it crosses the bottom face. scx refused it TooLarge fits 1.09. Three causes, all fixed:
+- `closed.rs` `on_join_edge` (the plan's closed-form run read at a chain join): a foot past a candidate edge's ends was taken as on the edge, because an analytic curve's inversion over a domain returns the infinite curve's foot (`Inversion::Outside`). The wall's rail 0.2 below the plate was read as on the side wall's bottom edge, so the plan saw no overflow and the trace failed later in Trim. Now a foot outside is measured from the nearer end (`edge_distance`); the same test in `closed/still.rs` `on_rim` uses it too. The plan now names the chain `Off`.
+- `crease.rs` `smooth_edge`: the crease trim refused `Rollover` at the vertical smooth edge between a side wall and the next corner's cylinder wall. An edge at a plain join of the round's own chain is skipped, as an `AtSmooth` section end already was: the face beyond is the next link's support, cut by that link's own region.
+- `insert.rs` `overflow_first`: an ask goes first when an `Off` chain holds one of its edges, not only when it is the chain's first ask (asked one edge per ask, the outline is one chain named by ask 0, and the other seven asks were left for a second pass that refused `Rollover`).
+- `crease.rs` `cut` (a join end) and `off_face`: a link's region is cut at a plain join of its chain by the section plane there (`section_cut`, square to the edge; the two regions meet on it), and `off_face` follows the plan's one `Off` face across the chain's plain joins, so every wall the ball is off is off (the turned rounds' `strayed` check and `turned_cap` read it).
+
+Mapping: `solidcore_ops::blend::overflow_first` (#10843, the unclassified lead built with the others in one pass) -> `scx_blend::insert::overflow_first` + `crease` (the plan's `Off` chain, the crease trim of a closed chain of lines and turned arcs). The pin trims each overflowing round at the bottom face's crease (`fillet_overflow` `TrimAtCreases`); scx's crease trim does the same with one Boolean region per link.
+
+Tests: `tests/overflow_first.rs` `a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom` now asserts the closed form at all four radii (1.0, 1.1, 1.3, 2.0), one ask and one ask per edge, rel 1e-12, Class::Solid. Removed: none (the PF1299 refusal assertion slice 3 added is replaced, on purpose, by the built result).
+
+retries: none. slow-downs: `off_face` walks the chain's joins once per call (at most links x faces' edges); not measured, batch case-cost. sampled: none. solidcore bugs: none.
