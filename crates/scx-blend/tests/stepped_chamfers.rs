@@ -823,3 +823,56 @@ fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
         }
     }
 }
+
+/// [`part`] with the wide block's front tilted about the turn's line, `z = 14 + k (y - 29)`,
+/// by a slab taken off along x (in the side frame `(z, y)`: `(14 - 29k, 0)`, `(30, 0)`,
+/// `(30, 70)`, `(14 + 41k, 70)`). The cove's rim on the front is then a curve, so both chamfers
+/// at the turn are nets on the one cove face.
+fn tilted(k: f64) -> Brep {
+    let p = Point2::new;
+    let side = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let pts = [
+        p(14.0 - 29.0 * k, 0.0),
+        p(30.0, 0.0),
+        p(30.0, 70.0),
+        p(14.0 + 41.0 * k, 70.0),
+    ];
+    let segs = (0..4)
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % 4]))
+        .collect();
+    let slab = extruded_on(&side, segs, 30.0);
+    with_cx(|cx| {
+        boolean(&part(), &slab, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// Row `PF1192` (a), the pin's `calc_rail_limited_fillet_pair`: two chamfer nets on one cove
+/// whose rails reach the step apart. The one whose side rail ends nearer the vertex is split
+/// (the pin's `adjust_topology_nx2`): each of its rails ends where it meets the other net, and
+/// the two meet on the seam between. Each result is a sound solid at the pin's volume (its
+/// probe on the same part: the parts 32973.903227584, 32715.902908388 and 32199.902269996).
+#[test]
+fn two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings() {
+    for (k, d, pin) in [
+        (0.05, 1.0, 32_960.769_058_043),
+        (0.1, 0.5, 32_712.566_723_904),
+        (0.1, 1.0, 32_702.745_388_031),
+        (0.1, 1.5, 32_686.723_090_100),
+        (0.2, 1.0, 32_186.640_470_951),
+    ] {
+        let out = chamfered(&tilted(k), &[DOWN, COVE, SLOPE, UP], d).done.body;
+        sound(&out);
+        let v = vol(&out);
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "k {k} d {d}: {v} against the pin's {pin}"
+        );
+    }
+}

@@ -138,7 +138,8 @@ pub(crate) fn crossed(body: &Brep, corner: &Corner) -> bool {
 /// are the net's side face (row `PF528`, a [`crossed`] turn), or which share a curved support
 /// and whose rails leave apart across the one sharp edge (row `PF962`). The net's side face
 /// may be a plane or curved (row `PF1192`): [`stepped_mitre`] cuts the analytic chamfer with
-/// its own surface either way.
+/// its own surface either way. Two chamfer nets so placed (row `PF1192` a, the pin's
+/// `calc_rail_limited_fillet_pair`) are stepped too, the one split read from their ends.
 pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     if let Some(s) = sides(body, plan, corner) {
         let plane = |f: &FaceId| {
@@ -148,6 +149,9 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         let net_side = match &s.exact {
             [Some(e), None] if chamfer(e) => &s.side[1],
             [None, Some(e)] if chamfer(e) => &s.side[0],
+            // two nets (row `PF1192` a): which one is split is [`stepped_mitre`]'s, read from
+            // their side rails' ends (the pin's `adjust_topology_nx2`); each has a side face
+            [None, None] => &s.side[0],
             _ => return false,
         };
         return !s.close
@@ -167,6 +171,9 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let (exact, net) = match (a.exact(), b.exact()) {
         (Some(e), None) if chamfer(&e) => (a, b),
         (None, Some(e)) if chamfer(&e) => (b, a),
+        // two nets (row `PF1192` a): which one's rails are split is [`stepped_mitre`]'s, read
+        // from their ends (the pin's `adjust_topology_nx2`)
+        (None, None) => (a, b),
         _ => return false,
     };
     let Some([_, j]) = one_surface(body, exact.faces(), net.faces()) else {
@@ -445,6 +452,19 @@ fn pair<'f>(f: &'f BlendFace, g: &BlendFace) -> Option<(&'f FaceRail, &'f FaceRa
         (false, true) => Some((r1, r0)),
         _ => None,
     }
+}
+
+/// Whether the faces at `a` and `b` lie on no one support face (a stepped turn's pair,
+/// [`stepped`]: two of their supports on one surface at most, row `PF528`).
+pub(crate) fn share_no_support(
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<bool, CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    Ok(!fa
+        .rails
+        .iter()
+        .any(|r| fb.rails.iter().any(|q| q.face == r.face)))
 }
 
 fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
@@ -3066,6 +3086,41 @@ fn exact_side_turn(
     Ok(())
 }
 
+/// Which of the faces at `a` and `b` a stepped turn ([`stepped_mitre`]) keeps and which it
+/// splits, as `(kept, split)`: the pin's `adjust_topology_nx2`, where the two rails beside the
+/// vertex's other edge (each face's rail off the surface the two share, [`one_surface`]) end
+/// apart, the one nearer the vertex is the small round's, split onto the side face, and the
+/// farther stays. One rule for every pair: an analytic chamfer beside a net (rows `PF528`,
+/// `PF962`) is the farther in every case built, and of two nets (row `PF1192` a) it decides.
+/// Ends at one distance, where the pin splits nothing, are refused.
+///
+/// # Errors
+///
+/// [`CornerError::Faces`] where a face or rail is missing or the two share no surface;
+/// [`CornerError::Apart`] (gap 0) where the side rails end equally far from the vertex.
+fn split_of(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    res: Resolution,
+) -> Result<(At, At), CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let faces = |f: &BlendFace| f.rails.each_ref().map(|r| r.face);
+    let [i, j] = one_surface(body, faces(fa), faces(fb)).ok_or(CornerError::Faces)?;
+    let at = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let reach = |f: &BlendFace, k: usize, end: usize| -> Result<f64, CornerError> {
+        let r = f.rails.get(k).ok_or(CornerError::Faces)?;
+        let t = if end == 0 { r.over.min() } else { r.over.max() };
+        Ok((r.curve.point(t) - at).length())
+    };
+    let (da, db) = (reach(fa, 1 - i, a.2)?, reach(fb, 1 - j, b.2)?);
+    if (da - db).abs() <= res.approx().mm() {
+        return Err(CornerError::Apart { gap: 0.0 });
+    }
+    Ok(if da < db { (b, a) } else { (a, b) })
+}
+
 /// The parameter where the net's rail `curve` first meets `cut` over `over`, from its `from`
 /// end, and whether it meets it there alone; every meeting is isolated
 /// ([`scx_surface::intersect_curve`]), so both are proved. `None` where it meets none, or runs
@@ -3100,7 +3155,10 @@ fn first_meeting(
 }
 
 /// Solves the turn at `v` of an analytic chamfer and a net that share no support, `[a, b]`
-/// ([`stepped`], row `PF528`; the pin's `calc_rail_limited_fillet_pair`, `fillet_geom/p5.rs`).
+/// ([`stepped`], row `PF528`; the pin's `calc_rail_limited_fillet_pair`, `fillet_geom/p5.rs`),
+/// or of two nets (row `PF1192` a). Which face is split is [`split_of`]'s (below, "the net"
+/// is the split one, "the analytic chamfer" the kept one); a kept net is read on its net
+/// continued past its box, and its cut by the side face is always marched.
 /// Beside one of the vertex's other edges their supports are one surface, beside the other
 /// the net's is its side face. Each chamfer ends on two ribs ([`FaceEnd::SideCut`]), the seam the
 /// two share and a cut of its own:
@@ -3142,11 +3200,7 @@ pub(crate) fn stepped_mitre(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
-    let (at_e, at_n) = if face(all, a)?.exact.is_some() {
-        (a, b)
-    } else {
-        (b, a)
-    };
+    let (at_e, at_n) = split_of(body, all, v, [a, b], res)?;
     let (fe, fn_) = (face(all, at_e)?, face(all, at_n)?);
     let faces = |f: &BlendFace| f.rails.each_ref().map(|r| r.face);
     let [i, j] = one_surface(body, faces(fe), faces(fn_)).ok_or(CornerError::Faces)?;
@@ -3160,7 +3214,20 @@ pub(crate) fn stepped_mitre(
     let apart = |p: Point3, q: Point3| CornerError::Apart {
         gap: (p - q).length(),
     };
-    let chamfer = (&fe.surface, face_box(fe).ok_or(CornerError::Shape)?);
+    // the kept face's surface: an analytic chamfer's own over its face's box; a net's (row
+    // `PF1192` a) its net continued past its box, as [`net_mitre`] reads it, the split rail
+    // meeting it past the kept face's end
+    let kept = if fe.exact.is_some() {
+        (fe.surface.clone(), face_box(fe).ok_or(CornerError::Shape)?)
+    } else {
+        let (s, d) = net_of(fe)?;
+        let d = beyond(&d, 0.375).ok_or(CornerError::NotNet { edge: fe.edge })?;
+        (
+            widen(&s, d).ok_or(CornerError::NotNet { edge: fe.edge })?,
+            d,
+        )
+    };
+    let chamfer = (&kept.0, kept.1);
     let (_, net_box) = net_of(fn_)?;
     // the net's rail run on, over the rest of its net's run
     let from = end(&n_one, at_n.2);
@@ -3219,7 +3286,7 @@ pub(crate) fn stepped_mitre(
     // analytic chamfer in closed form; a curved face's marched, as the pin intersects the
     // chamfer with the face's own surface (`curved_split_end_support`), so no closed form is
     // tried first and nothing falls back
-    let (cut, cut_over, cut_marched) = if matches!(side, Surface::Plane(_)) {
+    let (cut, cut_over, cut_marched) = if fe.exact.is_some() && matches!(side, Surface::Plane(_)) {
         let (cut, over) = climbing_on([chamfer, (&side, uv)], [q, own], reach, res)
             .ok_or_else(|| apart(q, own))?;
         (cut, over, None)
@@ -3330,8 +3397,12 @@ pub(crate) fn stepped_mitre(
     let (edge, surface) = (f.edge, f.surface.clone());
     let rail = f.rails.get_mut(i).ok_or(CornerError::Faces)?;
     trim(body, rail, at_e.2, te, res, edge)?;
-    rail.on_blend =
-        pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+    // a net's rail keeps its row on the net; an analytic face's is read again on it
+    if f.exact.is_some() {
+        let rail = f.rails.get_mut(i).ok_or(CornerError::Faces)?;
+        rail.on_blend =
+            pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
+    }
     let slot = f.ends.get_mut(at_e.2).ok_or(CornerError::Faces)?;
     *slot = FaceEnd::SideCut {
         vertex: v,
