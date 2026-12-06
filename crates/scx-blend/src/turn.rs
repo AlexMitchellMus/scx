@@ -476,7 +476,7 @@ pub(crate) fn share_no_support(
         .any(|r| fb.rails.iter().any(|q| q.face == r.face)))
 }
 
-fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
+pub(crate) fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
     all.get(at.0)
         .and_then(|f| f.get(at.1))
         .ok_or(CornerError::Faces)
@@ -485,7 +485,7 @@ fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
 /// The foot of `p` on `rail` within its run, and its distance: a foot past the run's ends
 /// (or a turn round) is the nearer end's ([`Curve::foot_within`], row `PF1492`), so the
 /// distance is the gap to the rail as it runs, the one its trim ([`trim`]) leaves.
-fn rail_foot(
+pub(crate) fn rail_foot(
     rail: &FaceRail,
     p: Point3,
     budget: &mut Budget,
@@ -503,7 +503,7 @@ fn rail_foot(
 }
 
 /// The foot of `p` on `curve`, and its distance.
-fn curve_foot(
+pub(crate) fn curve_foot(
     curve: &Curve,
     p: Point3,
     budget: &mut Budget,
@@ -520,7 +520,7 @@ fn curve_foot(
 /// Moves rail end `k` of `rail` to spine parameter `t`, inside its run (a net's rail cannot
 /// run past its trace), and rebuilds its pcurve on the support where that is closed-form.
 /// The pcurve on the net is its `v` row whatever the run.
-fn trim(
+pub(crate) fn trim(
     body: &Brep,
     rail: &mut FaceRail,
     k: usize,
@@ -1165,7 +1165,7 @@ fn traced_mitre(
 /// rail's end nearer it: a rail run on past the vertex can cross the other a second time
 /// beyond it, as a rim's rail run on across a notch crosses the notch's at both of its ends
 /// (SolidCraft #19691).
-fn crossing(
+pub(crate) fn crossing(
     a: &FaceRail,
     b: &FaceRail,
     near: Point3,
@@ -2392,7 +2392,7 @@ pub(crate) fn face_box(f: &BlendFace) -> Option<Extent2d> {
 /// support (a tangent end, closed by a chord), or a plain end ([`stepped_mitre`]'s); with its
 /// record, owed its certificate ([`Owed::RibTangentEnd`], or [`Owed::RibTrace`] where the
 /// march ends on no tangent end).
-fn march_rounds(
+pub(crate) fn march_rounds(
     f: [&BlendFace; 2],
     ends: [Point3; 2],
     reach: f64,
@@ -2562,7 +2562,7 @@ fn rail_on_cylinder(rail: &FaceRail, k: usize, cyl: &Cylinder) -> Option<(f64, b
 }
 
 /// A circle's foot `t` on `rail`, in the period of its run.
-fn in_run(rail: &FaceRail, t: f64) -> f64 {
+pub(crate) fn in_run(rail: &FaceRail, t: f64) -> f64 {
     match rail.curve.domain().period() {
         Some(period) => t - period * ((t - rail.over.mid()) / period).round(),
         None => t,
@@ -2591,7 +2591,7 @@ fn tube_direction(round: &ExactRound, p: Point3) -> Option<Vec2> {
 /// (less than a half turn) between its two rails, not on the surface past a rail. Past a
 /// rail the surface leaves the face the rail is tangent to as `r (1 - cos)` of the angle:
 /// where that is at most `within`, `p` is on that face as well as a vertex can be, and passes.
-fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
+pub(crate) fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
     let Some(round) = &f.exact else {
         return false;
     };
@@ -2614,7 +2614,7 @@ fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
 /// row `PF712`), or a torus's meridian circle where the plane holds its axis
 /// (within `tol` over the tube, as [`scx_ssi::analytic`] reads it). `None` for any other
 /// plane: a torus's cut there has no closed form.
-fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -> Option<Curve> {
+pub(crate) fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -> Option<Curve> {
     let torus = match deep {
         ExactRound::Cylinder(c) => return crate::corner::cylinder_cut(c, plane),
         // a linear rolling-ball law's cone (row PF712)
@@ -3161,7 +3161,7 @@ fn split_of(
 /// ([`scx_surface::intersect_curve`]), so both are proved. `None` where it meets none, or runs
 /// along it.
 #[allow(clippy::too_many_arguments)]
-fn first_meeting(
+pub(crate) fn first_meeting(
     curve: &Curve,
     over: Extent1d,
     from: f64,
@@ -3494,7 +3494,7 @@ fn curved_split_end_support(
 
 /// The surface face `f` is queried on, with its domain: its own where analytic, its net where
 /// not (as [`march_rounds`] reads it).
-fn queried(f: &BlendFace) -> Result<(Surface, Option<Extent2d>), CornerError> {
+pub(crate) fn queried(f: &BlendFace) -> Result<(Surface, Option<Extent2d>), CornerError> {
     Ok(if f.exact.is_some() {
         (f.surface.clone(), face_box(f))
     } else {
@@ -3657,7 +3657,7 @@ pub(crate) fn curved_apex(
 /// [`CornerError::Shape`] where a foot or a normal is missing or the tangent planes meet in no
 /// one point; [`CornerError::Apart`] where the steps end further than the tolerance from a
 /// surface; [`CornerError::Exhausted`] and [`CornerError::Stopped`].
-fn meet_three(
+pub(crate) fn meet_three(
     s: &[(Surface, Option<Extent2d>)],
     start: Point3,
     res: Resolution,
@@ -3711,7 +3711,7 @@ fn meet_three(
 /// crossings, within a few.
 const APEX_STEPS: usize = 32;
 
-fn face_mut(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFace, CornerError> {
+pub(crate) fn face_mut(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFace, CornerError> {
     all.get_mut(at.0)
         .and_then(|f| f.get_mut(at.1))
         .ok_or(CornerError::Faces)

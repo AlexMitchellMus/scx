@@ -47599,6 +47599,35 @@ retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (Pin
 pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
 pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.
 
+
+## area blend-split-b2 port slice 1 as built (PF1619, 12-06)
+
+The pin's end-face mitre (`blend_corner::end_face_mitre` with
+`fillet_corner::topology::end_face_mitre::make_end_face_mitre_topology`, solidcore's own) is ported as
+`scx_blend::end_face`. Two rounds share a face T at a vertex of four edges; the other two edges run to one end face
+F. `corner::classify` treats such a turn as planar and not crowded, and `corner::mitre` sends it to
+`end_face::mitre`, which:
+
+- finds P, where the two rails on T cross (`turn::crossing`);
+- finds A and B, the wall rail ends on the side edges (each within reach of its side edge and of F);
+- checks that each side edge has the blended edges' convexity;
+- solves Q on both rounds and F (`turn::meet_three`) and checks that Q lies on the vertex side of P;
+- marches the crease from Q to P (`turn::march_rounds`) and cuts each round on F from Q (the closed form on a plane
+  and a cylinder, else `corner::side_march`, sampled `Owed::SideFaceTurn`);
+- trims the T rails at P and ends each round with `FaceEnd::SideCut`.
+
+The pin's checks that fail become the typed `CornerError::EndFace(EndFaceStep)`, kind Unsupported. Insert gains
+`vertex_or_new`, so the cut end Q, which is not an old vertex, gets a new vertex on F. Two pin checks are not ported:
+CreaseLeavesRound and the inside-F / strictly-inside test on Q. The ledger rows are partial.
+
+Rows moved: 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner #12 and -r0-3 #12, from setback NotPlanar to
+built sampled (rig built truth). Test: scx-blend `end_face_mitre::two_rounds_at_a_cut_corner_mitre_and_end_on_the_cut_face`
+rounds a block with a cut corner at r 0.25 and 0.5, Mitre and Auto. It checks the result is Solid and that its
+volume is within 1e-7 of the closed form. No tests were removed.
+
+sampled: the crease march (RibTangentEnd / RibTrace) and the torus round's cut on F (SideFaceTurn); the cylinder's cut
+on a plane is closed form. retries: none. slow-downs: none to built cases (only refused turns take the new route);
+the op was not measured. solidcore bugs: none. pin-shape: none.
 ## kc-make9 slice 3 as built (2026-12-06): arc walls embedded though carried both ways
 
 KC-18 Law cases (tier S). Before this slice, an open sweep's tilted chain whose arc piece carried it both ways across
