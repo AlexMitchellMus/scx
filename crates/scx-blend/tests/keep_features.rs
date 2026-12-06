@@ -319,6 +319,26 @@ fn a_leaning_boss_is_kept_at_any_lean() {
     }
 }
 
+/// A boss widening away from the top (a cone r 2 at its foot, 2.5, 3 and 4.5 at its top 5
+/// up: walls leaning out 5.7, 11.3 and 26.6 degrees) is kept whole, the column under its
+/// footprint carried down to the round, as the pin's walls continued from the footprint
+/// (PF1076). The pin keeps 2.5 and 3 at the same closed form (pin probe 23545.182453612 and
+/// 23564.817407697, 11 faces: its column wall in two) and refuses 4.5 (`WallsNotUpright`),
+/// past its fillet's angular tolerance; that refusal is the tolerance cap of its normal
+/// test, not a limit of the result, so each lean is kept here to the closed form.
+#[test]
+fn a_widening_boss_is_kept_whole_on_its_footprint_s_column() {
+    for top in [2.5, 3.0, 4.5] {
+        let boss = with(&cone([20.0, 4.0, 20.0], 2.0, top, 5.0), BooleanOp::Union);
+        let (v, n) = rounded(&boss, 8.0).unwrap();
+        assert_near_closed_form(
+            v,
+            rounded_r8() + frustum(2.0, top, 5.0) + column_under_footprint(),
+        );
+        assert_eq!(n, 10, "top {top}");
+    }
+}
+
 /// A box boss astride the round's contact line (y 6..10, the band 0..8) is not kept by this
 /// row: the blend builds the round as if the boss were not there and leaves the boss whole,
 /// standing over the round where the band takes the top (13 faces): the block less its round
