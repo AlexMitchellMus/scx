@@ -1091,14 +1091,17 @@ impl Read {
         let aim = body.resolution().approx().mm();
         let zone = body.resolution().zone().mm();
         let mut faces = BTreeMap::new();
+        // the exact offsets of the faces met on their extended offsets, for the stations
+        let mut exact = BTreeMap::new();
         let ended = self.tangent_ended(body)?;
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
             let along = h * sigma_of(&self.sigma, f)?;
             if ended.iter().any(|(_, pair)| pair.contains(&f)) {
-                let surface = extended_offset(face.surface(), along, aim, budget, stop)
+                let (surface, offset) = extended_offset(face.surface(), along, aim, budget, stop)
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
                 faces.insert(f, surface);
+                exact.insert(f, offset);
                 continue;
             }
             let reach = || match face.surface() {
@@ -1184,8 +1187,12 @@ impl Read {
                     let hint = start + (self.up(a, f)? + self.up(a, g)?) * (h / 2.0);
                     let met = if ended.contains_key(&id) {
                         let hint_b = end + (self.up(b, f)? + self.up(b, g)?) * (h / 2.0);
+                        let (Some(xf), Some(xg)) = (exact.get(&f), exact.get(&g)) else {
+                            return Err(defect());
+                        };
                         station_meet(
-                            [sf, sg],
+                            [xf, xg],
+                            aim,
                             (curve, *interval),
                             [hint, hint_b],
                             body.resolution(),
@@ -1546,6 +1553,9 @@ fn crease_meet(
 /// least as far as two offsets meet past a crease between tangent ends: by
 /// `|along| tan(theta / 2)` for a bend `theta` under a right angle.
 ///
+/// With it, the exact offset it stands in for, on which the crease's stations are solved
+/// ([`station_meet`]).
+///
 /// `None` where the surface is not a NURBS surface, the extension or the offset is refused,
 /// or the net cannot be certified within `aim`.
 fn extended_offset(
@@ -1554,7 +1564,7 @@ fn extended_offset(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Surface> {
+) -> Option<(Surface, Surface)> {
     let (wide, _) = extended_base(surface, along.abs())?;
     let Surface::Nurbs(n) = &wide else {
         return None;
@@ -1569,7 +1579,8 @@ fn extended_offset(
         stop,
     )
     .ok()?;
-    spline_rim::net_of(&made.surface, aim, budget, stop)
+    let net = spline_rim::net_of(&made.surface, aim, budget, stop)?;
+    Some((net, made.surface))
 }
 
 /// A NURBS `surface` extended ruled past each side by `reach` in length, keeping its
@@ -1653,7 +1664,15 @@ fn station(
 /// stations double until the meet solved at each span's middle lies within the approximation
 /// tolerance of the cubic (a refinement by that stated bound, not a retry; it stops, refused,
 /// where a doubling no longer lowers the deviation). The cubic is
-/// sampled between stations: recorded `Owed::CreaseStations` with its largest deviation.
+/// sampled between stations: recorded `Owed::CreaseStations` with its largest deviation plus
+/// `bound`.
+///
+/// `surfaces` are the exact offsets, not their nets (PF1511): the offsets cross at a vanishing
+/// angle towards the tangent ends, so a meet of the nets moves by their gap over that angle,
+/// and stations solved on them wander far past the tolerance where a net's knot of its degree
+/// (an offset across a ruled continuation's joint) leaves its cells coarse. A point of the
+/// exact meet is within `bound`, the nets' certified gap, of each net: the cubic is within its
+/// deviation plus `bound` of the faces that carry it.
 ///
 /// The pin marches the extended offsets' intersection (`MateEdges`) by its surface
 /// intersector; scx's general intersector, its replacement, is certified and does not resolve
@@ -1667,6 +1686,7 @@ fn station(
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
 fn station_meet(
     [sa, sb]: [&Surface; 2],
+    bound: f64,
     (curve, interval): (&Curve, Extent1d),
     hints: [Point3; 2],
     res: scx_num::units::Resolution,
@@ -1738,7 +1758,7 @@ fn station_meet(
             .fold(0.0_f64, f64::max);
         if dev <= within {
             let record = Arc::new(Recorded {
-                acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
+                acc: Accuracy::new(Length::from_mm(dev + bound)).unwrap_or(Accuracy::ZERO),
                 basis: Basis::Sampled {
                     owed: Owed::CreaseStations,
                 },
