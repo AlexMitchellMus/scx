@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Twin walls (row PF1560): two patches of one procedural record, and revolutions of
-//! collinear pieces of one line about one axis, answer their overlap exactly.
+//! Twin walls (rows PF1560, PF1577): two patches of one procedural record, and revolutions
+//! or screws of collinear pieces of one line about one axis, answer their overlap exactly.
 
 #![allow(
     clippy::unwrap_used,
@@ -130,4 +130,73 @@ fn a_wall_off_the_carrier_is_not_a_twin() {
         ),
         "off by 1e-3 read as one surface"
     );
+}
+
+/// The screw about `z` at pitch 6 over two turns, at a resolution of `1e-5`, of the line
+/// `o + t d` over `t` in `[0, 1]`: a prism wall as BB2's screwed bar stands one on an edge.
+fn screw_wall(o: Point3, d: Vec3) -> Surface {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = scx_surface::Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+        6.0,
+        Extent1d::new(0.0, 4.0 * core::f64::consts::PI).unwrap(),
+        None,
+        res,
+    )
+    .unwrap();
+    let sweep = scx_surface::Sweep::new(
+        &Curve::Line(Line::new(o, d).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        m,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()))
+}
+
+/// PF1577: two screw prisms on neighbouring pieces stand a wall each on the edge the pieces
+/// share, the generators run opposite ways: one surface over the whole extent, `v` reversed,
+/// every corner one point on both. Overlapping pieces share the rectangle of their common `v`.
+#[test]
+fn screws_of_one_line_run_either_way_are_one_surface() {
+    let (o, d) = (Point3::new(4.0, -8.0, 1.0), Vec3::new(0.0, 8.0, 0.0));
+    let a = screw_wall(o, d);
+    let b = screw_wall(o + d, d * -1.0);
+    let e = ext(4.0 * core::f64::consts::PI, 0.0, 1.0);
+    let ps = pieces(ask(&a, &e, &b, &e));
+    assert_eq!(ps.len(), 1);
+    for (x, y) in ps[0].on_a.iter().zip(&ps[0].on_b) {
+        assert_eq!(x.x, y.x);
+        assert!((x.y + y.y - 1.0).abs() < 1e-15, "{x:?} {y:?}");
+    }
+    one_place(&a, &b, &ps);
+    // the second from a's t = 1.5 back to t = 0.5: the rectangle over a's v in [0.5, 1]
+    let c = screw_wall(o + d * 1.5, d * -1.0);
+    let ps = pieces(ask(&a, &e, &c, &ext(2.0, 0.0, 1.0)));
+    assert_eq!(ps.len(), 1);
+    let vs: Vec<f64> = ps[0].on_a.iter().map(|q| q.y).collect();
+    assert!(
+        (vs.iter().copied().fold(1.0, f64::min) - 0.5).abs() < 1e-15,
+        "{vs:?}"
+    );
+    assert!(ps[0].on_a.iter().all(|q| q.x <= 2.0));
+    one_place(&a, &c, &ps);
+}
+
+/// PF1577: a screw of a line off the other's carrier, or by another screw, is not a twin.
+#[test]
+fn screws_of_another_line_or_screw_are_not_twins() {
+    let (o, d) = (Point3::new(4.0, -8.0, 1.0), Vec3::new(0.0, 8.0, 0.0));
+    let a = screw_wall(o, d);
+    let e = ext(4.0 * core::f64::consts::PI, 0.0, 1.0);
+    let off = screw_wall(o + Vec3::new(1e-3, 0.0, 0.0), d);
+    assert!(!matches!(
+        ask(&a, &e, &off, &e),
+        Closed::Solved(Intersection::Coincident(_))
+    ));
+    let turned = wall(o, d);
+    assert!(!matches!(
+        ask(&a, &e, &turned, &ext(0.5, 0.0, 1.0)),
+        Closed::Solved(Intersection::Coincident(_))
+    ));
 }
