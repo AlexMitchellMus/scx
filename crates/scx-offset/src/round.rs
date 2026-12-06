@@ -90,19 +90,38 @@ pub(crate) fn round(
         gate(&ext.body, cx)?;
         return Ok(ext);
     }
-    // The extended join keeps the topology (a change of it is refused above), so the old
-    // edge ids name the extended body's edges.
-    if let Some(&(e, _)) = tubes.iter().find(|(e, _)| ext.body.edge(*e).is_none()) {
-        let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
-        return Err(OffsetError::Unsupported(
-            OffsetUnsupported::TopologyChanges { faces },
-        ));
+    // The extended join keeps the faces' topology (a change of it is refused above), but it
+    // may cut a parting edge where another face's offset now bounds it (a hole's floor
+    // circle cut by a side's offset plane, PF1524): the old id names one piece, the split
+    // the rest. Every piece of the edge is the same edge's tube, so all are rounded.
+    let mut pieces: Vec<(EdgeId, f64)> = Vec::new();
+    for &(e, r) in &tubes {
+        let kept: Vec<EdgeId> = match ext.changes.edges.split_of(e) {
+            Some(split) => split.pieces.clone(),
+            None => vec![e],
+        };
+        let kept: Vec<EdgeId> = kept
+            .into_iter()
+            .filter(|&p| ext.body.edge(p).is_some())
+            .collect();
+        if kept.is_empty() {
+            let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
+            return Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges { faces },
+            ));
+        }
+        pieces.extend(kept.into_iter().map(|p| (p, r)));
     }
+    let tubes = pieces;
     // One ask per radius, in the order of the radii's bits (all are positive), edges in id
     // order.
     let mut by: BTreeMap<u64, Vec<EdgeId>> = BTreeMap::new();
     for &(e, r) in &tubes {
         by.entry(r.to_bits()).or_default().push(e);
+    }
+    for edges in by.values_mut() {
+        edges.sort_unstable();
+        edges.dedup();
     }
     let blend_asks: Vec<BlendAsk> = by
         .into_iter()

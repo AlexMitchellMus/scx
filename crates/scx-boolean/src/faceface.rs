@@ -2649,7 +2649,7 @@ const fn joins(kind: NodeKind) -> bool {
 /// seam was dropped, or one whose seam edge lies elsewhere than where the box starts (a
 /// torus band with its seam on the inner side). None for a seam edge on the rim, which cuts
 /// the curve there as any edge does.
-fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
+pub(crate) fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
     let mut uses: Vec<_> = face
         .loops()
         .flat_map(|l| l.uses().map(Use::record))

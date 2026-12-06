@@ -258,7 +258,10 @@ pub fn asks(
                 from,
             )
             .map_err(|w| match w {
-                SizeError::LawKnots { .. } => Land::Unsupported(format!("law: {w}")),
+                // the pin's data check (`law_ok`): knots and the count of radii
+                SizeError::LawKnots { .. } | SizeError::LawValues { .. } => {
+                    Land::Unsupported(format!("law: {w}"))
+                }
                 w => Land::Refused(format!("law: {w}")),
             })?;
             Ok((

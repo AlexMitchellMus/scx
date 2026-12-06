@@ -423,12 +423,21 @@ fn a_region_of_iso_lines_on_the_cylinder_has_the_closed_form_area() {
     is_sheet(&m.body);
 }
 
-/// Typed refusals: a slanted segment, a box past the domain or empty, and a boundary that
-/// meets itself (the cylinder's whole turn: the seam).
+/// A triangle with an oblique side on a parallelogram patch (an affine map of uv): the
+/// oblique edge is the patch on that line, and the area is half the parallelogram's
+/// (row KC-5, SolidCraft's `nurbs_region_sheet` with a trim that is not an iso line).
 #[test]
-fn what_is_not_an_iso_line_box_is_refused_by_name() {
-    let (s, _) = patch();
-    let surface = Surface::Nurbs(Arc::new(s));
+fn an_oblique_trim_on_a_parallelogram_patch_has_half_its_area() {
+    let (o, a, b) = ([1.0, 2.0, 0.5], [4.0, 0.5, 1.0], [0.5, 3.0, -1.0]);
+    let at = |s: f64, t: f64| [0, 1, 2].map(|i| o[i] + s * a[i] + t * b[i]);
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+    )
+    .unwrap();
+    let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
     let tri = region(
         vec![
             line([0.0, 0.0], [1.0, 0.0]),
@@ -437,14 +446,60 @@ fn what_is_not_an_iso_line_box_is_refused_by_name() {
         ],
         vec![],
     );
-    assert!(matches!(
-        refused(face(
-            &surface,
-            &Bound::Region(tri),
-            &mut PlainCx::new().cx(&doc())
-        )),
-        MakeError::Unsupported(Unsupported::Segment(_))
-    ));
+    let m = face(
+        &surface,
+        &Bound::Region(tri),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_eq!(assert_iso_sheet(&m.body, 1e-12), 3);
+    let cross = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let want = 0.5 * (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+    let got = area_of(&m.body);
+    assert!(rel(got, want) < 1e-10, "triangle {got} vs {want}");
+    is_sheet(&m.body);
+}
+
+/// An oblique trim across the NURBS cylinder's quarter-arc knot: the edge is the surface on
+/// the line (a rational curve in pieces at the knot), on its pcurve to rounding, and the sheet
+/// is a valid sheet.
+#[test]
+fn an_oblique_trim_across_a_knot_of_the_cylinder_lies_on_its_pcurve() {
+    let n = cylinder(2.0, 3.0);
+    let d = n.domain();
+    let surface = Surface::Nurbs(Arc::new(n));
+    let (u0, u1) = (d.x_interval().min(), d.x_interval().max());
+    let (v0, v1) = (d.y_interval().min(), d.y_interval().max());
+    let q = (u1 - u0) / 4.0;
+    // A triangle from below the first quarter knot to past it, its slanted side crossing it.
+    let tri = region(
+        vec![
+            line([u0 + 0.5 * q, v0], [u0 + 1.5 * q, v0]),
+            line([u0 + 1.5 * q, v0], [u0 + 0.5 * q, v1]),
+            line([u0 + 0.5 * q, v1], [u0 + 0.5 * q, v0]),
+        ],
+        vec![],
+    );
+    let m = face(
+        &surface,
+        &Bound::Region(tri),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_eq!(assert_iso_sheet(&m.body, 1e-12), 3);
+    is_sheet(&m.body);
+}
+
+/// Typed refusals: an arc segment, a box past the domain or empty, and a boundary that
+/// meets itself (the cylinder's whole turn: the seam).
+#[test]
+fn what_is_not_an_iso_line_box_is_refused_by_name() {
+    let (s, _) = patch();
+    let surface = Surface::Nurbs(Arc::new(s));
     let arc = region(
         vec![Segment::circle(
             Point2::new(0.5, 0.5),
