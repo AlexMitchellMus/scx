@@ -29,10 +29,18 @@
 //! sides' directions, which for rounds of opposite bend meeting at an angle is not `K`'s
 //! section). The pin cuts its B-spline round by a plane through the ends there
 //! (`create_uv_curve`); both are curves on the round between the same two points. On `T`
-//! the pin's curve (`calc_rail_rail_interpolation`, `interpolate_endpts_and_tangents`) is the
-//! parabola through `ta` and `tb` tangent to both rails, its middle control point where
-//! their tangent lines meet; the corner vertex is on its convex side here, so the pin's
-//! cubic replacement (`test_rail_rail_interpolation_curve`) does not run.
+//! the side is the pin's (`calc_rail_rail_interpolation`, on a plane
+//! `interpolate_endpts_and_tangents` in 3D; [`crate::open_end::interpolant`], one
+//! implementation with the open end's): from `tb` leaving along `B`'s rail to `ta` arriving
+//! along `A`'s, the conic whose middle control point is where the rails' tangent lines meet
+//! (the circular arc where that point is as far from both ends, else the parabola), the
+//! cubic Hermite where they meet behind an end, the line where both rails run along the
+//! chord (row `PF1288`). Its transversal field is `T`'s normal crossed with the numerator of
+//! its derivative, square to the side for the rational arc too. The pin's cubic
+//! replacement (`test_rail_rail_interpolation_curve`, WR-300's
+//! `create_cubic_rail_rail_interpolant`) runs where the corner vertex lies on the side's
+//! convex side; on the `box_diff_cyl` rows it lies on the concave side (checked), so it
+//! does not run there and is not built here.
 //!
 //! **The face (`PT67g'b2`).** The bicubically blended Coons patch in homogeneous
 //! coordinates of the four sides and their ribbons ([`algebra::coons`]), each ribbon in
@@ -68,6 +76,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Surface, TangentField, pcurve_of};
@@ -78,6 +87,7 @@ use super::tangent_sides::tangent_to_sides;
 use super::three_two::on_line;
 use super::{MixedError, Solved, inside, run_faces, surface, trim_to};
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
+use crate::open_end::Interpolant;
 use crate::{BlendFace, FaceEnd, Plan, Rib};
 
 /// The step of the concave N x N corner that refuses ([`MixedError::ConcaveNxN`]).
@@ -278,18 +288,38 @@ pub(crate) fn corner(
         if !inside(&r, p, tol) {
             return Err(bad);
         }
-        Ok((p, d))
+        // the rail leaves its run at `p` toward `V`: `fa` (or `fb`) lies inside the round's
+        // run, `K`'s rail being offset from `V` into the shared face
+        let toward = (vp - p).dot(d);
+        if toward.is_nan() || toward == 0.0 {
+            return Err(refuse(ConcaveNxNStep::NoRoom));
+        }
+        Ok((p, if toward > 0.0 { d } else { -d }))
     };
     let (ta, da) = mate(all, a, fa)?;
     let (tb, db) = mate(all, b, fb)?;
-    // the rails' tangent lines' meeting on T: the conic's middle control point
-    let x = meeting(ta, da, tb, db).ok_or(refuse(ConcaveNxNStep::NoRoom))?;
     let points = [fa, fb, ta, tb];
     for (i, p) in points.iter().enumerate() {
         if points.iter().skip(i + 1).any(|q| p.distance(*q) <= tol) {
             return Err(refuse(ConcaveNxNStep::NoRoom));
         }
     }
+    // the side on T from tb to ta: the pin's rail-rail interpolation
+    // (`calc_rail_rail_interpolation`, on a plane `interpolate_endpts_and_tangents` in 3D),
+    // leaving tb along B's rail and arriving at ta along A's
+    let chart = |p: Point3| {
+        let d = p - top_plane.frame().origin();
+        Point2::new(d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y()))
+    };
+    let flat = |d: Vec3| Vec2::new(d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y()));
+    let (bez, w) = interpolant(chart(tb), chart(ta), flat(db), flat(-da))
+        .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
+    let lift = |q: Point2| {
+        top_plane.frame().origin()
+            + top_plane.frame().x().as_vec() * q.x
+            + top_plane.frame().y().as_vec() * q.y
+    };
+    let side_t: Vec<Point3> = bez.iter().map(|&q| lift(q)).collect();
 
     // the sides: K fb to fa (v = 0), T tb to ta (v = 1), B fb to tb (u = 0), A fa to ta (u = 1)
     let patch_of = |e: EdgeId, from: Point3, to: Point3| -> Result<(Srf, f64, f64), CornerError> {
@@ -319,19 +349,24 @@ pub(crate) fn corner(
     let side_b = image(&srf_b, [ub, 0.0], [ub, 1.0], [0.0, 0.0]).map_err(patch)?;
     let conic = Crv {
         brk: vec![0.0, 1.0],
-        seg: vec![vec![
-            algebra::point(tb, 1.0),
-            algebra::point(x, 1.0),
-            algebra::point(ta, 1.0),
-        ]],
+        seg: vec![
+            side_t
+                .iter()
+                .zip(&w)
+                .map(|(&p, &wi)| algebra::point(p, wi))
+                .collect(),
+        ],
     };
-    // T's in-plane normal to the conic, n x c' (degree 1)
+    // T's in-plane normal to the side, n x c' (c' by the numerator of its derivative)
     let across = Crv {
         brk: vec![0.0, 1.0],
-        seg: vec![vec![
-            algebra::dir(n_top.cross(x - tb)),
-            algebra::dir(n_top.cross(ta - x)),
-        ]],
+        seg: vec![
+            tangent_numerator(&side_t, &w)
+                .ok_or(patch(MixedStep::Table))?
+                .into_iter()
+                .map(|d| algebra::dir(n_top.cross(d)))
+                .collect(),
+        ],
     };
     let size = 1.0
         + points
@@ -347,10 +382,6 @@ pub(crate) fn corner(
                 srf,
             )?))))
         };
-        let chart = |p: Point3| {
-            let d = p - top_plane.frame().origin();
-            [d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y())]
-        };
         let table = patch(MixedStep::Table);
         let on = [
             Some((
@@ -359,7 +390,7 @@ pub(crate) fn corner(
             )),
             Some((
                 Arc::new(Surface::Plane(*top_plane)),
-                uv_curve(&[chart(tb), chart(x), chart(ta)]).ok_or(table)?,
+                chart_curve(&bez, &w).ok_or(table)?,
             )),
             Some((
                 round(&srf_b).map_err(patch)?,
@@ -687,19 +718,55 @@ fn crossing(a: &(Curve, Extent1d), b: &(Curve, Extent1d), vp: Point3, tol: f64) 
         .min_by(|p, q| p.distance(vp).total_cmp(&q.distance(vp)))
 }
 
-/// The point of the line through `p` along `d` nearest the line through `q` along `e`, where
-/// the two meet (within a part in 1e9 of their spread); `None` where they are parallel or skew.
-fn meeting(p: Point3, d: Vec3, q: Point3, e: Vec3) -> Option<Point3> {
-    let n = d.cross(e);
-    let nn = n.dot(n);
-    if nn.is_nan() || nn <= 1e-18 * d.dot(d) * e.dot(e) {
-        return None;
+/// The pin's rail-rail interpolation on a plane ([`crate::open_end::interpolant`]) from
+/// `start` leaving along `ds` to `end` arriving along `de`, as Bezier control points and
+/// weights (end weights 1); `None` where the pin's refuses.
+fn interpolant(start: Point2, end: Point2, ds: Vec2, de: Vec2) -> Option<(Vec<Point2>, Vec<f64>)> {
+    match crate::open_end::interpolant(start, end, ds, de)? {
+        Interpolant::Line => Some((vec![start, end], vec![1.0, 1.0])),
+        Interpolant::Bezier { points, weights } => {
+            let w = weights.unwrap_or_else(|| vec![1.0; points.len()]);
+            Some((points, w))
+        }
     }
-    let w = q - p;
-    let t = w.cross(e).dot(n) / nn;
-    let s = w.cross(d).dot(n) / nn;
-    let (x, y) = (p + d * t, q + e * s);
-    (x.distance(y) <= 1e-9 * (1.0 + p.distance(q))).then_some(x)
+}
+
+/// The Bezier control points of the numerator of the derivative of the rational Bezier
+/// curve with points `p` and weights `w`: the hodograph where every weight is 1, and for a
+/// conic with end weights 1 and middle weight `m` the quadratic `2m (P1 - P0)`, `P2 - P0`,
+/// `2m (P2 - P1)` (`(P' w - P w')`, whose cubic terms cancel). `None` for another rational
+/// curve.
+fn tangent_numerator(p: &[Point3], w: &[f64]) -> Option<Vec<Vec3>> {
+    if w.iter().all(|&x| x == 1.0) {
+        let d = p.len().checked_sub(1)? as f64;
+        return Some(
+            p.iter()
+                .zip(p.iter().skip(1))
+                .map(|(&a, &b)| (b - a) * d)
+                .collect(),
+        );
+    }
+    let (&[p0, p1, p2], &[1.0, m, 1.0]) = (p, w) else {
+        return None;
+    };
+    Some(vec![(p1 - p0) * (2.0 * m), p2 - p0, (p2 - p1) * (2.0 * m)])
+}
+
+/// The uv curve over `[0, 1]` with Bezier control points `pts` and weights `w`.
+fn chart_curve(pts: &[Point2], w: &[f64]) -> Option<Curve2> {
+    let p = pts.len().checked_sub(1).filter(|&p| p > 0)?;
+    let knots: Vec<f64> = std::iter::repeat_n(0.0, p + 1)
+        .chain(std::iter::repeat_n(1.0, p + 1))
+        .collect();
+    let knots = KnotVector::new(p, knots).ok()?;
+    let rational = w.iter().any(|&x| x != 1.0);
+    NurbsCurve::new(
+        knots,
+        pts.iter().map(|q| [q.x, q.y]).collect(),
+        rational.then(|| w.to_vec()),
+    )
+    .ok()
+    .map(|c| Curve2::Nurbs(Arc::new(c)))
 }
 
 /// The surface's point, unit normal, first derivatives and normal curvatures along u and v
@@ -800,4 +867,98 @@ fn image(srf: &Srf, p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Result<(Crv
     let su = algebra::srf_transpose(&algebra::srf_deriv_v(&algebra::srf_transpose(srf)?)?)?;
     let d = algebra::compose(&su, &pc)?;
     Ok((c, d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p3(q: Point2) -> Point3 {
+        Point3::new(q.x, q.y, 0.0)
+    }
+
+    /// The side as an algebra curve, and its unit tangent at `t` read off the curve itself.
+    fn side(pts: &[Point2], w: &[f64]) -> (Crv, Vec<Point3>) {
+        let p: Vec<Point3> = pts.iter().map(|&q| p3(q)).collect();
+        let c = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![
+                p.iter()
+                    .zip(w)
+                    .map(|(&q, &x)| algebra::point(q, x))
+                    .collect(),
+            ],
+        };
+        (c, p)
+    }
+
+    fn tangent(c: &Crv, t: f64) -> Vec3 {
+        let h = 1e-6;
+        let a = algebra::project(algebra::eval(c, t - h).unwrap());
+        let b = algebra::project(algebra::eval(c, t + h).unwrap());
+        let d = b - a;
+        d * (1.0 / d.length())
+    }
+
+    /// The pin's `interpolate_endpts_and_tangents` cases on `T`: rails at the same distance
+    /// from their tangent lines' meeting give the circular arc (middle weight the cosine of
+    /// the half turn), unequal ones the parabola, a meeting behind an end the cubic Hermite,
+    /// and the numerator of the derivative is along the curve's tangent in every case.
+    #[test]
+    fn the_side_on_t_is_the_pins_interpolant_and_its_field_is_square_to_it() {
+        let (s, e) = (Point2::new(0.0, -2.0), Point2::new(2.0, 0.0));
+        // arc: meeting at the origin, 2 from both ends
+        let (pts, w) = interpolant(s, e, Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap();
+        assert_eq!(pts.len(), 3);
+        assert!((w[1] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15);
+        let (c, p) = side(&pts, &w);
+        let mid = algebra::project(algebra::eval(&c, 0.5).unwrap());
+        // a quarter circle about (2, -2) of radius 2
+        assert!((mid.distance(Point3::new(2.0, -2.0, 0.0)) - 2.0).abs() < 1e-12);
+        let num = tangent_numerator(&p, &w).unwrap();
+        let n = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![num.iter().map(|&d| algebra::dir(d)).collect()],
+        };
+        for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let d = algebra::eval(&n, t).unwrap();
+            let d = Vec3::new(d[0], d[1], d[2]);
+            assert!(
+                d.cross(tangent(&c, t)).length() < 1e-6 * d.length(),
+                "t {t}"
+            );
+        }
+        // parabola: meeting at (0, 1), 3 from s and 2 from e
+        let e2 = Point2::new(2.0, 1.0);
+        let (pts, w) = interpolant(s, e2, Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap();
+        assert_eq!((pts.len(), w.as_slice()), (3, [1.0, 1.0, 1.0].as_slice()));
+        // Hermite: the meeting lies behind the start
+        let (pts, w) = interpolant(s, e, Vec2::new(0.0, -1.0), Vec2::new(1.0, 0.0)).unwrap();
+        assert_eq!(pts.len(), 4);
+        let (c, p) = side(&pts, &w);
+        let num = tangent_numerator(&p, &w).unwrap();
+        assert_eq!(num.len(), 3);
+        let d0 = Vec3::new(num[0].x, num[0].y, 0.0);
+        assert!(d0.cross(tangent(&c, 1e-5)).length() < 1e-4 * d0.length());
+        // parallel rails: no interpolant
+        assert!(interpolant(s, e, Vec2::new(0.0, 1.0), Vec2::new(0.0, 1.0)).is_none());
+    }
+
+    #[test]
+    fn the_uv_side_is_rational_only_for_the_arc() {
+        let pts = [
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(1.0, 1.0),
+        ];
+        let Some(Curve2::Nurbs(c)) = chart_curve(&pts, &[1.0, 0.5, 1.0]) else {
+            panic!("a curve");
+        };
+        assert_eq!(c.weights(), Some([1.0, 0.5, 1.0].as_slice()));
+        let Some(Curve2::Nurbs(c)) = chart_curve(&pts, &[1.0; 3]) else {
+            panic!("a curve");
+        };
+        assert_eq!(c.weights(), None);
+        assert!(tangent_numerator(&[Point3::ORIGIN; 4], &[1.0, 2.0, 1.0, 1.0]).is_none());
+    }
 }

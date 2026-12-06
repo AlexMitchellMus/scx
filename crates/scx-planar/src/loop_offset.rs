@@ -407,7 +407,7 @@ fn free_nurbs(s: &Segment) -> Option<NurbsCurve<3>> {
     };
     match *s {
         Segment::Cubic { start, c1, c2, end } => bezier(&[start, c1, c2, end], None),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -424,9 +424,9 @@ fn with_start(s: Segment, x: Point2) -> Option<Segment> {
     match s {
         Segment::Line { end, .. } => Some(Segment::line(x, end)),
         Segment::Cubic { c1, c2, end, .. } => Some(Segment::cubic(x, c1, c2, end)),
-        Segment::Hyperbola {
+        Segment::Conic {
             apex, end, weight, ..
-        } => Segment::hyperbola(x, apex, end, weight),
+        } => Segment::rational(x, apex, end, weight),
         Segment::Bezier(b) => {
             let mut c = b.controls().to_vec();
             if let Some(first) = c.first_mut() {
@@ -444,12 +444,12 @@ fn with_end(s: Segment, x: Point2) -> Option<Segment> {
     match s {
         Segment::Line { start, .. } => Some(Segment::line(start, x)),
         Segment::Cubic { start, c1, c2, .. } => Some(Segment::cubic(start, c1, c2, x)),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             weight,
             ..
-        } => Segment::hyperbola(start, apex, x, weight),
+        } => Segment::rational(start, apex, x, weight),
         Segment::Bezier(b) => {
             let mut c = b.controls().to_vec();
             if let Some(last) = c.last_mut() {

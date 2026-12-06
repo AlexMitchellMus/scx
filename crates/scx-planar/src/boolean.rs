@@ -488,7 +488,7 @@ impl Prov {
 fn chorded(seg: &Segment) -> bool {
     match *seg {
         Segment::Cubic { .. } | Segment::Bezier(_) => true,
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => crate::cert::orient(start, apex, end) == 0,
         _ => false,
@@ -728,7 +728,7 @@ pub(crate) enum Geo {
         ratio: f64,
         ccw: bool,
     },
-    /// A [`Segment::Hyperbola`]'s arc (one atom), run from its start (`t = 0`) to its end.
+    /// A [`Segment::Conic`]'s arc (one atom), run from its start (`t = 0`) to its end.
     Rational(Rq),
 }
 
@@ -1032,7 +1032,7 @@ fn split(seg: Segment, side: Which, face: usize, src: u32, out: &mut Vec<Atom>) 
                 out.push(piece(geo, at(k), at(k + 1), total / n as f64));
             }
         }
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -2206,7 +2206,7 @@ fn loop_area(segs: &[Segment]) -> f64 {
             }
             Segment::Ellipse { .. }
             | Segment::Cubic { .. }
-            | Segment::Hyperbola { .. }
+            | Segment::Conic { .. }
             | Segment::Bezier(_) => {
                 a += crate::general::area_term(s, Point2::new(0.0, 0.0)).0;
             }
@@ -2238,7 +2238,7 @@ fn probe(s: &Segment) -> Point2 {
         Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
         Segment::Ellipse { .. }
         | Segment::Cubic { .. }
-        | Segment::Hyperbola { .. }
+        | Segment::Conic { .. }
         | Segment::Bezier(_) => crate::general::Param::of(s).at(0.5),
     }
 }
@@ -2639,7 +2639,7 @@ fn holds(seg: &Segment, p: Point2, zone: f64) -> bool {
                 && place_along(geo, start, end, p) <= place_along(geo, start, end, end)
         }
         Segment::Circle { centre, radius, .. } => (dist(centre, p) - radius).abs() <= zone,
-        Segment::Ellipse { .. } | Segment::Hyperbola { .. } => {
+        Segment::Ellipse { .. } | Segment::Conic { .. } => {
             let mut atoms = Vec::new();
             split(*seg, Which::A, 0, 0, &mut atoms);
             atoms.iter().any(|a| lies_on(a, p, zone))

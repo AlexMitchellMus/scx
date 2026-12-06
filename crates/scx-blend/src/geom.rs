@@ -96,7 +96,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
-use scx_ssi::general::{Implicit, OnSurface as TracedOn};
+use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, NetError, NetFit, Section, StationError, Support,
 };
@@ -273,9 +273,9 @@ pub struct Rib {
     pub(crate) on_face: Option<Curve2>,
     /// The record of a marched rib (row `BL7r`): its sampled accuracy, Sampled with the proof
     /// it owes, or, for a tangent end's rib whose gaps from both surfaces are proved, its
-    /// certified [`Claim::CurveOnSurfaces`] (row `PF1001`); `None` for a cut rib, but for
-    /// one traced through the tracing's own retry (PF1216), Sampled owing [`Owed::ScxRetry`]
-    /// at its certificate's bound.
+    /// certified [`Claim::CurveOnSurfaces`] (row `PF1001`); for a traced cut rib its
+    /// certificate's bound, Certified (row `PF1568`), or Sampled owing [`Owed::ScxRetry`] where
+    /// the tracing took its own retry (PF1216); `None` for a closed form's cut rib (exact).
     pub(crate) sampled: Option<Arc<Recorded>>,
     /// The box the end face's surface is continued over where the cut ran past the face
     /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
@@ -2688,11 +2688,12 @@ struct CutPiece {
     /// A traced piece whose certificate is looser than the approximation tolerance: the
     /// cut through it is refused, not built.
     loose: bool,
-    /// Where the tracing took a retry (PF1216: [`Owed::ScxRetry`], the branch written by the
-    /// dense cubic after the march's proof of it refused,
-    /// [`scx_ssi::general::Traced::owed`]): what the rib owes, and its certificate's bound
-    /// from both surfaces, which the rib's edge records ([`Rib::sampled`]).
-    owed: Option<(Owed, Length)>,
+    /// A traced piece's certificate (its curve's bound from both surfaces, which the rib's
+    /// edge records, [`Rib::sampled`]; row PF1568) and, where the tracing took a retry
+    /// (PF1216: [`Owed::ScxRetry`], the branch written by the dense cubic after the march's
+    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
+    /// for a closed form's piece, which is exact.
+    traced_bound: Option<(CurveBound, Option<Owed>)>,
     /// A traced piece's pcurves' certified distance from its curve ([`Rib::stands`]).
     stands: Option<Length>,
 }
@@ -3964,6 +3965,14 @@ impl Ctx<'_> {
                 }
             }
         }
+        // each crossing at the round's and its two end faces' common point (the pin's #3062)
+        for (j, (b, a)) in best.iter_mut().zip(&along).enumerate() {
+            if let (Some((_, p)), Some(&f0), Some(&f1)) =
+                (b.as_mut(), faces.get(j), faces.get(j + 1))
+            {
+                *p = self.on_three(surface, [f0, f1], a, *p, reach, budget)?;
+            }
+        }
         // the points the cut runs through in turn: rail 0's end, each crossing, rail 1's end
         let mut at = Vec::with_capacity(best.len() + 2);
         at.push(q[0]);
@@ -4050,6 +4059,52 @@ impl Ctx<'_> {
             });
         }
         Ok((out, chain.clone()))
+    }
+
+    /// Crossing `p` of the end faces' shared edge `a` (between `faces`) with the round
+    /// `surface`, placed at the three surfaces' common point ([`Implicit::common_point`]):
+    /// the pin's `place_on_three_surfaces` (#3062). Where the round crosses the edge at a
+    /// grazing angle, the edge's curve (a fit, within its recorded accuracy of the faces'
+    /// true crease) fixes the crossing along the edge only to that accuracy over the angle's
+    /// sine, and the round's cut on each face comes within the zone of the other face at a
+    /// different point: the cuts then do not meet at `p`. The common point is taken where
+    /// it lies on the edge to within the edge's recorded accuracy (`reach` for an edge with
+    /// none), so the edge, re-ended there, still holds its vertex; the pin takes it where
+    /// it has moved within its vertex's tolerance. Else, and where the surfaces have no
+    /// implicit form or the solve does not settle, `p` as it was (the pin's too). Decided
+    /// from the geometry, not a second try: the crossing is the edge's either way.
+    #[allow(clippy::too_many_arguments)]
+    fn on_three(
+        &self,
+        surface: &Surface,
+        faces: [FaceId; 2],
+        a: &Crossed,
+        p: Point3,
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<Point3, GeomError> {
+        let [f0, f1] = faces.map(|f| self.body.face(f).and_then(|f| Implicit::of(f.surface())));
+        let (Some(round), Some(f0), Some(f1)) = (Implicit::of(surface), f0, f1) else {
+            return Ok(p);
+        };
+        let Some(c) = Implicit::common_point([&round, &f0, &f1], p) else {
+            return Ok(p);
+        };
+        if c == p {
+            return Ok(p);
+        }
+        let within = self
+            .body
+            .edge(a.x)
+            .and_then(scx_brep::Edge::accuracy)
+            .map_or(reach, |r| r.acc.length().mm().max(reach));
+        let off = match a.curve.invert_within(c, Some(&a.wide), budget, self.stop) {
+            Ok(i) => i.foot().distance,
+            Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+            Err(_) => return Ok(p),
+        };
+        Ok(if off <= within { c } else { p })
     }
 
     /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has
@@ -4658,12 +4713,16 @@ impl Ctx<'_> {
                     self.pcurve(&piece.curve, fs, over)?,
                 ),
             };
-            // a cut traced through the tracing's own retry (PF1216) owes it on the rib's edge,
-            // recorded at its certificate's bound
-            let sampled = match piece.owed {
-                Some((owed, bound)) => Some(Arc::new(Recorded {
-                    acc: Accuracy::new(bound).ok_or(GeomError::Tolerance)?,
-                    basis: Basis::Sampled { owed },
+            // a traced cut is a fitted curve: its edge records its certificate's bound from
+            // both surfaces (row PF1568; recording none would claim it exact), Certified, or
+            // Sampled owing the tracing's own retry where it took one (PF1216)
+            let sampled = match piece.traced_bound {
+                Some((bound, owed)) => Some(Arc::new(Recorded {
+                    acc: Accuracy::new(bound.to_surfaces()).ok_or(GeomError::Tolerance)?,
+                    basis: match owed {
+                        Some(owed) => Basis::Sampled { owed },
+                        None => Basis::Certified(bound.cert(Reads::NONE)),
+                    },
                 })),
                 None => None,
             };
@@ -4879,7 +4938,7 @@ impl Ctx<'_> {
                         curve: p.curve,
                         traced: None,
                         loose: false,
-                        owed: None,
+                        traced_bound: None,
                         stands: None,
                     })
                     .collect())
@@ -4934,7 +4993,7 @@ impl Ctx<'_> {
                         curve: Curve::Nurbs(b.curve),
                         traced: Some(b.pcurves),
                         loose,
-                        owed: retried.map(|o| (o, c.curve.to_surfaces())),
+                        traced_bound: Some((c.curve, retried)),
                         stands: Some(Length::from_mm(stands)),
                     });
                 }

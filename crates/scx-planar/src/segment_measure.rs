@@ -53,7 +53,7 @@ impl Segment {
                 true
             }
             Self::Cubic { c1, c2, .. } => add(c1) & add(c2),
-            Self::Hyperbola { apex, .. } => add(apex),
+            Self::Conic { apex, .. } => add(apex),
             Self::Bezier(b) => b.controls().iter().fold(true, |ok, &p| ok & add(p)),
         };
         if finite && rest { hull.finish() } else { None }
@@ -74,9 +74,9 @@ impl Segment {
     /// The piece over `[s0, s1]` of [`Segment::point_at`]'s parameter, `0 <= s0 < s1 <= 1`,
     /// of the same kind (a circle's proper part is an arc), its ends the points `point_at`
     /// gives (the given ends at 0 and 1): a line's sub-line; an arc's or an ellipse arc's
-    /// sub-arc on the same carrier; a cubic's and a Bezier's de Casteljau sub-curve; a
-    /// hyperbola's from its homogeneous controls, put back in standard form (end weights 1,
-    /// middle weight `w1 / sqrt(w0 w2)`). The whole range is the segment itself. `None` for a
+    /// sub-arc on the same carrier; a cubic's and a Bezier's de Casteljau sub-curve; a held
+    /// conic's by [`crate::profiles::part`] (its homogeneous controls put back in standard
+    /// form; a part whose weight rounds to 1 is its parabola's cubic). The whole range is the segment itself. `None` for a
     /// range outside or empty, or a conic piece so short its ends round to one point.
     /// SolidCraft's `Seg2Geom::part` and `split_at` (which clamp a cut to 1e-9 from an end).
     #[must_use]
@@ -118,25 +118,18 @@ impl Segment {
                     _ => return None,
                 }
             }
-            Self::Hyperbola {
-                start,
-                apex,
-                end,
-                weight,
-            } => {
-                let hom = |p: Point2, w: f64| [p.x * w, p.y * w, w];
-                let rows = [hom(start, 1.0), hom(apex, weight), hom(end, 1.0)];
-                let sub = scx_profile::casteljau_part(&rows, s0, s1, |p, q, t| {
-                    [
-                        p[0] + t * (q[0] - p[0]),
-                        p[1] + t * (q[1] - p[1]),
-                        p[2] + t * (q[2] - p[2]),
-                    ]
-                });
-                let [h0, h1, h2] = <[[f64; 3]; 3]>::try_from(sub).ok()?;
-                let apex = Point2::new(h1[0] / h1[2], h1[1] / h1[2]);
-                Self::hyperbola(a, apex, b, h1[2] / (h0[2] * h2[2]).sqrt())?
-            }
+            // the one subdivision of a held conic ([`crate::profiles::part`]), its ends put at
+            // the points `point_at` gives: a part whose weight rounds to 1 is its parabola
+            Self::Conic { .. } => match crate::profiles::part(self, s0, s1) {
+                Self::Conic { apex, weight, .. } => Self::Conic {
+                    start: a,
+                    apex,
+                    end: b,
+                    weight,
+                },
+                Self::Cubic { c1, c2, .. } => Self::cubic(a, c1, c2, b),
+                _ => return None,
+            },
             Self::Bezier(bz) => {
                 let mut q = scx_profile::sub_bezier(bz.controls(), s0, s1);
                 if let Some(f) = q.first_mut() {
@@ -206,7 +199,7 @@ impl Segment {
                 length_by_halving(pieces, tol, 2)
             }
             Self::Cubic { .. } => length_by_halving(vec![*self], tol, 3),
-            Self::Hyperbola { .. } => length_by_halving(vec![*self], tol, 2),
+            Self::Conic { .. } => length_by_halving(vec![*self], tol, 2),
             Self::Bezier(b) => length_by_halving(vec![*self], tol, b.degree()),
         }
     }
@@ -284,7 +277,7 @@ impl Segment {
         };
         let poly = match *self {
             Self::Cubic { start, c1, c2, end } => polygon(&[start, c1, c2, end]),
-            Self::Hyperbola {
+            Self::Conic {
                 start, apex, end, ..
             } => polygon(&[start, apex, end]),
             Self::Bezier(b) => polygon(b.controls()),
@@ -399,7 +392,7 @@ impl Segment {
                 let nn = (b.degree() * (b.degree() - 1)) as f64;
                 bound(nn * second(b.controls()))
             }
-            Self::Hyperbola { .. } => {
+            Self::Conic { .. } => {
                 let par = crate::general::Param::of(self);
                 let mut d2 = 0.0_f64;
                 for i in 0..16_u32 {
@@ -455,8 +448,8 @@ impl Segment {
     /// The signed area and first moment, about `o`, of the region bounded by the rays from `o`
     /// to its ends and by it (positive counter-clockwise): the triangle `o, start, end` and
     /// the region between its chord and it, each in closed form for a line, an arc, a circle
-    /// (the affine image of a circular segment), an ellipse arc (likewise) and a hyperbola
-    /// arc (the affine image of a standard one, [`hyperbola_segment`]); a cubic's and a
+    /// (the affine image of a circular segment), an ellipse arc (likewise) and a
+    /// conic arc (the affine image of a standard one, [`crate::general::conic_share_lift`]); a cubic's and a
     /// Bezier's by Green's theorem with a Gauss-Legendre rule exact for their degree.
     fn sector_moment(&self, o: Point2) -> Option<(f64, Vec2)> {
         let (a, b) = (self.start() - o, self.end() - o);
@@ -480,13 +473,13 @@ impl Segment {
                 let g = (c - o) + major * (cm * f) + major.perp() * (ratio * sm * f);
                 (area, g * area)
             }
-            Self::Hyperbola {
+            Self::Conic {
                 start,
                 apex,
                 end,
                 weight,
             } => {
-                let (share, lambda) = hyperbola_segment(weight);
+                let (share, lambda) = crate::general::conic_share_lift(weight);
                 let area = 0.5 * (apex - start).cross(end - start) * share;
                 let mid = start.lerp(end, 0.5);
                 let g = (mid - o) + (apex - mid) * lambda;
@@ -528,36 +521,6 @@ fn minus_sin(d: f64) -> f64 {
         d * d2 / 6.0 * (1.0 - d2 / 20.0 * (1.0 - d2 / 42.0 * (1.0 - d2 / 72.0)))
     } else {
         d - scx_num::fmath::sin_cos(d).0
-    }
-}
-
-/// For the hyperbola arc of middle weight `w` above 1 (end weights 1) in its control
-/// triangle: the share of the triangle's area between the arc and its chord,
-/// `w (w - acosh w / sqrt(w^2 - 1)) / (w^2 - 1)`, and how far up the median from the chord's
-/// middle to the apex that region's centroid lies. In the standard frame (ends `(-1, 0)` and
-/// `(1, 0)`, apex `(0, 1)`) the arc is `y = (1 - x^2) / (1 + sqrt(a + k x^2))`, `a = 1 / w^2`,
-/// `k = 1 - a`: the area is `(2 - I) / k` and the moment `(2 - 2 I + 2 a + 2 k / 3) / (2 k^2)`,
-/// `I = 1 + acosh w / (w sqrt(w^2 - 1))`. Near `w = 1` those cancel, so a 20-point
-/// Gauss-Legendre rule on the arc's (smooth) height is used there instead.
-fn hyperbola_segment(w: f64) -> (f64, f64) {
-    let a = 1.0 / (w * w);
-    let k = 1.0 - a;
-    if w >= 1.1 {
-        let root = (w * w - 1.0).sqrt();
-        let i = 1.0 + scx_num::fmath::ln(w + root) / (w * root);
-        let area = (2.0 - i) / k;
-        let moment = (2.0 - 2.0 * i + 2.0 * a + 2.0 * k / 3.0) / (2.0 * k * k);
-        // the triangle's area is 1 in this frame
-        (area, moment / area)
-    } else {
-        let (mut area, mut moment) = (0.0, 0.0);
-        for (s, wt) in gauss_legendre(20) {
-            let x = 2.0 * s - 1.0;
-            let y = (1.0 - x * x) / (1.0 + (a + k * x * x).sqrt());
-            area += 2.0 * wt * y;
-            moment += wt * y * y;
-        }
-        (area, moment / area)
     }
 }
 

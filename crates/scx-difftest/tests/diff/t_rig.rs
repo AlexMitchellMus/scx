@@ -650,6 +650,10 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
 /// face) is not a side of its box; PF1603 bands them along the pcurve (a tube of boxes), so
 /// they are asked as nets too: three are decided, and the NURBS bar face against the first
 /// round is refused `Unresolved` by the intersector near the edge's end.
+/// PF1582: the two rounds' faces (F9, F11) record bounds on other edges (4.9e-6, 4.4e-6
+/// against the allowance 1e-5), and their band along the joint they share reads each face's
+/// accuracy on that edge (its pcurve images lie within 3.3e-13 of it), so the pair stays
+/// banded and is not refused as procedural.
 #[test]
 fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
     let (found, refused) = round_then_cross(
@@ -664,6 +668,14 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
             .iter()
             .all(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. })),
         "{refused:?}"
+    );
+    assert!(
+        !found.undecided.iter().any(|u| matches!(
+            u,
+            scx_check::Undecided::SsiRefused { a, b, .. } if a.index() == 9 && b.index() == 11
+        )),
+        "{:?}",
+        found.undecided
     );
     // The rest: one pair at the allowance (as on main).
     assert_eq!(found.undecided.len(), 2, "{:?}", found.undecided);

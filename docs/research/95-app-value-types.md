@@ -80,10 +80,10 @@ move to one shared place, not new code (§5).
 |---|---|---|---|
 | `Vec2Geom::dot` | a | `Vec2::dot` | same bits |
 | `Vec2Geom::cross` (z of the 3-D cross) | b | private copies in `scx-planar` (`recognition.rs`, `offset.rs`) | B1 |
-| `Vec2Geom::len` (`hypot`) | a | `Vec2::length` | sqrt of the summed squares, not `hypot`: last bit, and overflow past 1e154 (D1) |
+| `Vec2Geom::len` (`hypot`) | a | `Vec2::length` | `fmath::hypot`, correctly rounded (D1) |
 | `Vec2Geom::len2` | a | `Vec2::length_squared` | same bits |
 | `Vec2Geom::dist` (`hypot`) | a | `Point2::distance` | D1 |
-| `Vec2Geom::normalized` (len > 1e-9, `hypot`) | a | `Vec2::normalized -> Option<UnitVec2>` | threshold 1e-12, sqrt not `hypot` (D1, D3) |
+| `Vec2Geom::normalized` (len > 1e-9, `hypot`) | a | `Vec2::normalized -> Option<UnitVec2>` | threshold 1e-12; each component correctly rounded (D1, D3) |
 | `Vec2Geom::perp` | b | `UnitVec2::perp` only | B1 |
 | `Vec2Geom::angle` (`atan2`) | b | | B4 |
 | `Vec2Geom::from_angle` | b | (`Vec2::rotate` turns a vector) | B4 |
@@ -222,12 +222,17 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 Where the app moves from the pin's maths to scx's, these results change. None is a tolerance; each
 is the one rounding scx does instead of the pin's.
 
-- **D1. 2-D lengths use sqrt, not `hypot`.** The pin's `Vec2Geom::len`, `dist`, `normalized` and
-  `unit_above` use `f64::hypot`. scx's `Vec2::length` and `Point2::distance` are
-  `sqrt(x*x + y*y)` (one correctly rounded sqrt of a rounded sum), which is what the pin's
-  `Vec2Geom::length` / `distance` already were. They differ in the last bit for a share of inputs,
-  and `sqrt` of the sum overflows past about 1e154 and underflows below about 1e-154 where `hypot`
-  does not (`scx_num::fmath::hypot` exists for code that needs that range).
+- **D1. 2-D lengths use `hypot` (PF1607, 12-06).** The pin's `Vec2Geom::len`, `dist`, `normalized`
+  and `unit_above` use `f64::hypot`. scx's `Vec2::length` and `Point2::distance` use
+  `scx_num::fmath::hypot`: correctly rounded, with no overflow past 1e154 or underflow below
+  1e-154. `Vec2::normalized` rounds each component of `v / |v|` correctly (one rounding from
+  hypot's double-double root, near-ties decided exactly; at any length, also past `f64::MAX`), so
+  its unit is never farther from the true direction than `x / hypot` or the pin's `x / sqrt(x*x +
+  y*y)` (which can each be up to about an ulp off). The platform `hypot` the pin calls is not always correctly rounded,
+  so the two can still differ in the last bit; the pin's `Vec2Geom::length` / `distance` (`sqrt`
+  of the summed squares) now differ from scx in the last bit for a share of inputs.
+  `length_squared` is unchanged and is what comparisons use. Before PF1607 scx took `sqrt(x*x +
+  y*y)`.
 - **D2. 3-D lengths, dots and crosses: same bits.** `Vec3::length`, `length_squared`, `dot`,
   `cross` and `Point3::distance` add in the pin's order, and Rust does not fuse multiply-adds, so
   they agree to the bit (`scx_num::vector3d::sqrt` returns 0 at or below 0, the same for sums of
@@ -261,7 +266,7 @@ is the one rounding scx does instead of the pin's.
 - **D12. Rigid frames** are accepted within 8 eps of unit and square in scx (`Frame::from_axes`)
   against 1e-9 in the pin's `Rigid3::frame`; frames between are refused (or must be made with
   `Frame::new`, which rounds again).
-- **D13. Point to line.** `scx_algo::geom::line_point_distance` answers `None` for a direction with
+- **D13. Point to line.** `scx_num::line::line_point_distance` (re-exported by `scx_algo::geom`) answers `None` for a direction with
   no length; the pin's `line_point_distance` measures from the line's point. Not compared to the
   bit otherwise.
 - **D14. Conic parameter.** An ellipse-arc conic (weight below 1) is evaluated by its angle in scx;

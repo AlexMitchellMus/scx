@@ -131,7 +131,7 @@ fn with_ends(piece: Segment, [start, end]: [Point2; 2]) -> Segment {
             ..
         } => Segment::ellipse(centre, major, ratio, [start, end], sense),
         Segment::Cubic { c1, c2, .. } => Segment::cubic(start, c1, c2, end),
-        Segment::Hyperbola { apex, weight, .. } => Segment::Hyperbola {
+        Segment::Conic { apex, weight, .. } => Segment::Conic {
             start,
             apex,
             end,
@@ -273,7 +273,7 @@ fn speed_bound(piece: &Segment) -> Option<f64> {
 /// [`Exhausted`] when the budget runs out before it decides.
 pub fn near(piece: &Segment, p: Point2, tol: f64, budget: &mut Budget) -> Result<bool, Exhausted> {
     match *piece {
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -450,7 +450,7 @@ mod tests {
         let c = Segment::cubic(v(0.0, 0.0), v(1.0, 1.0), v(2.0, 1.0), v(3.0, 0.0));
         assert!(near(&c, c.point_at(0.37), 1e-9, &mut budget).unwrap());
         assert!(!near(&c, v(1.5, 2.0), 1e-3, &mut budget).unwrap());
-        let h = Segment::hyperbola(v(0.0, 0.0), v(1.0, 1.0), v(2.0, 0.0), 2.0).unwrap();
+        let h = Segment::rational(v(0.0, 0.0), v(1.0, 1.0), v(2.0, 0.0), 2.0).unwrap();
         assert!(near(&h, h.point_at(0.3), 1e-9, &mut budget).unwrap());
         assert!(
             !near(&h, v(1.0, 1.0), 1e-3, &mut budget).unwrap(),

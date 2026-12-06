@@ -1429,7 +1429,8 @@ fn cusp_block() -> CuspBlock {
     }
     // The pin's [9, 19, 12] keeps the two tools' pieces of the one torus as two faces, split
     // along its outer equator from the ball to the cusp; scx's boolean leaves one face of the
-    // torus there (one face, one edge and one vertex fewer, the same solid).
+    // torus there (one face, two edges and one vertex fewer, the same solid):
+    // bug:one-torus-cut-twice-kept-as-two-faces.
     assert_eq!(
         (
             body.faces().len(),
@@ -1507,25 +1508,64 @@ fn a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp() {
     assert!(volume(&block.body) > 0.0);
 }
 
+/// One order of cut 3's two tools on the block: the body left, or the cut's refusal.
+fn cusp_cut(block: &CuspBlock, tools: &[Brep; 2], order: [usize; 2]) -> Result<Brep, Land> {
+    let mut body = block.body.clone();
+    for k in order {
+        body = subtract(&body, &tools[k])?;
+    }
+    Ok(body)
+}
+
 /// Pin #15049 and #22569 (`a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_
-/// rounding`): a sweep cut whose profile has a cusp, an arc running tangentially into a
-/// line, swept round the axis of a cylinder that line sweeps onto. For each of the pin's
-/// seeds and both orders, the two tools cut from the block leave 8 faces, 17 edges and 11
-/// vertices, and remove their own volumes, no more and no less (to 1e-9 relative). The pin
-/// also asks its full check and points on the result's faces; scx-rig's tests have no
-/// check, so those are a test-gaps line.
-///
-/// Open: cut 2 builds (PF1586, [`a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp`]);
-/// cut 3's first tool is not made: its arc (radius 30, about a centre 12 from the back arc's
-/// axis) swept along the back arc is a spindle torus, which the sweep's walls refuse
-/// (`Unsupported("spindle_torus")`), before any of #22569's contacts.
+/// rounding`), its seed 0 (no noise): a sweep cut whose profile has a cusp, an arc running
+/// tangentially into a line, swept round the axis of a cylinder that line sweeps onto. In
+/// both orders the two tools cut from the block remove their own volumes, no more and no
+/// less (to 1e-9 relative), and leave 7 faces, 15 edges and 10 vertices. The pin leaves 8,
+/// 17 and 11: it keeps cut 2's two pieces of one torus as two faces across a line with no
+/// crease, which scx's boolean leaves one face (PF1621,
+/// bug:one-torus-cut-twice-kept-as-two-faces; the pin's 9, 19, 12 against scx's 8, 17, 11
+/// after cut 2, [`cusp_block`]). The pin also asks its full check and points on the
+/// result's faces; scx-rig's tests have no check, so those are a test-gaps line.
 #[test]
-#[ignore = "Open: cut 3's tool sweep refuses Unsupported spindle_torus (a profile arc whose circle crosses the path's axis)"]
+fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_noise() {
+    let block = cusp_block();
+    let whole = volume(&block.body);
+    let tools = cusp_tools(&block, 0, 0.0);
+    let expected = whole - tools.iter().map(volume).sum::<f64>();
+    for order in [[1usize, 0], [0, 1]] {
+        let body =
+            cusp_cut(&block, &tools, order).unwrap_or_else(|e| panic!("tools {order:?}: {e:?}"));
+        assert_eq!(
+            (
+                body.faces().len(),
+                body.edges().len(),
+                body.vertices().len()
+            ),
+            (7, 15, 10),
+            "tools {order:?}"
+        );
+        let got = volume(&body);
+        assert!(
+            (got - expected).abs() <= 1e-9 * whole,
+            "tools {order:?}: {got} vs {expected}"
+        );
+    }
+}
+
+/// The pin's other seeds of the same test: each point of cut 3's sketch moved by up to
+/// 3e-9 mm. Each builds as seed 0 does ([`a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_
+/// noise`]): 7 faces, 15 edges and 10 vertices, the tools' volumes removed to 1e-9.
+///
+/// Open (PF1622): either tool's first cut refuses `no_exact_pcurve` on the tool's
+/// procedural spindle face (a new loop there needs a fitted pcurve), and some orders
+/// refuse `ssi_pair`.
+#[test]
+#[ignore = "Open PF1622: cut 3 refuses no_exact_pcurve on the tool's procedural spindle face"]
 fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
     let block = cusp_block();
     let whole = volume(&block.body);
     for (seed, noise) in [
-        (0, 0.0),
         (7, 5e-10),
         (12, 5e-10),
         (22, 5e-10),
@@ -1541,18 +1581,15 @@ fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
         let tools = cusp_tools(&block, seed, noise);
         let expected = whole - tools.iter().map(volume).sum::<f64>();
         for order in [[1usize, 0], [0, 1]] {
-            let mut body = block.body.clone();
-            for k in order {
-                body = subtract(&body, &tools[k])
-                    .unwrap_or_else(|e| panic!("seed {seed}, tools {order:?}: {e:?}"));
-            }
+            let body = cusp_cut(&block, &tools, order)
+                .unwrap_or_else(|e| panic!("seed {seed}, tools {order:?}: {e:?}"));
             assert_eq!(
                 (
                     body.faces().len(),
                     body.edges().len(),
                     body.vertices().len()
                 ),
-                (8, 17, 11),
+                (7, 15, 10),
                 "seed {seed}, tools {order:?}"
             );
             let got = volume(&body);

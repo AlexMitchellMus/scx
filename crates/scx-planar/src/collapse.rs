@@ -53,7 +53,7 @@ pub fn is_short(s: &Segment, near: f64) -> bool {
         }
         Segment::Cubic { c1, c2, end, .. } => [c1, c2, end].into_iter().all(within),
         // within the hull of its control points (positive weights)
-        Segment::Hyperbola { apex, end, .. } => [apex, end].into_iter().all(within),
+        Segment::Conic { apex, end, .. } => [apex, end].into_iter().all(within),
         Segment::Bezier(b) => b.controls().iter().skip(1).copied().all(within),
         Segment::Circle { .. } | Segment::Ellipse { .. } => false,
     }

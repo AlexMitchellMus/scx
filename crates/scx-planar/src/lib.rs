@@ -110,7 +110,9 @@ pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
-pub use general::{Clearance, CornerCut, smooth_joint, walls_apart, walls_apart_cut};
+pub use general::{
+    Clearance, CornerCut, smooth_joint, smooth_joint_moved, walls_apart, walls_apart_cut,
+};
 pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
@@ -140,7 +142,10 @@ pub use scx_profile::{
     Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError,
     Region2, Seg2, SketchPlane, simple_loops,
 };
-pub use segment::{MAX_DERIVATIVE_ORDER, Segment, SegmentKind, circle_point, seam_axes, seam_axis};
+pub use segment::{
+    MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, Segment, SegmentKind, circle_point, seam_axes,
+    seam_axis,
+};
 pub use segment_measure::MAX_POLYLINE_PIECES;
 pub use sketch_projection::{
     COLLAPSE, ControlSpline, EDGE_WORK, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
