@@ -48252,6 +48252,18 @@ Mapping: `solidcore_ops::outline::from_kernel -> scx_planar::Segment::to_loose (
 **Cost**: no op the kernel runs changes; `to_loose` is a constant-time conversion (at most three pieces). case-cost not run (per-gate, coordinator).
 
 sampled: none. retries: none (diff checked for the retry shapes). slow-downs: none (no existing path changed). solidcore bugs: none. pin-shape: none.
+
+## segment-loose1 port slice 2 as built (12-06): PF1638, checked Segment to (Curve2, Extent1d)
+
+The SolidCraft gist names `scx_curve::Curve2` as the missing way back from `scx_planar::tidy`. `Segment::to_curve` (scx-planar `segment_curve.rs`) gives the curve the segment lies on and its extent: a line `Line2` over `[0, 1]`; an arc a `Circle2` (x axis through its start, mean radius, its sense) over `[0, sweep]`; a circle a `Circle2` from its seam over `[0, 2π]`; an ellipse arc an `Ellipse2` (x along `major`) from its start angle (negated when reversed, as `Ellipse2` runs clockwise there) over its sweep; a cubic, held conic or Bezier its one Bézier span as `NurbsCurve<2>` (rational `1, w, 1` for the conic) over `[0, 1]`. Errors are the curve layer's `CurveError`.
+
+Mapping: none new on the pin side (the pin's application reads its outline records field by field; this is scx's entry into the curve layer). Ledger unchanged.
+
+**Tests** (`tests/segment_curve.rs`, 3): every kind and both senses follow `Segment::point_at` at quarters of the extent within 1e-13; the curve kind matches; a zero-length line is refused.
+
+**Cost**: no existing path changed; constant-time conversion. case-cost not run (per-gate, coordinator).
+
+sampled: none. retries: none. slow-downs: none (no existing path changed). solidcore bugs: none. pin-shape: none.
 ## PF1179 boolean38 slice 1 as built (12-06, area-boolean38-1, from area-boolean36-1)
 
 Every site now reads the one coincidence reach (the tolerance plus the rounding of copies at the
