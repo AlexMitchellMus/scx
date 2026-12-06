@@ -45951,3 +45951,36 @@ expected them refused Folded), the oracle finds no fold and the drum top is name
 
 retries: none (diff checked). slow-downs: none; the measured case is 3.3x cheaper; case-cost not
 run (per gate batch, by the coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-port4 port slice 3 as built (12-06, area-blend-port4-3): PF1567 the end rib's points settled
+
+The peg's G3 front round (contact order 5 between its planes, a zero-speed end rib) refused
+`RibTrace Unresolved`. The cause was the station solve, not the face's net. Between two planes
+on a straight spine, the G3 net's control points stand off their planes by at most 6e-16, and the
+net's point at `tau = 1/256` stands 2.9e-12 off the front face, which is the `s^5` law. But
+`section_point` stopped at Newton's residual (`4e-12` of the coordinates' size). Toward the
+tangent end the system's least singular value vanishes (the rib is `x ~ 40 - 4 sqrt(h)` in the
+standoff `h`). So the station at `t = 1/16` sat 3e-5 off along the rail (the standoff read as
+5e-11). Every span beside it kept its midpoint 5e-6 to 3e-5 off, and the halving piled
+stations onto `t = 1/16` until no count fitted.
+
+The pin's fix is its `settled_point` (#17744). Its Newton steps continue past the residual
+stop until the step no longer shrinks (`krawczyk::newton`). scx's `rib_march::settled` is that
+step (`scx_algo::krawczyk::newton`), taken at each point of a zero-speed rib (an odd contact
+order past 1), whose system vanishes at its end. The pin settles on the faces it encloses.
+Settling every rib point regressed `rails_cross::a_cusp_on_a_cylinder_s_net_rolls_over_as_on_the_cylinder`:
+a cusp's roll-over on a cylinder's net was moved onto a rail's knot line (`KnotLine`). So the
+step is kept to the ribs that need it. The ledger had `settled_point` as ported to `from_tangent_end` without the step.
+
+- `tangent_end_rib::settled_point -> scx_blend::rib_march::settled` (partial: a zero-speed rib's points, not every rib on enclosed faces)
+
+Tests: `smooth_front_rounds_end_at_their_tangent_end` (nx1_side_edges). This is the pin's
+`g2_and_g3_front_round_gn_section_end_rib_and_quadrature_volumes` at the equal-area weight: G2
+and G3, each a solid within 2e-5 of the pin's Simpson quadrature of the section's volume. The
+pin's own volumes are 9383.6272435 and 9383.6301603. Its `w = 0` arm has no scx form
+(`Fullness` takes no thumbweight). Its rib-derivative checks (speed 0 and second derivative
+along T at P) are not ported; noted in test-gaps. None removed.
+
+sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified). retries: none (one
+Newton run to its settled step per point, no retry). slow-downs: see the slice report.
+solidcore bugs: none. pin-shape: none.
