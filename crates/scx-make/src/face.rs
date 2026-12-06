@@ -17,7 +17,8 @@
 //!   and touch no pole; anything else is [`Unsupported::Segment`].
 //!
 //! A NURBS surface goes to `face_nurbs`: the same boxes and regions of iso-lines, every edge
-//! an exact iso-curve and every pcurve a line in uv.
+//! an exact iso-curve and every pcurve a line in uv; a straight segment along neither `u` nor
+//! `v` is an oblique trim, its edge the surface restricted to the line exactly.
 //!
 //! The face's front is the side of the surface's normal: its outer loop runs
 //! counter-clockwise in uv.
@@ -67,7 +68,9 @@ pub enum Bound {
 ///   an end no knot insertion reaches (unclamped). A side the surface collapses to a point (a
 ///   pole) is made: its two ends are one vertex and the edge between them is collapsed.
 /// - [`Unsupported::Segment`] for a region's segment that is not an iso-line of the surface
-///   (anything but a line along `u` or `v`, off a plane), or that lies on a pole.
+///   (anything but a line along `u` or `v`, off a plane; on a NURBS surface any straight
+///   segment, an arc only), or that lies on a pole; [`Unsupported::ObliqueTrim`] for a NURBS
+///   surface's oblique segment whose restriction cannot be formed.
 /// - [`Refusal::Resolution`] and the region's other refusals, as for [`sheet`].
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<FaceId>, MakeError> {

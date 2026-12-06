@@ -5,8 +5,10 @@
 //! The face is written by scx-brep's iso-line writer ([`scx_brep::iso_face`]): every edge an
 //! exact iso-curve of the surface, every pcurve the boundary segment itself.
 //!
-//! What is not made stays typed [`Unsupported`]: a segment that is not along `u` or `v`
-//! waits on a curve-on-surface kind (step 5), and a boundary that meets itself other than
+//! A straight segment that is along neither `u` nor `v` is an oblique trim: its edge is the
+//! surface restricted to the line exactly ([`scx_nurbs_surface::parameter_line::extract`],
+//! row KC-5, SolidCraft's `nurbs_region_sheet`), its pcurve the line. What is not made stays
+//! typed [`Unsupported`]: an arc segment waits on a curve-on-surface kind (step 5), and a boundary that meets itself other than
 //! as a whole closed surface's is [`Unsupported::NurbsFace`], since its edges would need
 //! merging. A surface closed in one parameter (a tube) over its whole domain is made with one
 //! seam edge used twice, as a cylinder's face is, its ends rings or poles (a cone's apex, a
@@ -38,6 +40,7 @@ impl From<IsoFaceError> for MakeError {
             IsoFaceError::Surface(e) => Self::Defect(Defect::Surface(e)),
             IsoFaceError::Full(e) => Self::Full(e),
             IsoFaceError::Finish(c) => Self::Defect(Defect::Finish(c)),
+            IsoFaceError::Oblique(e) => Self::Unsupported(Unsupported::ObliqueTrim(e)),
             _ => Self::Defect(Defect::Interval),
         }
     }
@@ -52,7 +55,9 @@ impl From<IsoFaceError> for MakeError {
 /// # Errors
 ///
 /// As [`face`](crate::face) on a NURBS surface: [`Refusal::UvBox`] for a trim past the
-/// domain, [`Unsupported::Segment`] for a trim that is not made of iso-lines, and
+/// domain, [`Unsupported::Segment`] for a trim with an arc, [`Unsupported::ObliqueTrim`]
+/// for an oblique segment whose restriction cannot be formed (a knot where the surface is
+/// not continuous, the limits or [`scx_brep::iso_face::OBLIQUE_WORK`]), and
 /// [`Unsupported::NurbsFace`] for a boundary that meets itself (the whole domain of a closed
 /// surface) or that no knot insertion reaches.
 pub fn nurbs_sheet(
@@ -96,9 +101,6 @@ pub(crate) fn nurbs_face(
                     let Segment::Line { start, end } = *s else {
                         return Err(MakeError::Unsupported(Unsupported::Segment(at)));
                     };
-                    if start.x != end.x && start.y != end.y {
-                        return Err(MakeError::Unsupported(Unsupported::Segment(at)));
-                    }
                     segs.push([start, end]);
                 }
                 loops.push(segs);
