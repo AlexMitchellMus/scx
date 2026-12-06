@@ -1020,8 +1020,10 @@ pub(crate) fn face_region(
                     let [e0, e1] = edge.ends();
                     let whole =
                         e0 == e1 && interval.max() - interval.min() > core::f64::consts::TAU - 1e-9;
+                    // a whole circle starts at its edge's vertex (PF1373)
                     segs.push(if whole {
-                        Segment::circle(centre, c.radius().mm(), sense)
+                        Segment::circle_seamed_at(centre, c.radius().mm(), s, sense)
+                            .ok_or(unsupported)?
                     } else {
                         Segment::arc(centre, s, e, sense)
                     });

@@ -1444,8 +1444,9 @@ fn line_or_arc(
     } else {
         Sense::Reversed
     };
+    // a whole turn starts at the edge's vertex (PF1373)
     Some(if sweep.abs() == TAU {
-        Segment::circle(centre, radius, sense)
+        Segment::circle_seamed_at(centre, radius, s, sense)?
     } else {
         Segment::arc(centre, s, e, sense)
     })

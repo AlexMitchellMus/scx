@@ -644,8 +644,10 @@ fn plane_loops(
                     let sense = if ccw { Sense::Forward } else { Sense::Reversed };
                     let [e0, e1] = edge.ends();
                     let whole = e0 == e1 && interval.max() - interval.min() > TAU - 1e-9;
+                    // a whole circle starts at its edge's vertex (PF1373)
                     segs.push(if whole {
-                        Segment::circle(centre, c.radius().mm(), sense)
+                        Segment::circle_seamed_at(centre, c.radius().mm(), s, sense)
+                            .ok_or(FlushDoubt::Edge)?
                     } else {
                         Segment::arc(centre, s, e, sense)
                     });
