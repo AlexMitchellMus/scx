@@ -40183,6 +40183,52 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
 - Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
 - retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
 
+
+### swap offset 5 slice 1 as built (12-06): SO1-3 re-landed, mitred step corners (PF1404)
+
+SO1-3 (the shell's bridge removed, `scx_offset::bridge`) was reverted from main because
+`shell/316-shell-open-beside-a-bottom-round-r2-4-larger-than-the-wall-steps` (the pin builds
+it) fell back to `offset_unsupported_blend`. Re-landed here with two changes:
+
+- `scx_offset::blends::analytic`: a chain of rounds asked whole (a shell's rounds beside the
+  face that stays) is offset round by round, each as itself, as the pin's extended offset
+  offsets every asked face; `BlendWhy::Chain` stays for a chain asked in part.
+- `scx_local::replace::step`: mitre ends. A box rounded round its bottom by more than the
+  wall, shelled open at the bottom, steps every round down to the opening; at each corner
+  the two steps from the bottom meet where the mitred rounds' edge ends. Before, a vertex
+  two steps shared left both unstepped (`TopologyChanges`). Now such an end (the step edge,
+  the shared face's edge to the other step's round, and the mitre between the two rounds,
+  the side not a plane) keeps the edge with the shared face in both steps; the walls meet
+  along their planes' line; the vertex stays on the shared face's plane, one new vertex
+  on the rounds' new tangent planes takes the mitre, and one new edge up the corner is
+  both walls'. Each mitre end must match its partner's (same vertex, mitre and corners),
+  else neither step is built (refused as before). Pin -> scx:
+  `offset_geometry_creation::create_step_wall` (ruled walls) with the corner closed by
+  `step_gaps::close_loop_gap` -> `scx_local::replace::step` (closed-form planes, the corner
+  decided up front). Partial as before (other step shapes).
+
+Cases: rig `shell/316 ... r2-4-larger-than-the-wall-steps` builds 4446.399482908 against the
+analytic 4446.399483 (the pin 4446.399481578, raw counts 22/44/24, scx the same). Test
+`shell_open_smooth::a_box_rounded_round_its_bottom_more_than_the_wall_shells_open_there_with_mitred_steps`
+(r 2.4, 3, 4; closed form: the mitred outside less the cavity, a mitred box of radius r - 2
+on the slab under the bottom; counts 22/44/24). The same box shelled outward builds too,
+6722.208268, against 6722.218 from a column quadrature at h 0.01 (its error about 0.015);
+no assertion is made on it.
+
+sampled: none. retries: none (the mitre is decided from topology and planes before any build;
+the face order of a mitred step is chosen up front). slow-downs: one more vertex scan per step
+end (`mitre_shared`), not measured, batch case-cost. solidcore bugs: none.
+
+**PF1278 (shell RimSplits), closed as no gap.** `ShellWhy::RimSplits` is written only in the
+direct writer (`shell::inward`/`outward`), and `shell::direct` hands it a `Rim::Hole` only
+when the open face and its offset are one loop each on one surface: an open face with a hole
+(or an offset that keeps several loops) is never written directly; it goes to the Boolean
+(`by_boolean`), as the pin's `shell_brep_full`, which sets no rule on the open face's loops.
+So the refusal is not reached from any input. Test:
+`crossing_loops::a_plate_open_at_its_holed_top_shells_either_way` (#854's plate, its top
+holed, shelled 1.5 outward: the grown box 43 x 43 x 11.5 less the hole at r 0.5, less the
+plate, to 1e-9; inward is the 1442 case beside it). sampled: none. retries: none.
+slow-downs: none (test only). solidcore bugs: none.
 ## swap offset6 port slice 3 as built (12-06, area-swap-offset6-3): traced crease meets in thicken (PF1049 part)
 
 Continues swap-offset4's WIP slice 3. The pin thickens a sheet through its general shell executive, whose surface intersector (`SurfaceIntersector`) marches every moved pair's meet and takes each span by its sampled test (`test_span_accuracy`). scx's `thicken` built a crease only where the offsets meet in a line, circle or ellipse.

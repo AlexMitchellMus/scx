@@ -393,6 +393,30 @@ fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the
     }
 }
 
+/// PF1284: the same cylinder shelled 1 inward open at its bottom: the round's offset torus
+/// steps down to the bottom along the cylinder r 3 (a ring step), then the cylinder r 4 up to
+/// z = 9 less its bottom rim rounded r 1. (Moved here from the removed bridge's own tests.)
+#[test]
+fn a_cylinder_rounded_at_its_bottom_shelled_open_there_steps_down_round_the_torus() {
+    let off = |r: f64, q: f64| {
+        2.0 * PI * (q * q * (r - 0.5 * q) - 0.25 * PI * q * q * (r - q) - q * q * q / 3.0)
+    };
+    for seam in SEAMS {
+        let b = rounded(&cylinder([0.0; 3], 5.0, 10.0, seam), 2.0, |p| {
+            p.z.abs() < 1e-9
+        });
+        let solid = 250.0 * PI - off(5.0, 2.0);
+        let cavity = 9.0 * PI + 128.0 * PI - off(4.0, 1.0);
+        shelled(
+            &b,
+            &level(&b, 0.0),
+            1.0,
+            solid - cavity,
+            &format!("seam {seam}"),
+        );
+    }
+}
+
 /// The volume of [`rounded_block`]'s shell by 1, open at its top: the cavity's section is 18 by
 /// 9, less what the round r - 1 and the wall up to the round's crest keep.
 fn open_top(r: f64) -> f64 {
@@ -595,5 +619,41 @@ fn a_box_rounded_round_its_bottom_no_more_than_the_wall_shells_open_there_sharp_
             outside - 7488.0,
             &format!("r {r}"),
         );
+    }
+}
+
+/// The box 40 x 30 x 10 rounded round its bottom by `r`, more than the wall 2, shelled 2 open
+/// at the bottom (solidcraft#316's R2.4 case). Each round moves in to radius `r - 2`, and the
+/// cavity steps square down from it to the opening along the bottom's normal; at each corner
+/// the two steps meet in a mitre, their walls along the corner's line, and the mitred rounds'
+/// edge ends on top of it. The cavity is the box 36 x 26 x 6 standing 2 above the bottom, its
+/// bottom rounded `r - 2` with mitres, on the slab under the bottom face; the outside is the
+/// mitred box as in the case above. The pin builds it (raw counts 22/44/24).
+#[test]
+fn a_box_rounded_round_its_bottom_more_than_the_wall_shells_open_there_with_mitred_steps() {
+    let mitred = |r: f64, perimeter: f64| {
+        let c = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+        (1.0 - PI / 4.0) * r * r * (perimeter - 8.0 * c)
+    };
+    for r in [2.4, 3.0, 4.0] {
+        let b = rounded(&block([0.0; 3], [40.0, 30.0, 10.0]), r, |p| {
+            p.z.abs() < 1e-9
+        });
+        let outside = 12000.0 - mitred(r, 140.0);
+        let cavity =
+            36.0 * 26.0 * 6.0 - mitred(r - 2.0, 124.0) + (40.0 - 2.0 * r) * (30.0 - 2.0 * r) * 2.0;
+        let made = shelled(
+            &b,
+            &level(&b, 0.0),
+            2.0,
+            outside - cavity,
+            &format!("r {r}"),
+        );
+        let counts = [
+            made.faces().len(),
+            made.edges().len(),
+            made.vertices().len(),
+        ];
+        assert_eq!(counts, [22, 44, 24], "r {r}");
     }
 }

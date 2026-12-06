@@ -461,15 +461,20 @@ fn analytic(
             .iter()
             .all(|k| matches!(k, RoundKind::Cylinder | RoundKind::Torus));
         let alone = chain.faces() == [f];
+        // A chain asked whole (a shell's rounds beside the face that stays) is offset round by
+        // round, each as itself or dropped, as the pin's extended offset offsets every asked
+        // face: its rounds are not carried together.
+        let whole = chain.faces().iter().all(|g| asked.contains_key(g));
         if !rounds
-            || chain
-                .faces()
-                .iter()
-                .any(|g| *g != f && asked.contains_key(g))
+            || (!whole
+                && chain
+                    .faces()
+                    .iter()
+                    .any(|g| *g != f && asked.contains_key(g)))
         {
             return Err(unsupported(f, BlendWhy::Chain));
         }
-        if !alone {
+        if !alone && !whole {
             across.retain(|g| !chain.faces().contains(g));
             let stays = across.iter().find(|g| !asked.contains_key(g));
             // Each of the chain's rounds lies on an asked face; under a turn also on the one
