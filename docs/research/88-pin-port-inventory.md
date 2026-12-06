@@ -46927,3 +46927,27 @@ This slice is stacked on boolean25 slice 1 (PF1542 dip rule, cherry-picked onto 
 Tests: changed `curved_end_face::a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edge` and `curved_end_face::a_round_against_a_curved_cliff_ends_on_its_cylinder` (r 1 is held to the rib's recorded certificate; r 0.5 and r 2 to 1e-12). No tests removed.
 
 retries: none. The existing ScxRetry record (PF1216) is unchanged, and nothing new is tried again. slow-downs: not measured. The slice adds one record per traced cut rib and no new computation: the bound was already computed. sampled: none new. solidcore bugs: none. pin-shape: none.
+
+## blend-cases13 slice 1 as built (12-06, area-blend-cases13-1): PF1568 knock-ons on the PF1144 centre route
+
+Follows the blend-cases11 slice above (PF1568 records a traced cut rib's certificate bound). That record turned the end_rail_rollover rollover ends onto PF1144's fitted-spline centre route (the edge now records an accuracy), and two faults on that route came out.
+
+**Pin check.** The pin traces the offset surfaces' intersection (the centre curve) for every non-analytic fillet: `calc_fillet_geom_resolved` (solidcore-blend fillet_solver/p4.rs:457-528: c3_trace_setup, c3_make_intersector, c3_trace_start, c4_trace). The run past an end comes only from the solver's extension flags (p4.rs:2532-2533, set at p1.rs:1385-1386 where the end corner neither blends nor is degenerate); the only curve test is is_arc, which caps the extension at 5 offsets (p4.rs:2409-2416). So PF1144's trigger stays as it is (ruling 12-06 PF1568 BOUND STAYS). After a rollover the pin swaps the support and retraces the new pair's intersection (`ProcessRollOver`).
+
+**(a) Centre spines keep the edge's End planes.** `scx_blend::trace::open_centre_spine` run on past its ends made the end centres interior points of one fit, so the stations at ta and tb lay in the centre curve's normal planes, not the edge's (0.095 rad off at r 1, 1.33 rad at r 42/23). roll_on's limit and geom's cap (CapShort) read the station at tb as the End's plane. The run past each end is now fitted as its own piece, joined C1 at the end centre, and the end centres' parameters are exactly ta and tb. A new `planes` argument lets a caller give an end's plane in place of the edge's normal plane there.
+
+**(b) A roll-on piece to an End runs on its own centre curve.** `scx_blend::trace::roll_on::march_piece`: where the run's spine is not the edge's curve (a PF1087/PF1144 centre run), the piece past a rollover to an End builds its own spine with `open_centre_spine` on the new support pair, from the run's station plane at the crossing to the End's plane, as the pin retraces after `ProcessRollOver`. The piece's run keeps that spine (it took the run's spine back after the march, so its sections were on the centre curve of the support the ball had left, whose planes fold about the rolled ball: the rolled rail's edge ran 0.074 past the End's plane at r 1.75). Where that spine is not built: `Ok(None)`, the existing RollOn refusal.
+
+Mapping: pin `ProcessRollOver` (retrace of the new pair) -> `scx_blend::trace::roll_on::march_piece` + `trace::open_centre_spine` (partial: the End-bound piece off a centre run; join-bound pieces keep the run's spine as before).
+
+**Cases.** end_rail_rollover r 0.25, r 1 and r 1.75 build with the rolled rail on its circle (3.2e-12, 2.5e-11, 1.7e-10) and both ends exact; run_out's torus cap builds; r 2 refuses as before. just_short_of_r_42_23 builds on PF1144's existing fallback (below). r 1.9 builds (not refused), at main's cost.
+
+**Merge with main.** PF1562 (main) records a traced cut's pcurve distance on its uses (`Rib::stands`); PF1568 records the curve's certificate on the edge (`CutPiece::traced_bound`). Both are kept. stepped_chamfers' claim reads each made face's recorded accuracy (at least the zone), replacing main's assertion that none records past the zone.
+
+Checks: scx-blend's whole test program passed on the branch before the last rebase (1277 run, 1277 passed); t_rig passed (5/5, rig_count.txt unchanged); clippy -D warnings on scx-blend, scx-boolean, scx-ssi; fmt.
+
+Tests: changed `stepped_chamfers::vol_within_claim` (claim model reads recorded accuracy); end_rail_rollover's r 0.25, r 1, r 1.75 and run_out's torus-cap test now pass on the centre route; curved_end_face's rib check (blend-cases11). No tests removed.
+
+retries: none new. just_short_of_r_42_23 lands on an existing scx fallback: trace.rs, the PF1144 arm `Ok(at_first) if centre_start && fit_open_end`, `_ => marched(...)` (setback4 ruling (a)): its centre run folds at t 3.8917 (tb 3.8984), near the C1 join, and the edge's own march builds it. The arm carries no Owed::ScxRetry tag yet (it predates the tag); flagged to the coordinator.
+slow-downs: just_short_of_r_42_23, whole test alone, instructions:u on one host: main 2,541.4 G, branch 2,546.8 G (1.002x); r1_9 main 19,088.4 G, branch 19,067.7 G (0.999x), wall 2280 s / 2526 s on a loaded host (it was 1520 s on main on a lighter one): r1_9 terminates and is as slow on main (an existing slow case, not this slice's). The spine fit adds one or two short piece fits per centre spine run past an end (not measured separately).
+sampled: none new. solidcore bugs: none. pin-shape: none.
