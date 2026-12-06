@@ -342,6 +342,34 @@ pub fn convex_mid(body: &Brep, edge: EdgeId, smooth: f64) -> Result<Convexity, B
     convex_on(body, edge, curve, t, Approach::Above, smooth)
 }
 
+/// Whether edge `edge` is convex at parameter `t` of its curve: [`convex_at`]'s reading
+/// there (the pin's `is_concave_edge_at`, read where a rail crosses the edge). `t` is
+/// clamped into the edge's interval.
+///
+/// # Errors
+///
+/// As [`convex_mid`].
+pub fn convex_at_param(
+    body: &Brep,
+    edge: EdgeId,
+    t: f64,
+    smooth: f64,
+) -> Result<Convexity, BodyqError> {
+    if !(smooth > 0.0 && smooth < core::f64::consts::FRAC_PI_2) {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let e = body
+        .edge(edge)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Edge(edge),
+        }))?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(Convexity::NoEnd(Missing::Collapsed));
+    };
+    let t = t.clamp(interval.min(), interval.max());
+    convex_on(body, edge, curve, t, Approach::Above, smooth)
+}
+
 /// [`convex_at`]'s reading of `edge` at parameter `t` of its curve, the jet taken from
 /// `side`.
 fn convex_on(

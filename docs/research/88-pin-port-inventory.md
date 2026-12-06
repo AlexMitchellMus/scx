@@ -44200,6 +44200,87 @@ bugs: none. pin-shape: none.
 - **Tests:** scx-boolean tests/lens_near_pole.rs (new; both refused on main). Removed: none.
 - Mapping: none (scx's own enclosure depth; the pin bounds its loops by sampled polygons, not certified enclosures). sampled: none. retries: none. slow-downs: none on a pcurve enclosed at once; beside a pass, up to 40 levels of the one straddling chain (two enclosures a level) where the old code refused.
 
+
+## blend-wrong1 port slice 1 as built (12-06, area-blend-wrong1-1): PF1375, a round's rail into a boss
+
+Case `pt-00f46baa24a6ffc1` (the pin's `a_round_running_into_a_boss_names_where_it_meets_the_boss`,
+#24997): a 40 x 20 x 10 block with a boss R2, 3 tall, about (8, 2.7); the front top edge
+rounded 1. The rail on the top (1 in) leaves the top across the boss's foot circle and comes
+back. scx's crease trim built the round along the whole edge as if the boss were not there
+and left the boss's foot hanging over it (a sound solid, not the asked round: under the boss
+the round would roll on a top face that is not there). The pin refuses it
+(`RoundIntoMaterial`) and names the fit, 0.69 (the ball touching the front face and the top
+at the foot's nearest point, 0.7, less the fit margin).
+
+Mapping:
+- pin `rails_fit::is_concave_edge_at` -> `scx_bodyq::convex_at_param` (whole: the joint's
+  convexity at an edge parameter, read as `convex_at`/`convex_mid` read it) with
+  `scx_blend::insert::into_material`.
+- pin `FilletExecutive::choose_cliff_overflow` (`round_into_material` branch) ->
+  `scx_blend::insert::into_material` (partial: only the RoundIntoMaterial refusal; the rest of
+  the choice is the crease trim's, as before). The refusal goes through `blend_turned`'s fit
+  (`faces_fit`, the pin's `note_fit_on_its_faces`), so it lands as `TooLarge` with the
+  boundary point where a fit bounds it, else as `InsertError::IntoMaterial`.
+
+Rule (the pin's): a convex chain whose section is not a chord, a rail leaving its face
+between the edge's ends (an `Overflow::Leaves` whose window lies strictly inside the edge's
+interval; not smooth; not across the run's own edge) across an edge proved concave at the
+crossing's parameter. A leave at or past an end is the end's (run-outs past a vertex, caps):
+the pin judges `fit` only between the filleted edge's ends (`widened_recess_floor_step`, which
+the pin builds, stays built).
+
+Moved: `pt-00f46baa24a6ffc1` built -> refused `blend_too_large` (pin refused);
+`pt-0245edd76a2deeed` built MISSED (with an `ScxRetry`) -> refused `blend_too_large` (pin
+refused); rig `fillets/24997-round-spline-rim-beside-a-boss-r0-8` unsupported ->
+refused `blend_too_large`. Nothing else moved in the fillets, fillets pin-test, blend replay
+or rig suites.
+
+Tests: added `too_large::a_round_running_into_a_boss_names_where_it_meets_the_boss` (the
+fit 0.69 at (8, 0.7, 10), then the round at that fit on its closed form). Replaced on purpose
+`keep_features::a_leaning_boss_on_a_rim_round_stands_whole_over_it` (it proved the old
+overhang was at least a sound solid) with `a_leaning_boss_on_a_rim_round_is_refused_naming_the_fit`
+(refused as the pin refuses, fit just under 1 at (19, 0, 10), then the round at the fit on
+its closed form, 6 faces).
+
+Not ported here: the pin's `!on_face` inside-material branch (an `Overflow::Off` rail whose
+end is under a boss; `a_boss_astride_the_contact_line_stands_whole_over_the_round` still
+builds the overhang the pin refuses). Follow-up row asked for.
+
+Cost: `into_material` reads one convexity per `Overflow::Leaves` between the edge's ends,
+once per insert; no other added work.
+
+sampled: none new. retries: none. slow-downs: none (one convexity read per interior leave).
+solidcore bugs: none. pin-shape: none.
+
+## blend-wrong1 port slice 2 as built (12-06, area-blend-wrong1-2): PF1376 swept chamfer, PF1367 run-on reference
+
+PF1376, ruled on merit: a swept turn (`TurnChoice::Swept`) is the rolling ball's turn, a
+round's construction; a chord section has no swept turn, so building a mitre answers a turn
+that was not asked. Refused by name, as the pin refuses it (`Error::Argument`, from
+`blend_impl_in`'s `any_swept(..) && kind != Blend::Round`): `PlanError::SweptNotRound { ask }`
+(kind Refused, `plan_swept_not_round`), checked at the head of `insert::blend_asked` before
+anything is read. Mapping: pin `solidcore_ops::blend::any_swept` (with the argument check)
+-> the head of `scx_blend::insert::blend_asked` (whole). Taken from the blend-pt1 WIP.
+
+PF1367, which side is right: the reference. Since 34744e712 (PF1170 (a), 12-05) the lobed
+disc's run-on closed form takes the trapezoid's last step past the dip off; an independent
+integral of the same quantity (20-point Gauss-Legendre over 2000 pieces in `s`, `t = 1 - s^2`,
+end found by bisection) agrees with it to under 3e-10 on 47, 48, 48.5, 49 and 49.5 (before
+that fix the reference overstated the 49.5 run-on by 1.7e-7 a side). The 1.17e-6 gap is gone
+on main: scx removes 2.2e-7 (49.5), 2.1e-7 (49), 1.9e-7 (48.5) and 1.6e-7 (47) more than the
+reference, stable over accuracies 1e-10 to 1e-13 (scx's volume bounds there about 1.4e-8),
+inside the 1e-6 bound, which stays. The common ~2e-7 excess is scx's (beyond its volume bound,
+the reference now bounded): it lies within the sampled run-out (`RailEnd`) surfaces past the
+vertices, so it is owed with their certification (tier L), not a new row.
+
+Tests: added `swept_turn::a_swept_turn_is_for_rounds_only` (a chamfer and a chord round asked
+swept are refused by name) and `t_blend_replay::the_lobe_run_on_reference_agrees_with_a_gauss_legendre_integral`
+(the reference bounded to 1e-9). Moved: `pt-a8921c73b81b8ce2` built -> refused
+`plan_swept_not_round` (pin refused); `pt-2c4d3a792d9f75db` unsupported (turn refused) ->
+refused `plan_swept_not_round` (pin refused). None removed.
+
+sampled: none new. retries: none. slow-downs: none (one scan of the asks). solidcore bugs:
+none. pin-shape: none.
 ## bench4 port slice 1 as built (12-06, area-bench4-1): PF1551 ball in a paraboloid cup
 - **Case.** brep-bench tangent/ball-in-a-paraboloid-cup: the paraboloid `z = r^2/10` to `z = 5`, turned from its exact cubic section (a procedural revolution), united with the ball of radius 5 on `(0, 0, 5)`. Both have curvature radius 5 at the tip, so their meridians part as `r^4/1000`. The pin builds it: 654.4984694978737, 3 faces, valid; truth `125 pi + 250 pi / 3` = 654.4984694978735. Main refused at stage 2: the ball's seam against the wall was `SurfaceError::Undecided` at the pole (the net's patch search cannot decide the 0.3 mm band within the zone). With that fixed, stage 3 refused the same way: `SsiPair` Procedural/Sphere `Unresolved` at the tip.
 - **Pin probe.** The pin's curve-face intersector cannot be asked on the wall (`intersect_curve_face` stops at an unported `SmEdge::GetTolerance`); on the cup's seam against the ball it reports two overlaps at its fixed 0.001. The pin's boolean decides the pair through its face-face SSI, not an edge-face test, so there is no pin function to port for scx's stage-2 test; both routes below are beyond the pin, exact, on merit (as BB2's hyperboloid).

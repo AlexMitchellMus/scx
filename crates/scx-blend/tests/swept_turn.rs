@@ -186,6 +186,46 @@ fn a_boss_base_swept_is_four_horn_tori_and_the_closed_form() {
     assert!(rel(vol(&b), 12500.0 + 40.0 * A + 8.0 * M) < 1e-9);
 }
 
+/// The pin's "Swept is for rounds only" (`blend_dropping(.., Blend::Chamfer, Turn::Swept,
+/// ..)` is `Error::Argument`; row PF1376): a swept turn asked with a chamfer, or with a
+/// round of another section, is refused by name before anything is built.
+#[test]
+fn a_swept_turn_is_for_rounds_only() {
+    let body = boss();
+    let edges = edges_at(&body, &BASE);
+    let opts = BlendOptions {
+        turn: TurnChoice::Swept,
+        ..BlendOptions::default()
+    };
+    for (size, section) in [
+        (
+            Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.0))),
+            Section::Chord,
+        ),
+        (Size::Radius(mm(1.0)), Section::Chord),
+    ] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: edges.clone(),
+            size,
+            section,
+        }];
+        let got = blend_with(&body, &asks, &opts, &mut cx);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Plan(scx_blend::PlanError::SweptNotRound {
+                    ask: 0
+                }))
+            ),
+            "{:?}",
+            got.err()
+        );
+    }
+}
+
 #[test]
 fn a_pocket_floor_swept_is_refused_naming_the_edge_radius() {
     let p = pocket();

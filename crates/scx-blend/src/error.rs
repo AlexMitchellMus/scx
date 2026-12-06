@@ -585,6 +585,14 @@ pub enum PlanError {
         /// The ask's index.
         ask: usize,
     },
+    /// A swept turn ([`crate::TurnChoice::Swept`]) is asked with ask `ask`, which is not a
+    /// ball's round (a circular section of a radius or a radius law): the pin's
+    /// `Error::Argument` for `Turn::Swept` with a blend other than `Blend::Round` (row
+    /// `PF1376`).
+    SweptNotRound {
+        /// The ask's index.
+        ask: usize,
+    },
     /// An edge is asked twice.
     Twice {
         /// The edge.
@@ -648,6 +656,7 @@ impl PlanError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NoEdges { .. }
+            | Self::SweptNotRound { .. }
             | Self::Twice { .. }
             | Self::NoVertex { .. }
             | Self::NoBend { .. }
@@ -663,6 +672,7 @@ impl PlanError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NoEdges { .. } => "plan_no_edges",
+            Self::SweptNotRound { .. } => "plan_swept_not_round",
             Self::Twice { .. } => "plan_twice",
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
@@ -679,6 +689,10 @@ impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoEdges { ask } => write!(f, "ask {ask} names no edge"),
+            Self::SweptNotRound { ask } => write!(
+                f,
+                "a swept turn is asked, but ask {ask} is not a ball's circular round"
+            ),
             Self::Twice { .. } => write!(f, "the edge is asked twice"),
             Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
             Self::NoBend { .. } => write!(
