@@ -14,10 +14,10 @@
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_hlr::{
-    Drawing, DrawnLine, HlrError, Pending, Scene, SilhouetteCurve, Source, View, Visibility,
-    prepare,
+    Drawing, DrawnLine, HlrError, Scene, SilhouetteCurve, Source, View, Visibility, prepare,
 };
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -563,28 +563,122 @@ fn a_cone_and_a_sphere_hide_a_box_behind_them() {
     }
 }
 
+/// The least of the torus's implicit function `(ρ - R)² + z² - r²` (axis `z`, centre at the
+/// origin) along the ray from `q` towards the eye, from 0.05 on (the ray leaves the contour
+/// tangent to the torus, so nearer it the function is within rounding of zero): below zero,
+/// the ray passes inside the torus.
+fn torus_least(q: Point3, d: Vec3, major: f64, minor: f64) -> f64 {
+    let d = d / d.length();
+    (50..=40_000)
+        .map(|i| {
+            let x = q - d * (f64::from(i) * 1e-3);
+            let rho = fmath::hypot(x.x, x.y);
+            (rho - major) * (rho - major) + x.z * x.z - minor * minor
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A torus's contour is drawn as chords between its exact points (PF1506, the pin's
+/// `Rev::silhouette` polylines, owing `TorusChords`): nothing on it waits, and each span is
+/// seen or hidden as a ray from its middle to the eye says, against the torus itself and a
+/// block beside it.
 #[test]
-fn a_torus_waits_on_step_five_where_its_contour_may_cross() {
+fn a_torus_contour_is_drawn_and_its_spans_agree_with_rays() {
     let doc = Document::default();
-    let t = torus(&Frame::WORLD, mm(3.0), mm(1.0), &doc).unwrap().body;
-    let (b, fb) = cuboid([-1.0, 5.0, -0.5], [1.0, 6.0, 0.5]);
+    let (major, minor) = (3.0, 1.0);
+    let t = torus(&Frame::WORLD, mm(major), mm(minor), &doc)
+        .unwrap()
+        .body;
+    let (lo, hi) = ([-1.0, 5.0, -0.5], [1.0, 6.0, 0.5]);
+    let (b, fb) = cuboid(lo, hi);
     let bodies = [(&t, Frame::WORLD), (&b, fb)];
-    let dir = v(0.2, 1.0, 0.5);
-    let d = draw(&bodies, &view(dir, v(0.0, 0.0, 1.0)));
-    // The torus's contour is drawn, waiting; whatever lies behind its box waits on it.
-    assert!(d.lines.iter().any(|l| {
-        l.body == 0
-            && l.spans
-                .iter()
-                .all(|s| s.visibility == Visibility::Pending(Pending::TorusContour))
-    }));
-    assert!(
-        d.lines
-            .iter()
-            .filter(|l| l.body == 1)
-            .flat_map(|l| &l.spans)
-            .all(|s| !matches!(s.visibility, Visibility::Uncertain))
-    );
+    let mut checked = 0;
+    for dir in [
+        v(0.2, 1.0, 0.5),
+        v(0.0, 1.0, 0.3),
+        v(1.0, -0.4, -1.2),
+        v(0.3, 0.2, 1.0),
+        v(-0.7, 0.9, 0.05),
+        v(0.5, 0.5, 0.7),
+        v(1.0, 0.0, 0.2),
+        v(-0.2, -1.0, 0.8),
+    ] {
+        let d = draw(&bodies, &view(dir, v(0.0, 0.0, 1.0)));
+        assert!(d.owed.contains(&Owed::TorusChords), "{dir:?}");
+        let mut contours = 0;
+        for line in &d.lines {
+            for s in &line.spans {
+                assert!(
+                    !matches!(s.visibility, Visibility::Pending(_) | Visibility::Uncertain),
+                    "{dir:?}: {line:?}"
+                );
+            }
+            if !matches!(
+                line.source,
+                Source::Silhouette {
+                    curve: SilhouetteCurve::Torus(_),
+                    ..
+                }
+            ) {
+                continue;
+            }
+            contours += 1;
+            for s in &line.spans {
+                let q = point(&bodies, line, 0.5 * (s.t.min() + s.t.max()));
+                let least = torus_least(q, dir, major, minor);
+                // a ray grazing the torus within the march's reach is not decided by it
+                if least.abs() <= 1e-6 {
+                    continue;
+                }
+                let hidden = least < 0.0 || box_hides(q, dir, lo, hi);
+                assert_eq!(
+                    matches!(s.visibility, Visibility::Hidden { .. }),
+                    hidden,
+                    "{dir:?}: {s:?} at {q:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(contours >= 2, "{dir:?}: {contours}");
+    }
+    assert!(checked >= 15, "{checked}");
+}
+
+/// The pin's `a_torus_seen_obliquely_spans_its_outer_diameter`: across the view (the screen's
+/// x is square to the axis) the seen outline of a torus (R 20, r 5) reaches R + r on both
+/// sides, whatever the tilt, and nothing on it waits.
+#[test]
+fn a_torus_seen_obliquely_spans_its_outer_diameter() {
+    let doc = Document::default();
+    let t = torus(&Frame::WORLD, mm(20.0), mm(5.0), &doc).unwrap().body;
+    let bodies = [(&t, Frame::WORLD)];
+    for tilt in [0.3, 1.0, 3.0] {
+        let d = draw(&bodies, &view(v(0.0, 1.0, -tilt), v(0.0, 0.0, 1.0)));
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for line in &d.lines {
+            for s in &line.spans {
+                assert!(
+                    matches!(
+                        s.visibility,
+                        Visibility::Visible | Visibility::Hidden { .. }
+                    ),
+                    "tilt {tilt}: {s:?}"
+                );
+                if s.visibility != Visibility::Visible {
+                    continue;
+                }
+                for i in 0..=400 {
+                    let f = f64::from(i) / 400.0;
+                    let q = point(&bodies, line, s.t.min() + f * (s.t.max() - s.t.min()));
+                    (lo, hi) = (lo.min(q.x), hi.max(q.x));
+                }
+            }
+        }
+        assert!(
+            (hi - 25.0).abs() < 1e-3 && (lo + 25.0).abs() < 1e-3,
+            "tilt {tilt}: x from {lo} to {hi}"
+        );
+    }
 }
 
 // ---- contracts -----------------------------------------------------------------------------

@@ -20,7 +20,7 @@
 //!    named.
 //! 3. **What cannot be decided is named.** A span is [`Visibility::Uncertain`] only when the
 //!    budget ran out before it was classified. A span whose cuts or rays wait on step 5
-//!    (a NURBS face, a torus contour, an outline not found) is [`Visibility::Pending`] with
+//!    (a NURBS face, an outline not found) is [`Visibility::Pending`] with
 //!    the reason.
 
 use std::collections::BTreeMap;
@@ -43,7 +43,7 @@ use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve
 use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::Faces;
-use crate::project::{Lens, NoImage, Piece, chorded, finer, meet, segment_gap};
+use crate::project::{Drawn, Lens, NoImage, Piece, chorded, finer, meet, segment_gap};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
 use crate::tolerance::{ROUNDING, Tolerances};
@@ -61,7 +61,8 @@ pub struct Drawing {
     /// The budget's exhaustion, when it ran out while spans were classified: the spans not
     /// yet classified are [`Visibility::Uncertain`].
     pub exhausted: Option<Exhausted>,
-    /// The proofs the drawing owes: [`Owed::SplineChords`] when a spline was drawn as chords.
+    /// The proofs the drawing owes: [`Owed::SplineChords`] when a spline was drawn as chords,
+    /// [`Owed::TorusChords`] when a torus's contour was.
     pub owed: Vec<Owed>,
 }
 
@@ -127,9 +128,6 @@ pub enum Pending {
     /// The curve itself has no exact image here: a NURBS curve, or a parabola or hyperbola
     /// seen edge-on (step 5's planar widening).
     Curve,
-    /// The curve is a torus contour, whose crossings wait on step 5's general plane-curve
-    /// intersections.
-    TorusContour,
     /// The silhouette's part on its face is not decided (research 74 HL1).
     Silhouette(Undecided),
     /// The crossings of the span's image with another curve's could not be settled.
@@ -149,7 +147,7 @@ pub enum Pending {
         /// The face.
         face: FaceId,
     },
-    /// This face's outline is not known exactly (a freeform face, a torus contour, a
+    /// This face's outline is not known exactly (a freeform face, a
     /// silhouette not decided, a NURBS or other pending edge), and its image may cross the
     /// span's: the span may not be one visibility.
     Outline {
@@ -242,17 +240,23 @@ impl Scene<'_> {
         work.piercings()?;
         cx.trace.event(Event::Phase("hlr.visibility"));
         let (spans, exhausted) = work.classify(cx)?;
-        let chords = work
-            .items
-            .iter()
-            .any(|i| i.pieces.iter().any(|p| p.sag > 0.0));
-        if chords {
-            cx.scratch.owe(Owed::SplineChords, None);
+        // what the chords drawn owe: a spline's (or an edge-on conic's) and a torus contour's
+        let chorded = |torus: bool| {
+            work.items.iter().any(|i| {
+                matches!(i.curve, Some(Drawn::Torus(_))) == torus
+                    && i.pieces.iter().any(|p| p.sag > 0.0)
+            })
+        };
+        let owed: Vec<Owed> = [(false, Owed::SplineChords), (true, Owed::TorusChords)]
+            .into_iter()
+            .filter(|&(torus, _)| chorded(torus))
+            .map(|(_, o)| o)
+            .collect();
+        for &o in &owed {
+            cx.scratch.owe(o, None);
         }
         let mut drawing = work.drawing(spans, exhausted);
-        if chords {
-            drawing.owed.push(Owed::SplineChords);
-        }
+        drawing.owed.extend(owed);
         Ok(drawing)
     }
 }
@@ -292,8 +296,8 @@ fn finest(bodies: &[(&Brep, Frame)]) -> Resolution {
 struct Item {
     body: usize,
     source: Source,
-    /// The curve in its body's coordinates, when it has an exact image.
-    curve: Option<Curve>,
+    /// The curve in its body's coordinates, when it has an image (exact, or chords).
+    curve: Option<Drawn>,
     /// The parameter ranges drawn.
     ranges: Vec<[f64; 2]>,
     pieces: Vec<Piece>,
@@ -458,11 +462,12 @@ impl<'a> Work<'a, '_> {
                         core::mem::take(&mut ranges),
                     );
                 }
-                let as_curve = match &curve {
-                    SilhouetteCurve::Line(l) => Some(Curve::Line(*l)),
-                    SilhouetteCurve::Circle(c) => Some(Curve::Circle(*c)),
-                    SilhouetteCurve::Torus(_) => None,
-                    SilhouetteCurve::Traced(t) => Some(Curve::Nurbs(t.curve().clone())),
+                let drawn = match &curve {
+                    SilhouetteCurve::Line(l) => Drawn::Curve(Curve::Line(*l)),
+                    SilhouetteCurve::Circle(c) => Drawn::Curve(Curve::Circle(*c)),
+                    // the pin's `Rev::silhouette` polylines: chords of the exact contour
+                    SilhouetteCurve::Torus(t) => Drawn::Torus(t.clone()),
+                    SilhouetteCurve::Traced(t) => Drawn::Curve(Curve::Nurbs(t.curve().clone())),
                 };
                 let mut item = Item {
                     body: i,
@@ -475,16 +480,7 @@ impl<'a> Work<'a, '_> {
                     pending: Vec::new(),
                     accuracy: 0.0,
                 };
-                if let Some(c) = as_curve {
-                    image(&mut item, c, &lens, self.chord);
-                } else {
-                    self.outline_of_face(i, &lens, body, face);
-                    item.pending = item
-                        .ranges
-                        .iter()
-                        .map(|r| (*r, Pending::TorusContour))
-                        .collect();
-                }
+                image(&mut item, drawn, &lens, self.chord);
                 if !item.pieces.is_empty() || !item.pending.is_empty() {
                     self.items.push(item);
                 }
@@ -527,7 +523,7 @@ impl<'a> Work<'a, '_> {
                 pending: Vec::new(),
                 accuracy: e.accuracy().map_or(0.0, |r| r.acc.length().mm()),
             };
-            if !image(&mut item, curve.clone(), lens, self.chord) {
+            if !image(&mut item, Drawn::Curve(curve.clone()), lens, self.chord) {
                 // An edge with no exact image is an outline not known for its faces.
                 if let Some(f) = around.first()
                     && let Some(b) = e.bounding_box()
@@ -817,7 +813,7 @@ impl<'a> Work<'a, '_> {
                 let ranges: Vec<[f64; 2]> = item.pieces.iter().map(|p| p.t).collect();
                 (item.curve.clone(), item.body, ranges)
             };
-            let Some(curve) = curve else {
+            let Some(drawn) = curve else {
                 continue;
             };
             let from = *at(&self.lenses, a)?;
@@ -828,14 +824,60 @@ impl<'a> Work<'a, '_> {
                     continue;
                 }
                 let to = *at(&self.lenses, b)?;
-                let Some(moved) = transfer(&curve, &from, &to) else {
-                    return Err(HlrError::BadPlacement { body: a });
+                let moved = match &drawn {
+                    Drawn::Curve(c) => {
+                        Some(transfer(c, &from, &to).ok_or(HlrError::BadPlacement { body: a })?)
+                    }
+                    Drawn::Torus(c) => {
+                        // a body whose faces all miss the torus's box misses every chord
+                        let (f, out) = (c.frame(), c.major().mm() + c.minor().mm());
+                        let (x, y, z) = (*f.x() * out, *f.y() * out, *f.z() * c.minor().mm());
+                        let corners = [-1.0, 1.0].into_iter().flat_map(|i| {
+                            [-1.0, 1.0].into_iter().flat_map(move |j| {
+                                [-1.0, 1.0]
+                                    .into_iter()
+                                    .map(move |k| f.origin() + x * i + y * j + z * k)
+                            })
+                        });
+                        let near = scx_num::extent3d::Extent3d::hull(
+                            corners.map(|p| to.body(from.world(p))),
+                        );
+                        if near.is_none_or(|b| body.faces_meeting(b).len() == 0) {
+                            continue;
+                        }
+                        None
+                    }
                 };
                 for &t in &ranges {
-                    let Some(ext) = Extent1d::new(t[0], t[1]) else {
+                    // A torus contour is pierced along its chords (the pieces' ranges), as the
+                    // pin's polylines are ([`Owed::TorusChords`]): the chord of `t` runs from
+                    // 0 to 1, and a cut at `s` on it is the contour's `t0 + s (t1 - t0)`.
+                    let chord;
+                    let (path, over) = if let Some(m) = &moved {
+                        (m, t)
+                    } else {
+                        let ends = (
+                            to.body(from.world(drawn.point(t[0]))),
+                            to.body(from.world(drawn.point(t[1]))),
+                        );
+                        // a chord whose ends coincide passes through nothing
+                        let Ok(l) = Line::through(ends.0, ends.1) else {
+                            continue;
+                        };
+                        chord = Curve::Line(l);
+                        (&chord, [0.0, 1.0])
+                    };
+                    let back = |s: f64| {
+                        if moved.is_some() {
+                            s
+                        } else {
+                            t[0] + s * (t[1] - t[0])
+                        }
+                    };
+                    let Some(ext) = Extent1d::new(over[0], over[1]) else {
                         continue;
                     };
-                    let Some(cbox) = curve_box(&moved, t) else {
+                    let Some(cbox) = curve_box(path, over) else {
                         continue;
                     };
                     for face in body.faces_meeting(cbox) {
@@ -848,7 +890,7 @@ impl<'a> Work<'a, '_> {
                         let (surface, _) =
                             read_as(face.surface(), &uv, body.resolution().zone().mm());
                         match intersect_curve(
-                            &moved,
+                            path,
                             &ext,
                             &surface,
                             &uv,
@@ -860,10 +902,10 @@ impl<'a> Work<'a, '_> {
                                 for h in hits {
                                     match h {
                                         CurveSurfaceHit::Point { t, .. } => {
-                                            cuts.push(t);
+                                            cuts.push(back(t));
                                         }
                                         CurveSurfaceHit::Overlap { t } => {
-                                            cuts.extend([t.min(), t.max()]);
+                                            cuts.extend([back(t.min()), back(t.max())]);
                                         }
                                     }
                                 }
@@ -1406,7 +1448,7 @@ impl<'a> Work<'a, '_> {
 /// Corput sequence), so the points spread evenly and none repeats.
 /// Sets `item`'s curve and image pieces; false (and the ranges pending) when it has no
 /// exact image. A curve seen end on is a point and has neither.
-fn image(item: &mut Item, curve: Curve, lens: &Lens, chord: f64) -> bool {
+fn image(item: &mut Item, curve: Drawn, lens: &Lens, chord: f64) -> bool {
     for r in &item.ranges {
         match chorded(&curve, r[0], r[1], lens, chord) {
             Ok(mut p) => item.pieces.append(&mut p),

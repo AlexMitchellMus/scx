@@ -34,8 +34,30 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Curve2;
 
+use crate::contour::TorusContour;
 use crate::tolerance::PARALLEL;
 use crate::view::View;
+
+/// A curve hidden lines draw: a kernel curve, or a torus's contour, which has a closed-form
+/// point at each meridian angle but is no kernel curve (its image is the spine ellipse's
+/// image offset by the minor radius, not rational).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Drawn {
+    /// A kernel curve (an edge, or a silhouette that is a line, circle or traced spline).
+    Curve(Curve),
+    /// A branch of a torus's contour, by its meridian angle.
+    Torus(TorusContour),
+}
+
+impl Drawn {
+    /// The point at parameter `t`.
+    pub(crate) fn point(&self, t: f64) -> Point3 {
+        match self {
+            Self::Curve(c) => c.point(t),
+            Self::Torus(c) => c.point(t),
+        }
+    }
+}
 
 /// A body's view: its local view (the world view's axes in the body's coordinates) and the
 /// screen and depth of its frame's origin, measured from the scene's centre.
@@ -441,6 +463,9 @@ fn edge_on(
     out
 }
 
+/// A point of a chorded curve: its parameter, its image and its depth.
+type Sample = (f64, Point2, f64);
+
 /// The chords a spline's image starts from on each of its knot spans (the pin's
 /// `screen_samples`: 32 a span).
 const CHORDS_PER_SPAN: usize = 32;
@@ -457,10 +482,11 @@ const MOST_POINTS: usize = 1 << 16;
 /// Bézier control points (a rational Bézier of positive weights lies in their hull, so the
 /// bound holds everywhere on the part); a span whose weights are not all positive is bounded
 /// by its middle alone, as the pin does, and so is a curve of another kind with no exact
-/// image (a parabola or hyperbola whose plane is seen edge on). Chords whose image is a point
-/// (the curve runs along the sight there) are left out.
+/// image (a parabola or hyperbola whose plane is seen edge on), and so is a torus's contour
+/// (the pin's `Rev::silhouette` polylines, [`scx_num::cert::Owed::TorusChords`]). Chords
+/// whose image is a point (the curve runs along the sight there) are left out.
 pub(crate) fn chorded(
-    curve: &Curve,
+    curve: &Drawn,
     t0: f64,
     t1: f64,
     lens: &Lens,
@@ -470,11 +496,12 @@ pub(crate) fn chorded(
     // parabola or hyperbola whose plane is seen edge on) is chorded by its middles alone, as
     // the pin chords a curve with no control points.
     let spans = match curve {
-        Curve::Nurbs(n) => Some(Spans::of(n)),
-        _ => match pieces(curve, t0, t1, lens) {
+        Drawn::Curve(Curve::Nurbs(n)) => Some(Spans::of(n)),
+        Drawn::Curve(c) => match pieces(c, t0, t1, lens) {
             Err(NoImage::Pending) => None,
             got => return got,
         },
+        Drawn::Torus(_) => None,
     };
     let mut ts: Vec<f64> = spans.as_ref().map_or_else(Vec::new, |s| {
         s.breaks
@@ -495,15 +522,15 @@ pub(crate) fn chorded(
     }
     params.push(t1);
     let at = |t: f64| lens.image(curve.point(t));
-    let mut samples: Vec<(f64, Point2, f64)> = params
+    let mut samples: Vec<Sample> = params
         .into_iter()
         .map(|t| {
             let (p, d) = at(t);
             (t, p, d)
         })
         .collect();
-    // (sag, depth range) of the chord between two samples
-    let bound = |a: &(f64, Point2, f64), b: &(f64, Point2, f64)| -> (f64, [f64; 2]) {
+    // (sag, depth range, middle sample) of the chord between two samples
+    let bound = |a: &Sample, b: &Sample| -> (f64, [f64; 2], Sample) {
         let m = 0.5 * (a.0 + b.0);
         let (q, dq) = at(m);
         let mut sag = point_segment(q, a.1, b.1);
@@ -515,33 +542,46 @@ pub(crate) fn chorded(
                 depth = [depth[0].min(d), depth[1].max(d)];
             }
         }
-        (sag, depth)
+        (sag, depth, (m, q, dq))
     };
+    // A chord's ends never move, so its bound is found once, when it is made, and its middle
+    // is the sample a halving adds.
+    let mut bounds: Vec<(f64, [f64; 2], Sample)> = samples
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some(bound(a, b)),
+            _ => None,
+        })
+        .collect();
     for _ in 0..HALVINGS {
         let mut next = Vec::with_capacity(2 * samples.len());
+        let mut next_bounds = Vec::with_capacity(2 * bounds.len());
         let mut split = false;
-        for w in samples.windows(2) {
+        for (w, bd) in samples.windows(2).zip(&bounds) {
             let [a, b] = w else { continue };
             next.push(*a);
-            if bound(a, b).0 > target && next.len() < MOST_POINTS {
-                let m = 0.5 * (a.0 + b.0);
-                let (q, d) = at(m);
-                next.push((m, q, d));
+            if bd.0 > target && next.len() < MOST_POINTS {
+                let m = bd.2;
+                next.push(m);
+                next_bounds.push(bound(a, &m));
+                next_bounds.push(bound(&m, b));
                 split = true;
+            } else {
+                next_bounds.push(*bd);
             }
         }
         if let Some(last) = samples.last() {
             next.push(*last);
         }
         samples = next;
+        bounds = next_bounds;
         if !split {
             break;
         }
     }
     let mut out = Vec::with_capacity(samples.len());
-    for w in samples.windows(2) {
+    for (w, &(sag, depth, _)) in samples.windows(2).zip(&bounds) {
         let [a, b] = w else { continue };
-        let (sag, depth) = bound(a, b);
         // a chord whose image is a point: the curve runs along the sight there, or leaves the
         // point and comes back within the chord's sag; its neighbours meet whatever crosses it
         if flush(a.1) == flush(b.1)
@@ -575,7 +615,7 @@ pub(crate) fn chorded(
 /// `n` chords of a chorded piece's curve between its ends (the pin's `sub`, in the crossing
 /// search): where two chords within their sags of each other miss, finer chords of the exact
 /// curves are crossed instead. An exact piece is its own.
-pub(crate) fn finer(curve: &Curve, piece: &Piece, lens: &Lens, n: usize) -> Vec<Piece> {
+pub(crate) fn finer(curve: &Drawn, piece: &Piece, lens: &Lens, n: usize) -> Vec<Piece> {
     if piece.sag == 0.0 || n < 2 {
         return vec![piece.clone()];
     }
@@ -820,7 +860,7 @@ mod tests {
         assert_eq!(pieces(&p, 0.0, 1.0, &lens), Err(NoImage::Pending));
         // and are drawn as chords by their middles (the pin's `screen_samples`)
         for (c, t0, t1) in [(&p, -3.0, 2.0), (&h, -2.5, 3.0)] {
-            let ps = chorded(c, t0, t1, &lens, 1e-6).unwrap();
+            let ps = chorded(&Drawn::Curve(c.clone()), t0, t1, &lens, 1e-6).unwrap();
             assert!(!ps.is_empty());
             for q in &ps {
                 let Curve2::Line { start, end } = q.image else {
@@ -868,7 +908,7 @@ mod tests {
         let lens = Lens::new(&view, Frame::WORLD, Point3::new(0.0, 0.0, 0.0)).unwrap();
         for (t0, t1) in [(0.0, 1.0), (0.3, 0.31), (0.5, 1.0), (0.1, 0.6)] {
             let target = 1e-6;
-            let ps = chorded(&curve, t0, t1, &lens, target).unwrap();
+            let ps = chorded(&Drawn::Curve(curve.clone()), t0, t1, &lens, target).unwrap();
             assert!(!ps.is_empty());
             assert!((ps[0].t[0] - t0).abs() < 1e-12 && (ps[ps.len() - 1].t[1] - t1).abs() < 1e-12);
             for w in ps.windows(2) {
