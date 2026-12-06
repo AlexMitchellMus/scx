@@ -299,7 +299,7 @@ fn pieces(
 /// strip is zero to its rounding.
 ///
 /// An edge's own record counts as well (PF1581): a Sampled curve's deviation is recorded on
-/// its edge alone and covers both its pcurves' images (BO40a), which lie on their surfaces
+/// its edge alone and covers both its pcurves' images (`BO40a`), which lie on their surfaces
 /// but up to that deviation from the curve and from each other, so the faces leak through
 /// the gap as if the uses had recorded it.
 pub(crate) fn closing(u: scx_brep::Use<'_>) -> Option<f64> {
