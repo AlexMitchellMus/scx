@@ -80,9 +80,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
-use scx_surface::{
-    Aim, PcurveError, Plane, Sphere, Surface, SurfaceError, curve_surface_gap, pcurve_of,
-};
+use scx_surface::{Aim, PcurveError, Plane, Sphere, Surface, curve_surface_gap, pcurve_of};
 
 pub use swept::SweptRefusal;
 pub(crate) use swept::swept_turn;
@@ -1289,22 +1287,22 @@ fn chord_turn_reaches(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corn
 enum FacetForm {
     /// The plane through the rails' crossings ([`facet`]).
     Plane,
-    /// Four chamfers whose crossings are skew: the bilinear patch through them, each chamfer
-    /// ending on its straight end section between its two crossings (the pin's
-    /// `classify_chamfer` corner patch, `chamfer.rs` `corner_patch`, row `PF1298`).
+    /// Four or more chamfers whose crossings are skew: the bilinear patch through four, or
+    /// quadrilaterals round their centre at five or more ([`patch`]), each chamfer ending on its
+    /// straight end section between its two crossings (the pin's `classify_chamfer` corner
+    /// patch, `chamfer.rs` `corner_patch`, row `PF1298`).
     Patch,
 }
 
 /// How the facet closes `corner` from the points where the chords' rails cross, one per
 /// support. Where they lie on one plane (to the body's resolution; three always do) and
 /// every chord's edge runs through it to the same side, so each chord ends on a proper side
-/// of the polygon: [`FacetForm::Plane`]. Where four crossings are skew, each strictly on the
+/// of the polygon: [`FacetForm::Plane`]. Where four or more crossings are skew, each strictly on the
 /// kept side (the vertex's far side, by more than the resolution) of the two chamfers not
 /// through it (the pin's `corner_patch` test: else the chamfers' ends overlap and no patch
 /// closes them): [`FacetForm::Patch`]. `None` where the facet lies along a chord or tilts past
-/// it (one chamfer as deep as its two neighbours together, on a cube corner), where the
-/// ends overlap, or where five or more crossings are skew (the pin's quadrilaterals round the
-/// crossings' centre: not built yet).
+/// it (one chamfer as deep as its two neighbours together, on a cube corner), or where the
+/// ends overlap.
 fn facet_crossings(
     body: &Brep,
     plan: &Plan,
@@ -1342,7 +1340,7 @@ fn facet_crossings(
     let (_, n, gap) = plane_through(&points)?;
     let gate = body.resolution().approx().mm();
     if !(gap <= gate) {
-        return (points.len() == 4 && ends_apart(at, &strips, &cross, gate))
+        return (points.len() >= 4 && ends_apart(at, &strips, &cross, gate))
             .then_some(FacetForm::Patch);
     }
     let ups: Vec<f64> = dirs.iter().map(|d| d.dot(n)).collect();
@@ -2804,12 +2802,9 @@ fn hermite_ends(
         };
         *t = found;
         let p = s.surface().point(s.rail().point(*t));
-        let foot = match c.invert_within(p, None, budget, stop) {
-            Ok(i) => i.foot().at,
-            Err(scx_curve::CurveError::Exhausted(x)) => return Err(crate::GeomError::Exhausted(x)),
-            Err(scx_curve::CurveError::Stopped) => return Err(crate::GeomError::Stopped),
-            Err(_) => return Ok(None),
-        };
+        // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+        let i = crate::foot::on_curve(c.invert_within(p, None, budget, stop))?;
+        let foot = i.foot().at;
         let Some(tau) = c.tangent_dir(foot, Approach::Above) else {
             return Ok(None);
         };
@@ -4418,6 +4413,9 @@ pub enum CornerError {
     Exhausted(Exhausted),
     /// The stop was set.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
 }
 
 impl fmt::Display for CornerError {
@@ -4472,6 +4470,7 @@ impl fmt::Display for CornerError {
             }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
         }
     }
 }
@@ -5240,12 +5239,11 @@ pub(crate) fn side_march(
     let mut at = ends.map(|p| (p, [origin; 2]));
     for (q, uv) in &mut at {
         for (slot, s) in uv.iter_mut().zip([blend, side]) {
-            *slot = match s.invert(*q, None, None, budget, stop) {
-                Ok(i) => i.into_foot().at,
-                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
-                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
-                Err(_) => return Ok(None),
+            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+            let Some(i) = crate::foot::on_surface(s.invert(*q, None, None, budget, stop))? else {
+                return Ok(None);
             };
+            *slot = i.into_foot().at;
         }
     }
     let tol = res.approx().mm();
@@ -5507,8 +5505,8 @@ fn chord_side_turn(
 /// [`ChamferCorner::Facet`]): on each support two chamfers' rails cross; the facet is the
 /// plane through the crossings (on one plane within the reach, as [`classify`] found), and
 /// each chamfer, trimmed there, ends on the straight rib between its two crossings, one side
-/// of the facet's polygon. Four chamfers whose crossings are skew (off one plane by more than
-/// the reach, [`FacetForm::Patch`]) end there on the bilinear patch through them instead
+/// of the facet's polygon. Four or more chamfers whose crossings are skew (off one plane by
+/// more than the reach, [`FacetForm::Patch`]) end there on the corner patch instead
 /// ([`patch`]).
 pub(crate) fn facet(
     body: &Brep,
@@ -5516,7 +5514,7 @@ pub(crate) fn facet(
     v: VertexId,
     reach: f64,
     res: Resolution,
-) -> Result<CornerFace, CornerError> {
+) -> Result<Vec<CornerFace>, CornerError> {
     let at = ends_at(all, v);
     if at.len() < 3 {
         return Err(CornerError::Faces);
@@ -5565,7 +5563,7 @@ pub(crate) fn facet(
     let points: Vec<Point3> = cross.iter().map(|(_, p)| *p).collect();
     let (x0, n, gap) = plane_through(&points).ok_or(CornerError::Shape)?;
     if !(gap <= reach) {
-        if at.len() == 4 {
+        if at.len() >= 4 {
             return patch(body, all, v, &at, &cross, &planes, reach, res);
         }
         return Err(CornerError::Apart { gap });
@@ -5600,7 +5598,7 @@ pub(crate) fn facet(
         end_on(all, x, v, slot, &curve, over, &plane, res, &mut ribs)?;
     }
     let like = at.first().copied().ok_or(CornerError::Faces)?;
-    Ok(CornerFace {
+    Ok(vec![CornerFace {
         vertex: v,
         surface: plane,
         ribs,
@@ -5609,17 +5607,24 @@ pub(crate) fn facet(
         contacts: Vec::new(),
         seams: Vec::new(),
         pole: false,
-    })
+    }])
 }
 
-/// Solves the corner patch of four chamfers at `v` whose rails' crossings `cross` (one per
-/// support) are skew (the pin's `classify_chamfer` corner patch, `chamfer.rs` `corner_patch`
-/// and #2345 section 6, row `PF1298`): each chamfer stops at its two crossings, trimmed by the
-/// plane through them square to its own (`planes`, by end), and ends on the straight section
-/// between them; the four sections bound the bilinear map of the crossings, the patch of least
-/// degree whose sides are those sections, the hyperbolic paraboloid through them, G0 to each
-/// chamfer. Its uv is the unit square, the crossings at its corners in turn round the
-/// polygon, so each section is a side and its pcurve the side's straight line, exact.
+/// Solves the corner patch of four or more chamfers at `v` whose rails' crossings `cross`
+/// (one per support) are skew (the pin's `classify_chamfer` corner patch, `chamfer.rs`
+/// `corner_patch`, `patch_faces` and #2345 section 6, row `PF1298`): each chamfer stops at its
+/// two crossings, trimmed by the plane through them square to its own (`planes`, by end), and
+/// ends on the straight section between them.
+///
+/// At four the sections bound the bilinear map of the crossings, the patch of least degree
+/// whose sides are those sections (the hyperbolic paraboloid through them), one face G0 to
+/// each chamfer. At five or more no one patch carries the straight sections, so the corner is
+/// `n` bilinear quadrilaterals round the crossings' centroid `C`: quadrilateral `i` between
+/// `C`, the middle `M_(i-1)` of the section before crossing `X_i`, `X_i` and the middle `M_i`
+/// of the section after it, each chamfer ending on its section's two halves
+/// ([`FaceEnd::Mitred`]), the quadrilaterals G0 to each other along the spokes `C M_i`
+/// ([`Seam`]s). Each patch's uv is the unit square, its corners at the square's corners, so
+/// every side is a straight side of the square and its pcurve exact.
 #[allow(clippy::too_many_arguments)]
 fn patch(
     body: &Brep,
@@ -5630,7 +5635,7 @@ fn patch(
     planes: &[(Point3, Vec3)],
     reach: f64,
     res: Resolution,
-) -> Result<CornerFace, CornerError> {
+) -> Result<Vec<CornerFace>, CornerError> {
     // each end's two supports, in its rails' order
     let mut supports = Vec::with_capacity(at.len());
     for &x in at {
@@ -5669,13 +5674,11 @@ fn patch(
             .map(|(_, p)| *p)
             .ok_or(CornerError::Faces)
     };
+    let index_of = |f: FaceId| order.iter().position(|g| *g == f).ok_or(CornerError::Faces);
     let corners: Vec<Point3> = order
         .iter()
         .map(|&f| point_on(f))
         .collect::<Result<_, _>>()?;
-    let [x0, x1, x2, x3] = corners[..] else {
-        return Err(CornerError::Faces);
-    };
     for (i, a) in corners.iter().enumerate() {
         for b in corners.iter().skip(i + 1) {
             if !((*b - *a).length() > reach) {
@@ -5683,31 +5686,10 @@ fn patch(
             }
         }
     }
-    // S(u, v) = (1 - u)(1 - v) X0 + u (1 - v) X1 + u v X2 + (1 - u) v X3 over the unit square
-    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(|_| CornerError::Shape);
-    let xyz = |p: Point3| [p.x, p.y, p.z];
-    let net =
-        Net::new(2, 2, vec![xyz(x0), xyz(x3), xyz(x1), xyz(x2)]).map_err(|_| CornerError::Shape)?;
-    let surface = Surface::Nurbs(Arc::new(
-        NurbsSurface::new(knots()?, knots()?, net, None).map_err(|_| CornerError::Shape)?,
-    ));
-    let uv_of = |f: FaceId| {
-        let k = order
-            .iter()
-            .position(|g| *g == f)
-            .ok_or(CornerError::Faces)?;
-        Ok::<Point2, CornerError>(match k {
-            0 => Point2::new(0.0, 0.0),
-            1 => Point2::new(1.0, 0.0),
-            2 => Point2::new(1.0, 1.0),
-            _ => Point2::new(0.0, 1.0),
-        })
-    };
-    let mut ribs = Vec::with_capacity(n);
-    for (slot, ((&x, &[s0, s1]), &(_, m))) in at.iter().zip(&supports).zip(planes).enumerate() {
+    // each chamfer trimmed at its crossings: the plane through both square to the chamfer's
+    // cuts its plane on the line between them, so both rails end there
+    for ((&x, &[s0, s1]), &(_, m)) in at.iter().zip(&supports).zip(planes) {
         let (f0, f1) = (point_on(s0)?, point_on(s1)?);
-        // the plane through both crossings square to the chamfer's cuts its plane on the line
-        // between them, so both rails end at their crossings
         let cut = (f1 - f0)
             .cross(m)
             .normalized()
@@ -5720,31 +5702,137 @@ fn patch(
                 return Err(CornerError::Apart { gap });
             }
         }
-        let (curve, over) = segment(f0, f1)?;
-        let side = Line2::through(uv_of(s0)?, uv_of(s1)?).map_err(|_| CornerError::Shape)?;
-        end_on_with(
-            all,
-            x,
-            v,
-            slot,
-            &curve,
-            over,
-            Curve2::Line(side),
-            res,
-            &mut ribs,
-        )?;
     }
-    let like = at.first().copied().ok_or(CornerError::Faces)?;
-    Ok(CornerFace {
-        vertex: v,
-        surface,
-        ribs,
-        like,
-        sides: SidesFrom::Rib,
-        contacts: Vec::new(),
-        seams: Vec::new(),
-        pole: false,
-    })
+    let square = [
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(1.0, 1.0),
+        Point2::new(0.0, 1.0),
+    ];
+    // crossing `i` (mod n) and the square's corner `i`
+    let x_at = |i: usize| corners.get(i % n).copied().ok_or(CornerError::Faces);
+    let corner_of = |i: usize| square.get(i).copied().ok_or(CornerError::Faces);
+    if n == 4 {
+        let surface = bilinear([x_at(0)?, x_at(1)?, x_at(2)?, x_at(3)?])?;
+        let mut ribs = Vec::with_capacity(n);
+        for (slot, (&x, &[s0, s1])) in at.iter().zip(&supports).enumerate() {
+            let (curve, over) = segment(point_on(s0)?, point_on(s1)?)?;
+            let (i0, i1) = (index_of(s0)?, index_of(s1)?);
+            let side =
+                Line2::through(corner_of(i0)?, corner_of(i1)?).map_err(|_| CornerError::Shape)?;
+            end_on_with(
+                all,
+                x,
+                v,
+                slot,
+                &curve,
+                over,
+                Curve2::Line(side),
+                res,
+                &mut ribs,
+            )?;
+        }
+        let like = at.first().copied().ok_or(CornerError::Faces)?;
+        return Ok(vec![CornerFace {
+            vertex: v,
+            surface,
+            ribs,
+            like,
+            sides: SidesFrom::Rib,
+            contacts: Vec::new(),
+            seams: Vec::new(),
+            pole: false,
+        }]);
+    }
+    // five or more: side i runs from X_i to X_(i+1), its halves slots 2i (from X_i) and 2i + 1
+    // (to X_(i+1)); the spoke from M_i to C is slot 2n + i
+    let k = 1.0 / n as f64;
+    let (sx, sy, sz) = corners
+        .iter()
+        .fold((0.0, 0.0, 0.0), |(x, y, z), p| (x + p.x, y + p.y, z + p.z));
+    let centre = Point3::new(sx * k, sy * k, sz * k);
+    let middle = |i: usize| Ok::<_, CornerError>(x_at(i)?.midpoint(x_at(i + 1)?));
+    // each chamfer's side and its end on the two halves, from its rail 0's end
+    let mut side_of = vec![0usize; n];
+    for (k, (&x, &[s0, s1])) in at.iter().zip(&supports).enumerate() {
+        let (i0, i1) = (index_of(s0)?, index_of(s1)?);
+        let i = if (i0 + 1) % n == i1 {
+            i0
+        } else if (i1 + 1) % n == i0 {
+            i1
+        } else {
+            return Err(CornerError::Faces);
+        };
+        if let Some(slot) = side_of.get_mut(i) {
+            *slot = k;
+        }
+        let m = middle(i)?;
+        let (a, b) = (segment(x_at(i)?, m)?, segment(m, x_at(i + 1)?)?);
+        let f = face_at(all, x)?;
+        let (ra, rb) = (rib_on(f, &a.0, a.1, res)?, rib_on(f, &b.0, b.1, res)?);
+        let ribs = if i0 == i {
+            vec![(2 * i, ra), (2 * i + 1, rb)]
+        } else {
+            vec![(2 * i + 1, rb), (2 * i, ra)]
+        };
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Mitred { vertex: v, ribs };
+        }
+    }
+    let line = |a: Point2, b: Point2| {
+        Line2::through(a, b)
+            .map(Curve2::Line)
+            .map_err(|_| CornerError::Shape)
+    };
+    let [s00, s10, s11, s01] = square;
+    let mut faces = Vec::with_capacity(n);
+    for i in 0..n {
+        let before = (i + n - 1) % n;
+        // P00 = X_i, P10 = M_i, P11 = C, P01 = M_(i-1)
+        let surface = bilinear([x_at(i)?, middle(i)?, centre, middle(before)?])?;
+        let ribs = vec![
+            // X_i to M_i, the first half of side i
+            (2 * i, line(s00, s10)?),
+            // M_(i-1) to X_i, the second half of side i - 1
+            (2 * before + 1, line(s01, s00)?),
+            // the spokes, each from its middle to C
+            (2 * n + i, line(s10, s11)?),
+            (2 * n + before, line(s01, s11)?),
+        ];
+        let (curve, over) = segment(middle(i)?, centre)?;
+        let like = *side_of
+            .get(i)
+            .and_then(|&k| at.get(k))
+            .ok_or(CornerError::Faces)?;
+        faces.push(CornerFace {
+            vertex: v,
+            surface,
+            ribs,
+            like,
+            sides: SidesFrom::Rib,
+            contacts: Vec::new(),
+            seams: vec![Seam {
+                slot: 2 * n + i,
+                curve,
+                over,
+            }],
+            pole: false,
+        });
+    }
+    Ok(faces)
+}
+
+/// The bilinear NURBS patch over the unit square with corners `p` in turn: `p[0]` at
+/// `(0, 0)`, `p[1]` at `(1, 0)`, `p[2]` at `(1, 1)` and `p[3]` at `(0, 1)`, linear along each
+/// side of the square.
+fn bilinear(p: [Point3; 4]) -> Result<Surface, CornerError> {
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(|_| CornerError::Shape);
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    let net = Net::new(2, 2, vec![xyz(p[0]), xyz(p[3]), xyz(p[1]), xyz(p[2])])
+        .map_err(|_| CornerError::Shape)?;
+    Ok(Surface::Nurbs(Arc::new(
+        NurbsSurface::new(knots()?, knots()?, net, None).map_err(|_| CornerError::Shape)?,
+    )))
 }
 
 /// Solves the mitre of three or more chamfers at `v` (row `BL22`, [`ChamferCorner::Mitre`]):
