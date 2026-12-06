@@ -5,7 +5,8 @@
 //!
 //! **When.** One gap cycle over two, or five or more, neighbours, each along one run of the
 //! cycle on the one loop it has, every neighbour a plane or a cylinder that leaves part of its
-//! turn open (its edges any curves), no two on one surface. This is
+//! turn open (its edges any curves); neighbours on one surface share one parameterisation,
+//! keep apart from one another and leave part of a cylinder's turn open together. This is
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
 //! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
 //! no lens does); what then does not close is refused. Any other cycle is `None`, and the
@@ -16,7 +17,8 @@
 //!    pin's `extended_sides` by `extension_distance`: twice the largest side of the gap edges'
 //!    box), less the face itself: a sheet whose hole is the face's own loop, its edges and
 //!    pcurves copied as the body holds them, in the delete's own document. Its sides are read
-//!    the face's way out.
+//!    the face's way out. Neighbours on one surface share one ring over their boxes together,
+//!    each face a hole of it (the pin merges their extended copies, `piecewise_merge`).
 //! 2. **Cut.** Each ring cut by every other ring ([`scx_boolean::split_faces`], each other ring a
 //!    [`Tool::Sheet`]): the pin's `piecewise_merge` of the rings, ring by ring.
 //! 3. **Keep.** A piece is kept when one of its edges lies on a gap edge (its middle on a gap
@@ -32,9 +34,13 @@
 //!    proved smooth is not the limit, as in the pin.
 //! 5. **Apply.** Each neighbour's run of gap uses is replaced by its kept pieces' boundary off
 //!    the gap, from the run's first vertex to its last: new edges, each shared by the two
-//!    pieces it lies between, ending at the gap's vertices or at new ones. The heal and the
-//!    draft finish as for the other closures; the patch box is the hull of the kept pieces'
-//!    boxes.
+//!    pieces it lies between, ending at the gap's vertices or at new ones. Where that boundary
+//!    reaches another run on the same ring (one piece over both gaps), it crosses that run's
+//!    gap uses backwards, which stay as edges, and the two neighbours become one face. The
+//!    heal and the draft finish as for the other closures; the patch's reach is its kept
+//!    pieces' boxes, each a zone of the gate with the deleted faces it meets (as a band's
+//!    pieces), not their hull, and the pieces themselves, against which a plane the gate
+//!    names is tested in its own frame (`flat_apart`).
 //!
 //! A cylinder's ring grows along its axis by `ext` and round it by `ext` of arc, at most a
 //! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). The region
@@ -42,9 +48,9 @@
 //! by the body check.
 //!
 //! Not yet: the rings of cones, spheres, tori and NURBS faces; a cylinder face round the
-//! whole turn (its ring runs on along the axis only); two neighbours on one surface, whose
-//! rings overlap (the pin merges them, `piecewise_merge`); and a neighbour holding the gap on
-//! an inner loop (the pin makes the disc of that loop).
+//! whole turn, alone or with others on its surface (its ring runs on along the axis only);
+//! neighbours on one surface that touch; and a neighbour holding the gap on an inner loop
+//! (the pin makes the disc of that loop).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -63,12 +69,12 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
 use scx_num::vector2d::Vec2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, same_surface};
 
 use super::{
-    Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, bound_curves, box_corners, nth,
-    out_reversed, runs_of,
+    Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
+    box_corners, nth, out_reversed, runs_of,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError};
 use crate::replace::{Work, absent};
@@ -85,6 +91,13 @@ struct Ring {
     flip: bool,
 }
 
+/// One step of a neighbour's new boundary: a kept piece's side, or another run on the same
+/// ring crossed backwards.
+enum Step {
+    Side(Side),
+    Run(usize),
+}
+
 /// One directed edge of a kept piece: its ends' points, its curve over its interval as the
 /// split body holds it (from `ends[0]` to `ends[1]` of the edge), and whether the piece runs it
 /// forward.
@@ -98,15 +111,16 @@ struct Side {
     forward: bool,
 }
 
-/// Plans the closure of cycle `c` by its neighbours extended (module docs); the patch's box, or
-/// `None` where the cycle is not one this closure takes.
+/// Plans the closure of cycle `c` by its neighbours extended (module docs); the patch's reach,
+/// its kept pieces' boxes one by one (the gate's zones, each piece with the deleted faces it
+/// meets), or `None` where the cycle is not one this closure takes.
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     c: &[Bound],
     plan: &mut Plan,
     cx: &mut Cx<'_>,
-) -> Result<Option<Extent3d>, LocalError> {
+) -> Result<Option<Reach>, LocalError> {
     let body = work.body;
     let tol = work.tol;
     let Some(runs) = runs_of(c) else {
@@ -129,25 +143,12 @@ pub(super) fn close(
         };
         holes.push(h);
     }
-    // Two neighbours on one surface (the halves of a cylinder) would give rings that overlap,
-    // which no cut takes: the pin merges such extensions (`piecewise_merge`); not yet here.
-    let mut boxes = Vec::with_capacity(runs.len());
-    for r in &runs {
-        let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
-        boxes.push((
-            face.surface(),
-            face.bounding_box().ok_or(LocalDefect::NoBox)?,
-        ));
-    }
-    for (i, (a, ba)) in boxes.iter().enumerate() {
-        for (b, bb) in boxes.iter().skip(i + 1) {
-            let over = Extent3d::hull(box_corners(ba).into_iter().chain(box_corners(bb)))
-                .ok_or(LocalDefect::NoBox)?;
-            if same_surface(a, b, &over, body.resolution()) {
-                return Ok(None);
-            }
-        }
-    }
+    // Neighbours on one surface share one ring (their extensions would overlap, which no cut
+    // takes): the pin merges the extended copies (`piecewise_merge`), here one ring over the
+    // union of their regions with each face's loop a hole of it (`groups`).
+    let Some(groups) = groups(body, &runs, &holes)? else {
+        return Ok(None);
+    };
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
     };
@@ -162,10 +163,26 @@ pub(super) fn close(
         * Extent3d::hull(corners)
             .ok_or(LocalDefect::NoBox)?
             .max_length();
-    // 1. Rings.
-    let mut rings: Vec<Ring> = Vec::with_capacity(runs.len());
-    for (r, h) in runs.iter().zip(holes) {
-        rings.push(ring(body, r.face, h, ext, cx)?);
+    // 1. Rings, one per surface.
+    let mut rings: Vec<Ring> = Vec::with_capacity(groups.len());
+    // The ring each run's neighbour lies on.
+    let mut ring_of = vec![0; runs.len()];
+    for (k, g) in groups.iter().enumerate() {
+        let mut uv: Option<Extent2d> = None;
+        let mut fs = Vec::with_capacity(g.len());
+        for &i in g {
+            let h = *nth(&holes, i)?;
+            uv = Some(uv.map_or(h, |u| u.union(h)));
+            fs.push(nth(&runs, i)?.face);
+            if let Some(slot) = ring_of.get_mut(i) {
+                *slot = k;
+            }
+        }
+        let uv = uv.ok_or(LocalDefect::NoBox)?;
+        let Some(r) = ring(body, &fs, uv, ext, cx)? else {
+            return Ok(None);
+        };
+        rings.push(r);
     }
     // 2. Each ring cut by the others.
     let mut cut: Vec<Brep> = Vec::with_capacity(rings.len());
@@ -196,9 +213,13 @@ pub(super) fn close(
     };
     let mut kept: Vec<Vec<Vec<(Side, bool)>>> = Vec::with_capacity(cut.len());
     let mut any = false;
-    let mut hull: Vec<Point3> = Vec::new();
+    // Each kept piece's box, in the frame the delete holds its boxes in.
+    let zone = body.resolution().zone().mm();
+    let mut parts: Vec<Extent3d> = Vec::new();
+    let mut piece_faces: Vec<Vec<FaceId>> = Vec::with_capacity(cut.len());
     for b in &cut {
         let mut pieces = Vec::new();
+        let mut faces_kept = Vec::new();
         let flip = nth(&rings, kept.len())?.flip;
         for f in b.faces() {
             let sides = sides(b, f.id(), flip)?;
@@ -210,13 +231,14 @@ pub(super) fn close(
                 marked.push((s, g));
             }
             if on {
-                let bx = f.bounding_box().ok_or(LocalDefect::NoBox)?;
-                hull.extend(box_corners(&bx));
+                parts.push(work.held.face(f, zone).ok_or(LocalDefect::NoBox)?);
+                faces_kept.push(f.id());
                 pieces.push(marked);
             }
         }
         any |= !pieces.is_empty();
         kept.push(pieces);
+        piece_faces.push(faces_kept);
     }
     let refuse = |why: NoClosure| -> LocalError {
         DeleteRefusal::GapDoesNotClose {
@@ -323,9 +345,10 @@ pub(super) fn close(
     let base = plan.edges.len();
     let mut made: Vec<(Point3, Point3, Point3)> = Vec::new();
     let mut fresh: Vec<(Point3, Vec<(usize, usize)>)> = Vec::new();
-    for (i, r) in runs.iter().enumerate() {
-        let pieces = nth(&kept, i)?;
-        // The boundary of the ring's kept pieces together, less the gap.
+    // The boundary of each ring's kept pieces together, less the gap: shared out between the
+    // runs on the ring, each taking the stretch from its first vertex to its last.
+    let mut open_of: Vec<Vec<Side>> = Vec::with_capacity(kept.len());
+    for (i, pieces) in kept.iter().enumerate() {
         let mut open: Vec<Side> = Vec::new();
         for (k, piece) in pieces.iter().enumerate() {
             let sides_across = nth(nth(&across, i)?, k)?;
@@ -336,27 +359,73 @@ pub(super) fn close(
                 open.push(s.clone());
             }
         }
+        open_of.push(open);
+    }
+    // A run walked, or taken into another's walk (its face fused with that run's).
+    let mut done = vec![false; runs.len()];
+    for (i, r) in runs.iter().enumerate() {
+        if *nth(&done, i)? {
+            continue;
+        }
+        let ri = *nth(&ring_of, i)?;
+        let open = open_of.get_mut(ri).ok_or(LocalDefect::Boundary)?;
         let first = nth(&r.bounds, 0)?;
         let last = r.bounds.last().ok_or(LocalDefect::Boundary)?;
         let (a, b) = (point(first.from)?, point(last.to)?);
-        let mut chain: Vec<Side> = Vec::with_capacity(open.len());
+        let mut chain: Vec<Step> = Vec::with_capacity(open.len());
         let mut at = a;
-        while !open.is_empty() {
-            let Some(k) = open.iter().position(|s| s.from.distance(at) <= tol) else {
-                break;
-            };
-            let s = open.swap_remove(k);
-            at = s.to;
-            chain.push(s);
+        loop {
+            if let Some(k) = open.iter().position(|s| s.from.distance(at) <= tol) {
+                let s = open.swap_remove(k);
+                at = s.to;
+                chain.push(Step::Side(s));
+            } else {
+                // Another run on this ring, whose kept piece is this one's: the walk crosses
+                // its gap uses backwards (the piece runs them against the neighbour), and the
+                // two neighbours, one surface, become one face.
+                let mut next = None;
+                for (j, o) in runs.iter().enumerate() {
+                    if j == i || *nth(&done, j)? || *nth(&ring_of, j)? != ri {
+                        continue;
+                    }
+                    let end = o.bounds.last().ok_or(LocalDefect::Boundary)?;
+                    if point(end.to)?.distance(at) <= tol {
+                        next = Some(j);
+                        break;
+                    }
+                }
+                let Some(j) = next else { break };
+                if let Some(d) = done.get_mut(j) {
+                    *d = true;
+                }
+                at = point(nth(&nth(&runs, j)?.bounds, 0)?.from)?;
+                chain.push(Step::Run(j));
+            }
             if at.distance(b) <= tol {
                 break;
             }
         }
-        if !open.is_empty() || at.distance(b) > tol || chain.is_empty() {
+        if let Some(d) = done.get_mut(i) {
+            *d = true;
+        }
+        if at.distance(b) > tol || chain.is_empty() {
             return Err(DeleteUnsupported::Interacting { face: r.face }.into());
         }
         let mut ins = Vec::with_capacity(chain.len());
-        for s in chain {
+        for step in chain {
+            let s = match step {
+                Step::Side(s) => s,
+                Step::Run(j) => {
+                    let o = nth(&runs, j)?;
+                    for x in o.bounds.iter().rev() {
+                        let u = bound_use(body, x)?;
+                        ins.push((Ins::Old(u.edge), u.sense.reversed()));
+                        plan.kept.insert(u.edge);
+                    }
+                    plan.fuse.push((r.face, o.face));
+                    continue;
+                }
+            };
             let (p0, p1) = if s.forward {
                 (s.from, s.to)
             } else {
@@ -395,18 +464,33 @@ pub(super) fn close(
         }
         plan.touched.insert(r.face);
         // The built region is checked for a plane (`bounds_region` reads planes only).
-        if matches!(nth(&rings, i)?.surface, Surface::Plane(_)) {
+        if matches!(nth(&rings, ri)?.surface, Surface::Plane(_)) {
             plan.apart.insert(r.face, None);
         }
         let ed = plan.edits.entry((r.face, first.lp)).or_default();
         ed.out.extend(r.bounds.iter().map(|b| b.pos));
         ed.new.entry(first.pos).or_default().extend(ins);
     }
+    // Every ring's boundary off the gap is some run's.
+    for (i, open) in open_of.iter().enumerate() {
+        if !open.is_empty() {
+            let r = runs
+                .iter()
+                .zip(&ring_of)
+                .find(|(_, k)| **k == i)
+                .map(|(r, _)| r.face)
+                .ok_or(LocalDefect::Boundary)?;
+            return Err(DeleteUnsupported::Interacting { face: r }.into());
+        }
+    }
     plan.fresh.extend(fresh);
-    work.held
-        .hull(hull)
-        .map(Some)
-        .ok_or_else(|| LocalDefect::NoBox.into())
+    Ok(Some(Reach {
+        parts,
+        split: true,
+        fine: false,
+        core: None,
+        pieces: cut.into_iter().zip(piece_faces).collect(),
+    }))
 }
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
@@ -439,20 +523,113 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     Ok(uv)
 }
 
-/// Face `f`'s ring (module docs, step 1): its surface over `uv`, the box of its region,
-/// grown by `ext` across every side, less the face, as a sheet of one face in the delete's
-/// document. The grown box is made a face ([`scx_make::face`]) and the face's own loop, its
-/// edges, vertices and pcurves as the body holds them (their recorded accuracy too), its
-/// hole: the pin copies the face and takes it out of the extended face (`manifold_xor`). The
-/// surface is the face's own, so the pcurves stand as they are, and an edge the body holds
-/// only to its recorded accuracy (a loose arc, a fitted curve) is the hole's as it is.
+/// The runs grouped by the surface their neighbours lie on, each group in run order, the
+/// groups in the order of their first runs; `None` where two neighbours on one surface are
+/// not ones a shared ring takes: their surfaces not one parameterisation (the copied pcurves
+/// must stand on the ring's surface as they are), their faces touching (a hole each needs
+/// them apart), or their regions together round a cylinder's whole turn.
+fn groups(
+    body: &Brep,
+    runs: &[super::Run],
+    holes: &[Extent2d],
+) -> Result<Option<Vec<Vec<usize>>>, LocalError> {
+    let zone = body.resolution().zone().mm();
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for (i, r) in runs.iter().enumerate() {
+        let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
+        let fb = face.bounding_box().ok_or(LocalDefect::NoBox)?;
+        let mut home = None;
+        for (k, g) in out.iter().enumerate() {
+            let first = nth(runs, *nth(g, 0)?)?.face;
+            let other = body.face(first).ok_or_else(|| absent(first.into()))?;
+            let ob = other.bounding_box().ok_or(LocalDefect::NoBox)?;
+            let over = Extent3d::hull(box_corners(&fb).into_iter().chain(box_corners(&ob)))
+                .ok_or(LocalDefect::NoBox)?;
+            if same_surface(face.surface(), other.surface(), &over, body.resolution()) {
+                if !same_uv(face.surface(), other.surface(), &over, zone) {
+                    return Ok(None);
+                }
+                home = Some(k);
+                break;
+            }
+        }
+        match home.and_then(|k| out.get_mut(k)) {
+            Some(g) => g.push(i),
+            None => out.push(vec![i]),
+        }
+    }
+    for g in out.iter().filter(|g| g.len() > 1) {
+        // Apart: no vertex of one face's loop is another's.
+        let mut seen = BTreeSet::new();
+        let mut turn: Option<(f64, Extent2d)> = None;
+        for &i in g {
+            let f = nth(runs, i)?.face;
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            let mut own = BTreeSet::new();
+            for u in face.uses() {
+                let e = u.record().edge;
+                let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+                own.extend(edge.geometry().ends);
+            }
+            if own.iter().any(|v| seen.contains(v)) {
+                return Ok(None);
+            }
+            seen.extend(own);
+            if let Surface::Cylinder(c) = face.surface() {
+                let h = *nth(holes, i)?;
+                let t = core::f64::consts::TAU * c.radius().mm();
+                turn = Some(turn.map_or((t, h), |(t, u)| (t, u.union(h))));
+            }
+        }
+        if let Some((t, u)) = turn
+            && u.x_length() >= t - body.resolution().xsect().mm()
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Whether two surfaces [`same_surface`] holds for share one parameterisation over `over`:
+/// planes or cylinders (of one sense) whose frames agree, origin within `zone` and each axis
+/// drifting no more than `zone` across `over`.
+fn same_uv(a: &Surface, b: &Surface, over: &Extent3d, zone: f64) -> bool {
+    let (f, g) = match (a, b) {
+        (Surface::Plane(p), Surface::Plane(q)) => (p.frame(), q.frame()),
+        (Surface::Cylinder(p), Surface::Cylinder(q)) if p.sense() == q.sense() => {
+            (p.frame(), q.frame())
+        }
+        _ => return false,
+    };
+    let reach = over.max_distance_to_point(f.origin());
+    let along = |u: Vec3, v: Vec3| u.dot(v) > 0.0 && u.cross(v).length() * reach <= zone;
+    f.origin().distance(g.origin()) <= zone && along(*f.x(), *g.x()) && along(*f.z(), *g.z())
+}
+
+/// The ring of faces `fs`, all on one surface (module docs, step 1): the surface over `uv`,
+/// the box of their regions together, grown by `ext` across every side, less the faces, as a
+/// sheet of one face in the delete's document; `None` where the faces' ways out differ. The
+/// grown box is made a face ([`scx_make::face`]) and each face's own loop, its edges,
+/// vertices and pcurves as the body holds them (their recorded accuracy too), a hole of it:
+/// the pin copies the face and takes it out of the extended face (`manifold_xor`), and merges
+/// the copies on one surface (`piecewise_merge`). The surface is the first face's own and the
+/// others share its parameterisation ([`same_uv`]), so the pcurves stand as they are, and an
+/// edge the body holds only to its recorded accuracy (a loose arc, a fitted curve) is the
+/// hole's as it is.
 fn ring(
     body: &Brep,
-    f: FaceId,
+    fs: &[FaceId],
     uv: Extent2d,
     ext: f64,
     cx: &mut Cx<'_>,
-) -> Result<Ring, LocalError> {
+) -> Result<Option<Ring>, LocalError> {
+    let f = *nth(fs, 0)?;
+    let flip = out_reversed(body, f)?;
+    for &g in fs {
+        if out_reversed(body, g)? != flip {
+            return Ok(None);
+        }
+    }
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     let surface = face.surface().clone();
     // A cylinder grows round its axis by `ext` of arc, but no more than a quarter of the
@@ -468,55 +645,58 @@ fn ring(
         .ok_or(LocalDefect::NoBox)?;
     let made = scx_make::face(&surface, &Trim::Box(grown), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
-    // The face's loop, copied in reverse: a hole of the grown face.
-    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+    // Each face's loop, copied in reverse: a hole of the grown face.
     let mut draft = made.body.edit();
     let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
-    let mut uses = Vec::with_capacity(lp.uses.len());
-    for u in lp.uses.iter().rev() {
-        let e = if let Some(e) = edges.get(&u.edge) {
-            *e
-        } else {
-            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-            let mut g = edge.geometry().clone();
-            for end in &mut g.ends {
-                let v = *end;
-                *end = if let Some(w) = vertices.get(&v) {
-                    *w
-                } else {
-                    let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-                    let mut rec = VertexRecord::new(vx.point());
-                    rec.accuracy = vx.accuracy().map(|r| Arc::new(*r));
-                    let w = draft.add_vertex(rec).map_err(LocalDefect::Full)?;
-                    vertices.insert(v, w);
-                    w
-                };
-            }
-            let e = draft.add_edge(g).map_err(LocalDefect::Full)?;
-            edges.insert(u.edge, e);
-            e
-        };
-        let mut hole_use = u.clone();
-        hole_use.edge = e;
-        hole_use.sense = match u.sense {
-            Sense::Forward => Sense::Reversed,
-            Sense::Reversed => Sense::Forward,
-        };
-        uses.push(hole_use);
+    for &g in fs {
+        let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+        let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+        let mut uses = Vec::with_capacity(lp.uses.len());
+        for u in lp.uses.iter().rev() {
+            let e = if let Some(e) = edges.get(&u.edge) {
+                *e
+            } else {
+                let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+                let mut g = edge.geometry().clone();
+                for end in &mut g.ends {
+                    let v = *end;
+                    *end = if let Some(w) = vertices.get(&v) {
+                        *w
+                    } else {
+                        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+                        let mut rec = VertexRecord::new(vx.point());
+                        rec.accuracy = vx.accuracy().map(|r| Arc::new(*r));
+                        let w = draft.add_vertex(rec).map_err(LocalDefect::Full)?;
+                        vertices.insert(v, w);
+                        w
+                    };
+                }
+                let e = draft.add_edge(g).map_err(LocalDefect::Full)?;
+                edges.insert(u.edge, e);
+                e
+            };
+            let mut hole_use = u.clone();
+            hole_use.edge = e;
+            hole_use.sense = match u.sense {
+                Sense::Forward => Sense::Reversed,
+                Sense::Reversed => Sense::Forward,
+            };
+            uses.push(hole_use);
+        }
+        draft
+            .edit_face(made.faces, |r| r.loops.push(LoopRecord::new(uses)))
+            .ok_or(LocalDefect::Boundary)?;
     }
-    draft
-        .edit_face(made.faces, |r| r.loops.push(LoopRecord::new(uses)))
-        .ok_or(LocalDefect::Boundary)?;
     let (sheet, _) = draft
         .finish(cx.doc)
         .map_err(|un| LocalDefect::Finish(un.cause))?;
-    Ok(Ring {
+    Ok(Some(Ring {
         sheet,
         face: made.faces,
         surface,
-        flip: out_reversed(body, f)?,
-    })
+        flip,
+    }))
 }
 
 /// The sides of piece `f` of a cut ring, along its loops read the way out: each reversed

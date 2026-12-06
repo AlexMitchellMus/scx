@@ -656,3 +656,71 @@ fn walls_beside_a_straight_side_are_apart_by_more_than_the_coincidence() {
         }
     }
 }
+
+/// The crossing nodes of `intersect` on the case's surfaces as NURBS over `extents`.
+fn crossing_nodes(mut c: Case, [ea, eb]: [Extent2d; 2]) -> Vec<Point3> {
+    c.a.1 = ea;
+    c.b.1 = eb;
+    let [(a, ae), (b, be)] = as_nurbs(&c);
+    let traced = intersect(
+        &a,
+        &ae,
+        &b,
+        &be,
+        acc(),
+        res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(!traced.branches.is_empty(), "{traced:?}");
+    traced
+        .nodes
+        .iter()
+        .filter(|n| n.kind == scx_ssi::general::NodeKind::Crossing)
+        .map(|n| n.point)
+        .collect()
+}
+
+/// Each of `want` within 1e-6 of one of `got`, and as many.
+fn same_nodes(got: &[Point3], want: &[[f64; 3]]) {
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for w in want {
+        let d = got
+            .iter()
+            .map(|g| truth::dist(arr(*g), *w))
+            .fold(f64::MAX, f64::min);
+        assert!(d <= 1e-6, "{w:?}: {got:?}");
+    }
+}
+
+#[test]
+fn a_figure_eight_on_nurbs_crosses_at_its_node_on_a_piece_edge() {
+    // PF1256: an r 2 cylinder about z inside an r 5 one about x, tangent at (0, -2, 0), where
+    // the figure eight's two lobes cross. The extents are symmetric about the node, so the
+    // survey's halving puts a piece edge through it: a double root of the edge's seed solve,
+    // which refused the NURBS pair. The pin traces the lobes through the node and reports
+    // it (its WR-75 pass, `wr75_ssi_tangent_curves`; probed on the pin: two loops from the
+    // node, one touching point there).
+    let c = cylinders(2.0, 5.0, 3.0);
+    let node = c.truth.nodes[0].point;
+    let nodes = crossing_nodes(
+        c,
+        [ex(0.0, -6.0, TAU * 2.0, 6.0), ex(0.0, -3.0, TAU * 5.0, 3.0)],
+    );
+    same_nodes(&nodes, &[node]);
+}
+
+#[test]
+fn the_steinmetz_pair_on_symmetric_extents_crosses_at_both_nodes() {
+    // The pin's `wr75_steinmetz_crossing_points_are_reported`: two unit cylinders as NURBS,
+    // heights symmetric about the nodes (0, +-1, 0), so piece edges run through both. The
+    // pin's heights are -2..2; here -2.2..2.2, as at -2..2 the second halving puts an iso
+    // circle at x = -1 on the x cylinder, tangent to the other at (-1, 0, +-1), a double
+    // root of that edge's seed solve which is no node and still refuses (PF1256 part 2).
+    let c = cylinders(1.0, 1.0, 0.0);
+    let want: Vec<[f64; 3]> = c.truth.nodes.iter().map(|n| n.point).collect();
+    let nodes = crossing_nodes(c, [ex(0.0, -2.2, TAU, 2.2), ex(0.0, -2.2, TAU, 2.2)]);
+    same_nodes(&nodes, &want);
+}
