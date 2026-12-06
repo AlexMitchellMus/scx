@@ -34,11 +34,12 @@ use scx_brep::{
     FaceRecord, FinishCause, Given, LoopRecord, Operand, Origin, PcurveWriteError, RegionId,
     ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_curve::{Circle, Curve, Curve2, Line, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -710,6 +711,8 @@ fn point_image(made: &FaceOffset, uv: Point2) -> Point3 {
 /// | torus | meridian circle (the tube's) | scaled about its own centre |
 /// | revolution ([`revolution_axis`]) | circle about the axis | as on a cylinder |
 /// | revolution | circle in a plane through the axis (a meridian) | scaled about its own centre |
+/// | plane | any other curve | translated ([`similar_image`]) |
+/// | sphere | any other curve | scaled about the centre ([`similar_image`]) |
 ///
 /// Every other pair is [`EdgeImage::Off`] (a torus's Villarceau circle, a circle on a
 /// cylinder or cone that is not about the axis, a line on a sphere or torus): its image is
@@ -751,17 +754,55 @@ pub(crate) fn certified_image(
         Curve::Circle(c) => circle_image(surface, c, start, moved_start)
             .ok_or_else(|| off(sname, "circle"))
             .map(Curve::Circle)?,
-        Curve::Ellipse(_) => return Err(EdgeImage::Kind { kind: "ellipse" }),
-        Curve::Parabola(_) => return Err(EdgeImage::Kind { kind: "parabola" }),
-        Curve::Hyperbola(_) => return Err(EdgeImage::Kind { kind: "hyperbola" }),
-        Curve::Nurbs(_) => {
-            return Err(EdgeImage::Kind {
-                kind: "nurbs curve",
-            });
-        }
-        _ => return Err(EdgeImage::Kind { kind: "curve" }),
+        _ => return similar_image(surface, curve, start, moved_start).map(|c| (c, interval)),
     };
     Ok((image, interval))
+}
+
+/// The image of a curve that is not a line or circle on a plane or sphere, whose offset is a
+/// similarity of space: a plane's moves every point by `start' - start`, a sphere's scales
+/// every point about the centre by `|start' - c| / |start - c|` (the normal at `x` is
+/// `(x - c) / R`, so `x + d n(x) = c + (x - c)(R + d) / R`). The curve mapped by it is the
+/// exact image at the same parameter (row `PF1466`): a NURBS curve's control points are
+/// mapped, its knots and weights kept ([`Curve::transformed`]). Every other surface is
+/// [`EdgeImage::Kind`]: its offset bends the curve, so the image is fitted elsewhere or
+/// refused.
+fn similar_image(
+    surface: &Surface,
+    curve: &Curve,
+    start: Point3,
+    moved: Point3,
+) -> Result<Curve, EdgeImage> {
+    let kind = match curve {
+        Curve::Ellipse(_) => "ellipse",
+        Curve::Parabola(_) => "parabola",
+        Curve::Hyperbola(_) => "hyperbola",
+        Curve::Nurbs(_) => "nurbs curve",
+        _ => "curve",
+    };
+    let refuse = || EdgeImage::Kind { kind };
+    let map = match surface {
+        Surface::Plane(_) => Affine::translation(moved - start),
+        Surface::Sphere(k) => {
+            let c = k.frame().origin();
+            let (a, b) = (start - c, moved - c);
+            let factor = b.length() / a.length();
+            let same_way = a.dot(b) > 0.0 && a.cross(b).length() <= IMAGE * a.length() * b.length();
+            if !(same_way && factor.is_finite() && factor > 0.0) {
+                return Err(EdgeImage::Off {
+                    surface: "sphere",
+                    curve: kind,
+                });
+            }
+            Affine::uniform_scaling(c, factor).map_err(|_| refuse())?
+        }
+        _ => return Err(refuse()),
+    };
+    match curve.transformed(&map) {
+        // The image keeps the parameter: every point goes to its own image.
+        Ok((image, shift)) if shift == ParamShift::NONE => Ok(image),
+        _ => Err(refuse()),
+    }
 }
 
 fn surface_name(s: &Surface) -> &'static str {
@@ -957,6 +998,54 @@ mod tests {
             EdgeImage::Off {
                 surface: "torus",
                 curve: "circle"
+            }
+        );
+    }
+
+    /// Row PF1466: a spline rim on a sphere goes to its scaling about the centre and on a
+    /// plane to its translation, each point to its own image at the same parameter; on a
+    /// cylinder (whose offset bends it) it stays refused by kind.
+    #[test]
+    fn a_spline_on_a_sphere_or_plane_moves_by_the_similarity() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_surface::{Cylinder, Plane};
+        use std::sync::Arc;
+        let (rad, d) = (52.5, 0.03);
+        let pts = vec![
+            [14.9, 0.0, 47.7],
+            [14.9, 1.0, 47.7],
+            [14.0, 2.0, 48.0],
+            [13.0, 2.6, 48.2],
+        ];
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+        let w = Some(vec![1.0, 0.9, 0.8, 1.0]);
+        let spline = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, w).unwrap()));
+        let span = Extent1d::new(0.0, 2.0).unwrap();
+        let start = spline.point(0.0);
+        let sph = Surface::Sphere(Sphere::new(Frame::WORLD, mm(rad), Sense::Forward).unwrap());
+        let k = (start.to_vec().length() + d) / start.to_vec().length();
+        let (img, iv) =
+            certified_image(&sph, &spline, span, Point3::ORIGIN + start.to_vec() * k).unwrap();
+        assert_eq!(iv, span);
+        for i in 0..=8 {
+            let t = f64::from(i) * 0.25;
+            let want = Point3::ORIGIN + spline.point(t).to_vec() * k;
+            assert!((img.point(t) - want).length() < 1e-12);
+        }
+
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let shift = Vec3::new(0.0, 0.0, d);
+        let (img, _) = certified_image(&plane, &spline, span, start + shift).unwrap();
+        for i in 0..=8 {
+            let t = f64::from(i) * 0.25;
+            assert!((img.point(t) - (spline.point(t) + shift)).length() < 1e-12);
+        }
+
+        let cyl = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(rad), Sense::Forward).unwrap());
+        assert_eq!(
+            certified_image(&cyl, &spline, span, start + shift).unwrap_err(),
+            EdgeImage::Kind {
+                kind: "nurbs curve"
             }
         );
     }
