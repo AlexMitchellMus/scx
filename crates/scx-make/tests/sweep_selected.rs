@@ -484,6 +484,20 @@ fn a_cone_wall_slid_up_its_axis_fills_the_sweep_beside_it() {
     close(volume(&out), PI * 10.0 * 175.0 / 3.0 + 5.0 * PI * 75.0);
 }
 
+/// PF1489: the proof that a curved face slid crosses itself one way spends the context's
+/// budget, not one of its own.
+#[test]
+fn a_curved_slide_ends_by_the_contexts_budget() {
+    let (b, wall) = frustum([10.0, 5.0]);
+    let up = Motion::Translate(Vec3::new(0.0, 0.0, 5.0));
+    let doc = doc();
+    let (mut scratch, stop, settings) =
+        (Scratch::new(), Stop::new(), Settings::new().with_budget(0));
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let err = sweep_selected(&b, &faces(&[wall]), &up, &mut cx).unwrap_err();
+    assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted, "{err:?}");
+}
+
 /// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
 /// along it), a cone's wall slid across its axis (it crosses one way on one side, the other
 /// way on the other), and a torus (a line meets it four times).

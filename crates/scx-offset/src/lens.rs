@@ -76,12 +76,11 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{ConvexAlong, convex_along};
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
-use scx_num::budget::Budget;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -385,14 +384,23 @@ fn strip_of(face: Face<'_>) -> Option<[[FaceId; 2]; 2]> {
 }
 
 /// Whether every edge of `face` is convex along its whole length.
-fn convex(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> bool {
-    let mut budget = Budget::unlimited();
-    face.loops().flat_map(scx_brep::Loop::uses).all(|u| {
-        matches!(
-            convex_along(body, u.edge().id(), EFF_ZERO_RAD, &mut budget, cx.stop),
-            Ok(ConvexAlong::Convex)
-        )
-    })
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where the context's budget runs
+/// out or its stop is set (PF1489); any other refusal of an edge's read is an edge that is not
+/// shown convex.
+fn convex(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    let mut budget = cx.budget();
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        match convex_along(body, u.edge().id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+            Ok(ConvexAlong::Convex) => {}
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The height along `n` of the moved planes' meet `N1' ∩ N2'`, a line along the strip;
@@ -426,26 +434,32 @@ fn line_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
 /// # Errors
 ///
 /// [`OffsetUnsupported::TopologyChanges`] naming the lens where its deletion is refused;
-/// [`OffsetError::Stopped`].
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`].
 pub(crate) fn empty(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Lens>, OffsetError> {
     let tol = body.resolution().xsect().mm();
-    let found = body.faces().find_map(|f| {
+    let mut found = None;
+    for f in body.faces() {
         // A face beside moved planes that closes as they pass it is the pin's offset of
         // faces' event: squeezed out on the way with every face that closes beside it
         // (`crate::passes`), never deleted alone here.
         if crate::passes::closes(body, asks, f.id()) {
-            return None;
+            continue;
         }
         let side = match outward_plane(f) {
             Some((o, n)) => plane_lens(body, f, asks, (o, n), tol),
             None => round_lens(body, f, asks, tol),
-        }?;
-        convex(body, f, cx).then_some((f.id(), side))
-    });
+        };
+        if let Some(side) = side
+            && convex(body, f, cx)?
+        {
+            found = Some((f.id(), side));
+            break;
+        }
+    }
     let Some((lens, side)) = found else {
         return Ok(None);
     };
@@ -729,5 +743,34 @@ impl Lens {
         } else {
             Err(refused(self.face))
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made::block;
+
+    use super::*;
+
+    /// PF1489: a block's faces are convex along every edge, read under the context's own
+    /// budget: a spent one ends the read as an error, not as a face that is not convex.
+    #[test]
+    fn convexity_is_read_under_the_contexts_budget() {
+        let doc = Document::default();
+        let b = block(&Frame::WORLD, [10.0, 6.0, 4.0].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let face = b.faces().next().unwrap();
+        let mut plain = PlainCx::new();
+        assert_eq!(convex(&b, face, &plain.cx(&doc)), Ok(true));
+        let mut spent = PlainCx::with_budget(0);
+        assert_eq!(
+            convex(&b, face, &spent.cx(&doc)),
+            Err(OffsetError::Exhausted)
+        );
     }
 }

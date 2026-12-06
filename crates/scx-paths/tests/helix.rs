@@ -1252,3 +1252,29 @@ fn a_tilted_screw_is_refused_by_cause() {
         "around"
     );
 }
+
+/// PF1489: the foot that places the section's point on the face spends the context's budget.
+#[test]
+fn a_face_section_ends_by_the_contexts_budget() {
+    let b = block(&xy(), [10.0, 8.0, 6.0].map(Length::from_mm), &doc())
+        .unwrap()
+        .body;
+    let top = top_of(&b, 6.0);
+    let doc = doc();
+    let mut plain = PlainCx::with_budget(0);
+    let spent = face_section_along(
+        &b,
+        top,
+        p3(5.0, 3.0, 6.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        &mut plain.cx(&doc),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &spent,
+            SectionCause::Section(scx_boolean::BooleanError::Exhausted { .. })
+        ),
+        "{spent:?}"
+    );
+}
