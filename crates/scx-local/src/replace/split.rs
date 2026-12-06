@@ -75,8 +75,8 @@ pub(super) struct Split {
     pub(super) a: Point3,
     /// The new vertex's point.
     pub(super) b: Point3,
-    /// The two edges that now end at `b`.
-    pub(super) far: [EdgeId; 2],
+    /// The edges that now end at `b`: two, or three at a corner of coplanar faces.
+    pub(super) far: Vec<EdgeId>,
     /// The two faces the new edge runs between, each with the use of its loop after which
     /// the new edge's use goes, and that use's sense.
     pub(super) ridge: [(FaceId, (EdgeId, Sense), Sense); 2],
@@ -151,7 +151,8 @@ impl Work<'_, '_> {
                 .point();
             round.push((e.id(), [f, g], far));
         }
-        if round.len() != 4 {
+        let n = round.len();
+        if n != 4 && n != 6 {
             return Ok(None);
         }
         // The faces in order round the vertex, `edges[i]` between `faces[i]` and the next.
@@ -159,7 +160,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let (mut faces, mut edges) = (vec![f0, f1], vec![e0]);
-        while edges.len() < 4 {
+        while edges.len() < n {
             let (Some(&last), Some(&at)) = (edges.last(), faces.last()) else {
                 return Ok(None);
             };
@@ -176,9 +177,12 @@ impl Work<'_, '_> {
             let mut sorted = faces.clone();
             sorted.sort_unstable();
             sorted.dedup();
-            sorted.len() != 4
+            sorted.len() != n
         } {
             return Ok(None);
+        }
+        if n == 6 {
+            return self.coplanar_corner(v, old, &faces, &edges, &round);
         }
         let at = |i: usize| faces.get(i % 4).copied().ok_or_else(|| absent(v.into()));
         let edge = |i: usize| edges.get(i % 4).copied().ok_or_else(|| absent(v.into()));
@@ -560,6 +564,127 @@ impl Work<'_, '_> {
             .map(|n| n.as_vec().dot(x - s.point(uv))))
     }
 
+    /// The split of a corner of three planes, each of two faces that touch there only (a
+    /// boss under a plate whose back face stands in the boss's back plane, #26124): six
+    /// plane faces round `v`, each opposite pair (`F_i`, `F_{i+3}`) of one plane, one side
+    /// of a pair moved. The pin closes the moved face's neighbour's loop with a gap segment
+    /// along the coplanar face's edge and splits that edge at its end
+    /// (`step_gaps::close_loop_gaps`, `split_edges_at_step_corners`); here the vertex is
+    /// split as four planes split it, the new edge on an unmoved pair `F_k`, `F_{k+3}`
+    /// between `A = F_k ∩ F_{k+1} ∩ F_{k+2}` (the vertex kept, with edges `k..k+2`) and
+    /// `B = F_{k+3} ∩ F_{k+4} ∩ F_{k+5}` (a new vertex, with edges `k+3..k+5`). Of the two
+    /// unmoved pairs, the one whose edges between kept faces reach their new corner along
+    /// their own runs: an edge of two kept faces keeps its line, so its corner must stand on
+    /// it, between its ends (the pin's gap end on the edge between its vertices). Every
+    /// point is three planes' meet; `None` where not exactly one pair holds.
+    fn coplanar_corner(
+        &self,
+        v: VertexId,
+        old: Point3,
+        faces: &[FaceId],
+        edges: &[EdgeId],
+        round: &[(EdgeId, [FaceId; 2], Point3)],
+    ) -> Result<Option<Split>, LocalError> {
+        let body = self.body;
+        let tol = self.tol;
+        let mut was: Vec<Flat> = Vec::new();
+        let mut now: Vec<Flat> = Vec::new();
+        let mut moved: Vec<bool> = Vec::new();
+        for &f in faces {
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            let (Some(w), Some(n)) = (Flat::of(face.surface()), Flat::of(self.surface_of(f)?))
+            else {
+                return Ok(None);
+            };
+            was.push(w);
+            now.push(n);
+            moved.push(self.new.contains_key(&f) && face.surface() != self.surface_of(f)?);
+        }
+        let far_of = |e: EdgeId| round.iter().find(|r| r.0 == e).map(|r| r.2);
+        let gone = || absent(v.into());
+        let face = |i: usize| faces.get(i % 6).copied().ok_or_else(gone);
+        let edge = |i: usize| edges.get(i % 6).copied().ok_or_else(gone);
+        let flat = |of: &[Flat], i: usize| of.get(i % 6).copied().ok_or_else(gone);
+        let is_moved = |i: usize| moved.get(i % 6).copied().ok_or_else(gone);
+        // Each opposite pair of one plane, faced one way: the far ends of each face's edges
+        // at `v` (edges `i - 1` and `i`) on its partner's old plane.
+        for i in 0..6 {
+            let (p, q) = (flat(&was, i)?, flat(&was, i + 3)?);
+            if p.n.dot(q.n) <= 0.0 {
+                return Ok(None);
+            }
+            for e in [edge(i + 5)?, edge(i)?] {
+                let Some(far) = far_of(e) else {
+                    return Ok(None);
+                };
+                if q.height(far).abs() > tol {
+                    return Ok(None);
+                }
+            }
+        }
+        if !moved.iter().any(|&m| m) {
+            return Ok(None);
+        }
+        // Whether edge `e`, of two kept faces, reaches `x` along its own line between its
+        // ends; any other edge is met at its corner by its new section.
+        let reaches = |e: EdgeId, x: Point3| -> Result<bool, LocalError> {
+            let [f, g] = self.fins(e)?;
+            if self.new.contains_key(&f) || self.new.contains_key(&g) || x.distance(old) <= tol {
+                return Ok(true);
+            }
+            let Some(far) = far_of(e) else {
+                return Ok(false);
+            };
+            let ge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            let EdgeShape::Curve { curve, .. } = &ge.geometry().shape else {
+                return Ok(false);
+            };
+            if curve.as_line().is_none() {
+                return Ok(false);
+            }
+            let d = far - old;
+            let len = d.length();
+            let t = (x - old).dot(d) / (len * len);
+            let off = ((x - old) - d * t).length();
+            Ok(off <= tol && t * len > tol && (1.0 - t) * len > tol)
+        };
+        let mut found: Option<(usize, Point3, Point3)> = None;
+        for k in 0..3 {
+            if is_moved(k)? || is_moved(k + 3)? {
+                continue;
+            }
+            let a = meet(
+                [flat(&now, k)?, flat(&now, k + 1)?, flat(&now, k + 2)?],
+                tol,
+            );
+            let b = meet(
+                [flat(&now, k + 3)?, flat(&now, k + 4)?, flat(&now, k + 5)?],
+                tol,
+            );
+            let (Some(a), Some(b)) = (a, b) else {
+                continue;
+            };
+            if a.distance(b) <= tol {
+                continue;
+            }
+            let mut holds = true;
+            for j in 0..3 {
+                holds &= reaches(edge(k + j)?, a)? && reaches(edge(k + 3 + j)?, b)?;
+            }
+            if holds {
+                if found.is_some() {
+                    return Ok(None);
+                }
+                found = Some((k, a, b));
+            }
+        }
+        let Some((k, a, b)) = found else {
+            return Ok(None);
+        };
+        let far = (3..6).map(|j| edge(k + j)).collect::<Result<_, _>>()?;
+        self.planned_on(v, [a, b], [face(k)?, face(k + 3)?], far, edges)
+    }
+
     /// The split at `v` with ridge pair `k` and corners `a`, `b` (module docs).
     #[allow(clippy::too_many_arguments)]
     fn planned(
@@ -572,11 +697,24 @@ impl Work<'_, '_> {
         edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
         edges: &[EdgeId],
     ) -> Result<Option<Split>, LocalError> {
-        let body = self.body;
         // `F_{k+1}`'s edges end at `a`, `F_{k+3}`'s at `b`.
-        let far = [edge(k + 2)?, edge(k + 3)?];
+        let far = vec![edge(k + 2)?, edge(k + 3)?];
+        self.planned_on(v, [a, b], [at(k)?, at(k + 2)?], far, edges)
+    }
+
+    /// The split at `v` with corners `a`, `b`, the new edge between faces `ridge` and the
+    /// edges `far` ending at `b`; `None` where a ridge face passes `v` other than once.
+    fn planned_on(
+        &self,
+        v: VertexId,
+        [a, b]: [Point3; 2],
+        ridge_faces: [FaceId; 2],
+        far: Vec<EdgeId>,
+        edges: &[EdgeId],
+    ) -> Result<Option<Split>, LocalError> {
+        let body = self.body;
         let mut ridge = Vec::new();
-        for f in [at(k)?, at(k + 2)?] {
+        for f in ridge_faces {
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             let mut passage = None;
             for lp in &face.record().loops {
@@ -624,7 +762,7 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
     let lineage = |_| absent(v.into());
     let w = draft.add_vertex(VertexRecord::new(split.b))?;
     draft.derive(w, Origin::Vertex(v)).map_err(lineage)?;
-    for e in split.far {
+    for &e in &split.far {
         let geom = draft.edge_mut(e).ok_or_else(|| absent(e.into()))?;
         for end in &mut geom.ends {
             if *end == v {

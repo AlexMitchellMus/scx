@@ -48,6 +48,8 @@ mod extremes;
 mod least;
 mod stretch;
 
+use stretch::Stretch;
+
 pub use extremes::PairExtreme;
 pub use least::{PairLeast, PairValue};
 
@@ -504,9 +506,10 @@ impl Curve {
     ///
     /// Two curves with a line of answers (concentric circles in one plane for the common
     /// normals, parallel stretches) are answered as stretches ([`PairZero::to`]): a pair the
-    /// test cannot settle is tested as a stretch first. Answers filling a whole area (both
-    /// equations zero everywhere there) have no stretch: the search then runs out of its
-    /// budget.
+    /// test cannot settle is tested as a stretch first, unless the answers there are proved
+    /// isolated (curves crossing at a small angle, or touching: `stretch` module docs).
+    /// Answers filling a whole area (both equations zero everywhere there) have no stretch:
+    /// the search then runs out of its budget.
     ///
     /// # Errors
     ///
@@ -597,14 +600,16 @@ fn zero_search(
                     limit(this, over, ranges[0]),
                     limit(other, other_over, ranges[1]),
                 ];
-                stack.push((ranges, limits));
+                stack.push((ranges, limits, false));
             }
         }
     }
     let mut proved: Vec<PairZero> = Vec::new();
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
     let mut pieces = Vec::new();
-    while let Some((ranges, limits)) = stack.pop() {
+    // each pair carries whether its answers are already proved isolated (no stretch in it,
+    // nor in its parts), so the stretch test is not run again on its parts
+    while let Some((ranges, limits, isolated)) = stack.pop() {
         if !keep(ranges) {
             continue;
         }
@@ -631,20 +636,26 @@ fn zero_search(
                     });
                 }
             }
+            Normal::Small if isolated => near.push(ranges),
             Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
-                Some(piece) => pieces.push(piece),
-                None => near.push(ranges),
+                Stretch::Line(piece) => pieces.push(piece),
+                Stretch::Isolated | Stretch::Open => near.push(ranges),
             },
             Normal::Split(spread) => {
-                if let Some(piece) = stretch::stretch(sys, ranges, limits, tol) {
-                    pieces.push(piece);
-                    continue;
-                }
+                let isolated = isolated
+                    || match stretch::stretch(sys, ranges, limits, tol) {
+                        Stretch::Line(piece) => {
+                            pieces.push(piece);
+                            continue;
+                        }
+                        Stretch::Isolated => true,
+                        Stretch::Open => false,
+                    };
                 charge(budget, stop)?;
                 match halves(ranges, spread) {
                     Some([lo, hi]) => {
-                        stack.push((hi, limits));
-                        stack.push((lo, limits));
+                        stack.push((hi, limits, isolated));
+                        stack.push((lo, limits, isolated));
                     }
                     None => near.push(ranges),
                 }

@@ -29,6 +29,18 @@
 //! derivatives): on a stretch `g′` and `g″` are nought, so this bound closes as the cube of
 //! the box and the pieces are about `∛tol` long rather than `√tol`. Pieces that meet are
 //! joined, and small unproved pairs touching a stretch are its ends.
+//!
+//! Within the tolerance is not a line of answers: two curves that cross at a small angle,
+//! or touch (`y = x²` and `y = 2x²`), stay within the tolerance of each other over a short
+//! run about the meeting. So a pair is no stretch where, following some way, `h = 0` is a
+//! curve over the pair (`h_v` of one sign) along which the other equation is proved strictly
+//! monotone (`k′ = k_u − k_v h_u / h_v` of one sign: at most one answer, which the Krawczyk
+//! test proves once the pair is small enough) or strictly convex or concave (`k″` of one
+//! sign: at most two, a touch left to the search as a small unproved pair). On a line of
+//! answers `k` is nought along the curve, so `k′` and `k″` are too and their enclosures
+//! hold 0: no line is lost. A contact of higher order (`k′` and `k″` both nought at it, as
+//! the common normal where two circles touch inside each other) is not told apart this way
+//! and is still answered as a short stretch about it.
 
 use std::cmp::Ordering;
 
@@ -114,36 +126,19 @@ impl Sys<'_> {
         }
     }
 
-    /// The second derivative along the curve `h = 0` of the other equation `k` over `ranges`,
-    /// `u` running (`s` where `by_s`) and `h` the first equation where `first`:
-    /// `k_uu + 2k_uv v′ + k_vv v′² + k_v v″`, with `v′ = −h_u / h_v` and
-    /// `v″ = −(h_uu + 2h_uv v′ + h_vv v′²) / h_v`.
-    fn curvature(&self, ranges: [[f64; 2]; 2], by_s: bool, first: bool) -> Ivl {
+    /// The two equations over `ranges` to second order, from jets of the curves.
+    fn second(&self, ranges: [[f64; 2]; 2]) -> [Dual2; 2] {
         let [[a0, a1], [b0, b1]] = ranges;
         let [a, b] = self.curves;
         let ja = a.enclose_derivs_over::<3>(Ivl::new(a0, a1));
         let jb = b.enclose_derivs_over::<3>(Ivl::new(b0, b1));
-        let [g0, g1] = diff::equations::<Dual2>(self.equations, &derivs3(&ja), &derivs3(&jb));
-        let (h, k) = if first { (g0, g1) } else { (g1, g0) };
-        let parts = |g: Dual2| {
-            if by_s {
-                (g.d.s, g.d.t, g.ss, g.st, g.tt)
-            } else {
-                (g.d.t, g.d.s, g.tt, g.st, g.ss)
-            }
-        };
-        let (hu, hv, huu, huv, hvv) = parts(h);
-        let (_, kv, kuu, kuv, kvv) = parts(k);
-        let vp = hu.div_ulp(hv).times_point(-1.0);
-        let vp2 = square(vp);
-        let vpp = huu
-            .add_ulp(huv.mul_ulp(vp).times_point(2.0))
-            .add_ulp(hvv.mul_ulp(vp2))
-            .div_ulp(hv)
-            .times_point(-1.0);
-        kuu.add_ulp(kuv.mul_ulp(vp).times_point(2.0))
-            .add_ulp(kvv.mul_ulp(vp2))
-            .add_ulp(kv.mul_ulp(vpp))
+        diff::equations::<Dual2>(self.equations, &derivs3(&ja), &derivs3(&jb))
+    }
+
+    /// The second derivative along the curve `h = 0` of the other equation `k` over `ranges`
+    /// ([`bend`]).
+    fn curvature(&self, ranges: [[f64; 2]; 2], by_s: bool, first: bool) -> Ivl {
+        bend(self.second(ranges), by_s, first)
     }
 
     /// The jets of the two curves over `ranges` (a point where a range is one).
@@ -163,22 +158,106 @@ const fn pick(x: [Ivl; 2], first: bool) -> (Ivl, Ivl) {
     if first { (x0, x1) } else { (x1, x0) }
 }
 
-/// The stretch in `ranges`, if one is proved there (module docs).
+/// The second derivative along the curve `h = 0` of the other equation `k`, `g` the
+/// equations to second order, `u` running (`s` where `by_s`) and `h` the first equation
+/// where `first`: `k_uu + 2k_uv v′ + k_vv v′² + k_v v″`, with `v′ = −h_u / h_v` and
+/// `v″ = −(h_uu + 2h_uv v′ + h_vv v′²) / h_v`.
+fn bend(g: [Dual2; 2], by_s: bool, first: bool) -> Ivl {
+    let [g0, g1] = g;
+    let (h, k) = if first { (g0, g1) } else { (g1, g0) };
+    let parts = |g: Dual2| {
+        if by_s {
+            (g.d.s, g.d.t, g.ss, g.st, g.tt)
+        } else {
+            (g.d.t, g.d.s, g.tt, g.st, g.ss)
+        }
+    };
+    let (hu, hv, huu, huv, hvv) = parts(h);
+    let (_, kv, kuu, kuv, kvv) = parts(k);
+    let vp = hu.div_ulp(hv).times_point(-1.0);
+    let vp2 = square(vp);
+    let vpp = huu
+        .add_ulp(huv.mul_ulp(vp).times_point(2.0))
+        .add_ulp(hvv.mul_ulp(vp2))
+        .div_ulp(hv)
+        .times_point(-1.0);
+    kuu.add_ulp(kuv.mul_ulp(vp).times_point(2.0))
+        .add_ulp(kvv.mul_ulp(vp2))
+        .add_ulp(kv.mul_ulp(vpp))
+}
+
+/// The four ways of following one equation along the other's running parameter:
+/// `(by_s, first)`, `s` running where `by_s`, the first equation held where `first`.
+const WAYS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
+
+/// `(h_u, h_v, k_u, k_v)` from the Jacobian `j`, `h` the held equation.
+const fn slopes(j: [[Ivl; 2]; 2], by_s: bool, first: bool) -> (Ivl, Ivl, Ivl, Ivl) {
+    let [[j00, j01], [j10, j11]] = j;
+    let (du, dv) = if by_s {
+        ([j00, j10], [j01, j11])
+    } else {
+        ([j01, j11], [j00, j10])
+    };
+    let (hu, ku) = pick(du, first);
+    let (hv, kv) = pick(dv, first);
+    (hu, hv, ku, kv)
+}
+
+/// What [`stretch`] says of a pair of ranges.
+pub(super) enum Stretch {
+    /// A stretch is proved there.
+    Line(Piece),
+    /// Its answers are proved isolated: no stretch there, nor in any part of it.
+    Isolated,
+    /// Neither.
+    Open,
+}
+
+/// The stretch in `ranges`, if one is proved there, or whether its answers are proved
+/// isolated (module docs).
 pub(super) fn stretch(
     sys: &Sys<'_>,
     ranges: [[f64; 2]; 2],
     limits: [[f64; 2]; 2],
     tol: f64,
-) -> Option<Piece> {
+) -> Stretch {
     let (ja, jb) = sys.jets(ranges);
-    let (_, [[j00, j01], [j10, j11]]) = sys.equations(&ja, &jb);
+    let (_, j) = sys.equations(&ja, &jb);
+    let [[j00, j01], [j10, j11]] = j;
     // a regular Jacobian leaves the box to the Krawczyk test
     if !holds_zero(j00.mul_ulp(j11).sub_ulp(j01.mul_ulp(j10))) {
-        return None;
+        return Stretch::Open;
     }
-    [(true, true), (true, false), (false, true), (false, false)]
+    // where `h = 0` is a curve `v(u)` over the pair (`h_v` of one sign) along which the
+    // other equation is strictly monotone (`k′ = k_u − k_v h_u / h_v` of one sign), its
+    // answers there are isolated, no line: a crossing the Krawczyk test proves once the
+    // pair is small enough
+    let monotone = WAYS.into_iter().any(|(by_s, first)| {
+        let (hu, hv, ku, kv) = slopes(j, by_s, first);
+        !holds_zero(hv) && !holds_zero(ku.sub_ulp(kv.mul_ulp(hu.div_ulp(hv))))
+    });
+    if monotone {
+        return Stretch::Isolated;
+    }
+    let Some(piece) = WAYS
         .into_iter()
         .find_map(|(by_s, first)| along(sys, ranges, limits, tol, by_s, first))
+    else {
+        return Stretch::Open;
+    };
+    // and where it is strictly convex or concave along it (`k″` of one sign), at most two:
+    // a touch (the curves within the tolerance about one point and parting on both sides
+    // of it) is no line either, and is left to the search as a small pair
+    let g = sys.second(ranges);
+    let bent = WAYS.into_iter().any(|(by_s, first)| {
+        let (_, hv, _, _) = slopes(j, by_s, first);
+        !holds_zero(hv) && !holds_zero(bend(g, by_s, first))
+    });
+    if bent {
+        Stretch::Isolated
+    } else {
+        Stretch::Line(piece)
+    }
 }
 
 fn along(

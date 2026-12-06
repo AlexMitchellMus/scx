@@ -2932,7 +2932,12 @@ fn pairs(
                     // Each window is cut to what the intersector reads: a procedural face
                     // read through its net is cut to the net's knots (`read_as` holds the
                     // strip past them in the gap).
-                    let (wa, wb) = (one_period(&ta.0, ua), one_period(&tb.0, ub));
+                    // Each cut on the face's own surface first: a procedural face's window a
+                    // rounding past its seam is cut back to it there (PF1280, 23057).
+                    let (wa, wb) = (
+                        one_period(&ta.0, one_period(sa, ua)),
+                        one_period(&tb.0, one_period(sb, ub)),
+                    );
                     let seams = [seams(face_a, wa), seams(face_b, wb)];
                     let within = res.approx();
                     let (na, nb) = (&*ta.0, &*tb.0);
