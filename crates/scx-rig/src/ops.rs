@@ -16,13 +16,14 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
+use scx_paths::Caused as _;
 use scx_planar::{Corner, Region, SegmentKind, find_profiles};
 use scx_surface::Plane;
 use scx_taper::Taper;
 
 use crate::json::{field, get, num, nums};
 
-use crate::profile::{Placed, placed, point, points, vector};
+use crate::profile::{Placed, arc_mids, placed, point, points, vector};
 use crate::{Land, Operand, input, landed};
 use scx_num::vector3d::Point3;
 
@@ -304,9 +305,11 @@ fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     if !whole && get(p, "cap").as_bool() == Some(false) {
         return Err(Land::Unsupported("revolve open".into()));
     }
-    // the profile's plane: through the axis and the profile point farthest from it
+    // the profile's plane: through the axis and the profile point farthest from it (an
+    // arc's middle counted: a half circle's ends and centre may all lie on the axis)
     let off = points(get(p, "profile"))
         .into_iter()
+        .chain(arc_mids(get(p, "profile")))
         .map(|q| {
             let d = q - o;
             d - axis * d.dot(axis)
@@ -341,47 +344,62 @@ fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     joined(bodies, cx)
 }
 
-/// `sweep` (profile, path, frame, cap): `scx_make::sweep` along a path of lines with the
-/// profile kept normal to it (`frame: follow`). A curved path, another frame rule and an open
-/// sweep are not mapped yet.
+/// `sweep` (profile, path, frame, cap): `scx_paths::sweep_point_path` of each region the
+/// profile bounds along the path's pieces (lines, arcs, NURBS: `scx_paths::curve_segs`), the
+/// pin's `sweep_placed`. `frame: follow` keeps the profile square to the path (the plane at the
+/// path's start across its tangent, [`scx_make::Orientation::Perpendicular`]); `translate`
+/// carries it as drawn ([`scx_make::Orientation::Parallel`], in the profile's own plane, with
+/// no least crossing: the pin's `SweepFrame::Translate` takes any path that leaves that plane).
+/// Along lines and arcs the sweep is exact; along a NURBS piece it is Sampled
+/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is not mapped yet.
 fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
-    if get(p, "frame").as_str() != Some("follow") {
-        return Err(Land::Unsupported("sweep frame".into()));
-    }
+    let translate = match get(p, "frame").as_str() {
+        Some("follow") => false,
+        Some("translate") => true,
+        _ => return Err(input("sweep", "frame")),
+    };
     if get(p, "cap").as_bool() == Some(false) {
         return Err(Land::Unsupported("sweep open".into()));
     }
-    let mut pieces = Vec::new();
-    for piece in get(p, "path").as_array().into_iter().flatten() {
-        let Some(l) = field(piece, "line") else {
-            return Err(Land::Unsupported("sweep curved path".into()));
-        };
-        let (Some(from), Some(to)) = (point(get(l, "start")), point(get(l, "end"))) else {
-            return Err(input("sweep", "path"));
-        };
-        pieces.push(scx_make::Piece::Line { from, to });
+    let path_land = |e: scx_paths::PathCause| landed(e.kind(), e.name());
+    let mut segs = Vec::new();
+    for side in crate::space::sides(get(p, "path"))? {
+        let span = [side.interval.min(), side.interval.max()];
+        segs.extend(scx_paths::curve_segs(&side.curve, span).map_err(path_land)?);
     }
-    let Some(&scx_make::Piece::Line { from, to }) = pieces.first() else {
-        return Err(input("sweep", "path"));
-    };
-    let t = to - from;
-    let hint = if t.z.abs() < 0.9 * t.length() {
-        Vec3::Z
+    let (from, t) = scx_paths::along_segs(&segs, 0.0).map_err(path_land)?;
+    let zone = cx.doc.resolution().zone().mm();
+    let (frame, orientation) = if translate {
+        let drawn = section_plane(get(p, "profile"), zone)
+            .ok_or_else(|| Land::Unsupported("sweep profile in no plane".into()))?;
+        let frame = Frame::new(from, drawn.z().as_vec(), drawn.x().as_vec())
+            .ok_or_else(|| input("sweep", "frame"))?;
+        let parallel = scx_make::Orientation::Parallel {
+            least_crossing: 0.0,
+        };
+        (frame, parallel)
     } else {
-        Vec3::X
+        let hint = if t.z.abs() < 0.9 * t.length() {
+            Vec3::Z
+        } else {
+            Vec3::X
+        };
+        let frame = Frame::new(from, t, hint).ok_or_else(|| input("sweep", "frame"))?;
+        (frame, scx_make::Orientation::Perpendicular)
     };
-    let frame = Frame::new(from, t, hint).ok_or_else(|| input("sweep", "frame"))?;
-    let path = scx_make::Path::new(&pieces, cx.doc.resolution())
-        .map_err(|e| Land::Refused(format!("sweep_path {e:?}").replace(' ', "_")))?;
+    let path = scx_paths::PointPath {
+        pieces: vec![scx_paths::PathPiece::Segs(segs)],
+    };
+    let shape = scx_make::PathFrame::Shaped(scx_make::Shape {
+        orientation,
+        ..scx_make::Shape::PLAIN
+    });
     let mut bodies = Vec::new();
     for r in regions("sweep", get(p, "profile"), &frame, cx)? {
-        bodies.push(made(scx_make::sweep(
-            &r,
-            &frame,
-            &path,
-            &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-            cx,
-        ))?);
+        let mut budget = cx.budget();
+        let made = scx_paths::sweep_point_path(&r, &frame, &path, &shape, cx, &mut budget)
+            .map_err(|e| landed(e.kind(), e.name()))?;
+        bodies.push(made.body);
     }
     joined(bodies, cx)
 }

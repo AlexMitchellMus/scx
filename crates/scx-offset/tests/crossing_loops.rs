@@ -463,6 +463,27 @@ fn a_plates_hole_tangent_to_its_side_once_shelled_is_refused_as_walls_that_touch
     );
 }
 
+/// An open face with a hole (#854's plate, its top holed by the r 2 hole at x = 4.5) shelled
+/// either way: its rim is never written straight into the body, whose writer takes only
+/// one-loop rims, so the holed rim is the Boolean's (the pin's `shell_brep_full` sets no rule
+/// on the open face's loops; PF1278). Inward, the floor is the 1442 case above; outward, the
+/// grown plate is the box 43 x 43 from z = -1.5 to 10 less the hole moved in to r 0.5, and the
+/// shell is that less the plate.
+#[test]
+fn a_plate_open_at_its_holed_top_shells_either_way() {
+    let b = op(
+        &block([0.0; 3], [40.0, 40.0, 10.0]),
+        &cylinder([4.5, 20.0, -1.0], 2.0, 12.0),
+        BooleanOp::Subtract,
+    );
+    let top = flat_at(&b, 10.0, 1e-9);
+    let s = with_cx(|cx| shell(&b, &[top], mm(1.5), Join::Extend, cx)).unwrap();
+    assert_eq!(class(&s.body), Class::Solid);
+    let plate = 40.0 * 40.0 * 10.0 - PI * 2.0 * 2.0 * 10.0;
+    let grown = 43.0 * 43.0 * 11.5 - PI * 0.5 * 0.5 * 11.5;
+    near("plate out", vol(&s.body), grown - plate, 1e-9).unwrap();
+}
+
 /// solidcore#1442's local form: the same plate with its hole at x = 5 and its side x = 0
 /// moved in to x = 3. The hole's wall (x 3..7) is then tangent to the moved side at (3, 20),
 /// so the top and bottom faces have loops that touch without crossing.

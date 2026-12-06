@@ -429,6 +429,47 @@ fn a_half_disc_on_the_axis_sweeps_a_sphere() {
     }
 }
 
+/// A half annulus on its diameter (outer arc, a line on the axis, the inner arc back, a
+/// line on the axis) turns whole to a ball with a ball-shaped hollow: two shells apart, the
+/// inner one a void's lining (sweeps/450, which the pin builds as a hollow ball of two
+/// faces). A partial turn's caps join them into one shell.
+#[test]
+fn a_half_annulus_on_the_axis_sweeps_a_hollow_ball() {
+    let (big, r) = (3.0, 1.5);
+    let p = vec![
+        arc([0.0, 1.0], [0.0, 1.0 - big], [0.0, 1.0 + big], true),
+        ln([0.0, 1.0 + big], [0.0, 1.0 + r]),
+        arc([0.0, 1.0], [0.0, 1.0 + r], [0.0, 1.0 - r], false),
+        ln([0.0, 1.0 - r], [0.0, 1.0 - big]),
+    ];
+    for frame in [plain(), tilted()] {
+        for t in turns() {
+            let (body, faces) = make(core::slice::from_ref(&p), &frame, t);
+            let f = fraction(t);
+            let caps = if f < 1.0 {
+                PI * (big * big - r * r)
+            } else {
+                0.0
+            };
+            let want = [
+                4.0 / 3.0 * PI * (big * big * big - r * r * r) * f,
+                4.0 * PI * (big * big + r * r) * f + caps,
+            ];
+            assert_mass(&body, &frame, want, &format!("hollow ball {t:?}"));
+            assert_eq!(
+                wall_kinds(&body, &faces.walls[0]),
+                ["sphere", "axis", "sphere", "axis"]
+            );
+            if t == Turn::Full {
+                // two spheres: each shell a sphere (chi 2), a void inside the solid
+                assert_closed_with(&body, 4, [3, 4], Tolerance::default());
+            } else {
+                assert_closed_solid(&body, 0);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_circle_off_the_axis_sweeps_a_ring_torus() {
     let (big, r) = (6.0, 2.0);

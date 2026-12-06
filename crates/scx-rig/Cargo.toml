@@ -23,6 +23,7 @@ scx-offset = { path = "../scx-offset" }
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 scx-taper = { path = "../scx-taper" }
+scx-paths = { path = "../scx-paths" }
 
 [dev-dependencies]
 scx-mass = { path = "../scx-mass" }

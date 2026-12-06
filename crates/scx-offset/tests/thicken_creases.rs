@@ -10,6 +10,9 @@
 //!   arcs, integrated in closed form);
 //! - a half disc creased into the half cylinder standing on its arc: the offsets meet in a
 //!   half circle, each way (Pappus over half a turn of an L-shaped section).
+//! - a plate creased into a quarter of a torus's upper half: the offsets (a plane and a torus)
+//!   have no closed-form meet, so the crease's image is the general intersector's traced
+//!   branch, held to the volume of the slab-and-shell union integrated independently.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_2, PI};
@@ -29,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, Thicken, thicken};
 use scx_planar::{Region, Segment};
 use scx_stitch::{Want, stitch};
-use scx_surface::{Cylinder, Surface};
+use scx_surface::{Cylinder, Surface, Torus};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -210,4 +213,111 @@ fn a_half_disc_creased_into_its_standing_half_cylinder_thickens_each_way() {
     // Outside: {r 0..6, z -1..0} with {r 5..6, z 0..6}.
     let outside = (r + 1.0) * (r + 1.0) / 2.0 + ((r + 1.0) * (r + 1.0) - r * r) / 2.0 * h;
     held(&half_cup(), toward([0.0, 2.0, -0.5], 1.0), PI * outside);
+}
+
+/// The plate `x 4..16, z 0..5` in the plane `y = 0` less the half disc of radius 3 about
+/// `(10, 0, 0)`, creased along that half circle into the quarter of the upper half of the torus
+/// (major 10, minor 3, about `z`) that runs from it into `y > 0`. The plate's rims beside the
+/// crease ends run along `z = 0`, as the torus's equators do, so both layers share the wall
+/// plane `z = 0` there.
+fn plate_and_tube() -> Brep {
+    let plate = region_sheet(
+        frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        vec![
+            Segment::arc(p(10.0, 0.0), p(13.0, 0.0), p(7.0, 0.0), Sense::Forward),
+            Segment::line(p(7.0, 0.0), p(4.0, 0.0)),
+            Segment::line(p(4.0, 0.0), p(4.0, 5.0)),
+            Segment::line(p(4.0, 5.0), p(16.0, 5.0)),
+            Segment::line(p(16.0, 5.0), p(16.0, 0.0)),
+            Segment::line(p(16.0, 0.0), p(13.0, 0.0)),
+        ],
+    );
+    let torus = Surface::Torus(
+        Torus::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(10.0),
+            mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    joined(&[plate, on_box(&torus, 0.0, 0.0, 0.25, 0.5)])
+}
+
+/// The torus shell `3..4` about its tube circle over a quarter turn, for `z >= 0`.
+fn quarter_shell() -> f64 {
+    // Pappus: the half annulus of area pi (16 - 9) / 2 at centroid radius 10 (it is centred on
+    // the tube circle, so its centroid's radius is the major radius), over a quarter turn.
+    PI * (16.0 - 9.0) / 2.0 * 10.0 * FRAC_PI_2
+}
+
+/// Composite Simpson's rule of `f` over `a..b` in `n` (even) steps.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|k| f64::from(if k % 2 == 1 { 4 } else { 2 }) * f(a + h * f64::from(k)))
+        .sum();
+    (f(a) + inner + f(b)) * h / 3.0
+}
+
+/// The thickened plate-and-tube: the union of the plate's slab `S` (`y 0..1` over the plate)
+/// less the tube's inside (`d < 3`, `d` the distance to the tube circle) and the torus shell
+/// `T`, which is `|S| + |T| - |S n {d <= 4}|` (the slab lies in `x, y, z >= 0`, inside the
+/// quarter turn). For each `y` and `z <= 4` the slab's `x` with `d <= 4` is the interval
+/// `sqrt((10 -+ s)^2 - y^2)`, `s = sqrt(16 - z^2)`, which holds the half disc's cut-out
+/// `10 -+ sqrt(9 - z^2)` and lies inside `4..16`; its length less the cut-out, integrated with
+/// `z = 4 sin(t)`, is analytic in `t` and `y`.
+fn plate_and_tube_inside() -> f64 {
+    let rows = |y: f64| {
+        simpson(
+            |t: f64| {
+                let s = 4.0 * fmath::cos(t);
+                let x = |r: f64| (r * r - y * y).sqrt();
+                (x(10.0 + s) - x(10.0 - s)) * s
+            },
+            0.0,
+            FRAC_PI_2,
+            512,
+        )
+    };
+    let near = simpson(rows, 0.0, 1.0, 64) - PI * 9.0 / 2.0;
+    let slab = 12.0 * 5.0 - PI * 9.0 / 2.0;
+    slab + quarter_shell() - near
+}
+
+/// Where the plate's and the torus's offsets meet (`y = 1` and the tube of radius 4) there is
+/// no closed form: the crease's image is the general intersector's traced branch, its ends
+/// where it crosses the shared wall plane `z = 0`. The result is held to its volume (the
+/// union of the plate's slab outside the tube and the torus's shell, integrated
+/// independently), the check, a second run's bytes and a spline crease edge.
+#[test]
+fn a_plate_creased_into_a_torus_thickens_inside_its_corner_by_a_traced_meet() {
+    let sheet = plate_and_tube();
+    let how = toward([10.0, 0.5, 4.0], 1.0);
+    let made = thick(&sheet, how).unwrap_or_else(|e| panic!("{e:?}"));
+    let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    let again = thick(&sheet, how).unwrap();
+    assert_eq!(
+        scx_record::encode(&made).unwrap(),
+        scx_record::encode(&again).unwrap()
+    );
+    let v = vol(&made);
+    let want = plate_and_tube_inside();
+    close(v, want);
+    // A crease edge whose meet is traced: no line or circle among the result's edges joins
+    // the two layers' offsets there.
+    let traced = made
+        .edges()
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(traced >= 1, "{traced}");
 }

@@ -44,17 +44,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin, LoopRecord,
     Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -216,6 +216,7 @@ pub fn thicken(
     }
     let mut budget = cx.budget();
     let stop = cx.stop;
+    let mark = cx.scratch.owed_mark();
     let read = Read::of(sheet_body, &mut budget, stop)?;
     let how = read.side(sheet_body, how, &mut budget, stop)?;
     let [lo, hi] = how.span();
@@ -257,7 +258,7 @@ pub fn thicken(
         Moved::Whole(done) => return Ok(*done),
     };
     if kept != 0.0 {
-        kept_layer.write_over(&mut draft, &read.faces, cx)?;
+        kept_layer.write_over(&mut draft, &read.faces, cx, &mut budget)?;
     }
     let work = build(
         &mut draft,
@@ -266,8 +267,10 @@ pub fn thicken(
         [&kept_layer, &new_layer],
         kept < new,
         cx,
+        &mut budget,
     )?;
-    let (made, changes) = draft
+    let sampled = !kept_layer.records.is_empty() || !new_layer.records.is_empty();
+    let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
     // A single plane face's prism cannot cross itself and a spline sheet's is proved not to
@@ -276,7 +279,15 @@ pub fn thicken(
     if !read.single_plane && read.spline.is_none() {
         gate(&made, cx)?;
     }
-    Ok(Done::new(made, changes, Report::empty(work)))
+    let mut report = Report::empty(work);
+    // A crease image taken by the pin's sampled span test (`traced_meet`) owes its bound.
+    if sampled {
+        cx.scratch.owe(Owed::TracedSpan, None);
+        if let Some(warnings) = record_owed(&mut made, cx.scratch, mark) {
+            report.warnings.extend(warnings);
+        }
+    }
+    Ok(Done::new(made, changes, report))
 }
 
 /// Two unit vectors are one direction (a smooth join, one normal at a vertex).
@@ -375,6 +386,9 @@ struct Layer {
     /// The recorded gap of each edge whose image on its spline face's net is fitted, for its
     /// use there (the pcurve is the source's).
     bounds: BTreeMap<EdgeId, Arc<Recorded>>,
+    /// The record of each crease image traced and taken by the pin's sampled span test
+    /// ([`traced_meet`]), for its edge.
+    records: BTreeMap<EdgeId, Arc<Recorded>>,
 }
 
 fn sigma_of(sigma: &BTreeMap<FaceId, f64>, f: FaceId) -> Result<f64, OffsetError> {
@@ -952,6 +966,7 @@ impl Read {
         }
         let mut edges = BTreeMap::new();
         let mut bounds = BTreeMap::new();
+        let mut records = BTreeMap::new();
         let mut refit = Vec::new();
         for (&id, &kind) in &self.kinds {
             let e = body.edge(id).ok_or_else(defect)?;
@@ -997,7 +1012,11 @@ impl Read {
                     let end = curve.point(interval.max());
                     let hint = start + (self.up(a, f)? + self.up(a, g)?) * (h / 2.0);
                     let met = if let Some(line) = plane_meet(sf, sg, hint, end - start) {
-                        Some((Curve::Line(line), *interval))
+                        Some(Met {
+                            curve: Curve::Line(line),
+                            interval: *interval,
+                            record: None,
+                        })
                     } else {
                         let hint_b = end + (self.up(b, f)? + self.up(b, g)?) * (h / 2.0);
                         let boxes = [f, g].map(|k| body.face(k).and_then(scx_brep::Face::uv_box));
@@ -1009,13 +1028,16 @@ impl Read {
                             body.resolution(),
                             budget,
                             stop,
-                        )
+                        )?
                     };
-                    let (met, near) = met.ok_or_else(|| sheet(SheetWhy::Crease { edge: id }))?;
+                    let met = met.ok_or_else(|| sheet(SheetWhy::Crease { edge: id }))?;
                     refit.push(id);
+                    if let Some(r) = met.record {
+                        records.insert(id, r);
+                    }
                     EdgeShape::Curve {
-                        curve: met,
-                        interval: near,
+                        curve: met.curve,
+                        interval: met.interval,
                     }
                 }
                 _ => return Err(defect()),
@@ -1039,8 +1061,9 @@ impl Read {
             let Some(EdgeShape::Curve { curve, interval }) = edges.get_mut(&id) else {
                 return Err(defect());
             };
-            let foot = |p: Point3| curve.invert(p, None).ok().map(|i| i.foot().at);
-            let (Some(ta), Some(tb)) = (foot(pa), foot(pb)) else {
+            let ta = curve_foot(curve, pa, budget, stop)?.map(|(t, _)| t);
+            let tb = curve_foot(curve, pb, budget, stop)?.map(|(t, _)| t);
+            let (Some(ta), Some(tb)) = (ta, tb) else {
                 return Err(sheet(SheetWhy::Corner { vertex: a }));
             };
             // On a conic each end is read in the turn nearest the image's interval so far (the
@@ -1089,6 +1112,7 @@ impl Read {
             edges,
             points,
             bounds,
+            records,
         })
     }
 
@@ -1141,6 +1165,10 @@ impl Read {
             }
             Curve::Circle(_) | Curve::Ellipse(_) => {
                 conic_on_plane(curve, pl.frame().origin(), n, vertex.point()).ok_or_else(fail)?
+            }
+            Curve::Nurbs(_) => {
+                nurbs_on_plane(curve, pl, vertex.point(), body.resolution(), budget, stop)?
+                    .ok_or_else(fail)?
             }
             _ => return Err(fail()),
         };
@@ -1240,9 +1268,14 @@ fn plane_meet(a: &Surface, b: &Surface, hint: Point3, along: Vec3) -> Option<Lin
 /// face's uv box (a closed-form offset keeps its source's uv) and the hints' feet, half as
 /// large again on each side; the meet is looked for there only.
 ///
-/// `None` where the pair has no closed form here (the general intersector's traced meet is
-/// not built yet), the offsets do not cross there, or the nearest piece is not a line,
-/// circle or ellipse: the crease is then refused.
+/// Where the pair has no closed form, the general intersector's branch ([`traced_meet`]).
+///
+/// `None` where the offsets do not cross there, the nearest closed-form piece is not a line,
+/// circle or ellipse, or no branch is taken: the crease is then refused.
+///
+/// # Errors
+///
+/// [`traced_meet`]'s stop and budget.
 fn crease_meet(
     surfaces: [&Surface; 2],
     boxes: [Option<scx_num::extent2d::Extent2d>; 2],
@@ -1251,7 +1284,7 @@ fn crease_meet(
     res: scx_num::units::Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Curve, Extent1d)> {
+) -> Result<Option<Met>, OffsetError> {
     use scx_ssi::analytic::{Contact, Intersection, intersect};
     let extent = |s: &Surface, uv_box: Option<scx_num::extent2d::Extent2d>, budget: &mut Budget| {
         let feet = hints
@@ -1267,48 +1300,308 @@ fn crease_meet(
         clamped(over.expanded_relative(0.5)?, &s.domain())
     };
     let ([sa, sb], [ba, bb]) = (surfaces, boxes);
-    let ea = extent(sa, ba, budget)?;
-    let eb = extent(sb, bb, budget)?;
-    let scx_surface::Closed::Solved(Intersection::Pieces { curves, .. }) =
-        intersect(sa, &ea, sb, &eb, [scx_num::units::Accuracy::ZERO; 2], res)
-    else {
-        return None;
+    let (Some(ea), Some(eb)) = (extent(sa, ba, budget), extent(sb, bb, budget)) else {
+        return Ok(None);
     };
-    let far = |c: &Curve| {
-        hints.iter().try_fold(0.0, |sum, &p| {
-            c.invert(p, None).ok().map(|i| sum + i.foot().distance)
-        })
+    let far = |c: &Curve, budget: &mut Budget| -> Result<Option<f64>, OffsetError> {
+        let mut sum = 0.0;
+        for &p in &hints {
+            let Some((_, d)) = curve_foot(c, p, budget, stop)? else {
+                return Ok(None);
+            };
+            sum += d;
+        }
+        Ok(Some(sum))
     };
-    let met = curves
-        .into_iter()
-        .filter(|c| c.contact == Contact::Transversal)
-        .filter(|c| {
-            matches!(
-                c.curve,
-                Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)
-            )
-        })
-        .filter_map(|c| far(&c.curve).map(|d| (d, c.curve)))
-        .min_by(|a, b| a.0.total_cmp(&b.0))?
-        .1;
-    // Turned to run as the source does at its start.
-    let (curve, interval) = source;
-    let along = *curve.jet::<1>(interval.min(), Approach::Above).d.first()?;
-    let at = met.invert(hints[0], None).ok()?.foot().at;
-    let ahead = *met.jet::<1>(at, Approach::Above).d.first()?;
+    let (met, record) = match intersect(sa, &ea, sb, &eb, [Accuracy::ZERO; 2], res) {
+        scx_surface::Closed::Solved(Intersection::Pieces { curves, .. }) => {
+            let mut nearest: Option<(f64, Curve)> = None;
+            for c in curves.into_iter().filter(|c| {
+                c.contact == Contact::Transversal
+                    && matches!(
+                        c.curve,
+                        Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)
+                    )
+            }) {
+                if let Some(d) = far(&c.curve, budget)?
+                    && nearest.as_ref().is_none_or(|(n, _)| d < *n)
+                {
+                    nearest = Some((d, c.curve));
+                }
+            }
+            let Some((_, met)) = nearest else {
+                return Ok(None);
+            };
+            (met, None)
+        }
+        scx_surface::Closed::General => {
+            match traced_meet([sa, sb], [&ea, &eb], far, res, budget, stop)? {
+                Some(m) => m,
+                None => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    turned(met, record, source, hints, budget, stop)
+}
+
+/// The meet `met` turned to run as the source edge does at its start, with its span between
+/// the hints (the second on past the first round a conic).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] for a NURBS meet's inversion.
+fn turned(
+    met: Curve,
+    record: Option<Arc<Recorded>>,
+    (curve, interval): (&Curve, Extent1d),
+    hints: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Met>, OffsetError> {
+    let Some(&along) = curve.jet::<1>(interval.min(), Approach::Above).d.first() else {
+        return Ok(None);
+    };
+    let Some((at, _)) = curve_foot(&met, hints[0], budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(&ahead) = met.jet::<1>(at, Approach::Above).d.first() else {
+        return Ok(None);
+    };
     let met = if ahead.dot(along) < 0.0 {
         met.reversed()
     } else {
         met
     };
-    // Its parameters at the hints, the second on past the first round a conic.
-    let [ta, tb] = hints.map(|p| met.invert(p, None).ok().map(|i| i.foot().at));
-    let (ta, tb) = (ta?, tb?);
+    let (Some((ta, _)), Some((tb, _))) = (
+        curve_foot(&met, hints[0], budget, stop)?,
+        curve_foot(&met, hints[1], budget, stop)?,
+    ) else {
+        return Ok(None);
+    };
     let tb = match met {
         Curve::Circle(_) | Curve::Ellipse(_) if tb <= ta => tb + core::f64::consts::TAU,
         _ => tb,
     };
-    Some((met, Extent1d::new(ta, tb)?))
+    Ok(Extent1d::new(ta, tb).map(|interval| Met {
+        interval,
+        curve: met,
+        record,
+    }))
+}
+
+/// The foot of `p` on `c`, a NURBS curve's by the certified search charged to `budget`
+/// ([`Curve::invert_within`]): its parameter and distance. `None` where the curve has no
+/// foot (a NURBS curve with a weight that is not positive), which refuses the crease.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] for the search's stop and budget.
+fn curve_foot(
+    c: &Curve,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, OffsetError> {
+    match c.invert_within(p, None, budget, stop) {
+        Ok(i) => {
+            let f = i.foot();
+            Ok(Some((f.at, f.distance)))
+        }
+        Err(scx_curve::CurveError::Stopped) => Err(OffsetError::Stopped),
+        Err(scx_curve::CurveError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(_) => Ok(None),
+    }
+}
+
+/// A crease's image on the new layer: its curve, its span, and the record of a traced one
+/// taken by the pin's sampled span test (`None`: exact, or within the resolution).
+struct Met {
+    curve: Curve,
+    interval: Extent1d,
+    record: Option<Arc<Recorded>>,
+}
+
+/// The share of the approximation tolerance the general intersector is asked to trace a
+/// crease's meet within (scx-local replace's `TRACE_ASK`: its chords' sag is held within half
+/// of what it is asked, and its bound a few times that sag).
+const TRACE_ASK: f64 = 0.25;
+
+/// A traced crease meet: its curve and the record of one taken by the sampled span test.
+type Traced = (Curve, Option<Arc<Recorded>>);
+
+/// Where two offsets with no closed-form meet cross (row `PF1049`; the pin's shell executive
+/// meets them by its surface intersector, `SurfaceIntersector`, which marches the curve and
+/// takes each span by its sampled test `test_span_accuracy`): the general intersector's
+/// branch nearest the crease's ends moved up (`far`, the sum of their distances).
+///
+/// The pin makes no certified attempt: it takes every span by its sampled test. scx traces
+/// the branch certified first (an scx improvement over the pin, not a retry: the branch is
+/// one trace, read once). A branch within [`TRACE_ASK`] of the approximation tolerance is
+/// taken as certified, with no record. A looser one is taken only where the pin's sampled
+/// span test passes on its Hermite refit ([`general::refit`]), recorded Sampled owing
+/// `Owed::TracedSpan` with its sampled deviation, as scx-local replace and the Boolean take
+/// one (rows `BO40`, `PT16b`); a branch where the surfaces touch is not taken.
+///
+/// `None` (the crease refused) where the intersector refuses the pair, no branch is near,
+/// or the refit's test fails.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] for the intersector's or the
+/// refit's stop and budget.
+fn traced_meet(
+    [sa, sb]: [&Surface; 2],
+    [ea, eb]: [&scx_num::extent2d::Extent2d; 2],
+    far: impl Fn(&Curve, &mut Budget) -> Result<Option<f64>, OffsetError>,
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, OffsetError> {
+    use scx_ssi::SsiError;
+    use scx_ssi::analytic::Contact;
+    use scx_ssi::general::{self, OnSurface};
+    // The intersector's refusal of the pair refuses the crease; a stop or a spent budget is
+    // the call's.
+    let ended = |e: SsiError| match e {
+        SsiError::Stopped => Err(OffsetError::Stopped),
+        SsiError::Budget(_) => Err(OffsetError::Exhausted),
+        _ => Ok(None),
+    };
+    let within = res.approx();
+    let traced = match general::intersect(
+        sa,
+        ea,
+        sb,
+        eb,
+        [Accuracy::ZERO; 2],
+        res,
+        within * TRACE_ASK,
+        budget,
+        stop,
+    ) {
+        Ok(t) => t,
+        Err(e) => return ended(e),
+    };
+    let mut nearest = None;
+    for b in traced
+        .branches
+        .iter()
+        .filter(|b| b.contact() == Contact::Transversal)
+    {
+        if let Some(d) = far(&Curve::Nurbs(Arc::clone(&b.curve)), budget)?
+            && nearest.is_none_or(|(n, _)| d < n)
+        {
+            nearest = Some((d, b));
+        }
+    }
+    let Some((_, branch)) = nearest else {
+        return Ok(None);
+    };
+    let c = &branch.certificate;
+    let loose = c.curve.to_surfaces() > within
+        || c.on_surface
+            .iter()
+            .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
+    if !loose {
+        return Ok(Some((Curve::Nurbs(Arc::clone(&branch.curve)), None)));
+    }
+    // Owed::TracedSpan: the pin's sampled span test, not a bound (module `sampled` of
+    // scx-ssi's general intersector).
+    let refit = match general::refit(
+        &branch.curve,
+        &branch.pcurves,
+        branch.contact(),
+        [sa, sb],
+        within.mm(),
+        budget,
+        stop,
+    ) {
+        Ok(r) => r,
+        Err(e) => return ended(e),
+    };
+    let Some((fit, _, taken)) = refit.filter(|(_, _, t)| t.owed == Owed::TracedSpan) else {
+        return Ok(None);
+    };
+    let record = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(taken.dev)).unwrap_or(Accuracy::ZERO),
+        basis: Basis::Sampled {
+            owed: Owed::TracedSpan,
+        },
+    });
+    Ok(Some((Curve::Nurbs(Arc::new(fit)), Some(record))))
+}
+
+/// Where a traced crease image `curve` (a NURBS curve over its whole domain) crosses the plane
+/// `pl`: the crossing nearest `near` (the source vertex), by the certified curve-surface
+/// intersector. The plane is searched over a square about `near`'s foot as wide as the
+/// curve's ends are from `near`. `None` where it does not cross.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]; the intersector's other
+/// refusals refuse the corner (`None`).
+fn nurbs_on_plane(
+    curve: &Curve,
+    pl: &Plane,
+    near: Point3,
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, OffsetError> {
+    use scx_surface::{CurveSurfaceHit, SurfaceError};
+    let Curve::Nurbs(n) = curve else {
+        return Ok(None);
+    };
+    let span = n.domain();
+    let reach = [span.min(), span.max()]
+        .map(|t| (curve.point(t) - near).length())
+        .into_iter()
+        .fold(0.0, f64::max);
+    let foot = pl.invert(near, None).foot().at;
+    let Some(on) = scx_num::extent2d::Extent2d::from_bounds(
+        foot.x - reach,
+        foot.y - reach,
+        foot.x + reach,
+        foot.y + reach,
+    ) else {
+        return Ok(None);
+    };
+    let hits = match scx_surface::intersect_curve(
+        curve,
+        &span,
+        &Surface::Plane(*pl),
+        &on,
+        res,
+        budget,
+        stop,
+    ) {
+        Ok(h) => h,
+        Err(SurfaceError::Stopped) => return Err(OffsetError::Stopped),
+        Err(SurfaceError::Exhausted(_)) => return Err(OffsetError::Exhausted),
+        Err(_) => return Ok(None),
+    };
+    Ok(hits
+        .into_iter()
+        .filter_map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => Some(point),
+            CurveSurfaceHit::Overlap { .. } => None,
+        })
+        .min_by(|a, b| (*a - near).length().total_cmp(&(*b - near).length())))
+}
+
+/// The fitted pcurves of a layer's face, each accepted only where its certified gap is within
+/// D10's sum, so no edge's accuracy is raised (as the Boolean's `imprint::certified` takes
+/// them): an unproven fit, or one past the edge's reach plus the zone, refuses the crease,
+/// named by its sheet edge (`back` of the fitted edge).
+fn held_fits(
+    fitted: &[scx_brep::FittedUse],
+    back: impl Fn(EdgeId) -> EdgeId,
+) -> Result<(), OffsetError> {
+    match fitted.iter().find(|u| !u.proved || u.raise.is_some()) {
+        Some(u) => Err(sheet(SheetWhy::Crease { edge: back(u.edge) })),
+        None => Ok(()),
+    }
 }
 
 /// `t` moved by whole turns to lie nearest `to`.
@@ -1362,6 +1655,7 @@ impl Layer {
             edges,
             points,
             bounds: BTreeMap::new(),
+            records: BTreeMap::new(),
         }
     }
 
@@ -1372,6 +1666,7 @@ impl Layer {
         draft: &mut Draft,
         faces: &[FaceId],
         cx: &Cx<'_>,
+        budget: &mut Budget,
     ) -> Result<(), OffsetError> {
         for (&v, &p) in &self.points {
             let rec = draft.vertex_mut(v).ok_or_else(defect)?;
@@ -1381,7 +1676,7 @@ impl Layer {
         for (&e, shape) in &self.edges {
             let rec = draft.edge_mut(e).ok_or_else(defect)?;
             rec.shape = shape.clone();
-            rec.accuracy = None;
+            rec.accuracy = self.records.get(&e).cloned();
         }
         for (&f, s) in &self.faces {
             draft.face_mut(f).ok_or_else(defect)?.surface = s.clone();
@@ -1398,9 +1693,12 @@ impl Layer {
                 }
                 continue;
             }
-            draft
-                .write_pcurves(f, cx.doc)
+            // A traced crease image has no exact pcurve: it is fitted (a use with an exact
+            // one does no fitting work).
+            let fitted = draft
+                .write_pcurves_fitting(f, cx.doc, budget, cx.stop)
                 .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
+            held_fits(&fitted, |e| e)?;
         }
         Ok(())
     }
@@ -1467,6 +1765,7 @@ fn build(
     layers: [&Layer; 2],
     kept_low: bool,
     cx: &Cx<'_>,
+    budget: &mut Budget,
 ) -> Result<u64, OffsetError> {
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
@@ -1518,9 +1817,9 @@ fn build(
         else {
             return Err(defect());
         };
-        let id = draft
-            .add_edge(EdgeGeom::new(shape.clone(), [na, nb]))
-            .map_err(table)?;
+        let mut geom = EdgeGeom::new(shape.clone(), [na, nb]);
+        geom.accuracy = new.records.get(&e.id()).cloned();
+        let id = draft.add_edge(geom).map_err(table)?;
         draft
             .derive(id, Origin::Offset(Entity::Edge(e.id())))
             .map_err(lineage)?;
@@ -1557,9 +1856,17 @@ fn build(
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(defect)?;
-            draft
-                .exact_loops(&surface, &loops, cx.doc)
-                .map_err(pcurve)?
+            // A traced crease image has no exact pcurve: it is fitted (a use with an exact
+            // one does no fitting work, and is written as `exact_loops` writes it).
+            let (records, fitted) = draft
+                .fitted_loops(&surface, &loops, &[], cx.doc, budget, cx.stop)
+                .map_err(pcurve)?;
+            held_fits(&fitted, |n| {
+                ne.iter()
+                    .find_map(|(&old, &new)| (new == n).then_some(old))
+                    .unwrap_or(n)
+            })?;
+            records
         };
         let id = draft
             .add_face(FaceRecord::new(surface, sides(!kept_low, sigma), records))
