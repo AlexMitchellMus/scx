@@ -79,6 +79,24 @@ pub enum Turn {
     },
 }
 
+/// How a revolve treats its profile, beyond the region and the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevolveOptions {
+    /// Whether each run of arcs of one circle (one centre and sense, end to end) turns as
+    /// that circle's one wall (the pin's `join_profile_arcs`, #18538, the pin's Revolve
+    /// feature's default and SolidCraft's `revolve(.., join_arcs)`), or each arc as a wall
+    /// of its own (the pin's `Brep::revolve`). Either way [`RevolveFaces::walls`] names a
+    /// wall for each segment as given.
+    pub join_arcs: bool,
+}
+
+impl Default for RevolveOptions {
+    /// Arcs joined, as [`revolve`] does.
+    fn default() -> Self {
+        Self { join_arcs: true }
+    }
+}
+
 /// What one profile segment revolved to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wall {
@@ -143,9 +161,26 @@ pub fn revolve(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
+    revolve_with(region, frame, turn, RevolveOptions::default(), cx)
+}
+
+/// [`revolve`] made as `options` say: with `join_arcs` off, every arc turns as a wall of its
+/// own (the pin's `Brep::revolve`, which SolidCraft calls for a revolve that does not join
+/// its arcs).
+///
+/// # Errors
+///
+/// As [`revolve`].
+pub fn revolve_with(
+    region: &Region,
+    frame: &Frame,
+    turn: Turn,
+    options: RevolveOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, frame, turn, false, *doc)?;
+    let plan = Plan::new(region, frame, turn, false, options, *doc)?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
     let walls = build.walls()?;
     let (start, end) = if plan.partial {
@@ -173,7 +208,7 @@ pub fn revolve_sheet(
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, frame, turn, false, *doc)?;
+    let plan = Plan::new(region, frame, turn, false, RevolveOptions::default(), *doc)?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
     let walls = build.walls()?;
     Ok(Made {
@@ -193,7 +228,14 @@ pub(crate) fn revolve_cavity<'d>(
     frame: &Frame,
     doc: Document,
 ) -> Result<(Assembly<'d>, Vec<Wall>, Reach), MakeError> {
-    let plan = Plan::new(region, frame, Turn::Full, true, doc)?;
+    let plan = Plan::new(
+        region,
+        frame,
+        Turn::Full,
+        true,
+        RevolveOptions::default(),
+        doc,
+    )?;
     let reach = plan.reach();
     let mut build = Build::new(&plan, asm, false);
     let mut walls = build.walls()?;
@@ -382,6 +424,7 @@ impl Plan {
         frame: &Frame,
         turn: Turn,
         cavity: bool,
+        options: RevolveOptions,
         doc: Document,
     ) -> Result<Self, MakeError> {
         if region.resolution() != doc.resolution() {
@@ -466,7 +509,12 @@ impl Plan {
         for (l, lp) in loops.iter().enumerate() {
             let mut out = Vec::with_capacity(lp.segments().len());
             let mut same = Vec::new();
-            for run in arc_runs::join_circle_arcs(lp.segments()) {
+            let runs = if options.join_arcs {
+                arc_runs::join_circle_arcs(lp.segments())
+            } else {
+                arc_runs::lone(lp.segments())
+            };
+            for run in runs {
                 if let [first, rest @ ..] = run.members.as_slice()
                     && !rest.is_empty()
                 {

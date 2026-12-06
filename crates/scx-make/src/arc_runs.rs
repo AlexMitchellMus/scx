@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A profile loop's runs of arcs of one circle, joined before a revolve turns them so the
 //! run gets one wall (the pin's `join_profile_arcs`, #18538, which the pin's Revolve feature
-//! takes by default). Every revolve here joins; the walls are still reported per segment as
-//! given, each segment of a run naming the run's wall.
+//! takes by default). A revolve joins unless told not to (`RevolveOptions::join_arcs`); the
+//! walls are still reported per segment as given, each segment of a run naming the run's wall.
 
 use scx_num::fmath;
 use scx_planar::{Segment, Sense};
@@ -15,6 +15,18 @@ pub(crate) struct Run {
     pub(crate) members: Vec<usize>,
 }
 
+/// The closed loop `segments` with every segment a run of its own.
+pub(crate) fn lone(segments: &[Segment]) -> Vec<Run> {
+    segments
+        .iter()
+        .enumerate()
+        .map(|(i, &segment)| Run {
+            segment,
+            members: vec![i],
+        })
+        .collect()
+}
+
 /// The closed loop `segments` with each run of arcs of one circle that meet end to end (the
 /// same centre and sense, the end of one exactly the start of the next) joined into one arc.
 /// A loop that is all one such run is its whole circle, its seam where [`Segment::Circle`]
@@ -22,16 +34,7 @@ pub(crate) struct Run {
 /// are kept as given. A run may cross the loop's start.
 pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
     let n = segments.len();
-    let lone = || {
-        segments
-            .iter()
-            .enumerate()
-            .map(|(i, &segment)| Run {
-                segment,
-                members: vec![i],
-            })
-            .collect()
-    };
+    let lone = || lone(segments);
     let joins = |i: usize, j: usize| match (segments.get(i), segments.get(j)) {
         (
             Some(&Segment::Arc {

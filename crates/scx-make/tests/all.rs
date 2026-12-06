@@ -63,6 +63,7 @@ mod revolve_area_tp;
 mod revolve_axis;
 mod revolve_cubic;
 mod revolve_ellipse;
+mod revolve_options;
 mod revolve_sheet_tp;
 mod round;
 mod screw;
