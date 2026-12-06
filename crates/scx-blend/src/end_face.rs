@@ -317,6 +317,7 @@ fn end_cut(
             on_face: Some(pcurve_of(&cut, end, over, res).map_err(CornerError::Pcurve)?),
             curve: cut,
             over,
+            standoff: None,
             sampled: None,
             stands: None,
         });
@@ -332,6 +333,7 @@ fn end_cut(
         over: m.over,
         on_blend,
         on_face: Some(on_face),
+        standoff: None,
         sampled: Some(Arc::new(Recorded {
             acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
             basis: Basis::Sampled {
@@ -507,6 +509,7 @@ pub(crate) fn mitre(
             over: m.over,
             on_blend: on,
             on_face: None,
+            standoff: None,
             sampled: Some(Arc::clone(&sampled)),
             stands: None,
         };

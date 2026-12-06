@@ -33,7 +33,7 @@ use scx_surface::{Definition, Surface, collapses_everywhere};
 use crate::blends::round_radius;
 use crate::error::{OffsetError, OffsetSurfaceError, Part};
 use crate::faces::offsets_by;
-use crate::join::{Join, offset_faces_by};
+use crate::join::{Join, offset_body_by};
 use crate::shell::{Shelled, by_boolean, wall};
 use crate::surface::offset_over;
 
@@ -168,8 +168,7 @@ pub(crate) fn hollow_dropped(
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();
-    let other =
-        offset_faces_by(&source, &asks, Join::Extend, cx).map_err(|e| wall(e, thickness))?;
+    let other = offset_body_by(&source, &asks, Join::Extend, cx).map_err(|e| wall(e, thickness))?;
     // The source's cone apexes take the ball about them, as on the shell's direct route (the
     // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
     let other = crate::apex::capped(&source, &asks, Join::Extend, other, cx)

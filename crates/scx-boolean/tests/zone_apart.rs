@@ -20,6 +20,7 @@ use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cylinder};
@@ -187,7 +188,7 @@ fn two_pins_a_zone_apart_join_a_plate() {
 /// the turn (PF783).
 #[test]
 fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
-    let (mut fails, mut stray) = (Vec::new(), 0);
+    let mut fails = Vec::new();
     for (k, turn) in Turn::all().iter().enumerate() {
         let slab = turn.block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
         let low = turn.block([-1.0, 0.0, 10.0], [2.0, 2.0, 2.0]);
@@ -198,12 +199,14 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
                 for swap in [false, true] {
                     let made = union(&slab, first, swap).and_then(|b| union(&b, then, swap));
                     let case = format!("turn {k}, step {z} zones, {order}, swap {swap}");
-                    // The step within 1e-9 of one zone, in the turned frame: the tie. Each
-                    // run of the two tops' rims reads one verdict (PF605 step 1), so every
-                    // order builds; the pin builds the one it was asked, exactly one, with
-                    // both tops.
-                    let at_zone = k == 1 && (z - 1.0).abs() < 1e-9;
-                    let slack = match (k, z < 1.0 + 1e-9) {
+                    // The tie: the step within the rounding of copies at the case's size
+                    // of one zone, the one allowance past the tolerance every site reads
+                    // (`rounding_of_copies`, PF1179). Either answer is right there, joined
+                    // or apart, never a top joined in part; each run of the two tops' rims
+                    // reads one verdict (PF605 step 1), so every order builds.
+                    let tie =
+                        (s - ZONE).abs() <= rounding_of_copies(size_of(&[&slab, &low, &high])).mm();
+                    let slack = match (k, z < 1.0 || tie) {
                         (_, false) => 0.0,
                         (0, true) => 4.0 * s,
                         (_, true) => f64::INFINITY,
@@ -215,16 +218,14 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
                     let Ok(b) = made else { continue };
                     let got = [b.faces().count(), b.edges().count(), b.vertices().count()];
                     let (joined, apart) = ([11, 24, 16], [13, 30, 20]);
-                    // Nearer one zone than the heights' rounding, either is right.
-                    let ok = match z {
-                        z if (z - 1.0).abs() < 1e-9 => got == joined || got == apart,
-                        z if z < 1.0 => got == joined,
-                        _ => got == apart,
+                    let ok = if tie {
+                        got == joined || got == apart
+                    } else if z < 1.0 {
+                        got == joined
+                    } else {
+                        got == apart
                     };
-                    if !ok && at_zone && got == [12, 27, 18] {
-                        // Open (PF605) too: one top joined in part, one vertex left on its run.
-                        stray += 1;
-                    } else if !ok {
+                    if !ok {
                         fails.push(format!("{case}: {got:?}"));
                     }
                 }
@@ -232,7 +233,17 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
         }
     }
     assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
-    assert_eq!(stray, 32, "the rows at the tie with a vertex left");
+}
+
+/// The largest coordinate any of `bodies` reaches: the size the rounding of copies is read
+/// at, as the boolean reads it over both operands.
+fn size_of(bodies: &[&Brep]) -> f64 {
+    bodies
+        .iter()
+        .filter_map(|b| b.bounding_box())
+        .flat_map(|e| [e.min(), e.max()])
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()))
 }
 
 /// PF605 step 1: #22458's shelf (`pf48_49`'s `a_shifted_shelf_joins_across_the_coincidence_window`)

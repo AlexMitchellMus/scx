@@ -2409,15 +2409,16 @@ fn corner_at(
         }
     };
     // a closed round's seam inside its band goes with it (row PF1, the pin's
-    // `seams_short_of_rails`)
-    let short_seams = match (kind, blended.as_slice()) {
-        (CornerKind::Join(_), [e]) if is_closed(body, *e)? => match (bend(e), ctx.ask_of.get(e)) {
-            (Some(b), Some(&i)) => match ctx.asks.get(i).map(|a| &a.size) {
-                Some(Size::Radius(r)) => {
-                    crate::short_seam::short_seams(body, v, *e, &others, b, r.mm())
-                }
-                _ => Vec::new(),
-            },
+    // `seams_short_of_rails`): a closed edge's, or a closed chain's whose links meet there
+    // (a rim split into two edges, row PF1599)
+    let whole = match (kind, blended.as_slice()) {
+        (CornerKind::Join(_), [e]) if is_closed(body, *e)? => Some(*e),
+        (CornerKind::Join(_), [a, b]) if one_closed_chain(ctx, *a, *b) => Some(*a),
+        _ => None,
+    };
+    let short_seams = match whole.map(|e| (e, bend(&e), ctx.ask_of.get(&e))) {
+        Some((e, Some(b), Some(&i))) => match ctx.asks.get(i).map(|a| &a.size) {
+            Some(Size::Radius(r)) => crate::short_seam::short_seams(body, v, e, &others, b, r.mm()),
             _ => Vec::new(),
         },
         _ => Vec::new(),
@@ -2942,6 +2943,18 @@ fn shares_face(body: &Brep, e: EdgeId, o: EdgeId) -> bool {
         return false;
     };
     e.fins().any(|f| o.fins().any(|g| g.face == f.face))
+}
+
+/// Whether `a` and `b` are links of one closed chain, asked as one.
+fn one_closed_chain(ctx: &Ctx<'_>, a: EdgeId, b: EdgeId) -> bool {
+    ctx.ask_of.get(&a).is_some()
+        && ctx.ask_of.get(&a) == ctx.ask_of.get(&b)
+        && ctx.chains.iter().any(|p| {
+            let links = p.chain().links();
+            p.chain().is_closed()
+                && links.iter().any(|l| l.edge() == a)
+                && links.iter().any(|l| l.edge() == b)
+        })
 }
 
 fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {
