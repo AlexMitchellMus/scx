@@ -641,7 +641,12 @@ impl InsertError {
             | Self::FaceClosesToPoint { .. }
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
-            | Self::TooSmall { .. } => ErrorKind::Refused,
+            | Self::TooSmall { .. }
+            // a setback with no corner to set back is the caller's to fix
+            | Self::ViaSetback {
+                why: SetbackWhy::AtEnd,
+                ..
+            } => ErrorKind::Refused,
             Self::Unrolled { why, .. } if why.refuses() => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
@@ -753,13 +758,17 @@ impl InsertError {
                 CornerKind::End(EndKind::RunsOut | EndKind::AtSmooth { .. }) => "BL10",
                 _ => "BL9",
             }),
-            Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
-            Self::EndFaces { .. } => Some("BL14h"),
-            Self::SplitApex { .. } => Some("BL29c"),
-            Self::TurnRefused {
+            Self::ViaSetback {
+                why: SetbackWhy::AtEnd,
+                ..
+            }
+            | Self::TurnRefused {
                 why: crate::SweptRefusal::NoRoom { .. },
                 ..
             } => None,
+            Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
+            Self::EndFaces { .. } => Some("BL14h"),
+            Self::SplitApex { .. } => Some("BL29c"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
@@ -845,6 +854,14 @@ impl fmt::Display for InsertError {
             Self::Crowded { .. } => write!(
                 f,
                 "the chain ends on a face at the vertex, a vertex of more than three edges (row BL14g)"
+            ),
+            Self::ViaSetback {
+                why: SetbackWhy::AtEnd,
+                ..
+            } => write!(
+                f,
+                "a setback was asked at the vertex, where its round ends: only a corner where \
+                 blended edges meet is set back"
             ),
             Self::ViaSetback { event, why, .. } => write!(
                 f,
