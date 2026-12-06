@@ -144,6 +144,34 @@ pub enum TurnChoice {
     Auto,
 }
 
+impl TurnChoice {
+    /// The pin's tie order between choices of one group (`resolve_turn_choice`): `Mitre <
+    /// Auto < Swept`.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Mitre => 0,
+            Self::Auto => 1,
+            Self::Swept => 2,
+        }
+    }
+}
+
+/// One asked edge's turn rule when one blend re-runs edges from several earlier operations
+/// together (the pin's `EdgeTurn`, `blend_with_turns`, row `PF1268`): at a turn of two rounds,
+/// the corner takes the [`TurnChoice`] of whichever blended edge meeting there carries the
+/// highest `group`, ties going `Mitre < Auto < Swept`. So earlier rounds keep their own
+/// choice at the corners they formed, and corners formed by or meeting a later group take
+/// that group's. A turn none of whose edges has a rule takes [`BlendOptions::turn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeTurn {
+    /// The asked edge.
+    pub edge: EdgeId,
+    /// How the turns this edge's group owns are built.
+    pub turn: TurnChoice,
+    /// The chronological precedence group: higher wins where two groups meet at one turn.
+    pub group: u32,
+}
+
 /// How three or more chords or chamfers meeting at a corner are built (rows `BL15`,
 /// `BL22`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -240,6 +268,11 @@ pub enum SetbackWhy {
     /// a law's zero) leave rails on a face they share that are not proved apart there: they
     /// would need a corner between them, however narrow (row PF1255).
     RailsNotApart,
+    /// A setback was asked at a vertex where its round ends rather than meets another: the
+    /// blend sets back only corners of blended edges, so the setback has nothing to set back
+    /// (the pin refuses it as `CornerRefused`, its argument check after #3145; a chamfer's
+    /// setback there is refused as unsupported).
+    AtEnd,
 }
 
 impl fmt::Display for SetbackWhy {
@@ -254,6 +287,7 @@ impl fmt::Display for SetbackWhy {
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
+            Self::AtEnd => "a setback was asked where its round ends, not at a corner",
             Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
         })
     }
@@ -350,17 +384,48 @@ pub struct BlendOptions {
     pub fit: NetFit,
     /// How three or more chords or chamfers meet at a corner (rows `BL15`, `BL22`).
     pub chamfer_corner: ChamferCorner,
-    /// How a turn of two rounds is built (row `PT8b`).
+    /// How a turn of two rounds is built (row `PT8b`), where no edge of the turn has a rule
+    /// in [`BlendOptions::edge_turns`].
     pub turn: TurnChoice,
+    /// Per-edge turn rules (row `PF1268`, the pin's `blend_with_turns`): a turn takes the rule
+    /// of its edge in the highest group ([`EdgeTurn`]). Empty: every turn takes
+    /// [`BlendOptions::turn`].
+    pub edge_turns: Vec<EdgeTurn>,
 }
 
 impl BlendOptions {
+    /// The turn choice at a turn whose blended edges are `blended`: the rule of the edge in
+    /// the highest group, ties by [`TurnChoice::rank`], else [`BlendOptions::turn`] (the pin's
+    /// `resolve_turn_choice`).
+    pub(crate) fn turn_at(&self, blended: &[EdgeId]) -> TurnChoice {
+        self.edge_turns
+            .iter()
+            .filter(|t| blended.contains(&t.edge))
+            .max_by_key(|t| (t.group, t.turn.rank()))
+            .map_or(self.turn, |t| t.turn)
+    }
+
     pub(crate) fn asked(&self, edge: EdgeId, v: VertexId) -> Option<Length> {
         self.setbacks
             .iter()
             .find(|s| s.edge == edge && s.vertex.is_none_or(|x| x == v))
             .map(|s| s.distance)
     }
+}
+
+/// The turn `corner` is asked (its edges' rules, row `PF1268`, else the blend's) and, unless
+/// that is the mitre, whether the swept turn builds it.
+fn asked_turn(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
+    let turn = opts.turn_at(corner.blended());
+    let swept = (turn != TurnChoice::Mitre)
+        .then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
+    (turn, swept)
 }
 
 /// Whether every edge of `blended` is a line by [`crate::flat::line_of`]: a corner BL60
@@ -480,6 +545,19 @@ pub fn classify(
             CornerRoute::Built(event)
         }
     };
+    // a setback asked at this very vertex where the round only ends: there is no corner to set
+    // back, so it is refused, as the pin refuses it, never left unread (the pin's
+    // `arguments_are_checked_before_the_kernel`, PF1372). A setback with no vertex asks for
+    // whichever of its edge's ends are set back, so it is not read here.
+    if let CornerKind::End(kind) = corner.kind()
+        && blended.iter().any(|&e| {
+            opts.setbacks
+                .iter()
+                .any(|s| s.edge == e && s.vertex == Some(v))
+        })
+    {
+        return via(CornerEvent::End(kind), SetbackWhy::AtEnd);
+    }
     match corner.kind() {
         CornerKind::End(EndKind::OnEndFace) => {
             let event = CornerEvent::End(EndKind::OnEndFace);
@@ -590,11 +668,8 @@ pub fn classify(
         // closed form takes the turn, as a crowded one
         // the swept turn where it is asked and built (row PT8b); refused by why where it is
         // asked alone, else the turn's other routes (the pin's Auto)
-        CornerKind::Turn => match (
-            opts.turn,
-            (opts.turn != TurnChoice::Mitre)
-                .then(|| swept::classify(body, plan, asks, corner, opts.turn == TurnChoice::Auto)),
-        ) {
+        // the turn the edges' rules give (row PF1268), else the blend's
+        CornerKind::Turn => match asked_turn(body, plan, asks, corner, opts) {
             (_, Some(Ok(()))) => CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)),
             (TurnChoice::Swept, Some(Err(why))) => CornerRoute::TurnRefused(why),
             _ => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {

@@ -11,9 +11,11 @@
 //! radius of curvature of every piece of its meridian
 //! ([`Part::Everywhere`](crate::Part::Everywhere), [`scx_surface::collapses_everywhere`]).
 //! A cone past its apex and a fold over part of a face are not whole collapses and are not
-//! dropped. Every edge of a dropped face must be proved tangent all along (two fins, within
-//! [`TANGENT_ANGLE`]): the face is then a rolling-ball round of radius at most the wall, so
-//! the body is the opening of the body without it, `delete(body, C)`, and both erode alike.
+//! dropped. Every edge of a dropped face to a face that stays must be proved tangent all along
+//! (two fins, within [`TANGENT_ANGLE`]); an edge between two dropped faces (the mitre of two
+//! rounds meeting at a corner) goes with both (row `PF1404`). The face is then a rolling-ball
+//! round of radius at most the wall, so the body is the opening of the body without it,
+//! `delete(body, C)`, and both erode alike.
 //! The cavity is the offset of that body, and the shell the body less it (the Boolean).
 //! A set with an edge not proved tangent drops nothing, and a face with no neighbour (a
 //! whole ball) is no round and is not dropped.
@@ -70,10 +72,13 @@ pub(crate) fn collapsing(
         let Some(face) = body.face(f) else {
             continue;
         };
+        // An edge between two dropped faces (a mitre of two rounds) goes with both: only the
+        // edges to faces that stay must be tangent.
         let edges: BTreeSet<_> = face
             .uses()
             .map(scx_brep::Use::edge)
             .filter(|e| !matches!(e.shape(), EdgeShape::Collapsed))
+            .filter(|e| !e.fins().all(|n| dropped.contains(&n.face)))
             .map(|e| (e.id(), e.fins().len()))
             .collect();
         for (e, fins) in edges {

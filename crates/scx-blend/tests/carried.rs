@@ -367,3 +367,140 @@ fn a_flat_face_written_as_nurbs_carries_on_as_its_plane() {
         assert_eq!(g.other_side, w.other_side);
     }
 }
+
+/// Row `PF1379` (the pin's ops `plane_face_survives`, new at pin 303f928276): the L keeps a
+/// face on each plane its inner edge's slabs carry on, read through the slab's own frame; a
+/// plane 1 off, or facing the other way, holds no face of it. A frame not finite, or one
+/// whose two directions span no plane, is refused. (The pin has no test of its own.)
+#[test]
+fn a_carried_face_is_found_on_its_plane_and_side() {
+    let b = prism(&L, 10.0);
+    let e = edge_at(&b, Point3::new(20.0, 20.0, 5.0));
+    let survives = |o: Point3, a: Vec3, c: Vec3| {
+        scx_blend::plane_face_survives(&b, o, a, c, &mut Budget::new(1_000_000), &Stop::new())
+    };
+    for c in carried(&b, e, 6.0).unwrap() {
+        assert_eq!(survives(c.origin, c.along, c.across), Ok(true));
+        let n = c.along.cross(c.across);
+        assert_eq!(survives(c.origin + n, c.along, c.across), Ok(false));
+        assert_eq!(survives(c.origin, c.along, -c.across), Ok(false));
+    }
+    let o = Point3::new(20.0, 20.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    assert_eq!(survives(o, z, z * 2.0), Err(CarryError::Argument));
+    assert_eq!(
+        survives(o, Vec3::new(f64::NAN, 0.0, 0.0), z),
+        Err(CarryError::Argument)
+    );
+}
+
+/// The L's inner edge rounded at radius 3: the round's face as it leaves the face y = 20.
+fn rounded_l() -> (Brep, Brep, Vec<(FaceId, EdgeId)>) {
+    let b = prism(&L, 10.0);
+    let e = edge_at(&b, Point3::new(20.0, 20.0, 5.0));
+    let ask = scx_blend::BlendAsk {
+        edges: vec![e],
+        size: scx_blend::Size::Radius(mm(3.0)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = scx_blend::blend(&b, &[ask], &mut cx).unwrap();
+    let round = made.made[0].face();
+    let rounded = made.done.body;
+    let candidates = rounded
+        .face(round)
+        .unwrap()
+        .uses()
+        .map(|u| (round, u.edge().id()))
+        .collect();
+    (b, rounded, candidates)
+}
+
+/// The face of `b` on the plane through `p` whose normal has the larger y.
+fn face_through(b: &Brep, p: Point3) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                let n = Vec3::from(s.frame().z());
+                n.y.abs() > 0.9 && (p - s.frame().origin()).dot(n).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// Row `PF1379` (the pin's ops `rolled_off_other_face`, new at pin 303f928276): the round of
+/// the L's inner edge leaves the face y = 20 tangent along its rail at (23, 20), so it did not
+/// roll off it. Against an L whose face there is turned 1 degree about the rail's line, the
+/// round's normal turns past the pin's 0.25 degrees from that face's, and it rolled off;
+/// turned 0.1 degree, it is within them. Only the rails (along z) are sampled: the round's
+/// arcs at its ends are not. No candidates is no roll; an `along` not finite is refused. (The pin has no test of its own.)
+#[test]
+fn a_round_that_leaves_its_face_at_an_angle_rolled_off_it() {
+    let (b, rounded, candidates) = rounded_l();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rolled = |body: &Brep, other: FaceId, c: &[(FaceId, EdgeId)], along: Vec3| {
+        scx_blend::rolled_off_other_face(
+            body,
+            other,
+            &rounded,
+            c,
+            along,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+    };
+    let rail = Point3::new(23.0, 20.0, 5.0);
+    assert_eq!(
+        rolled(&b, face_through(&b, rail), &candidates, z),
+        Ok(false)
+    );
+    let turned = |deg: f64| {
+        let t = scx_num::fmath::tan(deg.to_radians());
+        let pts = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 20.0 + 17.0 * t],
+            [20.0, 20.0 - 3.0 * t],
+            [20.0, 40.0],
+            [0.0, 40.0],
+        ];
+        prism(&pts, 10.0)
+    };
+    let steep = turned(1.0);
+    assert_eq!(
+        rolled(&steep, face_through(&steep, rail), &candidates, z),
+        Ok(true)
+    );
+    // the arcs at the round's ends run across z: sampled along x, nothing is read
+    assert_eq!(
+        rolled(
+            &steep,
+            face_through(&steep, rail),
+            &candidates,
+            Vec3::new(1.0, 0.0, 0.0)
+        ),
+        Ok(false)
+    );
+    let shallow = turned(0.1);
+    assert_eq!(
+        rolled(&shallow, face_through(&shallow, rail), &candidates, z),
+        Ok(false)
+    );
+    assert_eq!(
+        rolled(&steep, face_through(&steep, rail), &[], z),
+        Ok(false)
+    );
+    assert_eq!(
+        rolled(
+            &b,
+            face_through(&b, rail),
+            &candidates,
+            Vec3::new(f64::NAN, 0.0, 0.0)
+        ),
+        Err(CarryError::Argument)
+    );
+}

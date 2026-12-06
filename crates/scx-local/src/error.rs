@@ -467,6 +467,11 @@ impl fmt::Display for MoveRefusal {
             Self::TouchesBlend { .. } => {
                 f.write_str("the move would tear faces tangent to a blend")
             }
+            Self::LooseTangentEdge { edge, gap } => write!(
+                f,
+                "the moved face no longer meets the round it was tangent to along edge {edge}: \
+                 it moved {gap:e} mm off, turned, and nothing closes the gap"
+            ),
         }
     }
 }
@@ -696,7 +701,6 @@ impl fmt::Display for ReplaceUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Procedural { .. } => f.write_str("a replaced face, its new surface or a neighbour is procedural"),
-            Self::TangentMeet { .. } => f.write_str("the new edge's surfaces meet tangent"),
             Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
             Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
             Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),

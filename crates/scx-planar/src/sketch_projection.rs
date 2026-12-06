@@ -27,8 +27,13 @@
 //! | [`has_parallel_projection`] | `spline_projection::has_parallel_projection` (`prism::read::parallel_curves`) |
 //! | [`project_full_ellipse`]  | `spline_projection::full_ellipse_projection` |
 //! | [`circle_edge`]           | `spline_projection::circle_projection` |
+//! | [`end_tangent_circle`]    | `spline_projection::end_tangent_circle_projection` |
 //! | [`cylinder_projection`]   | `spline_projection::cylinder_projection` (`prism::read::circular_boundary`) |
 //! | [`project_edge_curve`]    | ops `projected_edge` and `projected_part` over a curve |
+//!
+//! The native-edge reads ([`read_in_plane`], [`has_parallel_projection`], [`circle_edge`],
+//! [`classify_pieces`], [`project_edge_curve`]) take the caller's work budget and stop: each
+//! is the pin's plain form and its `*_within` form at once (PF1390; the pin's `NET_WORK`).
 //!
 //! The kernel and ops layers of the pin are one function each here (research 88 R10K2).
 //! A control spline is a [`NurbsCurve`] (the pin's `PlanarSpline`), checked and bounded by
@@ -66,12 +71,12 @@
 use core::fmt;
 
 use scx_curve::{Circle, Curve, Ellipse};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{EFF_ZERO, is_square_to_radius_2d, tangent_arc_centre_2d, unit_between_2d};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -174,13 +179,25 @@ pub enum SketchProjectionError {
     OutOfRange,
     /// A control spline is refused.
     Control(ControlError),
+    /// The read ran past the caller's work budget (`SketchProjectionError::Exhausted` names
+    /// it). The pin's `*_within` reads degrade instead (an edge past the body's `NET_WORK` is
+    /// not read, a spline whose joint merge it cannot pay is classified unmerged); scx refuses,
+    /// so an answer never depends on how much budget was left.
+    Exhausted(Exhausted),
+    /// The caller stopped the read.
+    Stopped(Stopped),
 }
 
 impl SketchProjectionError {
-    /// Always [`ErrorKind::Refused`](scx_num::error::ErrorKind::Refused).
+    /// [`ErrorKind::Refused`](scx_num::error::ErrorKind::Refused), or the budget's and the
+    /// stop's own kinds.
     #[must_use]
     pub const fn kind(&self) -> scx_num::error::ErrorKind {
-        scx_num::error::ErrorKind::Refused
+        match self {
+            Self::Exhausted(e) => e.kind(),
+            Self::Stopped(e) => e.kind(),
+            Self::OutOfRange | Self::Control(_) => scx_num::error::ErrorKind::Refused,
+        }
     }
 
     /// A stable name.
@@ -189,6 +206,8 @@ impl SketchProjectionError {
         match self {
             Self::OutOfRange => "sketch_projection_out_of_range",
             Self::Control(e) => e.name(),
+            Self::Exhausted(e) => e.name(),
+            Self::Stopped(e) => e.name(),
         }
     }
 }
@@ -198,11 +217,33 @@ impl fmt::Display for SketchProjectionError {
         match self {
             Self::OutOfRange => f.write_str("the projected geometry exceeds the sketch's limits"),
             Self::Control(e) => e.fmt(f),
+            Self::Exhausted(e) => e.fmt(f),
+            Self::Stopped(e) => e.fmt(f),
         }
     }
 }
 
 impl core::error::Error for SketchProjectionError {}
+
+impl From<Exhausted> for SketchProjectionError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for SketchProjectionError {
+    fn from(e: Stopped) -> Self {
+        Self::Stopped(e)
+    }
+}
+
+/// Charges `units` of work to `budget` after polling `stop`: one unit per control point read,
+/// tested or merged (the 12-06 budget units: one charged evaluation each).
+fn charge(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), SketchProjectionError> {
+    stop.check()?;
+    budget.charge(u64::try_from(units).unwrap_or(u64::MAX))?;
+    Ok(())
+}
 
 impl From<ControlError> for SketchProjectionError {
     fn from(e: ControlError) -> Self {
@@ -611,6 +652,23 @@ pub fn project_fit(
     Ok(coalesce_linear(out))
 }
 
+/// The visits [`merge_joints`] makes on `curve`: each control for each distinct interior knot
+/// (it offers each for removal, working through the whole spline); none for a spline it
+/// returns as it is. The pin's `spline_projection::merge_planar_joints_cost` (one
+/// `JOINT_MERGE_UNITS` a visit).
+fn merge_joints_cost(curve: &NurbsCurve<2>) -> usize {
+    if curve.degree() < 2 || curve.weights().is_some_and(|w| w.iter().any(|&w| w != 1.0)) {
+        return 0;
+    }
+    let (lo, hi) = curve.knot_vector().ends();
+    let interior = curve
+        .knot_vector()
+        .breakpoints()
+        .filter(|&(u, _)| lo < u && u < hi)
+        .count();
+    interior.saturating_mul(curve.points().len())
+}
+
 /// A polynomial spline of degree 2 or more without the copies of its interior knots it
 /// loses within `EFF_ZERO (1 + extent)` per copy (module notes), its ends as they were;
 /// `None` when it loses none (or is rational with unequal weights, or a polyline).
@@ -670,15 +728,26 @@ fn merge_joints(curve: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
 /// uniform control spline, collapsing; any other piece as it is. Linear images are joined
 /// ([`coalesce_linear`]).
 ///
+/// Work is charged to `budget` (`stop` polled at each charge): the joint merge's `k n`
+/// visits before it runs (`n` controls, `k` distinct interior knots; the pin's
+/// `merge_planar_joints_cost`), then one unit per control point of each piece classified. The
+/// pin's `conic_projection::classify_pieces` and `classify_pieces_within` in one: the pin's
+/// plain form pays no merge, its `_within` form pays big nets' merges from the body's
+/// `NET_WORK` and classifies a spline it cannot pay unmerged; here every merge is charged and
+/// a budget too small refuses ([`SketchProjectionError::Exhausted`]).
+///
 /// # Errors
 ///
 /// [`ControlError::Degree`] for a spline of degree above [`crate::MAX_BEZIER_DEGREE`]; those of
-/// the split and of [`classify_control`].
+/// the split and of [`classify_control`]; [`SketchProjectionError::Exhausted`] and
+/// [`SketchProjectionError::Stopped`].
 pub fn classify_pieces(
     target: &Frame,
     pieces: &[SketchPiece],
     limit: usize,
     max_coord: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<SketchImage>, SketchProjectionError> {
     let scale = origin_length(target);
     let mut out = Vec::new();
@@ -689,8 +758,10 @@ pub fn classify_pieces(
                 if !(1..=MAX_BEZIER_DEGREE).contains(&degree) {
                     return Err(ControlError::Degree { degree }.into());
                 }
+                charge(budget, stop, merge_joints_cost(s))?;
                 let merged = merge_joints(s);
                 for p in split_to_limit(merged.as_ref().unwrap_or(s), limit)? {
+                    charge(budget, stop, p.points().len())?;
                     out.push(classify_control_at_plane(target, &p, max_coord)?);
                 }
             }
@@ -1017,6 +1088,7 @@ fn proved_sweep(
     radius: f64,
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<f64> {
     let frame = Frame::from_axes(
         Point3::new(centre.x, centre.y, 0.0),
@@ -1026,9 +1098,8 @@ fn proved_sweep(
     .ok()?;
     let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).ok()?;
     let accuracy = Accuracy::new(Length::from_mm(tol))?;
-    let stop = Stop::new();
-    match on_circle(l, &circle, accuracy, budget, &stop) {
-        Ok(Proof::Proved { .. }) => arc_sweep(l, &circle, budget, &stop).ok().flatten(),
+    match on_circle(l, &circle, accuracy, budget, stop) {
+        Ok(Proof::Proved { .. }) => arc_sweep(l, &circle, budget, stop).ok().flatten(),
         _ => None,
     }
 }
@@ -1046,17 +1117,60 @@ fn principal(a: f64) -> f64 {
 /// `l` (from `a` to `b`) as one arc about `centre` of `radius` when it is proved on that
 /// circle with its sweep ([`proved_sweep`], within [`EDGE_WORK`]) and the arc ends within
 /// `tol` (at most [`ARC_END`]) of `b`; a whole turn (`a` and `b` within `tol`) as one arc
-/// of a full turn. The pin's `prism::read::arc` with `whole`.
+/// of a full turn. The pin's `prism::read::arc` with `whole`. Unmetered: the readers that
+/// take no caller budget ([`edge_segment`], [`circle_edge`], [`cylinder_projection`]).
 fn support_arc(
     l: &NurbsCurve<3>,
+    centre: Point2,
+    radius: f64,
+    ends: (Point2, Point2),
+    tol: f64,
+) -> Option<Seg2> {
+    support_arc_metered(
+        l,
+        centre,
+        radius,
+        ends,
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .ok()
+    .flatten()
+}
+
+/// [`support_arc`] charging the certificate work it did (at most [`EDGE_WORK`], the pin's
+/// per-edge cap, past which the arc is not proved: `Ok(None)`) to the caller's `budget`, with
+/// the caller's `stop` polled inside the certificate.
+fn support_arc_metered(
+    l: &NurbsCurve<3>,
+    centre: Point2,
+    radius: f64,
+    (a, b): (Point2, Point2),
+    tol: f64,
+    outer: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Seg2>, SketchProjectionError> {
+    let mut budget = Budget::new(EDGE_WORK);
+    let sweep = proved_sweep(l, centre, radius, tol, &mut budget, stop);
+    charge(
+        outer,
+        stop,
+        usize::try_from(budget.used().min(EDGE_WORK)).unwrap_or(usize::MAX),
+    )?;
+    Ok(sweep.and_then(|sweep| arc_of_sweep(sweep, centre, radius, (a, b), tol)))
+}
+
+/// The arc about `centre` of `radius` from `a` with the proved `sweep`, when it ends within
+/// `tol` (at most [`ARC_END`]) of `b` ([`support_arc`]).
+fn arc_of_sweep(
+    sweep: f64,
     centre: Point2,
     radius: f64,
     (a, b): (Point2, Point2),
     tol: f64,
 ) -> Option<Seg2> {
     use core::f64::consts::TAU;
-    let mut budget = Budget::new(EDGE_WORK);
-    let sweep = proved_sweep(l, centre, radius, tol, &mut budget)?;
     let ac = a - centre;
     let start = fmath::atan2(ac.y, ac.x);
     let end = centre + Vec2::new(fmath::cos(start + sweep), fmath::sin(start + sweep)) * radius;
@@ -1111,15 +1225,26 @@ fn parallel_arc(
     l: &NurbsCurve<3>,
     target: &Frame,
     tol: f64,
-) -> Option<Seg2> {
-    if !is_rational(l) || !has_parallel_projection(curve, extent, target, tol) {
-        return None;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Seg2>, SketchProjectionError> {
+    if !is_rational(l) {
+        return Ok(None);
+    }
+    // the height test of each control point, and the four points proposing the circle
+    charge(budget, stop, l.points().len() + 4)?;
+    if !level(l, target, tol) {
+        return Ok(None);
     }
     let (lo, hi) = (extent.min(), extent.max());
     let at = |f: f64| local2(target, curve.point(lo + (hi - lo) * f));
     let (a, b) = (at(0.0), at(1.0));
-    let (centre, radius) = through(a, at(5.0 / 16.0), at(11.0 / 16.0))?;
-    support_arc(&flattened(l)?, centre, radius, (a, b), tol)
+    let (Some((centre, radius)), Some(flat)) =
+        (through(a, at(5.0 / 16.0), at(11.0 / 16.0)), flattened(l))
+    else {
+        return Ok(None);
+    };
+    support_arc_metered(&flat, centre, radius, (a, b), tol, budget, stop)
 }
 
 /// `curve` over `extent` read in the `target` plane exactly, for a sketch to project it: a
@@ -1131,19 +1256,32 @@ fn parallel_arc(
 /// tolerance not finite and positive or a form not finite. The pin's
 /// `spline_projection::project_curve` over `prism::read::planar_curves`; an scx edge carries
 /// its exact curve, so of the pin's reading of a net only the rational arc is needed.
-#[must_use]
+///
+/// Work is charged to `budget` (`stop` polled at each charge): one unit per point evaluated,
+/// per control point moved into the plane and per control point tested, and the arc
+/// certificate's own work ([`EDGE_WORK`] at most). The pin's `project_curve` and
+/// `project_curve_within` in one: the pin's plain form reads no net past 4096 controls and its
+/// `_within` form charges such a net to the body's `NET_WORK` (small nets free); here every
+/// net is read and charged, and a budget too small refuses.
+///
+/// # Errors
+///
+/// [`SketchProjectionError::Exhausted`] and [`SketchProjectionError::Stopped`].
 pub fn read_in_plane(
     curve: &Curve,
     extent: Extent1d,
     target: &Frame,
     tol: f64,
-) -> Option<Vec<SketchPiece>> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<SketchPiece>>, SketchProjectionError> {
     if !(tol.is_finite() && tol > 0.0) {
-        return None;
+        return Ok(None);
     }
     let (lo, hi) = (extent.min(), extent.max());
-    match curve {
+    Ok(match curve {
         Curve::Line(_) => {
+            charge(budget, stop, 2)?;
             let (a, b) = (
                 local2(target, curve.point(lo)),
                 local2(target, curve.point(hi)),
@@ -1155,6 +1293,7 @@ pub fn read_in_plane(
             if c.radius().mm() * Vec3::from(c.frame().z()).cross(target.z().into()).length()
                 <= tol =>
         {
+            charge(budget, stop, 1)?;
             let f = c.frame();
             let flip = Vec3::from(f.z()).dot(target.z().into()).signum();
             let x = Vec3::from(f.x());
@@ -1168,20 +1307,23 @@ pub fn read_in_plane(
             })])
         }
         _ => {
-            let l = local_form(curve, extent, target)?;
-            if let Some(arc) = parallel_arc(curve, extent, &l, target, tol) {
-                return Some(vec![SketchPiece::Seg(arc)]);
+            let Some(l) = local_form(curve, extent, target) else {
+                return Ok(None);
+            };
+            charge(budget, stop, l.points().len())?;
+            if let Some(arc) = parallel_arc(curve, extent, &l, target, tol, budget, stop)? {
+                return Ok(Some(vec![SketchPiece::Seg(arc)]));
             }
             let points = l.points().iter().map(|p| [p[0], p[1]]).collect();
-            let s = NurbsCurve::new(
+            NurbsCurve::new(
                 l.knot_vector().clone(),
                 points,
                 l.weights().map(<[f64]>::to_vec),
             )
-            .ok()?;
-            Some(vec![SketchPiece::Spline(s)])
+            .ok()
+            .map(|s| vec![SketchPiece::Spline(s)])
         }
-    }
+    })
 }
 
 /// A NURBS edge curve over `extent` read in `frame`'s plane as the one [`Segment`] it is,
@@ -1220,7 +1362,7 @@ pub fn edge_segment(
 ) -> Option<Segment> {
     use core::f64::consts::TAU;
     // `has_parallel_projection` refuses a zone that is not finite and positive
-    if !has_parallel_projection(curve, extent, frame, zone) {
+    if !parallel(curve, extent, frame, zone) {
         return None;
     }
     let (lo, hi) = (extent.min(), extent.max());
@@ -1310,29 +1452,7 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
     }
     let at = |h: [f64; 3], w: f64| Point2::new(h[0] / w, h[1] / w);
     let w = w1 / (w0 * w2).sqrt();
-    let apex = at(h1, w1);
-    if w > 1.0 {
-        // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
-        return Segment::hyperbola(start, apex, end, w);
-    }
-    if w == 1.0 {
-        // at 1 a parabola: the polynomial quadratic of the same control points (the weights
-        // only reparametrise it), raised exactly to the cubic
-        return Some(Segment::parabola(start, apex, end));
-    }
-    let arc = crate::conic_ellipse(at(h0, w0), apex, at(h2, w2), w)?;
-    let sense = if arc.end > arc.start {
-        Sense::Forward
-    } else {
-        Sense::Reversed
-    };
-    Some(Segment::ellipse(
-        arc.centre,
-        arc.major,
-        arc.ratio,
-        [start, end],
-        sense,
-    ))
+    Segment::conic_between([at(h0, w0), at(h1, w1), at(h2, w2)], w, [start, end])
 }
 
 /// A NURBS edge curve over `extent` read in `frame`'s plane as the segments it is, from
@@ -1396,7 +1516,7 @@ fn span_by_span(
     ends: [Point2; 2],
     zone: f64,
 ) -> Option<Vec<Segment>> {
-    if !has_parallel_projection(curve, extent, frame, zone) {
+    if !parallel(curve, extent, frame, zone) {
         return None;
     }
     let (lo, hi) = (extent.min(), extent.max());
@@ -1468,14 +1588,43 @@ fn span_by_span(
 /// control point of its exact form at the first's height within `tol` past its rounding (the
 /// curve lies in their hull). The pin's `spline_projection::has_parallel_projection` (its
 /// `prism::read::parallel_curves`, which reads the same net with the same height check).
-#[must_use]
-pub fn has_parallel_projection(curve: &Curve, extent: Extent1d, target: &Frame, tol: f64) -> bool {
+///
+/// One unit is charged to `budget` (`stop` polled) for each control point of the form read
+/// and each tested. The pin's plain and `_within` forms in one: the pin reads no net past 4096
+/// controls in its plain form and charges such a net to the body's `NET_WORK` in its
+/// `_within` form; here every net is read and charged.
+///
+/// # Errors
+///
+/// [`SketchProjectionError::Exhausted`] and [`SketchProjectionError::Stopped`].
+pub fn has_parallel_projection(
+    curve: &Curve,
+    extent: Extent1d,
+    target: &Frame,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SketchProjectionError> {
     if !(tol.is_finite() && tol > 0.0) {
-        return false;
+        return Ok(false);
     }
     let Some(l) = local_form(curve, extent, target) else {
-        return false;
+        return Ok(false);
     };
+    charge(budget, stop, 2 * l.points().len())?;
+    Ok(level(&l, target, tol))
+}
+
+/// [`has_parallel_projection`] for the readers that take no caller budget.
+fn parallel(curve: &Curve, extent: Extent1d, target: &Frame, tol: f64) -> bool {
+    tol.is_finite()
+        && tol > 0.0
+        && local_form(curve, extent, target).is_some_and(|l| level(&l, target, tol))
+}
+
+/// Whether every control point of `l` (a form in `target`'s coordinates) is at the first's
+/// height within `tol` past its rounding.
+fn level(l: &NurbsCurve<3>, target: &Frame, tol: f64) -> bool {
     let o = origin_length(target);
     let mut heights = l.points().iter().map(|p| {
         let error = (p[0].abs() + p[1].abs() + p[2].abs() + o) * f64::EPSILON * 256.0;
@@ -1521,13 +1670,17 @@ pub fn project_full_ellipse(
 ///
 /// # Errors
 ///
-/// As [`project_arcs`].
+/// As [`project_arcs`]; [`SketchProjectionError::Exhausted`] and
+/// [`SketchProjectionError::Stopped`] (one unit charged per sample, per control point read and
+/// tested, and the arc certificate's work).
 pub fn circle_edge(
     curve: &Curve,
     extent: Extent1d,
     target: &Frame,
     tol: f64,
     max_coord: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
     let (lo, hi) = (extent.min(), extent.max());
     if let Curve::Circle(c) = curve {
@@ -1543,6 +1696,7 @@ pub fn circle_edge(
     if !(tol.is_finite() && tol > 0.0) || matches!(curve, Curve::Line(_)) {
         return Ok(None);
     }
+    charge(budget, stop, 17)?;
     let samples: Vec<Point3> = (0..=16)
         .map(|i| curve.point(lo + (hi - lo) * f64::from(i) / 16.0))
         .collect();
@@ -1552,6 +1706,7 @@ pub fn circle_edge(
     let Some(l) = local_form(curve, extent, &source) else {
         return Ok(None);
     };
+    charge(budget, stop, l.points().len() + 2)?;
     if !is_rational(&l) {
         return Ok(None);
     }
@@ -1560,7 +1715,7 @@ pub fn circle_edge(
         local2(&source, curve.point(hi)),
     );
     let radius = Vec2::new(ends.0.x, ends.0.y).length();
-    match support_arc(&l, Point2::new(0.0, 0.0), radius, ends, tol) {
+    match support_arc_metered(&l, Point2::new(0.0, 0.0), radius, ends, tol, budget, stop)? {
         Some(arc) => project_arcs(&source, target, &[arc], max_coord),
         None => Ok(None),
     }
@@ -1603,6 +1758,86 @@ pub fn cylinder_projection(
     support_arc(&l, centre, radius, (a, b), tol).map(|arc| vec![arc])
 }
 
+/// `curve` over `extent` read in `target` as the arc of the circle its ends and its directions
+/// there give: the circle through both ends that touches the curve at its start
+/// ([`tangent_arc_centre_2d`]) and is square to the radius at its end too
+/// ([`is_square_to_radius_2d`], the pin's `1e-6`), the curve's image proved within `tol` of
+/// it with its sweep ([`support_arc`]). The circle comes from the curve's own end data, never
+/// from a fit through its points. A variable round's end is such a curve: it ends on the
+/// round's ball there, square to its two faces, so the circle is that ball's.
+///
+/// `Ok(None)` for a line, a `tol` not finite and positive, ends within `tol` of each other, an
+/// end with no direction in the plane, a start direction along the chord, an end direction
+/// not square to the radius, a circle standing off its chord by no more than `tol` (the curve
+/// is as much its chord), or a curve not proved on the circle. The caller checks that the
+/// curve lies in a plane parallel to `target` ([`has_parallel_projection`]). The pin's
+/// `spline_projection::end_tangent_circle_projection` (ops and kernel); its ends are the
+/// curve's own (an scx edge's curve ends on its vertices).
+///
+/// # Errors
+///
+/// [`SketchProjectionError::Exhausted`] and [`SketchProjectionError::Stopped`]: two units for
+/// the end jets, one per control point read, and the arc certificate's work.
+pub fn end_tangent_circle(
+    curve: &Curve,
+    extent: Extent1d,
+    target: &Frame,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Seg2>, SketchProjectionError> {
+    if !(tol.is_finite() && tol > 0.0) || matches!(curve, Curve::Line(_)) {
+        return Ok(None);
+    }
+    charge(budget, stop, 2)?;
+    // each end and its direction there read on the curve's own side of a knot
+    let start = curve.jet::<1>(extent.min(), Approach::Above);
+    let end = curve.jet::<1>(extent.max(), Approach::Below);
+    let along = |v: Vec3| {
+        let d = [v.dot(target.x().into()), v.dot(target.y().into())];
+        unit_between_2d([0.0, 0.0], d).ok()
+    };
+    let (a, b) = (local2(target, start.point), local2(target, end.point));
+    let (Some(leaving), Some(arriving)) = (along(start.d[0]), along(end.d[0])) else {
+        return Ok(None);
+    };
+    let chord = a.distance(b);
+    if !(chord.is_finite() && chord > tol) {
+        return Ok(None);
+    }
+    let Ok(circle) = tangent_arc_centre_2d([a.x, a.y], [b.x, b.y], leaving) else {
+        return Ok(None);
+    };
+    if is_square_to_radius_2d(circle.centre, [b.x, b.y], arriving) != Ok(true) {
+        return Ok(None);
+    }
+    // how far the arc stands off its chord, r (1 - cos h) for the angle h between the start
+    // direction and the chord, written so that a shallow arc keeps its digits
+    let u = (b - a) / chord;
+    let (cos, sin) = (
+        leaving[0] * u.x + leaving[1] * u.y,
+        leaving[0] * u.y - leaving[1] * u.x,
+    );
+    let radius = circle.radius;
+    let rise = if cos > 0.0 {
+        radius * sin * sin / (1.0 + cos)
+    } else {
+        radius * (1.0 - cos)
+    };
+    if !(rise.is_finite() && rise > tol) {
+        return Ok(None);
+    }
+    let Some(l) = local_form(curve, extent, target) else {
+        return Ok(None);
+    };
+    charge(budget, stop, l.points().len())?;
+    let Some(flat) = flattened(&l) else {
+        return Ok(None);
+    };
+    let centre = Point2::new(circle.centre[0], circle.centre[1]);
+    support_arc_metered(&flat, centre, radius, (a, b), tol, budget, stop)
+}
+
 /// `curve` over `extent` projected onto `target` as sketch geometry: a whole ellipse as its
 /// image ([`project_full_ellipse`]); else its exact reading ([`read_in_plane`]), a free-form
 /// one first offered the circle certificate ([`circle_edge`]); else classified
@@ -1612,6 +1847,10 @@ pub fn cylinder_projection(
 /// # Errors
 ///
 /// As [`project_full_ellipse`], [`circle_edge`] and [`classify_pieces`].
+/// The work of each part is charged to `budget` (`stop` polled): the pin's
+/// `projected_edge_within` for a curve, every net charged (the pin charges only nets past 4096
+/// controls, to the body's `NET_WORK`, and refuses an edge past 9500 controls or of degree
+/// above 9 past 4096: here the budget alone bounds the work).
 pub fn project_edge_curve(
     curve: &Curve,
     extent: Extent1d,
@@ -1619,13 +1858,15 @@ pub fn project_edge_curve(
     tol: f64,
     limit: usize,
     max_coord: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
     if let Curve::Ellipse(e) = curve
         && let Some(image) = project_full_ellipse(e, extent, target, max_coord)?
     {
         return Ok(Some(vec![image]));
     }
-    let Some(pieces) = read_in_plane(curve, extent, target, tol) else {
+    let Some(pieces) = read_in_plane(curve, extent, target, tol, budget, stop)? else {
         return Ok(None);
     };
     let free_form = pieces.iter().any(|p| {
@@ -1634,8 +1875,45 @@ pub fn project_edge_curve(
             SketchPiece::Spline(_) | SketchPiece::Seg(Seg2::Cubic { .. } | Seg2::Bezier(_))
         )
     });
-    if free_form && let Some(images) = circle_edge(curve, extent, target, tol, max_coord)? {
+    if free_form
+        && let Some(images) = circle_edge(curve, extent, target, tol, max_coord, budget, stop)?
+    {
         return Ok(Some(images));
     }
-    classify_pieces(target, &pieces, limit, max_coord).map(Some)
+    classify_pieces(target, &pieces, limit, max_coord, budget, stop).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spline(degree: usize, knots: &[f64], weights: Option<Vec<f64>>) -> NurbsCurve<2> {
+        let n = knots.len() - degree - 1;
+        #[allow(clippy::cast_precision_loss)]
+        let points = (0..n).map(|i| [i as f64, 0.0]).collect();
+        NurbsCurve::new(
+            KnotVector::new(degree, knots.to_vec()).unwrap(),
+            points,
+            weights,
+        )
+        .unwrap()
+    }
+
+    /// The pin's `the_merge_cost_counts_distinct_interior_knots_on_every_control`
+    /// (`curve::spline_projection`): each control for each distinct interior knot; a line
+    /// (degree 1) or a rational spline (a weight other than 1) costs nothing.
+    #[test]
+    fn the_merge_cost_counts_distinct_interior_knots_on_every_control() {
+        let simple = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
+        assert_eq!(merge_joints_cost(&spline(3, &simple, None)), 21);
+        let doubled = [
+            0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0, 4.0,
+        ];
+        assert_eq!(merge_joints_cost(&spline(3, &doubled, None)), 27);
+        let line = [0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+        assert_eq!(merge_joints_cost(&spline(1, &line, None)), 0);
+        let mut weights = vec![1.0; 7];
+        weights[3] = 2.0;
+        assert_eq!(merge_joints_cost(&spline(3, &simple, Some(weights))), 0);
+    }
 }

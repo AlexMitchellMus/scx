@@ -94,8 +94,8 @@ pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
 pub use revolve::{
-    RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet,
-    revolve_with,
+    RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_joined,
+    revolve_sheet, revolve_with,
 };
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
 pub use screw::{LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw};
@@ -113,8 +113,8 @@ pub use spline_body::{
 };
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
-    Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, fractions, placement_at,
-    placement_at_corner, placements, profile_reach, sweep, sweep_path,
+    Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, fractions, has_walls,
+    placement_at, placement_at_corner, placements, profile_reach, sweep, sweep_path,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

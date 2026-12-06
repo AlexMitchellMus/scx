@@ -180,9 +180,40 @@ pub fn revolve_with(
     options: RevolveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
+    revolve_joined(region, &[], frame, turn, options, cx)
+}
+
+/// [`revolve_with`] with the region's segments known by the curves they were drawn as:
+/// `joins[l][i]` where segment `i` of loop `l` (numbered as in [`RevolveFaces::walls`], as
+/// given to [`Region::new`]) goes on the curve of segment `i - 1` (a loop's first on its
+/// last), as the pieces of one ellipse or spline do. A missing entry is `false`.
+///
+/// Each run of segments of one curve turns as one wall: the exact procedural revolution of
+/// the one B-spline the run's pieces are ([`joined_pieces`](crate::loft::joined_pieces),
+/// raised to the run's highest degree where pieces differ), [`RevolveFaces::walls`] giving
+/// each segment its run's wall: the pin's `ops::sweep::join_profile_pieces`, which
+/// SolidCraft's revolve joins its runs with (`kernel::smlib_sweeps::revolution_curves`). A run
+/// of arcs of one circle stays the circle's exact wall ([`RevolveOptions::join_arcs`]). A
+/// loop that is one run all round turns as its two halves (two walls), so every wall has two
+/// ends.
+///
+/// # Errors
+///
+/// As [`revolve`]; [`Unsupported::Segment`] (at a run's first segment) for a run whose
+/// B-spline's inner control points come within the resolution of the axis or cross it; and
+/// the joining's refusals ([`MakeError::Loft`]) for a run whose pieces cannot be one
+/// B-spline.
+pub fn revolve_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    turn: Turn,
+    options: RevolveOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, frame, turn, false, options, *doc)?;
+    let plan = Plan::new(region, joins, frame, turn, false, options, *doc)?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
     let walls = build.walls()?;
     let (start, end) = if plan.partial {
@@ -210,7 +241,15 @@ pub fn revolve_sheet(
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, frame, turn, false, RevolveOptions::default(), *doc)?;
+    let plan = Plan::new(
+        region,
+        &[],
+        frame,
+        turn,
+        false,
+        RevolveOptions::default(),
+        *doc,
+    )?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
     let walls = build.walls()?;
     Ok(Made {
@@ -232,6 +271,7 @@ pub(crate) fn revolve_cavity<'d>(
 ) -> Result<(Assembly<'d>, Vec<Wall>, Reach), MakeError> {
     let plan = Plan::new(
         region,
+        &[],
         frame,
         Turn::Full,
         true,
@@ -283,6 +323,11 @@ impl Plan {
                 Shape::Bezier { pts, n, .. } => {
                     for q in pts.iter().take(n) {
                         take(q.r, q.h, q.h);
+                    }
+                }
+                Shape::Spline { id, .. } => {
+                    for q in self.splines.get(id).map_or(&[][..], NurbsCurve::points) {
+                        take(q[0], q[1], q[1]);
                     }
                 }
             }
@@ -339,6 +384,13 @@ enum Shape {
         w: [f64; MAX_BEZIER_CTRL],
         n: usize,
     },
+    /// A run of segments of one curve as the one B-spline they are
+    /// ([`Plan::splines`]`[id]`, in `(rho, h, 0)`), from the run's start to its end over
+    /// `[0, len]`: a generator, none of its inner control points on the axis.
+    Spline {
+        id: usize,
+        len: f64,
+    },
 }
 
 impl Shape {
@@ -348,6 +400,7 @@ impl Shape {
         match *self {
             Self::Ellipse { phi, .. } => Some(phi),
             Self::Bezier { .. } => Some([0.0, 1.0]),
+            Self::Spline { len, .. } => Some([0.0, len]),
             _ => None,
         }
     }
@@ -422,11 +475,15 @@ struct Plan {
     /// Each loop's segments, as given, turned in a run with another, and that segment: the
     /// run's wall is the wall of both.
     shared: Vec<Vec<(usize, usize)>>,
+    /// The joined runs' B-splines ([`Shape::Spline`]), in `(rho, h, 0)`, over `[0, len]`.
+    splines: Vec<NurbsCurve<3>>,
 }
 
 impl Plan {
+    #[allow(clippy::too_many_lines)]
     fn new(
         region: &Region,
+        joins: &[Vec<bool>],
         frame: &Frame,
         turn: Turn,
         cavity: bool,
@@ -512,6 +569,7 @@ impl Plan {
         // or not revolve, turns as its arcs.
         let mut pieces = Vec::with_capacity(loops.len());
         let mut shared = Vec::with_capacity(loops.len());
+        let mut splines = Vec::new();
         for (l, lp) in loops.iter().enumerate() {
             let mut out = Vec::with_capacity(lp.segments().len());
             let mut same = Vec::new();
@@ -520,7 +578,31 @@ impl Plan {
             } else {
                 arc_runs::lone(lp.segments())
             };
-            for run in runs {
+            let n = lp.segments().len();
+            let given_joins = joins.get(l).map_or(&[][..], Vec::as_slice);
+            let joined = crate::extrude::joins_in_loop(
+                given_joins,
+                turned.get(l).copied().unwrap_or(false),
+                n,
+            );
+            for item in curve_runs(runs, &joined, lp.segments()) {
+                let run = match item {
+                    Item::Arcs(run) => run,
+                    Item::Curve(members) => {
+                        let piece = spline_piece(
+                            lp.segments(),
+                            &members,
+                            &|i| refs(l, i),
+                            side,
+                            zone,
+                            &mut splines,
+                        )?;
+                        let first = piece.at.segment;
+                        same.extend(members.iter().skip(1).map(|&i| (refs(l, i).segment, first)));
+                        out.push(piece);
+                        continue;
+                    }
+                };
                 if let [first, rest @ ..] = run.members.as_slice()
                     && !rest.is_empty()
                 {
@@ -561,6 +643,7 @@ impl Plan {
             loops: pieces,
             given,
             shared,
+            splines,
         })
     }
 
@@ -684,6 +767,29 @@ impl Plan {
             let knots = KnotVector::new(degree, knots).map_err(scx_curve::CurveError::Nurbs)?;
             let weights = weights.iter().any(|&x| x != 1.0).then_some(weights);
             return Ok(NurbsCurve::new(knots, at, weights).map_err(scx_curve::CurveError::Nurbs)?);
+        }
+        if let Shape::Spline { id, len } = p.shape {
+            let spline = self
+                .splines
+                .get(id)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let at = |q: &[f64; 3]| self.at(Rh { r: q[0], h: q[1] }, k).to_array();
+            let mut points: Vec<[f64; 3]> = spline.points().iter().map(at).collect();
+            let mut weights = spline.weights().map(<[f64]>::to_vec);
+            let mut knots = spline.knot_vector().knots().to_vec();
+            if reversed {
+                // the same curve run back over the same `[0, len]`: the knots mirrored
+                points.reverse();
+                if let Some(w) = weights.as_mut() {
+                    w.reverse();
+                }
+                knots = knots.iter().rev().map(|u| len - u).collect();
+            }
+            let knots =
+                KnotVector::new(spline.degree(), knots).map_err(scx_curve::CurveError::Nurbs)?;
+            return Ok(
+                NurbsCurve::new(knots, points, weights).map_err(scx_curve::CurveError::Nurbs)?
+            );
         }
         let Shape::Ellipse { c, a, b, phi } = p.shape else {
             return Err(MakeError::Defect(Defect::Interval));
@@ -1055,6 +1161,144 @@ fn pieces_of(
     Ok(())
 }
 
+/// A loop's runs as the revolve turns them: a run of arcs ([`arc_runs`]), or a run of
+/// segments of one curve (stored indices in loop order) that turns as one B-spline.
+enum Item {
+    Arcs(arc_runs::Run),
+    Curve(Vec<usize>),
+}
+
+/// The loop of `n` segments' runs of arcs `arcs` with the runs of one curve that `joins` (in
+/// loop order) asks for laid over them, in loop order. A run of one curve whose segments are
+/// all in one run of arcs is left to that run (the circle's exact wall); a run of arcs that
+/// shares a segment with a run of one curve is broken into its segments. A loop that is one
+/// run all round is its two halves, so every run has two ends.
+fn curve_runs(arcs: Vec<arc_runs::Run>, joins: &[bool], segments: &[Segment]) -> Vec<Item> {
+    let n = segments.len();
+    let mut curves: Vec<Vec<usize>> = crate::extrude::runs_of(joins, n)
+        .into_iter()
+        .filter(|run| {
+            run.len() > 1
+                && !arcs
+                    .iter()
+                    .any(|a| run.iter().all(|i| a.members.contains(i)))
+        })
+        .collect();
+    if let [whole] = curves.as_slice()
+        && whole.len() == n
+        && joins.iter().take(n).all(|&j| j)
+    {
+        let half = whole.len() / 2;
+        let (a, b) = whole.split_at(half);
+        curves = [a.to_vec(), b.to_vec()]
+            .into_iter()
+            .filter(|r| r.len() > 1)
+            .collect();
+    }
+    let Some(base) = curves.first().and_then(|r| r.first()).copied() else {
+        return arcs.into_iter().map(Item::Arcs).collect();
+    };
+    let owned = |i: usize| curves.iter().any(|r| r.contains(&i));
+    let mut items: Vec<(usize, Item)> = Vec::with_capacity(n);
+    for run in arcs {
+        if run.members.iter().any(|&i| owned(i)) {
+            for &i in run.members.iter().filter(|&&i| !owned(i)) {
+                if let Some(&segment) = segments.get(i) {
+                    let lone = arc_runs::Run {
+                        segment,
+                        members: vec![i],
+                    };
+                    items.push((i, Item::Arcs(lone)));
+                }
+            }
+        } else if let Some(&first) = run.members.first() {
+            items.push((first, Item::Arcs(run)));
+        }
+    }
+    for run in curves {
+        if let Some(&first) = run.first() {
+            items.push((first, Item::Curve(run)));
+        }
+    }
+    items.sort_by_key(|&(first, _)| (first + n - base) % n.max(1));
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+/// The piece of a run `members` of `segments` (stored indices in loop order; `refs` their
+/// references) drawn as one curve: the one B-spline its pieces are in the half-plane of
+/// `side` ([`joined_pieces`](crate::loft::joined_pieces), within `zone`), pushed on
+/// `splines`, its ends put exactly at the run's ends in `(rho, h)` (on the axis within
+/// `zone`). As [`bezier_piece`], its exact procedural revolution; an inner control point
+/// within `zone` of the axis or across it is [`Unsupported::Segment`] at the run's first
+/// segment.
+fn spline_piece(
+    segments: &[Segment],
+    members: &[usize],
+    refs: &dyn Fn(usize) -> SegmentRef,
+    side: f64,
+    zone: f64,
+    splines: &mut Vec<NurbsCurve<3>>,
+) -> Result<Piece, MakeError> {
+    let (Some(&first), Some(&last)) = (members.first(), members.last()) else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    let at = refs(first);
+    let segment = |i: usize| segments.get(i).ok_or(MakeError::Defect(Defect::Interval));
+    // the half-plane's `(rho, h)`, affine, so each piece's form is exact
+    let lift = |p: Point2| [side * p.x, p.y, 0.0];
+    let pieces = members
+        .iter()
+        .map(|&i| crate::extrude::piece_nurbs(segment(i)?, &lift, refs(i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let joined = crate::loft::joined_pieces(&pieces, zone)?;
+    let snap = |r: f64| if r.abs() <= zone { 0.0 } else { r };
+    let rh = |p: Point2| Rh {
+        r: snap(side * p.x),
+        h: p.y,
+    };
+    let (a, b) = (rh(segment(first)?.start()), rh(segment(last)?.end()));
+    let mut pts = joined.points().to_vec();
+    let count = pts.len();
+    if count < 3
+        || pts
+            .iter()
+            .skip(1)
+            .take(count - 2)
+            .any(|q| q[0].is_nan() || q[0] <= zone)
+    {
+        return Err(MakeError::Unsupported(Unsupported::Segment(at)));
+    }
+    if let Some(p0) = pts.first_mut() {
+        *p0 = [a.r, a.h, 0.0];
+    }
+    if let Some(pn) = pts.last_mut() {
+        *pn = [b.r, b.h, 0.0];
+    }
+    let domain = joined.domain();
+    let knots: Vec<f64> = joined
+        .knot_vector()
+        .knots()
+        .iter()
+        .map(|k| k - domain.min())
+        .collect();
+    let knots = KnotVector::new(joined.degree(), knots).map_err(scx_curve::CurveError::Nurbs)?;
+    let curve = NurbsCurve::new(knots, pts, joined.weights().map(<[f64]>::to_vec))
+        .map_err(scx_curve::CurveError::Nurbs)?;
+    let len = curve.domain().max();
+    splines.push(curve);
+    Ok(Piece {
+        at,
+        part: Part::Whole,
+        a,
+        b,
+        shape: Shape::Spline {
+            id: splines.len() - 1,
+            len,
+        },
+        kind: Kind::Ellipse,
+    })
+}
+
 /// The piece of a Bezier segment (a cubic, a hyperbola or a [`Segment::Bezier`]) of
 /// `controls` and `weights` in the profile plane, `rh` taking a point to `(rho, h)`: its
 /// exact procedural revolution (the pin's revolve of a B-spline or conic profile, rows
@@ -1252,7 +1496,7 @@ impl<'p, 'd> Build<'p, 'd> {
                     Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
                 (self.asm.edge(Curve::Circle(circle), interval, ends)?, sense)
             }
-            Shape::Ellipse { .. } | Shape::Bezier { .. } => {
+            Shape::Ellipse { .. } | Shape::Bezier { .. } | Shape::Spline { .. } => {
                 let phi = p.shape.phi().unwrap_or([0.0, 1.0]);
                 // The edge runs up the parameter; a use runs the piece's way.
                 let (ends, sense) = if phi[1] > phi[0] {
@@ -1390,7 +1634,12 @@ impl<'p, 'd> Build<'p, 'd> {
         let mirrored = plan.facing < 0.0;
         // `v` is the generator's parameter over `[0, n]`, which runs up the ellipse's `phi`
         // for `s > 0` and down it otherwise.
-        let n = ((phi[1] - phi[0]).abs() / FRAC_PI_2).ceil().max(1.0);
+        // `v`'s span: the ellipse's rational pieces (a quarter of its parameter at most), a
+        // Bezier's `[0, 1]`, a joined run's `[0, len]`.
+        let n = match p.shape {
+            Shape::Spline { len, .. } => len,
+            _ => ((phi[1] - phi[0]).abs() / FRAC_PI_2).ceil().max(1.0),
+        };
         let (lo, hi) = if mirrored {
             ((next, p.b), (j, p.a))
         } else {

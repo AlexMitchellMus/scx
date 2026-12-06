@@ -18,6 +18,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
@@ -1577,6 +1578,25 @@ Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 
 - scx ends the blend on that plane's cut (`geom` `EndAt::OpenCut`, `corner::open_cut`) at both truths to 1e-8, and the sheet checks clean (`an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane`). Where the free edges lie on no one plane, scx refuses `OpenOffSection` and the pin builds its interpolated end.
 
 Evidence: a run of the pin's `blend` on that sheet (every upstream fix) and research 88, "bc-ends3 slice 1 as built". Current pin.
+
+### `corner-split-keeps-a-tangential-hit`
+
+**At a curved corner split, the pin keeps the candidate nearest the old vertex even when it is a tangential hit, whose place along the curve is not held to the tolerance.** The pin's `triple_point` (in `curved_corner_split`, #24317) keeps the nearest of the points held on all three surfaces within the tolerance. Where one section meets a face tangentially, every point of a run about `1 / sin(2 deg)` (about 29) times the tolerance long is held on all three, so the nearest the old vertex is not the corner.
+- Input: #21215's offset tube and flare, shelled 2 (`crates/scx-offset/tests/offset_tube_flare.rs`), the corner of faces 4, 5 and 15. Edge 16's section rises to face 15's plane (z = 98) tangent to it; edge 17's section crosses that plane square to it.
+- Truth: edge 17's section meets the plane in closed form at the corner, held on all three faces to rounding. The tangential hit nearest the old vertex stood 3.2e-5 from it, past the tolerance.
+- The pin's rule, ported as written, took the tangential hit. Not checked on a pin run: the pin solves its candidates from a fitted section of the two costliest surfaces, so its own candidate set at this corner may differ.
+- scx passes over a hit it proves tangential (`replace::split` `touches`: certified `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|` over the hit's run) when a crossing is held too, and keeps the pin's nearest rule otherwise (`a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not`).
+
+Evidence: research 88, "ssi10 port slice 1 as built"; ruling 12-06 (ssi10 PF1170 c). Current pin.
+
+### `hole-round-beside-sphere-or-cone-seam-invalid`
+
+**A round of 0.5 on the top opening of a vertical hole through a ball, or on a hole crossing a cone pin, fails solidcore's own check or is refused where the surface's seam is turned near the opening.** The bodies are the pin's `blend_seam_band.rs` ones: a ball r 5 at the origin less a cylinder r 1 at x 2.5 (the round on the top opening), and a 40 x 40 x 10 plate with a cone pin (r 3 to r 2, 20 long, laid along -Y) and a vertical hole r 1 through both (the round on the opening on the cone).
+- The truth is that the seam is the surface's parameterisation: turning it leaves the solid as it was, so every placement has one volume. The pin's own builds at 21 placements of 24 (15° steps) agree to 1e-15: 495.471766534630 for the ball, 16381.612896558467 for the cone.
+- The pin, every upstream fix on (turns measured from the primitive's own placement): ball turned 15° builds 558.303619606426 and its check calls it invalid; turned 30° and 330° refused (status 1006). Cone pin turned 75° builds 16444.444749630260, invalid; 45° and 60° refused (status 1001, corner edge computation). Its tests `round_of_a_hole_through_a_{sphere,cone}_beside_its_seam_refuses_as_on_main` keep the refusals (#3459: the seam is turned on cylinders only).
+- scx builds all 11 recorded placements (the pin test cases) valid at the invariant volume (`fillets_pin_tests_count.txt`).
+
+Evidence: a pin probe of both families over 24 seam placements, research 88, "parity-rec2 slice 1 as built". Current pin; pin `303f928276` still refuses the 11 recorded placements (its re-recorded `fillets_pin_tests_pin.txt`).
 
 ## Fixed in solidcore
 

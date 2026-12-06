@@ -47,7 +47,8 @@
 //! checks and places at every station the skin would use, then answers
 //! [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`]: those walls need the
 //! procedural kind mitred at corners and carried by rails, not made yet (rails along lines
-//! and arcs are built by `scx_paths::sweep_point_path`'s skin). A profile kept upright ([`Orientation::Direction`]) along
+//! and arcs, and shape laws through corners or round a closed path, are built by
+//! `scx_paths::sweep_point_path`'s skin, chosen up front by [`has_walls`]). A profile kept upright ([`Orientation::Direction`]) along
 //! a path lying square to its direction (lines across it, arcs about it) is the perpendicular
 //! sweep, and takes its routes (`upright_square`, the pin's `segments_square_to`). A helix piece is refused by name in either route
 //! ([`Unsupported::HelixPiece`]).
@@ -69,6 +70,7 @@ use scx_brep::op::Cx;
 use scx_brep::Document;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Region;
 
@@ -786,6 +788,27 @@ fn square_to(path: &Path, up: UnitVec3) -> bool {
 /// pin sweeps it with its curve sweep and refuses a section passing an arc's centre as the
 /// perpendicular sweep does (`past_corner_upright`, solidcraft#23824); here the
 /// perpendicular routes build it exactly.
+/// Whether `path` has no corner and does not close: the paths shape laws have walls along.
+fn smooth_open(path: &Path, res: Resolution) -> bool {
+    path.corners().next().is_none() && !path.is_closed(res)
+}
+
+/// Whether [`sweep`] builds the walls of a profile carried along `path` by `frame` (once its
+/// checks pass): the plain sweep's along any path of lines and arcs (a profile kept upright
+/// along a path square to its direction reads as perpendicular), and shape laws' along a
+/// smooth open one. Any other frame it answers [`Unsupported::NeedsKind`] for, decided by
+/// this up front; `scx_paths::sweep_point_path` skins those (corners and closed paths by
+/// shape laws, rails), as SolidCraft's `cornered_controlled` and the pin's `sweep_controlled`
+/// skin their stations.
+#[must_use]
+pub fn has_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
+    let frame = upright_square(frame, path).unwrap_or_else(|| frame.clone());
+    match frame {
+        PathFrame::Shaped(shape) => shape == Shape::PLAIN || smooth_open(path, res),
+        PathFrame::Railed { .. } => false,
+    }
+}
+
 fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
     let PathFrame::Shaped(shape) = frame else {
         return None;
@@ -812,7 +835,9 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///
 /// - [`Refusal::Resolution`] when the profile was built at a resolution other than `doc`'s.
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
-///   its tangent; [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
+///   its tangent and the path has a corner or closes (along a smooth open one such a profile
+///   is carried from where it lies, refused [`Refusal::Law`] crossing where a piece carries
+///   it along its own plane or across it both ways, PF1046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
 ///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
@@ -847,7 +872,13 @@ pub fn sweep(
         }
         None => frame,
     };
-    if *frame == PathFrame::Shaped(Shape::PLAIN) {
+    // A plain profile not square at the path's start is carried from where it lies along a
+    // smooth open path (PF1046, the pin's `sweep_along_segments`), on the procedural walls.
+    let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
+    let oblique = plain
+        && smooth_open(path, doc.resolution())
+        && !along::starts_on(plane, path, doc.resolution().zone().mm())?;
+    if plain && !oblique {
         return ends::plain(profile, plane, path, cx);
     }
     if profile.resolution() != doc.resolution() {
@@ -863,8 +894,7 @@ pub fn sweep(
     // sweep, which carries the orientation, the twist and the end scale exactly (module
     // `along`).
     if let PathFrame::Shaped(shape) = frame
-        && path.corners().next().is_none()
-        && !path.is_closed(doc.resolution())
+        && smooth_open(path, doc.resolution())
     {
         return along::build(profile, plane, path, shape, (&at, &placed), *doc);
     }

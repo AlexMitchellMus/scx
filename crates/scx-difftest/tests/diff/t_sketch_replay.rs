@@ -3515,7 +3515,13 @@ struct ProfileWant {
     /// The region the point lies inside, its area with a tolerance; when set and `areas`
     /// is empty, the other regions are not counted.
     at: Option<((f64, f64), f64, f64)>,
+    /// The test's other assertions over the regions found (which input pieces bound which
+    /// region, closed outlines, corners), each failure worded.
+    check: Option<ProfileCheck>,
 }
+
+/// A profile test's own assertions over the regions `find_profiles` found.
+type ProfileCheck = Box<dyn Fn(&[scx_planar::Profile]) -> Vec<String>>;
 
 struct ProfileCase {
     key: &'static str,
@@ -3670,6 +3676,15 @@ fn run_profile_case(c: &ProfileCase) -> Row {
         &Stop::new(),
     ) {
         Ok(f) => f.profiles,
+        // A region pinched at a touch is scx's known missing feature (PF1155, ruled to build
+        // after the area-port rows): the pin builds it, scx refuses it by name.
+        Err(scx_planar::ProfilesError::Arrangement(scx_planar::RegionBooleanError::Pinched)) => {
+            return Row {
+                key,
+                outcome: "unsupported",
+                detail: "feature missing: a region pinched at a touch (Pinched, PF1155)".into(),
+            };
+        }
         Err(e) => return differs(format!("find_profiles refused: {e:?}")),
     };
     let mut got: Vec<f64> = found.iter().map(|p| p.region.area()).collect();
@@ -3689,7 +3704,7 @@ fn run_profile_case(c: &ProfileCase) -> Row {
             )),
         }
     }
-    if c.want.at.is_some() && c.want.areas.is_empty() {
+    if (c.want.at.is_some() || c.want.check.is_some()) && c.want.areas.is_empty() {
     } else if got.len() != c.want.areas.len() {
         diffs.push(format!(
             "{} profiles {got:.6?}, wanted {}",
@@ -3722,6 +3737,9 @@ fn run_profile_case(c: &ProfileCase) -> Row {
     {
         diffs.push(format!("{} holes, wanted {n}", p.region.holes().len()));
     }
+    if let Some(check) = &c.want.check {
+        diffs.extend(check(&found));
+    }
     if !diffs.is_empty() {
         return differs(diffs.join("; "));
     }
@@ -3739,6 +3757,7 @@ fn plain(areas: &[(f64, f64)]) -> ProfileWant {
         outer_pieces: None,
         holes: None,
         at: None,
+        check: None,
     }
 }
 
@@ -3963,6 +3982,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             resolution: 1e-4,
             want: ProfileWant {
                 at: None,
+                check: None,
                 total: None,
                 areas: vec![(end_plate_area(), 1e-6)],
                 outer_pieces: Some(10),
@@ -3997,6 +4017,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             resolution: 3e-4,
             want: ProfileWant {
                 at: None,
+                check: None,
                 total: None,
                 areas: vec![(end_plate_area(), 1e-3)],
                 outer_pieces: Some(10),
@@ -4028,6 +4049,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             resolution: 1e-7,
             want: ProfileWant {
                 at: None,
+                check: None,
                 total: None,
                 areas: vec![(area, 1e-6)],
                 outer_pieces: Some(n),
@@ -4077,6 +4099,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             resolution: 1e-4,
             want: ProfileWant {
                 at: None,
+                check: None,
                 total: None,
                 areas,
                 outer_pieces: None,
@@ -4121,6 +4144,7 @@ fn profile_cases() -> Vec<ProfileCase> {
             resolution: 1e-4,
             want: ProfileWant {
                 at: None,
+                check: None,
                 total: None,
                 areas,
                 outer_pieces: None,
@@ -4129,6 +4153,7 @@ fn profile_cases() -> Vec<ProfileCase> {
         });
     }
     general_profile_cases(&mut out);
+    detection_profile_cases(&mut out);
     out
 }
 
@@ -4268,6 +4293,7 @@ fn general_profile_cases(out: &mut Vec<ProfileCase>) {
             resolution: 1e-7,
             want: ProfileWant {
                 at: None,
+                check: None,
                 areas: vec![(0.0, f64::INFINITY); 2],
                 outer_pieces: Some(2),
                 holes: None,
@@ -4317,6 +4343,7 @@ fn general_profile_cases(out: &mut Vec<ProfileCase>) {
             resolution: 1e-7,
             want: ProfileWant {
                 at: None,
+                check: None,
                 areas: vec![(0.0, f64::INFINITY); 2],
                 outer_pieces: None,
                 holes: None,
@@ -4402,6 +4429,7 @@ fn pin_touch_profile_cases(out: &mut Vec<ProfileCase>) {
                 holes: None,
                 total: None,
                 at: Some(((30.0, 0.0), right, 6e-3)),
+                check: None,
             },
         });
     }
@@ -4568,6 +4596,769 @@ fn tangent_cases(out: &mut Vec<Case>) {
                     ..Step::default()
                 },
             ],
+        ));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The pin's profile detection tests (`tests.rs`, PF1359): drawn lines, arcs and circles with
+// no constraints, passed to `find_profiles` at the pin's endpoint join tolerance (its
+// `ENDPOINT_JOIN_TOL`, 1e-4 mm). Each scene is the test's drawing in its drawing order, so a
+// piece's index is the curve's place in the test; the assertions are the test's own, with
+// the pin's curve ids read as those indices. A projected (linked) curve is drawn geometry to
+// the profile search and is a piece here; a construction curve is no piece.
+// ---------------------------------------------------------------------------------------
+
+/// A drawing being built for a detection case: the scene's points and the pieces in order.
+struct Drawn {
+    s: Scene,
+    pieces: Vec<Piece>,
+}
+
+impl Drawn {
+    fn new() -> Self {
+        Self {
+            s: Scene::new(),
+            pieces: Vec::new(),
+        }
+    }
+    fn p(&mut self, x: f64, y: f64) -> usize {
+        self.s.pt(x, y)
+    }
+    /// The line between two points; its piece index.
+    fn line(&mut self, a: usize, b: usize) -> usize {
+        let l = self.s.line(a, b);
+        self.pieces.push(Piece::Line(l));
+        self.pieces.len() - 1
+    }
+    /// The line between two new points.
+    fn seg(&mut self, a: (f64, f64), b: (f64, f64)) -> usize {
+        let (a, b) = (self.p(a.0, a.1), self.p(b.0, b.1));
+        self.line(a, b)
+    }
+    /// The arc about `c` counter-clockwise from `a` to `b` (the pin's `add_arc`), its ends
+    /// where they are drawn.
+    fn arc(&mut self, c: (f64, f64), a: usize, b: usize) -> usize {
+        let centre = self.p(c.0, c.1);
+        let pa = self.s.pts[a];
+        let k = self.s.circle(centre, (pa.0 - c.0).hypot(pa.1 - c.1));
+        self.pieces.push(Piece::Arc(k, a, b));
+        self.pieces.len() - 1
+    }
+    /// The arc between two new points.
+    fn arc_at(&mut self, c: (f64, f64), a: (f64, f64), b: (f64, f64)) -> usize {
+        let (a, b) = (self.p(a.0, a.1), self.p(b.0, b.1));
+        self.arc(c, a, b)
+    }
+    fn circle(&mut self, c: (f64, f64), r: f64) -> usize {
+        let centre = self.p(c.0, c.1);
+        let k = self.s.circle(centre, r);
+        self.pieces.push(Piece::Circle(k));
+        self.pieces.len() - 1
+    }
+    fn case(self, key: &'static str, want: ProfileWant) -> ProfileCase {
+        self.case_at(key, 1e-4, want)
+    }
+    /// At another resolution, where the test is about the pin's on-curve tolerance
+    /// (`MERGE_TOL`, 1e-6 mm) rather than its endpoint join.
+    fn case_at(self, key: &'static str, resolution: f64, want: ProfileWant) -> ProfileCase {
+        ProfileCase {
+            key,
+            scene: self.s,
+            pieces: self.pieces,
+            resolution,
+            want,
+        }
+    }
+}
+
+/// The areas, least first, and the test's other assertions.
+fn want_with(
+    areas: &[(f64, f64)],
+    check: impl Fn(&[scx_planar::Profile]) -> Vec<String> + 'static,
+) -> ProfileWant {
+    ProfileWant {
+        check: Some(Box::new(check)),
+        ..plain(areas)
+    }
+}
+
+/// The widest gap between a piece's end and the next one's start on any outline found.
+fn outline_gap(found: &[scx_planar::Profile]) -> f64 {
+    let mut worst = 0.0f64;
+    for p in found {
+        let segs = p.region.outer().segments();
+        for (i, s) in segs.iter().enumerate() {
+            let next = &segs[(i + 1) % segs.len()];
+            worst = worst.max(s.end().distance(next.start()));
+        }
+    }
+    worst
+}
+
+/// The pin's `p.region.outer.is_closed(tol)` for every profile.
+fn closed_within(found: &[scx_planar::Profile], tol: f64) -> Vec<String> {
+    let gap = outline_gap(found);
+    if gap > tol {
+        vec![format!(
+            "an outline is open by {gap:e}, wanted within {tol:e}"
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The areas of the profiles holding `q` (the pin's `profile_at_point`).
+fn areas_at(found: &[scx_planar::Profile], q: (f64, f64)) -> Vec<f64> {
+    let q = Point2::new(q.0, q.1);
+    found
+        .iter()
+        .filter(|p| p.region.classify(q) == Ok(scx_planar::Place::Inside))
+        .map(|p| p.region.area())
+        .collect()
+}
+
+fn all_areas(found: &[scx_planar::Profile]) -> Vec<(Vec<usize>, f64)> {
+    found
+        .iter()
+        .map(|p| (p.outer_pieces.clone(), p.region.area()))
+        .collect()
+}
+
+/// The keys of a test run over several inputs: the test's own name for the first, a `#`
+/// suffix naming the input for the rest.
+fn variant(test: &str, first: bool, suffix: String) -> &'static str {
+    if first {
+        leak(format!("tests.rs::{test}"))
+    } else {
+        leak(format!("tests.rs::{test}#{suffix}"))
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn detection_profile_cases(out: &mut Vec<ProfileCase>) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    // profiles_rectangle_with_hole_and_split: a rectangle round a circle, then one split.
+    {
+        let mut d = Drawn::new();
+        let c = [(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)].map(|(x, y)| d.p(x, y));
+        for i in 0..4 {
+            d.line(c[i], c[(i + 1) % 4]);
+        }
+        d.circle((20.0, 15.0), 5.0);
+        out.push(d.case(
+            "tests.rs::profiles_rectangle_with_hole_and_split",
+            want_with(&[(PI * 25.0, 1e-6), (1200.0 - PI * 25.0, 1e-6)], |f| {
+                let big: Vec<_> = f.iter().filter(|p| p.region.holes().len() == 1).collect();
+                match big.as_slice() {
+                    [p] if p.hole_pieces.len() == 1 && p.hole_pieces[0] == [4] => Vec::new(),
+                    _ => vec!["wanted one region with the circle as its one hole".into()],
+                }
+            }),
+        ));
+        let mut d = Drawn::new();
+        let pts = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 30.0),
+            (10.0, 30.0),
+            (0.0, 30.0),
+        ]
+        .map(|(x, y)| d.p(x, y));
+        for i in 0..6 {
+            d.line(pts[i], pts[(i + 1) % 6]);
+        }
+        d.line(pts[1], pts[4]);
+        out.push(d.case(
+            "tests.rs::profiles_rectangle_with_hole_and_split#split",
+            plain(&[(300.0, 1e-9), (900.0, 1e-9)]),
+        ));
+    }
+
+    // profile_with_arcs_and_construction_ignored: a slot; the construction line is no piece.
+    {
+        let mut d = Drawn::new();
+        let p = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)].map(|(x, y)| d.p(x, y));
+        d.line(p[0], p[1]);
+        d.arc((20.0, 5.0), p[1], p[2]);
+        d.line(p[2], p[3]);
+        d.arc((0.0, 5.0), p[3], p[0]);
+        out.push(d.case(
+            "tests.rs::profile_with_arcs_and_construction_ignored",
+            ProfileWant {
+                outer_pieces: Some(4),
+                ..plain(&[(200.0 + PI * 25.0, 1e-6)])
+            },
+        ));
+    }
+
+    // profiles_join_unconstrained_nearby_line_arc_endpoints: the arc starts 4e-5 from the
+    // bottom line's end.
+    {
+        let mut d = Drawn::new();
+        let bl = d.p(0.0, 0.0);
+        let br = d.p(20.0, 0.0);
+        let arc_start = d.p(20.00004, 5.0 - (25.0_f64 - 0.00004_f64.powi(2)).sqrt());
+        let tr = d.p(20.0, 10.0);
+        let tl = d.p(0.0, 10.0);
+        d.line(bl, br);
+        d.arc((20.0, 5.0), arc_start, tr);
+        d.line(tr, tl);
+        d.arc((0.0, 5.0), tl, bl);
+        out.push(d.case(
+            "tests.rs::profiles_join_unconstrained_nearby_line_arc_endpoints",
+            want_with(&[(200.0 + PI * 25.0, 1e-6)], |f| closed_within(f, 1e-6)),
+        ));
+    }
+
+    // profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line (#14512).
+    {
+        let mut d = Drawn::new();
+        let bottom_left = d.p(-0.6213203435596425, -1.5);
+        let bottom_right = d.p(0.6213203435596425, -1.5);
+        let right = d.p(1.0606601717798214, -1.0606601717798212);
+        let corner = d.p(-1.0606821956789731, -1.060638147870911);
+        let sliver = d.p(-1.0606633888849604, -1.0606569546649243);
+        let sliver_end = d.p(-1.060656954688482, -1.0606633888614028);
+        d.line(bottom_left, bottom_right);
+        d.line(bottom_right, right);
+        d.line(bottom_left, corner);
+        d.arc((0.0, 0.0), right, corner);
+        d.arc((0.0, 0.0), corner, sliver);
+        d.arc((0.0, 0.0), sliver, sliver_end);
+        let (r, polygon) = (1.5, 1.8639610306789276);
+        out.push(d.case(
+            "tests.rs::profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line",
+            plain(&[(0.75 * PI * r * r + polygon, 1e-6)]),
+        ));
+    }
+
+    // a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once (#635): a rectangle's
+    // side 3e-10 off a longer projected line, drawn before or after it, either way round,
+    // with a circle touching the side or a shallow line crossing it.
+    let mut first = true;
+    for y0 in [3e-10, -3e-10, 0.0] {
+        for reference_first in [true, false] {
+            for reversed in [false, true] {
+                for shallow in [false, true] {
+                    let mut d = Drawn::new();
+                    let far = if shallow { 440.0 } else { 40.0 };
+                    let x1 = if shallow { 405.0 } else { 25.0 };
+                    if reference_first {
+                        d.seg((-10.0, 0.0), (far, 0.0));
+                    }
+                    let (a, b) = if reversed { (x1, 5.0) } else { (5.0, x1) };
+                    let c = [(a, y0), (b, y0), (b, 15.0), (a, 15.0)].map(|(x, y)| d.p(x, y));
+                    for i in 0..4 {
+                        d.line(c[i], c[(i + 1) % 4]);
+                    }
+                    if shallow {
+                        d.seg((0.0, -0.002), (430.0, 0.0023));
+                    } else {
+                        d.circle((15.0, 5.0), 5.0);
+                    }
+                    if !reference_first {
+                        d.seg((-10.0, 0.0), (far, 0.0));
+                    }
+                    let areas = if shallow {
+                        [(0.210125, 1e-6), (6000.0 - 0.210125, 1e-6)]
+                    } else {
+                        [(25.0 * PI, 1e-6), (300.0 - 25.0 * PI, 1e-6)]
+                    };
+                    let key = variant(
+                        "a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once",
+                        first,
+                        format!(
+                            "y0={y0},reference_{},reversed={reversed},{}",
+                            if reference_first { "first" } else { "last" },
+                            if shallow {
+                                "shallow_line"
+                            } else {
+                                "touching_circle"
+                            }
+                        ),
+                    );
+                    first = false;
+                    out.push(d.case(key, plain(&areas)));
+                }
+            }
+        }
+    }
+
+    // curves_solved_onto_each_other_keep_the_regions_on_both_sides: two rectangles side by
+    // side, the second's shared side a round-off off the first's; the shared side is the
+    // first rectangle's (pieces 0-3, then 4-7 with 7 the shared side).
+    let mut first = true;
+    for (x0, x1) in [
+        (1e-12, -1e-12),
+        (-2e-12, -1e-12),
+        (2.2e-12, 1.6e-12),
+        (0.0, 0.0),
+    ] {
+        let mut d = Drawn::new();
+        let a = [(0.0, 0.0), (20.0, 0.0), (20.0, 15.0), (0.0, 15.0)].map(|(x, y)| d.p(x, y));
+        for i in 0..4 {
+            d.line(a[i], a[(i + 1) % 4]);
+        }
+        let b = [
+            (20.0 + x0, 0.0),
+            (40.0, 0.0),
+            (40.0, 15.0),
+            (20.0 + x1, 15.0),
+        ]
+        .map(|(x, y)| d.p(x, y));
+        for i in 0..4 {
+            d.line(b[i], b[(i + 1) % 4]);
+        }
+        let key = variant(
+            "curves_solved_onto_each_other_keep_the_regions_on_both_sides",
+            first,
+            format!("rectangles_{x0}_{x1}"),
+        );
+        first = false;
+        out.push(d.case(
+            key,
+            want_with(&[(300.0, 1e-6), (300.0, 1e-6)], |f| {
+                let got: Vec<&Vec<usize>> = f.iter().map(|p| &p.outer_pieces).collect();
+                // scx names every copy of a shared edge (the pin the first drawn): the pin's
+                // pieces plus the twin, 7.
+                if got == [&vec![0, 1, 2, 3, 7], &vec![1, 4, 5, 6, 7]] {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "outlines {got:?}, wanted [0, 1, 2, 3] and [1, 4, 5, 6] with the twin 7"
+                    )]
+                }
+            }),
+        ));
+    }
+    // ...and a quarter disc whose arc lies a round-off off a projected circle of radius 10.
+    for (dx, dr) in [(1e-12, 2e-12), (-1e-12, -1e-12), (0.0, 0.0)] {
+        for circle_first in [true, false] {
+            let mut d = Drawn::new();
+            let early = circle_first.then(|| d.circle((0.0, 0.0), 10.0));
+            let c = d.p(dx, -dx);
+            let (p0, p1) = (d.p(10.0 + dr, 0.0), d.p(0.0, 10.0 + dr));
+            let arc = d.arc((dx, -dx), p0, p1);
+            let (l0, l1) = (d.line(c, p0), d.line(p1, c));
+            let circle = early.unwrap_or_else(|| d.circle((0.0, 0.0), 10.0));
+            // The pin names the first drawn of the arc and the circle; scx names both.
+            let mut named = vec![circle, arc, l0, l1];
+            named.sort_unstable();
+            let key = leak(format!(
+                "tests.rs::curves_solved_onto_each_other_keep_the_regions_on_both_sides#quarter_{dx}_{dr}_circle_{}",
+                if circle_first { "first" } else { "last" }
+            ));
+            out.push(d.case(
+                key,
+                want_with(&[(25.0 * PI, 1e-6), (75.0 * PI, 1e-6)], move |f| {
+                    match f.iter().find(|p| p.region.area() < 100.0) {
+                        Some(q) if q.outer_pieces == named => Vec::new(),
+                        Some(q) => vec![format!(
+                            "quarter bounded by {:?}, wanted {named:?}",
+                            q.outer_pieces
+                        )],
+                        None => vec!["no quarter".into()],
+                    }
+                }),
+            ));
+        }
+    }
+
+    // curves_lying_on_one_another_do_not_chain_past_the_tolerance: two circles 16e-6 apart and
+    // an arc between them; the discs' union once.
+    {
+        let (dd, r) = (16e-6, 10.0_f64);
+        let mut d = Drawn::new();
+        d.circle((0.0, 0.0), r);
+        d.circle((dd, 0.0), r);
+        let c = (dd / 2.0, 0.0);
+        let at = |a: f64| (c.0 + r * a.cos(), c.1 + r * a.sin());
+        d.arc_at(c, at(PI / 4.0), at(3.0 * PI / 4.0));
+        let lens =
+            2.0 * r * r * (dd / (2.0 * r)).acos() - dd / 2.0 * (4.0 * r * r - dd * dd).sqrt();
+        // Circles 16e-6 apart are two curves to the pin (its on-curve tolerance is 1e-6 mm);
+        // at the endpoint join's 1e-4 they would be one.
+        out.push(d.case_at(
+            "tests.rs::curves_lying_on_one_another_do_not_chain_past_the_tolerance",
+            1e-6,
+            want_with(&[], move |f| {
+                let sum: f64 = f.iter().map(|p| p.region.area()).sum();
+                let want = 2.0 * PI * r * r - lens;
+                if (sum - want).abs() < 1e-6 {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "areas sum to {sum}, wanted {want}: {:?}",
+                        all_areas(f)
+                    )]
+                }
+            }),
+        ));
+        // Two dividers of a square, each carried by a short line 8e-6 off it.
+        let mut d = Drawn::new();
+        d.seg((-20.0, 0.0), (-10.0, 0.0));
+        d.seg((0.0, -20.0), (0.0, -10.0));
+        let c =
+            [(-15.0, -15.0), (15.0, -15.0), (15.0, 15.0), (-15.0, 15.0)].map(|(x, y)| d.p(x, y));
+        for i in 0..4 {
+            d.line(c[i], c[(i + 1) % 4]);
+        }
+        d.seg((-15.0, 8e-6), (15.0, 8e-6));
+        d.seg((8e-6, -15.0), (8e-6, 15.0));
+        out.push(d.case(
+            "tests.rs::curves_lying_on_one_another_do_not_chain_past_the_tolerance#dividers",
+            want_with(&[], |f| {
+                let sum: f64 = f.iter().map(|p| p.region.area()).sum();
+                if f.len() == 4 && (sum - 900.0).abs() < 1e-6 {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "{} regions summing to {sum}, wanted 4 summing to 900",
+                        f.len()
+                    )]
+                }
+            }),
+        ));
+    }
+
+    // profiles_line_passing_next_to_a_junction_splits_the_loop (#755).
+    {
+        let mut d = Drawn::new();
+        let (r0, r1) = (d.p(0.0, -1.0), d.p(0.0, 1.0));
+        d.arc((0.0, 0.0), r0, r1);
+        let (l0, l1) = (d.p(-5.0, 1.0), d.p(-5.0, -1.0));
+        d.arc((-5.0, 0.0), l0, l1);
+        d.line(r1, l0);
+        d.line(l1, r0);
+        let dd = 2e-5;
+        let top = (2.0 * (FRAC_PI_2 + dd).cos(), 2.0 * (FRAC_PI_2 + dd).sin());
+        let (o, t, b) = (d.p(0.0, 0.0), d.p(top.0, top.1), d.p(0.0, -2.0));
+        d.line(o, t);
+        let o2 = d.p(0.0, 0.0);
+        d.line(o2, b);
+        d.arc((0.0, 0.0), b, t);
+        out.push(d.case(
+            "tests.rs::profiles_line_passing_next_to_a_junction_splits_the_loop",
+            plain(&[
+                (FRAC_PI_2, 1e-3),
+                (FRAC_PI_2 * 3.0, 1e-3),
+                (10.0 + FRAC_PI_2, 1e-3),
+            ]),
+        ));
+    }
+
+    // a_circle_drawn_twice_is_one_hole (#10521): circles 0 (r 1.6), 1 (its twin), 2 (3.25),
+    // 3 (4). The pin lists the twins' disc twice, once named by each; scx lists it once,
+    // named by both (as it names every copy of a shared edge): a different list on purpose,
+    // the regions the same.
+    let mut first = true;
+    for twin in [1.6, 1.6 + 8.9e-11, 1.6 - 8.9e-11] {
+        let mut d = Drawn::new();
+        for r in [1.6, twin, 3.25, 4.0] {
+            d.circle((0.0, 0.0), r);
+        }
+        let disc = |r: f64| PI * r * r;
+        let key = variant(
+            "a_circle_drawn_twice_is_one_hole",
+            first,
+            format!("twin_radius_{twin}"),
+        );
+        first = false;
+        out.push(d.case(
+            key,
+            want_with(&[], move |f| {
+                let mut why = Vec::new();
+                let discs = f
+                    .iter()
+                    .filter(|p| (p.region.area() - disc(1.6)).abs() < 1e-6)
+                    .count();
+                if discs != 1 {
+                    why.push(format!("{discs} discs of the twins, wanted one"));
+                }
+                for (c, area) in [(0, disc(1.6)), (3, disc(4.0) - disc(3.25))] {
+                    if !f.iter().any(|p| {
+                        p.outer_pieces.contains(&c) && (p.region.area() - area).abs() < 1e-6
+                    }) {
+                        why.push(format!("no region of {area} bounded by circle {c}"));
+                    }
+                }
+                match f.iter().find(|p| p.outer_pieces == [2]) {
+                    Some(ring)
+                        if ring.region.holes().len() == 1
+                            && (ring.region.area() - (disc(3.25) - disc(1.6))).abs() < 1e-6 => {}
+                    _ => why.push("the ring is not the 3.25 disc less one 1.6 hole".into()),
+                }
+                why
+            }),
+        ));
+    }
+
+    // a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile.
+    let mut first = true;
+    for lift in [1e-6, -1e-6] {
+        let mut d = Drawn::new();
+        let (bl, left, left_top) = (d.p(0.0, -100.0), d.p(0.0, 0.0), d.p(6.0, 6.0));
+        let (right_top, right, br) = (d.p(94.0, 6.0), d.p(100.0, 0.0), d.p(100.0, -100.0));
+        d.line(bl, left);
+        d.arc((6.0, 0.0), left_top, left);
+        d.line(left_top, right_top);
+        d.arc((94.0, 0.0), right, right_top);
+        d.line(right, br);
+        d.line(br, bl);
+        let (cap_left, cap_right) = (d.p(15.0, 15.0), d.p(85.0, 15.0));
+        let cap = d.arc((15.0, lift), cap_left, left);
+        d.line(cap_right, cap_left);
+        let short = d.p(85.0 + 2e-5, (225.0 - 4e-10_f64).sqrt());
+        d.arc((85.0, 0.0), right, short);
+        let want = 70.0 * 15.0 + PI * 225.0 / 2.0 - (88.0 * 6.0 + PI * 36.0 / 2.0);
+        let key = variant(
+            "a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile",
+            first,
+            format!("lift_{lift}"),
+        );
+        first = false;
+        out.push(d.case(
+            key,
+            want_with(&[], move |f| {
+                let mut why = closed_within(f, 1e-6);
+                match f.iter().find(|p| p.outer_pieces.contains(&cap)) {
+                    Some(b) if (b.region.area() - want).abs() < 1e-3 => {}
+                    Some(b) => why.push(format!("band {} vs {want}", b.region.area())),
+                    None => why.push(format!("no profile through the cap: {:?}", all_areas(f))),
+                }
+                why
+            }),
+        ));
+    }
+
+    // tangent_corner_arcs_keep_their_shared_corner.
+    {
+        let g = 1e-10;
+        let mut d = Drawn::new();
+        let (big_top, small_top) = (d.p(15.0, 15.0), d.p(6.0, 6.0 + g));
+        let (right_low, right_high) = (d.p(30.0, 6.0 + g), d.p(30.0, 15.0));
+        let o = d.p(0.0, 0.0);
+        d.arc((15.0, 0.0), big_top, o);
+        let og = d.p(-g, 0.0);
+        d.arc((6.0, 0.0), small_top, og);
+        d.line(small_top, right_low);
+        d.line(right_low, right_high);
+        d.line(right_high, big_top);
+        out.push(d.case(
+            "tests.rs::tangent_corner_arcs_keep_their_shared_corner",
+            want_with(&[], |f| {
+                let Some(band) = f.iter().find(|p| p.outer_pieces.len() == 5) else {
+                    return vec![format!("no profile between the arcs: {:?}", all_areas(f))];
+                };
+                let mut why = closed_within(std::slice::from_ref(band), 1e-9);
+                let corner = band
+                    .region
+                    .outer()
+                    .segments()
+                    .iter()
+                    .map(Segment::start)
+                    .min_by(|a, b| a.x.total_cmp(&b.x));
+                match corner {
+                    Some(c) if c.x.abs() < 1e-9 && c.y.abs() < 1e-9 => {}
+                    c => why.push(format!("corner at {c:?}")),
+                }
+                why
+            }),
+        ));
+    }
+
+    // two_caps_leaving_one_line_along_its_direction_each_close_a_profile.
+    let mut first = true;
+    for tilt in [0.0, 1e-7, 5e-6] {
+        let mut d = Drawn::new();
+        let (bl, left, left_top) = (d.p(0.0, -50.0), d.p(0.0, 0.0), d.p(6.0, 6.0));
+        let (right_top, right, br) = (d.p(94.0, 6.0), d.p(100.0, 0.0), d.p(100.0, -50.0));
+        d.line(bl, left);
+        d.arc((6.0, 0.0), left_top, left);
+        let ring_top = d.line(left_top, right_top);
+        d.arc((94.0, 0.0), right, right_top);
+        d.line(right, br);
+        d.line(br, bl);
+        let (top_left, top_right) = (d.p(15.0, 15.0), d.p(85.0 + 1.8e-4, 15.0));
+        d.line(top_right, top_left);
+        let wide_right = d.p(85.0 + 1.7e-4, 14.999999999036667);
+        d.arc((85.0, 0.0), right, wide_right);
+        let narrow_right = d.p(85.0, 15.0);
+        d.arc((85.0, 6.0), right_top, narrow_right);
+        let dd = tilt * 15.0;
+        let wide_start = d.p(15.0, 15.0);
+        d.arc((15.0 + dd, -dd), wide_start, left);
+        let (narrow_start, narrow_end) = (d.p(15.0 - 2e-5, 15.0), d.p(6.0 - 2e-5, 6.0));
+        let narrow = d.arc((15.0 - 2e-5, 6.0), narrow_start, narrow_end);
+        let want = 70.0 * 9.0 + PI * 81.0 / 2.0;
+        let key = variant(
+            "two_caps_leaving_one_line_along_its_direction_each_close_a_profile",
+            first,
+            format!("tilt_{tilt}"),
+        );
+        first = false;
+        out.push(d.case(
+            key,
+            want_with(&[], move |f| {
+                let mut why = closed_within(f, 1e-6);
+                if f.len() != 4 {
+                    why.push(format!(
+                        "{} profiles, wanted 4: {:?}",
+                        f.len(),
+                        all_areas(f)
+                    ));
+                }
+                match f.iter().find(|p| {
+                    p.outer_pieces.contains(&ring_top) && p.outer_pieces.contains(&narrow)
+                }) {
+                    Some(u) if (u.region.area() - want).abs() < 1e-3 => {}
+                    Some(u) => why.push(format!("under the cap {} vs {want}", u.region.area())),
+                    None => why.push(format!(
+                        "no profile under the narrow cap: {:?}",
+                        all_areas(f)
+                    )),
+                }
+                why
+            }),
+        ));
+    }
+
+    // circle_touching_two_caps_corner_closes_the_regions_there.
+    let mut first = true;
+    for (e, tilt, above) in [
+        (0.0, 0.0, 127.23450247038662),
+        (8e-5, 0.0, 127.2336805209291),
+        (8e-5, 5.5e-6, 127.2336805209291),
+    ] {
+        let mut d = Drawn::new();
+        let (bl, left, left_top) = (d.p(0.0, -50.0), d.p(0.0, 0.0), d.p(6.0, 6.0));
+        let (right_top, right, br) = (d.p(94.0, 6.0), d.p(100.0, 0.0), d.p(100.0, -50.0));
+        d.line(bl, left);
+        let corner = d.arc((6.0, 0.0), left_top, left);
+        let ring_top = d.line(left_top, right_top);
+        d.arc((94.0, 0.0), right, right_top);
+        d.line(right, br);
+        d.line(br, bl);
+        let (top_left, top_right) = (d.p(15.0, 15.0), d.p(85.0, 15.0));
+        d.line(top_right, top_left);
+        let dd = tilt * 15.0;
+        let cap = d.arc((15.0 + dd, -dd), top_left, left);
+        d.arc((85.0, 0.0), right, top_right);
+        let circle = d.circle((15.0, 6.0 + e), 9.0 - e);
+        let key = variant(
+            "circle_touching_two_caps_corner_closes_the_regions_there",
+            first,
+            format!("e_{e}_tilt_{tilt}"),
+        );
+        first = false;
+        out.push(d.case(
+            key,
+            want_with(&[], move |f| {
+                let mut why = closed_within(f, 1e-6);
+                let has = |p: &scx_planar::Profile, c: &[usize]| {
+                    c.iter().all(|i| p.outer_pieces.contains(i))
+                };
+                if !f.iter().any(|p| has(p, &[cap, corner, circle])) {
+                    why.push(format!("no region left of the circle: {:?}", all_areas(f)));
+                }
+                let halves: Vec<f64> = f
+                    .iter()
+                    .filter(|p| {
+                        p.outer_pieces.iter().all(|&c| c == ring_top || c == circle)
+                            && has(p, &[ring_top, circle])
+                    })
+                    .map(|p| p.region.area())
+                    .collect();
+                if halves.len() != 2 || !halves.iter().any(|a| (a - above).abs() < 1e-3) {
+                    why.push(format!("circle halves {halves:?}, wanted two, one {above}"));
+                }
+                if f.len() != 5 {
+                    why.push(format!(
+                        "{} profiles, wanted 5: {:?}",
+                        f.len(),
+                        all_areas(f)
+                    ));
+                }
+                why
+            }),
+        ));
+    }
+
+    // circle_just_inside_hexagon_corners_keeps_the_regions (#20661) and
+    // circle_crossing_hexagon_sides_near_the_corners_finds_every_region (#20992).
+    let hexagon = |d: &mut Drawn, big: f64, half: f64| {
+        let c = [
+            (big, 0.0),
+            (half, 1.0),
+            (-half, 1.0),
+            (-big, 0.0),
+            (-half, -1.0),
+            (half, -1.0),
+        ]
+        .map(|(x, y)| d.p(x, y));
+        for i in 0..6 {
+            d.line(c[i], c[(i + 1) % 6]);
+        }
+    };
+    let mut first = true;
+    for gap in [0.0, 2e-4, 5e-4, 1e-3] {
+        let (big, half) = (1.1547005, 0.57735027);
+        let mut d = Drawn::new();
+        hexagon(&mut d, big, half);
+        d.circle((0.0, 0.0), big - gap);
+        let key = variant(
+            "circle_just_inside_hexagon_corners_keeps_the_regions",
+            first,
+            format!("gap_{gap}"),
+        );
+        first = false;
+        let slivers = if gap == 0.0 { 0 } else { 6 };
+        out.push(d.case(
+            key,
+            want_with(&[], move |f| {
+                let mut why = Vec::new();
+                if areas_at(f, (0.0, 0.0)).is_empty() {
+                    why.push("no profile at the centre".into());
+                }
+                let got = f.iter().filter(|p| p.region.area() < 1e-3).count();
+                if got != slivers {
+                    why.push(format!(
+                        "{got} slivers, wanted {slivers}: {:?}",
+                        all_areas(f)
+                    ));
+                }
+                why
+            }),
+        ));
+    }
+    let mut first = true;
+    for radius in [1.1, 1.1545, 1.15469] {
+        let mut d = Drawn::new();
+        hexagon(&mut d, 1.154_700_538_379_251_5, 0.577_350_269_189_625_8);
+        d.circle((0.0, 0.0), radius);
+        let key = variant(
+            "circle_crossing_hexagon_sides_near_the_corners_finds_every_region",
+            first,
+            format!("radius_{radius}"),
+        );
+        first = false;
+        out.push(d.case(
+            key,
+            want_with(&[], |f| {
+                let mut why = Vec::new();
+                if f.len() != 13 {
+                    why.push(format!("{} profiles, wanted 13", f.len()));
+                }
+                let biggest = f.iter().map(|p| p.region.area()).fold(0.0, f64::max);
+                match areas_at(f, (0.0, 0.0)).as_slice() {
+                    [c] if (c - biggest).abs() < 1e-12 => {}
+                    got => why.push(format!("centre regions {got:?}, largest {biggest}")),
+                }
+                why
+            }),
         ));
     }
 }

@@ -226,6 +226,17 @@ pub fn loop_nearest(lp: &[Segment], other: &[Segment], tol: f64) -> Result<f64, 
     least(&mine, &theirs, tol)
 }
 
+/// The points where the lines or circles carrying the segments `a` and `b` cross: none for
+/// parallel lines or circles that miss, two for a line through a circle or two circles that
+/// meet twice (a tangent touch gives its point twice). The carriers are unbounded: a
+/// crossing need not lie on either segment. This is the pin's `prism::placement::crossings`,
+/// which the app reads through `solidcore_ops::prism::segment_crossings` (row `PF1396`).
+/// `None` for a segment that is not a line, an arc or a circle.
+#[must_use]
+pub fn carrier_crossings(a: &Segment, b: &Segment) -> Option<Vec<Point2>> {
+    Some(crossings(&Piece::of(a)?, &Piece::of(b)?))
+}
+
 /// Where the loop `lp` lies against `other` (both in one plane's coordinates), two loops within
 /// `tol` of each other counting as meeting.
 ///

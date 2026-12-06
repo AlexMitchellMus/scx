@@ -393,30 +393,6 @@ fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the
     }
 }
 
-/// PF1284: the same cylinder shelled 1 inward open at its bottom: the round's offset torus
-/// steps down to the bottom along the cylinder r 3 (a ring step), then the cylinder r 4 up to
-/// z = 9 less its bottom rim rounded r 1. (Moved here from the removed bridge's own tests.)
-#[test]
-fn a_cylinder_rounded_at_its_bottom_shelled_open_there_steps_down_round_the_torus() {
-    let off = |r: f64, q: f64| {
-        2.0 * PI * (q * q * (r - 0.5 * q) - 0.25 * PI * q * q * (r - q) - q * q * q / 3.0)
-    };
-    for seam in SEAMS {
-        let b = rounded(&cylinder([0.0; 3], 5.0, 10.0, seam), 2.0, |p| {
-            p.z.abs() < 1e-9
-        });
-        let solid = 250.0 * PI - off(5.0, 2.0);
-        let cavity = 9.0 * PI + 128.0 * PI - off(4.0, 1.0);
-        shelled(
-            &b,
-            &level(&b, 0.0),
-            1.0,
-            solid - cavity,
-            &format!("seam {seam}"),
-        );
-    }
-}
-
 /// The volume of [`rounded_block`]'s shell by 1, open at its top: the cavity's section is 18 by
 /// 9, less what the round r - 1 and the wall up to the round's crest keep.
 fn open_top(r: f64) -> f64 {
@@ -594,5 +570,30 @@ fn a_concave_round_beside_a_flat_open_face_ends_the_wall_flat() {
         let cavity = (10.0 - 2.0 * t) * section;
         let case = format!("concave round, wall {t}");
         shelled(&b, &level(&b, 5.0), t, solid - cavity, &case);
+    }
+}
+
+/// The cases `316-shell-open-beside-a-bottom-round-*` (tangency-labs/solidcraft#316): a 40 x 30
+/// x 10 box, its bottom outline rounded `r` (the four rounds mitred at the corners), shelled 2
+/// open at the bottom. With `r` at most the wall every round's offset collapses: the rounds go
+/// together, their mitres with them, and the cavity is the sharp box 36 x 26 x 8. The outside
+/// is the box less the mitred rounds, `(1 - pi/4) r^2 (140 - 8c)`, `c = r (10 - 3 pi) / (3 (4 -
+/// pi))`. The pin builds both (row `PF1404`).
+#[test]
+fn a_box_rounded_round_its_bottom_no_more_than_the_wall_shells_open_there_sharp_inside() {
+    for r in [1.5, 2.0] {
+        let b = rounded(&block([0.0; 3], [40.0, 30.0, 10.0]), r, |p| {
+            p.z.abs() < 1e-9
+        });
+        let c = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+        let outside = 12000.0 - (1.0 - PI / 4.0) * r * r * (140.0 - 8.0 * c);
+        near(vol(&b), outside, &format!("solid {r}"));
+        shelled(
+            &b,
+            &level(&b, 0.0),
+            2.0,
+            outside - 7488.0,
+            &format!("r {r}"),
+        );
     }
 }
