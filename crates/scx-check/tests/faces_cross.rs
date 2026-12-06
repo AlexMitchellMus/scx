@@ -26,6 +26,7 @@ use scx_curve::ParamShift;
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::math::Affine;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::UvMap;
@@ -184,7 +185,14 @@ fn a_void_poking_through_its_wall_is_found_past_its_reach_only() {
         else {
             unreachable!()
         };
-        assert_eq!(allowed.mm(), ACC, "{x:?}");
+        // Pinned at exactly the tolerance until PF1179; the check now reads the one
+        // coincidence reach the boolean reads: the tolerance and the rounding of the
+        // copies past it at the largest coordinate the body's box reaches.
+        assert_eq!(
+            allowed.mm(),
+            ACC + rounding_of_copies(reach_size(&b)).mm(),
+            "{x:?}"
+        );
         let truth = near.iter().find(|n| pair(wall, n.0) == (*a, *c)).unwrap().1;
         assert!(
             depth.lower() <= truth * (1.0 + 1e-9) && truth * (1.0 - 1e-9) <= depth.upper(),
@@ -426,4 +434,14 @@ fn decided_pairs_are_not_asked() {
     let every: BTreeSet<_> = found.iter().copied().collect();
     let clean = scx_check::faces_cross_except(&b, &every, &mut cx).unwrap();
     assert!(clean.is_clean(), "{:?} {:?}", clean.list, clean.undecided);
+}
+
+/// The largest coordinate `b`'s box reaches: the size the check reads the rounding of copies at.
+fn reach_size(b: &Brep) -> f64 {
+    b.bounding_box().map_or(0.0, |e| {
+        [e.min(), e.max()]
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0, |m: f64, x| m.max(x.abs()))
+    })
 }

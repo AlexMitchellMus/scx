@@ -69,7 +69,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::OffsetError;
-use crate::join::{Join, offset_faces_by};
+use crate::join::{Join, offset_body_by};
 use crate::shell::{Shelled, by_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
@@ -397,7 +397,7 @@ pub(crate) fn shell_without_pins(
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();
-    let other = match offset_faces_by(&base.body, &asks, Join::Extend, cx) {
+    let other = match offset_body_by(&base.body, &asks, Join::Extend, cx) {
         Ok(o) => o,
         Err(e) => return kept(e),
     };

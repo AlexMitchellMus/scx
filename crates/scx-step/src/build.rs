@@ -30,9 +30,9 @@ use crate::assemble::{
     reversed, sew,
 };
 use crate::geom::{self, NotMade};
-use crate::import::{BuildError, Built, Import, Note, Recognition, Unbuilt, Waits};
+use crate::import::{AsSurfaces, BuildError, Built, Import, Note, Recognition, Unbuilt, Waits};
 use crate::skeleton::{boolean, get, reference, refs, wrong};
-use crate::{ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
+use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
 mod slivers;
 
@@ -95,27 +95,119 @@ pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -
 /// The body as one sheet per face, sewn at its allowance.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
-    // A shell of its own for each face: the faces do not meet yet, and a shell is connected.
-    let sheets = ImportedBody {
+    let sheets = exploded(body, |_| true);
+    let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
+    let (sewn, parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    finished(body, sewn, parts, Some(report), cx)
+}
+
+/// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
+/// meet yet, and a shell is connected.
+fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> ImportedBody {
+    ImportedBody {
         kind: SolidOrSheet::Sheet,
         shells: body
             .shells
             .iter()
-            .flat_map(|s| {
-                s.faces.iter().map(|f| ShellPlan {
-                    entity: s.entity,
-                    role: s.role,
-                    closed: s.closed,
-                    reversed: s.reversed,
-                    faces: vec![f.clone()],
-                })
+            .flat_map(|s| s.faces.iter().map(move |f| (s, f)))
+            .filter(|(_, f)| keep(f))
+            .map(|(s, f)| ShellPlan {
+                entity: s.entity,
+                role: s.role,
+                closed: s.closed,
+                reversed: s.reversed,
+                faces: vec![f.clone()],
             })
             .collect(),
         ..body.clone()
+    }
+}
+
+/// A body whose build was refused with `refused`, built as a sheet of its faces
+/// ([`ReadOptions::surfaces_of_refused`], PF1642): the pin's `surface_part` (its step 2,
+/// kernel `step_in/parallel.rs`), the outcome its import gives a solid SMLib refuses.
+///
+/// Where the refusal is of a face or an edge, each face is built alone first, as a sheet of
+/// its own at the body's allowance: a face that is refused alone is left out, named in
+/// [`AsSurfaces::left_out`] with its own cause. Where it is of the shells or the body
+/// ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], [`BuildError::Flat`],
+/// [`BuildError::Mass`], [`BuildError::Stitch`]), every face was made before it, and all are
+/// kept.
+/// The faces that build are then built and sewn as [`close`] does, as a sheet whatever the
+/// file says the body is, open edges left open: the body is [`SolidOrSheet::Sheet`], with
+/// [`Built::surfaces`] holding `refused` and a [`Note::ImportedAsSurfaces`]. A face the
+/// body's shells use more than once is one face of the sheet.
+///
+/// One path, decided from the refusal: nothing of the solid's build is tried again, and a
+/// stop request is not overruled (a stopped build stays refused).
+///
+/// # Errors
+///
+/// `refused`, unchanged, where `cx.stop` is set, where no face builds alone, or where the
+/// faces that do cannot be built together or sewn (the pin keeps the solid refused with the
+/// reason it was, never a mesh of its faces).
+// perf: under a face's or an edge's refusal every face is built alone and then each kept
+// face again with the others (the alone builds decide which faces are in; the sew needs one
+// body of them), and a face the solid's build never reached pays its own refusal: up to 55x
+// the refused build (rod_doubled_edge, PF1642 slice report). Only refused bodies with the
+// option on take it.
+pub fn build_as_surfaces(
+    ex: &Exchange,
+    body: &ImportedBody,
+    refused: BuildError,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    if cx.stop.is_set() {
+        return Err(refused);
+    }
+    let join = allowance_of(*cx.doc, body);
+    let mut seen = BTreeSet::new();
+    let mut left_out = Vec::new();
+    // A refusal of the shells or the body came after every face was made (gaps and pcurves
+    // written): no face is built alone to judge it.
+    let faces_made = matches!(
+        refused,
+        BuildError::Unfinished(_)
+            | BuildError::NotOrientable { .. }
+            | BuildError::Flat { .. }
+            | BuildError::Mass { .. }
+            | BuildError::Stitch(_)
+    );
+    for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        if !seen.insert(plan.entity) || faces_made {
+            continue;
+        }
+        let mut first = true;
+        let alone = exploded(body, |f| {
+            f.entity == plan.entity && core::mem::take(&mut first)
+        });
+        if let Err(why) = run(ex, &alone, cx, Some(join)) {
+            left_out.push(Unbuilt {
+                entity: plan.entity,
+                why,
+            });
+        }
+    }
+    if left_out.len() == seen.len() || cx.stop.is_set() {
+        return Err(refused);
+    }
+    let out: BTreeSet<u64> = left_out.iter().map(|u| u.entity).collect();
+    let mut once = BTreeSet::new();
+    let sheets = exploded(body, |f| !out.contains(&f.entity) && once.insert(f.entity));
+    let Ok((exploded, parts)) = run(ex, &sheets, cx, Some(join)) else {
+        return Err(refused);
     };
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
-    let (sewn, parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
-    finished(body, sewn, parts, Some(report), cx)
+    let Ok((sewn, mut parts, report)) = sew(&exploded, parts, SolidOrSheet::Sheet, join, cx) else {
+        return Err(refused);
+    };
+    parts.notes.push(Note::ImportedAsSurfaces {
+        body: body.entity,
+        left_out: left_out.len(),
+    });
+    let mut built =
+        finished(&sheets, sewn, parts, Some(report), cx).map_err(|_| refused.clone())?;
+    built.surfaces = Some(AsSurfaces { refused, left_out });
+    Ok(built)
 }
 
 /// The built body of `parts`, after the import check.
@@ -142,6 +234,7 @@ fn finished(
         edges: parts.edges,
         vertices: parts.vertices,
         stitch,
+        surfaces: None,
     })
 }
 
@@ -226,6 +319,10 @@ pub fn import(
             build_closing_gaps(ex, body, cx)
         } else {
             build(ex, body, cx)
+        };
+        let made = match made {
+            Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
+            made => made,
         };
         match made {
             Ok(b) => {
@@ -502,7 +599,7 @@ impl Reading<'_> {
     /// where an `ORIENTED_FACE` reverses it).
     fn face(
         &mut self,
-        plan: &crate::FacePlan,
+        plan: &FacePlan,
         shell: usize,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<FaceSpec> {

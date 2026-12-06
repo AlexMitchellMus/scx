@@ -57,8 +57,10 @@
 
 use core::f64::consts::FRAC_PI_2;
 
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface};
@@ -147,6 +149,21 @@ fn parallel(
     } else {
         super::band::bands((a, ra, r1), (b, rb, r2), c, &crossings, clip, tol, delta)
     };
+    // A touch read where the walls part or overlap by up to the tolerance lies midway across
+    // that gap, off each wall by up to half of it: carried as the line's `near` with the tilt
+    // and the rounding (as a band's rulings carry theirs), so an edge made of it records its
+    // gap (PF1179: two cylinders overlapping by exactly the tolerance read touching at the
+    // coincidence reach). A touch on both walls to the rounding stays exact.
+    let rounding = gamma(8) * (r1 + r2 + c.to_vec().length());
+    let touch_near = points
+        .iter()
+        .find(|(_, k)| *k == Tangent)
+        .and_then(|&(q, _)| {
+            let off = (q.to_vec().length() - r1)
+                .abs()
+                .max(((q - c).length() - r2).abs());
+            (off > rounding).then_some(off + delta + rounding)
+        });
     let mut found = Found::default();
     let mut k = 0;
     for (q, contact) in points {
@@ -161,7 +178,14 @@ fn parallel(
             found.raws.push(Raw::new(Shape::Line { o, d: za }, contact));
         }
     }
-    let answer = section::clipped(clip, found, tol);
+    let mut answer = section::clipped(clip, found, tol);
+    if let (Some(near), Closed::Solved(Intersection::Pieces { curves, .. })) =
+        (touch_near, &mut answer)
+    {
+        for k in curves.iter_mut().filter(|k| k.contact == Tangent) {
+            k.near = Length::from_mm(near);
+        }
+    }
     let Some(bd) = banded.filter(|bd| !bd.overlaps.is_empty() || !bd.curves.is_empty()) else {
         return Some(answer);
     };

@@ -55,7 +55,7 @@ use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 
 use crate::error::OffsetError;
-use crate::join::{Join, offset_faces_by, offset_faces_opened};
+use crate::join::{Join, offset_body_by, offset_faces_opened};
 use crate::shell::{Shelled, solid_boolean};
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
@@ -295,7 +295,7 @@ pub(crate) fn shell_by_features(
         };
         work = work.saturating_add(b.report.work);
         let b_asks: Vec<(FaceId, Length)> = b.body.faces().map(|f| (f.id(), out)).collect();
-        let grown = match offset_faces_by(&b.body, &b_asks, join, cx) {
+        let grown = match offset_body_by(&b.body, &b_asks, join, cx) {
             Ok(o) => o,
             Err(e) => return kept(e),
         };

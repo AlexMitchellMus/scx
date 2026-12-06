@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide, VertexId};
+use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -80,7 +81,6 @@ use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surf
 use crate::imprint::unbounded;
 use crate::points::Point;
 use crate::reading::{Answer, Readings};
-use crate::split_faces::distance_range;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
@@ -3045,74 +3045,75 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let found_here =
-            if let Closed::Solved(answer) = analytic::intersect(sa, &ua, sb, &ub, acc, res) {
-                match Found::closed(answer) {
-                    Some(f) => f,
-                    // A kind of answer this stage does not read yet: refused at the first
-                    // region `apart` could not clear.
-                    None => match undecided(budget)? {
-                        Some(x) => {
-                            let cause = SsiError::Unresolved {
-                                at: x.mid(),
-                                size: Length::from_mm(x.max_length()),
-                            };
-                            return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
-                        }
-                        None => continue,
-                    },
-                }
-            } else if let Some(region) =
-                same_sphere([sa, sb], [face_a, face_b], [&ua, &ub], reach, budget)?
-            {
-                Found::shared(region)
-            } else {
-                if undecided(budget)?.is_none() {
-                    continue;
-                }
-                let read = readings
-                    .intersect(
-                        ops,
-                        [face_a, face_b],
-                        [&ua, &ub],
-                        [pa.accuracy, pb.accuracy],
-                        budget,
-                        stop,
-                    )?
-                    .and_then(|r| Some((Found::read(&r)?, r.gaps)));
-                if let Some((f, [ga, gb])) = read {
-                    (acc_a, acc_b) = (widened(pa.accuracy, ga)?, widened(pb.accuracy, gb)?);
-                    reach = ops.coincidence(acc_a, acc_b);
-                    film = ga + gb;
-                    f
-                } else {
-                    // Each window is cut to what the intersector reads: a procedural face
-                    // read through its net is cut to the net's knots (`read_as` holds the
-                    // strip past them in the gap).
-                    // Each cut on the face's own surface first: a procedural face's window a
-                    // rounding past its seam is cut back to it there (PF1280, 23057).
-                    let (wa, wb) = (
-                        one_period(&ta.0, one_period(sa, ua)),
-                        one_period(&tb.0, one_period(sb, ub)),
-                    );
-                    let seams = [seams(face_a, wa), seams(face_b, wb)];
-                    let within = res.approx();
-                    let (na, nb) = (&*ta.0, &*tb.0);
-                    let (traced, owed) = if sampled {
-                        general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                    } else {
-                        general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                            .map(|t| (t, None))
+        let found_here = if let Closed::Solved(answer) =
+            ops.closed_form([sa, sb], [&ua, &ub], pa.accuracy, pb.accuracy)
+        {
+            match Found::closed(answer) {
+                Some(f) => f,
+                // A kind of answer this stage does not read yet: refused at the first
+                // region `apart` could not clear.
+                None => match undecided(budget)? {
+                    Some(x) => {
+                        let cause = SsiError::Unresolved {
+                            at: x.mid(),
+                            size: Length::from_mm(x.max_length()),
+                        };
+                        return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
                     }
-                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-                    out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
-                    // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
-                    // built from the answer as a sampled answer's proof is.
-                    out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
-                    Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
-                        .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+                    None => continue,
+                },
+            }
+        } else if let Some(region) =
+            same_sphere([sa, sb], [face_a, face_b], [&ua, &ub], reach, budget)?
+        {
+            Found::shared(region)
+        } else {
+            if undecided(budget)?.is_none() {
+                continue;
+            }
+            let read = readings
+                .intersect(
+                    ops,
+                    [face_a, face_b],
+                    [&ua, &ub],
+                    [pa.accuracy, pb.accuracy],
+                    budget,
+                    stop,
+                )?
+                .and_then(|r| Some((Found::read(&r)?, r.gaps)));
+            if let Some((f, [ga, gb])) = read {
+                (acc_a, acc_b) = (widened(pa.accuracy, ga)?, widened(pb.accuracy, gb)?);
+                reach = ops.coincidence(acc_a, acc_b);
+                film = ga + gb;
+                f
+            } else {
+                // Each window is cut to what the intersector reads: a procedural face
+                // read through its net is cut to the net's knots (`read_as` holds the
+                // strip past them in the gap).
+                // Each cut on the face's own surface first: a procedural face's window a
+                // rounding past its seam is cut back to it there (PF1280, 23057).
+                let (wa, wb) = (
+                    one_period(&ta.0, one_period(sa, ua)),
+                    one_period(&tb.0, one_period(sb, ub)),
+                );
+                let seams = [seams(face_a, wa), seams(face_b, wb)];
+                let within = res.approx();
+                let (na, nb) = (&*ta.0, &*tb.0);
+                let (traced, owed) = if sampled {
+                    general::intersect_sampled(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                } else {
+                    general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
+                        .map(|t| (t, None))
                 }
-            };
+                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+                out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
+                // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
+                // built from the answer as a sampled answer's proof is.
+                out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
+                Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
+                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+            }
+        };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         // Two cylinders answered partly coincident: the closed form's bands (PF670), whose
         // rulings' ends [`edge_end`] takes from the band.
@@ -3946,9 +3947,13 @@ fn crossing_runs(
                         continue;
                     };
                     // the window's middle first: one foot turns away an edge that leaves the
-                    // surface between two crossings
+                    // surface between two crossings. The middle is within the reach itself,
+                    // the one allowance (PF1179), with no slack for the ends' gaps, as a band's
+                    // stretch is read ([`edge_end`]): a window from one band's ruling end to the
+                    // other's, across the walls' parting, would tie with that slack at a
+                    // parting of one and a half zones (a shank 1.5e-5 off its hole).
                     let mid = curve.point(over.mid());
-                    if face_foot(other.face, other.side, mid, budget, stop)?.distance > within {
+                    if face_foot(other.face, other.side, mid, budget, stop)?.distance > reach {
                         continue;
                     }
                     let proved = match curve_surface_gap(
@@ -4530,109 +4535,6 @@ fn on_edge(
         return Ok(circle_on_arc(a, t, b, *interval, reach));
     }
     along_ends(ops, ix, of, curve, t, e, ends, read, acc, budget, stop)
-}
-
-/// A bound on how far any point of `a` over `t` is from the circle `b`: exact but for rounding
-/// where the planes agree. With `D` the centres' vector, a point of `a` stands `h` off `b`'s
-/// plane and, in it, `rho` from `b`'s centre: `h` and `h^2 + rho^2 - |D|^2 - ra^2 = 2 D . (a - ca)`
-/// are sinusoids of `a`'s angle, whose ranges over `t` are closed forms ([`distance_range`]).
-/// Infinite where the bound lets the piece reach `b`'s axis.
-fn arc_gap(a: &scx_curve::Circle, t: Extent1d, b: &scx_curve::Circle) -> f64 {
-    let (ca, cb) = (a.frame().origin(), b.frame().origin());
-    let (ra, rb) = (a.radius().mm(), b.radius().mm());
-    let d = ca - cb;
-    let piece = Curve::Circle(*a);
-    let (Some((h0, h1)), Some((w0, w1))) = (
-        distance_range(&piece, t, cb, b.frame().z().as_vec()),
-        distance_range(&piece, t, ca, d),
-    ) else {
-        return f64::INFINITY;
-    };
-    let far = h0.abs().max(h1.abs());
-    // `rho^2 - rb^2`, then `rho - rb` from it without the cancellation of the two roots.
-    let base = d.dot(d) + (ra - rb) * (ra + rb);
-    let off = |e: f64| {
-        let rho2 = rb * rb + e;
-        if rho2 > 0.0 {
-            e.abs() / (rho2.sqrt() + rb)
-        } else {
-            f64::INFINITY
-        }
-    };
-    let off = off(base + 2.0 * w0 - far * far).max(off(base + 2.0 * w1));
-    let o = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
-    let size = ra + rb + d.length();
-    fmath::hypot(far, off) + 16.0 * f64::EPSILON * (o(ca) + o(cb) + ra + rb) * (size / rb)
-}
-
-/// Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the piece
-/// within `reach` of the circle `b` by [`arc_gap`], and its angles on `b` inside `interval`,
-/// widened by what is left of `reach` at that gap. Only the piece counts: the two circles may
-/// part beyond it (two pins overlapping by the resolution, `PF740`).
-pub(crate) fn circle_on_arc(
-    a: &scx_curve::Circle,
-    t: Extent1d,
-    b: &scx_curve::Circle,
-    interval: Extent1d,
-    reach: f64,
-) -> bool {
-    let (ra, rb) = (a.radius().mm(), b.radius().mm());
-    if rb <= reach {
-        return false;
-    }
-    let gap = arc_gap(a, t, b);
-    if gap > reach {
-        return false;
-    }
-    if interval.max() - interval.min() >= TAU {
-        return true;
-    }
-    let fb = b.frame();
-    let angle = |s: f64| {
-        let d = a.point(s) - fb.origin();
-        fmath::atan2(
-            d.dot(fb.y().as_vec()) * b.sense().sign(),
-            d.dot(fb.x().as_vec()),
-        )
-    };
-    // The angle turns one way, so the piece's angles are those between its ends', and at most
-    // `ra / (rb - reach)` times as fast as `a`'s own: over steps of less than a quarter turn
-    // each turn is the short way between the step's ends.
-    let len = t.max() - t.min();
-    let most = len * ra / (rb - reach);
-    if most > 2.0 * TAU || !turns_one_way(a, t, b) {
-        return false;
-    }
-    let steps = (most / 1.5).ceil().max(1.0);
-    let start = angle(t.min());
-    let (mut at, mut turned) = (start, 0.0);
-    let mut k = 1.0;
-    while k <= steps {
-        let next = angle(if k < steps {
-            t.min() + len * (k / steps)
-        } else {
-            t.max()
-        });
-        turned += (next - at + PI).rem_euclid(TAU) - PI;
-        at = next;
-        k += 1.0;
-    }
-    let slack = (reach * reach - gap * gap).max(0.0).sqrt() / rb;
-    let lo = interval.min() - slack;
-    let first = start + turned.min(0.0);
-    lo + (first - lo).rem_euclid(TAU) + turned.abs() <= interval.max() + slack
-}
-
-/// Whether the angle of `a`'s point about `b`'s axis never turns back over `t`: its rate's
-/// sign is that of `((a - cb) x a') . zb = ra^2 (za . zb) + (a - ca) . ((zb x D) x za)`, a
-/// sinusoid of `a`'s angle.
-fn turns_one_way(a: &scx_curve::Circle, t: Extent1d, b: &scx_curve::Circle) -> bool {
-    let (za, zb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
-    let (ca, ra) = (a.frame().origin(), a.radius().mm());
-    let m = zb.cross(ca - b.frame().origin()).cross(za);
-    let rate = ra * ra * za.dot(zb);
-    distance_range(&Curve::Circle(*a), t, ca, m)
-        .is_some_and(|(lo, hi)| rate + lo > 0.0 || rate + hi < 0.0)
 }
 
 /// The piece of `curve` over `t` with its one open end carried to the nearest

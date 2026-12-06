@@ -91,7 +91,7 @@ use crate::drop::{collapsing, hollow_dropped};
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
-use crate::join::{Join, Offset, gate_new, offset_faces_by};
+use crate::join::{Join, Offset, gate_new, offset_body_by};
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
@@ -1329,13 +1329,13 @@ pub fn offset_sheet(
                 None => {
                     let asks: Vec<(FaceId, Length)> =
                         body.faces().map(|f| (f.id(), distance)).collect();
-                    let done = offset_faces_by(body, &asks, join, cx)?;
+                    let done = offset_body_by(body, &asks, join, cx)?;
                     crate::apex::capped(body, &asks, join, done, cx)
                 }
                 Some(cleared) => {
                     let asks: Vec<(FaceId, Length)> =
                         cleared.body.faces().map(|f| (f.id(), distance)).collect();
-                    let done = offset_faces_by(&cleared.body, &asks, join, cx)?;
+                    let done = offset_body_by(&cleared.body, &asks, join, cx)?;
                     let done = crate::apex::capped(&cleared.body, &asks, join, done, cx)?;
                     Ok(crate::seams::back(cleared, done, cx))
                 }

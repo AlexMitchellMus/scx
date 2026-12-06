@@ -497,9 +497,6 @@ fn a_boss_overhanging_the_outer_edge_below_the_resolution_shells() {
 /// #23690 at the resolution: over by 1e-5 the union keeps the lens on the side (9 faces, a
 /// valid solid), and the shell's cavity loops cross on the side face.
 #[test]
-#[ignore = "Open (PF612): a boss over the edge by the resolution (1e-5) keeps its lens on \
-            the side face and the shell's cavity loops cross there (TopologyChanges); the pin \
-            reads it as a touch within its contact tolerance"]
 fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
     let fails = boss_overhang_fails(&[1e-5]);
     assert!(fails.is_empty(), "{fails:#?}");

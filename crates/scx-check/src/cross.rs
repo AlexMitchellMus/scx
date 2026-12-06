@@ -14,7 +14,8 @@
 //! searched. A tangent joint (a blend on its support) is so decided from the edge alone.
 //!
 //! **The intersection** is `scx_ssi::analytic::intersect` over the faces' uv boxes at the
-//! pair's coincidence `allowed = coincident(res, acc_a, acc_b)`, the tolerance every
+//! pair's coincidence reach `allowed = coincidence_reach_3d(res, acc_a, acc_b, size)` (the
+//! tolerance and the rounding of copies at the body's size, PF1179), the reach every
 //! operation intersects these faces to; a procedural face is asked too, so a pair the
 //! closed forms decide from the definitions (a spindle part against a cylinder, PF1563) is
 //! decided as the builder decides it. A pair with a NURBS face, or one the
@@ -223,13 +224,15 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, face_uv};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
+use scx_curve::circle_gap::{arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::units::{Accuracy, Length, coincident};
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
@@ -414,7 +417,16 @@ fn pair(
     let (ia, ib) = (a.id(), b.id());
     let accs = [a, b].map(|f| f.accuracy().unwrap_or(Accuracy::ZERO));
     let res = body.resolution();
-    let allowed = coincident(res, accs[0], accs[1]).mm();
+    // The coincidence reach the boolean reads (PF1179, one rule kernel-wide): the tolerance
+    // and the rounding of the copies past it, at the largest coordinate the body reaches, so
+    // the check never reads as a crossing what the boolean decided is one place.
+    let size = body.bounding_box().map_or(0.0, |e| {
+        [e.min(), e.max()]
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0, |m: f64, x| m.max(x.abs()))
+    });
+    let allowed = coincidence_reach_3d(res, accs[0], accs[1], size).mm();
     let open = |why| Undecided::FacesCross {
         a: ia,
         b: ib,
@@ -488,7 +500,10 @@ fn pair(
         return Ok(());
     }
     let closed = if analytic(a.surface()) && analytic(b.surface()) {
-        match analytic::intersect(a.surface(), &ea, b.surface(), &eb, accs, res) {
+        // The closed forms read the same reach: the intersector's tolerance is the largest
+        // of the resolution and the accuracies it is given, so both are given as the reach.
+        let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+        match analytic::intersect(a.surface(), &ea, b.surface(), &eb, reach, res) {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,
@@ -2171,12 +2186,13 @@ impl Pair<'_> {
         // Rounded down, so that the claim added back stays within the allowance. A claim past
         // the allowance settles nothing at any distance.
         let left = (self.allowed - claim) * (1.0 - 4.0 * f64::EPSILON);
+        let allowance = if claim > 0.0 && left > 0.0 {
+            left
+        } else {
+            self.allowed
+        };
         let aim = Aim::Decide {
-            allowance: if claim > 0.0 && left > 0.0 {
-                left
-            } else {
-                self.allowed
-            },
+            allowance,
             width: self.width,
         };
         let mut best = f64::INFINITY;
@@ -2186,6 +2202,24 @@ impl Pair<'_> {
                 continue;
             };
             if asked.replace(b.edge) == Some(b.edge) {
+                continue;
+            }
+            // A circle's piece beside a circular edge: the closed-form bound the boolean
+            // decides a circle along a circular edge by (`circle_gap`, PF1179), exact but for
+            // its rounding, so two coplanar discs overlapping by the coincidence reach are read
+            // as touching, as the boolean built them, where the search's bracket would still
+            // straddle the allowance at its width. Within the allowance over the whole piece,
+            // its angles inside the edge: the gap to the circle where the edge is the whole
+            // circle, else the allowance itself. Otherwise the search below decides.
+            if let (Curve::Circle(ca), Curve::Circle(cb)) = (curve, b.curve)
+                && circle_on_arc(ca, over, cb, b.over, allowance)
+            {
+                let whole = b.over.max() - b.over.min() >= core::f64::consts::TAU;
+                best = best.min(if whole {
+                    arc_gap(ca, over, cb)
+                } else {
+                    allowance
+                });
                 continue;
             }
             match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {

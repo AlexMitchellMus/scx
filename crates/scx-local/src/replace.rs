@@ -91,6 +91,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::tol::within_coincidence_tol;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -273,7 +274,7 @@ pub fn replace_faces(
         (BTreeMap::new(), BTreeMap::new()),
         BTreeMap::new(),
         Finish::Oriented,
-        BTreeSet::new(),
+        (BTreeSet::new(), Pinches::Part),
         cx,
     )
 }
@@ -305,13 +306,33 @@ pub fn replace_faces_crossing(
         (given, images),
         BTreeMap::new(),
         Finish::Crossing,
-        BTreeSet::new(),
+        (BTreeSet::new(), Pinches::Part),
         cx,
     )
 }
 
-/// [`replace_faces_crossing`] for a shell's cavity, whose faces not replaced include `open`,
-/// the shell's open faces (the pin's shell faces). A wall tangent to a flat open face and
+/// Which of the pin's offset operations an offset's replacement ([`replace_faces_opened`])
+/// stands for. The pin splits a moved face's touches up front (`split_moved_face_pinches`,
+/// solidcraft#18301) only in its local operation (`OffsetOperation::LocalOperation`, in
+/// `do_extended_offset`); its shell and solid offset move every face and split none.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum Offsetting<'a> {
+    /// Faces of a body offset, the rest kept (the pin's local operation): a moved face's
+    /// touch whose walls part there is parted before the replacement.
+    Faces,
+    /// A body offset whole (the pin's shell or solid offset): a shell's cavity, whose faces
+    /// not replaced are `open` (the shell's open faces), or every face of a body. No touch is
+    /// parted up front.
+    Body {
+        /// The shell's open faces.
+        open: &'a BTreeSet<FaceId>,
+    },
+}
+
+/// [`replace_faces_crossing`] for an offset (`offsetting`); for a shell's cavity, its faces
+/// not replaced include `open`, the shell's open faces (the pin's shell faces). A wall
+/// tangent to a flat open face and
 /// apart from it once moved is stepped to it, whether its round grows or shrinks: the pin
 /// bridges such an edge (`edgeuse_offset`'s `shell_tangent_gap`), as no wall's offset run
 /// straight on meets a flat open face (`reach::opening_crossing`).
@@ -328,16 +349,20 @@ pub fn replace_faces_opened(
     with: &[(FaceId, Surface)],
     (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
     images: BTreeMap<VertexId, Point3>,
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    let opening = match offsetting {
+        Offsetting::Faces => (BTreeSet::new(), Pinches::Part),
+        Offsetting::Body { open } => (open.clone(), Pinches::Kept),
+    };
     replace_judged(
         body,
         with,
         (given, images),
         records,
         Finish::Crossing,
-        open.clone(),
+        opening,
         cx,
     )
 }
@@ -351,7 +376,7 @@ fn replace_judged(
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     records: BTreeMap<EdgeId, Arc<Recorded>>,
     finish: Finish,
-    open: BTreeSet<FaceId>,
+    (open, pinches): (BTreeSet<FaceId>, Pinches),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let carry = if given.is_empty() {
@@ -366,6 +391,7 @@ fn replace_judged(
         images,
         finish,
         open,
+        pinches,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -489,6 +515,7 @@ pub fn replace_faces_given(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        pinches: Pinches::Part,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -509,6 +536,21 @@ pub(crate) struct Known {
     pub(crate) finish: Finish,
     /// A shell's open faces ([`replace_faces_opened`]).
     pub(crate) open: BTreeSet<FaceId>,
+    /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
+    pub(crate) pinches: Pinches,
+}
+
+/// Whether a replacement parts a replaced face's touches before it moves anything
+/// ([`touches_parting`]): the pin does in its local operation, not in a shell or solid offset
+/// ([`Offsetting`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Pinches {
+    /// Parted where their walls part (the pin's `split_moved_face_pinches`).
+    #[default]
+    Part,
+    /// Kept: the replacement places each vertex as it is, and parts a touch only where it is
+    /// refused at it ([`crate::part`]).
+    Kept,
 }
 
 /// How a replacement's result is finished.
@@ -549,6 +591,7 @@ pub(crate) fn replace_carrying(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        pinches: Pinches::Part,
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
     loops_hold(&done.body, &touched)?;
@@ -582,14 +625,31 @@ pub(crate) fn replace_open(
     }
 }
 
-/// [`replace_open`] past its seam step: where the replacement is refused at walls that touch,
-/// it runs again with the touch parted ([`crate::part`]).
+/// [`replace_open`] past its seam step. A touch of a replaced face whose walls do not meet
+/// again on its new surface ([`pinch_at`]) is parted before the replacement, as the pin's
+/// `split_moved_face_pinches` splits it before it moves anything (#24992); where the
+/// replacement is then refused at walls that touch along an edge, it runs again with the touch
+/// parted ([`crate::part`]).
 fn replace_parting(
     body: &Brep,
     with: &[(FaceId, Surface)],
     known: &mut Known,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+    let new: BTreeMap<FaceId, Surface> = with
+        .iter()
+        .filter(|(f, s)| body.face(*f).is_some_and(|g| g.surface() != s))
+        .cloned()
+        .collect();
+    let parting = match known.pinches {
+        Pinches::Part => touches_parting(body, &new, cx)?,
+        Pinches::Kept => BTreeSet::new(),
+    };
+    if !parting.is_empty()
+        && let Some(parted) = crate::part::part(body, &new, Some(&parting), cx)
+    {
+        return replace_parted(body, parted, with, known, cx);
+    }
     let refused = match replace_core(body, with, known, cx) {
         Err(
             e @ (LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NonManifold {
@@ -601,31 +661,160 @@ fn replace_parting(
         ) => e,
         other => return other,
     };
-    let new: BTreeMap<FaceId, Surface> = with
-        .iter()
-        .filter(|(f, s)| body.face(*f).is_some_and(|g| g.surface() != s))
-        .cloned()
-        .collect();
-    let Some(parted) = crate::part::part(body, &new, cx) else {
+    let Some(parted) = crate::part::part(body, &new, None, cx) else {
         return Err(refused);
     };
+    match replace_parted(body, parted, with, known, cx) {
+        Err(e @ (LocalError::Refused(_) | LocalError::Stopped)) => Err(e),
+        Err(_) => Err(refused),
+        held => held,
+    }
+}
+
+/// The replacement on `parted`, every face that held a parted vertex proved to bound a region
+/// and every touched plane face's loops checked ([`judge_loops`]). For the offset
+/// ([`Finish::Crossing`]) a plane face whose loops cross one another is left to the caller,
+/// which meets its faces through crossing loops (the pin's `resolve_crossing_loops`), as on a
+/// body with no touch.
+fn replace_parted(
+    body: &Brep,
+    parted: crate::part::Parted,
+    with: &[(FaceId, Surface)],
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     // A curve given for a touch is none of its pieces'.
     known
         .given
         .retain(|&e, _| body.edge(e).is_some_and(|e| e.fins().len() <= 2));
-    let held = replace_core(&parted.body, with, known, cx).and_then(|(done, touched)| {
-        judge_loops(&done.body, &parted.shared, Judge::Proved)?;
-        loops_hold(&done.body, &touched)?;
-        Ok((done, touched))
-    });
-    match held {
-        Ok((done, touched)) => {
-            let changes = parted.changes.then(done.changes, &done.body, |o| o);
-            Ok((Done::new(done.body, changes, done.report), touched))
+    let crossings = if known.finish == Finish::Crossing {
+        Crossings::Left
+    } else {
+        Crossings::Refused
+    };
+    let (done, touched) = replace_core(&parted.body, with, known, cx)?;
+    judge_loops(&done.body, &parted.shared, Judge::Proved, crossings)?;
+    judge_loops(&done.body, &touched, Judge::Seen, crossings)?;
+    let changes = parted.changes.then(done.changes, &done.body, |o| o);
+    Ok((Done::new(done.body, changes, done.report), touched))
+}
+
+/// The vertices where a face of `new` touches itself and whose walls do not meet again on
+/// its new surface ([`Pinch::Parts`]): those the replacement parts first.
+fn touches_parting(
+    body: &Brep,
+    new: &BTreeMap<FaceId, Surface>,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<VertexId>, LocalError> {
+    let mut at: BTreeSet<VertexId> = BTreeSet::new();
+    for &f in new.keys() {
+        if let Some(face) = body.face(f) {
+            at.extend(face.uses().map(|u| u.start().id()));
         }
-        Err(e @ (LocalError::Refused(_) | LocalError::Stopped)) => Err(e),
-        Err(_) => Err(refused),
     }
+    let mut parting = BTreeSet::new();
+    if at.is_empty() {
+        return Ok(parting);
+    }
+    let mut budget = cx.budget();
+    let surface = |f: FaceId| {
+        new.get(&f)
+            .or_else(|| body.face(f).map(Face::surface))
+            .cloned()
+    };
+    let res = body.resolution();
+    for v in at {
+        if pinch_at(
+            body,
+            v,
+            &|f| new.contains_key(&f),
+            &surface,
+            res,
+            &mut budget,
+            cx.stop,
+        )? == Pinch::Parts
+        {
+            parting.insert(v);
+        }
+    }
+    Ok(parting)
+}
+
+/// How a replaced face's loops stand at a vertex ([`pinch_at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pinch {
+    /// No replaced face's loops pass it more than once (a seam's end is passed twice by one
+    /// loop round its seam, and is no touch).
+    No,
+    /// A touch whose walls all pass within the vertex's reach of the point of the face's new
+    /// surface nearest it: that point, the touch kept whole (the pin's `walls_meet`).
+    Kept(Point3),
+    /// A touch some wall leaves: the walls part there (the pin's `split_moved_face_pinches`).
+    Parts,
+}
+
+/// Where vertex `v` is a touch of a replaced face (its loops pass `v` more than once, as
+/// below two pins whose sides touch), whether every other face there passes within the
+/// vertex's reach of the point of that face's new surface nearest `v` (the pin's
+/// `walls_meet` in `split_moved_face_pinches`, #24992): the coincidence reach of the vertex's
+/// recorded accuracy (`within_coincidence_tol`, the pin's `within_contact_tol` at the vertex's
+/// tolerance, PF1179). The walls touch at the vertex only within it, so the exact meet of all of them,
+/// where a seam of the boolean that made the touch left them a lens apart, would part the
+/// touch into two crossings of its loops; the foot stands where the touch stood, on the
+/// face's new surface. A wall the replacement moves too is read on its new surface (the
+/// pin's #25285 review). Each surface is read whole (an analytic one, or a NURBS one past
+/// its face), as the pin extends each wall to reach the foot. `replaced` names the replaced
+/// faces and `surface` gives each face's surface as the replacement reads it.
+fn pinch_at(
+    body: &Brep,
+    v: VertexId,
+    replaced: &dyn Fn(FaceId) -> bool,
+    surface: &dyn Fn(FaceId) -> Option<Surface>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Pinch, LocalError> {
+    let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    for e in vx.edges() {
+        if e.fins().len() == 0 {
+            return Err(ReplaceUnsupported::NonManifold { edge: e.id() }.into());
+        }
+        faces.extend(e.fins().map(|f| f.face));
+    }
+    // A pass of the face's loops through `v`: a use that starts there.
+    let touch = |x: Face<'_>| {
+        let at: Vec<EdgeId> = x
+            .uses()
+            .filter(|u| u.start().id() == v || u.end().id() == v)
+            .map(|u| u.record().edge)
+            .collect();
+        let seam = at
+            .iter()
+            .enumerate()
+            .any(|(i, e)| at.iter().skip(i + 1).any(|g| g == e));
+        !seam && x.uses().filter(|u| u.start().id() == v).count() > 1
+    };
+    let Some(f) = faces
+        .iter()
+        .copied()
+        .find(|&f| replaced(f) && body.face(f).is_some_and(touch))
+    else {
+        return Ok(Pinch::No);
+    };
+    let acc = vx.accuracy().map_or(Accuracy::ZERO, |r| r.acc);
+    let old = vx.point();
+    let s = surface(f).ok_or_else(|| absent(f.into()))?;
+    let foot = s.point(s.invert(old, None, None, budget, stop)?.foot().at);
+    let size = foot.x.abs().max(foot.y.abs()).max(foot.z.abs());
+    for &g in faces.iter().filter(|&&g| g != f) {
+        let wall = surface(g).ok_or_else(|| absent(g.into()))?;
+        let d = wall.invert(foot, None, None, budget, stop)?.foot().distance;
+        if !within_coincidence_tol(res, d, acc, Accuracy::ZERO, size) {
+            return Ok(Pinch::Parts);
+        }
+    }
+    Ok(Pinch::Kept(foot))
 }
 
 /// One run of [`replace_open`] on the body as it is.
@@ -933,7 +1122,16 @@ const LOOP_BOX_PAD: f64 = 8.0;
 /// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
 /// vertex more than once is judged with those corners cut ([`touches_hold`]).
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
-    judge_loops(made, faces, Judge::Seen)
+    judge_loops(made, faces, Judge::Seen, Crossings::Refused)
+}
+
+/// What [`judge_loops`] makes of a plane face whose loops cross one another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crossings {
+    /// [`ReplaceRefusal::LoopsCross`].
+    Refused,
+    /// Left to the caller, which meets its faces through crossing loops ([`Finish::Crossing`]).
+    Left,
 }
 
 /// What [`judge_loops`] takes for a region where it cannot tell.
@@ -952,6 +1150,7 @@ pub(crate) fn judge_loops(
     made: &Brep,
     faces: &BTreeSet<FaceId>,
     bar: Judge,
+    crossings: Crossings,
 ) -> Result<(), LocalError> {
     let unsure = |f: FaceId| match bar {
         Judge::Seen => Ok(()),
@@ -1001,12 +1200,16 @@ pub(crate) fn judge_loops(
             {
                 return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
             }
+            Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. })
+                if plane && crossings == Crossings::Left => {}
             Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => {
                 return Err(ReplaceRefusal::LoopsCross { face: f }.into());
             }
             // Which uv loop is outer is the record's order, not the surface's: on a curved
             // face only a crossing is judged.
-            Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) if plane => {
+            Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. })
+                if plane && crossings == Crossings::Refused =>
+            {
                 return Err(ReplaceRefusal::LoopsCross { face: f }.into());
             }
             Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => {}
@@ -1098,6 +1301,11 @@ fn needs_fit(
     }
     face.uses().any(|u| {
         let e = u.record().edge;
+        // An edge with a recorded accuracy stands off its faces by up to it (a touch read at
+        // the coincidence reach, PF1179), carried or cut: it has no exact pcurve.
+        if body.edge(e).is_some_and(|edge| edge.accuracy().is_some()) {
+            return true;
+        }
         match edges.get(&e) {
             Some((c, _)) => matches!(c, Curve::Nurbs(_)),
             None => body.edge(e).is_some_and(|edge| {
@@ -2545,61 +2753,31 @@ impl Work<'_, '_> {
         self.placed(p, &all)
     }
 
-    /// Where vertex `v` is a touch of a replaced face (its loops pass `v` more than once, as
-    /// below two pins whose sides touch) and every other face there passes within the
-    /// vertex's accuracy of the point of that face's new surface nearest `v`: that point,
-    /// the touch kept whole (the pin's `walls_meet` in `split_moved_face_pinches`, #24992).
-    /// `None` otherwise, where the vertex is placed as any other. The walls touch at the
-    /// vertex only within its accuracy (its recorded one, else the zone), so the exact meet
-    /// of all of them, where a seam of the boolean that made the touch left them a lens apart,
-    /// would part the touch into two crossings of its loops; the foot stands where the
-    /// touch stood, on the face's new surface. A wall the replacement moves too is read on
-    /// its new surface (the pin's #25285 review). Each surface is read whole (an analytic
-    /// one, or a NURBS one past its face), as the pin extends each wall to reach the foot.
+    /// The point a touch of a replaced face at vertex `v` is kept at, where its walls meet
+    /// again on the face's new surface ([`pinch_at`]); `None` otherwise, where the vertex is
+    /// placed as any other.
     fn kept_pinch(&mut self, v: VertexId) -> Result<Option<Point3>, LocalError> {
-        let body = self.body;
-        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-        for e in vx.edges() {
-            faces.extend(self.around(e.id())?);
-        }
-        // A pass of the face's loops through `v`: a use that starts there. A seam's end is
-        // passed twice by one loop round its seam, and is no touch.
-        let touch = |x: Face<'_>| {
-            let at: Vec<EdgeId> = x
-                .uses()
-                .filter(|u| u.start().id() == v || u.end().id() == v)
-                .map(|u| u.record().edge)
-                .collect();
-            let seam = at
-                .iter()
-                .enumerate()
-                .any(|(i, e)| at.iter().skip(i + 1).any(|g| g == e));
-            !seam && x.uses().filter(|u| u.start().id() == v).count() > 1
+        let (body, new, wide) = (self.body, &self.new, &self.wide);
+        let surface = |f: FaceId| {
+            wide.get(&f)
+                .or_else(|| new.get(&f))
+                .or_else(|| body.face(f).map(Face::surface))
+                .cloned()
         };
-        let Some(f) = faces
-            .iter()
-            .copied()
-            .find(|f| self.new.contains_key(f) && body.face(*f).is_some_and(touch))
-        else {
-            return Ok(None);
-        };
-        let zone = self.res.zone().mm();
-        let reach = vx
-            .accuracy()
-            .map_or(zone, |r| r.acc.length().mm().max(zone));
-        let old = vx.point();
-        let s = self.surface_of(f)?.clone();
-        let (uv, _) = self.foot(&s, old)?;
-        let foot = s.point(uv);
-        for &g in faces.iter().filter(|&&g| g != f) {
-            let wall = self.surface_of(g)?.clone();
-            let (_, d) = self.foot(&wall, foot)?;
-            if d > reach {
-                return Ok(None);
-            }
-        }
-        Ok(Some(foot))
+        Ok(
+            match pinch_at(
+                body,
+                v,
+                &|f| new.contains_key(&f),
+                &surface,
+                self.res,
+                self.budget,
+                self.stop,
+            )? {
+                Pinch::Kept(p) => Some(p),
+                Pinch::No | Pinch::Parts => None,
+            },
+        )
     }
 
     /// `p` as a vertex's new place among the faces `all`, and the cone faces whose apex it
