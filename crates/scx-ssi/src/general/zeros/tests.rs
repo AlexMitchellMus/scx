@@ -292,3 +292,25 @@ fn rim_edge_crossed_only_at_simple_zeros_apart() {
     }
     assert!(!crossed(&edge(&[0.0, 0.0, 0.0]), 1.0, 1e-3));
 }
+
+/// `link`'s dip pairing needs the two crossings told apart (PF1542). The torii fillet's dip:
+/// the pieces agree on each crossing to 2.4e-9, the crossings 1.7e-7 apart, so they are
+/// told apart. The round ending on a curved cliff (`curved_end_face`, `c 7 r 0.5`): the
+/// pieces disagree by 7.5e-9 on crossings 4.3e-9 apart on one side, so they are not.
+/// Nor where both pieces give the same bits (one finding).
+#[test]
+fn a_dip_is_paired_only_where_its_crossings_are_told_apart() {
+    let torii_here = [15.999_999_917_004_75, 16.000_000_082_995_17];
+    let torii_across = [15.999_999_914_639_481, 16.000_000_085_360_44];
+    assert!(told_apart(torii_here, torii_across));
+    assert!(told_apart([torii_here[1], torii_here[0]], torii_across));
+    let cliff_here = [-3.500_000_002_150_13, -3.499_999_997_849_87];
+    let cliff_across = [-3.500_000_009_604_645, -3.499_999_990_395_355];
+    assert!(!told_apart(cliff_here, cliff_across));
+    // one place on a side: nothing to tell apart
+    assert!(!told_apart([1.0, 1.0], [1.0, 1.0]));
+    // the fin top round at 0.93 (`tangent_rollover`): both pieces give the same bits, one
+    // finding, which measures nothing
+    let fin = [0.245_376_640_385_693_48, 0.245_376_641_343_865_53];
+    assert!(!told_apart(fin, fin));
+}

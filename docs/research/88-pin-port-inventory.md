@@ -49916,3 +49916,19 @@ The pin traces this pair with its own marcher and builds it. This is scx's linki
 **Tests.** New: scx-boolean `pf1542::a_section_dipping_across_a_knot_line_at_its_extreme_is_one_chain`. It reads the two operands as records (tests/data/pf1542) and checks that filled plus stood equals the pin's feature volume 674.3716430942261 to 1e-6. It also holds the full check on the filled part. Also new: `rim_touch_hole::a_hole_whose_rim_touches_the_top_rim_at_a_point_stays_blind`, and the oblique case in `nurbs::curved_walls_that_coincide_over_part_of_each`. Removed: none.
 
 retries: none (the rule decides a pairing up front from the ports; nothing is tried again). slow-downs: none measured; the rule runs only on what was refused. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## boolean25 slice 1 as built (12-06, area-boolean25-1): PF1542 dip rule narrowed, PF977 and PF782 close
+
+This slice carries boolean23's slice 1 (rebased onto main) and narrows its `link` dip rule. That rule had also fired inside blends, on crowds that refused before: `scx_blend::geom::cut_through_on` calls `general::intersect`, and on a refusal `cut_between` marches the rib (the pin's route, `calc_end_edge_geom`). Logged where it fires:
+- torii (pf1542): crossings 1.66e-7 / 1.71e-7 apart as the two pieces see them, slack 5.7e-5; the pieces agree on each crossing to 2.4e-9.
+- curved_end_face, c 7 r 0.5 (A): crossings 4.3e-9 / 1.9e-8 apart, slack 4.4e-6; the pieces disagree by 7.5e-9, more than the crossings lie apart.
+- curved_end_face, c 7 r 1 (B, both tests): crossings 2.1e-8 / 1.75e-8 apart; the pieces agree to 1.9e-9.
+All three have the same shape: a 2-vertex arc lying along the edge on one side and two arcs coming at it from either side, on the line where the domain meets its extension. Topologically the order pairing is right in all three.
+
+Ruled (coordinator, 12-06), option (a): the pairing needs the two crossings **told apart** (`zeros::told_apart`). The two pieces find each crossing on their own, so where they disagree on a crossing by as much as the two crossings lie apart (on either side), it is not known which crossing is which, and the crowd stays refused. This stops A. Where both pieces give both places at the same bits, the crossings were solved once (on the part of the edge the two segments share), which measures nothing, so that crowd is not told apart either. This is t_blend_replay's tangent_rollover `..._stays_refused_at_0_93` (crossings 9.6e-10 apart, same bits, segments [0.2369, 0.25] and [0.2434, 0.25]). The rule had turned it from owed=BoundaryCurve into owed=ScxRetry. B still pairs: there the general-SSI rib (sag bound about 2.5e-6 uv) replaces the marched rib, and the two curved_end_face tests miss their 1e-12 bar at r 1. Option (b), sending that rib to the march where the pin marches (scx-blend geom.rs), is filed as a blend row. It is not part of this slice.
+
+PF977 and PF782: both tests pass on main with the rule off (checked 12-06), so the two rows can close on this branch's tests.
+
+Tests: new unit test `general::zeros::tests::a_dip_is_paired_only_where_its_crossings_are_told_apart` (the torii numbers are told apart; A's and the fin's same-bits pair are not). pf1542, PF977's sixth placement and PF782's test are carried from boolean23.
+
+retries: none (`told_apart` decides up front from the ports; nothing is tried again). slow-downs: none; the check runs only on crowds `link` would refuse. sampled: none. solidcore bugs: none. pin-shape: none.
