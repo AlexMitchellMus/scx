@@ -844,6 +844,11 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
             None => quadric = Some((id, q)),
             Some((_, held)) if held.same(&q, floor.mm()) => {}
             Some((first, _)) => {
+                // A body of revolution slid square to its axis (cones about a bore) goes
+                // the revolved route, which needs no common quadric.
+                if let Some(s) = crate::sweep_revolved::across(body, v, dir.as_vec(), cx)? {
+                    return Ok(s);
+                }
                 return Err(SweepSolidError::Unsupported(
                     SweepSolidUnsupported::Quadrics {
                         first: *first,
