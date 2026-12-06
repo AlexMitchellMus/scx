@@ -43598,3 +43598,44 @@ lies). slow-downs: newly built cases only (they refused before); op alone (instr
 3, 11 calls minus 1): up a line scx 1.71M vs the app's 7.42M (0.23x); round the quarter bend scx 370.8M vs 5.13M
 (72x), the procedural walls' certified net fit (as SD25 for regions; `// perf:` at `sweep_open`; SD row asked). The
 square cases do the same work as on main. solidcore bugs: none. pin-shape: none.
+## bench3 port slice 2 as built (12-06, area-bench3-2): BB8 the walk's rate bound proved
+- **Follow-up to slice 1 (coordinator).** The walk's nearest-copy step needed the net's angle to turn faster than an eighth of its mean rate everywhere (a sixteenth of a turn then moves the periodic coordinate under half a period). It was stated, not checked. `reading::walk_told` now proves it before the walk, in closed form from the weights. A net past it goes to the general intersector, as a non-turned net does.
+- **Closed form.** For a degree-2 direction whose every span is one rational quadratic arc (end knots of multiplicity 3, interior ones of 2): with weights `w0, w1, w2`, `cos phi = w1/sqrt(w0 w2)`, `k = sqrt(w2/w0)`, the arc is the standard one with `u = x/(1-x)` scaled by `k`. So `dtheta/dx = 4 t k / D(x)`, `t = tan(phi/2)`, where `D` is a convex quadratic, largest at an end. The least rate is `2 sin(phi) min(k, 1/k) / L` per unit parameter. The arcs' angles must add to a turn within `reach` along the circle. Other knot shapes are not proved and go general. The pin's quarter-arc nets turn at least 0.9 of their mean rate.
+- Test (scx-boolean reading.rs): `an_extreme_weight_turn_is_not_walked`. The bore net and a 2x reparametrised turn are walked. A turn whose first arc starts 20x slower (weights `1, 20c, 400`, the same circle, still `turned_net`) is not.
+- sampled: none. retries: none (decided before the walk). slow-downs: one pass over the around direction's knots and weights per polygon (5 spans for the drum). Not measured. solidcore bugs: none. pin-shape: none.
+
+## make3 port slice 2 as built (12-06, area-make3-2): the remaining G-18 rows (PF112, PF120)
+
+Each row checked against main before porting:
+
+| Pin PR | What | On main | This slice |
+|---|---|---|---|
+| #25328 | boolean | boolean slice 7 | none |
+| #25122 | sheet metal | scx-sheetmetal test | none |
+| #25491 | corner ball | scx-boolean corner_ball | none |
+| #24491 | planar region boolean | scx-planar region_boolean | none |
+| #24024 | ruled surfaces | not needed (scx does not take the ruled route) | none |
+| #25286 | a cylinder face that winds | `a_cylinder_face_that_winds_is_its_cylinder` (scx keeps the cylinder) | none |
+| #25278 | flat settles nothing when its pcurves cannot be made | `plane_settled` already returns false on an exact-loops error | none (the pin's test reaches an internal cap; test-gaps candidate) |
+| #25133 | ring cut flat, one loop | refused: the loop's way round could not be read | fixed |
+| #25083 | whole turn's box starts at its seam | builds clean | test only |
+
+#25133: `Assembler::torus_outside` read the torus face's loop with `exact_loops`, which
+needs each edge within the file's uncertainty of the torus; the ring's spline lies 1.26e-4 mm
+off, and those edges only get their proved gaps in the later gap pass. The face is now read
+with `near_proofs` (each loop edge's gap proved up front, the same `OnSurface::prove` the gap
+pass runs, shared through the new `edge_gap`) and `exact_loops_proved`. Pin
+`complete_outsides` -> scx `torus_outside` (already ported; whole). Built: the torus less the
+cap, counts [2, 2, 2, 3, 2], volume 9738.568039481 against the closed form 9738.568039430.
+
+Tests added: `tp_step::a_ring_cut_flat_is_the_torus_less_the_cap_its_one_loop_bounds` (the
+pin's fixture `torus_ring_flat_one_loop.step`), and
+`tp_step::a_cylinder_whose_rim_starts_a_hair_off_its_seam_is_the_cylinder` (#25083 through a
+file, rims 1e-9 to 4e-6 rad off the seam either side). None removed.
+
+Cost: only faces whose loops wind round neither way on a torus take the new proofs; every edge
+on such a face is proved twice (once here, once in the gap pass), marked `// perf:`. Main
+refuses the ring, so there is no before figure for it.
+
+sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
+bugs: none. pin-shape: none.
