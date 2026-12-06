@@ -6,9 +6,8 @@
 //! the description gives. Truth is the manifest's, never a kernel's output.
 //!
 //! - **edit** (53): `scx_local::delete_faces` (the gap closed by the neighbours), `move_faces`
-//!   (a translation of a face, or an offset of a wall). The pin has no delete-with-heal in its
-//!   operations layer, so those cases run scx only; the two wall offsets also run the pin's
-//!   `offset_faces`.
+//!   (a translation of a face, or an offset of a wall). The deletions also run the pin's four
+//!   removals in turn (`pin_delete`), the two wall offsets its `offset_faces`.
 //! - **draft** (15): `scx_local::draft_faces` and the pin's `draft`, both about a neutral plane.
 //! - **sweep** (15) and **loft** (7): `scx_make`'s `sweep`, `revolve`, `screw`, `loft` and
 //!   `loft_rails`, scx only. A case that needs a piece scx lacks is run as a named refusal
@@ -173,7 +172,7 @@ fn del_at(base: B, at: Vec<Pt>) -> Lookup {
             sel: Sel::At(at),
             act: Act::Delete,
         }],
-        false,
+        true,
     )
 }
 fn del_round(base: B) -> Lookup {
@@ -183,7 +182,7 @@ fn del_round(base: B) -> Lookup {
             sel: Sel::NonPlanar,
             act: Act::Delete,
         }],
-        false,
+        true,
     )
 }
 fn step(at: Vec<Pt>, act: Act) -> Step {
@@ -1707,26 +1706,91 @@ fn pin_b(b: &B) -> Result<ops::Body, String> {
     match b {
         B::Base(base) => pin_base(base),
         B::Do(a, op, t) => pin_cut(pin_b(a)?, pin_b(t)?, *op),
+        B::Plan(plan) => super::blend_cases::pin_plan(plan),
         _ => Err("pin:no-recipe".to_string()),
     }
 }
 
+/// The record faces a step picks, with the order they index.
+fn pin_sel(body: &ops::Body, sel: &Sel) -> Result<(ops::Order, Vec<usize>), String> {
+    use solidcore_record::brep::Surface as S;
+    let (record, order) = body.to_record().map_err(perr)?;
+    let of_kind = |keep: fn(&S) -> bool| -> Vec<usize> {
+        let picked = record.faces.iter().enumerate();
+        picked
+            .filter_map(|(i, f)| keep(&f.surface).then_some(i))
+            .collect()
+    };
+    let faces = match sel {
+        Sel::At(pts) => {
+            let mut faces = Vec::new();
+            for p in pts {
+                let i = pin_one(body, *p, true)?;
+                if !faces.contains(&i) {
+                    faces.push(i);
+                }
+            }
+            faces
+        }
+        Sel::NonPlanar => of_kind(|s| !matches!(s, S::Plane { .. })),
+        Sel::Torus => of_kind(|s| matches!(s, S::Torus { .. })),
+    };
+    Ok((order, faces))
+}
+
+/// One of the pin's removals: a copy healed, or `None` for a selection it does not take.
+type PinRemoval = fn(
+    &ops::Body,
+    &ops::Order,
+    &[usize],
+) -> ops::Result<Option<(ops::Body, ops::history::History)>>;
+
+/// The pin's faces deleted with the gap healed. Its operations layer has no one entry: it
+/// has four removals, each taking the selections it recognises and giving `None` for the
+/// rest, so they are asked in turn (fillet chain, ring groove, neighbours extended, crossing
+/// patches) and the first that builds is the answer; a removal's error passes to the next.
+/// None building is the first error, named by its removal, else `pin:no-removal`.
+fn pin_delete(body: &ops::Body, order: &ops::Order, faces: &[usize]) -> Result<ops::Body, String> {
+    let mut first: Option<String> = None;
+    let mut failed = |route: &str, e: ops::Error| {
+        first.get_or_insert_with(|| format!("{route}:{}", perr(e)));
+    };
+    match ops::blend::delete_fillet_chain(body, order, faces) {
+        Ok(Some(chain)) => match ops::Body::from_record(&chain.record, true) {
+            Ok((b, _)) => return Ok(b),
+            Err(e) => failed("fillet_chain", e),
+        },
+        Ok(None) => {}
+        Err(e) => failed("fillet_chain", e),
+    }
+    let routes: [(&str, PinRemoval); 3] = [
+        ("ring_groove", ops::trim::remove_ring_groove),
+        (
+            "extending_neighbours",
+            ops::trim::remove_extending_neighbours,
+        ),
+        (
+            "crossing_patches",
+            ops::trim::remove_feature_with_crossing_patches,
+        ),
+    ];
+    for (route, remove) in routes {
+        match remove(body, order, faces) {
+            Ok(Some((b, _))) => return Ok(b),
+            Ok(None) => {}
+            Err(e) => failed(route, e),
+        }
+    }
+    Err(first.unwrap_or_else(|| "pin:no-removal".to_string()))
+}
+
 fn pin_edit(c: &Edit) -> Result<(f64, f64), String> {
     pin_fixes()?;
-    let body = pin_b(&c.base)?;
+    let mut body = pin_b(&c.base)?;
     for st in &c.steps {
-        let Sel::At(pts) = &st.sel else {
-            return Err("pin:selection".to_string());
-        };
-        let order = body.own_order();
-        let mut faces = Vec::new();
-        for p in pts {
-            let i = pin_one(&body, *p, true)?;
-            if !faces.contains(&i) {
-                faces.push(i);
-            }
-        }
+        let (order, faces) = pin_sel(&body, &st.sel)?;
         match &st.act {
+            Act::Delete => body = pin_delete(&body, &order, &faces)?,
             Act::Offset(d) => ops::offset_faces(&body, &order, &faces, *d).map_err(perr)?,
             Act::Draft { z0, deg, down } => {
                 let pull = [0.0, 0.0, if *down { -1.0 } else { 1.0 }];
@@ -1741,7 +1805,7 @@ fn pin_edit(c: &Edit) -> Result<(f64, f64), String> {
                 )
                 .map_err(perr)?;
             }
-            _ => return Err("pin:no-delete-heal".to_string()),
+            Act::Translate(_) => return Err("pin:no-translate".to_string()),
         }
     }
     pin_measure(&body)
