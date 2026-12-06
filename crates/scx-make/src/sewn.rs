@@ -92,15 +92,13 @@ pub enum SewEdge {
 }
 
 impl SewEdge {
-    /// The start and the end.
+    /// The start and the end; `None` for a chain of no control point (refused as
+    /// [`SewFault::DegenerateEdge`] when the faces are read).
     #[must_use]
-    pub fn ends(&self) -> (Point3, Point3) {
+    pub fn ends(&self) -> Option<(Point3, Point3)> {
         match self {
-            Self::Line { a, b } | Self::Arc { a, b, .. } => (*a, *b),
-            Self::Chain { ctrl, .. } => (
-                ctrl.first().copied().unwrap_or(Point3::ORIGIN),
-                ctrl.last().copied().unwrap_or(Point3::ORIGIN),
-            ),
+            Self::Line { a, b } | Self::Arc { a, b, .. } => Some((*a, *b)),
+            Self::Chain { ctrl, .. } => Some((*ctrl.first()?, *ctrl.last()?)),
         }
     }
 
@@ -361,7 +359,9 @@ impl fmt::Display for SewFault {
             Self::EdgeContactOnly => write!(f, "bodies touch only along an edge"),
             Self::Pinch { a, b } => write!(
                 f,
-                "the solid touches itself along the line {a:?} to {b:?}: not a manifold"
+                "the solid touches itself along the line from ({}, {}, {}) to ({}, {}, {}): \
+                 not a manifold",
+                a.x, a.y, a.z, b.x, b.y, b.z
             ),
         }
     }
@@ -460,7 +460,8 @@ fn welded(faces: &[SewFace], grid: Grid) -> Option<Vec<SewFace>> {
             _ => Vec::new(),
         };
         for e in f.loops.iter().flatten().chain(ruled) {
-            let (a, b) = e.ends();
+            // An edge of no ends has nothing to weld; it is refused once welding is done.
+            let Some((a, b)) = e.ends() else { continue };
             for p in [a, b] {
                 let k = grid.key(p);
                 if !p.is_finite() || at.contains_key(&k) {
@@ -534,32 +535,31 @@ type EdgeKey = (Key, usize, Key, usize, Option<Key>, usize);
 struct Builder {
     grid: Grid,
     points: Vec<Point3>,
-    /// Vertices by cell and fan.
-    verts: BTreeMap<(Key, usize), usize>,
+    /// Vertices (index and point) by cell and fan.
+    verts: BTreeMap<(Key, usize), (usize, Point3)>,
     edges: Vec<SplineEdge>,
     by_key: BTreeMap<EdgeKey, usize>,
 }
 
 impl Builder {
-    fn vertex(&mut self, p: Point3, fan: usize) -> usize {
+    /// The vertex of fan `fan` in `p`'s cell, made at `p` if there is none yet: its index
+    /// and its point.
+    fn vertex(&mut self, p: Point3, fan: usize) -> (usize, Point3) {
         let k = (self.grid.key(p), fan);
         if let Some(v) = self.verts.get(&k) {
             return *v;
         }
         self.points.push(p);
-        self.verts.insert(k, self.points.len() - 1);
-        self.points.len() - 1
-    }
-
-    fn point(&self, v: usize) -> Point3 {
-        self.points.get(v).copied().unwrap_or(Point3::ORIGIN)
+        let v = (self.points.len() - 1, p);
+        self.verts.insert(k, v);
+        v
     }
 
     /// Where the vertex at `p` is (the first point met in its cell), `p` itself before any.
     fn at(&self, p: Point3) -> Point3 {
         self.verts
             .get(&(self.grid.key(p), 0))
-            .map_or(p, |v| self.point(*v))
+            .map_or(p, |&(_, q)| q)
     }
 
     /// The edge `e` on boundary sheet `sheet`, between the vertices of fans `fans` at its
@@ -567,11 +567,11 @@ impl Builder {
     fn edge(
         &mut self,
         e: &SewEdge,
+        (a, b): (Point3, Point3),
         face: usize,
         sheet: usize,
         (fa, fb): (usize, usize),
     ) -> Result<(usize, Sense), MakeError> {
-        let (a, b) = e.ends();
         let mid = e.mid_key(self.grid);
         let (ka, kb) = (self.grid.key(a), self.grid.key(b));
         if let Some(found) = self.by_key.get(&(ka, fa, kb, fb, mid, sheet)) {
@@ -580,8 +580,7 @@ impl Builder {
         if let Some(found) = self.by_key.get(&(kb, fb, ka, fa, mid, sheet)) {
             return Ok((*found, Sense::Reversed));
         }
-        let (va, vb) = (self.vertex(a, fa), self.vertex(b, fb));
-        let (pa, pb) = (self.point(va), self.point(vb));
+        let ((va, pa), (vb, pb)) = (self.vertex(a, fa), self.vertex(b, fb));
         let (curve, interval) = match e {
             SewEdge::Line { .. } => (Curve::Line(Line::new(pa, pb - pa)?), unit()?),
             SewEdge::Arc { mid, .. } => {
@@ -589,7 +588,10 @@ impl Builder {
             }
             SewEdge::Chain { .. } => {
                 let (knots, points) = chain(e, pa, pb)?;
-                let n = knots.last().copied().unwrap_or(1.0);
+                // chain() always gives the end knots; none is our defect.
+                let Some(&n) = knots.last() else {
+                    return Err(MakeError::Defect(crate::error::Defect::Interval));
+                };
                 let SewEdge::Chain { degree, .. } = e else {
                     return Err(MakeError::Defect(crate::error::Defect::Interval));
                 };
@@ -953,7 +955,9 @@ fn surface_of(
         }
         SewSurface::Ruled { a, b } => {
             let chains = |e: &SewEdge| {
-                let (s, t) = e.ends();
+                let (s, t) = e
+                    .ends()
+                    .ok_or_else(|| refuse(SewFault::RuledChains { face: fi }))?;
                 chain(e, built.at(s), built.at(t))
             };
             let (SewEdge::Chain { degree: da, .. }, SewEdge::Chain { degree: db, .. }) = (a, b)
@@ -1043,7 +1047,7 @@ fn touching_sheets(faces: &[SewFace], grid: Grid) -> Result<(Sheets, Fans), Make
             }
         }
     }
-    let fans = corner_fans(faces, &sheets, grid);
+    let fans = corner_fans(faces, &sheets, grid)?;
     Ok((sheets, fans))
 }
 
@@ -1219,17 +1223,25 @@ fn corner_fans(
     faces: &[SewFace],
     sheets: &BTreeMap<EdgeUse, usize>,
     grid: Grid,
-) -> BTreeMap<Corner, usize> {
+) -> Result<BTreeMap<Corner, usize>, MakeError> {
     type EdgeName = (Key, Key, Option<Key>, usize);
-    let id = |fi: usize, li: usize, ei: usize, e: &SewEdge| -> EdgeName {
-        let (a, b) = e.ends();
+    // The edge's name and its start's cell.
+    let id = |fi: usize, li: usize, ei: usize, e: &SewEdge| -> Result<(EdgeName, Key), MakeError> {
+        let (a, b) = e.ends().ok_or_else(|| {
+            refuse(SewFault::DegenerateEdge {
+                face: fi,
+                lp: li,
+                edge: ei,
+            })
+        })?;
         let (ka, kb) = (grid.key(a), grid.key(b));
         let sheet = sheets.get(&(fi, li, ei)).copied().unwrap_or(0);
-        if ka <= kb {
+        let name = if ka <= kb {
             (ka, kb, e.mid_key(grid), sheet)
         } else {
             (kb, ka, e.mid_key(grid), sheet)
-        }
+        };
+        Ok((name, ka))
     };
     let mut at: BTreeMap<Key, Vec<(Corner, [EdgeName; 2])>> = BTreeMap::new();
     for (fi, f) in faces.iter().enumerate() {
@@ -1238,10 +1250,9 @@ fn corner_fans(
             for (ei, e) in l.iter().enumerate() {
                 let pi = (ei + n - 1) % n.max(1);
                 let Some(prev) = l.get(pi) else { continue };
-                let p = id(fi, li, pi, prev);
-                at.entry(grid.key(e.ends().0))
-                    .or_default()
-                    .push(((fi, li, ei), [p, id(fi, li, ei, e)]));
+                let (p, _) = id(fi, li, pi, prev)?;
+                let (this, start) = id(fi, li, ei, e)?;
+                at.entry(start).or_default().push(((fi, li, ei), [p, this]));
             }
         }
     }
@@ -1269,24 +1280,24 @@ fn corner_fans(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Each vertex whose incident edges' faces form several fans gets a copy for each fan past
 /// the first (the pin's `split_vertex_fans`), so every vertex of the boundary is a manifold
 /// one.
 fn split_vertex_fans(points: &mut Vec<Point3>, edges: &mut [SplineEdge], users: &[Vec<usize>]) {
-    let mut at: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
+    let mut at: Vec<(Point3, Vec<usize>)> = points.iter().map(|p| (*p, Vec::new())).collect();
     for (e, edge) in edges.iter().enumerate() {
         for v in edge.ends {
-            if let Some(list) = at.get_mut(v)
+            if let Some((_, list)) = at.get_mut(v)
                 && list.last() != Some(&e)
             {
                 list.push(e);
             }
         }
     }
-    for (v, incident) in at.iter().enumerate() {
+    for (v, (p, incident)) in at.iter().enumerate() {
         let mut index: BTreeMap<usize, usize> = BTreeMap::new();
         let mut local: Vec<usize> = Vec::new();
         let mut edge_face = Vec::with_capacity(incident.len());
@@ -1319,8 +1330,7 @@ fn split_vertex_fans(points: &mut Vec<Point3>, edges: &mut [SplineEdge], users: 
                 let fan = if fan_of_root.is_empty() {
                     v
                 } else {
-                    let p = points.get(v).copied().unwrap_or(Point3::ORIGIN);
-                    points.push(p);
+                    points.push(*p);
                     points.len() - 1
                 };
                 fan_of_root.insert(r, fan);
@@ -1337,44 +1347,49 @@ fn split_vertex_fans(points: &mut Vec<Point3>, edges: &mut [SplineEdge], users: 
     }
 }
 
+/// A contact line's ends, and each of its edges with its end vertices.
+type ContactLine = ((Point3, Point3), Vec<(usize, [usize; 2])>);
+
 /// The first contact line whose two edges (one per sheet) still share a vertex once the
 /// vertex fans are split: there the solid's two wedges of material meet through one vertex,
 /// so it pinches along the line and is not a manifold (coordinator ruling 12-06, KC-24). A
 /// line whose ends split into a vertex per fan is two edges apart and not looked at.
-fn pinch(sheets: &Sheets, loops_of: &[Loops], built: &Builder) -> Option<(Point3, Point3)> {
-    let mut lines: BTreeMap<(Key, Key), Vec<usize>> = BTreeMap::new();
-    for &(fi, li, ei) in sheets.keys() {
-        let Some(&(e, _)) = loops_of
-            .get(fi)
-            .and_then(|l| l.get(li))
-            .and_then(|l| l.get(ei))
-        else {
-            continue;
-        };
-        let Some(&SplineEdge { ends: [va, vb], .. }) = built.edges.get(e) else {
-            continue;
-        };
-        let (ka, kb) = (
-            built.grid.key(built.point(va)),
-            built.grid.key(built.point(vb)),
-        );
-        let line = lines.entry((ka.min(kb), ka.max(kb))).or_default();
-        if !line.contains(&e) {
-            line.push(e);
+fn pinch(
+    faces: &[SewFace],
+    sheets: &Sheets,
+    loops_of: &[Loops],
+    edges: &[SplineEdge],
+    grid: Grid,
+) -> Option<(Point3, Point3)> {
+    // Each contact line by its end cells: its ends and its edges' end vertices.
+    let mut lines: BTreeMap<(Key, Key), ContactLine> = BTreeMap::new();
+    for (fi, (f, loops)) in faces.iter().zip(loops_of).enumerate() {
+        for (li, (l, uses)) in f.loops.iter().zip(loops).enumerate() {
+            for (ei, (e, &(id, _))) in l.iter().zip(uses).enumerate() {
+                if !sheets.contains_key(&(fi, li, ei)) {
+                    continue;
+                }
+                // Read faces have ends, and each use names an edge made for it.
+                let (Some((a, b)), Some(edge)) = (e.ends(), edges.get(id)) else {
+                    continue;
+                };
+                let (ka, kb) = (grid.key(a), grid.key(b));
+                let line = lines
+                    .entry((ka.min(kb), ka.max(kb)))
+                    .or_insert_with(|| ((a, b), Vec::new()));
+                if !line.1.iter().any(|(other, _)| *other == id) {
+                    line.1.push((id, edge.ends));
+                }
+            }
         }
     }
-    lines.values().find_map(|line| {
-        let ends: Vec<[usize; 2]> = line
-            .iter()
-            .filter_map(|e| built.edges.get(*e).map(|edge| edge.ends))
-            .collect();
-        let shared = ends.iter().enumerate().any(|(i, p)| {
+    lines.values().find_map(|(at, ends)| {
+        let shared = ends.iter().enumerate().any(|(i, (_, p))| {
             ends.iter()
                 .skip(i + 1)
-                .any(|q| p.iter().any(|v| q.contains(v)))
+                .any(|(_, q)| p.iter().any(|v| q.contains(v)))
         });
-        let [va, vb] = *ends.first()?;
-        shared.then(|| (built.point(va), built.point(vb)))
+        shared.then_some(*at)
     })
 }
 
@@ -1523,10 +1538,10 @@ fn sew_impl(
                 return Err(refuse(SewFault::EmptyLoop { face, lp }));
             }
             for (edge, e) in l.iter().enumerate() {
-                let (a, b) = e.ends();
                 // Ends that weld to one vertex make an edge of no length.
-                if !e.valid() || grid.key(a) == grid.key(b) {
-                    return Err(refuse(SewFault::DegenerateEdge { face, lp, edge }));
+                match e.ends() {
+                    Some((a, b)) if e.valid() && grid.key(a) != grid.key(b) => {}
+                    _ => return Err(refuse(SewFault::DegenerateEdge { face, lp, edge })),
                 }
             }
         }
@@ -1556,7 +1571,15 @@ fn sew_impl(
             for (ei, e) in l.iter().enumerate() {
                 let sheet = sheets.get(&(fi, li, ei)).copied().unwrap_or(0);
                 let ends = (fan((fi, li, ei)), fan((fi, li, (ei + 1) % n)));
-                uses.push(built.edge(e, fi, sheet, ends)?);
+                let degenerate = || {
+                    refuse(SewFault::DegenerateEdge {
+                        face: fi,
+                        lp: li,
+                        edge: ei,
+                    })
+                };
+                let at = e.ends().ok_or_else(degenerate)?;
+                uses.push(built.edge(e, at, fi, sheet, ends)?);
             }
             loops.push(uses);
         }
@@ -1583,7 +1606,7 @@ fn sew_impl(
             return Err(refuse(SewFault::EdgeContactOnly));
         }
         split_vertex_fans(&mut built.points, &mut built.edges, &users);
-        if let Some((a, b)) = pinch(&sheets, &loops_of, &built) {
+        if let Some((a, b)) = pinch(faces, &sheets, &loops_of, &built.edges, grid) {
             return Err(refuse(SewFault::Pinch { a, b }));
         }
     }

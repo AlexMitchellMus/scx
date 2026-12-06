@@ -372,6 +372,8 @@ fn hostile_bezier_chains_are_refused() {
     ] {
         assert!(sewn(&bulged_box(bulge(0.0), top)).is_err());
     }
+    // A chain of no control point has no ends.
+    assert_eq!(chain(3, Vec::new()).ends(), None);
     // A ruled wall needs chains with the same number of pieces.
     let whole = chain(
         3,
@@ -612,8 +614,8 @@ fn a_chain_read_either_way_by_a_wall_and_its_cap_is_one_edge() {
     ];
     let at = |z: f64| -> SewEdge { chain(3, ctrl.iter().map(|(x, y)| p(*x, *y, z)).collect()) };
     let (bottom, top) = (at(0.0), at(1.0));
-    let (s0, e0) = bottom.ends();
-    let (s1, e1) = top.ends();
+    let (s0, e0) = bottom.ends().unwrap();
+    let (s1, e1) = top.ends().unwrap();
     // The far corner, off the chord, closing a triangle-like section.
     let (c0, c1) = (p(34.7, 12.5, 0.0), p(34.7, 12.5, 1.0));
     let faces = vec![
