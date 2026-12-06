@@ -161,6 +161,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Closed, Plane, Surface};
 
@@ -186,6 +187,36 @@ pub struct IntersectionCurve {
     /// pair with the exact one's curve and proves it: a plane nearly touching a ring torus's
     /// inner equator. Zero everywhere else. An edge made of the curve records it.
     pub near: Length,
+    /// The curve's pcurves where the closed form knows them, in the first and the second
+    /// surface's uv (the order the pair was asked in): a plane against a screw-swept line
+    /// wall gives both (PF1577). `None` where the closed form gives none: the caller fits one.
+    pub pcurves: [Option<GivenPcurve>; 2],
+}
+
+/// A pcurve a closed form gives with its curve: on the curve's own parameter over its domain,
+/// and how far its image on its surface may stand from the curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GivenPcurve {
+    /// The pcurve, in the surface's uv.
+    pub curve: NurbsCurve<2>,
+    /// `|S(p(t)) - C(t)|` at most, over the curve's domain: on a procedural surface the net's
+    /// bound from its definition plus the rounding of the construction.
+    pub gap: Length,
+}
+
+impl IntersectionCurve {
+    /// The curve over `span`, meeting as `contact`, on the exact curve (`near` zero) with no
+    /// pcurves given: what most closed forms answer.
+    #[must_use]
+    pub fn new(curve: Curve, span: Extent1d, contact: Contact) -> Self {
+        Self {
+            curve,
+            span,
+            contact,
+            near: Length::ZERO,
+            pcurves: [None, None],
+        }
+    }
 }
 
 /// An isolated point of an intersection.

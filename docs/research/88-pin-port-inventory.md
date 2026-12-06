@@ -48851,3 +48851,37 @@ intersector as every closed form's `None` does, decided up front, not after a fa
 with a counter (no baseline: these pairs were refused); added work per plane x screwed-line pair is two row
 builds and a few quadratic root solves per span, ahead of the general intersector, which pairs that it used to
 answer no longer reach. solidcore bugs: none. pin-shape: none.
+
+## ssi45 slice 1 as built (12-06, area-ssi45-1): PF1577 slice 2 finish, exact pcurves from screw_plane
+
+Carries ssi43 slice 2 and ssi44's fix (screw_plane) rebased on main, plus ruling 12-06 (A) (PF1577, ssi44 ask):
+- `scx_ssi::analytic::IntersectionCurve` gains `pcurves: [Option<GivenPcurve>; 2]` (first then second surface's
+  uv, on the curve's own parameter) and a constructor `IntersectionCurve::new(curve, span, contact)` (no `near`,
+  no pcurves); the 17 struct literals across scx-ssi, scx-boolean and scx-local now use it, so a later field
+  changes them no more. `GivenPcurve { curve, gap }` states how far the pcurve's image stands from the curve.
+- `screw_plane` builds each quartic's pcurves exactly: on the wall `(t, v(t))`, `v = -g_o / (g_d - g_o)`, as the
+  rational cubic `(t W, -g_o, W)`, `W = g_d - g_o`, per span (split, ruling factor divided out and raised back as
+  the quartic is), and on the plane the affine image of the quartic's homogeneous points; both share the quartic's
+  knots, reparametrisation and reversal. Gaps: the wall's net bound plus the construction's rounding; the plane's
+  the rounding. Rulings (lines) carry none.
+- scx-boolean: `Found::closed` passes them as `given` (stage 5 writes them in place of a fit); `Found::read`
+  clears them (a reading's uv is not the net's). `Section` (and split_faces' `Cut`) carry each side's `gaps`;
+  imprint states a given pcurve's bound from it where no traced certificate does (before, a closed form's given
+  pcurve on a procedural face measured `PastReach { gap: [0, inf] }`).
+- `screw_plane` clips: a piece is kept from where it first enters the plane's extent itself to where it last
+  leaves it; the bits past the sides within the tolerance are margins (dropped if no longer than twice the
+  tolerance, else the general way). Before, a piece ran on to the widened side, and its end 1e-5 past the block's
+  corner fell within reach of the thread's helix edge (a_block_grown: an `Owed::NurbsEdgeFoot` warning).
+
+Result: screw_boolean::a_step_inside_the_resolution_is_recorded_and_closed no longer hangs (the fit on the
+quartic is gone; it ran fit_by_pieces -> pcurve_edge_gap on_net without end: PF1648, not fixed here), and
+a_block_grown owes no foot. scx-make screw_boolean, thread_on_shank, sweep_screw: all pass; scx-ssi screw: all pass.
+The fitter's endless search stays reachable for other procedural pcurve fits (PF1648).
+
+Tests: `analytic::screw_plane_tests::the_quartics_carry_their_pcurves_on_both_surfaces` (both orders, two planes:
+wall pcurve image within the net bound + 1e-12 of the quartic, plane's within 1e-9, gaps as stated, rulings
+none). None removed.
+
+sampled: none. retries: none. slow-downs: not measured with a counter; added work is a cubic pcurve and an affine
+image per quartic piece (a few dozen flops per span), replacing a pcurve fit on those pieces. solidcore bugs: none.
+pin-shape: none.

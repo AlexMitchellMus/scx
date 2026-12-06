@@ -50,7 +50,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Definition, Generator, Motion, Plane, Procedural};
 
 use super::section::Order;
-use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
+use super::{Contact, GivenPcurve, Intersection, IntersectionCurve, IntersectionPoint};
 
 /// One span of the rows: its parameters and, per control point, `(g_o, g_d, O_h, D_h, w)`.
 struct Span {
@@ -103,6 +103,68 @@ impl Span {
         }
         out
     }
+}
+
+impl Span {
+    /// The section's homogeneous pcurve on the wall's uv over the span, `(t W, v W, W)` with
+    /// `W = g_d - g_o` and `v W = -g_o` (`v(t) = -g_o / (g_d - g_o)`), a cubic padded to the
+    /// quartic's four coordinates (the third zero) so it splits and divides alike.
+    fn pcurve(&self) -> [[f64; 4]; 4] {
+        let [t0, t1] = self.t;
+        let [d0, d1, d2] = self.gd;
+        let [o0, o1, o2] = self.go;
+        let w = [d0 - o0, d1 - o1, d2 - o2];
+        let raise = |a: [f64; 3]| {
+            [
+                a[0],
+                (a[0] + 2.0 * a[1]) / 3.0,
+                (2.0 * a[1] + a[2]) / 3.0,
+                a[2],
+            ]
+        };
+        // The linear `t` times the quadratic `W`, in cubic Bernstein form.
+        let tw = [
+            t0 * w[0],
+            (2.0 * t0 * w[1] + t1 * w[0]) / 3.0,
+            (t0 * w[2] + 2.0 * t1 * w[1]) / 3.0,
+            t1 * w[2],
+        ];
+        let (vw, ww) = (raise(self.go.map(|g| -g)), raise(w));
+        let mut out = [[0.0; 4]; 4];
+        for (((o, &t), &v), &w) in out.iter_mut().zip(&tw).zip(&vw).zip(&ww) {
+            *o = [t, v, 0.0, w];
+        }
+        out
+    }
+}
+
+/// The part `[xa, xb]` of `[0, 1]` of a Bezier polynomial, divided by `s` where `left` and by
+/// `1 - s` where `right` (a ruling's end, where every coordinate vanishes) and raised back to
+/// its degree.
+fn part_of(c: &[[f64; 4]], [xa, xb]: [f64; 2], [left, right]: [bool; 2]) -> Option<Vec<[f64; 4]>> {
+    let right_part = if xb < 1.0 {
+        split(c, xb).ok()?.0
+    } else {
+        c.to_vec()
+    };
+    let mut part = if xa > 0.0 {
+        split(&right_part, xa / xb).ok()?.1
+    } else {
+        right_part
+    };
+    let mut dropped = 0;
+    if left {
+        part = divide_left(&part);
+        dropped += 1;
+    }
+    if right {
+        part = divide_right(&part);
+        dropped += 1;
+    }
+    if dropped > 0 {
+        part = elevate(&part, dropped).ok()?;
+    }
+    Some(part)
 }
 
 /// The value at `s` in `[0, 1]` of a quadratic in Bernstein form.
@@ -486,12 +548,11 @@ impl Ctx<'_> {
         for [va, vb] in pieces {
             let (pa, pb) = (at(va), at(vb));
             for [s0, s1] in self.clip_line(pa, pb)? {
-                out.push(IntersectionCurve {
-                    curve: Curve::Line(Line::through(pa, pb).ok()?),
-                    span: Extent1d::new(s0, s1)?,
-                    contact: Contact::Transversal,
-                    near: Length::ZERO,
-                });
+                out.push(IntersectionCurve::new(
+                    Curve::Line(Line::through(pa, pb).ok()?),
+                    Extent1d::new(s0, s1)?,
+                    Contact::Transversal,
+                ));
             }
         }
         Some(())
@@ -532,20 +593,30 @@ impl Ctx<'_> {
         self.clip_line_by(p, p, self.tol).is_some()
     }
 
-    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent, within the
-    /// tolerance, where some of it lies inside the extent itself (the tolerance carries a
-    /// piece on to a side just past its end, [`Ctx::margin`]): one span or none, `None`
-    /// for the general way.
+    /// The span of `[0, 1]` of the segment `pa -> pb` inside the plane's extent itself, where
+    /// the bits past its sides within the tolerance are margins ([`Ctx::margin`]): one span or
+    /// none, `None` for the general way.
     fn clip_line(&self, pa: Point3, pb: Point3) -> Option<Vec<[f64; 2]>> {
         let Some(wide) = self.clip_line_by(pa, pb, self.tol) else {
             return Some(Vec::new());
         };
-        if self.clip_line_by(pa, pb, 0.0).is_some() {
-            return Some(vec![wide]);
+        if let Some(core) = self.clip_line_by(pa, pb, 0.0) {
+            // Ends past the extent's own sides are no section of the faces: cut back to them.
+            self.trimmed(pa, pb, wide, core)?;
+            return Some(vec![core]);
         }
         let [s0, s1] = wide;
         self.margin(pa + (pb - pa) * s0, pa + (pb - pa) * s1)?;
         Some(Vec::new())
+    }
+
+    /// The bits of the segment `pa -> pb` over `wide` outside `core` (the parts the
+    /// tolerance alone holds inside the extent, past its sides): each dropped where it is no
+    /// longer than twice the tolerance ([`Ctx::margin`]), else the general way (`None`).
+    fn trimmed(&self, pa: Point3, pb: Point3, wide: [f64; 2], core: [f64; 2]) -> Option<()> {
+        let at = |s: f64| pa + (pb - pa) * s;
+        self.margin(at(wide[0]), at(core[0]))?;
+        self.margin(at(core[1]), at(wide[1]))
     }
 
     /// A piece lying inside the plane's extent only by the tolerance (none of it inside the
@@ -568,45 +639,31 @@ impl Ctx<'_> {
     ) -> Option<()> {
         let mut pts: Vec<[f64; 4]> = Vec::new();
         let mut knots = vec![a; 5];
+        // The pcurve on the wall, `(t, v(t))` (homogeneous `(t W, v W, W)`), a cubic per span.
+        let mut on_wall: Vec<[f64; 4]> = Vec::new();
+        let mut wall_knots = vec![a; 4];
         let pieces: Vec<&Span> = self
             .spans
             .iter()
             .filter(|s| s.t[1] > a && s.t[0] < b)
             .collect();
         let last = pieces.len().checked_sub(1)?;
-        let mut sign = 0.0;
+        let (mut sign, mut wall_sign) = (0.0, 0.0);
         for (i, s) in pieces.iter().enumerate() {
             let [ta, tb] = s.t;
             let (lo, hi) = (a.max(ta), b.min(tb));
-            let (xa, xb) = ((lo - ta) / (tb - ta), (hi - ta) / (tb - ta));
-            let q = s.quartic();
-            let right = if xb < 1.0 {
-                split(&q, xb).ok()?.0
-            } else {
-                q.to_vec()
-            };
-            let mut part = if xa > 0.0 {
-                split(&right, xa / xb).ok()?.1
-            } else {
-                right
-            };
+            let x = [(lo - ta) / (tb - ta), (hi - ta) / (tb - ta)];
             // A ruling at an end: every coordinate vanishes there; divide by `t - t*`.
-            let mut dropped = 0;
-            if i == 0 && ends[0] {
-                part = divide_left(&part);
-                dropped += 1;
-            }
-            if i == last && ends[1] {
-                part = divide_right(&part);
-                dropped += 1;
-            }
-            if dropped > 0 {
-                part = elevate(&part, dropped).ok()?;
-            }
+            let ruled = [i == 0 && ends[0], i == last && ends[1]];
+            let part = part_of(&s.quartic(), x, ruled)?;
+            let wall = part_of(&s.pcurve(), x, ruled)?;
             if sign == 0.0 {
                 sign = part.iter().map(|p| p[3]).sum::<f64>().signum();
+                wall_sign = wall.iter().map(|p| p[3]).sum::<f64>().signum();
             }
-            if !part.iter().all(|p| sign * p[3] > 0.0) {
+            if !part.iter().all(|p| sign * p[3] > 0.0)
+                || !wall.iter().all(|p| wall_sign * p[3] > 0.0)
+            {
                 return None;
             }
             let skip = usize::from(i > 0);
@@ -615,7 +672,13 @@ impl Ctx<'_> {
                     .skip(skip)
                     .map(|p| [sign * p[0], sign * p[1], sign * p[2], sign * p[3]]),
             );
+            on_wall.extend(
+                wall.iter()
+                    .skip(skip)
+                    .map(|p| [wall_sign * p[0], wall_sign * p[1], 0.0, wall_sign * p[3]]),
+            );
             knots.extend([hi; 4]);
+            wall_knots.extend([hi; 3]);
         }
         knots.push(b);
         // The curve on a parameter of about its length, not the wall's turn: a piece
@@ -637,11 +700,20 @@ impl Ctx<'_> {
         }
         let scale = length / (b - a);
         let knots: Vec<f64> = knots.iter().map(|&k| (k - a) * scale).collect();
+        wall_knots.push(b);
+        let wall_knots: Vec<f64> = wall_knots.iter().map(|&k| (k - a) * scale).collect();
         let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
         let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        let on_plane = self.on_plane(&pts, knots.clone())?;
         let curve =
             NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
                 .ok()?;
+        let on_wall = NurbsCurve::from_homogeneous(
+            KnotVector::new(3, wall_knots).ok()?,
+            on_wall.iter().map(|p| [p[0], p[1]]).collect(),
+            on_wall.iter().map(|p| p[3]).collect(),
+        )
+        .ok()?;
         // The direction at the middle: one sense over the whole piece, as the section
         // branches only at rulings.
         let mid = 0.5 * (a + b);
@@ -655,11 +727,27 @@ impl Ctx<'_> {
             return None;
         }
         let spans = self.clip_curve(&curve, [0.0, (b - a) * scale])?;
-        let curve = Arc::new(if forward > 0.0 {
-            curve
+        let (curve, pcurves) = if forward > 0.0 {
+            (curve, [on_wall, on_plane])
         } else {
-            curve.reversed()
-        });
+            (curve.reversed(), [on_wall.reversed(), on_plane.reversed()])
+        };
+        let curve = Arc::new(curve);
+        let [on_wall, on_plane] = pcurves;
+        // The wall's pcurve lands on the net at the curve's point to rounding, the net within
+        // its bound of the definition; the plane's is the plane's own chart of the curve.
+        let on_wall = GivenPcurve {
+            curve: on_wall,
+            gap: Length::from_mm(self.wall.bound() + self.rounding),
+        };
+        let on_plane = GivenPcurve {
+            curve: on_plane,
+            gap: Length::from_mm(self.rounding),
+        };
+        let pcurves = match self.order {
+            Order::PlaneSecond => [Some(on_wall), Some(on_plane)],
+            Order::PlaneFirst => [Some(on_plane), Some(on_wall)],
+        };
         for [s0, s1] in spans {
             let span = if forward > 0.0 {
                 Extent1d::new(s0, s1)?
@@ -667,20 +755,37 @@ impl Ctx<'_> {
                 Extent1d::new(-s1, -s0)?
             };
             out.push(IntersectionCurve {
-                curve: Curve::Nurbs(curve.clone()),
-                span,
-                contact: Contact::Transversal,
-                near: Length::ZERO,
+                pcurves: pcurves.clone(),
+                ..IntersectionCurve::new(Curve::Nurbs(curve.clone()), span, Contact::Transversal)
             });
         }
         Some(())
     }
 
+    /// The plane's pcurve of the section with homogeneous points `pts` on the curve's
+    /// `knots`: the plane's uv of a point is affine in it, so
+    /// the image of each homogeneous point `(P w, w)` is `((P w - o w) . x, (P w - o w) . y,
+    /// w)`, exact to rounding.
+    fn on_plane(&self, pts: &[[f64; 4]], knots: Vec<f64>) -> Option<NurbsCurve<2>> {
+        let f = self.plane.frame();
+        let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
+        let weighted = pts
+            .iter()
+            .map(|p| {
+                let r = Vec3::new(p[0], p[1], p[2]) - o * p[3];
+                [r.dot(x), r.dot(y)]
+            })
+            .collect();
+        let weights = pts.iter().map(|p| p[3]).collect();
+        NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights).ok()
+    }
+
     /// The spans of `[a, b]` where `curve` lies inside the plane's extent (within the
     /// tolerance): cut at the roots of each side's homogeneous function along it, the
-    /// extent's own sides and the sides the tolerance out. A run lying inside only by the
-    /// tolerance is dropped or sent the general way ([`Ctx::margin`]); `None` for the
-    /// general way.
+    /// extent's own sides and the sides the tolerance out. A run is kept from where it first
+    /// enters the extent itself to where it last leaves it, its bits past the sides margins;
+    /// a run lying inside only by the tolerance is dropped or sent the general way
+    /// ([`Ctx::margin`]); `None` for the general way.
     fn clip_curve(&self, curve: &NurbsCurve<3>, [a, b]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
         let f = self.plane.frame();
         let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
@@ -719,9 +824,9 @@ impl Ctx<'_> {
                 .all(|&(e, at, sg)| sg * ((p - o).dot(e) - at) >= 0.0)
         };
         let point = |t: f64| curve.point(t, Approach::Above).ok().map(Point3::from_array);
-        // Runs of spans inside the widened extent, each with whether any of it lies inside
-        // the extent itself.
-        let mut runs: Vec<([f64; 2], bool)> = Vec::new();
+        // Runs of spans inside the widened extent, each with the span of it from its first
+        // to its last piece inside the extent itself, if any.
+        let mut runs: Vec<([f64; 2], Option<[f64; 2]>)> = Vec::new();
         let mut open = false;
         for w in cuts.windows(2) {
             let &[s0, s1] = w else {
@@ -735,11 +840,13 @@ impl Ctx<'_> {
                 open = false;
                 continue;
             }
-            let inner = within(p, &core);
+            let inner = within(p, &core).then_some([s0, s1]);
             match runs.last_mut() {
-                Some((last, any)) if open && last[1] == s0 => {
+                Some((last, core)) if open && last[1] == s0 => {
                     last[1] = s1;
-                    *any |= inner;
+                    if let Some([_, b]) = inner {
+                        *core = Some(core.map_or([s0, b], |[a, _]| [a, b]));
+                    }
                 }
                 _ => runs.push(([s0, s1], inner)),
             }
@@ -747,8 +854,12 @@ impl Ctx<'_> {
         }
         let mut out = Vec::with_capacity(runs.len());
         for ([s0, s1], inner) in runs {
-            if inner {
-                out.push([s0, s1]);
+            if let Some([c0, c1]) = inner {
+                // Ends past the extent's own sides are no section of the faces: cut back to
+                // them, each bit no longer than the margin ([`Ctx::margin`]).
+                self.margin(point(s0)?, point(c0)?)?;
+                self.margin(point(c1)?, point(s1)?)?;
+                out.push([c0, c1]);
             } else {
                 self.margin(point(s0)?, point(s1)?)?;
             }

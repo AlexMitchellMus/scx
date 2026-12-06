@@ -303,3 +303,59 @@ fn a_section_inside_the_face_only_by_the_tolerance_is_no_curve() {
         }
     }
 }
+
+/// Each quartic carries its exact pcurves, in the order the pair was asked (PF1577): on the
+/// wall `(t, v(t))`, whose point is the quartic's (the net's, so within the net's bound of
+/// the wall's point), and on the plane the affine image, its point the quartic's to rounding;
+/// both on the curve's own parameter. A ruling carries none.
+#[test]
+fn the_quartics_carry_their_pcurves_on_both_surfaces() {
+    let (w, we) = wall(1.5);
+    let Surface::Procedural(q) = &w else {
+        unreachable!()
+    };
+    let bound = q.bound();
+    for (o, z, x) in [
+        ([12.0, 0.0, 0.0], Vec3::X, Vec3::Y),
+        (
+            [0.0, 0.0, 0.0],
+            Vec3::new(1.0, -1.0, 0.0).normalized().unwrap().as_vec(),
+            Vec3::Z,
+        ),
+    ] {
+        let (p, pe) = plane(o, z, x, 50.0);
+        for wall_first in [true, false] {
+            let r = if wall_first {
+                intersect(&w, &we, &p, &pe, acc(), res())
+            } else {
+                intersect(&p, &pe, &w, &we, acc(), res())
+            };
+            let x = curves(&r);
+            assert!(x.iter().any(|c| matches!(c.curve, Curve::Nurbs(_))));
+            for c in &x {
+                let Curve::Nurbs(_) = c.curve else {
+                    assert_eq!(c.pcurves, [None, None], "{c:?}");
+                    continue;
+                };
+                let [Some(a), Some(b)] = &c.pcurves else {
+                    panic!("no pcurves: {c:?}");
+                };
+                let (on_wall, on_plane) = if wall_first { (a, b) } else { (b, a) };
+                assert!(on_wall.gap.mm() >= bound && on_wall.gap.mm() < 1e-9 + bound);
+                let (on_wall, on_plane) = (&on_wall.curve, &on_plane.curve);
+                for i in 0..=64 {
+                    let s = c.span.min() + c.span.length() * f64::from(i) / 64.0;
+                    let at = c.curve.point(s);
+                    let uv = |n: &scx_nurbs::NurbsCurve<2>| {
+                        let [u, v] = n.point(s, scx_nurbs::Approach::Above).unwrap();
+                        scx_num::vector2d::Point2::new(u, v)
+                    };
+                    let dw = w.point(uv(on_wall)).distance(at);
+                    let dp = p.point(uv(on_plane)).distance(at);
+                    assert!(dw <= bound + 1e-12, "wall pcurve off by {dw}: {at:?}");
+                    assert!(dp < 1e-9, "plane pcurve off by {dp}: {at:?}");
+                }
+            }
+        }
+    }
+}

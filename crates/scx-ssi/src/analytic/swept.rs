@@ -444,12 +444,11 @@ fn meet(
             } else {
                 (sw.e, Extent1d::new(t0, t1)?)
             };
-            curves.push(IntersectionCurve {
-                curve: Curve::Line(Line::new(o, d).ok()?),
+            curves.push(IntersectionCurve::new(
+                Curve::Line(Line::new(o, d).ok()?),
                 span,
                 contact,
-                near: scx_num::units::Length::ZERO,
-            });
+            ));
         }
     }
     Some(Intersection::pieces(curves, points))
