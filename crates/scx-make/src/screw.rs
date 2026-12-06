@@ -95,7 +95,7 @@ use scx_surface::{
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::segment_nurbs;
+use crate::extrude::{general_reach, segment_nurbs};
 
 mod meeting;
 
@@ -827,22 +827,6 @@ fn reach(s: &Segment, dir: usize, tol: f64) -> Option<(f64, f64)> {
             tol,
         ),
     }
-}
-
-/// The reach of an ellipse arc, a cubic, a hyperbola arc or a Bézier along `u` (the least and
-/// greatest `u . p`), widened to enclose it: its exact NURBS form carried onto the line along
-/// `u` ([`segment_nurbs`]) and its extent found by the certified search of
-/// [`Curve2::extent_over`] within `tol`, each side then moved out by `tol` (the pin's
-/// `reaches_past` decides on the same Bézier hulls). `None` where the search fails.
-fn general_reach(s: &Segment, u: Vec2, tol: f64) -> Option<(f64, f64)> {
-    let at = SegmentRef {
-        in_loop: LoopId::Outer,
-        segment: 0,
-    };
-    let c = segment_nurbs(s, &|p: Point2| [u.x * p.x + u.y * p.y, 0.0], at).ok()?;
-    let d = c.domain();
-    let e = Curve2::Nurbs(Arc::new(c)).extent_over(d.min(), d.max(), tol)?;
-    Some((e.min().x - tol, e.max().x + tol))
 }
 
 /// Refuses a profile touching the axis in more than one run of vertices joined by lines on
