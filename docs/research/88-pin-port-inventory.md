@@ -47907,3 +47907,34 @@ and a hyperbola's arc, valid and between the prisms).
 
 retries: none. sampled: none (the form is the input, exact). solidcore bugs: none.
 pin-shape: none (the pin's own rational route).
+
+## loft1 port slice 2 as built (12-06, area-loft1-2): a held conic's nearest point, exactly
+
+Slice 1 found a held conic's nearest point as every free form does: the pin's 8 chords at
+equal parameter steps, then Newton. On the rational parameter the speed can vary by `w^2`, so
+for weight 7 (the pin's own test conic (0, 0), (1, 2), (2, 0)) the last chord is far from the
+arc and Newton stops early: the point at 0.75 of the length was found 0.249 away from the
+conic. The pin's chord-only answer is as far off there; the old scx closed-form hyperbola (by
+hyperbolic angle) was not. Now `Free::rational_nearest` takes the nearest of the ends and the
+roots in [0, 1] of the quartic `(N - q W) . (W^2 P')` in Bernstein form
+(`scx_algo::bernstein::bernstein_roots`, the default limits). Exact, no chords, no polish.
+
+Mapping: pin `sweep/loft_sections.rs` chords nearest point (inside the pairing) ->
+`scx_make::loft::free::Free::rational_nearest` for held conics (replaced by an exact foot
+point: the pin's answer is wrong on the case above).
+
+Tests: `a_held_conic_s_nearest_point_is_its_nearest` (weights 7, 0.05, 1 + 1e-7, a 9 x 9 grid
+of points, never farther than the nearest of 20001 samples), and
+`cuts_of_a_held_conic_land_at_their_shares_of_the_length`, which ports the pin's
+`a_cut_carried_to_a_conic_lands_at_its_share_of_the_length` and
+`two_cuts_of_one_conic_land_at_their_parameters` in scx's terms (scx cuts by share of the
+length on each rest, so the pin's parameter-carry bug cannot arise; checked at the pin's two
+conics and one 1e-7 below weight 1).
+
+Cost (instructions:u, best of 3, whole test, main -> slice 1 -> slice 2): hyperbola prism and
+frustum 491,976,975 -> 491,783,361 -> 492,304,387 (+0.07%); unlike free-form pairs
+1,437,996,451 -> 1,437,937,709 -> 1,438,494,694 (+0.03%).
+
+retries: none. sampled: none. slow-downs: +0.07% / +0.03% on the two hyperbola loft tests
+(root isolation instead of 8 chords). solidcore bugs: the pin's chord-only nearest point on a
+w = 7 conic is 0.249 off (above); scx finds the exact foot. pin-shape: none.

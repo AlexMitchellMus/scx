@@ -34,6 +34,7 @@
 //! polynomials of degree at most `3 n - 1`, which the eight-point rule on `[0, 1]` sums exactly
 //! up to degree 5 and the sixteen-point rule above.
 
+use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
@@ -712,8 +713,13 @@ impl Free {
 
     /// The parameter of the point nearest `q`: the nearest point of the chords through the
     /// points at `k / CHORDS` (the pin's), polished by Newton's method on the distance's
-    /// derivative and kept when it is nearer.
+    /// derivative and kept when it is nearer. A held conic's exactly instead
+    /// ([`Free::rational_nearest`]): its parameter's speed can vary by `w²` along it, so equal
+    /// steps of it leave chords far from the arc where Newton's method does not reach.
     pub(super) fn nearest(&self, q: Point2) -> f64 {
+        if let Self::Rational { a, apex, b, w } = *self {
+            return Self::rational_nearest([a, apex, b], w, q);
+        }
         let mut best = (f64::INFINITY, 0.0);
         let mut a = self.point(0.0);
         for k in 0..CHORDS {
@@ -746,6 +752,50 @@ impl Free {
             (s, gap) = (next, next_gap);
         }
         s
+    }
+}
+
+impl Free {
+    /// The parameter of the point of the rational quadratic `p` (middle weight `w`, end
+    /// weights 1) nearest `q`: of the ends and the roots in `[0, 1]` of `(P - q) . P'`, whose
+    /// numerator `(N - q W) . (W² P')` is a quartic, the one nearest (the first of equals).
+    /// `W² P'` is the quadratic of Bernstein coefficients `2 w0 w1 (p1 - p0)`,
+    /// `w0 w2 (p2 - p0)`, `2 w1 w2 (p2 - p1)`; `N - q W` that of `w_i (p_i - q)`; their product's
+    /// coefficients are `Σ C(2, i) C(2, j) / C(4, i + j)` of theirs (Farin §5.2). Roots by
+    /// [`bernstein_roots`] (where its limits leave a piece undecided, the piece's ends stand
+    /// as candidates, each a point of the arc).
+    fn rational_nearest(p: [Point2; 3], w: f64, q: Point2) -> f64 {
+        const C2: [f64; 3] = [1.0, 2.0, 1.0];
+        const C4: [f64; 5] = [1.0, 4.0, 6.0, 4.0, 1.0];
+        let [p0, p1, p2] = p;
+        let wt = [1.0, w, 1.0];
+        let a = [(p0 - q) * wt[0], (p1 - q) * wt[1], (p2 - q) * wt[2]];
+        let d = [(p1 - p0) * (2.0 * w), p2 - p0, (p2 - p1) * (2.0 * w)];
+        let mut c = [0.0; 5];
+        for (i, ai) in a.iter().enumerate() {
+            for (j, dj) in d.iter().enumerate() {
+                if let (Some(slot), Some(ci), Some(cj), Some(ck)) =
+                    (c.get_mut(i + j), C2.get(i), C2.get(j), C4.get(i + j))
+                {
+                    *slot += ci * cj / ck * ai.dot(*dj);
+                }
+            }
+        }
+        let roots = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
+        let f = Self::Rational {
+            a: p0,
+            apex: p1,
+            b: p2,
+            w,
+        };
+        let mut best = (f64::INFINITY, 0.0);
+        for s in [0.0, 1.0].into_iter().chain(roots.places) {
+            let gap = (f.point(s) - q).length_squared();
+            if gap < best.0 {
+                best = (gap, s);
+            }
+        }
+        best.1
     }
 }
 
@@ -977,6 +1027,64 @@ mod tests {
             (f.reversed().point(0.25) - f.point(0.75)).length() < 1e-14,
             "{w}"
         );
+    }
+
+    /// The pin's `a_cut_carried_to_a_conic_lands_at_its_share_of_the_length` and
+    /// `two_cuts_of_one_conic_land_at_their_parameters`, in scx's terms (cuts are shares of
+    /// the length, each later one taken on the earlier one's rest): cuts of held conics (the
+    /// pin's two, and one 1e-7 below weight 1) at 0.5 and 0.75 of the length land at those
+    /// shares, on the conic.
+    #[test]
+    fn cuts_of_a_held_conic_land_at_their_shares_of_the_length() {
+        use super::super::pair::Mark;
+        use super::super::section::{Cut, Piece, cut};
+        let soft = |at: f64| Cut {
+            at,
+            mark: Mark::Soft,
+        };
+        for (apex, b, w) in [
+            (p(8.0, -10.0), p(40.0, 0.0), 2.0),
+            (p(1.0, 2.0), p(2.0, 0.0), 7.0),
+            (p(1.0, 2.0), p(2.0, 0.0), 1.0 - 1e-7),
+        ] {
+            let a = p(0.0, 0.0);
+            let f = Free::Rational { a, apex, b, w };
+            let whole = f.length();
+            let parts = cut(&[Piece::free(f, a, b)], &[vec![soft(0.5), soft(0.75)]]).unwrap();
+            assert_eq!(parts.len(), 3);
+            for (part, share) in parts.iter().skip(1).zip([0.5, 0.75]) {
+                let q = part.start();
+                let s = f.nearest(q);
+                assert!((f.point(s) - q).length() < 1e-12 * whole, "{w}");
+                assert!((f.length_to(s) / whole - share).abs() < 1e-9, "{w} {share}");
+            }
+            assert_eq!(parts.last().map(Piece::end), Some(b));
+        }
+    }
+
+    /// A held conic's nearest point is the nearest of all its points: against the nearest of
+    /// 20001 points evenly spread in its parameter, for weights 7, 0.05 and 1 + 1e-7 and points
+    /// on a grid about it (on, inside and outside the arc), it is never farther.
+    #[test]
+    fn a_held_conic_s_nearest_point_is_its_nearest() {
+        for w in [7.0, 0.05, 1.0 + 1e-7] {
+            let f = Free::Rational {
+                a: p(0.0, 0.0),
+                apex: p(1.0, 2.0),
+                b: p(2.0, 0.0),
+                w,
+            };
+            for i in -2..=6 {
+                for j in -2..=6 {
+                    let q = p(f64::from(i) * 0.5, f64::from(j) * 0.5);
+                    let found = (f.point(f.nearest(q)) - q).length();
+                    let brute = (0..=20000)
+                        .map(|k| (f.point(f64::from(k) / 20000.0) - q).length())
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(found <= brute + 1e-12, "{w} {q:?}: {found} {brute}");
+                }
+            }
+        }
     }
 
     /// A held conic below weight 1 is the ellipse arc it rationally is: its length, area and
