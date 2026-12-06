@@ -1185,7 +1185,7 @@ impl March<'_, '_> {
             return Ok(Some(Vec::new()));
         }
         let arc = Hermite::new(a.p, a.t, b.p, b.t);
-        let mut at = [a; 2];
+        let mut solved = [None, None];
         let mut off = 0.0_f64;
         for (k, s) in [1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
             self.budget.charge(1)?;
@@ -1201,26 +1201,40 @@ impl March<'_, '_> {
                 x0,
                 n: Vec3::from(d),
             };
-            // Placed on its plane to the share of the coincidence it is measured against, so
-            // the corrector's own stop does not read as the arc's error, and onto both
-            // surfaces to rounding, as the traced points the march keeps are: a vertex cut in
-            // here is the curve's own point, and a curve on a plane stays on it to rounding
-            // (one solved only to the share stood off it by up to 4e-11, past the exact pcurve
-            // test, and its edge's gap search then ran out of work, pf87 edge 12).
-            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol, 0.0) else {
+            // Measured solved to the share of the coincidence it is measured against, on its
+            // plane and onto both surfaces, so the corrector's own stop does not read as the
+            // arc's error.
+            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol, FIT * self.tol)
+            else {
                 return Ok(Some(Vec::new()));
             };
             off = off.max((st.p - x0).length());
-            let Some(fr) = frame(&st) else {
-                return Ok(Some(Vec::new()));
-            };
-            let sign = if fr.t.dot(a.t) >= 0.0 { 1.0 } else { -1.0 };
-            if let Some(v) = at.get_mut(k) {
-                *v = Self::vert(&st, &fr, sign);
+            if let Some(v) = solved.get_mut(k) {
+                *v = Some((st.uv, fix));
             }
         }
         if off <= FIT * self.tol || off >= before {
             return Ok(Some(Vec::new()));
+        }
+        // The two thirds are cut in: each is placed onto both surfaces to rounding, as the
+        // traced points the march keeps are, a few Newton steps on from its measured point
+        // (only here, not for a span left uncut). A vertex cut in here is the curve's own
+        // point, and a curve on a plane stays on it to rounding (one solved only to the share
+        // stood off it by up to 4e-11, past the exact pcurve test, and its edge's gap search
+        // then ran out of work, pf87 edge 12).
+        let mut at = [a; 2];
+        for (v, third) in at.iter_mut().zip(solved) {
+            let Some((uv, fix)) = third else {
+                return Ok(Some(Vec::new()));
+            };
+            let Corr::Done(st) = self.correct_to(uv, fix, FIT * self.tol, 0.0) else {
+                return Ok(Some(Vec::new()));
+            };
+            let Some(fr) = frame(&st) else {
+                return Ok(Some(Vec::new()));
+            };
+            let sign = if fr.t.dot(a.t) >= 0.0 { 1.0 } else { -1.0 };
+            *v = Self::vert(&st, &fr, sign);
         }
         let [p, q] = at;
         let mut out = Vec::new();
