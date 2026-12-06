@@ -1705,19 +1705,30 @@ fn seam_cut(
     let shift = b.q - bq;
     // The seam line crossed, in a's frame: the extent's boundary nearest the jump.
     let fe = out.fe;
-    let lam = |x0: f64, x1: f64, lo: f64, hi: f64| -> Option<f64> {
-        let bound = if x1 > x0 { hi } else { lo };
-        let d = x1 - x0;
-        (d != 0.0).then(|| ((bound - x0) / d).clamp(0.0, 1.0))
-    };
-    let t = if pu.is_some() && shift.x != 0.0 {
-        lam(a.q.x, bq.x, fe.x_min(), fe.x_max())
+    let along_u = pu.is_some() && shift.x != 0.0;
+    let (x0, x1, lo, hi) = if along_u {
+        (a.q.x, bq.x, fe.x_min(), fe.x_max())
     } else {
-        lam(a.q.y, bq.y, fe.y_min(), fe.y_max())
-    }
-    .ok_or_else(|| unresolved_at(a.p, 0.0))?;
+        (a.q.y, bq.y, fe.y_min(), fe.y_max())
+    };
+    // The edge crossed, and the one the next piece starts from.
+    let (bound, other) = if x1 > x0 { (hi, lo) } else { (lo, hi) };
+    let d = x1 - x0;
+    let t = (d != 0.0)
+        .then(|| ((bound - x0) / d).clamp(0.0, 1.0))
+        .ok_or_else(|| unresolved_at(a.p, 0.0))?;
     let uv = a.uv + (b.uv - a.uv) * t;
-    let q = a.q + (bq - a.q) * t;
+    // The cut lies on the seam line: its seam coordinate is the extent's edge on each side,
+    // exactly. Interpolated, it fell a rounding off the line (8.7e-19 against 0), and the
+    // proof then kept the run's end as the chord point, off both surfaces by the sag, and
+    // refused it (PF1528, ladder 06-threads/001).
+    let mut q = a.q + (bq - a.q) * t;
+    let mut q_after = q + shift;
+    if along_u {
+        (q.x, q_after.x) = (bound, other);
+    } else {
+        (q.y, q_after.y) = (bound, other);
+    }
     // Too large a step in the field's uv for its chord: a pole, not a seam.
     let step = (bq - a.q).length();
     if pu.is_some_and(|p| step > 0.125 * p) || pv.is_some_and(|p| step > 0.125 * p) {
@@ -1739,7 +1750,7 @@ fn seam_cut(
         residual,
     };
     let start = Placed {
-        q: clamp_to(q + shift, fe),
+        q: clamp_to(q_after, fe),
         ..end
     };
     Ok((end, start, NodeKind::Seam))
