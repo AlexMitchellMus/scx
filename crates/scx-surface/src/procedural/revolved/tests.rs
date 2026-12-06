@@ -172,17 +172,60 @@ fn an_offset_past_every_centre_of_curvature_collapses_everywhere() {
     assert_eq!(whole(&plane, -1.0, 1e-7), None);
 }
 
-#[test]
-fn cone_apex_is_refused() {
-    let g = NurbsCurve::new(
+/// A cone of half angle `α`, `tan α = 1/2`: apex `(0, 0, 2)` down to the rim `(1, 0, 0)`.
+fn cone_generator() -> NurbsCurve<3> {
+    NurbsCurve::new(
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
         vec![[0.0, 0.0, 2.0], [1.0, 0.0, 0.0]],
         None,
     )
-    .unwrap();
-    let e = offset(&revolution(&g), 0.5).unwrap_err();
+    .unwrap()
+}
+
+/// Outward (its natural normal points up and out here, so `d < 0`) the apex's offset leaves
+/// the axis: a ball's cap, refused by name.
+#[test]
+fn cone_apex_whose_offset_leaves_the_axis_is_refused() {
+    let e = offset(&revolution(&cone_generator()), -0.5).unwrap_err();
     assert_eq!(e, RevolvedError::Apex { at: 0.0 });
     assert_eq!(e.kind(), ErrorKind::Unsupported);
+}
+
+/// Inward the apex's offset meridian crosses the axis: cut there (the pin's WR-343 trim), the
+/// pole is the offset cone's apex `d / sin α` below the old one along the axis, at the
+/// generator's parameter `s = 2 d sin α` (closed form: the offset line is
+/// `(s, 0, 2 - 2 s) + d (-2, 0, -1) / sqrt 5`), and every kept point is the exact offset.
+#[test]
+fn cone_apex_whose_offset_crosses_the_axis_is_cut_there() {
+    let d = 0.5;
+    let root5 = 5.0_f64.sqrt();
+    let made = offset(&revolution(&cone_generator()), d).unwrap().unwrap();
+    let cut = 2.0 * d / root5;
+    let (lo, hi) = (made.meridian.domain().min(), made.meridian.domain().max());
+    assert!((lo - cut).abs() < 1e-12, "{lo} vs {cut}");
+    assert_eq!(hi, 1.0);
+    let pole = Point3::from_array(made.meridian.point_over(lo, Approach::Above));
+    let apex = Point3::new(0.0, 0.0, 2.0 - d * root5);
+    assert!((pole - apex).length() < 1e-12, "{pole:?} vs {apex:?}");
+    for k in 0..=32 {
+        let s = cut + (1.0 - cut) * f64::from(k) / 32.0;
+        let got = Point3::from_array(made.meridian.point_over(s, Approach::Above));
+        let want = Point3::new(s - 2.0 * d / root5, 0.0, 2.0 - 2.0 * s - d / root5);
+        assert!(
+            (got - want).length() <= made.bound + 1e-12,
+            "{s}: {got:?} vs {want:?}"
+        );
+    }
+}
+
+/// An apex offset so far inward that no point of the offset meridian is left on the
+/// generator's side has no crossing to cut at: refused as crossing the axis.
+#[test]
+fn an_apex_offset_too_far_to_cross_once_is_refused() {
+    // Inward by more than the rim's distance from the axis along the normal: no point of the
+    // offset meridian is off the axis on the generator's side.
+    let e = offset(&revolution(&cone_generator()), 3.0).unwrap_err();
+    assert_eq!(e, RevolvedError::CrossesAxis { at: 0.0 });
 }
 
 #[test]
@@ -336,4 +379,189 @@ fn surface_offset_of_a_revolution_is_its_offset_meridian_revolution() {
     );
     assert_eq!(e.kind(), ErrorKind::Refused);
     assert_eq!(e.name(), "offset_revolved");
+}
+
+/// The swapped ball (its turn along `v`, the pin's `swap_uv`) is read as a revolution too:
+/// its natural normal points in, so `d` shrinks it, and every point keeps its direction from
+/// the centre (the same `uv`).
+#[test]
+fn a_net_turning_along_v_offsets_as_a_revolution() {
+    let source = nurbs_ball(5.0, 0.0).swapped();
+    let ball = Surface::Nurbs(Arc::new(source.clone()));
+    for d in [2.0, -1.0] {
+        let off = offset(&ball, d).unwrap().unwrap();
+        assert!(matches!(off.surface, Surface::Nurbs(_)));
+        let tol = off.bound + 1e-12;
+        for u in samples() {
+            for v in [0.0, 0.1, 0.4, 0.66, 0.9] {
+                let p = off.surface.point(Point2::new(u, v));
+                let q = ball.point(Point2::new(u, v));
+                let r = p.to_vec().length();
+                assert!((r - (5.0 - d)).abs() <= tol, "d {d} at ({u}, {v}): {r}");
+                let along = q.to_vec() * ((5.0 - d) / 5.0);
+                assert!((p.to_vec() - along).length() <= tol, "d {d} at ({u}, {v})");
+            }
+        }
+    }
+}
+
+/// Rig 4567's face 3 (a revolved fit-point spline's first span: the turn along `v`, the
+/// generator's first three control points on one line of slope `tan b = 0.28969... / 5.0046...`
+/// from the apex on the axis): offset 2 towards the inside its meridian crosses the axis and is
+/// cut there, the pole at `2 / cos b` above the old apex (the case's truth: the cavity leaves
+/// the axis at y = 2.00335); offset the other way the apex's offset leaves the axis and is
+/// refused by name.
+#[test]
+fn the_vase_floor_offset_inside_is_cut_where_it_crosses_the_axis() {
+    let homogeneous: [[[f64; 4]; 9]; 4] = [
+        [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, H],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, H],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, H],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, H],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        [
+            [5.004605174786146, 0.2896979538416303, 0.0, 1.0],
+            [
+                3.5387902562525713,
+                0.20484738765728422,
+                3.5387902562525713,
+                H,
+            ],
+            [
+                3.064436854149067e-16,
+                0.2896979538416303,
+                5.004605174786146,
+                1.0,
+            ],
+            [
+                -3.5387902562525713,
+                0.20484738765728422,
+                3.5387902562525713,
+                H,
+            ],
+            [
+                -5.004605174786146,
+                0.2896979538416303,
+                6.128873708298134e-16,
+                1.0,
+            ],
+            [
+                -3.5387902562525717,
+                0.20484738765728422,
+                -3.5387902562525704,
+                H,
+            ],
+            [
+                -9.1933105624472e-16,
+                0.2896979538416303,
+                -5.004605174786146,
+                1.0,
+            ],
+            [
+                3.5387902562525704,
+                0.20484738765728422,
+                -3.5387902562525717,
+                H,
+            ],
+            [5.004605174786146, 0.2896979538416303, 0.0, 1.0],
+        ],
+        [
+            [10.009210349572294, 0.5793959076832609, 0.0, 1.0],
+            [7.077580512505143, 0.40969477531456866, 7.077580512505143, H],
+            [
+                6.128873708298135e-16,
+                0.5793959076832609,
+                10.009210349572294,
+                1.0,
+            ],
+            [
+                -7.0775805125051425,
+                0.40969477531456866,
+                7.077580512505145,
+                H,
+            ],
+            [
+                -10.009210349572294,
+                0.5793959076832609,
+                1.225774741659627e-15,
+                1.0,
+            ],
+            [
+                -7.077580512505145,
+                0.40969477531456866,
+                -7.0775805125051425,
+                H,
+            ],
+            [
+                -1.8386621124894405e-15,
+                0.5793959076832609,
+                -10.009210349572294,
+                1.0,
+            ],
+            [
+                7.0775805125051425,
+                0.40969477531456866,
+                -7.077580512505145,
+                H,
+            ],
+            [10.009210349572294, 0.5793959076832609, 0.0, 1.0],
+        ],
+        [
+            [14.0, 3.0, 0.0, 1.0],
+            [9.899494936611665, 2.121320343559643, 9.899494936611665, H],
+            [8.572527594031472e-16, 3.0, 14.0, 1.0],
+            [-9.899494936611665, 2.121320343559643, 9.899494936611665, H],
+            [-14.0, 3.0, 1.7145055188062944e-15, 1.0],
+            [-9.899494936611667, 2.121320343559643, -9.899494936611665, H],
+            [-2.5717582782094417e-15, 3.0, -14.0, 1.0],
+            [9.899494936611664, 2.121320343559643, -9.899494936611669, H],
+            [14.0, 3.0, 0.0, 1.0],
+        ],
+    ];
+    let pts: Vec<[f64; 3]> = homogeneous
+        .iter()
+        .flatten()
+        .map(|&[x, y, z, w]| [x / w, y / w, z / w])
+        .collect();
+    let ws: Vec<f64> = homogeneous.iter().flatten().map(|p| p[3]).collect();
+    let net = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(
+            2,
+            vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap(),
+        Net::new(4, 9, pts).unwrap(),
+        Some(Net::new(4, 9, ws).unwrap()),
+    )
+    .unwrap();
+    let floor = Surface::Nurbs(Arc::new(net));
+    let tan_b = 0.289_697_953_841_630_3 / 5.004_605_174_786_146;
+    let lift = 2.0 * (1.0 + tan_b * tan_b).sqrt();
+    let (inside, outside) = (offset(&floor, 2.0), offset(&floor, -2.0));
+    let (made, refused) = match (inside, outside) {
+        (Ok(Some(m)), Err(e)) | (Err(e), Ok(Some(m))) => (m, e),
+        other => panic!("one side cut, the other refused: {other:?}"),
+    };
+    assert_eq!(refused, RevolvedError::Apex { at: 0.0 });
+    let lo = made.meridian.domain().min();
+    assert!(lo > 0.0 && lo < 0.05, "cut at {lo}");
+    let pole = made.surface.point(Point2::new(lo, 0.3));
+    assert!(
+        (pole - Point3::new(0.0, lift, 0.0)).length() <= made.bound + 1e-9,
+        "{pole:?} vs y = {lift}"
+    );
+    // The pole is one point round the turn.
+    for v in [0.0, 0.25, 0.6, 0.9] {
+        let p = made.surface.point(Point2::new(lo, v));
+        assert!((p - pole).length() <= 2.0 * made.bound + 1e-9, "{v}: {p:?}");
+    }
 }

@@ -388,14 +388,21 @@ fn a_torus_closes_on_its_seams_with_the_new_tube() {
 }
 
 /// A quarter of the radius-5 cylinder as a NURBS net: its `u` round the axis (a net read as
-/// a revolution, `offset_revolved`) or, `across`, its `u` and `v` exchanged (no revolution,
-/// and its normal points in).
+/// a revolution, `offset_revolved`) or, `across`, its `u` and `v` exchanged and its turn
+/// raised to degree 3, the same surface exactly (no revolution: `offset_revolved` reads a
+/// degree-2 turn; its normal points in).
 fn nurbs_quarter(across: bool) -> Surface {
     let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
     let n = c
         .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 0.5 * PI, 10.0).unwrap())
         .unwrap();
-    Surface::Nurbs(Arc::new(if across { n.swapped() } else { n }))
+    Surface::Nurbs(Arc::new(if across {
+        n.swapped()
+            .elevate(scx_nurbs_surface::ParamAxis::V, 1)
+            .unwrap()
+    } else {
+        n
+    }))
 }
 
 /// The face on all of `s` moved by each `(d, r)`: the offset is `route`, it is the same piece
@@ -476,15 +483,18 @@ fn a_revolved_offset_fits_its_edges() {
 
 // ------------------------------------------------------- certified_offset_net
 
-/// A radius-5 NURBS cylinder over its whole domain, its `u` along the axis (no revolution, so
-/// its offset is the definition; its normal points in), offset by -1: every point of the
+/// A radius-5 NURBS cylinder over its whole domain, its `u` along the axis and its turn raised
+/// to degree 3 (no revolution, so its offset is the definition; its normal points in), offset
+/// by -1: every point of the
 /// offset is 6 from the axis, so the net's gap is the distance from 6.
 fn offset_of_nurbs_cylinder() -> (Surface, Extent2d) {
     let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
     let n = c
         .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 2.5 * PI, 10.0).unwrap())
         .unwrap()
-        .swapped();
+        .swapped()
+        .elevate(scx_nurbs_surface::ParamAxis::V, 1)
+        .unwrap();
     let dom = n.domain();
     let s = Surface::Nurbs(Arc::new(n));
     let off = offset_surface(
