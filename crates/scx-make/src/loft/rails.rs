@@ -625,13 +625,14 @@ fn on_section(placed: &Placed, q: Point3) -> (f64, Point3, f64) {
                 };
                 (arc_u(turn, phi), piece.point(phi / turn))
             }
-            // The curve's own parameter: a cubic's is the loft's on its span; an ellipse's
-            // angle is put on its conic spans as an arc's.
+            // The curve's own parameter: a Bézier's is the loft's on its span; an ellipse's
+            // angle is put on its conic spans as an arc's, a hyperbola's on its one span.
             Piece::Free { ref f, .. } => {
                 let s = f.nearest(p);
                 let u = match *f {
                     Free::Ellipse { sweep, .. } => arc_u(sweep.abs(), s * sweep.abs()),
-                    Free::Cubic { .. } => s,
+                    Free::Hyperbola { sweep, .. } => hyperbola_u(sweep.abs(), s * sweep.abs()),
+                    Free::Bezier(_) => s,
                 };
                 (u, f.point(s))
             }
@@ -657,6 +658,17 @@ fn arc_u(turn: f64, phi: f64) -> f64 {
     let a = phi - k * step - h;
     let s = ((fmath::tan(a / 2.0) / fmath::tan(h / 2.0) + 1.0) / 2.0).clamp(0.0, 1.0);
     (k + s) / m
+}
+
+/// The share of a piece's `[j, j + 1]` at the hyperbolic angle `phi` into a hyperbola arc of
+/// hyperbolic turn `turn` as the loft writes it ([`nurbs`](super::nurbs)): one conic span of
+/// half-turn `h` and middle weight `cosh h`, on which the angle `a` from the arc's bisector is
+/// at the parameter `s` with `tanh(a / 2) = (2 s - 1) tanh(h / 2)` (`arc_u`'s relation, its
+/// circular functions made hyperbolic).
+fn hyperbola_u(turn: f64, phi: f64) -> f64 {
+    let h = turn / 2.0;
+    let a = phi - h;
+    ((fmath::tanh(a / 2.0) / fmath::tanh(h / 2.0) + 1.0) / 2.0).clamp(0.0, 1.0)
 }
 
 /// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's
@@ -801,14 +813,12 @@ mod tests {
             from: 0.0,
             sweep: core::f64::consts::PI,
         };
-        let k = Free::Cubic {
-            p: [
-                Point2::new(-3.0, 0.0),
-                Point2::new(-2.0, -2.0),
-                Point2::new(2.0, -2.0),
-                Point2::new(3.0, 0.0),
-            ],
-        };
+        let k = Free::cubic([
+            Point2::new(-3.0, 0.0),
+            Point2::new(-2.0, -2.0),
+            Point2::new(2.0, -2.0),
+            Point2::new(3.0, 0.0),
+        ]);
         let (a, b) = (Point2::new(3.0, 0.0), Point2::new(-3.0, 0.0));
         let placed = Placed {
             origin: Point3::new(0.0, 0.0, 2.0),
@@ -824,6 +834,45 @@ mod tests {
         for f in [e, k] {
             for i in 0..=20 {
                 let q = f.point(f64::from(i) / 20.0);
+                let p = Point3::new(q.x, q.y, 2.0);
+                let (u, on, d) = on_section(&placed, p);
+                assert!(d < 1e-9 && on.distance(p) < 1e-9, "{i}: {d}");
+                let at = point_at(&curve, u).unwrap();
+                assert!(at.distance(p) < 1e-9, "{i}: u {u} is {}", at.distance(p));
+            }
+        }
+    }
+
+    /// The same on a hyperbola arc closed by its chord, at degree 2 (one conic span) and with
+    /// a cubic beside it (the span raised): the closest point's `u` is the curve's parameter.
+    #[test]
+    fn a_closest_point_u_on_a_hyperbola_is_the_curves_own_parameter() {
+        use super::super::free::Free;
+        let seg = scx_planar::Segment::hyperbola(
+            Point2::new(2.0, 0.0),
+            Point2::new(0.0, 2.0),
+            Point2::new(-2.0, 0.0),
+            2.0,
+        )
+        .unwrap();
+        let h = Free::of(&seg).unwrap();
+        let (a, b) = (Point2::new(2.0, 0.0), Point2::new(-2.0, 0.0));
+        let k = Free::cubic([b, Point2::new(-1.0, -1.0), Point2::new(1.0, -1.0), a]);
+        let line = Piece::Line { a: b, b: a };
+        for back in [line, Piece::free(k, b, a)] {
+            let placed = Placed {
+                origin: Point3::new(0.0, 0.0, 2.0),
+                a: Vec3::X,
+                s: Vec3::Y,
+                n: Vec3::Z,
+                pieces: vec![Piece::free(h, a, b), back],
+            };
+            let curve = curves(core::slice::from_ref(&placed), None)
+                .unwrap()
+                .curve(0)
+                .unwrap();
+            for i in 0..=20 {
+                let q = h.point(f64::from(i) / 20.0);
                 let p = Point3::new(q.x, q.y, 2.0);
                 let (u, on, d) = on_section(&placed, p);
                 assert!(d < 1e-9 && on.distance(p) < 1e-9, "{i}: {d}");

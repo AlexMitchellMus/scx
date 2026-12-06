@@ -145,7 +145,7 @@ pub(super) enum Piece {
         a: Point2,
         b: Point2,
     },
-    /// The ellipse arc or cubic `f`, from `a` to `b`, of length `len`.
+    /// The conic arc or Bézier `f`, from `a` to `b`, of length `len`.
     Free {
         f: Free,
         a: Point2,
@@ -364,9 +364,10 @@ impl Piece {
         }
     }
 
-    /// The segment MK9's pairing reads.
-    fn segment(&self) -> Segment {
-        match *self {
+    /// The segment MK9's pairing reads; `None` only for a free-form piece whose segment is
+    /// refused ([`Free::segment`]).
+    fn segment(&self) -> Option<Segment> {
+        Some(match *self {
             Self::Line { a, b } => Segment::line(a, b),
             Self::Arc {
                 c, sweep, a, b, r, ..
@@ -382,8 +383,8 @@ impl Piece {
                     Segment::arc(c, a, b, sense)
                 }
             }
-            Self::Free { f, a, b, .. } => f.segment(a, b),
-        }
+            Self::Free { f, a, b, .. } => return f.segment(a, b),
+        })
     }
 
     /// Green's terms: twice the signed area, and twice the moments `∬ x` and `∬ y` swept
@@ -563,7 +564,11 @@ pub(super) fn pieces_in(
                     b: seam,
                 }
             }
-            Segment::Ellipse { start, end, .. } | Segment::Cubic { start, end, .. } => {
+            Segment::Ellipse { .. }
+            | Segment::Hyperbola { .. }
+            | Segment::Cubic { .. }
+            | Segment::Bezier(_) => {
+                let (start, end) = (seg.start(), seg.end());
                 let ellipse_whole = matches!(seg, Segment::Ellipse { .. }) && start == end;
                 let f = Free::of(seg).ok_or_else(degenerate)?.mapped(map, turn);
                 let piece = Piece::free(f, map(start), map(end));
@@ -1068,8 +1073,12 @@ impl Loops {
             ) else {
                 return Err(bad());
             };
-            let first: Vec<Segment> = a.iter().map(Piece::segment).collect();
-            let second: Vec<Segment> = b.iter().map(Piece::segment).collect();
+            let (Some(first), Some(second)) = (
+                a.iter().map(Piece::segment).collect::<Option<Vec<_>>>(),
+                b.iter().map(Piece::segment).collect::<Option<Vec<_>>>(),
+            ) else {
+                return Err(bad());
+            };
             let marked = |segments, marks| Marked { segments, marks };
             let alignment = align_marked(
                 marked(&first, &ma),

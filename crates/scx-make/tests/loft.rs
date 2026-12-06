@@ -32,7 +32,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_planar::{Segment, SegmentKind};
+use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -731,30 +731,132 @@ fn arched(k: f64) -> Vec<Segment> {
 
 const ARCHED: f64 = 4.0 + 8.0 / 3.0;
 
-/// PF1263: a section with a segment the loft does not read (a hyperbola's arc in place of the
-/// arch) is refused naming its section, its place and its kind, not as a degenerate segment.
-#[test]
-fn a_section_with_a_hyperbola_is_refused_by_kind() {
-    let p = Point2::new;
-    let mut base = arched(1.0);
-    base[2] = Segment::hyperbola(p(2.0, 0.0), p(0.0, 2.0), p(-2.0, 0.0), 2.0)
-        .unwrap_or_else(|| panic!("a hyperbola"));
-    let got = refused(
+/// The arched box of [`arched`] with its arch replaced by `top(k)` (from `(2k, 0)` to
+/// `(-2k, 0)`).
+fn arched_by(k: f64, top: impl Fn(f64) -> Segment) -> Vec<Segment> {
+    let mut s = arched(k);
+    s[2] = top(k);
+    s
+}
+
+/// The arch as the hyperbola arc of the rational quadratic `(2, 0), (0, 2), (-2, 0)` of
+/// weight 2, scaled by `k`.
+fn hyperbolic_arch(k: f64) -> Segment {
+    let p = |x: f64, y: f64| Point2::new(k * x, k * y);
+    Segment::hyperbola(p(2.0, 0.0), p(0.0, 2.0), p(-2.0, 0.0), 2.0)
+        .unwrap_or_else(|| panic!("a hyperbola"))
+}
+
+/// The arch as a polynomial Bézier of degree `n` (5 or 9), scaled by `k`: controls at even
+/// steps across, heights a bump.
+fn bezier_arch(n: usize) -> impl Fn(f64) -> Segment {
+    move |k: f64| {
+        let pts: Vec<Point2> = (0..=n)
+            .map(|i| {
+                let t = i as f64 / n as f64;
+                let y = if i == 0 || i == n {
+                    0.0
+                } else {
+                    1.0 + 0.5 * ((i % 3) as f64)
+                };
+                Point2::new(k * (2.0 - 4.0 * t), k * y)
+            })
+            .collect();
+        Segment::bezier(&pts).unwrap_or_else(|| panic!("a Bezier of degree {n}"))
+    }
+}
+
+/// The area a closed section bounds, by its points alone: the shoelace sum over `n` and `2n`
+/// points a segment, extrapolated (Richardson, the error falls as `n⁻²`). Independent of the
+/// loft's own forms.
+fn bounded_area(segments: &[Segment]) -> f64 {
+    let shoelace = |n: u32| {
+        let mut sum = 0.0;
+        for seg in segments {
+            for i in 0..n {
+                let (a, b) = (
+                    seg.point_at(f64::from(i) / f64::from(n)),
+                    seg.point_at(f64::from(i + 1) / f64::from(n)),
+                );
+                sum += a.x * b.y - a.y * b.x;
+            }
+        }
+        0.5 * sum
+    };
+    let (coarse, fine) = (shoelace(4000), shoelace(8000));
+    (4.0 * fine - coarse) / 3.0
+}
+
+/// The prism of a section 5 high, and the frustum to the section scaled by 2 at height 3
+/// (`7 h A / 3`), of the arched boxes made by `top`; `A` is [`bounded_area`]'s.
+fn prism_and_frustum(top: impl Fn(f64) -> Segment + Copy, what: &str) {
+    let area = bounded_area(&arched_by(1.0, top));
+    let prism = made(
         &[
-            Section::new(level(0.0), base),
-            Section::new(level(5.0), arched(1.0)),
+            Section::new(level(0.0), arched_by(1.0, top)),
+            Section::new(level(5.0), arched_by(1.0, top)),
         ],
         &Loft::new(),
     );
-    assert_eq!(
-        got,
-        LoftError::Segment {
-            section: 0,
-            segment: 2,
-            kind: SegmentKind::Hyperbola
-        },
-        "{got}"
+    assert_valid(&prism.body);
+    assert_near(measure(&prism.body).volume, 5.0 * area, 1e-9, what);
+    let frustum = made(
+        &[
+            Section::new(level(0.0), arched_by(1.0, top)),
+            Section::new(level(3.0), arched_by(2.0, top)),
+        ],
+        &Loft::new(),
     );
+    assert_valid(&frustum.body);
+    assert_near(
+        measure(&frustum.body).volume,
+        7.0 * 3.0 * area / 3.0,
+        1e-9,
+        what,
+    );
+}
+
+/// PF1263 (swap seg2): a section with a hyperbola's arc is lofted (it was refused by kind):
+/// the arc is one conic span of weight `cosh h`, exact. The prism and the frustum have their
+/// closed-form volumes.
+#[test]
+fn sections_with_a_hyperbola_loft_to_their_closed_form_volumes() {
+    prism_and_frustum(hyperbolic_arch, "hyperbola");
+}
+
+/// Swap seg2: sections with Béziers of degree 5 and 9 are lofted, the whole loft of their
+/// degree (lines and the other pieces raised): prisms and frustums of closed-form volume.
+#[test]
+fn sections_with_high_degree_beziers_loft_to_their_closed_form_volumes() {
+    let five = bezier_arch(5);
+    prism_and_frustum(&five, "degree 5");
+    let nine = bezier_arch(9);
+    prism_and_frustum(&nine, "degree 9");
+}
+
+/// Swap seg2: unlike sections pair across kinds: a degree-5 arch over a hyperbola's, and a
+/// hyperbola's over the parabola's cubic, loft to valid solids between the prisms of their
+/// smaller and larger sections.
+#[test]
+fn unlike_free_form_sections_loft_to_valid_solids() {
+    let five = bezier_arch(5);
+    let pairs: [(Vec<Segment>, Vec<Segment>); 2] = [
+        (arched_by(1.0, &five), arched_by(1.0, hyperbolic_arch)),
+        (arched_by(1.0, hyperbolic_arch), arched(1.0)),
+    ];
+    for (i, (a, b)) in pairs.into_iter().enumerate() {
+        let (lo, hi) = {
+            let (x, y) = (bounded_area(&a), bounded_area(&b));
+            (x.min(y), x.max(y))
+        };
+        let m = made(
+            &[Section::new(level(0.0), a), Section::new(level(4.0), b)],
+            &Loft::new(),
+        );
+        assert_valid(&m.body);
+        let v = measure(&m.body).volume;
+        assert!(4.0 * lo * 0.99 < v && v < 4.0 * hi * 1.01, "{i}: {v}");
+    }
 }
 
 /// PF19-a3: sections with a cubic are lofted. Two equal arched sections 5 apart make the
