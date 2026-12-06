@@ -134,8 +134,8 @@ feature_executive/generated::single_face_filleted_box_7 match-pin pin_volume+fea
 feature_executive/generated::single_face_filleted_box_8 match-pin pin_volume+features_match
 feature_executive/generated::single_face_filleted_box_9 match-pin pin_volume+features_match
 feature_executive/generated::single_face_flathead_screw_top_0 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
-feature_executive/generated::single_face_flathead_screw_top_1 unsupported Unsupported:Delete:NeighbourCount pin=refused
-feature_executive/generated::single_face_flathead_screw_top_2 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_face_flathead_screw_top_1 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
+feature_executive/generated::single_face_flathead_screw_top_2 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_flathead_screw_top_3 unsupported Unsupported:Delete:MixedLoops pin=refused
 feature_executive/generated::single_face_flathead_screw_top_4 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_flathead_screw_top_5 unsupported Unsupported:Delete:Junction pin=refused

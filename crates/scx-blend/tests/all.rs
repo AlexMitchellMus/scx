@@ -90,6 +90,7 @@ mod nx1_side_edges;
 mod open_base;
 mod open_corners;
 mod open_round_seam;
+mod open_shaft_flat;
 mod order2_corner;
 mod over_ledge;
 mod overflow;

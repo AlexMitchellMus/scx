@@ -16,6 +16,8 @@
 //! - [`patch_holes`] fills each loop of open edges (RP6): a plane face where the loop is
 //!   certified on one plane, otherwise MK11's patch, joined in place; each join to
 //!   the neighbours is a [`Join`] whose tangency is proved G1 or recorded `Unproven`.
+//!   [`patch_on_face`] closes one picked loop by a cap on another body's face, its surface
+//!   kept as it is (KC-19).
 //! - [`hold_gaps`] gives each edge off its face, or with a use off it, the accuracy that
 //!   covers its certified gap within a caller's limit (the pin's `heal::bad_gaps`): an
 //!   accuracy it measurably has, recorded as [`sew`]'s is; [`heal`] still grows none.
@@ -44,7 +46,7 @@ pub use error::{
 };
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use hold::hold_gaps;
-pub use patch::{Continuity, Fill, Hole, Join, Patched, patch_holes, patch_loop};
+pub use patch::{Continuity, Fill, Hole, Join, Patched, patch_holes, patch_loop, patch_on_face};
 pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
 pub use repair::{Step, StepCause, repair};
 pub use sew::sew;

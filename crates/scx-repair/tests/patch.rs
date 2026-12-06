@@ -15,6 +15,15 @@
 //! - One hole picked (research 88 PT32): picks that are not one open loop are refused by
 //!   name, and the box's top picked is patched as `patch_holes` patches it. The G1 and G2
 //!   truths are scx-surfacing's (`tests/fill.rs`), on a block rounded by scx-blend.
+//! - A cap on a support (row KC-19, the pin's `patch_edges_on_face`, SolidCraft's matched
+//!   Forms cap; its test `a_matched_cut_trims_coincident_form_walls_and_conserves_volume`
+//!   closes an open form on a box's top): the open box capped on a second box's top is the
+//!   box again, the cap that top's plane exactly; on a box above's bottom, whose normal runs
+//!   the other way, the cap takes the plane reversed; the rounded prism less its corner wall
+//!   capped on the solid's own quarter cylinder is the prism exactly (no Coons fit); a
+//!   support standing 1e-4 off the rim builds within an allowance of 1e-3, the four rim
+//!   edges raised to the gap, and is refused within 1e-5; a support off the rim's run, a
+//!   face that is not the support's and an allowance of zero are refused by name.
 
 #![allow(
     missing_docs,
@@ -36,10 +45,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_repair::{
     Continuity, Fill, OnItemFailure, PatchCause, Patched, RepairCause, RepairError, Step,
-    patch_holes, patch_loop, repair,
+    patch_holes, patch_loop, patch_on_face, repair,
 };
 use scx_stitch::{Want, open_edges, stitch};
 use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
@@ -412,4 +421,127 @@ fn picks_that_are_not_one_open_loop_are_refused() {
         .unwrap_err(),
         RepairError::Cause(RepairCause::OtherDocument)
     );
+}
+
+fn capped(b: &Brep, support: &Brep, face: FaceId, within: f64) -> Result<Patched, RepairError> {
+    let d = Document::with_resolution(b.resolution());
+    let open = open_edges(b);
+    with_cx(&d, |cx| {
+        patch_on_face(b, &open, support, face, Length::from_mm(within), cx)
+    })
+}
+
+/// The 10 x 20 x 30 block with its corner at `at`.
+fn block_at(at: Point3, d: &Document) -> made::Made<made::BlockFaces> {
+    let frame = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    made::block(&frame, [10.0, 20.0, 30.0].map(Length::from_mm), d).unwrap()
+}
+
+fn patch_cause(r: Result<Patched, RepairError>) -> PatchCause {
+    match r.unwrap_err() {
+        RepairError::Cause(RepairCause::Patch(c)) => c,
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn a_box_less_its_top_is_capped_on_a_second_box_s_top() {
+    let d = doc();
+    let b = open_box(&d);
+    let support = block(&d);
+    let p = capped(&b, &support.body, support.faces.top, ZONE).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    assert_eq!(s.faces().count(), 6);
+    assert!((volume(s) - 6000.0).abs() < 1e-6, "{}", volume(s));
+    let h = &p.holes[0];
+    assert_eq!(
+        (h.fill, h.edges.len(), h.faces.len()),
+        (Fill::Support, 4, 1)
+    );
+    assert!(h.joins.is_empty() && h.inner.is_empty());
+    assert!(p.done.report.raised.is_empty());
+    let top = support.body.face(support.faces.top).unwrap().surface();
+    assert_eq!(s.face(h.faces[0]).unwrap().surface(), top);
+}
+
+#[test]
+fn a_cap_on_a_support_facing_the_other_way_takes_its_surface_reversed() {
+    let d = doc();
+    let b = open_box(&d);
+    let above = block_at(Point3::new(0.0, 0.0, 30.0), &d);
+    let p = capped(&b, &above.body, above.faces.bottom, ZONE).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    assert!((volume(s) - 6000.0).abs() < 1e-6, "{}", volume(s));
+    let bottom = above.body.face(above.faces.bottom).unwrap().surface();
+    let reversed = bottom.reversed(scx_nurbs_surface::ParamAxis::U).0;
+    assert_eq!(s.face(p.holes[0].faces[0]).unwrap().surface(), &reversed);
+}
+
+#[test]
+fn a_rounded_corner_is_capped_on_its_own_quarter_cylinder() {
+    let d = doc();
+    let (solid, corner) = rounded(&d);
+    let truth = 5.0 * (200.0 - 16.0 + 4.0 * core::f64::consts::PI);
+    let b = without(&[(&solid, &[corner], Vec3::new(0.0, 0.0, 0.0))], &d);
+    let p = capped(&b, &solid, corner, ZONE).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    assert!(
+        (volume(s) - truth).abs() < 1e-9 * truth,
+        "{} {truth}",
+        volume(s)
+    );
+    let h = &p.holes[0];
+    assert_eq!(h.fill, Fill::Support);
+    assert!(matches!(
+        s.face(h.faces[0]).unwrap().surface(),
+        scx_surface::Surface::Cylinder(_)
+    ));
+    assert!(p.done.report.raised.is_empty());
+}
+
+#[test]
+fn a_rim_off_its_support_within_the_allowance_raises_its_edges() {
+    let d = doc();
+    let b = open_box(&d);
+    let lifted = block_at(Point3::new(0.0, 0.0, 1e-4), &d);
+    let p = capped(&b, &lifted.body, lifted.faces.top, 1e-3).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    let raised = &p.done.report.raised;
+    assert_eq!(raised.len(), 4, "{raised:?}");
+    for r in raised {
+        let after = r.after.length().mm();
+        assert!((1e-4..1.01e-4).contains(&after), "{r:?}");
+    }
+    // The cap's plane is 1e-4 above the rim: 200 x 30.0001.
+    assert!((volume(s) - 6000.02).abs() < 1e-6, "{}", volume(s));
+    let tight = patch_cause(capped(&b, &lifted.body, lifted.faces.top, 1e-5));
+    assert!(
+        matches!(tight, PatchCause::OffSupport { gap, .. } if (0.99e-4..1.01e-4).contains(&gap)),
+        "{tight:?}"
+    );
+}
+
+#[test]
+fn caps_off_their_support_or_on_no_face_are_refused() {
+    let d = doc();
+    let b = open_box(&d);
+    let aside = block_at(Point3::new(3.0, 3.0, 0.0), &d);
+    assert!(matches!(
+        patch_cause(capped(&b, &aside.body, aside.faces.top, 1e-3)),
+        PatchCause::OffSupport { gap, .. } if gap > 1.0
+    ));
+    let support = block(&d);
+    let absent = FaceId::from_raw(999);
+    assert_eq!(
+        patch_cause(capped(&b, &support.body, absent, 1e-3)),
+        PatchCause::SupportFace { face: absent }
+    );
+    assert!(matches!(
+        patch_cause(capped(&b, &support.body, support.faces.top, 0.0)),
+        PatchCause::Within { .. }
+    ));
 }
