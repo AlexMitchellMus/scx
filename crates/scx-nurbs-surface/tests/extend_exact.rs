@@ -319,3 +319,64 @@ fn an_unclamped_side_is_refused() {
         })
     ));
 }
+
+/// A cylinder of radius 2 and height 1 as a net closed round its axis: u round the nine-point
+/// rational circle, v up the axis, its period in u stated.
+fn closed_cylinder() -> NurbsSurface<3> {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let xy = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let mut pts = Vec::new();
+    let mut ws = Vec::new();
+    for (i, &(x, y)) in xy.iter().enumerate() {
+        let w = if i % 2 == 1 { h } else { 1.0 };
+        for z in [0.0, 1.0] {
+            pts.push([2.0 * x, 2.0 * y, z]);
+            ws.push(w);
+        }
+    }
+    let u = kv(
+        2,
+        &[
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ],
+    );
+    let s = NurbsSurface::new(
+        u,
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        Net::new(9, 2, pts).unwrap(),
+        Some(Net::new(9, 2, ws).unwrap()),
+    )
+    .unwrap();
+    s.with_period(ParamAxis::U).unwrap()
+}
+
+#[test]
+fn a_period_along_the_side_goes_on_past_it() {
+    let s = closed_cylinder();
+    assert_eq!(s.period(ParamAxis::U), Some(1.0));
+    for side in [Boundary::VMin, Boundary::VMax] {
+        for how in [
+            ExactContinuity::Tangent,
+            ExactContinuity::Curvature,
+            ExactContinuity::Ruled,
+        ] {
+            let x = grown(&s, side, how, 0.5);
+            assert_eq!(
+                x.surface.period(ParamAxis::U),
+                Some(1.0),
+                "{side:?} {how:?}"
+            );
+            assert_eq!(x.surface.period(ParamAxis::V), None, "{side:?} {how:?}");
+        }
+    }
+}

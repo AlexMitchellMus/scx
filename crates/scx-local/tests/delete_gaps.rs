@@ -337,6 +337,31 @@ fn a_shaft_flat_deleted_gives_the_shaft() {
     healed(&b, &g, PI * 25.0 * 20.0);
 }
 
+/// A slot across a screw head's top, its floor over the head's seam (the upstream
+/// `extended_surface_5_flathead_screw_top`): the top's two halves fuse over the slot, the side
+/// fuses with itself round both slot ends and its seam runs up from the floor to the top, the
+/// head again, `pi 3^2 4`, three faces.
+#[test]
+fn a_slot_across_a_head_over_its_seam_deleted_gives_the_head() {
+    let head = cylinder_at([0.0; 3], 3.0, 4.0);
+    let b = minus(&head, &block_at([-4.0, -0.5, 2.0], [8.0, 1.0, 3.0]));
+    let g = faces_in(&b, [-3.0, -0.5, 2.0], [3.0, 0.5, 4.0]);
+    assert_eq!(g.len(), 3);
+    let done = healed(&b, &g, PI * 9.0 * 4.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The same slot turned a quarter, off the seam, closes the same way.
+#[test]
+fn a_slot_across_a_head_off_its_seam_deleted_gives_the_head() {
+    let head = cylinder_at([0.0; 3], 3.0, 4.0);
+    let b = minus(&head, &block_at([-0.5, -4.0, 2.0], [1.0, 8.0, 3.0]));
+    let g = faces_in(&b, [-0.5, -3.0, 2.0], [0.5, 3.0, 4.0]);
+    assert_eq!(g.len(), 3);
+    let done = healed(&b, &g, PI * 9.0 * 4.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
 /// The bore on both sides of the keyway is one face, and the boolean leaves the gap's uses
 /// meeting at a vertex; read the way out of the material they chain, and the gap closes on
 /// the bore: the block less the bore, `20 * 20 * 10 - pi 4^2 10`.

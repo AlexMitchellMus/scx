@@ -4479,7 +4479,7 @@ impl Ctx<'_> {
                     None => Arc::new(Recorded {
                         acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(GeomError::Tolerance)?,
                         basis: Basis::Sampled {
-                            owed: march.owed.unwrap_or(if m.tangent_end {
+                            owed: march.owed.or(m.owed).unwrap_or(if m.tangent_end {
                                 Owed::RibTangentEnd
                             } else {
                                 Owed::RibTrace

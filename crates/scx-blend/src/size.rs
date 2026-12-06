@@ -400,8 +400,8 @@ impl EdgeLaw {
     /// # Errors
     ///
     /// [`SizeError::LawNotOnEdge`] when the law is placed but not on `edge`, or not placed
-    /// and `from` is neither end of the edge, or the edge is closed on itself (both ends one
-    /// vertex, so the law has no start);
+    /// and `from` is neither end of the edge (an edge closed on itself at `from` runs the law
+    /// from its interval's start, as the pin's tie of its two ends does);
     /// [`SizeError::LawBreaks`] when the edge runs across a break (not cut there);
     /// [`SizeError::Law`] for an interval of no length.
     pub fn on(
@@ -419,7 +419,6 @@ impl EdgeLaw {
         let [tf, to] = match (placed, ends) {
             (Some(&(_, place)), _) => place,
             (None, _) if self.place.iter().any(Option::is_some) => return Err(not_on),
-            (None, [a, b]) if a == b => return Err(not_on),
             (None, [a, _]) if a == self.from => [ta, tb],
             (None, [_, b]) if b == self.from => [tb, ta],
             (None, _) => return Err(not_on),
@@ -878,7 +877,8 @@ pub enum SizeError {
         /// Why.
         cause: LawError,
     },
-    /// A law's vertex `from` is not an end of the edge, or the edge is closed on itself.
+    /// A law's vertex `from` is not an end of the edge, or names an edge closed on itself in
+    /// a chain of more than one edge.
     LawNotOnEdge {
         /// The edge.
         edge: EdgeId,

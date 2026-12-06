@@ -35,6 +35,7 @@
 
 use core::f64::consts::TAU;
 use scx_brep::op::Cx;
+use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::{EdgeId, FaceId, VertexId};
@@ -147,12 +148,16 @@ pub fn extrude(
         .chain(region.holes())
         .any(|l| l.segments().iter().any(Segment::is_general))
     {
+        let mark = cx.scratch.owed_mark();
         let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
-        let faces = general::solid(&mut b, region, taper.corner)?;
-        return Ok(Made {
-            body: b.w.finish()?,
-            faces,
-        });
+        let faces = general::solid(&mut b, region, taper.corner, cx)?;
+        for &(owed, f) in &b.owed {
+            cx.scratch.owe(owed, Some(f.into()));
+        }
+        let mut body = b.w.finish()?;
+        // A body with edges records every note; only an edgeless one returns warnings.
+        let _ = scx_brep::op::record_owed(&mut body, cx.scratch, mark);
+        return Ok(Made { body, faces });
     }
     let stages = plan(region, draft, taper.corner, apart, tol, &place, cx)?;
     let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
@@ -375,6 +380,8 @@ struct Build<'d> {
     arcs: BTreeMap<(VertexId, VertexId), Vec<(Point2, EdgeId)>>,
     /// Each face's surface and uses as written, for joining a wall's bands.
     made: BTreeMap<FaceId, (Surface, Vec<(EdgeId, Sense)>)>,
+    /// The faces owing a proof, recorded on the result ([`Owed::RuledCorner`]).
+    owed: Vec<(Owed, FaceId)>,
 }
 
 /// A wall band: its stage, ring and piece; its face; whether a corner rule inserted the
@@ -417,6 +424,7 @@ impl<'d> Build<'d> {
             events: BTreeMap::new(),
             arcs: BTreeMap::new(),
             made: BTreeMap::new(),
+            owed: Vec::new(),
         })
     }
 }
