@@ -40901,3 +40901,15 @@ The rest of PF1044. The pin's `solidcore_ops::sweep::controlled::sweep_controlle
   - Test: `scx-step nurbs::a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back` now also checks that an exact net owes nothing and lists no accuracy. No test reaches the loose path: no constructor makes a procedural net past the zone (coord/test-gaps.md).
 - **The trimmed-surface senses (slice 1, PF1476) probed against the pin.** `topology::read_solids` of the four sense pairs of slice 1's test file: all built, but (`.F.`, `.T.`) and (`.T.`, `.F.`) report the face turned over (its loops disagree with its same_sense). Confirmed: docs/12 `step-trimmed-surface-senses-ignored`.
 - sampled: `crates/scx-step/src/write.rs` (the loose-face loop), Owed::ExportNetGap (151), no case reaches it (none of the corpora's procedural nets is past the zone); the proof owed is a bound on the net's distance from the definition over the face within the file's resolution, too costly to certify at write time beyond the net's recorded bound. retries: none. slow-downs: none added (the same net is written; one list scan per loose face). solidcore bugs: `step-trimmed-surface-senses-ignored`.
+
+## swap-misc3 slice 2 as built (12-06): a grown side keeps the period along it (PF1469 part)
+
+**Found on.** PF1469 (`shell/4567-shell-spline-revolved-vase` #3). The pin's `extended_by_margin` continues a face's surface Ruled (`extended_sides_keeping_parameters(.., Continuity::Ruled, ..)`). A revolved spline face grown that way past a meridian end through scx's port of the construction (`SideRows::grown`) came back with its round direction `Bounded`: the net was rebuilt from rows and lost the period it states. A surface grown past a side is the source along it, so the period along the side goes on (`with_periods_of` in `SideRows::finish`, the Tangent, Curvature and Ruled paths; Natural already kept it through `extended_bounded`).
+
+Mapping: pin `surface::extend` (`extended_sides`, the Tangent/Curvature/Ruled constructions) -> `scx_nurbs_surface::SideRows::grown` (whole as before; the period on the result fixed).
+
+**Rig.** No line moved (full t_rig run). 4567 stays refused: the Ruled margin itself (`scx_surface::extend_by_margin` is still Natural) and the vase bottom's cone-point pole are the open parts of PF1469 (hand-back of swap-misc3).
+
+**Tests.** scx-nurbs-surface `extend_exact::a_period_along_the_side_goes_on_past_it` (a closed rational cylinder grown past either end by Tangent, Curvature and Ruled keeps its period round; fails on main). None removed.
+
+sampled: none. retries: none. slow-downs: none (one field set on the grown net). solidcore bugs: none. pin-shape: none.
