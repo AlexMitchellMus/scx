@@ -893,7 +893,22 @@ impl Build<'_> {
                     refused
                 });
             }
-            let gap = match self.draft.edge(edge).map(|v| v.geometry().shape.clone()) {
+            let shape = self.draft.edge(edge).map(|v| v.geometry().shape.clone());
+            // PF605 step 1: a straight edge along a plane is one run, its verdict read once
+            // from both ends (`contact::plane_run_gap`), as the contact stage matched it: within
+            // the coincidence as a whole when an end is, its ends' spread no wider than the
+            // rounding of copies. Its gap is the farther end's distance.
+            if let Some(EdgeShape::Curve {
+                curve: Curve::Line(l),
+                interval,
+            }) = &shape
+                && let Some(gap) = crate::contact::plane_run_gap(l, interval, surface, miss, within)
+            {
+                self.record_gap(edge, gap)?;
+                recorded.push(edge);
+                continue;
+            }
+            let gap = match shape {
                 Some(EdgeShape::Curve { curve, interval }) => {
                     let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
                     match curve_surface_gap(&curve, &interval, surface, aim, budget, stop) {

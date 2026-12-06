@@ -207,8 +207,8 @@ pub use procedural::{
     BlendSurface, Carry, Definition, DraftWall, Extrusion, Fold, Generator, InVolume,
     MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof,
     Offset, OffsetProof, OffsetWritten, PathMotion, Procedural, ProceduralError, REVOLVED_PLANE,
-    REVOLVED_RECOGNISED, RadialLaw, Revolution, RevolvedError, RevolvedOffset, Screw, Sweep,
-    collapses_everywhere, offset_revolved, revolution_axis,
+    REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution, RevolvedError, RevolvedOffset, Screw,
+    Sweep, collapses_everywhere, offset_revolved, revolution_axis,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};

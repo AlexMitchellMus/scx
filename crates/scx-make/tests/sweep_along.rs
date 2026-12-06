@@ -14,7 +14,7 @@
     clippy::float_cmp
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
@@ -498,4 +498,89 @@ fn a_parallel_ellipse_facing_back_is_the_oblique_cylinder() {
     .unwrap();
     assert_closed(&made.body);
     assert_near(measure(&made.body).volume, 40.0 * PI * 12.0, "volume");
+}
+
+/// The plain sweep carries a profile from wherever it lies (PF1046, the pin's
+/// `sweep_along_segments`): a square (half-width 5) tilted 45 degrees about x, at the start
+/// of a line rising 40, sweeps every plane `z = c` in its shadow, `100 cos 45`, so the volume
+/// is `4000 cos 45` (Cavalieri), facing either way; the same square square to the line but
+/// 20 off it is the prism `4000`.
+#[test]
+fn a_plain_profile_off_the_start_is_carried_from_where_it_lies() {
+    let tilt = Vec3::new(0.0, -1.0, 1.0).normalized().unwrap().as_vec();
+    for (plane, want) in [
+        (
+            Frame::new(p(0.0, 0.0, 0.0), tilt, Vec3::X).unwrap(),
+            4000.0 * FRAC_1_SQRT_2,
+        ),
+        (
+            Frame::new(p(0.0, 0.0, 0.0), -tilt, Vec3::X).unwrap(),
+            4000.0 * FRAC_1_SQRT_2,
+        ),
+        (
+            Frame::new(p(20.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+            4000.0,
+        ),
+    ] {
+        let made = sweep(
+            &region(square(5.0), Vec::new()),
+            &plane,
+            &up(40.0),
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_closed(&made.body);
+        assert_near(measure(&made.body).volume, want, "volume");
+    }
+    // a profile whose plane holds the line: its walls are flat, refused where the path
+    // starts
+    let e = sweep(
+        &region(square(5.0), Vec::new()),
+        &Frame::new(p(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+        &up(40.0),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
+/// Round an arc an oblique profile turns about the arc's axis (PF1046): a square
+/// (half-width 5) square to the quarter bend of radius 30 but centred 5 farther out has
+/// Pappus's volume `100 * 35 pi / 2`; one straddling the axis would sweep back through
+/// itself and is refused.
+#[test]
+fn a_plain_profile_off_an_arc_turns_about_its_axis() {
+    let made = sweep(
+        &region(square(5.0), Vec::new()),
+        &Frame::new(p(35.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(),
+        &bend(),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    assert_near(measure(&made.body).volume, 1750.0 * PI, "volume");
+    let e = sweep(
+        &region(square(5.0), Vec::new()),
+        &Frame::new(p(2.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(),
+        &bend(),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+        ),
+        "{e:?}"
+    );
 }

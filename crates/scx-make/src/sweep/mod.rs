@@ -835,7 +835,9 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///
 /// - [`Refusal::Resolution`] when the profile was built at a resolution other than `doc`'s.
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
-///   its tangent; [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
+///   its tangent and the path has a corner or closes (along a smooth open one such a profile
+///   is carried from where it lies, refused [`Refusal::Law`] crossing where a piece carries
+///   it along its own plane or across it both ways, PF1046); [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
 ///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
 ///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
@@ -870,7 +872,13 @@ pub fn sweep(
         }
         None => frame,
     };
-    if *frame == PathFrame::Shaped(Shape::PLAIN) {
+    // A plain profile not square at the path's start is carried from where it lies along a
+    // smooth open path (PF1046, the pin's `sweep_along_segments`), on the procedural walls.
+    let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
+    let oblique = plain
+        && smooth_open(path, doc.resolution())
+        && !along::starts_on(plane, path, doc.resolution().zone().mm())?;
+    if plain && !oblique {
         return ends::plain(profile, plane, path, cx);
     }
     if profile.resolution() != doc.resolution() {
