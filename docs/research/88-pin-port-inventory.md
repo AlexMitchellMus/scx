@@ -39129,6 +39129,18 @@ Branch `area-blend-setback10-2`, on slice 1. `corner::tangent_at` reads a face w
 - Left of PF1274: a general NURBS profile segment (the pin's `Curve::Nurbs`) has no scx `Segment` kind yet (PF1041). Left of PF1273: no split at an axis touch (still `Wall::Split`).
 - Tests: scx-make tests/revolve_conic.rs (a hyperbola of weight 2 and a degree-5 Bezier, each closed by a line, full and quarter turns on a plain and a tilted frame: kernel check, faces, Pappus volume against an independent homogeneous de Casteljau + Gauss quadrature to 1e-8; an inner control point on the axis is refused).
 - retries: none. slow-downs: none on existing paths (the cubic piece now carries a 10-point array instead of 4; batch case-cost). sampled: none. solidcore bugs: none.
+## boolean finish7 slice 2 as built (12-06, area-boolean-finish7-2): PF1301, planar ExclusiveOr and Merge
+
+**Pin.** `primitive_creation::p1::boolean::finish_with` (boolean.rs 234-510) takes `Boolean2d::{Union, Subtract, Intersect, ExclusiveOr, Merge}`; the last two are reached from `boolean_2d` / `boolean_merge` (merge/p3.rs 941-946, 1141-1157). ExclusiveOr keeps what exactly one sheet covers (434-447); Merge keeps every face and leaves the edges between them unstitched (442/486).
+
+**scx.**
+- scx-planar `RegionOp::ExclusiveOr` (`keeps = a != b`) and `RegionOp::Merge`: a stretch is kept wherever the face labels (the faces of each operand) on its two sides differ, once for each covered side, run that side's way; the trace and hole placement are unchanged, so each cell comes out its own region.
+- scx-boolean `PlanarOp` (the three `BooleanOp`s plus `ExclusiveOr`, `Merge`; `From<BooleanOp>`), `planar` takes `impl Into<PlanarOp>` so its callers are unchanged. `BooleanOp` is left alone (ruled 12-06).
+- `sheet`: a segment two built regions share is one edge (keyed by its exact data, either way round), and regions joined so are one shell. Only Merge produces shared segments. Where the pin leaves the cells' edges unstitched, scx stitches them: one edge with a use on each side, so the sheet is connected where it is (more correct than the pin, not identical).
+
+**Tests.** Added scx-boolean `planar::tests::exclusive_or_keeps_what_exactly_one_covers` (overlapping rectangles: two faces of 50; side by side: one face; disc in disc: the ring; equal sheets: empty; two discs: union less lens by area) and `merge_keeps_every_cell_as_its_own_face` (overlapping rectangles: three faces of 50, ten edges with two shared, one shell, lineage naming a's face, b's face, both; disc in disc: ring and disc sharing the small circle; equal sheets: one face; sheets apart: two shells). None removed.
+
+Ledger: `finish_with` partial -> ported. sampled: none. retries: none. slow-downs: `sheet` keys each segment (a Vec per segment and a component pass) for every planar Boolean (linear in segments; case-cost run by the coordinator per gate). solidcore bugs: none new (the unstitched Merge is a pin limit, noted here).
 ## boolean finish7 slice 1 as built (12-06, area-boolean-finish7-1): PF523, screw walls' interval normals
 
 **Cause.** The M100 thread's union (scx-paths `thread_union`) left radial orders undecided at the fins' meeting edges: 8 at 2 turns, about 100 at 16, all `RadialOrder { why: Enclosure }`, at the sweep's start and end pieces where three fins meet (the helix edges' first or last 1/32, the flank lines at the shaft and at the crest). scx-check's `leg_normal` asks `Surface::normal_over` of each face over its use's uv box, and the thread's flanks are procedural `Sweep`s with `Motion::Screw`, for which `procedural_normal` had no arm (Revolution and Extrusion only). The pcurve boxes also poked a few ulps past the domain (u min -2e-300, v max 1.0000000000000002).
