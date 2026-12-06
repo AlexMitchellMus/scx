@@ -32,7 +32,8 @@ pub enum MeshError {
     Stopped,
     /// The caller's budget ran out.
     Exhausted(Exhausted),
-    /// The union of recognised pieces did not finish (research 78 ME5).
+    /// A Boolean did not finish: the union of recognised pieces (research 78 ME5), or
+    /// [`crate::mesh_boolean`]'s Boolean of a body with the faceted mesh.
     Boolean(BooleanError),
 }
 
@@ -385,7 +386,7 @@ impl fmt::Display for MeshError {
             Self::Make(ref e) => write!(f, "the rebuilt body: {e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Exhausted(e) => e.fmt(f),
-            Self::Boolean(e) => write!(f, "the union of the pieces: {e}"),
+            Self::Boolean(e) => write!(f, "the Boolean: {e}"),
         }
     }
 }
