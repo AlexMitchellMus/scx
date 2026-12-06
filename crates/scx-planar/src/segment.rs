@@ -108,7 +108,64 @@ pub enum Segment {
     Bezier(crate::profile::Bezier),
 }
 
+/// Which kind of [`Segment`] one is: what a reader that takes only some kinds names when it
+/// refuses the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SegmentKind {
+    /// [`Segment::Line`].
+    Line,
+    /// [`Segment::Arc`].
+    Arc,
+    /// [`Segment::Circle`].
+    Circle,
+    /// [`Segment::Ellipse`].
+    Ellipse,
+    /// [`Segment::Cubic`].
+    Cubic,
+    /// [`Segment::Hyperbola`].
+    Hyperbola,
+    /// [`Segment::Bezier`].
+    Bezier,
+}
+
+impl SegmentKind {
+    /// The stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Arc => "arc",
+            Self::Circle => "circle",
+            Self::Ellipse => "ellipse",
+            Self::Cubic => "cubic",
+            Self::Hyperbola => "hyperbola",
+            Self::Bezier => "bezier",
+        }
+    }
+}
+
+impl core::fmt::Display for SegmentKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 impl Segment {
+    /// Which kind of segment it is.
+    #[must_use]
+    pub const fn kind(&self) -> SegmentKind {
+        match self {
+            Self::Line { .. } => SegmentKind::Line,
+            Self::Arc { .. } => SegmentKind::Arc,
+            Self::Circle { .. } => SegmentKind::Circle,
+            Self::Ellipse { .. } => SegmentKind::Ellipse,
+            Self::Cubic { .. } => SegmentKind::Cubic,
+            Self::Hyperbola { .. } => SegmentKind::Hyperbola,
+            Self::Bezier(_) => SegmentKind::Bezier,
+        }
+    }
+
     /// The straight segment from `start` to `end`.
     #[must_use]
     pub const fn line(start: Point2, end: Point2) -> Self {

@@ -51,8 +51,8 @@ pub enum Material {
 }
 
 /// A piece as a curve of a parameter `u` from 0 to 1, in its own coordinates.
-#[derive(Clone, Copy, Debug)]
-enum Shape {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shape {
     Line {
         from: P,
         to: P,
@@ -71,17 +71,25 @@ enum Shape {
 }
 
 impl Shape {
-    fn of(piece: &Piece) -> Self {
-        match *piece {
-            Piece::Segment(s) => Self::of_segment(&s),
+    /// The piece as a shape.
+    ///
+    /// # Errors
+    /// [`TeethError::Segment`] for a segment other than a line, an arc or a circle.
+    pub(crate) fn of(piece: &Piece) -> Result<Self, TeethError> {
+        Ok(match *piece {
+            Piece::Segment(s) => Self::of_segment(&s)?,
             Piece::Flank(c, side) => Self::Flank(c, side),
             Piece::Fillet(c, side) => Self::Fillet(c, side),
             Piece::HubFlank(c, side) => Self::HubFlank(c, side),
-        }
+        })
     }
 
-    fn of_segment(s: &Segment) -> Self {
-        match *s {
+    /// A line, an arc or a circle as a shape.
+    ///
+    /// # Errors
+    /// [`TeethError::Segment`] for any other kind: the pieces' enclosures read these three.
+    fn of_segment(s: &Segment) -> Result<Self, TeethError> {
+        Ok(match *s {
             Segment::Line { start, end } => Self::Line {
                 from: [start.x, start.y],
                 to: [end.x, end.y],
@@ -91,27 +99,7 @@ impl Shape {
                 start,
                 end,
                 sense,
-            } => {
-                let c = [centre.x, centre.y];
-                let (v0, v1) = (
-                    [start.x - c[0], start.y - c[1]],
-                    [end.x - c[0], end.y - c[1]],
-                );
-                let sign = sense.sign();
-                let turned = fmath::atan2(
-                    sign * (v0[0] * v1[1] - v0[1] * v1[0]),
-                    v0[0] * v1[0] + v0[1] * v1[1],
-                );
-                // The way round in the arc's own sense, from 0 to a whole turn (a degenerate
-                // arc, equal ends, is no sweep at all).
-                let way = if turned < 0.0 { turned + TAU } else { turned };
-                Self::Arc {
-                    centre: c,
-                    v0,
-                    sweep: sign * way,
-                    end: [end.x, end.y],
-                }
-            }
+            } => Self::arc(centre, start, end, sense),
             Segment::Circle {
                 centre,
                 radius,
@@ -122,11 +110,30 @@ impl Shape {
                 sweep: sense.sign() * TAU,
                 end: [centre.x + radius, centre.y],
             },
-            // `Segment` is `non_exhaustive`: a kind it adds later is a degenerate point.
-            _ => Self::Line {
-                from: [0.0, 0.0],
-                to: [0.0, 0.0],
-            },
+            _ => return Err(TeethError::Segment(s.kind())),
+        })
+    }
+
+    /// The arc about `centre` from `start` to `end`, counter-clockwise for [`Sense::Forward`].
+    fn arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Self {
+        let c = [centre.x, centre.y];
+        let (v0, v1) = (
+            [start.x - c[0], start.y - c[1]],
+            [end.x - c[0], end.y - c[1]],
+        );
+        let sign = sense.sign();
+        let turned = fmath::atan2(
+            sign * (v0[0] * v1[1] - v0[1] * v1[0]),
+            v0[0] * v1[0] + v0[1] * v1[1],
+        );
+        // The way round in the arc's own sense, from 0 to a whole turn (a degenerate
+        // arc, equal ends, is no sweep at all).
+        let way = if turned < 0.0 { turned + TAU } else { turned };
+        Self::Arc {
+            centre: c,
+            v0,
+            sweep: sign * way,
+            end: [end.x, end.y],
         }
     }
 
@@ -180,22 +187,19 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
-    pub(crate) fn new(piece: &Piece, turn: P) -> Self {
+    pub(crate) const fn new(shape: Shape, turn: P) -> Self {
         Self {
-            shape: Shape::of(piece),
+            shape,
             turn,
             rot: [1.0, 0.0],
             shift: [0.0, 0.0],
         }
     }
 
-    pub(crate) fn from_segment(s: &Segment) -> Self {
-        Self {
-            shape: Shape::of_segment(s),
-            turn: [1.0, 0.0],
-            rot: [1.0, 0.0],
-            shift: [0.0, 0.0],
-        }
+    /// The arc about `centre` from `start` to `end`, counter-clockwise for [`Sense::Forward`],
+    /// unturned.
+    pub(crate) fn of_arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Self {
+        Self::new(Shape::arc(centre, start, end, sense), [1.0, 0.0])
     }
 
     fn eval<T: Trig>(&self, u: T) -> [T; 2] {
@@ -547,18 +551,24 @@ impl Body {
         let mut items = Vec::with_capacity(outline.tooth().len() * outline.teeth() as usize);
         for k in 0..outline.teeth() {
             let turn = outline.turn(k);
-            items.extend(outline.tooth().iter().map(|p| Placed::new(p, turn)));
+            items.extend(outline.shapes().iter().map(|&s| Placed::new(s, turn)));
         }
         Self::from_items(items, material, outline.teeth(), outline.tooth().len())
     }
 
     /// A part of one closed loop of segments, counter-clockwise, as one tooth all the way
     /// round.
-    #[must_use]
-    pub fn from_segments(loop_: &[Segment], material: Material) -> Self {
-        let items: Vec<Placed> = loop_.iter().map(Placed::from_segment).collect();
+    ///
+    /// # Errors
+    /// [`TeethError::Segment`] for a segment other than a line, an arc or a circle (the
+    /// pieces' enclosures read those three), naming the first such kind.
+    pub fn from_segments(loop_: &[Segment], material: Material) -> Result<Self, TeethError> {
+        let items = loop_
+            .iter()
+            .map(|s| Ok(Placed::new(Shape::of_segment(s)?, [1.0, 0.0])))
+            .collect::<Result<Vec<_>, TeethError>>()?;
         let n = items.len();
-        Self::from_items(items, material, 1, n)
+        Ok(Self::from_items(items, material, 1, n))
     }
 
     pub(crate) fn from_items(

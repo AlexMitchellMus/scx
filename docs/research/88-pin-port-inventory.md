@@ -38711,6 +38711,14 @@ Branch `area-sweep-surf4-1`. `scx_planar::profiles::part` (the run of a general 
 - Cost: not measured by case-cost: every path a corpus case reaches does the same arithmetic as before (cubic and ellipse parts unchanged; the parabola cubic is the same expression moved into `Segment::parabola`); only a hyperbola part that computes weight 1, which no corpus case has, changes.
 - retries: none (one `unwrap_or` fallback removed). slow-downs: none (no added work). sampled: none. solidcore bugs: none.
 
+## blend-partials3 port slice 1 as built (12-06): a smooth End whose support passes through the vertex twice
+
+- `fillet_corner::topology::end_smooth::FilletCorner::make_end_at_smooth_vertex -> scx_blend::corner::smooth_cap` (whole). The pin cuts the side faces by the cap plane P whatever their edges (`calc_end_cap_edges`). scx's `cap_by` found each spoke from the support's one edge at the vertex besides the round's (`Next::One`), so a support passing through the vertex twice had two or more such edges and gave no cap: the End was refused (BL10). Now, for a smooth End's cap (`CapOn::Held`, reached only from `EndKind::AtSmooth` corners, the pin's `end_at_smooth_vertex`), where the support has more than one, the spoke takes the edge beside the round's in the support's loop (`in_loop`). That edge bounds the sector the rail is on, which is where the pin's cut by P lies. Square caps, `runout_cap` and `free_cap` keep the one-edge rule.
+- Where the pin builds no such cap: an edge that runs on across a seam's vertex (`v` holds the edge, its continuation between the same two faces and a support's seam, which is the support's second pass there). The pin refuses that End in `calc_end_edge_geom` (`runs_on_across_seam`, #2864); scx tests it up front with `chain::across_seam_vertex` (the port of the same `side_edgeuse_across_seam_vertex` test) and keeps main's answer there (no cap, so the crease trim, roll-over or refusal routes stay as they were). The first version without this test failed CI on `fin_top_round` past the fin's sides, `seam_band` across the other cylinder's seam, blend_replay `tangent_rollover` fin top and `wr697` tee saddle, and fillets every-block-cylinder-tangent-concave-arc-r2-partial-chain#3; all pass now.
+- Case: `tests/smooth_end_twice.rs`. A block 10 x 6 x 6 whose bottom-front edge is touched at (5, 0, 0) by an oblique triangular prism, so the front face runs through the vertex twice. The piece x 0..5 of the edge is rounded or chamfered at 0.5, 1 and 2. Every result is a sound solid at the closed form (section area x 5, from 342), and the pin's probe gives the same figures (round r 1 340.926990816987, chamfer r 1 339.5, round r 2 337.707963267949, chamfer r 2 332). Main refused all six (BL10).
+- Op cost, the round or chamfer alone, instructions:u, best of 3, one pinned core (measured 12-05 before the seam test was added; the test is one read of the vertex's edges, not re-measured): round r 1 3.54M in scx against 56.20M in the pin (0.06x); chamfer r 1 42.99M against 31.19M (1.38x). Main refused both.
+- Tests added: 3 (smooth_end_twice.rs). Tests removed: none. The pin has no test for this route.
+- retries: none. slow-downs: none measured over 1.2x (case-cost in the slice report); added work: one `across_seam_vertex` read where a smooth End's support has more than one other edge at the vertex. sampled: none. solidcore bugs: none.
 ### bc-ends6 slice 1 as built (12-06): SD17, the open end's rib lifted exactly on exact round forms
 
 - **What.** `open_end::lift` no longer fits the rib's 3D curve on a round whose NURBS form is exact (a cylinder, a torus, a cone, a sphere, a procedural round with an exact net). The image `N(uv(t))` is built exactly by Bernstein composition (`open_end::image`): the uv curve (a line, or the pin's conic or Hermite) and the round's NURBS form over the curve's padded box as their Bezier pieces in homogeneous coordinates, the uv curve cut where it crosses the form's breaks, and on each piece `W^(p+q) N^h(U/W, V/W)` by Bernstein products. The result is a rational curve of degree `d (p + q)` (a conic on a cylinder: 6; a Hermite on a torus: 12), exact to rounding, with no record (as the plane's image). The composition is the Mixed corner's own `mixed::algebra::compose` (one implementation); two converters were added beside `srf_to_bspline`: `srf_from_nurbs` (Bezier patches by knot insertion) and `crv_to_nurbs`. `mixed::algebra` is now `pub(crate)`.
@@ -38792,6 +38800,21 @@ Branch `area-sweep-surf4-2`. The pin's `surface::extend::blend::blend_extended` 
 None removed.
 
 sampled: none added. The pair of one net is closed form, and the plane against the wall builds through the field path, not a sampled one. retries: none. slow-downs: see the slice report's case-cost. solidcore bugs: none.
+
+## sweep-surf5 port slice 1 as built (12-06): PF1260-PF1263, segment kinds refused by name
+
+The segment kinds added in sweep-surf3 (hyperbola arcs, Béziers past degree 3) reached four readers that only take some kinds. Each now refuses the kind by name, typed, instead of a defect, a degenerate point, a dropped segment or a misnamed degenerate segment. No pin twin: these readers are scx's own (the pin's teeth check reads chains of points, and the others take the kinds the pin's profiles carried).
+
+- `scx_planar::SegmentKind` and `Segment::kind`: one name per kind, shared by every refusal below.
+- PF1260, scx-make: `sweep_turn::arc_form` and `sweep_revolved::remapped` return `SweepSolidError::Unsupported(SweepSolidUnsupported::Segment { kind })` (`sweep_solid_segment_kind`) for a kind other than a line, an arc or a circle, where they returned `Defect`.
+- PF1261, scx-teeth: `TeethError::Segment(kind)` (kind `Unsupported`). `mesh::Body::from_segments` is now fallible (`Result<Body, TeethError>`): public API change. Its only callers were scx-teeth's own tests. `Outline` holds its pieces' shapes, read once in `Outline::new`, so `Body::of_outline` and `Part::new` stay infallible. The degenerate-point arm is gone. The master spline's arcs are made by `Placed::of_arc`.
+- PF1262, scx-sheetmetal: `TryFrom<&Region> for Outline` refuses `OutlineFault::Kind(kind)` at the region loop's segment index, where the segment was dropped and the loop then refused as `Open`. `OutlineFault` gains a variant (public).
+- PF1263, scx-make loft: `section::pieces_in` refuses `LoftError::Segment { section, segment, kind }` (`loft_segment_kind`, kind `Unsupported`) where it refused `LoftRefusal::Degenerate`. The pairing's `PairError::UnsupportedSegment` gains the `kind` field (public).
+- Wildcard audit: `scx-teeth` `straight::mirror_segment` keeps its `other => other` arm (it mirrors segments the module made itself, all lines and arcs, and the result is then read by `Outline::new`, which now refuses any other kind). Loft `Loop::new`'s finiteness wildcard passes the kind on to `Seg::of`, which refuses it by kind.
+
+Tests: scx-make `sweep_turn::tests::arc_form_refuses_a_kind_it_does_not_read_by_name`, `sweep_revolved::tests::remapped_refuses_a_kind_it_does_not_read_by_name`, `loft::a_section_with_a_hyperbola_is_refused_by_kind`; scx-teeth `pair::a_part_of_a_segment_kind_not_read_is_refused_by_kind`; scx-sheetmetal `seg::a_planar_cubic_is_refused_by_kind`. None removed.
+
+sampled: none. retries: none. slow-downs: none measured. No corpus case carries a hyperbola or a Bézier section; `Outline::new` reads each piece's shape once (a few per tooth), work `Body::of_outline` did before.
 ### Ledger rest 1 port slice 2 as built (12-05): PF946
 - `solidcore_ops::sweep::loft_sheet -> scx_make::loft::sheet::loft_sheet` (whole for this case). Where every section passes through one point at a joint of its curves, the sheet is no longer refused (`SectionsMeet`): the joint's parameter joins the grid's columns and the walls on either side are written as faces meeting only at that vertex. This matches the pin, which builds 2 faces / 6 edges / 5 vertices for two sections and 4 / 10 / 7 for three at degree 1. A point that is not a joint (inside a wall, or at an end of only some sections) is still `SectionsMeet`.
 - The body touching itself at a vertex with no shared edge is the CF1 form the contract admits under `Contacts::Refused`/`Radial`. `scx_check::check` reports it as one finding, `VertexNotManifold { pieces: 2 }` at the point, as it does for the washer outset in `offset_round`. No new rule or exemption.
@@ -38836,3 +38859,31 @@ Branch `area-blend-trace4-1`. The pie's top arc written as `arc(t^2)` (a rationa
 No test removed. A body-level test of the Infinite refusal is not portable now: scx-planar's Region refuses the still cubic segment (Degenerate Turns), so test-gaps.md has a line. No pin test to port: the row came from a pin probe.
 
 retries: none (the diff was checked for retry shapes; the runout arm is decided from where the trace stopped). sampled: none. solidcore bugs: none.
+## boolean10 port slice 1 as built (12-06): PF801 Option B on the boolean's result
+
+**PF801 (ruled 12-05, revised: Option B).** The pin trims each pcurve of its boolean result to the vertex, so two uses meeting at a vertex end at one uv. scx's exact writer placed each use's own exact pcurve. At a merged vertex that records an accuracy the two ends lifted inside the vertex's ball, so the joint passed, but they stood up to `2e-8` apart in uv, and the testkit's strict `1e-9` join flagged `UvGap`.
+
+**Where the move runs.** boolean9's first build (branch `area-boolean9-pf801-wip`) moved ends in every exact pcurve write (`place_items`). That failed 11 tests outside booleans: sews, STEP imports, a closed-spline seam and sweeps record vertex accuracies of `2e-4` to `0.05`, and moving there broke their pcurves. Two narrower routes were tried here:
+- The boolean's own writes only (imprint's `fitted_loops_alone`, build's `spliced`/`apply_join`/slits): the 11 pass, but moving the imprint's pieces before the later stages read them fails `over_ledge::a_ledge_round_as_wide_as_the_base` (`Trace`, then `Classify`).
+- The final route: one pass, `scx_brep::Draft::end_at_one_uv(face, doc)`, run by `build::selected` on every face of the result after every stage has decided (just before `record_sampled` and `finish`). No writer moves ends; no stage reads a moved pcurve. The route is chosen up front by the caller.
+
+**The move** (`pcurve.rs` `common_ends`, unchanged from boolean9 but for the cap):
+- Where a use's end vertex records an accuracy, and it and the next use are pcurves ending apart in uv by more than numeric zero (`EFF_ZERO`, the pin's `SM_EFF_ZERO`) on the same copy, both end at one uv: the middle where both can move, the fixed one's end where only one can, as written where neither can.
+- Movable kinds: a line, turned about its other end; a NURBS curve at a clamped end, by its end control point.
+- Each moved use's bound grows by a certified bound on how far its image moved (`lifted`: partials enclosed by `Surface::jet1_over` over the box of both curves' points).
+- **Hairs only:** where either use's image would move past the zone, the joint is left as written. `revolve_sheet_tp::a_cut_at_the_rim_of_a_steep_wall_or_a_solid_cone_is_never_an_invalid_body` (r = 3.999999, 3.9999997) has a tangential cut whose vertex records about `2.8e-3`; moving that far made the moved exact line's lift exceed its new bound by one rounding at finish (`PcurveOffEdge`, 0.0028284269489151767 against 0.002828426948914946). Below the zone a moved exact pcurve is within the zone the check gives it anyway, so no rounding slack is needed. The cap is the resolution's zone, not a new constant.
+- A procedural face is left as it is (no enclosure of its partials yet).
+
+**Probe** (block 1 x 1 x 1 united with the 5..6 thread, pitch 2):
+- x 4, z -0.01, 0.5 and 0.75 turns, both orders: no `UvGap`. Volumes unchanged (18.2787595614, 26.9181393588).
+- Thread first still has `PcurveOffEdge` (1.0083e-5 against 1e-5): separate from PF801, as on main.
+- x 4, z -0.0109, thread first: `UvGap` stays, 5.2e-9 on procedural face F6 (E30 NURBS -> E29 line, vertex 9 records 4.0e-7): needs a procedural `jet1_over`.
+- x 5, z -0.05: clean both orders.
+
+**Tests.**
+- scx-brep `pcurve::uses_meeting_at_a_recorded_vertex_end_at_one_uv` (new): ended by `end_at_one_uv`, a corner recording `1e-6` gets one uv and both bounds `5e-8`; a corner recording nothing, and any face the exact writer alone writes, keeps its `1e-7` joint and no bounds.
+- scx-make `screw_boolean::a_block_touching_the_inner_wall_unites_in_either_order` now also asserts no `UvGap`; `a_rod_through_a_thread_a_hair_over_a_turn` goes from a uv join of 1e-6 back to 1e-9.
+- The 11 tests that failed the wip pass unchanged (no tolerance changed).
+- No pin test: the pin's trim is internal to SMLib and has no test of its own.
+
+Ledger: none (PF801 is a pin-fix row). sampled: none. retries: none (a move `end_moved` cannot write or `lifted` cannot bound, or past the zone, leaves the joint as written: decided before anything is written, nothing tried and undone). slow-downs: one pass over the result's uses per boolean (a vertex lookup per use; the move's arithmetic only at a recorded vertex with a gap); case-cost in the slice report. solidcore bugs: none.
