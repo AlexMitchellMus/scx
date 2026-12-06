@@ -3,7 +3,7 @@
 //!
 //! Each op the rig traces maps to one scx call ([`run`]); the doc line of each mapping names
 //! it. An op with no scx mapping yet lands `unsupported op <name>`, and a parameter the
-//! mapping does not take yet (an extrude's draft, a sweep along a curved path) lands
+//! mapping does not take yet (an open extrude, a sweep along a curved path) lands
 //! `unsupported <op> <what>`: each is a gap of the swap from solidcore to scx.
 
 use scx_boolean::{BooleanError, BooleanOp};
@@ -15,8 +15,9 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_planar::{Region, find_profiles};
+use scx_planar::{Corner, Region, find_profiles};
 use scx_surface::Plane;
+use scx_taper::Taper;
 
 use crate::json::{field, get, num, nums};
 
@@ -181,15 +182,17 @@ fn joined(mut bodies: Vec<Brep>, cx: &mut Cx<'_>) -> Result<Brep, Land> {
 }
 
 /// `extrude` (profile, direction, distance, draft, corner, cap): `scx_make::extrude` of each
-/// region the profile bounds in the plane normal to `direction`, over `0..distance`. A draft,
-/// an open (uncapped) extrude, and a profile not normal to the direction are not mapped yet.
+/// region the profile bounds in the plane normal to `direction`, over `0..distance`; with a
+/// draft, [`drafted`]. An open (uncapped) extrude and a profile not normal to the direction
+/// are not mapped yet.
 fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let (Some(d), Some(len)) = (vector(get(p, "direction")), num(get(p, "distance"))) else {
         return Err(input("extrude", "direction or distance"));
     };
-    if num(get(p, "draft")).unwrap_or(0.0) != 0.0 {
-        return Err(Land::Unsupported("extrude draft".into()));
-    }
+    let draft = match get(p, "draft") {
+        Json::Null => 0.0,
+        j => num(j).ok_or_else(|| input("extrude", "draft"))?,
+    };
     if get(p, "cap").as_bool() == Some(false) {
         return Err(Land::Unsupported("extrude open".into()));
     }
@@ -202,6 +205,9 @@ fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         Vec3::Y
     };
     let frame = Frame::new(origin, d, hint).ok_or_else(|| input("extrude", "direction"))?;
+    if draft != 0.0 {
+        return drafted(p, &frame, len, draft, cx);
+    }
     let span = if len >= 0.0 {
         scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len))
     } else {
@@ -212,6 +218,39 @@ fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         bodies.push(made(scx_make::extrude(&r, &frame, span, cx))?);
     }
     joined(bodies, cx)
+}
+
+/// A drafted `extrude`: `scx_taper::extrude` of the one region the profile bounds, over
+/// `0..distance` along the direction, every wall leaning by `draft` radians (positive
+/// inward, as the pin signs it), corners closed by `corner` (`curvature`, `tangent`, `round`:
+/// the pin's `DraftCorner`, mapped to [`Corner::Extend`], [`Corner::Tangent`],
+/// [`Corner::Round`]). As the pin's ops `extrude`, the distance must be finite and positive
+/// (else the call is not well formed), and a drafted profile one closed loop: several loops
+/// or a hole are refused, `extrude_draft_profile_not_one_loop`.
+fn drafted(p: &Json, frame: &Frame, len: f64, draft: f64, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    if !(draft.is_finite() && len.is_finite() && len > 0.0) {
+        return Err(input("extrude", "draft or distance"));
+    }
+    let corner = match get(p, "corner") {
+        Json::Null => Corner::Extend,
+        j => match j.as_str() {
+            Some("curvature") => Corner::Extend,
+            Some("tangent") => Corner::Tangent,
+            Some("round") => Corner::Round,
+            _ => return Err(input("extrude", "corner")),
+        },
+    };
+    let mut found = regions("extrude", get(p, "profile"), frame, cx)?;
+    let region = match found.pop() {
+        Some(r) if found.is_empty() && r.holes().is_empty() => r,
+        _ => return Err(Land::Refused("extrude_draft_profile_not_one_loop".into())),
+    };
+    // The pin's ops also refuse |draft| >= pi/2 - 1e-6: a tolerance cap, not ported;
+    // scx_taper refuses |draft| >= pi/2 (AngleOutOfRange) and builds below it.
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len));
+    scx_taper::extrude(&region, frame, span, Taper::new(draft, corner), cx)
+        .map(|m| m.body)
+        .map_err(|e| landed(e.kind(), e.name()))
 }
 
 /// `revolve` (profile, origin, direction, angle, cap): `scx_make::revolve` of each region the

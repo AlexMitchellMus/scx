@@ -774,6 +774,7 @@ dependencies = [
  "scx-planar",
  "scx-stitch",
  "scx-surface",
+ "scx-taper",
 ]
 
 [[package]]
