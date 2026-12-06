@@ -40556,3 +40556,38 @@ sampled: none. retries: none. slow-downs: none added (one filter over the floors
 **Tests.** scx-planar `find_profiles::two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (tilts 0, 1e-7, 5e-6: four profiles, outlines closed to 1e-6, the region under the narrow cap 630 + 81 pi / 2 within 1e-3). None removed.
 
 sampled: none. retries: none. slow-downs: not measured, batch case-cost; per traced vertex the candidates are kept in a short list and read twice (the turns at a vertex are few), plus one `joint_reach` per pair compared. solidcore bugs: none.
+## swap offset8 slice 1 as built (12-06, area-swap-offset8-1): a touch kept whole under a moved face (PF1277, #24992)
+
+Rig `shell/24992-offset-face-past-two-pins-overlapping-by-a-hair` (the pin builds it) refused
+`offset_unsupported_topology_change`. The recorded body is the pin boolean's: two pins of r 0.07
+overlapping by 1e-5 meet the block's bottom at one vertex (x 1.5, accuracy 2e-5, Stated), the
+bottom's hole loop passing it twice. The replacement placed that vertex at the exact meet of the
+moved plane and both cylinders, one end of the 1e-5-deep lens 8.4e-4 away, and the loop then
+crossed itself at the lens's other end (the gate refused face 5).
+
+- **Pin -> scx.** `OffsetExecutive::split_moved_face_pinches` (#24992 `walls_meet`, with the
+  #25285 review's moved-wall reading) -> `scx_local::replace::Work::kept_pinch`: a vertex that a
+  replaced face's loops pass more than once (a seam's end excluded) is placed at its foot on that
+  face's new surface when every other face there (a moved one on its new surface) passes within
+  the vertex's accuracy (its recorded one, else the zone) of that foot; the vertex keeps its
+  recorded accuracy. Partial: the split of a touch that does not hold stays `scx_local::part`
+  (PF741).
+- **Loops.** `Lobes::legs_cross` reads a lens at a shared vertex no deeper than that vertex's
+  recorded accuracy (or the zone) as a touch, left to the cut, as the pin holds those walls to
+  touch within it. No tolerance raised: the accuracy is the record's.
+
+Cases: rig 24992 builds truth (17.1221551318 at 1e-9); its per-call line builds. Tests:
+`scx_local loops::tests::a_lens_within_the_vertexs_accuracy_is_a_touch`. The pin's tests
+(`a_bottom_moves_out_past_two_pins_overlapping_by_a_hair`, `..._in_...`, `..._overlapping_or_apart`,
+`a_bottom_moves_past_two_pins_that_touch`) are already covered by offset_replay
+`issue24992-*`/`issue25355-*` (scx's own boolean bodies); the recorded-body route by rig 24992.
+No tests removed. Checks: scx-local + scx-offset 918 pass; t_rig `shell/` and offset_replay hold.
+
+Cost (instructions:u, one core, best of 3): scx op 1347.0M (t_rig case with 10 extra op runs,
+minus without), the pin's `OffsetFacesExecutive::offset_faces` on the same body 3168.8M (probe
+build+op minus build): 0.43x the pin. Refused on main at a few M.
+
+sampled: none. retries: none (the kept touch is decided from the walls' distances before the
+vertex is placed; the exact meet runs only where it is not kept). slow-downs: one foot per face
+at a touch vertex (`kept_pinch`), not measured beyond the case above; batch case-cost.
+solidcore bugs: none.
