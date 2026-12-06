@@ -39,6 +39,9 @@ pub(super) fn plain(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
     let res = doc.resolution();
+    if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
+        return super::bent::plain(profile, plane, path, cx);
+    }
     if super::cornered::takes(path, res) {
         return super::cornered::plain(profile, plane, path, cx);
     }
@@ -127,42 +130,7 @@ pub(super) fn ends_share_area(
     let (c, s) = (c / len, s / len);
     let shift = end.place(o) - o;
     let (dx, dy) = (shift.dot(x), shift.dot(y));
-    let map = |p: Point2| Point2::new(dx + c * p.x - s * p.y, dy + s * p.x + c * p.y);
-    let moved = |segs: &[Segment]| -> Option<Vec<Segment>> {
-        segs.iter()
-            .map(|g| match *g {
-                Segment::Line { start, end } => Some(Segment::Line {
-                    start: map(start),
-                    end: map(end),
-                }),
-                Segment::Arc {
-                    centre,
-                    start,
-                    end,
-                    sense,
-                } => Some(Segment::Arc {
-                    centre: map(centre),
-                    start: map(start),
-                    end: map(end),
-                    sense,
-                }),
-                Segment::Circle {
-                    centre,
-                    radius,
-                    seam,
-                    sense,
-                } => Some(Segment::Circle {
-                    centre: map(centre),
-                    radius,
-                    // turned as the points are
-                    seam: Vec2::new(c * seam.x - s * seam.y, s * seam.x + c * seam.y)
-                        .normalized()?,
-                    sense,
-                }),
-                _ => None,
-            })
-            .collect()
-    };
+    let moved = |segs: &[Segment]| turned(segs, (c, s), (dx, dy));
     let (Some(outer), Some(holes)) = (
         moved(profile.outer().segments()),
         profile
@@ -235,6 +203,7 @@ fn carried(
             for w in lp {
                 row.push(match *w {
                     Wall::OnAxis => Wall::OnAxis,
+                    Wall::Buried => Wall::Buried,
                     Wall::Face(f) => Wall::Face(map(f).ok_or_else(lost)?),
                     Wall::Split { before, after } => Wall::Split {
                         before: map(before).ok_or_else(lost)?,
@@ -296,6 +265,48 @@ pub(super) fn taken(changes: &Changes, g: FaceId) -> Option<FaceId> {
                 .find(|m| m.taken.contains(&o))
                 .map(|m| m.survivor)
         })
+}
+
+/// `segs` turned by the rotation `(cos, sin)` and then moved by `(dx, dy)`, every point,
+/// centre and seam as the plane's points are; `None` for a kind other than a line, an arc
+/// or a circle.
+pub(super) fn turned(
+    segs: &[Segment],
+    (c, s): (f64, f64),
+    (dx, dy): (f64, f64),
+) -> Option<Vec<Segment>> {
+    let map = |p: Point2| Point2::new(dx + c * p.x - s * p.y, dy + s * p.x + c * p.y);
+    segs.iter()
+        .map(|g| match *g {
+            Segment::Line { start, end } => Some(Segment::Line {
+                start: map(start),
+                end: map(end),
+            }),
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => Some(Segment::Arc {
+                centre: map(centre),
+                start: map(start),
+                end: map(end),
+                sense,
+            }),
+            Segment::Circle {
+                centre,
+                radius,
+                seam,
+                sense,
+            } => Some(Segment::Circle {
+                centre: map(centre),
+                radius,
+                seam: Vec2::new(c * seam.x - s * seam.y, s * seam.x + c * seam.y).normalized()?,
+                sense,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

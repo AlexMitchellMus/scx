@@ -57,6 +57,7 @@
 //! oblique plain profile, is refused by name ([`Unsupported::HelixPiece`]).
 
 mod along;
+mod bent;
 mod bridges;
 mod cornered;
 mod placed;

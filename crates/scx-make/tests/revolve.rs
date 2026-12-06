@@ -289,6 +289,7 @@ fn wall_kinds(b: &Brep, walls: &[Wall]) -> Vec<&'static str> {
         .iter()
         .map(|w| match *w {
             Wall::OnAxis => "axis",
+            Wall::Buried => "buried",
             Wall::Face(f) => kind(b, f),
             Wall::Split { before, after } => {
                 assert_eq!(kind(b, before), kind(b, after));

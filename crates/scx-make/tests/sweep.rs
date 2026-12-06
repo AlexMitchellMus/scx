@@ -268,6 +268,7 @@ fn kinds(b: &Brep, walls: &[Wall]) -> Vec<&'static str> {
         .map(|w| match *w {
             Wall::Face(f) => kind(b.face(f).unwrap().surface()),
             Wall::OnAxis => "on axis",
+            Wall::Buried => "buried",
             Wall::Split { .. } => "split",
         })
         .collect()
@@ -645,6 +646,39 @@ fn deterministic() {
             .collect()
     };
     assert_eq!(points(&a), points(&b));
+}
+
+/// KC-1 (SolidCraft's `swept_run`): a 6 x 6 square up `+z` for 10, round a quarter bend of
+/// radius 2 about `+y` and on along `+x` for 10 reaches 1 past the bend's axis. The bend is
+/// swept as its two sides revolved apart: the side on the path's side a quarter disc of
+/// radius 5, the side past the axis a quarter disc of radius 1 inside both legs. Everything
+/// is the extrusion along `y` (6) of a region of the `xz` plane: the legs (60 each, sharing
+/// a unit square) and the quarter disc, `6 (119 + 25 pi / 4)`. Each piece names its walls;
+/// the far side lies inside the legs, so the bend's segment past the axis is buried and the
+/// two the axis cuts keep their near faces.
+#[test]
+fn a_profile_past_a_bends_axis_sweeps_the_bend_by_sides() {
+    let pieces = bent(10.0, 2.0, 10.0);
+    let (b, faces) = make(&[square(6.0)], &pieces);
+    assert_volume(&b, 6.0 * (119.0 + 6.25 * PI), "past the axis");
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(faces.walls.len(), 3);
+    assert!(faces.start.is_some() && faces.end.is_some());
+    let bend = faces.walls.get(1).and_then(|l| l.first()).unwrap();
+    assert!(
+        matches!(
+            bend[..],
+            [Wall::Face(_), Wall::Buried, Wall::Face(_), Wall::Face(_)]
+        ),
+        "{bend:?}"
+    );
+    // a single bend has no stretch to join its sides to: refused as before
+    let e = refusal(&[square(6.0)], &plain(), &bent(0.0, 2.0, 0.0)[1..]);
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::TightArc { piece: 0, .. })),
+        "{e:?}"
+    );
 }
 
 #[test]

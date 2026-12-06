@@ -159,7 +159,8 @@ fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
             .map(|l| {
                 l.iter()
                     .map(|w| match *w {
-                        Wall::OnAxis => SegmentFaces::OnAxis,
+                        // a revolve names no buried wall
+                        Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                         Wall::Face(f) => SegmentFaces::Whole(f),
                         Wall::Split { before, after } => SegmentFaces::Split { before, after },
                     })
@@ -269,7 +270,8 @@ fn a_sweeps_walls_by_piece_and_its_caps() {
                 .map(|l| {
                     l.iter()
                         .map(|w| match *w {
-                            Wall::OnAxis => SegmentFaces::OnAxis,
+                            // a revolve names no buried wall
+                            Wall::OnAxis | Wall::Buried => SegmentFaces::OnAxis,
                             Wall::Face(f) => SegmentFaces::Whole(f),
                             Wall::Split { before, after } => SegmentFaces::Split { before, after },
                         })

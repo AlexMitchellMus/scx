@@ -127,6 +127,11 @@ pub enum Property {
     },
     /// The speed is `k`: `f = |C'| - k` (`FirstDerivativeLength`).
     Speed(f64),
+    /// The speed stops changing: `f = u · C''`, the rate `d|C'|/dt` (a speed over a unit of
+    /// parameter). Its zeros are where the speed is least or greatest (the solutions the pin's
+    /// `MinimizeFirstDerivative` searched for by Newton; here certified, for
+    /// [`check_cubic`](crate::cubic::check_cubic)'s test 12).
+    SpeedRate,
     /// The radius of curvature is `r`: `f = r κ - 1` (`RadiusOfCurvature`), zero nowhere a
     /// stretch is straight.
     Radius(f64),
@@ -597,6 +602,7 @@ impl Property {
             Self::TangentThrough { normal, .. } => p.cross(unit()).dot(lift(normal.as_vec())),
             Self::TangentCircle { dir, .. } => p.dot(unit() + lift(dir.as_vec())),
             Self::Speed(k) => len(d1) - Tay::of(k),
+            Self::SpeedRate => unit().dot(d2),
             Self::Radius(r) => Tay::of(r) * curvature(d1, d2) - Tay::of(1.0),
             Self::SilhouetteView(v) => bent().dot(lift(v.as_vec())),
             Self::SilhouetteEye(_) => bent().dot(p),

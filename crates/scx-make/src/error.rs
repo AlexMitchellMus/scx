@@ -312,6 +312,10 @@ pub enum Unsupported {
     /// `sweep::cornered`); a cut or the union was not made: the Boolean's cause, whose kind it
     /// keeps.
     CornerJoin(BooleanError),
+    /// The cut of a sweep's profile along the axis of a bend it reaches past (module
+    /// `sweep::bent`, KC-1) was not decided: the planar Boolean's cause, other than its
+    /// stop.
+    BendCut(RegionBooleanError),
     /// A wall of a plain sweep through a corner next to an arc piece has no face left after
     /// its run is cut back to its mitre planes and the runs are united (the mitre takes it
     /// whole).
@@ -453,6 +457,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::EndsOverlap(_)) => "ends_overlap",
             Self::Unsupported(Unsupported::EndsWallLost { .. }) => "ends_wall_lost",
             Self::Unsupported(Unsupported::CornerJoin(_)) => "corner_join",
+            Self::Unsupported(Unsupported::BendCut(_)) => "bend_cut",
             Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
             Self::Defect(Defect::Station(_)) => "station",
             Self::Defect(Defect::Surface(_)) => "surface",
@@ -626,6 +631,10 @@ impl fmt::Display for MakeError {
                 f,
                 "whether a sweep's ends share area in their plane was not decided: {e}"
             ),
+            Self::Unsupported(Unsupported::BendCut(e)) => write!(
+                f,
+                "a sweep's profile was not cut along the axis of a bend it reaches past: {e}"
+            ),
             Self::Unsupported(Unsupported::EndsWallLost { piece }) => write!(
                 f,
                 "the wall along path piece {piece} is lost in the union of a sweep whose ends lie back to back"
@@ -674,7 +683,7 @@ impl core::error::Error for MakeError {
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => Some(e),
-            Self::Unsupported(Unsupported::EndsOverlap(e)) => Some(e),
+            Self::Unsupported(Unsupported::EndsOverlap(e) | Unsupported::BendCut(e)) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(

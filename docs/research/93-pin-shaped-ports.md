@@ -77,6 +77,7 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS45 | surfacing | ruled strip far curve is the pin's weighted least-squares fit through the rulings' ends (Owed 156) | a certified offset/procedural far curve with a bound | retires Owed 156, exact far edge | SF1-1, KC-23 |
 | PS46 | make | face_by_profile turns revolved/lofted sheet faces after the maker builds them | a side option on revolve_open/loft_sheet so walls are written facing the right way | drops the judge-and-turn pass | KCM-1, KC-21 |
 
+- PS47 (DCS5-1, scx-curve cubic_pieces): a refused cubic is halved blindly at 1/2 as the pin does; scx idiom splits where the certified check failed (already found by the search), giving fewer pieces and checks.
 Pending (decided when the slice lands):
 
 - **PF1465** (thicken loft-sheet creases): if the pin's march is ported, the alternative is a
