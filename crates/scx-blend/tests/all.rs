@@ -167,6 +167,7 @@ mod still_ball;
 mod strip_below_resolution;
 mod sub_reach;
 mod swept_turn;
+mod tab_ring_mitre;
 mod taken_whole;
 mod tangent_rollover;
 mod tangent_round_fit;
