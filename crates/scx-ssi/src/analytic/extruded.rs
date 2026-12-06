@@ -506,13 +506,11 @@ fn carried(
     };
     Some(Intersection::pieces(
         vec![IntersectionCurve {
-            curve: Curve::Nurbs(Arc::new(curve)),
-            span,
-            contact: Contact::Transversal,
             // The curve is on the swept generator (to `P`'s rounding, as every closed
             // form's), the surface asked within `off` of that sweep: the pin's
             // `curve_source_deviation`, zero for an extrusion's own sweep.
             near: Length::from_mm(sweep.off),
+            ..IntersectionCurve::new(Curve::Nurbs(Arc::new(curve)), span, Contact::Transversal)
         }],
         Vec::new(),
     ))

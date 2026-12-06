@@ -167,10 +167,12 @@ fn answer(
         let near = if near > 0.0 { near + off } else { 0.0 };
         for [t0, t1] in spans(&curve, clip, tube, tol)? {
             curves.push(IntersectionCurve {
-                curve: Curve::Nurbs(Arc::new(curve.clone())),
-                span: Extent1d::new(t0, t1)?,
-                contact: Transversal,
                 near: Length::from_mm(near),
+                ..IntersectionCurve::new(
+                    Curve::Nurbs(Arc::new(curve.clone())),
+                    Extent1d::new(t0, t1)?,
+                    Transversal,
+                )
             });
         }
     }

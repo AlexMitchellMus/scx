@@ -4,6 +4,7 @@
 
 mod arc_upright_turn;
 mod arm_foot_corner;
+mod ball_regular;
 mod ball_wider;
 mod bands_cross;
 mod basin_walls;

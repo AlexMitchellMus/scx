@@ -297,7 +297,7 @@ fn joined(
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
         let done = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
-        lens.inside(&done.body)?;
+        lens.inside(body, &done.body, cx)?;
         let work = lens.cut.report.work.saturating_add(done.report.work);
         let changes = lens.cut.changes.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, Report::empty(work)));
