@@ -38749,3 +38749,11 @@ Branch `area-sweep-surf4-2`. The pin's `surface::extend::blend::blend_extended` 
 None removed.
 
 sampled: none added. The pair of one net is closed form, and the plane against the wall builds through the field path, not a sampled one. retries: none. slow-downs: see the slice report's case-cost. solidcore bugs: none.
+
+## ledger audit 1 as built (12-06, area-ledger-audit1-1): do "ported"/"replaced" blend and boolean rows hold?
+- Method: the 80 largest `ported`/`replaced` rows (60 blend, 20 boolean; 230 to 1126 pin lines). Each pin function's result-changing decisions (branches, refusals, routes) were listed and looked for in scx, from the ledger target first, then by search. Read-only; no code moved.
+- Results: blend 37 all present, 15 missing decisions, 6 wrong key, 2 undecided; boolean 15 all present, 5 missing, 0 wrong key. Error rate (missing + wrong key over checked) 26/80 = 33% (blend 21/60 = 35%, boolean 5/20 = 25%). Two missing rows also had a wrong key.
+- Ledger: 20 missing rows set to `partial` with the missing decisions and pin lines in the note (rule LA1). 6 wrong-key rows retargeted, and the two missing rows with a wrong key retargeted too. The earlier note is kept after "was:". `balls_fold` targets now resolve (`scx_surface::blend::net::Blend::balls_fold`, three rows). `pin-ledger --check` names no new failure; three old ones are gone.
+- Undecided, left unchanged: `fillet_geom::p2::srf_srf_intersection_with_context` (whether each caller's arc choice and candidate pick match the pin) and `p5::end_sections_fit_their_faces_with_ops` (the pin's "not judged" gates; whether the crease trim builds the same result).
+- Many missing decisions are refusals of built pin cases that scx already names (BL10, BL12, BL22b, BL29c, RailsCross, NotPlane/ConeWall, WireInFaceShell, VerticesWithinCoincidence, TouchBesideSheet). The ledger called those functions ported or replaced anyway.
+- retries: none. slow-downs: none (ledger/doc only). sampled: none. solidcore bugs: none.
