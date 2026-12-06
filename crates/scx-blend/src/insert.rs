@@ -3990,14 +3990,18 @@ fn once(
     // a rail leaving partway, or a round off its face that the analytic roll does not take:
     // the rounds continued and cut at the creases (rows BL36c, BL36d), on plans whose corners
     // are all built here (a setback corner keeps the routed path). The roll answered here is
-    // kept for the routed path, so it is solved once.
+    // kept for the routed path, so it is solved once. An end on two end faces (`two`) keeps
+    // the routed path, except at an end of a round off its face (row PF824): the analytic
+    // roll takes only vertices of three edges, so the routed path refuses that end as
+    // crowded, and the crease trim caps it on the face both rails reach first (row PF1436,
+    // `crease::short_face`), as the pin's cliff overflow ends the round there.
     let built = routes
         .iter()
         .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
     let mut rolled = None;
-    if two.is_none()
-        && built
+    if built
         && let Some(overflow) = crate::crease::leaves(body, plan)
+        && two.is_none_or(|v| off_ends_at(body, plan, &overflow, v))
     {
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
@@ -4149,6 +4153,20 @@ enum Pass {
     /// Nothing written: the section of this end does not lie on its end face
     /// ([`crate::end_fits`]).
     Overflows(Overflow),
+}
+
+/// Whether `overflow` is a round off its face, on an open chain of one edge, whose edge ends
+/// at `v` (row PF824): the roll refuses such an end only as crowded. A longer chain the roll
+/// refuses as a chain, as the pin refuses it, and keeps the routed path.
+fn off_ends_at(body: &Brep, plan: &Plan, overflow: &Overflow, v: VertexId) -> bool {
+    let Overflow::Off { chain, edge, .. } = overflow else {
+        return false;
+    };
+    let single = plan
+        .chains()
+        .get(*chain)
+        .is_some_and(|c| c.chain().links().len() == 1 && !c.chain().is_closed());
+    single && body.edge(*edge).is_some_and(|e| e.ends().contains(&v))
 }
 
 /// The analytic roll ([`plan_overflow`]) of a plan with an [`Overflow::Off`], where it takes
