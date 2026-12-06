@@ -16,15 +16,14 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_planar::{Corner, Region, SegmentKind, find_profiles};
+use scx_paths::Caused as _;
+use scx_planar::{Corner, PlanarError, Polycurve, Region, SegmentKind, find_profiles};
 use scx_surface::Plane;
 use scx_taper::Taper;
 
-use scx_paths::Caused as _;
-
 use crate::json::{field, get, num, nums};
 
-use crate::profile::{Placed, placed, point, points, vector};
+use crate::profile::{Placed, arc_mids, placed, point, points, vector};
 use crate::{Land, Operand, input, landed};
 use scx_num::vector3d::Point3;
 
@@ -222,8 +221,8 @@ fn joined(mut bodies: Vec<Brep>, cx: &mut Cx<'_>) -> Result<Brep, Land> {
 
 /// `extrude` (profile, direction, distance, draft, corner, cap): `scx_make::extrude` of each
 /// region the profile bounds in the plane normal to `direction`, over `0..distance`; with a
-/// draft, [`drafted`]. An open (uncapped) extrude and a profile not normal to the direction
-/// are not mapped yet.
+/// draft, [`drafted`]; open (`cap` false), [`extrude_open`]. A profile not normal to the
+/// direction is not mapped yet.
 fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let (Some(d), Some(len)) = (vector(get(p, "direction")), num(get(p, "distance"))) else {
         return Err(input("extrude", "direction or distance"));
@@ -233,25 +232,13 @@ fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         j => num(j).ok_or_else(|| input("extrude", "draft"))?,
     };
     if get(p, "cap").as_bool() == Some(false) {
-        return Err(Land::Unsupported("extrude open".into()));
+        return extrude_open(p, d, len, draft, cx);
     }
-    let origin = *points(get(p, "profile"))
-        .first()
-        .ok_or_else(|| input("extrude", "profile"))?;
-    let hint = if d.x.abs() < 0.9 * d.length() {
-        Vec3::X
-    } else {
-        Vec3::Y
-    };
-    let frame = Frame::new(origin, d, hint).ok_or_else(|| input("extrude", "direction"))?;
+    let frame = extrude_frame(p, d)?;
     if draft != 0.0 {
         return drafted(p, &frame, len, draft, cx);
     }
-    let span = if len >= 0.0 {
-        scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len))
-    } else {
-        scx_make::Span::new(Length::from_mm(len), Length::from_mm(0.0))
-    };
+    let span = extrude_span(len);
     let mut bodies = Vec::new();
     let (regions, joints) = regions_placed("extrude", get(p, "profile"), &frame, cx)?;
     for r in regions {
@@ -261,6 +248,69 @@ fn extrude(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         ))?);
     }
     joined(bodies, cx)
+}
+
+/// An extrude's frame: at the profile's first point, its z along `d`.
+fn extrude_frame(p: &Json, d: Vec3) -> Result<Frame, Land> {
+    let origin = *points(get(p, "profile"))
+        .first()
+        .ok_or_else(|| input("extrude", "profile"))?;
+    let hint = if d.x.abs() < 0.9 * d.length() {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    Frame::new(origin, d, hint).ok_or_else(|| input("extrude", "direction"))
+}
+
+/// An extrude's span along its frame's z: `0..len`, or `len..0` for a negative length.
+fn extrude_span(len: f64) -> scx_make::Span {
+    if len >= 0.0 {
+        scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(len))
+    } else {
+        scx_make::Span::new(Length::from_mm(len), Length::from_mm(0.0))
+    }
+}
+
+/// An open (uncapped) `extrude` (`cap` false): `scx_make::extrude_sheet_joined` of the
+/// profile's pieces as one polycurve (open, or closed into a tube) in the plane normal to
+/// `direction`, over `0..distance`: the walls alone, a sheet, the spans of one NURBS piece one
+/// run. A drafted open extrude, a profile of several chains (a gap between pieces) and a
+/// profile not normal to the direction are not mapped yet.
+fn extrude_open(p: &Json, d: Vec3, len: f64, draft: f64, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    if draft != 0.0 {
+        return Err(Land::Unsupported("extrude open draft".into()));
+    }
+    let frame = extrude_frame(p, d)?;
+    let res = cx.doc.resolution();
+    let Placed {
+        segments: segs,
+        joints,
+    } = placed(get(p, "profile"), &frame, res.zone().mm())?;
+    let chain = match Polycurve::new(segs, res) {
+        Ok(c) => c,
+        Err(PlanarError::Open { .. }) => {
+            return Err(Land::Unsupported("extrude open several chains".into()));
+        }
+        Err(e) => {
+            return Err(Land::Refused(
+                format!("extrude profile {e}").replace(' ', "_"),
+            ));
+        }
+    };
+    let zone = res.zone().mm();
+    let joins: Vec<bool> = chain
+        .segments()
+        .iter()
+        .map(|s| joints.iter().any(|&j| (s.start() - j).length() <= zone))
+        .collect();
+    made(scx_make::extrude_sheet_joined(
+        &chain,
+        &joins,
+        &frame,
+        extrude_span(len),
+        cx,
+    ))
 }
 
 /// A drafted `extrude`: `scx_taper::extrude` of the one region the profile bounds, over
@@ -312,9 +362,11 @@ fn revolve(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     if !whole && get(p, "cap").as_bool() == Some(false) {
         return Err(Land::Unsupported("revolve open".into()));
     }
-    // the profile's plane: through the axis and the profile point farthest from it
+    // the profile's plane: through the axis and the profile point farthest from it (an
+    // arc's middle counted: a half circle's ends and centre may all lie on the axis)
     let off = points(get(p, "profile"))
         .into_iter()
+        .chain(arc_mids(get(p, "profile")))
         .map(|q| {
             let d = q - o;
             d - axis * d.dot(axis)
@@ -391,47 +443,62 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     joined(bodies, cx)
 }
 
-/// `sweep` (profile, path, frame, cap): `scx_make::sweep` along a path of lines with the
-/// profile kept normal to it (`frame: follow`). A curved path, another frame rule and an open
-/// sweep are not mapped yet.
+/// `sweep` (profile, path, frame, cap): `scx_paths::sweep_point_path` of each region the
+/// profile bounds along the path's pieces (lines, arcs, NURBS: `scx_paths::curve_segs`), the
+/// pin's `sweep_placed`. `frame: follow` keeps the profile square to the path (the plane at the
+/// path's start across its tangent, [`scx_make::Orientation::Perpendicular`]); `translate`
+/// carries it as drawn ([`scx_make::Orientation::Parallel`], in the profile's own plane, with
+/// no least crossing: the pin's `SweepFrame::Translate` takes any path that leaves that plane).
+/// Along lines and arcs the sweep is exact; along a NURBS piece it is Sampled
+/// (`Owed::PathSkin`, the pin's curve sweep). An open sweep is not mapped yet.
 fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
-    if get(p, "frame").as_str() != Some("follow") {
-        return Err(Land::Unsupported("sweep frame".into()));
-    }
+    let translate = match get(p, "frame").as_str() {
+        Some("follow") => false,
+        Some("translate") => true,
+        _ => return Err(input("sweep", "frame")),
+    };
     if get(p, "cap").as_bool() == Some(false) {
         return Err(Land::Unsupported("sweep open".into()));
     }
-    let mut pieces = Vec::new();
-    for piece in get(p, "path").as_array().into_iter().flatten() {
-        let Some(l) = field(piece, "line") else {
-            return Err(Land::Unsupported("sweep curved path".into()));
-        };
-        let (Some(from), Some(to)) = (point(get(l, "start")), point(get(l, "end"))) else {
-            return Err(input("sweep", "path"));
-        };
-        pieces.push(scx_make::Piece::Line { from, to });
+    let path_land = |e: scx_paths::PathCause| landed(e.kind(), e.name());
+    let mut segs = Vec::new();
+    for side in crate::space::sides(get(p, "path"))? {
+        let span = [side.interval.min(), side.interval.max()];
+        segs.extend(scx_paths::curve_segs(&side.curve, span).map_err(path_land)?);
     }
-    let Some(&scx_make::Piece::Line { from, to }) = pieces.first() else {
-        return Err(input("sweep", "path"));
-    };
-    let t = to - from;
-    let hint = if t.z.abs() < 0.9 * t.length() {
-        Vec3::Z
+    let (from, t) = scx_paths::along_segs(&segs, 0.0).map_err(path_land)?;
+    let zone = cx.doc.resolution().zone().mm();
+    let (frame, orientation) = if translate {
+        let drawn = section_plane(get(p, "profile"), zone)
+            .ok_or_else(|| Land::Unsupported("sweep profile in no plane".into()))?;
+        let frame = Frame::new(from, drawn.z().as_vec(), drawn.x().as_vec())
+            .ok_or_else(|| input("sweep", "frame"))?;
+        let parallel = scx_make::Orientation::Parallel {
+            least_crossing: 0.0,
+        };
+        (frame, parallel)
     } else {
-        Vec3::X
+        let hint = if t.z.abs() < 0.9 * t.length() {
+            Vec3::Z
+        } else {
+            Vec3::X
+        };
+        let frame = Frame::new(from, t, hint).ok_or_else(|| input("sweep", "frame"))?;
+        (frame, scx_make::Orientation::Perpendicular)
     };
-    let frame = Frame::new(from, t, hint).ok_or_else(|| input("sweep", "frame"))?;
-    let path = scx_make::Path::new(&pieces, cx.doc.resolution())
-        .map_err(|e| Land::Refused(format!("sweep_path {e:?}").replace(' ', "_")))?;
+    let path = scx_paths::PointPath {
+        pieces: vec![scx_paths::PathPiece::Segs(segs)],
+    };
+    let shape = scx_make::PathFrame::Shaped(scx_make::Shape {
+        orientation,
+        ..scx_make::Shape::PLAIN
+    });
     let mut bodies = Vec::new();
     for r in regions("sweep", get(p, "profile"), &frame, cx)? {
-        bodies.push(made(scx_make::sweep(
-            &r,
-            &frame,
-            &path,
-            &scx_make::PathFrame::Shaped(scx_make::Shape::PLAIN),
-            cx,
-        ))?);
+        let mut budget = cx.budget();
+        let made = scx_paths::sweep_point_path(&r, &frame, &path, &shape, cx, &mut budget)
+            .map_err(|e| landed(e.kind(), e.name()))?;
+        bodies.push(made.body);
     }
     joined(bodies, cx)
 }

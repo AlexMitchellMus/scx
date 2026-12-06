@@ -132,7 +132,7 @@ pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
-pub use region::{Loop, Place, Region, touching_pairs};
+pub use region::{Loop, Place, Polycurve, Region, touching_pairs};
 pub use scx_num::frame::Sense;
 pub use segment::{Segment, SegmentKind, circle_point, seam_axes, seam_axis};
 pub use sketch_projection::{

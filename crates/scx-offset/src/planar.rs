@@ -50,7 +50,7 @@ use scx_brep::{
     Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -156,13 +156,13 @@ pub(crate) fn planar_offset(
     let mut outs = Vec::new();
     for g in soup.groups(tol) {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-        outs.extend(soup.faces_on(&g, tol, asks, budget)?);
+        outs.extend(soup.faces_on(&g, tol, asks, budget, cx.stop)?);
     }
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
     let slabs = Slabs::of(body, &ins, asks);
-    assemble(body, &outs, tol, asks, slabs.as_ref(), cx).map(Some)
+    assemble(body, &outs, tol, asks, slabs.as_ref(), budget, cx).map(Some)
 }
 
 /// How far a point stands from a slab's bounds, in zones, to count as inside it. It must
@@ -601,6 +601,7 @@ impl Soup {
         tol: f64,
         asks: &[(FaceId, Length)],
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Vec<Out>, OffsetError> {
         let o = g.m * g.c;
         let hint = if g.m.x.abs() < 0.6 {
@@ -657,7 +658,7 @@ impl Soup {
                 }
             }
         }
-        let pieces = arrange(&segs, tol);
+        let pieces = arrange(&segs, tol, budget, stop)?;
         budget
             .charge((pieces.len() * (segs.len() + 1)) as u64)
             .map_err(exhausted)?;
@@ -690,7 +691,9 @@ impl Soup {
                     _ => {}
                 }
             }
-            for (outer, holes, inside) in chain(&kept, tol).ok_or_else(|| topology(asks))? {
+            for (outer, holes, inside) in
+                chain(&kept, tol, budget, stop)?.ok_or_else(|| topology(asks))?
+            {
                 let mut loops = vec![outer];
                 loops.extend(holes);
                 let mut srcs: Vec<Src> = cop
@@ -996,8 +999,18 @@ fn cross2(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// The segments cut where they cross or overlap, joined at ends within `tol`, each piece
-/// once.
-fn arrange(segs: &[[Point2; 2]], tol: f64) -> Vec<[Point2; 2]> {
+/// once. Each segment charges `budget` the segments it is cut against, before the cuts, and
+/// polls `stop` (PF1443).
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
+fn arrange(
+    segs: &[[Point2; 2]],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<[Point2; 2]>, OffsetError> {
     let segs: Vec<[Point2; 2]> = segs
         .iter()
         .copied()
@@ -1013,6 +1026,7 @@ fn arrange(segs: &[[Point2; 2]], tol: f64) -> Vec<[Point2; 2]> {
     };
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (i, &[a, b]) in segs.iter().enumerate() {
+        spend(budget, stop, segs.len())?;
         let r = b - a;
         let rl = r.length();
         let mut ts = vec![0.0, 1.0];
@@ -1056,7 +1070,7 @@ fn arrange(segs: &[[Point2; 2]], tol: f64) -> Vec<[Point2; 2]> {
     }
     pairs.sort_unstable();
     pairs.dedup();
-    pairs
+    Ok(pairs
         .into_iter()
         .map(|(p, q)| {
             [
@@ -1064,7 +1078,14 @@ fn arrange(segs: &[[Point2; 2]], tol: f64) -> Vec<[Point2; 2]> {
                 get(&verts, q, Point2::new(0.0, 0.0)),
             ]
         })
-        .collect()
+        .collect())
+}
+
+/// `work` units of `budget` charged and `stop` polled: one turn of a loop that scans `work`
+/// items.
+fn spend(budget: &mut Budget, stop: &Stop, work: usize) -> Result<(), OffsetError> {
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    budget.charge(work as u64).map_err(exhausted)
 }
 
 /// The distance from `q` to the segment `a b`.
@@ -1120,8 +1141,19 @@ type Loops2 = (Vec<Point2>, Vec<Vec<Point2>>, Vec<Point2>);
 /// The directed pieces (selection on the left, with an inside sample) chained into loops,
 /// turning at each vertex to the first piece clockwise from the way back; outer loops
 /// (positive area) with the holes each lies in. `None` when the pieces do not close or a
-/// hole lies in no outer loop.
-fn chain(kept: &[(Point2, Point2, Point2)], tol: f64) -> Option<Vec<Loops2>> {
+/// hole lies in no outer loop. Each piece charges `budget` the pieces it is matched
+/// against and each step of a walk one unit, and polls `stop` (PF1443).
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
+fn chain(
+    kept: &[(Point2, Point2, Point2)],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Loops2>>, OffsetError> {
+    spend(budget, stop, kept.len() * kept.len())?;
     let mut verts: Vec<Point2> = Vec::new();
     let mut vid = |p: Point2| -> usize {
         if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
@@ -1151,10 +1183,13 @@ fn chain(kept: &[(Point2, Point2, Point2)], tol: f64) -> Option<Vec<Loops2>> {
         let mut samples = vec![s0];
         let mut cur = e0;
         for _ in 0..=edges.len() {
+            spend(budget, stop, 1)?;
             let (a, t, _) = get(&edges, cur, (0, 0, Point2::new(0.0, 0.0)));
             let r = v(a) - v(t);
-            let next = from
-                .get(&t)?
+            let Some(leaving) = from.get(&t) else {
+                return Ok(None);
+            };
+            let next = leaving
                 .iter()
                 .copied()
                 .filter(|&c| !get(&used, c, true) || (c == e0 && t == start))
@@ -1166,8 +1201,10 @@ fn chain(kept: &[(Point2, Point2, Point2)], tol: f64) -> Option<Vec<Loops2>> {
                     }
                     (ccw, c)
                 })
-                .max_by(|x, y| x.0.total_cmp(&y.0))?
-                .1;
+                .max_by(|x, y| x.0.total_cmp(&y.0));
+            let Some((_, next)) = next else {
+                return Ok(None);
+            };
             if next == e0 {
                 break;
             }
@@ -1193,14 +1230,17 @@ fn chain(kept: &[(Point2, Point2, Point2)], tol: f64) -> Option<Vec<Loops2>> {
             (get(&hole, 0, Point2::new(0.0, 0.0)).x + get(&hole, 1, Point2::new(0.0, 0.0)).x) * 0.5,
             (get(&hole, 0, Point2::new(0.0, 0.0)).y + get(&hole, 1, Point2::new(0.0, 0.0)).y) * 0.5,
         );
-        let best = faces
+        let Some(best) = faces
             .iter_mut()
             .filter(|f| wind(&f.0, q) != 0)
-            .min_by(|a, b| signed_area(&a.0).total_cmp(&signed_area(&b.0)))?;
+            .min_by(|a, b| signed_area(&a.0).total_cmp(&signed_area(&b.0)))
+        else {
+            return Ok(None);
+        };
         best.1.push(hole);
         best.2.extend(samples);
     }
-    Some(faces)
+    Ok(Some(faces))
 }
 
 /// The solid angle of triangle `a b c` seen from the origin (Van Oosterom and Strackee).
@@ -1218,9 +1258,11 @@ fn assemble(
     tol: f64,
     asks: &[(FaceId, Length)],
     slabs: Option<&Slabs>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Planar, OffsetError> {
     let refuse = || topology(asks);
+    let stop = cx.stop;
     // Vertices within `tol` are one.
     let mut verts: Vec<Vec3> = Vec::new();
     let mut faces: Vec<Vec<Vec<usize>>> = Vec::with_capacity(outs.len());
@@ -1229,6 +1271,8 @@ fn assemble(
         for l in &out.loops {
             let mut ids: Vec<usize> = Vec::with_capacity(l.len());
             for &p in l {
+                // each point scans the vertices so far: charged with the scan (PF1443)
+                spend(budget, stop, verts.len() + 1)?;
                 let i = if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
                     i
                 } else {
@@ -1259,6 +1303,7 @@ fn assemble(
             let k = l.len();
             let mut split = Vec::with_capacity(k);
             for i in 0..k {
+                spend(budget, stop, verts.len())?;
                 let (a, b) = (get(l, i, 0), get(l, (i + 1) % k, 0));
                 split.push(a);
                 let len = (vp(b) - vp(a)).length();
@@ -1277,6 +1322,7 @@ fn assemble(
     }
     // A vertex with two neighbours in line is no vertex.
     loop {
+        spend(budget, stop, verts.len())?;
         let mut near: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for l in faces.iter().flatten() {
             let k = l.len();
@@ -1389,7 +1435,7 @@ fn assemble(
             if kept.is_empty() {
                 return Ok(Planar::Empty);
             }
-            return assemble(body, &kept, tol, asks, None, cx);
+            return assemble(body, &kept, tol, asks, None, budget, cx);
         }
     }
     let vols: Vec<f64> = shells.iter().map(|&s| volume(s)).collect();
@@ -1572,5 +1618,77 @@ fn assemble(
     match draft.finish(cx.doc) {
         Ok((brep, changes)) => Ok(Planar::Solid(Box::new((brep, changes)))),
         Err(_) => Err(refuse()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A grid of `n` horizontal and `n` vertical unit-spaced segments across `[0, n]^2`.
+    fn grid(n: usize) -> Vec<[Point2; 2]> {
+        let m = n as f64;
+        (0..n)
+            .flat_map(|i| {
+                let c = i as f64 + 0.5;
+                [
+                    [Point2::new(0.0, c), Point2::new(m, c)],
+                    [Point2::new(c, 0.0), Point2::new(c, m)],
+                ]
+            })
+            .collect()
+    }
+
+    /// The arrangement charges each segment the segments it is cut against, before the
+    /// cuts, and polls the stop (PF1443): a grid of 2n segments costs (2n)^2 units, one unit
+    /// less ends it `Exhausted`, a set stop `Stopped`.
+    #[test]
+    fn the_arrangement_charges_before_its_work_and_stops() {
+        let segs = grid(8);
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let pieces = arrange(&segs, 1e-9, &mut all, &stop).unwrap();
+        // each line is cut at the 8 crossing lines into 9 pieces
+        assert_eq!(pieces.len(), 16 * 9);
+        assert_eq!(all.used(), 16 * 16);
+        let mut short = Budget::new(16 * 16 - 1);
+        assert!(matches!(
+            arrange(&segs, 1e-9, &mut short, &stop),
+            Err(OffsetError::Exhausted)
+        ));
+        stop.set();
+        assert!(matches!(
+            arrange(&segs, 1e-9, &mut Budget::unlimited(), &stop),
+            Err(OffsetError::Stopped)
+        ));
+    }
+
+    /// Chaining the pieces of a square charges a unit a step of its walk and polls the stop
+    /// (PF1443).
+    #[test]
+    fn the_chain_charges_and_stops() {
+        let q = |x: f64, y: f64| Point2::new(x, y);
+        let inside = q(0.5, 0.5);
+        let kept = [
+            (q(0.0, 0.0), q(1.0, 0.0), inside),
+            (q(1.0, 0.0), q(1.0, 1.0), inside),
+            (q(1.0, 1.0), q(0.0, 1.0), inside),
+            (q(0.0, 1.0), q(0.0, 0.0), inside),
+        ];
+        let stop = Stop::new();
+        let mut all = Budget::unlimited();
+        let faces = chain(&kept, 1e-9, &mut all, &stop).unwrap().unwrap();
+        assert_eq!(faces.len(), 1);
+        assert!(all.used() > 16, "{}", all.used());
+        let mut short = Budget::new(16);
+        assert!(matches!(
+            chain(&kept, 1e-9, &mut short, &stop),
+            Err(OffsetError::Exhausted)
+        ));
+        stop.set();
+        assert!(matches!(
+            chain(&kept, 1e-9, &mut Budget::unlimited(), &stop),
+            Err(OffsetError::Stopped)
+        ));
     }
 }

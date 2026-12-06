@@ -1410,9 +1410,12 @@ struct Build<'p, 'd> {
     /// By `(loop, piece, angle)`: a piece's meridian edge, with the sense of a use along
     /// the piece.
     meridians: BTreeMap<(usize, usize, usize), (EdgeId, Sense)>,
-    /// By loop: the shells in front of and behind its walls. A hole of a full turn sweeps
-    /// a closed hollow of its own, apart from the outer loop's shell.
-    sides: Vec<[ShellId; 2]>,
+    /// By loop, then by piece: the shells in front of and behind its walls. A hole of a
+    /// full turn sweeps a closed hollow of its own, apart from the outer loop's shell; so
+    /// does each run of a loop's pieces between two of its pieces on the axis, but the one
+    /// spanning the widest stretch of the axis (a half annulus on its diameter turns to a
+    /// ball with a ball-shaped hollow).
+    sides: Vec<Vec<[ShellId; 2]>>,
     /// Whether the walls are a sheet's.
     sheet: bool,
 }
@@ -1534,15 +1537,32 @@ impl<'p, 'd> Build<'p, 'd> {
             .collect();
         for l in 0..self.plan.loops.len() {
             // A sheet's loops are pieces apart; a solid's holes are apart from its outer
-            // loop only when the turn is whole (a partial turn's caps join them).
-            let sides = if self.sheet {
-                self.asm.sheet_shell()?
-            } else if self.plan.partial || (l == 0 && !self.plan.cavity) {
-                self.asm.sides()?
+            // loop only when the turn is whole (a partial turn's caps join them). A whole
+            // turn's runs between pieces on the axis are apart too (not a cavity's lining,
+            // which is written as one hollow).
+            let runs = if self.plan.partial || self.plan.cavity {
+                vec![0; self.count(l)]
             } else {
-                self.asm.hollow()?
+                self.axis_runs(l)?
             };
-            self.sides.push(sides);
+            let outer = self.widest_run(l, &runs)?;
+            let n = runs.iter().max().map_or(0, |&r| r + 1);
+            let mut shells = Vec::with_capacity(n);
+            for r in 0..n {
+                shells.push(if self.sheet {
+                    self.asm.sheet_shell()?
+                } else if self.plan.partial || (l == 0 && !self.plan.cavity && r == outer) {
+                    self.asm.sides()?
+                } else {
+                    self.asm.hollow()?
+                });
+            }
+            let by_piece = runs
+                .iter()
+                .map(|&r| shells.get(r).copied())
+                .collect::<Option<Vec<_>>>()
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            self.sides.push(by_piece);
         }
         for l in 0..self.plan.loops.len() {
             let turned = self.plan.given.get(l).is_some_and(|&(_, t)| t);
@@ -1599,7 +1619,7 @@ impl<'p, 'd> Build<'p, 'd> {
             }
             rings.sort_by(|x, y| y.0.total_cmp(&x.0));
             let loops: Vec<_> = rings.into_iter().map(|(_, u)| u).collect();
-            return self.asm.face_between(surface, &loops, self.sides(l)?);
+            return self.asm.face_between(surface, &loops, self.sides(l, j)?);
         }
         // For a loop with the solid on its left in the half-plane: along the start's
         // parallel with the turn, out along the end meridian, back along the end's
@@ -1618,7 +1638,7 @@ impl<'p, 'd> Build<'p, 'd> {
                 u.1 = u.1.reversed();
             }
         }
-        self.asm.face_between(surface, &[uses], self.sides(l)?)
+        self.asm.face_between(surface, &[uses], self.sides(l, j)?)
     }
 
     /// The wall of an ellipse piece on its procedural revolution, with its pcurves written
@@ -1716,16 +1736,73 @@ impl<'p, 'd> Build<'p, 'd> {
                 pc(line([0.0, v0], [0.0, s])?, meridian),
             ),
         ];
-        let sides = self.sides(l)?;
+        let sides = self.sides(l, j)?;
         self.asm
             .face_records_between(surface, vec![LoopRecord::new(uses)], sides)
     }
 
-    fn sides(&self, l: usize) -> Result<[ShellId; 2], MakeError> {
+    fn sides(&self, l: usize, j: usize) -> Result<[ShellId; 2], MakeError> {
         self.sides
             .get(l)
+            .and_then(|s| s.get(j))
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))
+    }
+
+    /// Loop `l`'s pieces numbered by run: a run is the pieces between two pieces on the axis
+    /// (those are numbered 0, unused: they have no wall). A loop with at most one piece on the axis is
+    /// one run, 0.
+    fn axis_runs(&self, l: usize) -> Result<Vec<usize>, MakeError> {
+        let n = self.count(l);
+        let on = |j: usize| self.piece(l, j).map(|p| p.kind == Kind::OnAxis);
+        let mut first = None;
+        for j in 0..n {
+            if on(j)? {
+                first = Some(j);
+                break;
+            }
+        }
+        let mut runs = vec![0; n];
+        let Some(first) = first else {
+            return Ok(runs);
+        };
+        let mut r = 0;
+        let mut seen = false;
+        for j in (first + 1..n).chain(0..=first) {
+            if on(j)? {
+                r += usize::from(seen);
+                seen = false;
+            } else {
+                if let Some(slot) = runs.get_mut(j) {
+                    *slot = r;
+                }
+                seen = true;
+            }
+        }
+        Ok(runs)
+    }
+
+    /// The run of `runs` whose pieces' ends span the widest stretch along the axis: the one
+    /// the others lie inside.
+    fn widest_run(&self, l: usize, runs: &[usize]) -> Result<usize, MakeError> {
+        let mut span: Vec<(f64, f64)> = Vec::new();
+        for (j, &r) in runs.iter().enumerate() {
+            let p = self.piece(l, j)?;
+            if p.kind == Kind::OnAxis {
+                continue;
+            }
+            if span.len() <= r {
+                span.resize(r + 1, (f64::INFINITY, f64::NEG_INFINITY));
+            }
+            if let Some(s) = span.get_mut(r) {
+                *s = (s.0.min(p.a.h).min(p.b.h), s.1.max(p.a.h).max(p.b.h));
+            }
+        }
+        Ok(span
+            .iter()
+            .enumerate()
+            .max_by(|a, b| (a.1.1 - a.1.0).total_cmp(&(b.1.1 - b.1.0)))
+            .map_or(0, |(r, _)| r))
     }
 
     /// The use at vertex `j` (at `p`) of a wall: its parallel in `sense`, or on the axis a
