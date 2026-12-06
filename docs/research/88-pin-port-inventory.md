@@ -47884,6 +47884,75 @@ Both rows were found passing on main (81d11120a) with no kernel change: the fix 
 Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
 
 retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.
+## loft1 port slice 1 as built (12-06, area-loft1-1): PF1627 held conics loft on their rational form
+
+Since PF1614 scx-planar holds a w < 1 rational quadratic as `Segment::Conic` where
+`conic_ellipse` cannot certify the ellipse. The loft refused it by kind, and refused a hyperbola
+within 1e-6 above weight 1, because its free-form pairing read conics through the closed form
+`c + u cosh + v sinh` (centre about `1 / (1 - w^2)` chords away, cancelling near 1).
+
+Now `scx_make::loft::free::Free::Rational { a, apex, b, w }` holds every `Segment::Conic` (any
+weight but 1) as its rational quadratic, the pin's `Seg2::Conic` route: point and derivatives
+by the quotient rule on the homogeneous form (`span`, `span_derivative`), split by de Casteljau
+on the homogeneous points with each part's end weights brought back to 1 (`split_span`,
+`conic`), length by the same 16 x 8 Gauss sum, nearest point by the pin's chords polished by
+Newton, the NURBS span the conic itself (one span of weight `w`), the closest point's `u` the
+form's own parameter. Green's terms are in closed form: triangle from the origin plus
+`f` of the control triangle with its centroid `lambda` up the median
+(`scx_planar::conic_share_lift`, made public for this; the pin summed Gauss pieces), less the
+rays' terms. One path for all weights: the closed-form `Free::Hyperbola`, `NEAR_PARABOLA`,
+`hyperbola_span` and rails' `hyperbola_u` are removed (near-parabola hyperbolas take the same
+route and now loft). A part whose computed weight is exactly 1 goes back out as the parabola's
+cubic (`Segment::conic` at 1), chosen by the weight computed, as scx-planar's own parts are.
+
+Mapping (pin `sweep/loft_sections.rs`): span_derivative, derivative, tangent, split_span,
+conic, centroid -> `scx_make::loft::free::Free` (whole for held conics; ledger notes added).
+
+Not done: folding scx-sheetmetal `conic_factor` into `conic_share_lift` waits for area-sheet1-2
+(not on main at this slice).
+
+Tests: free.rs `a_held_conic_is_its_rational_form` (was `a_hyperbola_arc_is_its_rational_form`;
+weights 1.7, 1 +- 1e-7, 0.4: ends, points on the form, segment round trip bit for bit, Green vs
+a fine Gauss sum, derivatives vs differences, parts and reverse keep the terms; its old
+"near a parabola is None" assertion is removed on purpose, that refusal is gone),
+`a_held_conic_below_one_is_its_ellipse` (length, Green and points vs `Free::Ellipse` of the same
+quarter arc). loft.rs `sections_with_a_held_conic_loft_to_their_closed_form_volumes` (w 0.6,
+1 - 1e-7, 1 + 1e-7: prism and frustum closed-form volumes; paired with the parabola's cubic
+and a hyperbola's arc, valid and between the prisms).
+
+retries: none. sampled: none (the form is the input, exact). solidcore bugs: none.
+pin-shape: none (the pin's own rational route).
+
+## loft1 port slice 2 as built (12-06, area-loft1-2): a held conic's nearest point, exactly
+
+Slice 1 found a held conic's nearest point as every free form does: the pin's 8 chords at
+equal parameter steps, then Newton. On the rational parameter the speed can vary by `w^2`, so
+for weight 7 (the pin's own test conic (0, 0), (1, 2), (2, 0)) the last chord is far from the
+arc and Newton stops early: the point at 0.75 of the length was found 0.249 away from the
+conic. The pin's chord-only answer is as far off there; the old scx closed-form hyperbola (by
+hyperbolic angle) was not. Now `Free::rational_nearest` takes the nearest of the ends and the
+roots in [0, 1] of the quartic `(N - q W) . (W^2 P')` in Bernstein form
+(`scx_algo::bernstein::bernstein_roots`, the default limits). Exact, no chords, no polish.
+
+Mapping: pin `sweep/loft_sections.rs` chords nearest point (inside the pairing) ->
+`scx_make::loft::free::Free::rational_nearest` for held conics (replaced by an exact foot
+point: the pin's answer is wrong on the case above).
+
+Tests: `a_held_conic_s_nearest_point_is_its_nearest` (weights 7, 0.05, 1 + 1e-7, a 9 x 9 grid
+of points, never farther than the nearest of 20001 samples), and
+`cuts_of_a_held_conic_land_at_their_shares_of_the_length`, which ports the pin's
+`a_cut_carried_to_a_conic_lands_at_its_share_of_the_length` and
+`two_cuts_of_one_conic_land_at_their_parameters` in scx's terms (scx cuts by share of the
+length on each rest, so the pin's parameter-carry bug cannot arise; checked at the pin's two
+conics and one 1e-7 below weight 1).
+
+Cost (instructions:u, best of 3, whole test, main -> slice 1 -> slice 2): hyperbola prism and
+frustum 491,976,975 -> 491,783,361 -> 492,304,387 (+0.07%); unlike free-form pairs
+1,437,996,451 -> 1,437,937,709 -> 1,438,494,694 (+0.03%).
+
+retries: none. sampled: none. slow-downs: +0.07% / +0.03% on the two hyperbola loft tests
+(root isolation instead of 8 chords). solidcore bugs: the pin's chord-only nearest point on a
+w = 7 conic is 0.249 off (above); scx finds the exact foot. pin-shape: none.
 
 ## boolean43 port slice 1 as built (12-06, area-boolean43-1): PF1304 rest, faces in the plane and bodies of solids and sheets
 

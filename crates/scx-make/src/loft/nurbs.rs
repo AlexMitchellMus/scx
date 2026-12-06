@@ -288,20 +288,11 @@ fn rational(p: &Placed, degree: usize, ends: Ends) -> Result<NurbsCurve<3>, Loft
                 }
             }
             Piece::Free {
-                f:
-                    Free::Hyperbola {
-                        c,
-                        u,
-                        v,
-                        from,
-                        sweep,
-                    },
+                f: Free::Rational { apex, w, .. },
                 a,
                 ..
             } => {
-                // One conic span: the arc's rational quadratic, of weight `cosh` of half its
-                // hyperbolic turn (any turn is one span: the weight only grows).
-                let (apex, w) = Free::hyperbola_span(c, u, v, from, sweep);
+                // One conic span: the held conic's own rational quadratic (the pin's).
                 b.conic(p, [a, apex, next], w, j + 1.0)?;
             }
             Piece::Free {

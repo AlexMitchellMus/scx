@@ -859,6 +859,48 @@ fn unlike_free_form_sections_loft_to_valid_solids() {
     }
 }
 
+/// The arch as the held conic of the rational quadratic `(2, 0), (0, 2), (-2, 0)` of weight
+/// `w` (any but 1, [`Segment::rational`]: an ellipse arc held as its rational form, or a
+/// hyperbola arc), scaled by `k`.
+fn held_arch(w: f64) -> impl Fn(f64) -> Segment + Copy {
+    move |k: f64| {
+        let p = |x: f64, y: f64| Point2::new(k * x, k * y);
+        Segment::rational(p(2.0, 0.0), p(0.0, 2.0), p(-2.0, 0.0), w)
+            .unwrap_or_else(|| panic!("a held conic of weight {w}"))
+    }
+}
+
+/// PF1627: sections with a held conic are lofted on its rational form (they were refused by
+/// kind below weight 1 and within 1e-6 above it): an ellipse arc held below 1, one 1e-7 below
+/// (where `Segment::conic` keeps it held, uncertified), a hyperbola arc 1e-7 above (where
+/// its centre would be about 1e7 chords away). Each prism and frustum has its closed-form
+/// volume, and each pairs with the parabolas cubic and with a hyperbolas arc into a valid
+/// solid between the prisms of its sections.
+#[test]
+fn sections_with_a_held_conic_loft_to_their_closed_form_volumes() {
+    for w in [0.6, 1.0 - 1e-7, 1.0 + 1e-7] {
+        let what = format!("held conic of weight {w}");
+        prism_and_frustum(held_arch(w), &what);
+        for (i, other) in [arched(1.0), arched_by(1.0, hyperbolic_arch)]
+            .into_iter()
+            .enumerate()
+        {
+            let a = arched_by(1.0, held_arch(w));
+            let (x, y) = (bounded_area(&a), bounded_area(&other));
+            let m = made(
+                &[Section::new(level(0.0), a), Section::new(level(4.0), other)],
+                &Loft::new(),
+            );
+            assert_valid(&m.body);
+            let v = measure(&m.body).volume;
+            assert!(
+                4.0 * x.min(y) * 0.99 < v && v < 4.0 * x.max(y) * 1.01,
+                "{what} {i}: {v}"
+            );
+        }
+    }
+}
+
 /// PF19-a3: sections with a cubic are lofted. Two equal arched sections 5 apart make the
 /// prism of volume `area × 5`; the section scaled by 2 at the top makes the frustum of
 /// `7 h A / 3` (the area grows as `(1 + t)²` up the height). With the top's arch cut into two
