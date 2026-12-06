@@ -42839,3 +42839,6 @@ What each use needs, and its scx counterpart:
   Pin `lib.rs::a_plans_surfaces_are_built_and_read_through_this_crate`: covered by `tests/display_plan.rs`, which
   reads every plan type through `scx_tess`.
 - Test: `a_cone_apex_is_split_per_triangle` (plan side of the pin's `a_cone_apex_has_the_limit_normal_of_each_of_its_triangles`).
+- Perf: emission's node lookup is by mesh index (a per-body array and a chain among a seam's or pole's few
+  nodes at one index) instead of a map keyed per corner; same numbering. `display_plan` over `plan`, op-only
+  `instructions:u`, chord 0.01: block +13%, cylinder +5%, frustum +6%, sphere +10%, torus +7% (from +8-24%).
