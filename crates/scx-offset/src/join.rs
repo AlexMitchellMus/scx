@@ -607,7 +607,7 @@ fn replaced(
 /// The result's plane faces have loops that do not cross, and no two faces of the body pass
 /// through each other.
 pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    gated_pairs(body, None, cx)
+    gated_pairs(body, Asked::All, cx)
 }
 
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
@@ -620,16 +620,34 @@ pub(crate) fn gate_new(
     kept: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    gated_pairs(body, Some(kept), cx)
+    gated_pairs(body, Asked::New(kept), cx)
 }
 
-/// [`gate`], asking every pair whose boxes meet, or with `kept` only those not of two kept
-/// faces ([`gate_new`]).
-fn gated_pairs(
+/// [`gate`] on a body some of whose pairs of faces its maker decided by construction before
+/// building it (a thickened sheet's layers of one swept surface, the offsets meeting at a
+/// tangent-ended crease, row `PF1465`): every face's loops are read, but a pair in `decided`
+/// is not asked. Chosen before anything is asked.
+pub(crate) fn gate_except(
     body: &Brep,
-    kept: Option<&BTreeSet<FaceId>>,
+    decided: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
+    gated_pairs(body, Asked::Except(decided), cx)
+}
+
+/// Which pairs of faces [`gated_pairs`] asks.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    /// Every pair whose boxes meet.
+    All,
+    /// Those not of two faces carried over unchanged ([`gate_new`]).
+    New(&'a BTreeSet<FaceId>),
+    /// Those not decided by the maker ([`gate_except`]).
+    Except(&'a BTreeSet<(FaceId, FaceId)>),
+}
+
+/// [`gate`], asking the pairs `asked` names.
+fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let changes =
         |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
@@ -644,9 +662,10 @@ fn gated_pairs(
             Loops::Fail => return Err(changes(vec![face.id()])),
         }
     }
-    let found = match kept {
-        None => scx_check::faces_cross(body, cx),
-        Some(kept) => scx_check::faces_cross_new(body, kept, cx),
+    let found = match asked {
+        Asked::All => scx_check::faces_cross(body, cx),
+        Asked::New(kept) => scx_check::faces_cross_new(body, kept, cx),
+        Asked::Except(decided) => scx_check::faces_cross_except(body, decided, cx),
     }
     .map_err(|e| match e {
         scx_check::CheckError::Cancelled => OffsetError::Stopped,
