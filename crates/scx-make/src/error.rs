@@ -10,7 +10,7 @@ use scx_curve::CurveError;
 use scx_num::budget::Stopped;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
-use scx_planar::{PlanarError, RegionBooleanError, SegmentRef};
+use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
 use crate::cavity::CavityFault;
@@ -169,6 +169,15 @@ pub enum Refusal {
         offset: f64,
         /// The length of the z axis's difference from the tangent.
         tilt: f64,
+    },
+    /// An open sweep's profile segment whose crossings of corner `corner`'s mitre plane cannot
+    /// be sought from its numbers: a coordinate or weight not finite, outside the exact
+    /// predicates' range, or a degenerate curve ([`CrossError`]'s input errors).
+    MitreCrossing {
+        /// The corner, counted along the path.
+        corner: usize,
+        /// Why the crossings were not sought.
+        cause: CrossError,
     },
     /// A sweep's arc piece is too tight for the profile: the profile reaches `reach` mm
     /// towards the arc's axis from the path, more than the arc's `radius` by more than the
@@ -482,6 +491,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::EllipseTouch { .. }) => "ellipse_touch",
             Self::Refused(Refusal::Path(_)) => "path",
             Self::Refused(Refusal::Placement { .. }) => "placement",
+            Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
             Self::Refused(Refusal::MitresMeet { .. }) => "mitres_meet",
             Self::Refused(Refusal::ShortPiece { .. }) => "short_piece",
@@ -632,6 +642,10 @@ impl fmt::Display for MakeError {
                 )
             }
             Self::Refused(Refusal::Path(e)) => write!(f, "the path: {e}"),
+            Self::Refused(Refusal::MitreCrossing { corner, cause }) => write!(
+                f,
+                "a profile segment's crossings of corner {corner}'s mitre plane: {cause}"
+            ),
             Self::Refused(Refusal::Placement { offset, tilt }) => write!(
                 f,
                 "the profile's frame is {offset} mm from the path's start and its z axis {tilt} from the start's tangent"

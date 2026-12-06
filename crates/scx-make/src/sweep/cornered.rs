@@ -858,7 +858,7 @@ fn swept(
             // run's fitted cut against the leaving run's exact one, about 1e-7 apart, is nearly
             // all of the op: the S cubic at a quarter then a line 94.3G instructions against the
             // app's 441M (214x), two S cubics 180.5G vs 956M, onto a bend 151.9G vs 561M (all
-            // refused before); SD row asked (kc-make6 slice 1), docs/13
+            // refused before); SD60, docs/13
             parts.extend(gaps.into_iter().map(|body| Part {
                 body,
                 walls: Vec::new(),
