@@ -100,8 +100,100 @@ fn zigzag_boundary_line_of_monotone_surface_passes() {
     }
     let h = nurbs_health(&s);
     assert!(h.is_healthy(), "{h:?}");
-    // the same zigzag on interior lines is flagged
-    assert_eq!(nurbs_health(&cubic_in_u(x1)).flaws, vec![Flaw::Folds]);
+    // The same zigzag on every line: the pin keeps its flag here (an interior line), but
+    // every line is the same monotone cubic, so the sheet is flat and regular and the
+    // certificate clears it (PF1532).
+    let all = cubic_in_u(x1);
+    assert!(net_turns_back(&all));
+    let h = nurbs_health(&all);
+    assert!(h.is_healthy(), "{h:?}");
+}
+
+/// A rational unit circle along U (closed), lifted along V by the cubic Bezier `z` of the
+/// controls `z`: a sleeve of the cylinder `x^2 + y^2 = 1`.
+fn sleeve(z: [f64; 4]) -> NurbsSurface<3> {
+    let ring = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ];
+    let u = clamped(2, &[0.25, 0.25, 0.5, 0.5, 0.75, 0.75]);
+    let v = clamped(3, &[]);
+    let points = (0..9)
+        .flat_map(|i| (0..4).map(move |j| [ring[i][0], ring[i][1], z[j]]))
+        .collect();
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let weights = (0..9)
+        .flat_map(|i| (0..4).map(move |_| if i % 2 == 1 { half } else { 1.0 }))
+        .collect();
+    NurbsSurface::new(
+        u,
+        v,
+        Net::new(9, 4, points).unwrap(),
+        Some(Net::new(9, 4, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+/// `dz/dv` of the sleeve over `z`, at `v`: `3 ((z1 - z0) (1-v)^2 + 2 (z2 - z1) v (1-v) +
+/// (z3 - z2) v^2)`.
+fn rise(z: [f64; 4], v: f64) -> f64 {
+    3.0 * ((z[1] - z[0]) * (1.0 - v) * (1.0 - v)
+        + 2.0 * (z[2] - z[1]) * v * (1.0 - v)
+        + (z[3] - z[2]) * v * v)
+}
+
+/// PF1532: a closed net whose lines along V turn back (`z` controls 0, 2, 1, 3) over a
+/// sleeve that rises everywhere (`dz/dv = 3 (6 v^2 - 6 v + 2) > 0`): the pin flags every
+/// closed net that turns back; the certificate proves the sleeve turns back nowhere.
+#[test]
+fn closed_net_turning_back_over_a_rising_sleeve_passes() {
+    let z = [0.0, 2.0, 1.0, 3.0];
+    for k in 0..=20 {
+        assert!(rise(z, f64::from(k) / 20.0) > 0.0);
+    }
+    let s = sleeve(z);
+    assert!(net_turns_back(&s));
+    let h = nurbs_health(&s);
+    assert!(h.is_healthy(), "{h:?}");
+}
+
+/// The sleeve over `z` controls 0, 3, -2, 1 rises, falls back and rises again
+/// (`dz/dv = 3 (16 v^2 - 16 v + 3)`, zero at v = 1/4 and 3/4, `S_v = 0` there): it folds
+/// over itself, so the certificate fails at the fold and the flag stays.
+#[test]
+fn closed_sleeve_that_folds_over_itself_is_flagged() {
+    let z = [0.0, 3.0, -2.0, 1.0];
+    assert!(rise(z, 0.0) > 0.0 && rise(z, 0.5) < 0.0 && rise(z, 1.0) > 0.0);
+    assert!(rise(z, 0.25).abs() < 1e-12 && rise(z, 0.75).abs() < 1e-12);
+    assert_eq!(nurbs_health(&sleeve(z)).flaws, vec![Flaw::Folds]);
+}
+
+/// A sheet that turns back across a knot where it is only `C0` (degree 1 along U, `x`
+/// controls 0, 2, 1): each patch is flat and regular, but `S_u` reverses across `u = 1/2`,
+/// so the sheet doubles back over itself there and the flag stays.
+#[test]
+fn sheet_turning_back_across_a_c0_knot_is_flagged() {
+    let x = [0.0, 2.0, 1.0];
+    let s = surface(clamped(1, &[0.5]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let y = j as f64;
+        [x[i], y, 0.0]
+    });
+    let su = |side| {
+        s.jet::<1>([0.5, 0.5], [side, Approach::Above])
+            .unwrap()
+            .get(1, 0)
+            .unwrap()[0]
+    };
+    assert!(su(Approach::Below) > 0.0 && su(Approach::Above) < 0.0);
+    assert!(nurbs_health(&s).flaws.contains(&Flaw::Folds));
 }
 
 #[test]

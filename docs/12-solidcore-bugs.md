@@ -123,6 +123,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`deform-kept-tangent-turns-end-over`](#deform-kept-tangent-turns-end-over): moving a spline's end while asking for the tangent it already has turns the end over.
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 - [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
+- [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
 
 **Solver, boxes and queries**
 
@@ -1214,6 +1215,12 @@ Evidence: a pin probe at the current pin `303f928276`.
 
 Evidence: a pin probe of `curve::fit_projection::bspline_closest` on those 3000 cases and research 88, "sketch2 port slice 1 as built". Current pin.
 
+### `check-folds-from-closed-net`
+
+**The surface check (`SmBSplineSurface` test 5) calls a spline surface folded wherever its control net turns back by more than 170 degrees and the surface closes in either direction, or an interior control line zigzags; it never asks the surface.** A net is not its surface. (1) A sleeve of the unit cylinder: a rational circle along U (closed), lifted along V by the cubic Bezier of the heights 0, 2, 1, 3. Every line along V turns back 180 degrees at its middle steps, yet `dz/dv = 3 (6 v^2 - 6 v + 2) > 0`, so the sleeve rises everywhere and does not fold. solidcore: `net_doubles_back` is true, since the net turns back and is closed (`closed_row || closed_col` skips its refinement), so test 5 fails. (2) The pipe of radius 8 along the twisted cubic of brep-bench `spline/pipe-on-twisted-cubic` (`scx_paths::sweep_point_path`, the pin's curve sweep): the rational circle's corner rows lie `8 sqrt 2 = 11.3` from the path, past its least radius of curvature 10.28, so they turn back; the wall, 8 from the path, does not. Its volume and area are the closed forms to 1e-7 (2560 pi, 768 pi). (3) The flat bicubic sheet whose every U line has the controls 0, 2, 1.5, 3 (`x' = 3 (2 - 5 t + 4.5 t^2) > 0`): the pin keeps the flag because the zigzag is on interior lines. Truth: (1) and (3) from their closed derivatives, (2) from Pappus and the path's curvature. scx (row `PF1532`): a net test 5 flags is cleared where `NurbsSurface::certify_unfolded` proves the surface turns back nowhere (its normal vanishes nowhere, Bernstein bounds per patch, and it does not reverse across a `C0` knot line or a seam). A surface that does fold keeps the flag: the sleeve over heights 0, 3, -2, 1 (`S_v = 0` at v = 1/4, 3/4) and a sheet reversing across a `C0` knot (`scx-surface health::tests`). The pin's sweep itself was not probed (it lives in the app's kernel crate); (1) and (3) are its check's own code read on surfaces it takes as they are.
+
+Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -1754,6 +1761,24 @@ Evidence: reading of the pin's `classify_chamfer` and its own test, at the curre
 - scx (row `PF1571`, ssi40 slice 1): builds every piece, and the case at its closed form (`scx-make` `sweep_general::a_bull_nose_along_a_line_an_arc_and_a_line_fills_its_offset_band`).
 
 Evidence: a pin probe of `swept_volume` and `swept_volume_along` at the current pin (research 88, "PF1571 as built").
+
+### `arc-near-whole-turn-refused`
+
+**The pin's profile check refuses an arc whose sweep is short of a whole turn by more than the zone tolerance at its end but by less than 0.01 degrees, though the arc exists.** `arc_build` (`prism/profile.rs`) refuses it because SMLib's circle builder (`Ellipse::make_nurb`, `DEFAULT_ANGLE_TOL` 0.01 degrees) would close it into the whole circle. It also refuses sweeps at most `smallest_arc_sweep`'s floor of 1e-6 degrees whatever the radius (the same builder's `CONIC_ANGLE_TOL_DEG`).
+- The truth: an arc of radius 1 short of a turn by 2e-5 rad has its ends 2e-5 apart, twice the zone; closed by its chord it bounds a region. Both limits are the builder's, not the geometry's.
+- scx (row `PF1593`, values1 slice 3): `Segment::from_loose` makes an arc the whole circle only when its end lies within the zone of its start (`radius | |sweep| - TAU | <= zone`, the pin's own `largest_arc_sweep` rule), and builds it as an arc otherwise; a sweep whose ends lie within the zone is refused by `Region::new` (`Degenerate::Short`). `scx-planar loose_contract::arcs_build_and_refuse_by_their_sweep_as_the_pin_checks_them` holds the pin's arc table, these sweeps built on purpose.
+- Also on purpose: the pin's check accepts a whole circle followed by a closing line shorter than the zone; scx refuses that loop (a segment shorter than the zone, beside a circle), and builds the circle alone.
+
+Evidence: the pin's `arc_build` and its own sweep table (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 3 as built").
+
+### `arc-chord-sliver-accepted`
+
+**The pin's profile check accepts a loop of an arc and its chord that is thinner than the zone tolerance along its whole length.** `check_regions` (`prism/profile.rs`) refuses an arc only by its radius and sweep (`smallest_arc_sweep`), and its touch test leaves out everything within the joints' reach; an arc of radius 1e8 and sweep 1.7e-8 rad (its sagitta 3.8e-9) or of radius 1 and sweep 5e-6 at the zone 1e-7 (sagitta 3e-12) is closed by its chord into a "region" of no width.
+- The truth: every point of such a loop is within the zone of another part of it; at that tolerance it bounds nothing, and the solid built from it is a sheet of thickness under the zone.
+- scx (row `PF1605`, values1 slice 5): `Region::new` and `Loop::new` refuse a closed loop of two lines or arcs on the same two joints whose middles lie within the resolution (`PlanarError::Touching`, the two segments): both segments are symmetric about the bisector of their chord, so the middles are where they are farthest apart. `scx-planar loose_contract::arcs_build_and_refuse_by_their_sweep_as_the_pin_checks_them`, `the_check_holds_the_resolution_it_is_given`, `a_lens_thinner_than_the_zone_is_refused` and `pin_ports::a_short_arc_against_the_resolution` hold it.
+- Not covered yet: a sliver of three or more segments, or one made of conics or Beziers, still passes when it lies within the joints' reach (coord/test-gaps.md).
+
+Evidence: the pin's sweep table and `the_profile_check_holds_the_building_kernels_zone_tolerance` (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 5 as built").
 
 ## Fixed in solidcore
 
