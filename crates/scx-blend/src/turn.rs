@@ -1012,7 +1012,8 @@ pub(crate) fn net_side_turn(
 /// (`fillet_geom/p2.rs`) holds the same two methods in the other order, the march first and
 /// the intersector where it fails; scx keeps the certified intersector first (12-05 ruling).
 /// A mitre found by the march is handed up owing [`Owed::ScxRetry`] (the caller holding `cx`
-/// notes it on the operation, [`crate::retried`]); one found by the intersector owes none.
+/// notes it on the operation, [`crate::retried`]); one found by the intersector owes what
+/// its answer owes (PF1216's `ScxRetry`, or none).
 fn traced_or_marched(
     n: &Nets<'_>,
     reach: f64,
@@ -1029,7 +1030,7 @@ fn traced_or_marched(
                 retried: Some(Owed::ScxRetry),
             })
         }
-        found => found.map(Retried::clean),
+        found => found,
     }
 }
 
@@ -1054,14 +1055,15 @@ struct Mitre {
 }
 
 /// [`net_mitre`]'s rib by the general intersector, certified to the resolution's
-/// approximation tolerance.
+/// approximation tolerance, owing what the intersector's answer owes for its own retry
+/// ([`scx_ssi::general::Traced::owed`], PF1216).
 fn traced_mitre(
     n: &Nets<'_>,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Mitre, CornerError> {
+) -> Result<Retried<Mitre>, CornerError> {
     let within = res.approx();
     let traced = scx_ssi::general::intersect(
         n.s[0],
@@ -1081,6 +1083,7 @@ fn traced_mitre(
     })?;
     // the branch through the side point with an end on both shared rails: the rib is its
     // arc between the two
+    let owed = traced.owed;
     let mut found = None;
     for branch in traced.branches {
         let curve = Curve::Nurbs(branch.curve.clone());
@@ -1130,7 +1133,12 @@ fn traced_mitre(
         });
         break;
     }
-    found.ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))
+    found
+        .map(|value| Retried {
+            value,
+            retried: owed,
+        })
+        .ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))
 }
 
 /// The crossing of shared rails `a` and `b` nearest `near`, by alternating feet from

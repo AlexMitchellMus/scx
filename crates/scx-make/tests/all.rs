@@ -91,6 +91,7 @@ mod sweep_revolved;
 mod sweep_screw;
 mod sweep_selected;
 mod sweep_solid;
+mod sweep_stations;
 mod sweep_turn;
 mod sweep_two_rails;
 mod torus_profiles;

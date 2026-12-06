@@ -30,6 +30,7 @@ mod sheet;
 mod slab;
 mod space;
 mod spiral;
+mod stations;
 mod tangent;
 mod two_rails;
 mod warp;
@@ -62,4 +63,5 @@ pub use sheet::{
 };
 pub use space::{CurveSection, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space};
 pub use spiral::{Spiral, loft_spirals};
+pub use stations::{MAX_STATIONS, StationEnds, StationFaces, sweep_stations};
 pub use two_rails::{RailSheet, sweep_two_rails};

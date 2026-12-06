@@ -625,6 +625,7 @@ fn settled(
             nodes: m.nodes,
             touches,
             coincident: Vec::new(),
+            owed: None,
         },
         searched,
     ))

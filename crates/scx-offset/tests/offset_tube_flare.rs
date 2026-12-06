@@ -12,9 +12,9 @@
 //! the flare's top or side and round meet split, each into two vertices joined by an edge
 //! on the tube round's and the flare round's offsets (the pin's `curved_corner_split`
 //! topology, `scx_local` replace's `split`). The result is the pin's (volume 124206.875)
-//! and a solid by the full check, but the offset gate's face-crossing check leaves two face
-//! pairs that meet only at a shared corner undecided (row PF1213, scx-check), so that
-//! thickness is ignored until then. At 6 the section of the two rounds runs on from its
+//! and a solid by the full check; the offset gate's face-crossing check decides the two
+//! face pairs that share a tangent edge from a split corner by that edge's band (row
+//! PF1213, scx-check `cross::corner`, 12-06). At 6 the section of the two rounds runs on from its
 //! touch end nearly tangent, which the survey cannot resolve.
 #![allow(
     clippy::disallowed_methods,
@@ -291,7 +291,6 @@ fn joined() -> (Brep, [FaceId; 2]) {
 /// over the outer and inner walls; the pin's split leaves a 2-valent point on one edge at
 /// each split corner, which scx does not make, 2 edges and 2 vertices fewer.
 #[test]
-#[ignore = "PF1213: the offset gate leaves face pairs (3, 13) and (7, 17) undecided (Exhausted): they share an edge and are tangent at its corner vertex, and the corner ball (scx-check cross/corner.rs) does not separate them: the surfaces lie 4e-10 apart at the tangency, more than their curvature difference parts them within the allowance (about 5e-12)"]
 fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
     let th = 2.0;
     let (b, ends) = joined();
@@ -342,17 +341,4 @@ fn a_tube_joined_to_a_flared_loft_shelled_six_thick_refuses_at_the_rounds_sectio
         e.contains("Replace(Section { edge: EdgeId(16), cause: Unresolved"),
         "{e}"
     );
-}
-
-/// #21215 shelled 2 inward, until PF1213: the corners split as the pin does (the test
-/// above, ignored), then the offset gate refuses `Exhausted`, its face-crossing check
-/// leaving the pairs that meet only at a shared corner undecided. When PF1213 lands this
-/// test goes and the one above runs.
-#[test]
-fn a_tube_joined_to_a_flared_loft_shelled_two_thick_stops_at_the_gate_until_pf1213() {
-    let (b, ends) = joined();
-    let e = with_cx(|cx| scx_offset::shell(&b, &ends, mm(-2.0), Join::Extend, cx))
-        .err()
-        .map_or_else(String::new, |e| format!("{e:?}"));
-    assert_eq!(e, "Exhausted");
 }
