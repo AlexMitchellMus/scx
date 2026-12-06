@@ -69,8 +69,10 @@ pub(super) fn round_patch(
     let surface = run.exact().ok_or(refuse)?.surface();
     // the arc's middle control point and weight in its own plane: centre c, unit ends
     let arc = |c: Point3, ea: Vec3, eb: Vec3, r: f64| -> Result<[V4; 3], MixedError> {
+        // one rational quadratic holds any arc short of a half turn (its middle weight
+        // `cos(sweep / 2)` positive, its middle point finite)
         let cos = ea.dot(eb);
-        if cos.is_nan() || cos <= -0.5 {
+        if cos.is_nan() || 1.0 + cos <= 0.0 {
             return Err(refuse);
         }
         let w = fmath::cos(0.5 * fmath::acos(cos.clamp(-1.0, 1.0)));

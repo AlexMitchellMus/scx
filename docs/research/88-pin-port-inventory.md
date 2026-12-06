@@ -49305,3 +49305,35 @@ PF745's study left five runs of a block above the start face of the 0.75-turn th
 **Tests.** `scx-make/tests/screw_boolean.rs`, `blocks_above_the_start_face_of_a_three_quarter_turn_are_united` (36 runs: x 4, 4.5, 5; y 0, 0.5, 1; both z; both orders). No test is removed.
 
 sampled: none. retries: none. slow-downs: none added (no code change). pin-shape: none. solidcore bugs: none.
+## blend-rails3 port slice 1 as built (12-06, PF1663: rounds of a third of a turn or more)
+
+Branch `area-blend-rails3-1`. On the leaning L-step family (`t_blend_replay::leaning_step`, BR2-1's probe) the
+cases leaning 30 / 45 about `x` and 45 about `(1, -3, 0)` refused `NotClosedForm` from `mixed::round::round_patch`.
+There a wall meets the top at 60 degrees or less, so the top's round sweeps 120 degrees or more, and `round_patch`
+refused any arc of 120 degrees or more (`cos <= -0.5`). One rational quadratic holds any arc short of a half turn (the
+middle weight `cos(sweep / 2)` positive, the middle point at `r / (1 + cos)` finite), and the bound has no pin
+counterpart: the pin's rounds are its own B-spline blend surfaces (`concave_nxn` reads them as they are). The bound is
+now the half turn (`1 + cos <= 0` refuses). No tolerance is moved.
+
+Moved (scx vs pin volume, each Solid with no findings): lean 30 about `x` K 0.2 r 0.5 920.985486717464 vs
+920.997950154457 (1.35e-5); K 0.3 921.037591709814 vs 921.049401963910 (1.28e-5); lean 45 about `x` K 0.3
+940.810877141629 vs 940.829096047214 (1.94e-5); lean 45 about `(1, -3, 0)` K 0.3 954.518572918574 vs 954.537147721052
+(1.95e-5); also lean 30 about `x` K 1.0 922.004435033993 vs 921.963739470947 (4.4e-5). Lean 45 about `x` K 1.0: both
+refuse (the pin `BuildSetBackFill`, scx a trace `Undecided`). The volume gap is the corner face's interior (not the pin's,
+module docs of `mixed::concave_nxn`) and is not new with this change: on main, lean 25 about `x` K 0.3 (a 115 degree
+round, untouched here) is 913.695256342782 vs the pin's 913.705917141117 (1.17e-5), lean 20 4.9e-7, lean 35 9e-8.
+
+Not changed: `round::crv_of` (a rail circle's arc) keeps the same 120 degree bound; no case here reaches it.
+
+Mapping: `round_patch` has no pin function (scx's exact form of the pin's B-spline round); no ledger key moves.
+
+Tests: difftest `a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds` (lean 30 about `x` K 0.2;
+lean 45 about `(1, -3, 0)` K 0.3; Solid, clean, within 2e-5 of the pin). None removed. Count files (blend replay,
+fillets corpus, fillets pin tests, rig) unchanged, blessed locally.
+
+Cost (instructions:u, one pinned core, best of 3, op = run less a run that stops before the blend; volume and checks
+skipped): lean 30 about `x` K 0.2: scx 137.73e9 vs pin 77.56e9 (1.78x); for scale, lean 25 about `x` K 0.3 on main
+(untouched): scx 140.49e9 vs pin 93.30e9 (1.51x). Refused on main, so no main figure.
+
+sampled: none. retries: none. slow-downs: no work added (a bound moved); the newly built cases are 1.78x the pin's op,
+the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
