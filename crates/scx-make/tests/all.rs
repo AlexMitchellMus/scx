@@ -61,6 +61,7 @@ mod relations;
 mod revolve;
 mod revolve_area_tp;
 mod revolve_axis;
+mod revolve_axis_touch;
 mod revolve_conic;
 mod revolve_cubic;
 mod revolve_ellipse;

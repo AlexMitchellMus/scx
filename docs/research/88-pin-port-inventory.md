@@ -39331,3 +39331,10 @@ Ledger: `build_setback_fill` partial -> ported. sampled: none. retries: none. so
 
 Tests: ported `a_one_shell_sheet_with_an_arc_rim_chamfers` and the chamfer of `..._ends_on_the_faces_beyond`. `tube_level2_clean` is now asserted on the sheet tube tests. None removed.
 sampled: none. retries: none. slow-downs: the replay now runs a full `scx_check::check` on sheet results, in place of the contract. That is test-side only; the kernel is unchanged. solidcore bugs: no new ones; PF1374 is `blend-end-on-squarer-wall`.
+
+## swap-walls2 slice 3 as built (12-06, area-swap-walls2-3): an arc touching the revolve axis inside itself (PF1273 part 2, closed as a representation difference)
+
+- pin `ops::sweep::revolve` of an arc whose circle touches the axis inside the arc: one horn-torus wall with the pole inside its face (no vertex there); the half disc of radius 2 about (2, 0) is `[2, 4, 2]` for a whole turn and `[5, 8, 5]` for a quarter (pin probe). scx splits the arc at the touch, a pole vertex with each half's collapsed edge: `[3, 7, 3]` and `[5, 10, 5]`. Ruled 12-06 PINCHED POLE: scx keeps its pole-as-vertex convention; the solid really is pinched there.
+- The pinch is the horn torus's (scx-check tests/horn.rs): `check` names it `VertexNotManifold { pieces: 2 }`, `contract` allows it but under `Contacts::Manifold`; `scx_tess` meshes it; scx-mesh `weld` refuses it by `TriMesh`'s manifold contract (not on SolidCraft's display path). No code change.
+- Tests: scx-make tests/revolve_axis_touch.rs (both turns and senses: counts, Pappus volume, contract and oracle, check naming only the pinch at the pole; a cube through the pole: union, intersect and subtract sound, union + common = a + b and cut + common = a), scx-mesh tests/quadrics.rs `a_horn_torus_split_at_its_pole_tessellates`. No tests removed.
+- retries: none. slow-downs: none (tests only). sampled: none. solidcore bugs: none.
