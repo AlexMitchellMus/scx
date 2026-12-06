@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use scx_curve::Curve2;
-use scx_num::cert::{Cert, Claim, Method, Reads};
+use scx_num::cert::{Cert, Claim, Method, Owed, Reads};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -37,6 +37,12 @@ pub struct Traced {
     /// it (a field with every coefficient zero within its bound, row `SM6a`) puts it here;
     /// none does before that.
     pub coincident: Vec<SharedRegion>,
+    /// What a result built from this answer owes for a retry the tracing took, `None` where it
+    /// took none: [`Owed::ScxRetry`] where a crossing run's branch was written by the dense
+    /// cubic after the march's proof of it refused or missed the bar (row PF1216, scx's own
+    /// fallback; the pin has no twin). The branches stand on their certificates either way;
+    /// a caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
+    pub owed: Option<Owed>,
 }
 
 /// A region where two surfaces are one, by what bounds it.

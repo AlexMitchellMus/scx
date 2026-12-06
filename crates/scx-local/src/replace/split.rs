@@ -51,7 +51,10 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -379,6 +382,16 @@ impl Work<'_, '_> {
     /// two kept faces is read on its own curve. The pin's further step, a fitted section of
     /// the two costliest surfaces cut by the third, is not taken: a plane meets a round's
     /// offset tangent to it in a root as wide as the square root of the zone (module docs).
+    ///
+    /// For the same reason a hit where the section meets the face tangentially ([`touches`])
+    /// is passed over when the other section's hit, a crossing, is held too (differs from the
+    /// pin, which keeps the nearest either way: truth). Every point of such a root is held on
+    /// all three surfaces, so the nearest the old vertex of them is no better placed than any
+    /// other, and may stand past the tolerance from the corner the crossing pins down (#21215
+    /// shelled 2, faces 4, 5 and 15: the tangential hit 3.2e-5 from the corner, the crossing
+    /// on it to rounding). Where no crossing is held, the pin's rule stands.
+    ///
+    /// [`touches`]: Self::touches
     fn triple(
         &mut self,
         tries: [(EdgeId, FaceId); 2],
@@ -388,6 +401,7 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         let mut best: Option<Point3> = None;
+        let mut crossing: Option<Point3> = None;
         'hits: for (e, f) in tries {
             let Some(c) = self.new_curve(e, old, curves)? else {
                 continue;
@@ -402,11 +416,23 @@ impl Work<'_, '_> {
                     continue 'hits;
                 }
             }
-            if best.is_none_or(|q| p.distance(old) < q.distance(old)) {
+            let nearer = |q: Option<Point3>| q.is_none_or(|q| p.distance(old) < q.distance(old));
+            if nearer(best) {
                 best = Some(p);
             }
+            if nearer(crossing) && !self.touches(&c, &s, p)? {
+                crossing = Some(p);
+            }
         }
-        Ok(best)
+        Ok(crossing.or(best))
+    }
+
+    /// Whether curve `c` meets surface `s` tangentially at its hit `p` ([`touches`] at the
+    /// hit's feet on both).
+    fn touches(&mut self, c: &Curve, s: &Surface, p: Point3) -> Result<bool, LocalError> {
+        let t = self.foot_on(c, p)?.foot().at;
+        let (uv, _) = self.foot(s, p)?;
+        Ok(touches(c, t, s, uv, self.tol))
     }
 
     /// Edge `e`'s new curve near `near`: its section's piece nearest there, or its own curve
@@ -637,4 +663,97 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
             .push(Fin::new(f, sense));
     }
     Ok(())
+}
+
+/// Whether curve `c` meets surface `s` tangentially at its hit (`c` at `t`, its foot on `s`
+/// at `uv`), proved: over the curve's run within `tol` of the hit (in length, from its speed
+/// there) and the surface's uv box within `tol` of the foot, the enclosed tangent `c'` and
+/// normal `N = S_u x S_v` keep `|c' . N| <= sin(MARGIN_ANGLE) |c'| |N|`. The curve then stays
+/// within the pin's tangent angle of the surface, its distance from it changes by at most
+/// `sin(MARGIN_ANGLE)` of the length run, and the hit's root (the curve's points within `tol`
+/// of the surface) runs at least `1 / sin(MARGIN_ANGLE)` (about 29) times `tol` each way: its
+/// place is not held to `tol`. Outward interval arithmetic throughout, never samples; `false`
+/// where anything is not enclosed.
+fn touches(c: &Curve, t: f64, s: &Surface, uv: Point2, tol: f64) -> bool {
+    let speed = c.jet::<1>(t, Approach::Above).d[0].length();
+    if !(speed.is_finite() && speed > 0.0) {
+        return false;
+    }
+    let dt = tol / speed;
+    let d = c.enclose_derivs_over::<1>(Ivl::new(t - dt, t + dt)).d[0];
+    let j = s.jet::<1>(uv, [Approach::Above; 2]);
+    let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+        return false;
+    };
+    let (lu, lv) = (su.length(), sv.length());
+    if !(lu > 0.0 && lv > 0.0) {
+        return false;
+    }
+    let (du, dv) = (tol / lu, tol / lv);
+    let Some(n) = Extent2d::from_corners(
+        Point2::new(uv.x - du, uv.y - dv),
+        Point2::new(uv.x + du, uv.y + dv),
+    )
+    .and_then(|bx| s.normal_over(bx)) else {
+        return false;
+    };
+    let along = d.dot(n).mag();
+    let lengths = d.dot(d).sqrt().mig() * n.dot(n).sqrt().mig();
+    along.is_finite() && lengths > 0.0 && along <= fmath::sin(scx_surface::MARGIN_ANGLE) * lengths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Circle;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_surface::Plane;
+
+    const TOL: f64 = 2e-5;
+
+    /// The plane z = 98, its uv the point's x and y.
+    fn top() -> Surface {
+        Surface::Plane(Plane::new(
+            Frame::new(Point3::new(0.0, 0.0, 98.0), Vec3::Z, Vec3::X).unwrap(),
+        ))
+    }
+
+    fn on_top(c: &Curve, t: f64) -> bool {
+        let p = c.point(t);
+        touches(c, t, &top(), Point2::new(p.x, p.y), TOL)
+    }
+
+    /// #21215 shelled 2's corner (faces 4, 5 and 15): a section that rises to the face's
+    /// plane tangent to it, a circle of radius 2 touching z = 98, hit 3.2e-5 along it from
+    /// the touch, is a tangential hit: its root runs far past the tolerance. A section that
+    /// crosses the plane square to it (the corner's other section, e17's), or at 45 degrees,
+    /// is not; one at one degree, inside the pin's tangent angle of two, is.
+    #[test]
+    fn a_section_rising_to_a_plane_tangent_to_it_touches_and_one_crossing_it_does_not() {
+        let circle = Curve::Circle(
+            Circle::new(
+                Frame::new(Point3::new(0.0, 0.0, 96.0), Vec3::Y, Vec3::X).unwrap(),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let half = core::f64::consts::FRAC_PI_2;
+        let t0 = if circle.point(half).z > 97.0 {
+            half
+        } else {
+            -half
+        };
+        assert!((circle.point(t0).z - 98.0).abs() < 1e-12);
+        let t = t0 + 1.6e-5;
+        assert!((circle.point(t).distance(circle.point(t0)) - 3.2e-5).abs() < 1e-9);
+        assert!(on_top(&circle, t), "the tangential hit");
+        let line = |d: Vec3| Curve::Line(Line::new(Point3::new(0.0, 0.0, 98.0), d).unwrap());
+        assert!(!on_top(&line(Vec3::Z), 0.0), "the square crossing");
+        assert!(!on_top(&line(Vec3::new(1.0, 0.0, 1.0)), 0.0), "45 degrees");
+        let deg = core::f64::consts::PI / 180.0;
+        let shallow = Vec3::new(fmath::cos(deg), 0.0, fmath::sin(deg));
+        assert!(on_top(&line(shallow), 0.0), "one degree");
+    }
 }

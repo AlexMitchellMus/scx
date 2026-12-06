@@ -257,6 +257,7 @@ fn answer(
     out.nodes.extend(rest.nodes);
     out.touches = touches;
     out.coincident = rest.coincident;
+    out.owed = out.owed.or(rest.owed);
     Ok(out)
 }
 
