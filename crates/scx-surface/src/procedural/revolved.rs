@@ -918,6 +918,15 @@ impl NurbsRevolution {
             Some(Net::new(rows, ncols, ws).map_err(net)?),
         )
         .map_err(net)?;
+        // The rows turn the meridian as the source's rows turn its own, on the source's `u`
+        // knots: a source closed about the axis gives a net closed about it, which
+        // `with_period` proves again (PF1404: a seam on the offset of a spline wall that wraps
+        // keeps its rule). A net the proof does not close keeps no period, as the source's
+        // would not.
+        let surface = match n.period(ParamAxis::U) {
+            Some(_) => surface.clone().with_period(ParamAxis::U).unwrap_or(surface),
+            None => surface,
+        };
         let first: Vec<[f64; 3]> = (0..ncols)
             .filter_map(|j| surface.points().get(0, j).copied())
             .collect();

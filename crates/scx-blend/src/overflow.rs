@@ -661,6 +661,46 @@ pub fn plan_overflow(
             tol,
             res,
         };
+        // a closed rim rolled off its band (row PF1272): the band goes whole, its far rim's
+        // place on the face across taken by the rail, as in the closed form's `rim`
+        if plan
+            .chains()
+            .get(chain)
+            .is_some_and(|c| c.chain().links().len() == 1 && c.chain().is_closed())
+        {
+            let b = match at.band() {
+                Ok(b) if b.far == r.far && b.onto == r.onto => b,
+                Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
+                Err(why) => return Err(refuse(why)),
+            };
+            // the face across's own edges at the far rim's vertex (a cylinder's seam line)
+            // are re-ended at the rail's vertex
+            let mut trims = Vec::new();
+            for x in at.edges_at(b.w0).map_err(refuse)? {
+                if x != b.far && Some(x) != b.seam && at.faces_of(x).contains(&b.onto) {
+                    trims.push(x);
+                }
+            }
+            if trims.len() > 1 {
+                return Err(refuse(RollWhy::Crowded { vertex: b.w0 }));
+            }
+            rolls.push(Roll {
+                chain,
+                edge: r.edge,
+                off: r.off,
+                onto: r.onto,
+                far: r.far,
+                far_reversed: turn(&b.far_circle).dot(turn(&b.circle)) < 0.0,
+                sides: b.seam.into_iter().collect(),
+                far_ends: vec![b.w0],
+                trims,
+                ends: Vec::new(),
+                at: [b.v0, b.v0],
+                turned: [false; 2],
+                closed: None,
+            });
+            continue;
+        }
         let strip = match at.strip()? {
             Ok(x) if x.far == r.far && x.onto == r.onto => x,
             Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
@@ -717,6 +757,22 @@ struct StripAt {
     onto: FaceId,
     /// Per end, whether the rail rolled onto `onto` turns back there ([`Roll::turned`]).
     turned: [bool; 2],
+}
+
+/// A closed rim's band ([`At::band`]): the rim's circle and span and its vertex `v0`, the
+/// band's seam line if it has one, the far rim, its circle, its height `z_far` along the rim's
+/// axis and its vertex `w0`, the face across the far rim, and the band's cylinder.
+struct BandAt {
+    circle: scx_curve::Circle,
+    span: Extent1d,
+    v0: VertexId,
+    seam: Option<EdgeId>,
+    far: EdgeId,
+    far_circle: scx_curve::Circle,
+    z_far: f64,
+    w0: VertexId,
+    onto: FaceId,
+    cylinder: scx_surface::Cylinder,
 }
 
 /// What the roll is refused for, or the error it stops on.
@@ -1267,68 +1323,21 @@ impl At<'_> {
             return Ok(Err(RollWhy::Section));
         };
         let rr = r.mm();
-        let (c, span) = why!(self.circle(e));
-        let [v0, _] = why!(self.ends(e));
+        let BandAt {
+            circle: c,
+            span,
+            v0,
+            seam,
+            far,
+            far_circle: c2,
+            z_far,
+            w0,
+            onto,
+            cylinder: cy,
+        } = why!(self.band());
         let fr = c.frame();
         let (o, a): (Point3, Vec3) = (fr.origin(), fr.z().into());
         let not_band = RollWhy::NotStrip { face: off };
-        // the band: a cylinder about the rim's axis of its radius, bounded by the rim, a far
-        // rim and at most a seam line
-        let Some(Surface::Cylinder(cy)) = body.face(off).map(scx_brep::Face::surface) else {
-            return Ok(Err(RollWhy::NotPlane { face: off }));
-        };
-        let cz: Vec3 = cy.frame().z().into();
-        let co = cy.frame().origin() - o;
-        if !((cy.radius().mm() - c.radius().mm()).abs() <= tol
-            && cz.cross(a).length() <= 1e-9
-            && (co - a * co.dot(a)).length() <= tol)
-        {
-            return Ok(Err(not_band));
-        }
-        let band = self.face_edges(off);
-        let mut far = None;
-        let mut seam = None;
-        for x in band.iter().copied().filter(|x| *x != e) {
-            match self.body.edge(x).map(scx_brep::Edge::shape) {
-                Some(EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }) if seam.is_none() => seam = Some(x),
-                Some(EdgeShape::Curve {
-                    curve: Curve::Circle(_),
-                    ..
-                }) if far.is_none() => far = Some(x),
-                _ => return Ok(Err(not_band)),
-            }
-        }
-        let Some(far) = far else {
-            return Ok(Err(not_band));
-        };
-        let (c2, _) = why!(self.circle(far));
-        let f2 = c2.frame();
-        let d2 = f2.origin() - o;
-        let z_far = d2.dot(a);
-        if !((c2.radius().mm() - c.radius().mm()).abs() <= tol
-            && Vec3::from(f2.z()).cross(a).length() <= 1e-9
-            && (d2 - a * z_far).length() <= tol)
-        {
-            return Ok(Err(not_band));
-        }
-        let [w0, w1] = why!(self.ends(far));
-        if w0 != w1 {
-            return Ok(Err(not_band));
-        }
-        if let Some(s) = seam
-            && !(self
-                .ends(s)
-                .is_ok_and(|x| x.contains(&v0) && x.contains(&w0)))
-        {
-            return Ok(Err(not_band));
-        }
-        let onto = self.faces_of(far).into_iter().find(|f| *f != off);
-        let Some(onto) = onto else {
-            return Ok(Err(not_band));
-        };
         // another chain changing these faces comes first or after: not settled
         let on_face = self.faces_of(e).into_iter().find(|f| *f != off);
         for (k, other) in self.plan.chains().iter().enumerate() {
@@ -1469,7 +1478,7 @@ impl At<'_> {
         }
         // the definition, continued: supports in the order kept, rolled off
         let s_on = Surface::Plane(p_on);
-        let s_off = Surface::Cylinder(*cy);
+        let s_off = Surface::Cylinder(cy);
         let side = |k: usize| {
             sides
                 .get(k)
@@ -1594,6 +1603,84 @@ impl At<'_> {
                 },
             )),
         }))
+    }
+
+    /// The band the closed rim `edge` rolls off (row `BL36`; row `PF1272` for a band the plan
+    /// rolled over onto a face beyond, [`crate::tangent_roll`]): `off` is a cylinder about the
+    /// rim's axis of its radius, bounded by the rim, one far rim (a closed circle on the same
+    /// axis and radius) and at most a seam line from the rim's vertex to the far rim's.
+    fn band(&self) -> Result<BandAt, RollWhy> {
+        let (body, e, off, tol) = (self.body, self.edge, self.off, self.tol);
+        let (c, span) = self.circle(e)?;
+        let [v0, _] = self.ends(e)?;
+        let fr = c.frame();
+        let (o, a): (Point3, Vec3) = (fr.origin(), fr.z().into());
+        let not_band = RollWhy::NotStrip { face: off };
+        let Some(Surface::Cylinder(cy)) = body.face(off).map(scx_brep::Face::surface) else {
+            return Err(RollWhy::NotPlane { face: off });
+        };
+        let cz: Vec3 = cy.frame().z().into();
+        let co = cy.frame().origin() - o;
+        if !((cy.radius().mm() - c.radius().mm()).abs() <= tol
+            && cz.cross(a).length() <= 1e-9
+            && (co - a * co.dot(a)).length() <= tol)
+        {
+            return Err(not_band);
+        }
+        let mut far = None;
+        let mut seam = None;
+        for x in self.face_edges(off).into_iter().filter(|x| *x != e) {
+            match body.edge(x).map(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }) if seam.is_none() => seam = Some(x),
+                Some(EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }) if far.is_none() => far = Some(x),
+                _ => return Err(not_band),
+            }
+        }
+        let far = far.ok_or(not_band)?;
+        let (c2, _) = self.circle(far)?;
+        let f2 = c2.frame();
+        let d2 = f2.origin() - o;
+        let z_far = d2.dot(a);
+        if !((c2.radius().mm() - c.radius().mm()).abs() <= tol
+            && Vec3::from(f2.z()).cross(a).length() <= 1e-9
+            && (d2 - a * z_far).length() <= tol)
+        {
+            return Err(not_band);
+        }
+        let [w0, w1] = self.ends(far)?;
+        if w0 != w1 {
+            return Err(not_band);
+        }
+        if let Some(s) = seam
+            && !(self
+                .ends(s)
+                .is_ok_and(|x| x.contains(&v0) && x.contains(&w0)))
+        {
+            return Err(not_band);
+        }
+        let onto = self
+            .faces_of(far)
+            .into_iter()
+            .find(|f| *f != off)
+            .ok_or(not_band)?;
+        Ok(BandAt {
+            circle: c,
+            span,
+            v0,
+            seam,
+            far,
+            far_circle: c2,
+            z_far,
+            w0,
+            onto,
+            cylinder: *cy,
+        })
     }
 
     fn circle(&self, e: EdgeId) -> Result<(scx_curve::Circle, Extent1d), RollWhy> {
