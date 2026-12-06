@@ -3,6 +3,7 @@
 //! face was meshed and what was left out.
 
 use scx_brep::{EdgeId, FaceId};
+use scx_num::cert::Owed;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurfaceError;
@@ -11,12 +12,12 @@ use crate::error::TessError;
 
 /// How the faces of a [`plan`](crate::plan) were meshed, and what it left out.
 ///
-/// The pin's stats also name faces filled leniently, faces and edges meshed past the chord
-/// at a memory bound and edges kept at a finer angle: each a mesh that does not hold its
-/// bound. Faces left short of a shape (whose triangles still hold the chord) are
-/// named in [`PlanStats::unshaped`]. Here a face or edge that
-/// cannot hold it is left out and named in [`PlanStats::unmeshed`] or
-/// [`PlanStats::unsampled_edges`] with its typed cause; nothing is substituted.
+/// The pin's stats also name faces and edges meshed past the chord at a memory bound and
+/// edges kept at a finer angle: each a mesh that does not hold its bound. Faces left short
+/// of a shape (whose triangles still hold the chord) are named in [`PlanStats::unshaped`].
+/// Here a face or edge that cannot hold it is left out and named in [`PlanStats::unmeshed`]
+/// or [`PlanStats::unsampled_edges`] with its typed cause; the one thing substituted is the
+/// pin's lenient fill of a face whose boundary crosses itself ([`PlanStats::lenient`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlanStats {
     /// Planar faces, meshed by a constrained Delaunay triangulation of their boundary (the
@@ -32,6 +33,15 @@ pub struct PlanStats {
     /// meshed, each with why: a kind with no bound, an edge of it that could not be sampled
     /// (that edge's cause), or the face's own refusal or defect.
     pub unmeshed: Vec<RefusedFace>,
+    /// Faces whose boundary still crossed itself in its `uv` once the edges were mended,
+    /// filled leniently (the pin's `lenient`): the boundary sides crossing one already kept
+    /// are left out of the triangulation, so the display has no hole there. Each is named
+    /// with its first refusal, a defect in its pcurves or seams upstream; its triangles hold
+    /// the chord but are not proved to cover the face's region alone.
+    pub lenient: Vec<RefusedFace>,
+    /// [`Owed::LenientFill`] where a face is in [`PlanStats::lenient`]: for the caller that
+    /// holds an operation's scratch to owe.
+    pub owed: Option<Owed>,
     /// Edges that could not be sampled: left out (no polyline), so the rest is still
     /// meshed, each with why. Every face on one is in [`PlanStats::unmeshed`].
     pub unsampled_edges: Vec<RefusedEdge>,

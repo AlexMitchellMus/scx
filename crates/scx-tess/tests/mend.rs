@@ -16,6 +16,7 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -110,9 +111,12 @@ fn sound_bodies_with_tangled_polylines_mesh_closed() {
 }
 
 /// Wrong bodies a blend built: a chamfer's edge crosses the plane's inner loop, a chamfer face
-/// is a bow-tie, and a round's rail crosses the upright edge it should end on. Their edges cross, and no chord makes a region of them.
+/// is a bow-tie, and a round's rail crosses the upright edge it should end on. Their edges
+/// cross, and no chord makes a region of them: the mesh refuses the face, and a display plan
+/// fills it leniently (the pin's `plan_or_fill`, PF1475), naming it with that refusal and
+/// owing `LenientFill`.
 #[test]
-fn edges_that_cross_stay_refused() {
+fn edges_that_cross_are_refused_and_filled_leniently_in_a_plan() {
     for text in [
         include_str!("data/wrong_loops_cross.txt"),
         include_str!("data/wrong_loop_crosses_itself.txt"),
@@ -127,9 +131,15 @@ fn edges_that_cross_stay_refused() {
                 else {
                     panic!("another refusal");
                 };
-                let (_, stats) = plan(&b, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
-                let left: Vec<_> = stats.unmeshed.iter().map(|r| r.face).collect();
-                assert_eq!(left, [face]);
+                let (m, stats) = plan(&b, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                assert!(stats.unmeshed.is_empty(), "{stats:?}");
+                let filled: Vec<_> = stats.lenient.iter().map(|r| (r.face, r.reason)).collect();
+                assert_eq!(
+                    filled,
+                    [(face, TessError::Defect(TessDefect::Crossing { face }))]
+                );
+                assert_eq!(stats.owed, Some(Owed::LenientFill));
+                assert!(m.face_of.contains(&face));
             }
         }
     }

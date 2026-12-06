@@ -49,7 +49,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
-use crate::cdt::{CdtError, triangulate};
+use crate::cdt::{CdtError, Lenient, triangulate_as};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::mesh::Mesh;
 use crate::spec::{Ask, TessSpec};
@@ -791,6 +791,10 @@ pub(crate) struct Points {
     /// Each triangle the faces' meshing wrote, with its corners' `uv`, when asked for
     /// (the display isoparm lines, [`crate::isoparms`]).
     pub(crate) written: Option<Vec<Written>>,
+    /// Whether the face is filled leniently ([`Lenient::Yes`]): set by a display plan for
+    /// one face meshed again after its boundary was refused for crossing itself
+    /// ([`crate::face::plan`]).
+    pub(crate) lenient: Lenient,
 }
 
 /// A triangle written to the mesh for `face`, as the mesh has it (in its order of corners): its
@@ -1365,7 +1369,7 @@ pub(crate) fn refine(
                     needed: s.xy.len() as f64,
                 }));
             }
-            tris = triangulate(&s.xy, &s.segments, budget).map_err(failed)?;
+            tris = triangulate_as(&s.xy, &s.segments, s.lenient, budget).map_err(failed)?;
             let mut added = Vec::new();
             worst = 0.0;
             leaning.clear();
@@ -2258,6 +2262,7 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use crate::cdt::triangulate;
     use scx_num::frame::{Frame, Sense};
     use scx_surface::Cylinder;
 
