@@ -80,9 +80,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
-use scx_surface::{
-    Aim, PcurveError, Plane, Sphere, Surface, SurfaceError, curve_surface_gap, pcurve_of,
-};
+use scx_surface::{Aim, PcurveError, Plane, Sphere, Surface, curve_surface_gap, pcurve_of};
 
 pub use swept::SweptRefusal;
 pub(crate) use swept::swept_turn;
@@ -2804,12 +2802,9 @@ fn hermite_ends(
         };
         *t = found;
         let p = s.surface().point(s.rail().point(*t));
-        let foot = match c.invert_within(p, None, budget, stop) {
-            Ok(i) => i.foot().at,
-            Err(scx_curve::CurveError::Exhausted(x)) => return Err(crate::GeomError::Exhausted(x)),
-            Err(scx_curve::CurveError::Stopped) => return Err(crate::GeomError::Stopped),
-            Err(_) => return Ok(None),
-        };
+        // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+        let i = crate::foot::on_curve(c.invert_within(p, None, budget, stop))?;
+        let foot = i.foot().at;
         let Some(tau) = c.tangent_dir(foot, Approach::Above) else {
             return Ok(None);
         };
@@ -4418,6 +4413,9 @@ pub enum CornerError {
     Exhausted(Exhausted),
     /// The stop was set.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
 }
 
 impl fmt::Display for CornerError {
@@ -4472,6 +4470,7 @@ impl fmt::Display for CornerError {
             }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
         }
     }
 }
@@ -5238,12 +5237,11 @@ pub(crate) fn side_march(
     let mut at = ends.map(|p| (p, [origin; 2]));
     for (q, uv) in &mut at {
         for (slot, s) in uv.iter_mut().zip([blend, side]) {
-            *slot = match s.invert(*q, None, None, budget, stop) {
-                Ok(i) => i.into_foot().at,
-                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
-                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
-                Err(_) => return Ok(None),
+            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+            let Some(i) = crate::foot::on_surface(s.invert(*q, None, None, budget, stop))? else {
+                return Ok(None);
             };
+            *slot = i.into_foot().at;
         }
     }
     let tol = res.approx().mm();
