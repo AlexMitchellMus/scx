@@ -35,8 +35,9 @@ use crate::refusal::{JointRefusal, Refusal, SheetDefect, SheetError};
 use crate::relief::{corner_cut, obround, outline_end, panel_across, polygon, side_reach, torn};
 use crate::rigid::Rigid2;
 use crate::rip::{RipSide, cut_by_rips, rip_bands};
-use crate::seg::{Seg, arc_angles};
+use crate::seg::{SegMeasure, arc_angles};
 use crate::sheet::{JointId, PanelId, Sheet};
+use scx_planar::Segment;
 
 /// How far a trim's band runs past its panel's anchor at the least, so that an edge lying on
 /// the anchor leaves no sliver (mm).
@@ -643,7 +644,7 @@ fn piece_bounds(panels: &[Option<FlatPanel>], piece: &[PanelId]) -> Option<Exten
     piece
         .iter()
         .filter_map(|p| panels.get(p.index())?.as_ref())
-        .flat_map(|f| f.outline.outer().iter().filter_map(Seg::hull))
+        .flat_map(|f| f.outline.outer().iter().filter_map(Segment::bounds))
         .reduce(Extent2d::union)
 }
 
@@ -708,7 +709,7 @@ fn bend_zone(
                 )
                 .map_err(refused)?,
                 _ => (
-                    vec![Seg::Line {
+                    vec![Segment::Line {
                         start: frame.at(from, near_line),
                         end: frame.at(to, far_line),
                     }],
@@ -728,13 +729,13 @@ fn bend_zone(
         // of no length (a torn end's) left out.
         let up = end(bend.relief.1, 1, (near.1, far.1))?;
         let down = end(bend.relief.0, 0, (near.0, far.0))?;
-        let segs: Vec<Seg> = core::iter::once(Seg::Line { start: n0, end: n1 })
+        let segs: Vec<Segment> = core::iter::once(Segment::Line { start: n0, end: n1 })
             .chain(up)
-            .chain(core::iter::once(Seg::Line { start: f1, end: f0 }))
-            .chain(down.iter().rev().map(Seg::reversed))
-            .filter(|s| !matches!(s, Seg::Line { start, end } if start == end))
+            .chain(core::iter::once(Segment::Line { start: f1, end: f0 }))
+            .chain(down.iter().rev().map(Segment::reversed))
+            .filter(|s| !matches!(s, Segment::Line { start, end } if start == end))
             .collect();
-        let region = Outline::new(segs, Vec::new()).map_err(|e| {
+        let region = Outline::of_segments(segs, Vec::new()).map_err(|e| {
             SheetError::Defect(SheetDefect::Zone {
                 joint: id,
                 fault: e.fault,
@@ -865,7 +866,7 @@ fn bend_zone(
                 frame.at(at_end(true), line + depth),
                 frame.at(at_start(true), line + depth),
             ];
-            let region = Outline::new(polygon(&corners), Vec::new()).map_err(|e| {
+            let region = Outline::of_segments(polygon(&corners), Vec::new()).map_err(|e| {
                 SheetError::Defect(SheetDefect::Trim {
                     joint: id,
                     panel,
@@ -958,7 +959,7 @@ fn bend_zone(
             } else {
                 polygon(&corners)
             };
-            let region = Outline::new(outline, Vec::new()).map_err(|e| {
+            let region = Outline::of_segments(outline, Vec::new()).map_err(|e| {
                 SheetError::Defect(SheetDefect::Trim {
                     joint: id,
                     panel,
@@ -983,7 +984,7 @@ fn reach(flat: &FlatPanel) -> f64 {
     flat.outline
         .outer()
         .iter()
-        .filter_map(Seg::hull)
+        .filter_map(Segment::bounds)
         .reduce(Extent2d::union)
         .map_or(0.0, |b| b.size().length())
 }
@@ -1017,7 +1018,7 @@ fn band_extent(
     let (along, toward_b) = (*frame.along(), *frame.toward_b());
     for s in outline.outer() {
         match *s {
-            Seg::Line { start, end } => {
+            Segment::Line { start, end } => {
                 let ((u_a, v_a), (u_b, v_b)) = (frame.read(start), frame.read(end));
                 let (t0, t1) = (v_a.min(v_b).max(lo), v_a.max(v_b).min(hi));
                 if t0 <= t1 {
@@ -1037,7 +1038,7 @@ fn band_extent(
                     }
                 }
             }
-            Seg::Arc {
+            Segment::Arc {
                 centre,
                 start,
                 end,
@@ -1076,7 +1077,7 @@ fn band_extent(
                     }
                 }
             }
-            Seg::Conic { .. } | Seg::Cubic { .. } | Seg::Bezier { .. } => {
+            _ => {
                 let mut vs = s.control_points().into_iter().map(|p| frame.read(p).1);
                 let first = vs.next().unwrap_or(f64::NAN);
                 let (v_min, v_max) = vs.fold((first, first), |(a, b), v| (a.min(v), b.max(v)));
@@ -1086,7 +1087,7 @@ fn band_extent(
                 let square = square_to(s, along, budget)?;
                 for p in [s.start(), s.end()]
                     .into_iter()
-                    .chain(square.into_iter().map(|t| s.point_at(t)))
+                    .chain(square.into_iter().map(|t| s.at(t)))
                 {
                     let (u, v) = frame.read(p);
                     if inside(v) {

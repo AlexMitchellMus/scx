@@ -280,8 +280,8 @@ pub enum Unsupported {
     /// SolidCraft's `sweep_sheet_with` sweeps a controlled chain along one smooth run only
     /// (KC-18 item 4).
     OpenFrameAtCorner,
-    /// A revolve's arc whose circle crosses the axis outside the arc: its surface is a
-    /// spindle torus, not made yet.
+    /// An arc whose circle crosses the axis outside the arc, where its revolution is not
+    /// made: a whole spindle torus, or (a sweep) an arc that ends on the axis.
     SpindleTorus {
         /// The segment.
         at: SegmentRef,

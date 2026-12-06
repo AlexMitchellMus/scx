@@ -356,6 +356,43 @@ pub struct Loop2 {
 }
 
 impl Loop2 {
+    /// The whole circle about `centre` as one counter-clockwise arc from angle 0: one closed
+    /// curve, so a solid swept from it has one wall (the pin's `Loop2::circle`). Loose: the
+    /// radius is not checked.
+    #[must_use]
+    pub fn circle(centre: Point2, radius: f64) -> Self {
+        Self::circle_from(centre, radius, 0.0)
+    }
+
+    /// The whole circle about `centre` as one counter-clockwise arc starting and ending at
+    /// angle `start` (the pin's `Loop2::circle_from`). Loose: nothing is checked.
+    #[must_use]
+    pub fn circle_from(centre: Point2, radius: f64, start: f64) -> Self {
+        Self {
+            segs: vec![Seg2::Arc {
+                centre,
+                radius,
+                start,
+                sweep: core::f64::consts::TAU,
+            }],
+        }
+    }
+
+    /// The closed polygon through `corners`, a line from each to the next and from the last
+    /// back to the first (the pin's `Loop2::polygon`): empty for no corners, one line from the
+    /// corner to itself for one. Loose: repeated corners and crossings are kept.
+    #[must_use]
+    pub fn polygon(corners: &[Point2]) -> Self {
+        let next = corners.iter().cycle().skip(1);
+        Self {
+            segs: corners
+                .iter()
+                .zip(next)
+                .map(|(&a, &b)| Seg2::Line { a, b })
+                .collect(),
+        }
+    }
+
     /// The loop traversed the other way: the segments in reverse order, each reversed.
     #[must_use]
     pub fn reversed(&self) -> Self {

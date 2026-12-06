@@ -19,9 +19,10 @@ use crate::joint::{Lap, Rip};
 use crate::outline::Outline;
 use crate::refusal::{JointRefusal, Refusal, SheetDefect, SheetError};
 use crate::rigid::Rigid2;
-use crate::seg::Seg;
+use crate::seg::SegMeasure;
 use crate::sheet::{JointId, PanelId, Sheet};
 use crate::surface::Surface;
+use scx_planar::Segment;
 
 /// How near (mm) two of a rip's cuts are one depth, and its points one line.
 pub(crate) const RIP_TOL: f64 = 1e-9;
@@ -41,7 +42,7 @@ const CROSSING_LIMIT: f64 = 50.0;
 /// edge's ends and middle on the outline, and how near the new edge is to the cut it stands for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RipBand {
-    pub(crate) inner: Vec<Seg>,
+    pub(crate) inner: Vec<Segment>,
     pub(crate) ends: [Point2; 2],
     pub(crate) middle: Point2,
     /// `None` where the new edge is the cut exactly.
@@ -106,8 +107,8 @@ pub(crate) fn rip_bands(
             .copied()
             .filter(|d0| depth.iter().all(|d| (*d - d0).abs() <= RIP_TOL));
         let line;
-        let curve: &[Seg] = if curve.is_empty() && edge.len() == 2 {
-            line = [Seg::Line {
+        let curve: &[Segment] = if curve.is_empty() && edge.len() == 2 {
+            line = [Segment::Line {
                 start: first,
                 end: last,
             }];
@@ -122,7 +123,7 @@ pub(crate) fn rip_bands(
                 // fitted past its centre.
                 if matches!(rip.lap, Lap::Overlap { amount: None, .. }) {
                     for span in curve {
-                        if let Seg::Arc {
+                        if let Segment::Arc {
                             centre,
                             start,
                             end,
@@ -143,13 +144,13 @@ pub(crate) fn rip_bands(
                 moved(curve, offset)
             }
             (Surface::Cylinder { .. }, Some(d)) => match curve {
-                [Seg::Line { start, end }] => {
+                [Segment::Line { start, end }] => {
                     let shift = square(&surface, *start, *end - *start, side).ok_or_else(off)?;
                     let (a, b) = (
                         chart.point(*start + shift * d),
                         chart.point(*end + shift * d),
                     );
-                    (a != b).then(|| vec![Seg::Line { start: a, end: b }])
+                    (a != b).then(|| vec![Segment::Line { start: a, end: b }])
                 }
                 _ => None,
             },
@@ -199,20 +200,20 @@ fn square(surface: &Surface, q: Point2, way: Vec2, side: f64) -> Option<Vec2> {
 /// `curve` moved `d` to the left of its way (to its right for `d` below 0), exactly: in a plane
 /// a line moves to a line and a circular arc to an arc about the same centre. `None` for a
 /// free-form span, for an arc that would turn inside out, and for pieces that would come apart.
-fn moved(curve: &[Seg], d: f64) -> Option<Vec<Seg>> {
-    let out: Vec<Seg> = curve
+fn moved(curve: &[Segment], d: f64) -> Option<Vec<Segment>> {
+    let out: Vec<Segment> = curve
         .iter()
         .map(|s| match *s {
-            Seg::Line { start, end } => {
+            Segment::Line { start, end } => {
                 let u = (end - start).normalized()?;
                 let left = (*u).perp() * d;
-                Some(Seg::Line {
+                Some(Segment::Line {
                     start: start + left,
                     end: end + left,
                 })
             }
             // Turning counter-clockwise, the left is toward the centre.
-            Seg::Arc {
+            Segment::Arc {
                 centre,
                 start,
                 end,
@@ -224,7 +225,7 @@ fn moved(curve: &[Seg], d: f64) -> Option<Vec<Seg>> {
                     return None;
                 }
                 let k = to / radius;
-                Some(Seg::Arc {
+                Some(Segment::Arc {
                     centre,
                     start: centre + (start - centre) * k,
                     end: centre + (end - centre) * k,
@@ -262,7 +263,7 @@ fn edge_way(edge: &[Point2], k: usize) -> Option<Vec2> {
 /// lies within [`RIP_TOL`] of the line through the first and last; otherwise the clamped cubic
 /// spline through them (its ends' ways to second order), which no bound ties to the curve the
 /// points were read from.
-pub(crate) fn curve_through(points: &[Point2]) -> (Vec<Seg>, bool) {
+pub(crate) fn curve_through(points: &[Point2]) -> (Vec<Segment>, bool) {
     let (Some(&a), Some(&b)) = (points.first(), points.last()) else {
         return (Vec::new(), false);
     };
@@ -270,7 +271,7 @@ pub(crate) fn curve_through(points: &[Point2]) -> (Vec<Seg>, bool) {
         return (Vec::new(), false);
     };
     if points.iter().all(|p| (*p - a).cross(*d).abs() <= RIP_TOL) {
-        return (vec![Seg::Line { start: a, end: b }], true);
+        return (vec![Segment::Line { start: a, end: b }], true);
     }
     let n = points.len();
     let back = |k: usize| n.checked_sub(k).and_then(|i| points.get(i));
@@ -286,8 +287,8 @@ pub(crate) fn curve_through(points: &[Point2]) -> (Vec<Seg>, bool) {
         .iter()
         .zip(points.iter().skip(1))
         .zip(rates.iter().zip(rates.iter().skip(1)))
-        .map(|((p0, p1), (m0, m1))| Seg::Cubic {
-            points: [*p0, *p0 + *m0 * (1.0 / 3.0), *p1 - *m1 * (1.0 / 3.0), *p1],
+        .map(|((p0, p1), (m0, m1))| {
+            Segment::cubic(*p0, *p0 + *m0 * (1.0 / 3.0), *p1 - *m1 * (1.0 / 3.0), *p1)
         })
         .collect();
     (segs, false)
@@ -349,13 +350,13 @@ pub(crate) struct RipSide {
     pub(crate) joint: JointId,
     pub(crate) ends: [Point2; 2],
     pub(crate) middle: Point2,
-    pub(crate) cut: Vec<Seg>,
+    pub(crate) cut: Vec<Segment>,
 }
 
 impl RipSide {
     /// `band`'s cut placed by `place`, run along the rip (`along`, the `a` panel's) or against it.
     pub(crate) fn of(joint: JointId, band: &RipBand, place: &Rigid2, along: bool) -> Self {
-        let cut: Vec<Seg> = band.inner.iter().map(|s| s.moved(place)).collect();
+        let cut: Vec<Segment> = band.inner.iter().map(|s| s.moved(place)).collect();
         let [e0, e1] = band.ends.map(|p| place.point(p));
         let middle = place.point(band.middle);
         if along {
@@ -370,7 +371,7 @@ impl RipSide {
                 joint,
                 ends: [e1, e0],
                 middle,
-                cut: cut.iter().rev().map(Seg::reversed).collect(),
+                cut: cut.iter().rev().map(Segment::reversed).collect(),
             }
         }
     }
@@ -388,7 +389,7 @@ struct Straight {
 
 impl Straight {
     fn of(side: &RipSide) -> Option<Self> {
-        let [Seg::Line { start: a, end: b }] = side.cut.as_slice() else {
+        let [Segment::Line { start: a, end: b }] = side.cut.as_slice() else {
             return None;
         };
         let [start, end] = side.ends;
@@ -413,11 +414,11 @@ impl Straight {
 /// The stretches of loop `segs` that run along the straight rip edge `line`, its way, within its
 /// ends: each from and to (as places on the loop, see [`place_on`]), with the part of the rip's
 /// new edge beside it. Edges one after another along the line are one stretch.
-fn stretches_along(segs: &[Seg], line: &Straight) -> Vec<(f64, f64, Seg)> {
+fn stretches_along(segs: &[Segment], line: &Straight) -> Vec<(f64, f64, Segment)> {
     let along = |p: Point2| (p - line.start).dot(line.way);
     let mut runs: Vec<(f64, f64, f64, f64)> = Vec::new();
     for (k, g) in segs.iter().enumerate() {
-        let Seg::Line { start: a, end: b } = *g else {
+        let Segment::Line { start: a, end: b } = *g else {
             continue;
         };
         if !(line.on(a) && line.on(b)) || (b - a).dot(line.way) <= 0.0 {
@@ -444,7 +445,7 @@ fn stretches_along(segs: &[Seg], line: &Straight) -> Vec<(f64, f64, Seg)> {
             (
                 from,
                 to,
-                Seg::Line {
+                Segment::Line {
                     start: at(lo),
                     end: at(hi),
                 },
@@ -454,11 +455,11 @@ fn stretches_along(segs: &[Seg], line: &Straight) -> Vec<(f64, f64, Seg)> {
 }
 
 /// A stretch of a loop's new outline, each edge with what it is.
-type Stretch = Vec<(Seg, EdgeFrom)>;
+type Stretch = Vec<(Segment, EdgeFrom)>;
 
 /// A stretch of a loop a rip cuts back: from and to (as places on the loop), the rip's joint and
 /// its new edge there.
-type CutBack = (f64, f64, JointId, Vec<Seg>);
+type CutBack = (f64, f64, JointId, Vec<Segment>);
 
 /// The rip's refusal `why` for `side`.
 const fn refuse(side: &RipSide, why: JointRefusal) -> Refusal {
@@ -494,7 +495,7 @@ pub(crate) fn cut_by_rips(
     sides: &[RipSide],
     budget: &mut Budget,
 ) -> Result<FlatPanel, SheetError> {
-    let loops: Vec<&[Seg]> = flat.outline.loops().collect();
+    let loops: Vec<&[Segment]> = flat.outline.loops().collect();
     let far = flat.outline.outer().iter().map(cross::reach).sum::<f64>() + 1.0;
     let mut on: Vec<Vec<CutBack>> = vec![Vec::new(); loops.len()];
     for side in sides {
@@ -519,8 +520,8 @@ pub(crate) fn cut_by_rips(
             if (m - s).rem_euclid(n) > (e - s).rem_euclid(n) && (e - s).rem_euclid(n) > 0.0 {
                 return Err(refuse(side, JointRefusal::RipAgainstOutline).into());
             }
-            let along = |g: &Seg, line: &Straight| {
-                matches!(g, Seg::Line { .. }) && line.on(g.start()) && line.on(g.end())
+            let along = |g: &Segment, line: &Straight| {
+                matches!(g, Segment::Line { .. }) && line.on(g.start()) && line.on(g.end())
             };
             let whole = match (&straight, loops.get(li)) {
                 (Some(line), Some(l)) => portion(l, s, e).iter().all(|(g, _)| along(g, line)),
@@ -549,7 +550,7 @@ pub(crate) fn cut_by_rips(
             return Err(lost().into());
         }
     }
-    let mut new_loops: Vec<Vec<Seg>> = loops.iter().map(|l| l.to_vec()).collect();
+    let mut new_loops: Vec<Vec<Segment>> = loops.iter().map(|l| l.to_vec()).collect();
     let mut from = flat.from.clone();
     for (li, rips) in on.iter_mut().enumerate() {
         let (Some(lp), Some(was)) = (loops.get(li), flat.from.get(li)) else {
@@ -562,11 +563,7 @@ pub(crate) fn cut_by_rips(
         };
         let mut stretches: Vec<Stretch> = Vec::new();
         for (i, (_, e, joint, cut)) in rips.iter().enumerate() {
-            stretches.push(
-                cut.iter()
-                    .map(|c| (c.clone(), EdgeFrom::Rip(*joint)))
-                    .collect(),
-            );
+            stretches.push(cut.iter().map(|c| (*c, EdgeFrom::Rip(*joint))).collect());
             let next = rips
                 .get((i + 1).checked_rem(rips.len()).unwrap_or(0))
                 .map_or(*e, |r| r.0);
@@ -612,9 +609,9 @@ pub(crate) fn cut_by_rips(
                 next.0 = with_ends(&next.0, Some(end), None);
             }
         }
-        edges.retain(|(s, _)| s.check().is_ok());
+        edges.retain(|(s, _)| crate::seg::check_segment(s).is_ok());
         if let Some(l) = new_loops.get_mut(li) {
-            *l = edges.iter().map(|e| e.0.clone()).collect();
+            *l = edges.iter().map(|e| e.0).collect();
         }
         if let Some(o) = from.get_mut(li) {
             *o = edges.iter().map(|e| e.1).collect();
@@ -622,7 +619,7 @@ pub(crate) fn cut_by_rips(
     }
     let mut it = new_loops.into_iter();
     let outer = it.next().unwrap_or_default();
-    let outline = Outline::new(outer, it.collect()).map_err(|e| {
+    let outline = Outline::of_segments(outer, it.collect()).map_err(|e| {
         SheetError::Defect(SheetDefect::Panel {
             panel,
             fault: e.fault,
@@ -631,28 +628,35 @@ pub(crate) fn cut_by_rips(
     Ok(FlatPanel { outline, from })
 }
 
-/// `s` with its start moved to `a` and its end to `b`, where given: a line's ends, a curve's end
-/// control points, an arc's ends (on its circle within its own check).
-pub(crate) fn with_ends(s: &Seg, a: Option<Point2>, b: Option<Point2>) -> Seg {
-    let mut out = s.clone();
+/// `s` with its start moved to `a` and its end to `b`, where given: a line's, an arc's, an
+/// ellipse arc's and a hyperbola's ends, a curve's end control points (an arc's on its circle
+/// within its own check). A whole circle, which has no ends, is kept.
+pub(crate) fn with_ends(s: &Segment, a: Option<Point2>, b: Option<Point2>) -> Segment {
+    let mut out = *s;
     match &mut out {
-        Seg::Line { start, end } | Seg::Arc { start, end, .. } | Seg::Conic { start, end, .. } => {
+        Segment::Line { start, end }
+        | Segment::Arc { start, end, .. }
+        | Segment::Ellipse { start, end, .. }
+        | Segment::Hyperbola { start, end, .. }
+        | Segment::Cubic { start, end, .. } => {
             *start = a.unwrap_or(*start);
             *end = b.unwrap_or(*end);
         }
-        Seg::Cubic { points } => {
-            let [p0, _, _, p3] = points;
-            *p0 = a.unwrap_or(*p0);
-            *p3 = b.unwrap_or(*p3);
-        }
-        Seg::Bezier { points } => {
+        Segment::Bezier(bz) => {
+            let mut points = bz.controls().to_vec();
             if let (Some(p), Some(a)) = (points.first_mut(), a) {
                 *p = a;
             }
             if let (Some(p), Some(b)) = (points.last_mut(), b) {
                 *p = b;
             }
+            // as many controls as before, so `Bezier::new` (which refuses only a count) takes
+            // them
+            if let Ok(moved) = scx_planar::Bezier::new(&points) {
+                *bz = moved;
+            }
         }
+        _ => {}
     }
     out
 }
@@ -692,14 +696,14 @@ fn join(
     twice: bool,
     budget: &mut Budget,
 ) -> Result<(), Unresolved> {
-    let (Some((last, from_a)), Some((first, from_b))) = (a.last().cloned(), b.first().cloned())
+    let (Some((last, from_a)), Some((first, from_b))) = (a.last().copied(), b.first().copied())
     else {
         return Ok(());
     };
     let made = |x: EdgeFrom, y: EdgeFrom| if matches!(x, EdgeFrom::Rip(_)) { x } else { y };
     let (pa, pb) = (last.end(), first.start());
     let corner = classify(a, b, (&last, &first), far, twice, budget)?;
-    let line = |start: Point2, end: Point2| Seg::Line { start, end };
+    let line = |start: Point2, end: Point2| Segment::Line { start, end };
     match corner {
         Corner::Meet => {}
         Corner::Cross(c) => {
@@ -727,7 +731,7 @@ fn join(
 fn classify(
     a: &Stretch,
     b: &Stretch,
-    (last, first): (&Seg, &Seg),
+    (last, first): (&Segment, &Segment),
     far: f64,
     twice: bool,
     budget: &mut Budget,
@@ -759,7 +763,7 @@ fn classify(
         !twice
             || c.at.distance(pa) + c.at.distance(pb) <= c.at.distance(a_far) + c.at.distance(b_far)
     };
-    let segs = |s: &Stretch| s.iter().map(|e| e.0.clone()).collect::<Vec<Seg>>();
+    let segs = |s: &Stretch| s.iter().map(|e| e.0).collect::<Vec<Segment>>();
     let found: Vec<Crossing> = crossings(&segs(a), &segs(b), budget)?
         .into_iter()
         .filter(here)
@@ -768,13 +772,13 @@ fn classify(
         return Ok(Corner::Cross(c));
     }
     let (Some(ta), Some(tb)) = (
-        last.derivative(1.0).normalized(),
-        first.derivative(0.0).normalized(),
+        last.derivative_at(1.0).normalized(),
+        first.derivative_at(0.0).normalized(),
     ) else {
         return Ok(Corner::Step);
     };
     let (ta, tb) = (*ta, *tb);
-    let ray = |start: Point2, end: Point2| [Seg::Line { start, end }];
+    let ray = |start: Point2, end: Point2| [Segment::Line { start, end }];
     if let Some(c) = nearest(
         crossings(
             &ray(pa, pa + ta * far),
@@ -834,6 +838,7 @@ mod tests {
         clippy::disallowed_methods
     )]
     use super::*;
+    use crate::seg::SegMeasure;
 
     /// The spline through points read off a circle stays near the circle, but by no proved bound:
     /// the measured deviation is what a proof of the carried curve would have to beat.
@@ -852,7 +857,7 @@ mod tests {
             assert_eq!(segs.len(), n - 1);
             let worst = segs
                 .iter()
-                .flat_map(|s| (0..=32).map(move |i| s.point_at(f64::from(i) / 32.0)))
+                .flat_map(|s| (0..=32).map(move |i| s.at(f64::from(i) / 32.0)))
                 .map(|p| (p.distance(Point2::new(0.0, 0.0)) - r).abs())
                 .fold(0.0_f64, f64::max);
             let h = r * core::f64::consts::FRAC_PI_2 / (n - 1) as f64;

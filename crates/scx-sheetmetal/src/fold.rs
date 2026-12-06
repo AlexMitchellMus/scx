@@ -444,7 +444,7 @@ pub fn fold(
                 region
                     .outer()
                     .iter()
-                    .filter_map(crate::seg::Seg::hull)
+                    .filter_map(scx_planar::Segment::bounds)
                     .reduce(Extent2d::union)
                     .map_or(0.0, |b| (b.y_min() + b.y_max()) / 2.0)
             }),

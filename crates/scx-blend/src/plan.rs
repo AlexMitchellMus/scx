@@ -1309,6 +1309,20 @@ impl Plan {
             .find_map(|c| c.trace().and_then(Trace::retried))
     }
 
+    /// The proofs owed for retries its chains' runs took ([`Trace::runs_retried`]), each
+    /// kind once: [`scx_num::cert::Owed::ScxRetry`] for row `PF1616`'s fallback.
+    pub(crate) fn runs_retried(&self) -> Vec<scx_num::cert::Owed> {
+        let mut seen: Vec<scx_num::cert::Owed> = self
+            .chains
+            .iter()
+            .filter_map(|c| c.trace())
+            .flat_map(Trace::runs_retried)
+            .collect();
+        seen.sort();
+        seen.dedup();
+        seen
+    }
+
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {
@@ -2534,7 +2548,6 @@ fn one_surface(body: &Brep, x: EdgeId) -> bool {
     matches!(surfaces.as_slice(), [a, b] if a == b)
 }
 
-/// The edges at `v` besides the `blended` ones, each once.
 /// Whether an edge at vertex `v` is a sheet's free edge: one fin, on one face, and a curve
 /// (a pole's collapsed edge bounds no side of its face).
 pub(crate) fn open_at(body: &Brep, v: VertexId) -> bool {
@@ -2544,11 +2557,17 @@ pub(crate) fn open_at(body: &Brep, v: VertexId) -> bool {
     })
 }
 
+/// The edges at `v` besides the `blended` ones, each once. A collapsed edge (a pole of a
+/// sphere the rim runs through, which a record's body gains on import) is a point: it stands
+/// between no side faces, so it is not one of them (PF1369; the pin's body has no such edge).
 fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>, PlanError> {
     let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
     let mut others = Vec::new();
     for e in vertex.edges() {
         let id = e.id();
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
         if !blended.contains(&id) && !others.contains(&id) {
             others.push(id);
         }
