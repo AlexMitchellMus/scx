@@ -147,6 +147,20 @@ impl<'d> Assembly<'d> {
             .add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))?)
     }
 
+    /// [`Self::edge`] recording `accuracy` (a copy of another body's edge, its accuracy and
+    /// all).
+    pub(crate) fn edge_within(
+        &mut self,
+        curve: Curve,
+        interval: Extent1d,
+        ends: [VertexId; 2],
+        accuracy: Option<Recorded>,
+    ) -> Result<EdgeId, MakeError> {
+        let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends);
+        geom.accuracy = accuracy.map(Arc::new);
+        Ok(self.draft.add_edge(geom)?)
+    }
+
     /// The collapsed edge at `v`: a pole's or an apex's, used once by the face round it.
     pub(crate) fn collapsed(&mut self, v: VertexId) -> Result<EdgeId, MakeError> {
         Ok(self
