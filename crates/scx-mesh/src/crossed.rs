@@ -276,11 +276,7 @@ pub(crate) fn crossed_on(
             poll(cx)?;
             // the hole's centre in the tool's frame: x' = y, y' = -x
             let local = Point2::new(centre.y, -centre.x);
-            let outer = vec![Segment::Circle {
-                centre: local,
-                radius,
-                sense: Sense::Forward,
-            }];
+            let outer = vec![Segment::circle(local, radius, Sense::Forward)];
             let Ok(region) = Region::new(outer, Vec::new(), cx.doc.resolution()) else {
                 return not(NotCrossed::Tool);
             };

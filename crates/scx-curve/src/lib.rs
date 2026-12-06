@@ -66,6 +66,7 @@ mod offset;
 mod open_conic;
 mod pair;
 mod places;
+pub mod planar_closest;
 pub mod plane_of;
 mod point_solve;
 mod projected;
