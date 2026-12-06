@@ -737,3 +737,38 @@ fn faces_not_in_the_body_asked_twice_or_not_finite_are_refused() {
         Err(OffsetFacesError::Stopped)
     );
 }
+
+/// A round continued past its section's feet (PF1203) offsets as its definition, decided up
+/// front: the blend identity rebuilds the moved blend's net on the section only, so it
+/// declines the face, and every point of the offset, past the feet too, lies 2 + 0.5 or
+/// 2 - 0.5 from the spine (the ball's circle continued is still on the torus).
+#[test]
+fn a_round_past_its_feet_offsets_as_its_definition() {
+    let across = Extent1d::new(-0.25, 1.25).unwrap();
+    let face =
+        BlendSurface::placed_across(boss_net(), &Affine::IDENTITY, [false, false], Some(across))
+            .unwrap();
+    assert_eq!(face.across(), Some(across));
+    let s = Surface::Procedural(Arc::new(Procedural::new(Definition::Blend(face)).unwrap()));
+    let whole = round_box(&s);
+    assert!(whole.y_min() < 0.0 && whole.y_max() > 1.0, "{whole:?}");
+    let off = surface_offset_over(&s, 0.5, whole);
+    assert_eq!(off.route, Route::Defined);
+    let from_spine = |q: Point3| {
+        let (a, b) = ((q.x * q.x + q.y * q.y).sqrt() - 12.0, q.z - 2.0);
+        (a * a + b * b).sqrt()
+    };
+    let uvs = grid(whole, 6);
+    for &uv in &uvs {
+        close(from_spine(s.point(uv)), 2.0, 1e-6);
+    }
+    let side = from_spine(off.surface.point(off.map.apply(uvs[0]))) - 2.0;
+    assert!((side.abs() - 0.5).abs() < 1e-6, "{side}");
+    for &uv in &uvs {
+        close(
+            from_spine(off.surface.point(off.map.apply(uv))),
+            2.0 + side,
+            1e-6,
+        );
+    }
+}

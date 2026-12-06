@@ -12,6 +12,9 @@
 //!   may reverse), so the overlap is a product of intervals: a rectangle, or up to two per
 //!   angle where an arc wraps past the other's start (four at most).
 //!
+//! - two patches of one NURBS net: the same uv but for whole turns of a period, so the overlap
+//!   is the rectangles the two extents share, one per turn that meets ([`one_net`]).
+//!
 //! The exact overlap comes first; where there is none, the clip is taken again with the
 //! tolerance as slack: patches that touch within it give a piece of no width, and patches
 //! apart by more than it are empty. Every vertex is clamped into both extents, so it lies
@@ -22,7 +25,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_surface::{Plane, Surface};
 
@@ -54,6 +57,51 @@ pub(super) fn planes(
         .map(|&p| clamp(uv_on(b, a.point(p)), be))
         .collect();
     Some(Overlap { on_a, on_b })
+}
+
+/// The overlap of two patches of one NURBS net, over `ae` and `be` (row PF935): the rectangles
+/// both extents share, the same uv on both surfaces but for whole turns of a `period` (an
+/// extent no wider than its turn meets the other within one turn either way). `None` where no
+/// rectangle has width either way: patches that only touch, along a line of uv or at a corner,
+/// are left to the general method, as is an extent wider than its turn.
+pub(super) fn one_net(
+    ae: &Extent2d,
+    be: &Extent2d,
+    period: [Option<f64>; 2],
+) -> Option<Vec<Overlap>> {
+    let turns = |p: Option<f64>, wa: f64, wb: f64| -> Option<Vec<f64>> {
+        match p {
+            None => Some(vec![0.0]),
+            Some(p) if wa <= p && wb <= p => Some(vec![-p, 0.0, p]),
+            Some(_) => None,
+        }
+    };
+    let (sa, sb) = (ae.size(), be.size());
+    let [pu, pv] = period;
+    let (us, vs) = (turns(pu, sa.x, sb.x)?, turns(pv, sa.y, sb.y)?);
+    let mut out = Vec::new();
+    for &du in &us {
+        for &dv in &vs {
+            let shift = Vec2::new(du, dv);
+            let moved = Extent2d::from_bounds(
+                be.min().x + du,
+                be.min().y + dv,
+                be.max().x + du,
+                be.max().y + dv,
+            )?;
+            let Some(shared) = ae.intersect(moved) else {
+                continue;
+            };
+            let size = shared.size();
+            if size.x <= 0.0 || size.y <= 0.0 {
+                continue;
+            }
+            let on_a = corners(&shared).to_vec();
+            let on_b = on_a.iter().map(|&p| clamp(p - shift, be)).collect();
+            out.push(Overlap { on_a, on_b });
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// The convex polygon `poly` cut to the rectangle `e` grown by `slack`.
