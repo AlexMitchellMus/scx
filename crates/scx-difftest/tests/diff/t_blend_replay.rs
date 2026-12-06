@@ -3265,6 +3265,119 @@ fn run_on_past_vertex(bulge: f64, r: f64) -> (f64, bool) {
     (volume, false)
 }
 
+/// The run-on reference bounded (row PF1367): `run_on_past_vertex`'s trapezoid, against the
+/// same integral `∫ m(rho(t)) |dphi/dt| dt` by 20-point Gauss-Legendre over 2000 pieces in
+/// `s` (`t = 1 - s^2`, the moment's square root at the vertex made smooth), out to the
+/// crossing (`rho = R - r`) or the nearest approach (`drho/dt = 0`), each found by bisection.
+/// They agree to 1e-9 on every bulge the closed forms read, three orders inside the 1e-6
+/// volume bound, so a gap past that bound is the blend's, not the reference's.
+#[test]
+fn the_lobe_run_on_reference_agrees_with_a_gauss_legendre_integral() {
+    let r = 0.5;
+    let a = LOBE_R - r;
+    let moment = |rho: f64| {
+        let u = (rho - a).clamp(0.0, r);
+        let q = (r * r - u * u).max(0.0).sqrt();
+        r * (u * u / 2.0 + a * u) + q.powi(3) / 3.0
+            - r.powi(3) / 3.0
+            - a * ((u / 2.0) * q + (r * r / 2.0) * (u / r).clamp(-1.0, 1.0).asin())
+    };
+    // 20-point Gauss-Legendre nodes and weights, by Newton on P_20
+    let n: u32 = 20;
+    let mut nodes = Vec::with_capacity(20);
+    for k in 1..=n {
+        let mut x = (PI * (f64::from(k) - 0.25) / (f64::from(n) + 0.5)).cos();
+        let mut dp = 1.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for j in 2..=n {
+                let jf = f64::from(j);
+                (p0, p1) = (p1, ((2.0 * jf - 1.0) * x * p1 - (jf - 1.0) * p0) / jf);
+            }
+            dp = f64::from(n) * (x * p1 - p0) / (x * x - 1.0);
+            let dx = p1 / dp;
+            x -= dx;
+            if dx.abs() < 1e-16 {
+                break;
+            }
+        }
+        nodes.push((x, 2.0 / ((1.0 - x * x) * dp * dp)));
+    }
+    let (c, _, _) = lobe(0);
+    for bulge in [47.0, 48.0, 48.5, 49.0, 49.5] {
+        let p = spline_before_lobe(0, bulge);
+        // (rho, drho/dt, dphi/dt) at t
+        let at = |t: f64| {
+            let b = [
+                (1.0 - t).powi(3),
+                3.0 * t * (1.0 - t).powi(2),
+                3.0 * t * t * (1.0 - t),
+                t.powi(3),
+            ];
+            let d = [
+                -3.0 * (1.0 - t).powi(2),
+                3.0 * (1.0 - t).powi(2) - 6.0 * t * (1.0 - t),
+                6.0 * t * (1.0 - t) - 3.0 * t * t,
+                3.0 * t * t,
+            ];
+            let x = (0..4).map(|k| b[k] * p[k][0]).sum::<f64>() - c[0];
+            let y = (0..4).map(|k| b[k] * p[k][1]).sum::<f64>() - c[1];
+            let dx = (0..4).map(|k| d[k] * p[k][0]).sum::<f64>();
+            let dy = (0..4).map(|k| d[k] * p[k][1]).sum::<f64>();
+            let rho = x.hypot(y);
+            (
+                rho,
+                (x * dx + y * dy) / rho,
+                (x * dy - y * dx) / (rho * rho),
+            )
+        };
+        let steps = 100_000;
+        let h = 1.0 / f64::from(steps);
+        let mut end = None;
+        for i in 2..=steps {
+            let t = 1.0 - f64::from(i) * h;
+            let (rho, drho, _) = at(t);
+            let crossed = rho < a;
+            if crossed || drho < 0.0 {
+                let (mut lo, mut hi) = (t, t + h);
+                for _ in 0..200 {
+                    let m = 0.5 * (lo + hi);
+                    let (rm, dm, _) = at(m);
+                    if (crossed && rm < a) || (!crossed && dm < 0.0) {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                end = Some((0.5 * (lo + hi), crossed));
+                break;
+            }
+        }
+        let (t_end, crossed) = end.expect("the spline turns back or reaches the rail");
+        let f = |s: f64| {
+            let (rho, _, dphi) = at(1.0 - s * s);
+            moment(rho) * dphi.abs() * 2.0 * s
+        };
+        let s_end = (1.0 - t_end).sqrt();
+        let pieces = 2000;
+        let mut gl = 0.0;
+        for k in 0..pieces {
+            let (lo, hi) = (
+                s_end * f64::from(k) / f64::from(pieces),
+                s_end * f64::from(k + 1) / f64::from(pieces),
+            );
+            let (m, w) = (0.5 * (lo + hi), 0.5 * (hi - lo));
+            gl += nodes.iter().map(|&(x, wt)| wt * f(m + w * x)).sum::<f64>() * w;
+        }
+        let (reference, crosses) = run_on_past_vertex(bulge, r);
+        assert_eq!(crosses, crossed, "bulge {bulge}");
+        assert!(
+            (reference - gl).abs() < 1e-9,
+            "bulge {bulge}: reference {reference}, Gauss-Legendre {gl}"
+        );
+    }
+}
+
 /// The volume a round of radius `r` on a lobe arc takes off between its two vertices: the
 /// section between the rails less the quarter disc, swept over the arc's 110 degrees (Pappus).
 fn capped_round(r: f64) -> f64 {

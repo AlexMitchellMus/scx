@@ -52,7 +52,7 @@ coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#7 mat
 coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#8 match-truth dof 6
 coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#9 match-truth dof 6
 coincident_tangent_tests.rs::conflicting_dimensions_beside_the_tangent_joint_still_fail refused-by-name named [4, 5]
-coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint unsupported feature missing: one constraint's residual at given values (the pin's constraint_residual; scx-sketch names residuals only of unmet constraints after a solve, PF1362 slice 2 open) pin=built
+coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint match-truth touch-free 2, at the touch point 5
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded skipped-D pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded_with_nothing_given skipped-D pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::an_axis_aligned_line_angle_turned_half_a_turn_is_built_along_it skipped-D pin internals (seed_of) or seed statistics
@@ -267,17 +267,17 @@ tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.000
 tests.rs::a_degree_nine_control_spline_stays_exact_and_closes_a_profile_exactly unsupported curve kind missing: Spline pin=built
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#level match-pin dof 4
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#slanted match-pin dof 4
-tests.rs::a_fillet_folded_through_flat_is_refused_like_a_fold unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
-tests.rs::a_fillet_follows_its_corner_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
-tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference unsupported feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open) pin=built
+tests.rs::a_fillet_folded_through_flat_is_refused_like_a_fold match-truth refused as a fold at step 8
+tests.rs::a_fillet_follows_its_corner_when_the_corner_mirrors match-truth sweep 90.000000 deg, swapped true, lines leave
+tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference match-truth sweep 45.000000 deg kept, lines leave
 tests.rs::a_fit_point_inserted_into_a_closed_spline_keeps_it_closed unsupported curve kind missing: Spline pin=built
 tests.rs::a_fit_point_inserted_into_a_spline_keeps_the_curve_through_its_points unsupported curve kind missing: Spline pin=built
 tests.rs::a_held_solve_that_cannot_succeed_stops_once_it_stalls refused-by-name named [4]
 tests.rs::a_letter_merged_with_its_counter_is_the_filled_letter unsupported feature missing: text outlines (scx-sketch has no text curves) pin=built
 tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole unsupported curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve) pin=built
-tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners) pin=built
-tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends unsupported feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open) pin=built
-tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave unsupported feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open) pin=built
+tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors match-truth ok, swapped true, midpoint residual 4.4e-16
+tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends match-truth ok, swapped false, midpoint residual 8.9e-16
+tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave match-truth sweep 300.000000 deg, swapped true, lines leave
 tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane match-truth dof 0
 tests.rs::a_pierce_constraint_remaps_its_point skipped-D pin internals (ConstraintKind::remap, the document model's renumbering); no solve
 tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused refused-by-name named [0]
@@ -465,4 +465,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 467, match-pin 73, match-truth 195, refused-by-name 12, skipped-D 72, unsupported 115
+# totals 467, match-pin 73, match-truth 202, refused-by-name 12, skipped-D 72, unsupported 108
