@@ -30,7 +30,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::error::OffsetError;
+use crate::error::{OffsetDefect, OffsetError};
 
 /// The far end of a station meet ([`station_meet`]).
 #[derive(Debug, Clone, Copy)]
@@ -120,6 +120,7 @@ fn station(
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
+/// [`OffsetDefect::NotFinite`] where the cubic deviates by no finite distance (PF1549).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn station_meet(
     [sa, sb]: [&Surface; 2],
@@ -263,17 +264,7 @@ pub(crate) fn station_meet(
             .map(|(t, p)| (c.point(*t) - *p).length())
             .fold(0.0_f64, f64::max);
         if dev <= within {
-            // a non-finite deviation or bound gives no accuracy to record: no stations, never a
-            // zero (exact) claim
-            let Some(acc) = Accuracy::new(Length::from_mm(dev + bound)) else {
-                return Ok(None);
-            };
-            let record = Arc::new(Recorded {
-                acc,
-                basis: Basis::Sampled {
-                    owed: Owed::CreaseStations,
-                },
-            });
+            let record = sampled_record(dev + bound, Owed::CreaseStations)?;
             return Ok(Some(Stations { curve: c, record }));
         }
         // a cubic's error falls with the spans; where doubling them no longer brings it down
@@ -420,6 +411,22 @@ pub(crate) fn creases(
     Ok(out)
 }
 
+/// The record of a sampled curve that deviates `dev_mm` from its samples, owed `owed`.
+///
+/// # Errors
+///
+/// [`OffsetDefect::NotFinite`] where `dev_mm` is not finite: the sampling failed, which says
+/// nothing of whether the faces meet, so it is neither a missing meet nor a zero (exact)
+/// claim (PF1549).
+pub(crate) fn sampled_record(dev_mm: f64, owed: Owed) -> Result<Arc<Recorded>, OffsetError> {
+    let acc = Accuracy::new(Length::from_mm(dev_mm))
+        .ok_or(OffsetError::Defect(OffsetDefect::NotFinite { owed }))?;
+    Ok(Arc::new(Recorded {
+        acc,
+        basis: Basis::Sampled { owed },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +481,25 @@ mod tests {
                 "{t}: {p:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_non_finite_deviation_is_a_defect_not_a_missing_meet() {
+        for dev in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for owed in [Owed::TracedSpan, Owed::CreaseStations] {
+                assert_eq!(
+                    sampled_record(dev, owed),
+                    Err(OffsetError::Defect(OffsetDefect::NotFinite { owed }))
+                );
+            }
+        }
+        let r = sampled_record(0.25, Owed::TracedSpan).unwrap();
+        assert!((r.acc.length().mm() - 0.25).abs() < 1e-15);
+        assert!(matches!(
+            r.basis,
+            Basis::Sampled {
+                owed: Owed::TracedSpan
+            }
+        ));
     }
 }

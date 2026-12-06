@@ -45219,6 +45219,25 @@ PF1241's `onto_knots`), so nothing was left there.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
 
+## boolean29 port slice 2 as built (12-06)
+
+PF1549: `scx_offset::thicken::traced_meet` recorded `Accuracy::ZERO` (an exact claim) on a
+traced span whose deviation was not finite. A non-finite deviation is a failed trace, which
+says nothing of whether the faces meet, so it is now refused as a defect,
+`OffsetDefect::NotFinite { owed }` (`owed` names the meet: `TracedSpan` or `CreaseStations`).
+It is never read as a missing meet (`None`) or as exact. `stations::station_meet` did the
+same: it returned `None` since f101c96e5 and now refuses the same way. Both sites take their
+record from one helper, `stations::sampled_record`. Every caller passes the error up with
+`?`: thicken's layer catches only `OffsetError::Faces`, and `join` passes the creases' error
+up. No other such site is left in scx-offset. `scx_boolean::faceface` and
+`scx_local::replace::cap` have the same `unwrap_or(Accuracy::ZERO)` shape; that is row PF1570.
+- Mapping: no pin function (the pin has no accuracy record); a repair of scx's own record.
+- Results: none move (finite deviations record as before).
+- Cost: none (one check per sampled meet).
+- Tests: scx-offset `stations::tests::a_non_finite_deviation_is_a_defect_not_a_missing_meet`.
+  No tests removed.
+- sampled: none new (the spans stay `Owed::TracedSpan` / `Owed::CreaseStations`). retries:
+  none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## boolean28 port slice 1 as built (12-06, area-boolean28-1): PF670 R2, bands where nested walls cannot be told apart
 
 The coordinator's 12-06 ruling "walls within a few zones" (R2), as amended (only below stage 4's small-angle bar,
