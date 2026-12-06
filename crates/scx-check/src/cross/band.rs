@@ -48,6 +48,16 @@
 //! but a fold, so smooth joints are banded too, as wide as at the smoothest crease. A pair of
 //! pieces takes the smaller of the two bounds each proves.
 //!
+//! **Measured edges** (row `PF1483`). A record's stated accuracy can be the allowance itself
+//! (rig 1525's blend corners: 6.4e-4 on edges whose pcurve images lie within 1e-13 of the
+//! edge), and then neither the bands nor the far end of a short edge have any margin. Where
+//! a face's accuracy on the edge is recorded past the zone, the pcurve's image is measured
+//! against the edge instead ([`image_gap`]: a certified bound by the mean value theorem over
+//! halved pieces of the edge), and the smaller of the two is the side's accuracy. Both bound
+//! the distance the proof reads, `|S_a(p_a(t)) - C(t)|`, so the proof is unchanged. A smooth
+//! joint's band is cut to [`WIDEST`] of the box (G-25 P2); a band still not proved is not
+//! taken, and the pair is asked whole as before.
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -239,7 +249,9 @@ fn band_of(
     };
     // At a smooth joint the faces part at second order; the band there is as wide as at the
     // smoothest crease, a choice of method like `APART` (the proof holds at any width).
-    let theta = crate::parting(edge, body.resolution().zone().mm())?;
+    let zone = body.resolution().zone().mm();
+    let theta = crate::parting(edge, zone)?;
+    let smooth = theta >= core::f64::consts::PI - crate::SMOOTH;
     let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
@@ -264,6 +276,14 @@ fn band_of(
         if on.min() != t0 || on.max() != t1 {
             return None;
         }
+        // Where the accuracy is recorded past the zone, the pcurve's image is measured
+        // against the edge too (module doc, "Measured edges").
+        let acc = if acc > zone {
+            image_gap(face.surface(), pcurve, curve, (t0, t1), zone, acc, budget)
+                .map_or(acc, |g| g.min(acc))
+        } else {
+            acc
+        };
         // The edge runs along a side of the box: across it the pcurve's enclosure lies within
         // `off` of the side (its rounding), which the pieces' slack carries.
         let p = pcurve.enclose_over(t0, t1);
@@ -283,6 +303,13 @@ fn band_of(
         let [su, sv] = speeds(surface, bx)?;
         let (speed, along_speed) = if across == 0 { (su, sv) } else { (sv, su) };
         let width = reach / speed * (1.0 - 8.0 * f64::EPSILON);
+        // At a smooth joint the band is cut to the widest share (G-25 P2): the proof holds
+        // at any width, and the faces part there only at second order.
+        let width = if smooth {
+            width.min(WIDEST * (hi - lo))
+        } else {
+            width
+        };
         if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo) && off <= width) {
             return None;
         }
@@ -324,6 +351,79 @@ fn band_of(
         n *= 2;
     }
     None
+}
+
+/// A certified bound, in mm, on how far the image `S(p(t))` of the pcurve `p` on `surface`
+/// lies from the edge's point `C(t)` over `[t0, t1]` (module doc, "Measured edges"); `None`
+/// when the budget runs out, an enclosure fails, or the bound is not under `cap`.
+///
+/// Over a piece `[a, b]` with middle `m`, `|g(t)| <= |g(m)| + (b - a) / 2 sup |g'|` for
+/// `g = S o p - C` (the mean value theorem), `g' = S_u u' + S_v v' - C'` enclosed over the
+/// piece. A piece is halved until its derivative term is within the larger of the zone and
+/// `|g(m)|`: the bound is then within the zone, or twice the measured gap, of the gap. An
+/// adaptive subdivision by that stated error bound, not a retry.
+fn image_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (t0, t1): (f64, f64),
+    zone: f64,
+    cap: f64,
+    budget: &mut Budget,
+) -> Option<f64> {
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    let mut worst = 0.0f64;
+    let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
+        .map(|k| {
+            let at = |k: usize| {
+                if k >= FIRST_PIECES {
+                    t1
+                } else {
+                    t0 + (t1 - t0) * (k as f64 / FIRST_PIECES as f64)
+                }
+            };
+            (at(k), at(k + 1))
+        })
+        .collect();
+    while let Some((a, b)) = todo.pop() {
+        budget.charge(1).ok()?;
+        let m = 0.5 * (a + b);
+        let (c, s) = (curve.point(m), surface.point(pcurve.point(m)));
+        // The rounding of the two evaluations, far past what they leave.
+        let far = [c.x, c.y, c.z, s.x, s.y, s.z]
+            .iter()
+            .fold(1.0f64, |f, x| f.max(x.abs()));
+        let at_m = (s - c).length() + 64.0 * f64::EPSILON * far;
+        let jet = pcurve.enclose_jet_over(a, b);
+        let uv = Extent2d::from_bounds(
+            jet.point.x.lo,
+            jet.point.y.lo,
+            jet.point.x.hi,
+            jet.point.y.hi,
+        )?;
+        let (du, dv) = (jet.d[0].x, jet.d[0].y);
+        let dc = curve.enclose_jet_over(a, b).d[0];
+        let mut dg = [Ivl::from(0.0); 3];
+        for ((g, axis), c) in dg.iter_mut().zip(axes()).zip([dc.x, dc.y, dc.z]) {
+            let al = surface.along(axis, uv)?;
+            *g = al.du * du + al.dv * dv - c;
+        }
+        let slope = Vec3::new(dg[0], dg[1], dg[2]).norm().hi;
+        let term = (Ivl::from(0.5 * (b - a)) * Ivl::from(slope)).hi * up;
+        if !term.is_finite() {
+            return None;
+        }
+        if term <= zone.max(at_m) || m <= a || m >= b {
+            worst = worst.max((at_m + term) * up);
+            if worst >= cap {
+                return None;
+            }
+        } else {
+            todo.push((a, m));
+            todo.push((m, b));
+        }
+    }
+    Some(worst)
 }
 
 /// Whether the bands cut into `n` pieces along the edge are proved (module doc); `None` when
