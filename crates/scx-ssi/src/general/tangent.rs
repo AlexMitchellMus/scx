@@ -139,8 +139,16 @@ fn answer(
         return Err(Cut::Undecided);
     }
     let mut tr = Tracer::new(s, [*ae, *be], tol, size);
-    // The valleys first, then the middles of the pairs where the normals may be parallel.
-    let seeds: Vec<[f64; 4]> = valleys
+    // The valleys first, then the middles of the pairs where the normals may be parallel,
+    // then those pairs again, each seeded as the pin's node pair is, by a point of each
+    // surface near the other: the feet on both pieces of the middle of the box the two
+    // pieces share (PF52, #24174 and #24307 on fitted nets: the middles of long pieces' uv
+    // windows lie millimetres apart, past the pin's hundredth of the model size, and every
+    // seed was passed over). All seeds are decided up front; a foot seed on a curve already
+    // traced is passed over as any seed is. A pair whose middle has no foot on a piece adds
+    // no second seed.
+    // perf: two inversions per parallel pair, and the seeds they add (PF52 slice report).
+    let mut seeds: Vec<[f64; 4]> = valleys
         .iter()
         .map(|c| c.uv)
         .chain(
@@ -150,6 +158,17 @@ fn answer(
         )
         .map(|[p, q]| [p.x, p.y, q.x, q.y])
         .collect();
+    for p in survey.parallel_pairs() {
+        let mid = p.region().mid();
+        let mut foot = |s: &Surface, uv: &Extent2d| {
+            s.invert(mid, None, Some(uv), budget, stop)
+                .ok()
+                .map(|i| i.into_foot().at)
+        };
+        if let (Some(fa), Some(fb)) = (foot(a, &p.a.uv), foot(b, &p.b.uv)) {
+            seeds.push([fa.x, fa.y, fb.x, fb.y]);
+        }
+    }
     let (runs, mut nodes, crossings) = runs(&mut tr, &seeds, tol, size, budget, stop)?;
     let reach = node_reach(tol, size);
     let mut runs = split_at_nodes(&tr, runs, &mut nodes, reach, budget, stop)?;

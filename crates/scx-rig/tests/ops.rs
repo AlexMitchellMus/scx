@@ -1256,4 +1256,146 @@ fn a_hole_touches_the_floor_of_a_groove_turned_about_its_own_edge() {
     // one shell about one solid region, as the block (scx counts the outside's side too)
     assert_eq!(drilled.shells().len(), block.shells().len());
     assert_eq!(drilled.regions().len(), block.regions().len());
+
+/// The pin's twisted strip (#19957; #24174, #24307, rows PF52 and PF72): a 2 mm thickened
+/// ruled loft between a 100 mm line along x at z = 0 and one along y at z = 100, intersected
+/// and joined with its copy turned about the z axis. The strip is the saddle
+/// x = (1 - t) w, y = t w, z = 100 t offset by ±1 mm along its normal, and its end faces are
+/// saddles: the turned copy's cross them along two lines through the origin and touch there
+/// (zero normal curvature along both at a quarter turn, #24174; a branch point at other
+/// angles, #24307). The pin refused both operations (end faces taken for one surface; the
+/// crossing curves split beside the branch point, the loop left open). Expected values, the
+/// pin test's numerical integrations: each strip 17215.0799 mm³, the common part 400.0143 mm³
+/// at 90°, 461.9442 mm³ at 60° and 400.0149 mm³ at 89.9°; the join is their sum less it.
+#[test]
+fn a_twisted_strip_joins_and_meets_its_turned_copy() {
+    let lines = [
+        list(&[line([50.0, 0.0, 0.0], [-50.0, 0.0, 0.0])]),
+        list(&[line([0.0, 50.0, 100.0], [0.0, -50.0, 100.0])]),
+    ];
+    let p = format!(
+        r#"{{"cap": false, "degree": 1, "sections": {}}}"#,
+        list(&lines)
+    );
+    let sheet = go("loft", &p, &[]).unwrap();
+    let strip = go(
+        "thicken",
+        r#"{"thickness": 2.0, "symmetric": true}"#,
+        &[&sheet],
+    )
+    .unwrap();
+    let one = volume(&strip);
+    assert!((one - 17215.0799).abs() < 1e-6 * one, "{one}");
+    for (turn, common) in [
+        (-FRAC_PI_2, 400.0143),
+        (-FRAC_PI_3, 461.9442),
+        ((-89.9f64).to_radians(), 400.0149),
+    ] {
+        let (s, c) = (turn.sin(), turn.cos());
+        let m = format!(
+            "{{\"matrix\": [[{c:?}, {:?}, 0.0, 0.0], [{s:?}, {c:?}, 0.0, 0.0], \
+             [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}}",
+            -s
+        );
+        let turned = go("transform", &m, &[&strip]).unwrap();
+        let other = volume(&turned);
+        assert!((one - other).abs() < 1e-6 * one, "{turn}: {one} vs {other}");
+        let met = go("boolean", r#"{"op": "intersect"}"#, &[&strip, &turned])
+            .unwrap_or_else(|e| panic!("{turn} intersect: {e:?}"));
+        let got = volume(&met);
+        assert!(
+            (got - common).abs() < 1e-5 * common,
+            "{turn}: {got} vs {common}"
+        );
+        let joined = go("boolean", r#"{"op": "union"}"#, &[&strip, &turned])
+            .unwrap_or_else(|e| panic!("{turn} union: {e:?}"));
+        let j = volume(&joined);
+        assert!(
+            (j + got - 2.0 * one).abs() < 1e-6 * one,
+            "{turn}: {j} + {got} vs {}",
+            2.0 * one
+        );
+    }
+}
+
+/// The pin's hole touching the floor of a swept groove (#24082, row PF52, `sweep_options_tests`
+/// `hole_touches_the_floor_of_a_swept_groove`): the block `[-20, 20] x [0, 40] x [-20, 0]`
+/// less a lower half disc of radius R = 4 about `(0, 16.8, 0)` swept along 6 down -z and a
+/// quarter turn of radius R about its diameter, and the same groove turned a half turn about
+/// the z axis through the disc's centre (a cylinder R over 6 and a hemisphere below it), less
+/// a hole of radius r = 3.1 up from the bottom to the hemisphere's equator whose axis is
+/// R - r from the sphere's centre, so it touches the groove's floor at one point. The pin's
+/// trace of that touch left spans shorter than the tolerance at its singular end, refused.
+/// The volume, the pin test's closed form: 32000 - pi R^2 6 - 2/3 pi R^3 - pi r^2 14
+/// + 32/3 R^3 K, K = b/8 - sin(4b)/32 - sin^3(2b)/24, sin^2 b = r / R.
+#[test]
+fn a_hole_touching_the_floor_of_a_swept_groove_is_cut_whole() {
+    let (big_r, r) = (4.0f64, 3.1f64);
+    let b = (r / big_r).sqrt().asin();
+    let k = b / 8.0 - (4.0 * b).sin() / 32.0 - (2.0 * b).sin().powi(3) / 24.0;
+    let want =
+        32_000.0 - PI * big_r * big_r * 6.0 - 2.0 / 3.0 * PI * big_r.powi(3) - PI * r * r * 14.0
+            + 32.0 / 3.0 * big_r.powi(3) * k;
+    assert!((want - 31_236.592_990_994).abs() < 1e-9, "{want}");
+    let rect = list(&[
+        line([-20.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
+        line([20.0, 0.0, 0.0], [20.0, 40.0, 0.0]),
+        line([20.0, 40.0, 0.0], [-20.0, 40.0, 0.0]),
+        line([-20.0, 40.0, 0.0], [-20.0, 0.0, 0.0]),
+    ]);
+    let block = go(
+        "extrude",
+        &format!(
+            r#"{{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, -1.0],
+            "distance": 20.0, "draft": 0.0, "profile": {rect}}}"#
+        ),
+        &[],
+    )
+    .unwrap();
+    // The groove as its two pieces: the disc of radius R about (0, 16.8) from z = -6 to 0,
+    // and the ball of radius R about (0, 16.8, -6). (The pin's sweep of the half disc, whose
+    // diameter lies on the quarter turn's axis, is refused here: `tight_arc`, row PF1530.)
+    let disc = go(
+        "extrude",
+        &format!(
+            r#"{{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, -1.0],
+            "distance": 6.0, "draft": 0.0, "profile": {}}}"#,
+            list(&[round(
+                [0.0, 16.8, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                big_r
+            )])
+        ),
+        &[],
+    )
+    .unwrap();
+    let ball = go(
+        "make_sphere",
+        r#"{"center": [0.0, 16.8, -6.0], "radius": 4.0}"#,
+        &[],
+    )
+    .unwrap();
+    let cut = go("boolean", r#"{"op": "subtract"}"#, &[&block, &disc]).unwrap();
+    let cut = go("boolean", r#"{"op": "subtract"}"#, &[&cut, &ball]).unwrap();
+    let hole = go(
+        "extrude",
+        &format!(
+            r#"{{"cap": true, "corner": "curvature", "direction": [0.0, 0.0, 1.0],
+            "distance": 14.0, "draft": 0.0, "profile": {}}}"#,
+            list(&[round(
+                [0.0, 15.9, -20.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                r
+            )])
+        ),
+        &[],
+    )
+    .unwrap();
+    let drilled = go("boolean", r#"{"op": "subtract"}"#, &[&cut, &hole])
+        .unwrap_or_else(|e| panic!("hole tangent to the groove floor: {e:?}"));
+    let v = volume(&drilled);
+    assert!((v - want).abs() < 1e-3, "{v} against {want}");
+    assert_eq!(drilled.shells().count(), 1, "{v}");
 }
