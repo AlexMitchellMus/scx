@@ -12,26 +12,34 @@
 //! <what>`. Faces are picked by record index: on a body scx built (the whole-case chain) the
 //! record's order means nothing and a face pick holds no place, so that lands unsupported as
 //! `split_faces faces on a built body`.
+//!
+//! `split_body` (`tool`) and `split_body_by_sheet` (`face`, the second operand the sheet):
+//! `scx_boolean::split` of the body by the traced tool's surface (mapped as for
+//! `split_faces`, covering the whole body's box) or by the sheet with its record face `face`
+//! naming the sides. As the pin's kernel `split_body` hands them back, the result is one body
+//! per part: the parts behind the tool first, then those in front, each lump its own body
+//! (`Brep::part`), and the body whole where the tool leaves a side empty.
 
-use scx_boolean::Tool;
+use scx_boolean::{Sides, Tool};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId};
 use scx_import_sc::Value as Json;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::json::{field, get, num, nums};
-use crate::ops::Ran;
+use crate::ops::{Outputs, Ran};
 use crate::profile::{point, vector};
 use crate::{Land, Operand, input, landed};
 
 /// A whole turn, within rounding of the traced degrees.
 const TURN_DEG: f64 = 360.0 - 1e-9;
 
-fn unsupported(what: &str) -> Land {
-    Land::Unsupported(format!("split_faces {what}"))
+fn unsupported(op: &str, what: &str) -> Land {
+    Land::Unsupported(format!("{op} {what}"))
 }
 
 /// A traced range `[a, b]`.
@@ -42,11 +50,16 @@ fn range(j: &Json) -> Option<(f64, f64)> {
     }
 }
 
-/// The eight corners of each picked face's box: `None` for a face with no box.
-fn corners(body: &Brep, faces: &[FaceId]) -> Option<Vec<Point3>> {
-    let mut out = Vec::with_capacity(8 * faces.len());
-    for &f in faces {
-        let b = body.face(f)?.bounding_box()?;
+/// What a tool of `op` must reach past: the picked faces, or the whole body.
+fn reach(op: &str) -> &'static str {
+    if op == "split_faces" { "faces" } else { "body" }
+}
+
+/// The eight corners of each box in `boxes`: `None` where one is missing.
+fn corners(boxes: impl IntoIterator<Item = Option<Extent3d>>) -> Option<Vec<Point3>> {
+    let mut out = Vec::new();
+    for b in boxes {
+        let b = b?;
         let (lo, hi) = (b.min(), b.max());
         for k in 0..8 {
             out.push(Point3::new(
@@ -66,9 +79,9 @@ fn frame(spec: &Json) -> Option<Frame> {
     Frame::new(o, x.cross(y), x)
 }
 
-/// One traced tool as a surface covering `pts`, or why it is not mapped.
-fn tool(t: &Json, pts: &[Point3]) -> Result<Surface, Land> {
-    let bad = || input("split_faces", "tool");
+/// One traced tool of `op` as a surface covering `pts`, or why it is not mapped.
+fn tool(op: &str, t: &Json, pts: &[Point3]) -> Result<Surface, Land> {
+    let bad = || input(op, "tool");
     if let Some(spec) = field(t, "plane") {
         let f = frame(spec).ok_or_else(bad)?;
         let (u, v) = (
@@ -82,7 +95,10 @@ fn tool(t: &Json, pts: &[Point3]) -> Result<Surface, Land> {
             (u.0..=u.1).contains(&a) && (v.0..=v.1).contains(&b)
         });
         if !inside {
-            return Err(unsupported("tool plane short of the faces"));
+            return Err(unsupported(
+                op,
+                &format!("tool plane short of the {}", reach(op)),
+            ));
         }
         return Ok(Surface::Plane(Plane::new(f)));
     }
@@ -94,14 +110,17 @@ fn tool(t: &Json, pts: &[Point3]) -> Result<Surface, Land> {
             range(get(spec, "height")).ok_or_else(bad)?,
         );
         if a.1 - a.0 < TURN_DEG {
-            return Err(unsupported("tool cylinder short of a turn"));
+            return Err(unsupported(op, "tool cylinder short of a turn"));
         }
         let o = f.origin();
         if !pts
             .iter()
             .all(|p| (h.0..=h.1).contains(&(*p - o).dot(f.z().into())))
         {
-            return Err(unsupported("tool cylinder short of the faces"));
+            return Err(unsupported(
+                op,
+                &format!("tool cylinder short of the {}", reach(op)),
+            ));
         }
         let c = Cylinder::new(f, Length::from_mm(r), Sense::Forward).map_err(|_| bad())?;
         return Ok(Surface::Cylinder(c));
@@ -110,7 +129,7 @@ fn tool(t: &Json, pts: &[Point3]) -> Result<Surface, Land> {
         .as_object()
         .and_then(|m| m.keys().next().map(str::to_owned))
         .unwrap_or_default();
-    Err(unsupported(&format!("tool {kind}")))
+    Err(unsupported(op, &format!("tool {kind}")))
 }
 
 /// `split_faces` of one operand.
@@ -119,7 +138,7 @@ pub(crate) fn split_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         return Err(input("split_faces", "one operand"));
     };
     let Some(ix) = o.index else {
-        return Err(unsupported("faces on a built body"));
+        return Err(unsupported("split_faces", "faces on a built body"));
     };
     let at = get(p, "faces")
         .as_array()
@@ -132,12 +151,16 @@ pub(crate) fn split_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
                 .ok_or_else(|| input("split_faces", "face out of range"))
         })
         .collect::<Result<Vec<FaceId>, Land>>()?;
-    let pts = corners(o.body, &at).ok_or_else(|| input("split_faces", "face box"))?;
+    let pts = corners(
+        at.iter()
+            .map(|&f| o.body.face(f).and_then(scx_brep::Face::bounding_box)),
+    )
+    .ok_or_else(|| input("split_faces", "face box"))?;
     let surfaces = get(p, "tools")
         .as_array()
         .ok_or_else(|| input("split_faces", "tools"))?
         .iter()
-        .map(|t| tool(t, &pts))
+        .map(|t| tool("split_faces", t, &pts))
         .collect::<Result<Vec<Surface>, Land>>()?;
     let tools: Vec<Tool<'_>> = surfaces.iter().map(Tool::Surface).collect();
     scx_boolean::split_faces(o.body, &at, &tools, cx)
@@ -146,4 +169,75 @@ pub(crate) fn split_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
             work: d.report.work,
         })
         .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// The parts of a split, one body each: the lumps behind the tool, then those in front
+/// (each side's by region id); the body whole where a side is empty, as the pin's kernel
+/// `sliced` returns it.
+fn parts(sides: Sides, cx: &Cx<'_>) -> Result<Outputs, Land> {
+    let Sides { done, front, back } = sides;
+    let work = done.report.work;
+    if front.is_empty() || back.is_empty() {
+        return Ok(Outputs {
+            bodies: vec![done.body],
+            work,
+        });
+    }
+    let bodies = back
+        .iter()
+        .chain(&front)
+        .map(|&r| {
+            done.body
+                .part(&[r], cx.doc)
+                .map(|(b, _)| b)
+                .map_err(|e| landed(e.kind(), e.name()))
+        })
+        .collect::<Result<Vec<Brep>, Land>>()?;
+    Ok(Outputs { bodies, work })
+}
+
+/// `split_body` of one operand by its traced `tool`.
+pub(crate) fn split_body(
+    p: &Json,
+    inputs: &[Operand<'_>],
+    cx: &mut Cx<'_>,
+) -> Result<Outputs, Land> {
+    let [o] = inputs else {
+        return Err(input("split_body", "one operand"));
+    };
+    let pts = corners([o.body.bounding_box()]).ok_or_else(|| input("split_body", "body box"))?;
+    let by = tool("split_body", get(p, "tool"), &pts)?;
+    let sides = scx_boolean::split(o.body, &Tool::Surface(&by), cx)
+        .map_err(|e| landed(e.kind(), e.name()))?;
+    parts(sides, cx)
+}
+
+/// `split_body_by_sheet` of the first operand by the second, a sheet, its record face `face`
+/// naming the sides.
+pub(crate) fn split_body_by_sheet(
+    p: &Json,
+    inputs: &[Operand<'_>],
+    cx: &mut Cx<'_>,
+) -> Result<Outputs, Land> {
+    let [o, sheet] = inputs else {
+        return Err(input("split_body_by_sheet", "two operands"));
+    };
+    let Some(ix) = sheet.index else {
+        return Err(unsupported("split_body_by_sheet", "face on a built sheet"));
+    };
+    let facing = get(p, "face")
+        .as_u64()
+        .and_then(|i| usize::try_from(i).ok())
+        .and_then(|i| ix.faces.get(i).copied())
+        .ok_or_else(|| input("split_body_by_sheet", "face"))?;
+    let sides = scx_boolean::split(
+        o.body,
+        &Tool::Sheet {
+            sheet: sheet.body,
+            facing,
+        },
+        cx,
+    )
+    .map_err(|e| landed(e.kind(), e.name()))?;
+    parts(sides, cx)
 }

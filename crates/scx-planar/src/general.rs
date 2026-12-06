@@ -449,7 +449,7 @@ fn within(b: &IP, j: Point2, rho2: Iv) -> bool {
 pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
     let (pa, pb) = (param_of_shape(a), param_of_shape(b));
     let r = reach(a).max(reach(b));
-    let rho = 4.0 * (r * res).sqrt() + 4.0 * res;
+    let rho = crate::contact::joint_reach(r, res);
     let rho2 = Iv::exact(rho * rho);
     let ires = Iv::exact(res);
     let small = res / 16.0;

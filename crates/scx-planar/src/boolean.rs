@@ -38,6 +38,7 @@ use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
+use crate::contact::joint_reach;
 use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
 use scx_num::vector2d::Vec2;
 
@@ -309,7 +310,7 @@ fn arrange_boolean(
     };
     let arrangement = arrange(&atoms, &cuts, &sides, res, table.len())?;
     let kept = select(&arrangement, op);
-    let loops = trace(&kept, Touches::Crossings, &|_, _| None)?;
+    let loops = trace(&kept, Touches::Crossings, res.zone().mm(), &|_, _| None)?;
     // A pinch here is a meet within the resolution the crossings found: undecided, as
     // before profiles learnt touches.
     let built = regions(
@@ -1943,13 +1944,22 @@ pub(crate) type ExactLoop<'a> = dyn Fn(&[Segment], &[usize]) -> Restored + 'a;
 /// The traced loops: each a list of kept pieces, in order. `exact` gives a piece's heading
 /// at its start or end (as [`heading`]) where its own geometry does not stand for the curve
 /// (a chord at a sampled touch); `None` takes [`heading`].
+///
+/// At each vertex the loop takes the first clockwise turn from the way back. With decided
+/// touches (`zone` the resolution's), pieces that [`leave_same_way`] count as one direction
+/// and their curvature orders them, as the pin's `first_turn` (sketch `profiles.rs`): a
+/// vertex merged within the zone tilts a tangent arc's heading by about the zone over its
+/// radius, and the turn that tilt picked lost the regions where two arcs leave along one
+/// line (PF1441).
 pub(crate) fn trace<'k>(
     kept: &'k [Kept],
     touches: Touches,
+    zone: f64,
     exact: &HeadingAt<'_>,
 ) -> Result<Vec<Vec<&'k Kept>>, RegionBooleanError> {
     let heading = |k: &Kept, at_end: bool| exact(k, at_end).unwrap_or_else(|| heading(k, at_end));
     let defect = || RegionBooleanError::Defect;
+    let decided = touches == Touches::Decided;
     let mut out_of: BTreeMap<usize, Vec<(usize, &Kept)>> = BTreeMap::new();
     for (i, k) in kept.iter().enumerate() {
         out_of.entry(k.from.id).or_default().push((i, k));
@@ -1969,35 +1979,61 @@ pub(crate) fn trace<'k>(
             // The way back's own curvature: the incoming piece reversed.
             let bend_back = -bend;
             let cands = out_of.get(&last.to.id).ok_or_else(defect)?;
-            let mut best: Option<(usize, &Kept, f64, f64)> = None;
+            // (index, piece, clockwise turn from the way back, curvature)
+            let mut turns: Vec<(usize, &Kept, f64, f64)> = Vec::with_capacity(cands.len());
             for &(c, k) in cands {
                 if used.contains(&c) && c != start {
                     continue;
                 }
                 let (theta, kappa) = heading(k, false);
                 let mut cw = (back - theta).rem_euclid(TAU);
-                if !(1e-9..=TAU - 1e-9).contains(&cw) {
+                let along_back = if decided {
+                    leave_same_way(cw.min(TAU - cw), bend_back - kappa, along(last, k, zone))
+                } else {
+                    !(1e-9..=TAU - 1e-9).contains(&cw)
+                };
+                if along_back {
                     // Leaving along the way back: a piece bending right of the way back's
                     // own bend (a circle the incoming line touches, met from inside the
                     // turn) is the first met turning clockwise; one bending left, or the way
                     // back itself, the last.
                     let slack = 1e-12 * (1.0 + bend_back.abs());
-                    cw = if touches == Touches::Decided && kappa < bend_back - slack {
+                    cw = if decided && kappa < bend_back - slack {
                         0.0
                     } else {
                         TAU
                     };
                 }
-                let better = match best {
-                    None => true,
-                    Some((_, _, bcw, bk)) => {
-                        cw < bcw - 1e-9 || ((cw - bcw).abs() <= 1e-9 && kappa > bk)
-                    }
-                };
-                if better {
-                    best = Some((c, k, cw, kappa));
-                }
+                turns.push((c, k, cw, kappa));
             }
+            let best = if decided {
+                // Of the first turns, the one bending most to the left; between equal bends
+                // (two lines) the turns decide.
+                let first = turns.iter().copied().min_by(|a, b| a.2.total_cmp(&b.2));
+                turns
+                    .iter()
+                    .copied()
+                    .filter(|t| {
+                        first.is_some_and(|f| {
+                            leave_same_way(t.2 - f.2, t.3 - f.3, along(t.1, f.1, zone))
+                        })
+                    })
+                    .min_by(|a, b| b.3.total_cmp(&a.3).then(a.2.total_cmp(&b.2)))
+            } else {
+                let mut best: Option<(usize, &Kept, f64, f64)> = None;
+                for t in turns {
+                    let better = match best {
+                        None => true,
+                        Some((_, _, bcw, bk)) => {
+                            t.2 < bcw - 1e-9 || ((t.2 - bcw).abs() <= 1e-9 && t.3 > bk)
+                        }
+                    };
+                    if better {
+                        best = Some(t);
+                    }
+                }
+                best
+            };
             let (next, k, _, _) = best.ok_or_else(defect)?;
             if next == start {
                 break;
@@ -2009,6 +2045,37 @@ pub(crate) fn trace<'k>(
         loops.push(lp);
     }
     Ok(loops)
+}
+
+/// How far along two pieces meeting at a vertex their order is read: the shorter chord, and
+/// no further than the joint's ambiguity at the larger radius of curvature ([`joint_reach`]), where the
+/// pin reads it to its `TANGENT_JOIN_TOL`.
+fn along(a: &Kept, b: &Kept, zone: f64) -> f64 {
+    // The largest radius of curvature: an ellipse's `a^2 / b`; a hyperbola's arc is read to
+    // its chord alone.
+    let r = |k: &Kept| match k.geo {
+        Geo::Arc { r, .. } => r,
+        Geo::Line => 0.0,
+        Geo::Ellipse { major, ratio, .. } => {
+            let a = major.length();
+            (a / ratio).max(a * ratio)
+        }
+        Geo::Rational(_) => f64::INFINITY,
+    };
+    let chord = |k: &Kept| dist(k.from.at, k.to.at);
+    chord(a)
+        .min(chord(b))
+        .min(joint_reach(r(a).max(r(b)), zone))
+}
+
+/// Whether two pieces leaving one vertex `angle` radians apart, with curvatures `dk` apart,
+/// leave it the same way, so that curvature orders them: the bend crosses them back within
+/// `reach` ([`along`]), or their headings agree to the trace's own `1e-9`. The pin's
+/// `leave_same_way` (sketch `profiles.rs`), its reach clamp read at the zone's joint reach
+/// in place of its fixed `TANGENT_JOIN_TOL`, and its `TANGENT_ANGLE_TOL` floor at scx's
+/// tie.
+fn leave_same_way(angle: f64, dk: f64, reach: f64) -> bool {
+    angle.abs() <= 1e-9_f64.max(dk.abs() * reach.max(0.0) * 0.5)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2480,7 +2547,7 @@ pub(crate) fn directed_regions(
     // No operand region to test a point against: every piece is a member of its own group.
     let arrangement = arrange(&atoms, &cuts, &Pair::<Vec<&Region>>::default(), res, 0)?;
     let kept = select(&arrangement, RegionOp::Union);
-    let loops = trace(&kept, Touches::Decided, &|_, _| None)?;
+    let loops = trace(&kept, Touches::Decided, zone, &|_, _| None)?;
     let built = regions(
         &loops,
         &single_exits(&kept),

@@ -881,3 +881,105 @@ fn a_traced_patch_short_of_the_faces_and_an_unmapped_kind_land_unsupported() {
         ))
     );
 }
+
+/// The traced call `op` with every body it makes ([`scx_rig::ops::run_all`]).
+fn go_all(op: &str, params: &str, inputs: &[&Brep]) -> Result<Vec<Brep>, Land> {
+    let doc = Document::default();
+    let ins: Vec<Operand<'_>> = inputs.iter().map(|b| Operand::built(b)).collect();
+    let p = parse(params).unwrap();
+    scx_rig::ops::run_all(op, &p, &ins, &mut PlainCx::new().cx(&doc)).map(|r| r.bodies)
+}
+
+/// A traced `split_body` tool: the plane through `o` with normal +x (its axes y and z),
+/// its patch `[-r, r]^2`.
+fn split_plane_x(o: [f64; 3], r: f64) -> String {
+    format!(
+        r#"{{"tool": {{"plane": {{"origin": {o:?}, "xaxis": [0.0, 1.0, 0.0],
+        "yaxis": [0.0, 0.0, 1.0], "u": [{:?}, {r:?}], "v": [{:?}, {r:?}]}}}}}}"#,
+        -r, -r
+    )
+}
+
+fn volumes(bodies: &[Brep]) -> Vec<f64> {
+    bodies.iter().map(volume).collect()
+}
+
+#[test]
+fn a_cube_split_by_a_plane_is_its_back_part_then_its_front() {
+    let c = cube();
+    let got =
+        volumes(&go_all("split_body", &split_plane_x([3.0, 0.0, 0.0], 100.0), &[&c]).unwrap());
+    assert_eq!(got.len(), 2, "{got:?}");
+    close(got[0], 300.0);
+    close(got[1], 700.0);
+    // one call that makes two bodies is not one body
+    assert_eq!(
+        go("split_body", &split_plane_x([3.0, 0.0, 0.0], 100.0), &[&c]).err(),
+        Some(Land::Input(
+            "split_body: makes several bodies: ops::run_all".into()
+        ))
+    );
+}
+
+#[test]
+fn a_plane_that_misses_the_cube_leaves_it_whole() {
+    let c = cube();
+    let got = go_all("split_body", &split_plane_x([20.0, 0.0, 0.0], 100.0), &[&c]).unwrap();
+    assert_eq!(got.len(), 1);
+    close(volume(&got[0]), 1000.0);
+}
+
+#[test]
+fn each_lump_a_split_leaves_is_its_own_body() {
+    // a U: the base [0, 30] x [0, 10] and arms [0, 10] and [20, 30] up to y = 20, 10 deep
+    let p = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 20.0],
+        [20.0, 20.0],
+        [20.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let profile: Vec<String> = (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+        })
+        .collect();
+    let u = go("extrude", &extrude(&profile, 10.0), &[]).unwrap();
+    // y = 15, normal +y: behind it the base with the arms' feet, in front the two arm tips
+    let tool = r#"{"tool": {"plane": {"origin": [0.0, 15.0, 0.0], "xaxis": [0.0, 0.0, 1.0],
+        "yaxis": [1.0, 0.0, 0.0], "u": [-100.0, 100.0], "v": [-100.0, 100.0]}}}"#;
+    let got = volumes(&go_all("split_body", tool, &[&u]).unwrap());
+    assert_eq!(got.len(), 3, "{got:?}");
+    close(got[0], 4000.0);
+    close(got[1], 500.0);
+    close(got[2], 500.0);
+}
+
+#[test]
+fn a_split_tool_short_of_the_body_or_a_sheet_face_on_a_built_sheet_is_not_mapped() {
+    let c = cube();
+    assert_eq!(
+        go_all("split_body", &split_plane_x([5.0, 5.0, 5.0], 2.0), &[&c]).err(),
+        Some(Land::Unsupported(
+            "split_body tool plane short of the body".into()
+        ))
+    );
+    let sheet = go(
+        "extrude",
+        r#"{"cap": false, "corner": "curvature", "direction": [0.0, 0.0, 1.0],
+        "distance": 30.0, "draft": 0.0,
+        "profile": [{"line": {"start": [5.0, -10.0, -10.0], "end": [5.0, 20.0, -10.0]}}]}"#,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        go_all("split_body_by_sheet", r#"{"face": 0}"#, &[&c, &sheet]).err(),
+        Some(Land::Unsupported(
+            "split_body_by_sheet face on a built sheet".into()
+        ))
+    );
+}
