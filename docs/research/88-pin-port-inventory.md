@@ -48997,6 +48997,56 @@ sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. p
 - Tests: scx-boolean `tangent_block::a_block_a_hair_off_a_cylinders_tangent_plane_joins_it` (18 standoffs, both sides of the reach, each class Solid at the closed form `pi R^2 H + L (2R - d) T - (pi R^2 / 2 - segment / 2) T` within 1e-9); scx-blend `hair_off_end` gains its 9e-6 and 1e-5 rows (the round builds at the pin\x27s closed form). None removed. t_rig (whole, server lane): passes, identical to rig_count.txt.
 - Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
 - sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
+
+## blend-pt4 slice 1 as built (12-06): PF1602, two concave rounds turning across a convex edge
+
+Case: `pt-8d024e2f5657e09f`, the pin's
+`a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring` (solidcraft#12175),
+its first call: a ring (radii 17.5 and 7.5, z -10 to 10) and a tab (x 10 to 60, y and z
+within 10 and 5), the tab's six edges on the ring and its four long edges rounded at 2. scx
+rounds the concave edges first. At each of the tab's corners on the ring the upright round
+(a cylinder) and the arc round (a torus) meet across the tab's long edge, which is convex:
+`exact_side_turn`, the torus the deeper round (its side rail reaches the long edge 1.37 mm
+further from the vertex). The cylinder's side rail, a line on the tab's side, meets the
+torus only past its own end, below the tab; `rail_stops` read the torus over the rail's run
+alone and found no meeting, and the other order none either, so main refused the turn
+(`blend_corner_solve`, Apart 1.37).
+
+Change (`turn.rs`): a line side rail is searched on past its end for the torus too, as far
+as it stays in the ball about the torus's centre that holds the whole torus
+(`run_on_within`; the cylinder had `past_end` already); the meeting nearest the rail's end
+is taken, every meeting isolated and proved as before (`first_meeting`). Past the runs the
+shared rails on the ring cross as a line and a circle (`past_crossing`,
+`line_circle_crossing`, in closed form), the feet read on the whole curves (`past_foot`),
+and `corner::trim_rail_at` trims circle rails as well as lines (a circle's pcurves are
+closed forms on the round and the support).
+
+Truth: the six concave rounds alone build at the pin's own body for the same call, V =
+24449.122658698 (pin probe, `blend_ordered`, all fixes on; scx 24449.122658698252), Solid
+and contract-clean. The full call still refuses: the convex round on each long edge then
+ends where the edge runs on smoothly into the torus's cut by the tab's side (an
+`AtSmooth` end), and its rail on the tab's bottom has left that face onto the torus before
+the vertex, so no plane cap closes it (BL10). The convex rounds alone build at the pin's
+volume (24253.374809625) on main already.
+
+Mapping: solidcore::blend::fillet_geom::p4::FilletBrep::calc_nx2_vert_fillet_x_fillet_with_context
+-> scx_blend::turn::exact_side_turn (partial, as before: the line rail past its end on a deep
+torus, and line/circle shared rails crossing past their runs, added).
+
+Rows: pt-8d024e2f failed blend_corner_solve -> unsupported BL10 (End AtSmooth, the convex
+pass). No other fillets_pin_tests, fillets corpus, blend_replay or rig row moves.
+
+Tests: added `t_mirrored_ring::the_concave_rounds_of_the_mirrored_ring_turn_across_the_tabs_long_edges`
+(scx-difftest), the pin test's input body, its six concave edges rounded at 2: Solid,
+contract-clean, at the pin's volume within 1e-6. The pin test itself (the whole ring
+round, its Pappus volumes) is not portable yet: its first call refuses (BL10 above). Removed:
+none.
+
+sampled: none new (the turn's march keeps its RibTangentEnd). retries: none (the past-end
+search is one interval, the nearest meeting taken; the other-order step is main's). slow-downs:
+the refused case now runs the concave pass before refusing (see the slice report for its
+count); the extra search past the rail's end is one more certified curve/torus intersection
+per torus side turn. solidcore bugs: none. pin-shape: none.
 ## PF1662 as built (12-06, brep-cert1 slice 1)
 
 scx-only soundness of draft certificates (from BT1-2, PF1628); no pin function moves.
