@@ -796,12 +796,11 @@ impl<'a> Clip<'a> {
                     if slot.is_none() {
                         *slot = Some(shape.curve()?);
                     }
-                    curves.push(IntersectionCurve {
-                        curve: slot.clone()?,
-                        span: Extent1d::new(t0, t1)?,
-                        contact: raw.contact,
-                        near: Length::ZERO,
-                    });
+                    curves.push(IntersectionCurve::new(
+                        slot.clone()?,
+                        Extent1d::new(t0, t1)?,
+                        raw.contact,
+                    ));
                 }
             }
         }

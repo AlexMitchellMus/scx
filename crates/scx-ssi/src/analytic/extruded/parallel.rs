@@ -251,10 +251,8 @@ pub(super) fn parallel(
             (Line::new(q, -along).ok()?, Extent1d::new(-vb, -va)?)
         };
         curves.push(IntersectionCurve {
-            curve: Curve::Line(line),
-            span,
-            contact,
             near: Length::from_mm(near),
+            ..IntersectionCurve::new(Curve::Line(line), span, contact)
         });
     }
 
