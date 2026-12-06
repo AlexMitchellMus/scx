@@ -44229,3 +44229,50 @@ bugs: none. pin-shape: none.
 retries: none (diff checked for retry shapes; the move is decided up front from the window, the knots and the accuracy).
 slow-downs: the refused-on-main op now builds (5.76 G -> 21.32 G, it does the whole Boolean now); per-call work above, not measured on the corpora (case-cost is the coordinator's per gate batch).
 sampled: none. solidcore bugs: none. pin-shape: none.
+
+## tess-shape2 port slice 1 as built (12-06): PF727 option (C), a repeated point is Folded
+
+**What.** The TESS TANGENT CUSP ruling's option (C). On the boss walls of 16654#12 (faces 3 and 5,
+the round's end curve meeting the drum's top tangentially), the triangulation keeps a sliver
+flat in `uv` across a side it has halved, with the side's middle as its third corner. Two paths
+then add that middle again, and the triangulation refused the repeat as `Duplicate`:
+`curved::unfold` halving the same side (`split`), and `refine` adding the failing sliver's centroid,
+which for corners `a, (a+b)/2, b` is the middle itself (the probe found most repeats here). Both
+now check, in the triangulation's scaled `uv` and with its exact comparison (`Placed`), whether
+the point they would add is a point already; if one is, the face is refused `Folded`, typed, at
+the point where the triangulation refused it before. `unfold` returns `Unfold::Repeats`, which
+goes straight to `Folded`, not to the edge cuts `Stuck` asks: cutting the edges does not part
+the sliver, as the cusp narrows as fast as their chords' sag (tess-shape1's slice 1 note).
+
+**Differs from the brief on purpose.** The brief's wording was to skip the repeated sides and
+call it Stuck when none are left. Built that way (skipping repeats, Stuck when none left, and the
+same for centroids) the faces run on: 16654#12's test cost 24.11G instructions against main's
+21.89G (+10%) for the same two refusals. Refusing at the first repeat refuses where main did.
+
+**Mapping.** None: `unfold`, `refine` and `split` are scx's own fold mending (PF725), with no pin
+counterpart (the pin meshes these faces unchecked). No ledger key.
+
+**16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12**, shaped at 0.02 of the
+diagonal with 0.2 and at 0.005 with 0.35: faces 3 and 5 refused `Folded` (were `Duplicate`);
+everything else as slice 1.
+
+**Cost** (instructions:u, one pinned core, best of 3, the whole test function):
+
+| test | main + slice 1 (215afbd15) | branch |
+|---|---|---|
+| t_fillets::deviation::a_round_grazing_a_boss_is_not_cut_without_end | 21,893,348,353 | 21,840,236,666 (-0.24%) |
+| t_mesh::t_mesh | 110,901,248,781 | 110,901,776,370 (+0.0005%) |
+| t_tess_bodies::a_knurled_cap_meshes_closed | 81,670,255,764 | 81,683,676,575 (+0.016%) |
+| t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end | 12,892,159,071 | 12,893,857,858 (+0.013%) |
+| t_fillets::deviation::fillets_mesh_within_their_chord_across_merged_knots | 50,061,580,500 | 50,061,803,108 (+0.0004%) |
+
+Work added: per refinement round that adds
+centroids, and per unfold that halves sides, one hash set of the face's points (O(n)).
+
+**Tests.** Changed: `t_fillets::deviation::a_round_grazing_a_boss_is_not_cut_without_end` now
+asserts each left-out face is refused `Folded`. Added to the unit test
+`curved::tests::a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one`: the same fold
+again, its side's middle a point now, is `Unfold::Repeats`. Removed: none.
+
+- sampled: none. retries: none (a repeat is decided before the point is added; no fallback).
+  slow-downs: at most +0.016% on the tess tests measured (above); work added: one hash set of the face's points per centroid round and per halving unfold. solidcore bugs: none. pin-shape: none.
