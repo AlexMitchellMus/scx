@@ -9,6 +9,7 @@ mod bridge;
 mod cell_grid;
 mod circles;
 mod conic_bezier;
+mod conic_boolean;
 mod control_spline;
 mod crossings;
 mod edge_projection;
