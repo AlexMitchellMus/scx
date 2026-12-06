@@ -815,3 +815,98 @@ fn boxes_touching_only_along_an_edge_are_refused() {
     faces.extend(box_faces(p(2., 3., 0.), Vec3::new(2.0, 3.0, 4.0)));
     assert_eq!(fault(sewn_touching(&faces)), SewFault::EdgeContactOnly);
 }
+
+/// A unit plan cell `(i, j)` and the heights it is filled between.
+type Cell = ((i32, i32), (f64, f64));
+
+/// The faces of a stack of unit plan cells, cell `(i, j)` over `[i, i + 1] x [j, j + 1]`
+/// filled from `z` = lo to hi: a top and a bottom each, and the side walls left bare by the
+/// neighbour across, cut at every height used so that every edge meets its twin exactly.
+fn cell_faces(cells: &[Cell]) -> Vec<SewFace> {
+    let mut levels: Vec<f64> = cells.iter().flat_map(|(_, (lo, hi))| [*lo, *hi]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    let range = |c: (i32, i32)| cells.iter().find(|(k, _)| *k == c).map(|(_, r)| *r);
+    let mut faces = Vec::new();
+    for &((i, j), (lo, hi)) in cells {
+        let (x0, y0) = (f64::from(i), f64::from(j));
+        let (x1, y1) = (x0 + 1.0, y0 + 1.0);
+        faces.push(quad(
+            p(x0, y0, hi),
+            p(x1, y0, hi),
+            p(x1, y1, hi),
+            p(x0, y1, hi),
+        ));
+        faces.push(quad(
+            p(x0, y0, lo),
+            p(x0, y1, lo),
+            p(x1, y1, lo),
+            p(x1, y0, lo),
+        ));
+        // each side: the neighbour across it and the side's foot, run with the material on
+        // its left seen from outside
+        let sides = [
+            ((i + 1, j), (x1, y0), (x1, y1)),
+            ((i - 1, j), (x0, y1), (x0, y0)),
+            ((i, j + 1), (x1, y1), (x0, y1)),
+            ((i, j - 1), (x0, y0), (x1, y0)),
+        ];
+        for (across, (ax, ay), (bx, by)) in sides {
+            let hidden = range(across);
+            for w in levels.windows(2) {
+                let (z0, z1) = (w[0], w[1]);
+                let inside = z0 >= lo && z1 <= hi;
+                let covered = hidden.is_some_and(|(nlo, nhi)| z0 >= nlo && z1 <= nhi);
+                if inside && !covered {
+                    faces.push(quad(
+                        p(ax, ay, z0),
+                        p(bx, by, z0),
+                        p(bx, by, z1),
+                        p(ax, ay, z1),
+                    ));
+                }
+            }
+        }
+    }
+    faces
+}
+
+/// A ring of four blocks whose two ends touch along the line x = y = 1 (test-gaps TG377):
+/// the end over `[0, 1]^2` stands from 0 to 2, the end over `[1, 2]^2` from -1 to 3, joined
+/// round the far side (volume 2 2 + 2 2 + 2 4 + 4 = 20). Along the line z = 0..2 the four
+/// walls meet, a contact; at each of its ends one block's cap meets the other's walls running
+/// on, so the faces there make two fans, split into a vertex each. The line's two edges then
+/// share no vertex (no pinch) but lie on each other, ends and all, which scx's check rejects
+/// as coincident vertices: the touching sew refuses it by name (coordinator ruling 12-06 SEW:
+/// SPLIT-END LINE CONTACT; PF1548 will make the contact one radial edge and build it).
+#[test]
+fn a_contact_line_whose_ends_split_into_a_vertex_per_fan_is_refused() {
+    let (a, b, c) = ((0.0, 2.0), (-1.0, 3.0), (0.0, 2.0));
+    let cells = [
+        ((0, -1), a),
+        ((0, 0), a),
+        ((1, -1), c),
+        ((2, -1), c),
+        ((2, 0), b),
+        ((2, 1), b),
+        ((1, 1), b),
+    ];
+    let faces = cell_faces(&cells);
+    // The plain sew refuses the four faces on the contact line.
+    assert_eq!(fault(sewn(&faces)), SewFault::Nonmanifold);
+    let SewFault::LineContact { a, b } = fault(sewn_touching(&faces)) else {
+        panic!("not refused as a line contact");
+    };
+    let mut ends = [a, b];
+    ends.sort_by(|p, q| p.z.total_cmp(&q.z));
+    assert_eq!(ends, [p(1.0, 1.0, 0.0), p(1.0, 1.0, 2.0)]);
+    // Apart (the second end moved off the line), the ring sews to a clean solid of its cells.
+    let apart: Vec<_> = cells
+        .iter()
+        .copied()
+        .filter(|(k, _)| *k != (1, 1))
+        .collect();
+    let body = sewn_touching(&cell_faces(&apart)).unwrap();
+    clean(&body);
+    assert!((volume(&body) - 16.0).abs() < 1e-9, "{}", volume(&body));
+}

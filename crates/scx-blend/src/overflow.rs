@@ -399,6 +399,25 @@ impl Roll {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OverflowPlan {
     rolls: Vec<Roll>,
+    slivers: Vec<Sliver>,
+}
+
+/// A side rolled over whole off a face that is no strip (row `PF1495`, the pin's #15767
+/// case 2): the face's far edge `far`, smooth into the face rolled onto, runs from the
+/// rounded edge's end `w` (no side edge there), and at the edge's other end `v` the chain's
+/// next link rolls on over `far` onto the same face ([`crate::plan`]'s `joins_rolled_link`).
+/// Only the sliver the edge, `far` from `w` to that crossing and the next link's rail bound
+/// is consumed: the face rolled off stays, losing the edge; `far` is re-ended at the
+/// crossing (the vertex made at `v`), `w` goes, and the edge's rail on the face rolled onto
+/// is spliced between the next link's piece and the rail at `w`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sliver {
+    edge: EdgeId,
+    off: FaceId,
+    onto: FaceId,
+    far: EdgeId,
+    v: VertexId,
+    w: VertexId,
 }
 
 impl OverflowPlan {
@@ -423,6 +442,28 @@ impl OverflowPlan {
             .iter()
             .find(|r| r.edge == edge && r.onto == face)
             .map_or((edge, false), |r| (r.far, r.far_reversed))
+    }
+
+    /// Whether `edge`'s rail on `face` is a sliver's (row `PF1495`): spliced into the face's
+    /// loop once the far edge is re-ended, not put in place of an edge of it.
+    pub(crate) fn sliver_rail(&self, face: FaceId, edge: EdgeId) -> bool {
+        self.slivers
+            .iter()
+            .any(|s| s.edge == edge && s.onto == face)
+    }
+
+    /// Whether `face` is a sliver's face rolled onto (row `PF1495`).
+    pub(crate) fn sliver_onto(&self, face: FaceId) -> bool {
+        self.slivers.iter().any(|s| s.onto == face)
+    }
+
+    /// The vertex the far edge `x` of a sliver is re-ended at in place of `w` (row
+    /// `PF1495`): the rounded edge's other end, where the next link's piece crosses `x`.
+    pub(crate) fn sliver_reend(&self, x: EdgeId, w: VertexId) -> Option<VertexId> {
+        self.slivers
+            .iter()
+            .find(|s| s.far == x && s.w == w)
+            .map(|s| s.v)
     }
 
     /// Whether a roll removes `edge` with the face it rolled off.
@@ -451,6 +492,16 @@ impl OverflowPlan {
     /// Clears the draft for the rolls before their rails are written: each face rolled off
     /// goes, and each end face lets go of the strip's side edge.
     pub(crate) fn clear(&self, draft: &mut Draft) -> Result<(), InsertError> {
+        // a sliver's face rolled off stays, letting go of the rounded edge (row PF1495)
+        for s in &self.slivers {
+            draft
+                .edit_face(s.off, |rec| {
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != s.edge);
+                    }
+                })
+                .ok_or(InsertError::Loop { face: s.off })?;
+        }
         for r in &self.rolls {
             draft
                 .remove_face(r.off)
@@ -598,6 +649,7 @@ pub fn plan_overflow(
     stop: &Stop,
 ) -> Result<OverflowPlan, InsertError> {
     let mut rolls = Vec::new();
+    let mut slivers = Vec::new();
     for o in plan.overflows() {
         let refuse = |why| InsertError::Unrolled {
             overflow: Box::new(*o),
@@ -701,6 +753,25 @@ pub fn plan_overflow(
             });
             continue;
         }
+        // a far edge from the rounded edge's own end (row PF1495): the sliver, decided from
+        // the topology up front
+        let [e0, e1] = at.ends(r.edge).map_err(refuse)?;
+        let far_ends = at.ends(r.far).map_err(refuse)?;
+        if let Some((v, w)) = match (far_ends.contains(&e0), far_ends.contains(&e1)) {
+            (true, false) => Some((e1, e0)),
+            (false, true) => Some((e0, e1)),
+            _ => None,
+        } {
+            slivers.push(Sliver {
+                edge: r.edge,
+                off: r.off,
+                onto: r.onto,
+                far: r.far,
+                v,
+                w,
+            });
+            continue;
+        }
         let strip = match at.strip()? {
             Ok(x) if x.far == r.far && x.onto == r.onto => x,
             Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
@@ -727,7 +798,7 @@ pub fn plan_overflow(
             closed: None,
         });
     }
-    Ok(OverflowPlan { rolls })
+    Ok(OverflowPlan { rolls, slivers })
 }
 
 /// One off chain being rolled.
