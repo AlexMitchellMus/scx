@@ -43033,3 +43033,68 @@ shallow crossing the pin meets in its piece trim is met in the Boolean's march i
 - sampled: none. retries: none (a branch on the stall path, chosen from the geometry, no
   re-ask). slow-downs: none added on a path that built before (the scan runs only where the
   march stalled; it is linear in the seeds). pin-shape: none. solidcore bugs: none.
+
+## surfacing2 slice 1 as built (12-06): KC-24, a solid sewn from face descriptions
+
+`scx_make::sew(faces, near, cx)` ports the pin's SolidCraft kernel `sew.rs` plain sew (`sew`):
+faces given as boundary loops (lines, arcs, Bézier chains) and a surface description (plane of
+the boundary, revolved line, extruded arc, ruled between two chains) close into one solid with
+the topology the descriptions give. Home: scx-make, beside `spline_body` and `polyhedron`
+(constructors with the topology known, no stitching); `scx_stitch` decides coincidence itself
+and refuses more than two fins on an edge (EdgePending::Radial), which the touching sew needs.
+
+- Front end only: welds and shares by the caller's coincidence (`near`, one Length for the
+  pin's 1e-6 key grid and its 1e-6 WELD), makes the curves and surfaces, judges closure and
+  vertex contact, then lays the faces out as a `SplineBody` and assembles them with
+  `spline_body` (one assembler, `fitted_loops` pcurves, `finish` checks). A ruled face's uses
+  take the pin's exact pcurves (`ruled_pcurve`) as stated pcurves.
+- Not ported in slice 1: the touching sew (`touching_sheets`, `edge_sheets`, `leaving`,
+  `corner_fans`, `split_vertex_fans`, `join_touching_loops`: slice 2) and cavities (the pin's
+  `assemble` flux sign and winding nesting: `spline_body` makes each piece one solid; a hollow
+  piece is refused by `finish` as inside out).
+- Not needed: `assemble`'s record path (`Parts`, canonical order, SMLib build), the record
+  tolerance (scx records at the document's resolution), `align_coaxial_frames` (#21829: an
+  SMLib quarter-grid need; scx's pcurve writer places circles on coaxial faces by periods, and
+  the pin's test is carried), `SurfSpec::Revolved::angle` (unused by the pin too).
+- Plane flatness keeps the pin's 1e-6 mm (`FLAT`), or the document's zone where that is finer.
+  The default zone is 1e-5 mm: a face 3e-6 mm out of flat would be made a plane with nothing
+  recording the deviation (no per-face accuracy), so the zone is not used as the bound.
+- Refusals are typed: `SewFault` (Refused) and `SewUnsupported` (skew revolution, askew
+  extrusion, an edge across a ruled face).
+
+## surfacing3 slice 1 as built (12-06): KC-24, the touching sew
+
+`scx_make::sew_touching(faces, near, cx)` ports the pin's SolidCraft kernel `sew.rs`
+`sew_touching`: as `sew`, but where four faces meet along a straight edge (planes, extruded arc
+walls, ruled walls) the faces are ordered round the edge and paired into two sheets, each its
+own edge.
+
+- Mapping (pin `kernel/src/sew.rs` -> `scx-make/src/sewn.rs`, all whole):
+  `sew_touching` -> `sew_touching`; `touching_sheets` -> `touching_sheets`; `edge_sheets` ->
+  `edge_sheets`; `leaving` -> `leaving`; `start_dir`, `plane_normal` -> same names;
+  `corner_fans` -> `corner_fans`; `split_vertex_fans` -> `split_vertex_fans`;
+  `join_touching_loops` -> `join_touching_loops`; `root`/`join` -> module `root`/`join`.
+  `sew_touching_traced` / `sew_touching_with_sources` (face sources for SolidCraft's history)
+  not ported: the adapter's (swap-time), `SewnFaces` already maps each made face to its
+  description.
+- Refusals: `SewFault::AmbiguousContact` (faces lying on each other, or wedges that do not
+  alternate: the pin's "ambiguous edge contact"), `SewFault::EdgeContactOnly` (pieces meeting
+  only along edges), `SewUnsupported::EdgeContact` (an edge three or five or more faces meet
+  along, or a face whose way off the edge is not decided).
+- **Pinch (coordinator ruling 12-06, SEW: A SOLID THAT TOUCHES ITSELF ALONG A LINE).** Where
+  the two sheet edges of a contact line still share a vertex once the vertex fans are split,
+  the solid's two wedges meet through that vertex: it pinches, and `scx_check` finds
+  `VertexNotManifold`. The pin builds it and SMLib passes it (docs/12
+  `check-passes-non-manifold-vertex`); scx refuses `SewFault::Pinch { a, b }` naming the line
+  (`pinch`, decided from the topology before assembly). The pin's own test
+  `a_cut_out_touching_the_outline_at_a_corner_caps_with_one_loop` is carried as
+  `a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch` (expects the refusal, on
+  purpose). A contact line whose ends split into a vertex per fan is not refused; no test
+  reaches that path yet (test-gaps line).
+- Tests (crates/scx-make/tests/sew.rs): `faces_lying_on_each_other_at_an_edge_are_refused_as_ambiguous`,
+  `a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch`,
+  `a_plate_of_many_holes_keeps_each_hole_a_loop_of_its_own`,
+  `boxes_touching_only_along_an_edge_are_refused` (pin tests ported; the last is new).
+- sampled: none. retries: none. slow-downs: the touching sew is a new entry; the plain sew's
+  cost is unchanged (the sheet and fan passes run only for `sew_touching`). solidcore bugs:
+  `check-passes-non-manifold-vertex` (third body added). pin-shape: none.
