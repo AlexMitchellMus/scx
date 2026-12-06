@@ -80,8 +80,6 @@ fn volume(body: &Brep) -> f64 {
 }
 
 #[test]
-#[ignore = "Open (PF1179): at exactly the tolerance the foot's hit reads one ulp past it, and the \
-            boolean's coincidence sites read it sharply"]
 fn a_boss_over_the_edge_by_the_contact_tolerance_touches_it() {
     let body = union_over(1e-5);
     assert_eq!(undersides(&body), 0);

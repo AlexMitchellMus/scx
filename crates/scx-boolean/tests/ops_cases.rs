@@ -435,8 +435,8 @@ const TWO_REFUSED: [&str; 0] = [];
 /// touching along the line, of the two volumes 2 pi 5^2 60 (the lens they share is under
 /// 6e-6 mm^3). Each pair is run with both seams on the touching line (frame x along +x and -x),
 /// one on it (both along +x, the pin's frames) and both off it (along +y), in both orders. At
-/// the tolerance itself `36 - eps` rounds to either side of it: here they overlap, and are one
-/// solid less the lens (`PF740`; a loose span before).
+/// the tolerance itself `36 - eps` rounds to either side of it, within the rounding of copies,
+/// so it is a touch too, as the pin builds it (PF1179; one solid less the lens before, `PF740`).
 #[test]
 fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
     let want = 2.0 * PI * 25.0 * 60.0;
@@ -457,7 +457,7 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
                 let label = format!("eps {eps} seam {seam} order {order}");
                 if let Some(u) = log.ans(&label, p, q, BooleanOp::Union) {
                     proved(&u, &label);
-                    assert_eq!(solids(&u), if eps < 1e-5 { 2 } else { 1 }, "{label}");
+                    assert_eq!(solids(&u), 2, "{label}");
                     let v = volume(&u);
                     assert!(near(v, want), "{label}: {v}, closed form {want}");
                 }
@@ -1524,10 +1524,9 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
     // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
     // d 5e-6 builds since PR1k's thin-lens touches (research 88), its volume the closed form.
     // d 1e-5 stopped at `Seeds` until stage 4 took the seam's stretch beside the crossing
-    // (#24064); another gap of the same cut is left: a face's loops read an edge 1e-17 past
-    // the coincidence off it, its certified distance on both sides of the coincidence, so
-    // its bound is unproven (a `Loops` defect until PF1022).
-    log.expect_known(&["d 0.00001 Subtract: no_exact_pcurve"], &[]);
+    // (#24064), then at an edge read 1e-17 past the coincidence off a face (`no_exact_pcurve`)
+    // until every coincidence site read the rounding of copies past it (PF1179): it builds.
+    log.expect_known(&[], &[]);
 }
 
 /// A cylinder of radius 10 + d standing flush on one of radius 10, d under the coincidence reach:

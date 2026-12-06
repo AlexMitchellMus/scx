@@ -413,7 +413,7 @@ fn circle_on_arc_is_certified_by_its_gap_and_angles() {
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
 
-    use crate::faceface::circle_on_arc;
+    use scx_curve::circle_gap::circle_on_arc;
 
     let at = |z: f64, x: Vec3| Frame::new(pt([0.0, 0.0, 5.0]), Vec3::new(0.0, 0.0, z), x).unwrap();
     let circle = |f, r| Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
@@ -435,6 +435,71 @@ fn circle_on_arc_is_certified_by_its_gap_and_angles() {
     assert!(circle_on_arc(&rim, q(0.0, 360.0), &cap, whole, 1e-7));
     assert!(!circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-7));
     assert!(circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-5));
+}
+
+/// `PF1179`: a bore's rim exactly the tolerance inside a clipped sphere's rim, one plane, one
+/// centre away from the origin, is on the rim's whole arc at the coincidence reach (the
+/// tolerance plus the rounding of copies at the operands' size): `circle_on_arc`'s certified
+/// bound reads the radii's difference within a few units of its own last place, nothing at
+/// the centres' coordinates. Two tolerances inside is not on it, and with the planes a
+/// hair apart the bound still holds the height.
+#[test]
+fn circle_on_arc_decides_a_tie_at_the_reach() {
+    use scx_curve::Circle;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::tol::rounding_of_copies;
+
+    use scx_curve::circle_gap::circle_on_arc;
+
+    let at = |z: f64| {
+        Frame::new(
+            pt([0.0, 0.0, z]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let circle = |z, r| Circle::new(at(z), Length::from_mm(r), Sense::Forward).unwrap();
+    let rim = circle(-6.0, 8.0);
+    let whole = Extent1d::new(0.0, TAU).unwrap();
+    // The operands of the bore case reach 17 from the origin.
+    let reach = 1e-5 + rounding_of_copies(17.0).mm();
+    assert!(circle_on_arc(
+        &circle(-6.0, 8.0 - 1e-5),
+        whole,
+        &rim,
+        whole,
+        reach
+    ));
+    assert!(circle_on_arc(
+        &circle(-6.0, 8.0 + 1e-5),
+        whole,
+        &rim,
+        whole,
+        reach
+    ));
+    assert!(!circle_on_arc(
+        &circle(-6.0, 8.0 - 2e-5),
+        whole,
+        &rim,
+        whole,
+        reach
+    ));
+    assert!(!circle_on_arc(
+        &circle(-6.0 + 1e-5, 8.0 - 1e-5),
+        whole,
+        &rim,
+        whole,
+        reach
+    ));
+    assert!(circle_on_arc(
+        &circle(-6.0 + 6e-6, 8.0 - 6e-6),
+        whole,
+        &rim,
+        whole,
+        reach
+    ));
 }
 
 /// `PF872`: a traced curve whose ends are one place within the bar is a loop only if it leaves
@@ -562,7 +627,7 @@ fn circle_on_arc_bounds_the_piece_and_not_the_circle() {
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
 
-    use crate::faceface::circle_on_arc;
+    use scx_curve::circle_gap::circle_on_arc;
 
     let (r, reach) = (0.07, 1e-5);
     let circle = |o: Vec3, z: Vec3, x: Vec3, r: f64| {

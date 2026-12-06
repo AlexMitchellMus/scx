@@ -31,6 +31,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
@@ -41,10 +42,10 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
-use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
@@ -770,7 +771,7 @@ fn merge(
                 (!plane, !of_a)
             })
             .ok_or_else(defect)?;
-        let loops = splice(m, &faces, survivor, kept, doc, zone, budget, stop)?;
+        let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -793,18 +794,12 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> bool {
     let (Some(u0), Some(u1)) = (f0.uv_box(), f1.uv_box()) else {
         return false;
     };
-    let acc = [
-        f0.accuracy().unwrap_or(Accuracy::ZERO),
-        f1.accuracy().unwrap_or(Accuracy::ZERO),
-    ];
     matches!(
-        analytic::intersect(
-            f0.surface(),
-            &u0,
-            f1.surface(),
-            &u1,
-            acc,
-            ops.a.resolution()
+        ops.closed_form(
+            [f0.surface(), f1.surface()],
+            [&u0, &u1],
+            f0.accuracy(),
+            f1.accuracy()
         ),
         Closed::Solved(Intersection::Coincident(_))
     )
@@ -888,6 +883,7 @@ type At = (FaceId, usize, usize);
 /// pieces do ([`on_one_net`], PF970).
 #[allow(clippy::too_many_arguments)]
 fn splice(
+    ops: Operands<'_>,
     m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
@@ -904,6 +900,7 @@ fn splice(
     if let Some(slits) = handles::slits(m, faces) {
         budget.charge(1)?;
         return spliced(
+            ops,
             m,
             faces,
             survivor,
@@ -920,6 +917,7 @@ fn splice(
     if on_one_net(m, faces, survivor, kept) {
         budget.charge(1)?;
         return spliced(
+            ops,
             m,
             faces,
             survivor,
@@ -934,6 +932,7 @@ fn splice(
         .map_err(refused);
     }
     let first = spliced(
+        ops,
         m,
         faces,
         survivor,
@@ -952,6 +951,7 @@ fn splice(
     // `Winds` (scx's own chain; the pin completes a merged face's seam up front). A face
     // written by one of them is recorded owing it ([`late`]).
     let r = spliced(
+        ops,
         m,
         faces,
         survivor,
@@ -976,6 +976,7 @@ fn splice(
             let cut = cut.map_err(refused)?;
             let slits = [cut.edge];
             let got = spliced(
+                ops,
                 m,
                 faces,
                 survivor,
@@ -1000,6 +1001,7 @@ fn splice(
     for slits in singles.chain(pairs) {
         budget.charge(1)?;
         match spliced(
+            ops,
             m,
             faces,
             survivor,
@@ -1145,6 +1147,7 @@ fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
 #[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
 #[allow(clippy::too_many_arguments)]
 fn spliced(
+    ops: Operands<'_>,
     m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
@@ -1378,30 +1381,38 @@ fn spliced(
             *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
         }
     }
-    let loops = match m.draft.exact_loops(&surface, &seqs, &doc) {
-        Ok(loops) => loops,
-        // An edge with no exact pcurve on the survivor's surface (a section of two curved
-        // surfaces) where faces of the two operands are joined: fitted, each span accepted
-        // by its certified gap as imprint's are (BO24); the pin fits it as it fits any loop's
-        // edge. Pieces of one operand face joined across its seam (a cut the other solid
-        // only touches) keep the pcurves imprint wrote and certified for them, as given,
-        // moved by whole periods (PF46: two cylinders overlapping by the tolerance), on an
-        // analytic surface, whose seam and periods are exact, and on a spline surface that
-        // records a period, which takes a place a period away to itself by definition
-        // (PF717). Pieces of one spline face without one, or of one procedural face, stay
-        // refused (the coil's common part, `scx-make`'s `screw_boolean`). What the fit does
-        // not prove is refused as before.
-        Err(PcurveWriteError::NeedsFit { .. })
-            if !one_face
-                || match surface {
-                    Surface::Nurbs(_) => {
-                        let d = surface.domain();
-                        d.u.period().is_some() || d.v.period().is_some()
-                    }
-                    Surface::Procedural(_) => false,
-                    _ => true,
-                } =>
-        {
+    // A straight edge either writer finds off a plane survivor, one run along it within the
+    // coincidence as the contact stage matched it, is recorded with its gap and the loops
+    // are written again, as imprint's writer records it ([`crate::imprint::record_plane_run`],
+    // PF605/PF1179: a joined top whose edges lie a tie off the joined plane). Each edge is
+    // recorded once; past that the writer's refusal stands.
+    let operand = kept.get(&survivor).map_or(Side::A, |k| k.side).operand();
+    let of = kept.get(&survivor).map_or(survivor, |k| k.of);
+    // An edge with no exact pcurve on the survivor's surface (a section of two curved
+    // surfaces, or an edge recorded off it with its gap) where faces of the two operands are
+    // joined: fitted, each span accepted by its certified gap as imprint's are (BO24); the pin
+    // fits it as it fits any loop's edge. Pieces of one operand face joined across its seam (a
+    // cut the other solid only touches) keep the pcurves imprint wrote and certified for them,
+    // as given, moved by whole periods (PF46: two cylinders overlapping by the tolerance), on
+    // an analytic surface, whose seam and periods are exact, and on a spline surface that
+    // records a period, which takes a place a period away to itself by definition (PF717).
+    // Pieces of one spline face without one, or of one procedural face, stay refused (the
+    // coil's common part, `scx-make`'s `screw_boolean`). What the fit does not prove is
+    // refused as before.
+    let fits = !one_face
+        || match surface {
+            Surface::Nurbs(_) => {
+                let d = surface.domain();
+                d.u.period().is_some() || d.v.period().is_some()
+            }
+            Surface::Procedural(_) => false,
+            _ => true,
+        };
+    let mut recorded: Vec<EdgeId> = Vec::new();
+    let (written, fitted) = loop {
+        let mut got = m.draft.exact_loops(&surface, &seqs, &doc);
+        let fitted = fits && matches!(got, Err(PcurveWriteError::NeedsFit { .. }));
+        if fitted {
             let mut given: Vec<scx_brep::Given> = Vec::new();
             for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
                 let view = m.draft.face(f).ok_or_else(defect)?;
@@ -1417,18 +1428,34 @@ fn spliced(
                     }
                 }
             }
-            let operand = kept.get(&survivor).map_or(Side::A, |k| k.side).operand();
-            return match m
+            got = match m
                 .draft
                 .fitted_loops(&surface, &seqs, &given, &doc, budget, stop)
             {
-                Ok((loops, fitted)) => {
-                    crate::imprint::certified(&fitted, operand, survivor)?;
-                    Ok(Ok(loops))
+                Ok((loops, fit)) => {
+                    crate::imprint::certified(&fit, operand, survivor)?;
+                    Ok(loops)
                 }
-                Err(e) => Ok(Err(e)),
+                Err(e) => Err(e),
             };
         }
+        let Err(PcurveWriteError::OffSurface { edge, miss, .. }) = &got else {
+            break (got, fitted);
+        };
+        let (edge, miss) = (*edge, *miss);
+        let within = crate::imprint::met(ops, &m.draft, edge, operand, of);
+        if recorded.contains(&edge)
+            || !crate::imprint::record_plane_run(&mut m.draft, edge, miss, &surface, within)?
+        {
+            break (got, fitted);
+        }
+        recorded.push(edge);
+    };
+    if fitted {
+        return Ok(written);
+    }
+    let loops = match written {
+        Ok(loops) => loops,
         Err(e) => return Ok(Err(e)),
     };
     // The walk finds the loops in the order of the uses it starts from, so where the
@@ -1883,6 +1910,8 @@ struct Join {
     interval: Extent1d,
     ends: [VertexId; 2],
     faces: Vec<FaceId>,
+    /// The joined edge's accuracy ([`joined_accuracy`]).
+    accuracy: Option<Arc<Recorded>>,
 }
 
 /// The one line two pieces of line lie on, `a` running into their vertex and `b` out of it,
@@ -2000,7 +2029,11 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     if beside {
         return None;
     }
+    // The kept piece's accuracy, but where two pieces of one curve or two lines join
+    // ([`joined_accuracy`]).
+    let mut accuracy = keep.accuracy().map(|r| Arc::new(*r));
     let (curve, interval) = if c0 == c1 {
+        accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
     } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
         // One circle written in two frames (a profile's two arcs, each turned or cut with
@@ -2015,13 +2048,12 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     } else if let (Curve::Line(l0), Curve::Line(l1)) = (c0, c1) {
         // One line within the edges' coincidence: every end of both pieces lies that near
         // the kept line, so the absorbed piece runs along it nowhere farther (a near-coplanar
-        // front merged across its jog, §14.42). Both edges must record the same accuracy,
-        // so the joined edge claims what each did.
-        if first.accuracy() != second.accuracy() {
-            return None;
-        }
+        // front merged across its jog, §14.42). The joined edge claims the larger of the two
+        // pieces' accuracies ([`joined_accuracy`]), so it covers each (PF1179: a joined top's
+        // run, one piece on the plane, the other recorded its gap off it).
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
         let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
+        accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (Curve::Line(line), i)
     } else {
         return None;
@@ -2033,7 +2065,29 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         interval,
         ends,
         faces: fa.into_iter().map(|f| f.0).collect(),
+        accuracy,
     })
+}
+
+/// The accuracy an edge joined from two pieces of one curve claims: the larger of theirs,
+/// so it covers each piece, Sampled where either is ([`Basis::join`]); `None` only where
+/// both are exact.
+fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Recorded>> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(r), None) | (None, Some(r)) => Some(Arc::new(*r)),
+        (Some(p), Some(q)) => {
+            let (wide, narrow) = if p.acc.length().mm() >= q.acc.length().mm() {
+                (p, q)
+            } else {
+                (q, p)
+            };
+            Some(Arc::new(Recorded {
+                acc: wide.acc,
+                basis: wide.basis.join(narrow.basis),
+            }))
+        }
+    }
 }
 
 /// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
@@ -2063,14 +2117,15 @@ fn apply_join(
             e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
         }
     }
-    let (shape, ends) = {
+    let (shape, ends, accuracy) = {
         let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
-        let old = (g.shape.clone(), g.ends);
+        let old = (g.shape.clone(), g.ends, g.accuracy.clone());
         g.shape = EdgeShape::Curve {
             curve: j.curve.clone(),
             interval: j.interval,
         };
         g.ends = j.ends;
+        g.accuracy.clone_from(&j.accuracy);
         old
     };
     let mut written = Vec::with_capacity(faces.len());
@@ -2097,6 +2152,7 @@ fn apply_join(
                 let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
                 g.shape = shape;
                 g.ends = ends;
+                g.accuracy = accuracy;
                 // The edge's uses are the piece's again: a joined top's may have no exact
                 // pcurve to resolve them from.
                 for (f, was) in taken {
