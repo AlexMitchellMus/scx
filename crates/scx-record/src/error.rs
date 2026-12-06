@@ -190,6 +190,11 @@ pub enum ReadCause {
     ///
     /// [`Draft::finish`]: scx_brep::Draft::finish
     Invalid(Box<FinishCause>),
+    /// A path sweep's path as read does not build: [`Path::with_smooth`]'s cause.
+    /// [`ErrorKind::Refused`].
+    ///
+    /// [`Path::with_smooth`]: scx_surface::frames::Path::with_smooth
+    Path(Box<scx_surface::frames::FrameError>),
 }
 
 impl ReadCause {
@@ -207,7 +212,8 @@ impl ReadCause {
             | Self::NonCanonical { .. }
             | Self::BadInterval
             | Self::BadAccuracy
-            | Self::BadReads { .. } => ErrorKind::Refused,
+            | Self::BadReads { .. }
+            | Self::Path(_) => ErrorKind::Refused,
             Self::Invalid(e) => e.kind(),
             Self::Frame(e) => e.kind(),
             Self::Curve(e) => e.kind(),
@@ -246,6 +252,7 @@ impl ReadCause {
             Self::Surface(_) => "bad_surface",
             Self::NotCertified { .. } => "not_certified",
             Self::Blend(_) => "bad_blend",
+            Self::Path(_) => "bad_path",
             Self::Section(_) => "bad_section",
             Self::Law(_) => "bad_law",
             Self::NonCanonical { .. } => "non_canonical",
@@ -282,6 +289,7 @@ impl fmt::Display for ReadCause {
                 f.write_str("a blend face's stored net is not proved against its definition")
             }
             Self::Blend(_) => f.write_str("a blend record does not build"),
+            Self::Path(_) => f.write_str("a sweep's path record does not build"),
             Self::Section(_) => f.write_str("a blend section record does not build"),
             Self::Law(_) => f.write_str("a blend size law record does not build"),
             Self::NonCanonical { record } => {
@@ -307,6 +315,7 @@ impl std::error::Error for ReadCause {
             Self::Surface(e) => Some(&**e),
             Self::NotCertified { cause, .. } => Some(&**cause),
             Self::Blend(e) => Some(&**e),
+            Self::Path(e) => Some(&**e),
             Self::Section(e) => Some(&**e),
             Self::Law(e) => Some(&**e),
             Self::Invalid(e) => Some(&**e),

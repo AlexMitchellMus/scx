@@ -138,6 +138,7 @@ mod touch;
 mod trace;
 mod turn;
 mod turned_back;
+mod two_distance;
 mod unroll;
 mod vertex_chamfer;
 mod wedge;
@@ -184,6 +185,7 @@ pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeErro
 pub use tangent_roll::ROLL_BASIS;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
 pub use turn::SectionMiss;
+pub use two_distance::two_distance_conic;
 pub use vertex_chamfer::{
     VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
     vertex_chamfers, vertex_corner,

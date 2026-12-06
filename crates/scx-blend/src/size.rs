@@ -35,8 +35,9 @@
 //! both supports' sections square to the edge are lines, and beside a curved face by the
 //! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`).
 //!
-//! A chamfer is a chord: asked with another section it is refused
-//! ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
+//! A chamfer is a chord, or a conic tangent to both faces at its feet (row `PF1391`, the
+//! pin's two-distance fillet: [`crate::two_distance_conic`]); asked with another section it
+//! is refused ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
 //!
 //! **A law** ([`EdgeLaw`], the 80 `BL17b` write-up) is a radius or chord width varying along
 //! one edge: polynomial pieces in Bernstein form, the first value at the vertex `from` and
@@ -75,7 +76,8 @@ pub enum Size {
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the wedge.
     ChordWidth(Length),
-    /// A chamfer's distances back from the edge (a [`Section::Chord`] only).
+    /// A chamfer's distances back from the edge (a [`Section::Chord`], or a
+    /// [`Section::Conic`] tangent to both faces at the feet, row `PF1391`).
     Chamfer(Chamfer),
     /// A radius or chord width varying along the edge (module docs).
     Law(Arc<EdgeLaw>),
@@ -654,7 +656,7 @@ impl Size {
             Self::Chamfer(chamfer) => chamfer,
             Self::Law(_) => return Err(SizeError::LawNotMapped { edge }),
         };
-        if section != Section::Chord {
+        if !matches!(section, Section::Chord | Section::Conic(_)) {
             return Err(SizeError::ChamferNeedsChord { section });
         }
         if let Chamfer::Equal(d) = chamfer {
@@ -865,7 +867,8 @@ pub enum SizeError {
         /// The face named.
         face: FaceId,
     },
-    /// A chamfer was asked with a section other than [`Section::Chord`].
+    /// A chamfer was asked with a section other than [`Section::Chord`] or
+    /// [`Section::Conic`].
     ChamferNeedsChord {
         /// The section asked.
         section: Section,
@@ -954,6 +957,14 @@ pub enum SizeError {
         /// The edge.
         edge: EdgeId,
     },
+    /// A two-distance fillet ([`crate::two_distance_conic`], row `PF1391`) at an edge whose
+    /// faces are not both straight in the section square to it (two planes, or a plane and a
+    /// cylinder meeting in a circle): the pin's "the selected edge does not admit an exact
+    /// conic blend".
+    ConicNotStraight {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 impl SizeError {
@@ -987,6 +998,7 @@ impl SizeError {
             Self::AlongCurved { .. } => "size_along_curved",
             Self::AngleMissesFace { .. } => "size_angle_misses_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
+            Self::ConicNotStraight { .. } => "size_conic_not_straight",
         }
     }
 }
@@ -1028,7 +1040,7 @@ impl fmt::Display for SizeError {
             Self::ChamferNeedsChord { section } => {
                 write!(
                     f,
-                    "a chamfer takes a chord section, not a {section} section"
+                    "a chamfer takes a chord or conic section, not a {section} section"
                 )
             }
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
@@ -1084,6 +1096,11 @@ impl fmt::Display for SizeError {
                 f,
                 "the distance-and-angle chamfer at the edge beside a curved face varies \
                  along the edge (no analytic class holds it)"
+            ),
+            Self::ConicNotStraight { .. } => write!(
+                f,
+                "the two-distance fillet's faces at the edge are not two planes or a plane and \
+                 a cylinder meeting in a circle"
             ),
         }
     }

@@ -313,3 +313,64 @@ fn a_version_1_record_still_loads() {
         assert_eq!(write_text(&back).unwrap(), text, "{}: text", kind.name());
     }
 }
+
+/// A ring of radius 2 in the plane `z = 0` about the origin, over a whole turn.
+fn ring_at_origin() -> (Curve, Extent1d) {
+    let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let c = Circle::new(f, Length::from_mm(2.0), Sense::Forward).unwrap();
+    (Curve::Circle(c), turn(TAU))
+}
+
+/// A path sweep (PF1461): the ring carried along a slanted line then a quarter arc, by
+/// `carry`, twisted and scaled as given.
+fn path_sweep(carry: scx_surface::Carry, twist: f64, end_scale: f64) -> Surface {
+    use scx_num::vector3d::UnitVec3;
+    use scx_surface::PathMotion;
+    use scx_surface::frames::{Path, Piece};
+    let d = Vec3::new(3.0, 0.0, 10.0);
+    let end = Point3::new(0.0, 0.0, 0.0) + d;
+    // the arc leaves `end` along `d`, turning about the y axis
+    let axis = UnitVec3::checked(Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let n = Vec3::new(10.0, 0.0, -3.0) * (5.0 / d.length());
+    let pieces = [
+        Piece::Line {
+            from: Point3::new(0.0, 0.0, 0.0),
+            to: end,
+        },
+        Piece::Arc {
+            centre: end + n,
+            axis,
+            start: end,
+            angle: FRAC_PI_2,
+        },
+    ];
+    let path = Path::new(&pieces, res()).unwrap();
+    let m = PathMotion::carried(path, carry, twist, end_scale, res()).unwrap();
+    let (g, range) = ring_at_origin();
+    let s = Sweep::new(&g, range, m).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(s).unwrap()))
+}
+
+#[test]
+fn a_path_sweep_round_trips_to_the_bit_for_every_carry() {
+    use scx_num::vector3d::UnitVec3;
+    use scx_surface::Carry;
+    let z = UnitVec3::checked(Vec3::Z).unwrap();
+    let y = UnitVec3::checked(Vec3::Y).unwrap();
+    let cases = [
+        ("minimising", path_sweep(Carry::Minimising, 0.0, 1.0)),
+        (
+            "parallel",
+            path_sweep(Carry::Parallel { normal: z }, 0.0, 1.0),
+        ),
+        ("upright", path_sweep(Carry::Upright { along: y }, 0.3, 1.5)),
+    ];
+    for (what, s) in &cases {
+        round_trip(s, what);
+        let Surface::Procedural(p) = s else { panic!() };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let r = Surface::Procedural(Arc::new(p.reversed(axis).0));
+            round_trip(&r, &format!("{what} reversed"));
+        }
+    }
+}
