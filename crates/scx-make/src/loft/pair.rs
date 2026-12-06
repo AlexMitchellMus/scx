@@ -604,7 +604,7 @@ enum Seg {
         from: f64,
         sweep: f64,
     },
-    /// An elliptical arc or a cubic, on its own parameter.
+    /// A conic arc or a Bézier, on its own parameter.
     Free(Free),
 }
 
@@ -665,6 +665,10 @@ impl Seg {
             }),
             Segment::Ellipse { start, end, .. } if start == end => None,
             Segment::Ellipse { .. } | Segment::Cubic { .. } => Free::of(s).map(Self::Free),
+            // a hyperbola too near a parabola for its centre ([`Free::of`]) is refused by kind
+            Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+                Some(Free::of(s).map(Self::Free).ok_or_else(|| s.kind())?)
+            }
             _ => return Err(s.kind()),
         })
     }
