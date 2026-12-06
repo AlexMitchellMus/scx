@@ -42585,6 +42585,29 @@ take one more point per segment (the end), for every sweep. solidcore bugs: none
 - sampled: none. retries: none. slow-downs: not measured (a `Vec` contains/push per skipped point and a clone per
   named face; no added pass). solidcore bugs: none. pin-shape: none.
 
+## tess-plan2 port slice 2 as built (12-06): form.rs (WG-J)
+
+- `scx_tess::form`: `PlanSurface { Plane, Nurbs { net: Arc<NurbsSurface<3>>, closed } }`, `Form { surface, gap,
+  owed }`, `NoForm { Degree, TooLarge, NoNet, OverChord }`, `form_of(surface, face_box, chord)`, the display
+  limits (`MAX_PLAN_DEGREE` 16, `MAX_PLAN_KNOTS`/`MAX_PLAN_POINTS` 1 << 18, the pin's). One rule (94 §6): plane as
+  its frame; NURBS and blend on their whole net (shared by `Arc`); every other exact kind on `to_nurbs(face_box)`;
+  sweep/offset/in-volume/draft wall on the procedural net when its bound is at most the spec chord, `Certified` as
+  a proved approximant, `Unproven` under `Owed::DisplayNet` (157, new). Closed flags from the net's proved period.
+- Deviation from 94 §5 (coordinator OK): the NURBS form holds the net by `Arc` and gives the packer's arrays by
+  accessors (`degree`, `knots` whole, `count`, `homogeneous` u-fastest `[xw, yw, zw, w]`), tested against a port of
+  the shader's `nurbs` on those arrays.
+- Not yet reached by any op (slice 3's `display_plan` calls it): no runtime cost on main's paths.
+- Tests (form.rs): `plane_point_and_normal`, `bilinear_nurbs_patch_and_derivatives`,
+  `a_degree_past_the_shaders_is_no_form` (pin `hostile_surfaces_do_not_panic` intent),
+  `analytic_kinds_draw_as_their_exact_nets_in_their_own_uv` (pin `primitives_evaluate_like_the_record`: cylinder
+  both senses, cone, sphere to both poles, torus, within 1e-12 in their own uv), `the_packers_arrays_evaluate_as_the_form_does`,
+  `a_transformed_form_evaluates_to_the_moved_points`. Pin `revolved_line_is_a_cylinder`,
+  `swapped_parameters_reverse_the_normal`, `mirror_transform_keeps_the_normal_outward`: not portable (no revolved
+  form); intent covered by the cylinder rows and slice 3's mirrored-body test. Pin `uv.rs` closed/periodic tests
+  and `rational_quarter_circle_profile_is_exact`: gaps (coord test-gaps).
+- sampled: `form.rs` `form_of` Unproven arm, `Owed::DisplayNet`; no case lands on it yet (no caller). retries: none.
+  slow-downs: none (no caller). solidcore bugs: none. pin-shape: none (the pin's per-face copies are avoided for
+  whole nets by `Arc`; `to_nurbs` nets stay per face).
 ## boolean20 slice 2: BB4 triage (12-06)
 
 The 8 brep-bench near-tangent and singular cases, run on main 853ce4a9b (slice 1 merged) with the brep-bench scx runner's recipes:
