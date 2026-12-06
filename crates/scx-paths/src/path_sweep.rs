@@ -528,16 +528,21 @@ fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepC
             } => out.push(arc(&image(centre, start, sense)?, p(start), p(end))?),
             Segment::Circle {
                 centre,
-                radius,
+                radius: _,
+                seam: _,
                 sense,
             } => {
-                let seam = Point2::new(centre.x + radius, centre.y);
-                let Curve::Circle(c) = image(centre, seam, sense)? else {
+                let Curve::Circle(c) = image(centre, s.start(), sense)? else {
                     return Err(PathSweepCause::Segment);
                 };
+                // the image's seam, where its frame's x runs from the centre
+                let x = c.frame().x().as_vec();
                 out.push(Segment::Circle {
                     centre: p(centre),
                     radius: c.radius().mm(),
+                    seam: Vec2::new(x.x, x.y)
+                        .normalized()
+                        .ok_or(PathSweepCause::Segment)?,
                     sense,
                 });
             }
@@ -556,10 +561,11 @@ fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
                 Segment::Circle {
                     centre,
                     radius,
+                    seam: dir,
                     sense,
                 } => {
-                    let seam = Point2::new(centre.x + radius, centre.y);
-                    let far = Point2::new(centre.x - radius, centre.y);
+                    let seam = s.start();
+                    let far = scx_planar::circle_point(centre, dir, -radius, 0.0);
                     vec![
                         Segment::arc(centre, seam, far, sense),
                         Segment::arc(centre, far, seam, sense),
@@ -1283,13 +1289,8 @@ fn sides(p: &Placed, segments: &[Segment]) -> Result<Vec<PatchSide>, PathSweepCa
                 centre,
                 radius,
                 sense,
-            } => circle(
-                centre,
-                Point2::new(centre.x + radius, centre.y),
-                radius,
-                sense,
-                TAU,
-            ),
+                ..
+            } => circle(centre, s.start(), radius, sense, TAU),
             _ => Err(PathSweepCause::Segment),
         })
         .collect()

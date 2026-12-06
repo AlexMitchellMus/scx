@@ -60,7 +60,7 @@ use scx_local::{
 };
 use scx_num::frame::Sense;
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_surface::Surface;
@@ -839,7 +839,19 @@ fn contact_of(a: &Segment, b: &Segment, tol: f64) -> WallContact {
 fn arc_span(s: &Segment) -> Option<(Point2, f64, f64, f64)> {
     let tau = 2.0 * core::f64::consts::PI;
     match *s {
-        Segment::Circle { centre, radius, .. } => Some((centre, radius, 0.0, tau)),
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            ..
+        } => {
+            let from = if seam == UnitVec2::X {
+                0.0
+            } else {
+                scx_num::fmath::atan2(seam.y, seam.x)
+            };
+            Some((centre, radius, from, tau))
+        }
         Segment::Arc {
             centre,
             start,

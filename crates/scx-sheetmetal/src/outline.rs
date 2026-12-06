@@ -3,7 +3,6 @@
 //! [`Seg`]s (research 78 Q10).
 
 use scx_num::frame::Sense;
-use scx_num::vector2d::Point2;
 use scx_planar::{LoopId, Region, Segment, SegmentKind};
 
 use crate::seg::{Measure, Seg, SegFault};
@@ -177,10 +176,11 @@ fn segs_of(s: &Segment) -> Result<Vec<Seg>, SegmentKind> {
         Segment::Circle {
             centre,
             radius,
+            seam: dir,
             sense,
         } => {
-            let seam = Point2::new(centre.x + radius, centre.y);
-            let across = Point2::new(centre.x - radius, centre.y);
+            let seam = s.start();
+            let across = scx_planar::circle_point(centre, dir, -radius, 0.0);
             let arc = |start, end, sense: Sense| Seg::Arc {
                 centre,
                 start,

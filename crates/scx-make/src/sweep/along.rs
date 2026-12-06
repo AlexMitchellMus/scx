@@ -293,14 +293,16 @@ pub(super) fn build(
                 Segment::Circle {
                     centre,
                     radius,
+                    seam,
                     sense,
                 } => {
-                    // The four rational quarter arcs over `[0, 1]`: the procedural sweep's
-                    // own parameter of a circle generator, so the rims and the walls'
-                    // pcurves share it.
+                    // The four rational quarter arcs over `[0, 1]` from the seam: the
+                    // procedural sweep's own parameter of a circle generator, so the rims
+                    // and the walls' pcurves share it.
                     let turn = if with { sense } else { sense.reversed() };
-                    let b = y * (radius * turn.sign());
-                    let a = x * radius;
+                    let (u, v) = scx_planar::seam_axes(x, y, seam);
+                    let b = v * (radius * turn.sign());
+                    let a = u * radius;
                     Wall {
                         generator: Curve::Nurbs(Arc::new(circle_nurbs(lift(centre), a, b)?)),
                         range: unit,

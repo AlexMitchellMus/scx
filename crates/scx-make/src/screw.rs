@@ -84,10 +84,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_planar::{LoopId, Region, Segment, SegmentRef};
+use scx_planar::{LoopId, Region, Segment, SegmentRef, seam_axis};
 use scx_surface::{
     Cylinder, Plane, Procedural, ProceduralError, RadialLaw, Surface, SurfaceError, Sweep,
 };
@@ -426,6 +426,15 @@ fn moved_region(region: &Region, plane: &Frame, to: &Frame) -> Result<Region, Ma
         let w = plane.origin() + *plane.x() * p.x + *plane.y() * p.y - to.origin();
         Point2::new(w.dot(*to.x()), w.dot(*to.y()))
     };
+    // A circle's seam turned with it; one seamed at angle 0 keeps it where the frames' axes
+    // agree.
+    let turned = |seam: UnitVec2| {
+        if seam == UnitVec2::X && plane.x() == to.x() {
+            return Some(seam);
+        }
+        let w = seam_axis(*plane.x(), *plane.y(), seam);
+        Vec2::new(w.dot(*to.x()), w.dot(*to.y())).normalized()
+    };
     let carried = |l: usize, segs: &[Segment]| -> Result<Vec<Segment>, MakeError> {
         segs.iter()
             .enumerate()
@@ -441,8 +450,14 @@ fn moved_region(region: &Region, plane: &Frame, to: &Frame) -> Result<Region, Ma
                     Segment::Circle {
                         centre,
                         radius,
+                        seam,
                         sense,
-                    } => Segment::circle(map(centre), radius, sense),
+                    } => Segment::circle_from(
+                        map(centre),
+                        radius,
+                        turned(seam).ok_or(MakeError::Defect(Defect::PlaneFrame))?,
+                        sense,
+                    ),
                     Segment::Ellipse {
                         centre,
                         major,
@@ -1406,11 +1421,12 @@ fn wall(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
             let sense = if along { sense } else { sense.reversed() };
             let o = lift(centre);
-            let cf = Frame::new(o, *frame.z(), *frame.x())
+            let cf = Frame::new(o, *frame.z(), seam_axis(*frame.x(), *frame.y(), seam))
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
             let circle = Circle::new(cf, Length::from_mm(radius), sense)?;
             let a = *cf.x() * radius;
