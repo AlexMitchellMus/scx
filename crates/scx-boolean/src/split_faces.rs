@@ -57,6 +57,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
+use scx_curve::circle_gap::{conic_terms, distance_range};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
@@ -430,55 +431,6 @@ fn merged(points: &mut Vec<Point>, p: &Point, coin: f64) -> usize {
     }
     points.push(p);
     points.len() - 1
-}
-
-/// The signed distance of a circle or an ellipse from the plane through `o` with unit
-/// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
-fn conic_terms(curve: &Curve, o: Point3, n: Vec3) -> Option<(f64, f64, f64)> {
-    let (frame, rx, ry): (&Frame, f64, f64) = match curve {
-        Curve::Circle(c) => (
-            c.frame(),
-            c.radius().mm(),
-            c.radius().mm() * c.sense().sign(),
-        ),
-        Curve::Ellipse(e) => (
-            e.frame(),
-            e.semi_x().mm(),
-            e.semi_y().mm() * e.sense().sign(),
-        ),
-        _ => return None,
-    };
-    Some((
-        (frame.origin() - o).dot(n),
-        rx * frame.x().as_vec().dot(n),
-        ry * frame.y().as_vec().dot(n),
-    ))
-}
-
-/// The range of the signed distance of `curve` over `t` from the plane through `o` with
-/// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle and an
-/// ellipse, `None` for other kinds.
-pub(crate) fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)> {
-    let lin = |p: Point3| (p - o).dot(n);
-    if let Curve::Line(_) = curve {
-        let (a, b) = (lin(curve.point(t.min())), lin(curve.point(t.max())));
-        return Some((a.min(b), a.max(b)));
-    }
-    // Extremes at s = atan2(q, p) + k pi.
-    let (c, p, q) = conic_terms(curve, o, n)?;
-    let d = |s: f64| c + p * scx_num::fmath::cos(s) + q * scx_num::fmath::sin(s);
-    let mut lo = d(t.min()).min(d(t.max()));
-    let mut hi = d(t.min()).max(d(t.max()));
-    let s0 = scx_num::fmath::atan2(q, p);
-    let pi = core::f64::consts::PI;
-    let mut k = ((t.min() - s0) / pi).ceil();
-    while s0 + k * pi <= t.max() {
-        let v = d(s0 + k * pi);
-        lo = lo.min(v);
-        hi = hi.max(v);
-        k += 1.0;
-    }
-    Some((lo, hi))
 }
 
 /// Where `curve` over `t` meets the plane through `o` with unit normal `n`, in closed
