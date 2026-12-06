@@ -304,7 +304,7 @@ pt-42d6ef380d7e8781#0 refused - pin=built blend_too_large
 pt-42f8b5eca04fde2b#0 built - pin=built -
 pt-4423cd428a5090fa#0 failed - pin=refused blend_rib
 pt-442b79669ab71109#0 refused - pin=built geom_past_side_edge fits 2.0000000
-pt-444d74fbdab22231#0 unsupported - pin=built BL16: blend_unrolled NotStrip
+pt-444d74fbdab22231#0 built - pin=built -
 pt-4459b1ddc7769fa3#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-447006a48c821d60#0 built - pin=built -
 pt-44efacdd27bfd195#0 built - pin=built -
@@ -527,7 +527,7 @@ pt-6c2faaae7cefacf8#0 built - pin=refused -
 pt-6c59e27128ef5c82#0 built - pin=built -
 pt-6d18d88aae43f1b6#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-6d530d9364573fab#0 built - pin=refused -
-pt-6d5b56a63948f424#0 unsupported - pin=built BL16: blend_unrolled NotStrip
+pt-6d5b56a63948f424#0 built - pin=built -
 pt-6da2b7050819c631#0 built sampled pin=built owed=RibTrace
 pt-6df980673a77ddd1#0 built - pin=built -
 pt-6e2aba36f5bfd404#0 built sampled pin=built owed=RibTrace
@@ -1119,7 +1119,7 @@ pt-e010a8b3bcc3226f#0 built - pin=built -
 pt-e036767140b19322#0 built - pin=built -
 pt-e095f0c01a1147be#0 built - pin=built -
 pt-e0bcbdd14827bf3b#0 built - pin=built -
-pt-e0ffa4b14a2c26ba#0 unsupported - pin=built BL16: blend_unrolled NotStrip
+pt-e0ffa4b14a2c26ba#0 built - pin=built -
 pt-e130c16c31c93eac#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-e15921a07c7efb80#0 built - pin=built -
 pt-e180e8398c069174#0 built - pin=built -
